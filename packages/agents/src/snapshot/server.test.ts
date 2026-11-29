@@ -481,6 +481,21 @@ describe("opscrew restore --server", () => {
     expect(shown).not.toContain(TOKEN);
   });
 
+  it.each(["private/42", "fr-par-1/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"])(
+    "restores the provider snapshot with native ID %s",
+    async (id) => {
+      const world = await keyedWorld(stagingPlan([]));
+      world.deps.fetch = health([200]).fetch;
+      const provider = fakeServerApi({ snapshots: [{ ...EARLIER, id }] });
+      await restoreServerSnapshot(world.deps, id, { services: services(world, provider.api) });
+      expect(world.handler.requests[0]).toMatchObject({
+        allowDestroy: true,
+        confirmPhrase: "shop-staging",
+      });
+      expect(provider.events).toEqual([`rebuild 42 ${id}`]);
+    },
+  );
+
   it("binds its hash to the snapshot and the server", async () => {
     const world = await keyedWorld(stagingPlan([]));
     const second = { ...EARLIER, id: "770012", createdAt: "2026-11-06T08:00:00Z" };

@@ -113,8 +113,7 @@ async function deleteAtProvider(found: ProviderSnapshot): Promise<DeletedSnapsho
  * move runs; otherwise finds `id` among its data snapshots, then its providers' whole-server ones,
  * and, with the off-server copy on, in its bucket, and deletes it after the destroy-grade approval.
  * Every machine that holds a part loses it, and the bucket its copy.
- * @throws OpsCrewError `INVALID_INPUT` for an id that isn't letters and digits (or a whole-server
- * snapshot's two such parts around one colon, or a UUID),
+ * @throws OpsCrewError `INVALID_INPUT` for an id that matches neither a data snapshot nor a provider snapshot,
  * `PHASE_PRECONDITION` for each refusal and an unknown id, `CREDENTIALS_MISSING` without the
  * bucket's key, `APPROVAL_REFUSED` when the id is not typed, `COMMAND_FAILED` and
  * `PROVIDER_ERROR` when a deletion fails.
@@ -125,7 +124,7 @@ export async function deleteSnapshot(
   options: DeleteSnapshotOptions = {},
 ): Promise<DeletedSnapshot> {
   requireSnapshotId(id, { server: true });
-  // An id with a colon is only a whole-server snapshot's: no machine or bucket holds it.
+  // Only data snapshot IDs can name copies on a machine or in the off-server bucket.
   const data = SNAPSHOT_ID.test(id);
   const run = await snapshotRun(deps, options.services);
   const { environment, flags } = run;

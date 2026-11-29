@@ -8,6 +8,12 @@ describe("a whole-server snapshot's id", () => {
     }
   });
 
+  it("keeps slash-qualified provider IDs out of data snapshots", () => {
+    for (const id of ["private/42", "fr-par-1/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"]) {
+      expect(() => requireSnapshotId(id)).toThrow(/only letters and digits/);
+    }
+  });
+
   it("refuses a UUID as a data snapshot's id, and anything else that isn't one of those shapes", () => {
     expect(() => requireSnapshotId("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")).toThrow(
       /only letters and digits./,
@@ -15,6 +21,13 @@ describe("a whole-server snapshot's id", () => {
     for (const id of [
       "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE",
       "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/x",
+      "private/not-a-number",
+      "private/42/extra",
+      "private/0",
+      "private/../42",
+      "fr-par-1/not-a-uuid",
+      "fr-par-1/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/extra",
+      "elsewhere/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
       "../etc",
       "a;b",
       "",

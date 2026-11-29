@@ -11,13 +11,9 @@ import type { SnapshotKind } from "./types";
 /** A snapshot's id: letters and digits (`20261106T190000Z`, or a release's 64-hex digest). */
 export const SNAPSHOT_ID = /^[0-9A-Za-z]+$/;
 
-/**
- * A whole-server snapshot's id at its provider: a number (Hetzner, DigitalOcean), two parts of
- * letters and digits around one colon (`<instance>:<snapshot>`, Contabo's), or a lowercase UUID
- * (OVHcloud's).
- */
+/** Provider snapshot IDs: numeric, colon-separated, private images, or a bare or zonal UUID. */
 export const SERVER_SNAPSHOT_ID =
-  /^(?:\d+|[0-9A-Za-z]+:[0-9A-Za-z]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+  /^(?:\d+|[0-9A-Za-z]+:[0-9A-Za-z]+|private\/[1-9]\d*|(?:(?:fr-par|nl-ams|pl-waw)-[1-9]\d*\/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 /**
  * Stops (`INVALID_INPUT`) when `id` is no data snapshot's id ({@link SNAPSHOT_ID}) and, with
@@ -28,7 +24,7 @@ export function requireSnapshotId(id: string, options: { server?: boolean } = {}
   if (SNAPSHOT_ID.test(id) || (options.server === true && SERVER_SNAPSHOT_ID.test(id))) return;
   const rule =
     options.server === true
-      ? "an id has only letters and digits; a whole-server snapshot's can also be two such parts around one colon, or a UUID"
+      ? "use the data or whole-server snapshot ID exactly as listed"
       : "an id has only letters and digits";
   throw new OpsCrewError(
     "INVALID_INPUT",

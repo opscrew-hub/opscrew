@@ -655,7 +655,7 @@ export async function restoreServerSnapshot(
   if (!SERVER_SNAPSHOT_ID.test(id)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${id} is no whole-server snapshot's id: a provider's id is a number, or two parts of letters and digits around one colon. ${NOTHING_CHANGED}`,
+      `${id} is no whole-server snapshot's id. ${NOTHING_CHANGED}`,
       { hint: "`opscrew snapshot list` shows each snapshot's id and kind." },
     );
   }

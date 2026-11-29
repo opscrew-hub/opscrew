@@ -119,6 +119,21 @@ describe.skipIf(!SH_AVAILABLE)("opscrew snapshot delete", () => {
     );
   });
 
+  it.each(["private/42", "fr-par-1/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"])(
+    "deletes the provider snapshot with native ID %s",
+    async (id) => {
+      const world = await snapshotWorld(stagingPlan([]), {
+        clock: { now: () => new Date("2026-11-20T13:17:00.000Z") },
+      });
+      const provider = fakeProvider([{ ...WHOLE_SERVER, id }]);
+      await deleteSnapshot(world.deps, id, {
+        services: { ...world.services, serverSnapshots: () => provider.api },
+      });
+      expect(world.handler.requests[0]).toMatchObject({ allowDestroy: true, confirmPhrase: id });
+      expect(provider.deleted).toEqual([id]);
+    },
+  );
+
   it("deletes a whole-server snapshot at the provider, and records what it cost (031 US4)", async () => {
     const now = "2026-11-20T13:17:00.000Z";
     const world = await snapshotWorld(stagingPlan([{ kind: "postgres", name: "db" }]), {
