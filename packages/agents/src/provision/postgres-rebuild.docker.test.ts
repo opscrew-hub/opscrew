@@ -224,6 +224,125 @@ describe.skipIf(reason !== undefined)("the rebuild's look on Docker (T4508)", ()
   }, HOOK_MS);
 
   it(
+    "rehearses as deploy while the source parent remains root-owned 0755",
+    async () => {
+      const base = testPlan({ deployed: true });
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...base.app, name: APP },
+        services: base.services.map((s) =>
+          s.kind === "postgres"
+            ? { ...s, version: "17", options: { extensions: ["vector"], logins: "separate" } }
+            : s,
+        ),
+      });
+      const service = plan.services.find((s) => s.kind === "postgres")!;
+      const appFolder = root + "/app-files",
+        privateRoot = root + "/managed-data";
+      const admin = (script: string) =>
+        docker([
+          "run",
+          "--rm",
+          "--network",
+          "none",
+          "-v",
+          `${VOLUME}:/fixture`,
+          IMAGES.busybox.ref,
+          "sh",
+          "-ec",
+          script,
+        ]);
+      admin(
+        "test \"$(stat -c '%u:%a' /fixture)\" = 0:755; mkdir -m 750 /fixture/managed-data /fixture/app-files; cp /fixture/compose.yaml /fixture/db.env /fixture/app-files; chown -R 1000:1000 /fixture/managed-data /fixture/app-files",
+      );
+      const peerGroup = docker([
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "-v",
+        "/var/run/docker.sock:/var/run/docker.sock:ro",
+        IMAGES.busybox.ref,
+        "stat",
+        "-c",
+        "%g",
+        "/var/run/docker.sock",
+      ]);
+      const slot = rebuildPaths(plan, service, "private");
+      const mappedCandidate = privateRoot + "/" + posix.basename(slot.candidate);
+      const unprivileged: RemoteExec = {
+        host: "localhost",
+        async run(command, options) {
+          const script = (options?.input ?? command)
+            .replaceAll(slot.candidate, mappedCandidate)
+            .replaceAll(appDir(plan), appFolder)
+            .replaceAll(`/srv/data/${APP}`, root)
+            .replaceAll("'/srv/data'", `'${privateRoot}'`);
+          const proc = spawnSync(
+            "docker",
+            [
+              "run",
+              "--rm",
+              "-i",
+              "--network",
+              "none",
+              "--read-only",
+              "--user",
+              "1000:1000",
+              "--group-add",
+              peerGroup,
+              "--mount",
+              "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock,readonly",
+              "--mount",
+              `type=volume,source=${VOLUME},target=${root}`,
+              "--entrypoint",
+              "sh",
+              DRIVER,
+              "-c",
+              options?.input ? "sh -s" : script,
+            ],
+            {
+              input: options?.input ? script : "",
+              encoding: "utf8",
+              timeout: options?.timeoutMs ?? 120_000,
+            },
+          );
+          return {
+            exitCode: proc.status ?? 1,
+            stdout: proc.stdout ?? "",
+            stderr: proc.stderr ?? "",
+          };
+        },
+      };
+      const check = await unprivileged.run(
+        `test ! -w '${root}' && test -w '${privateRoot}' && test -w '${appFolder}'`,
+      );
+      expect(check.exitCode).toBe(0);
+      const look = await lookForRebuild(
+        unprivileged,
+        { ...target, privateCandidate: mappedCandidate },
+        (v) => v,
+      );
+      expect(look.facts?.layout).toBe("private");
+      if (!look.facts) throw new Error("Missing source.");
+      const input = {
+        plan,
+        change: { service, recorded: [], planned: ["vector"] },
+        environment: "prod",
+        facts: look.facts,
+      };
+      const hash = rebuildPlan(input).hash;
+      preparedContainers.push(`opscrew-pgrebuild-${hash.slice(0, 20)}`);
+      const before = sql(ROWS);
+      const actual = await prepareRebuild(unprivileged, input, hash);
+      expect(await preparedArchive(unprivileged, input, hash)).toBe(actual);
+      expect(sql(ROWS)).toBe(before);
+      expect(admin("stat -c '%u:%a' /fixture")).toBe("0:755");
+    },
+    HOOK_MS,
+  );
+
+  it(
     "reads the source's facts, puts it on the path, and changes nothing",
     async () => {
       const before = {

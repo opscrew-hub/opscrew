@@ -299,6 +299,13 @@ maintenance pause also gates explicit image deployments and rollback dispatches.
    pgvector database accepts traffic. The generated Compose binds the verified data directory and
    its existing `PG_VERSION` file. The successful cutover resumes the writers and deployments.
 
+If the deploy login cannot write beside the original PostgreSQL directory, the online rehearsal
+can use a private folder directly under the provisioned data root. The data root must belong to
+that login, share the source filesystem, and exclude group and other writes. The plan shows and
+binds the exact archive path. OpsCrew verifies any existing rehearsal before selecting its next step.
+On this layout, staging stops before pausing deployments because the login cannot fence the source.
+Retain the verified receipt and archive for a release supporting the administrator's cutover.
+
 Alpine and Debian can order the same text differently. A unique index can consequently fail to
 rebuild. An interruption before the replacement accepts traffic can recover the original cluster.
 After that point, recovery keeps the replacement and its new writes. Rerun the command with the

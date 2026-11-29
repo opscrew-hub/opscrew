@@ -37,6 +37,8 @@ export interface RebuildProbeTarget {
   candidate: string;
   /** The dump's file, which must not exist yet. */
   dump: string;
+  /** Optional protected app/service slot immediately under the provisioned data root. */
+  privateCandidate?: string;
 }
 
 const NAME = /^[a-z][a-z0-9-]*$/;
@@ -137,7 +139,12 @@ export function rebuildProbeScript(target: RebuildProbeTarget): string {
   if (!NAME.test(target.app) || !NAME.test(target.service)) {
     throw new Error(`Not an app or service name: ${JSON.stringify([target.app, target.service])}`);
   }
-  for (const path of [target.dataDir, target.candidate, target.dump]) {
+  for (const path of [
+    target.dataDir,
+    target.candidate,
+    target.dump,
+    ...(target.privateCandidate ? [target.privateCandidate] : []),
+  ]) {
     if (!PATH.test(path))
       throw new Error(`Not a server path OpsCrew uses: ${JSON.stringify(path)}`);
   }
@@ -155,10 +162,29 @@ export function rebuildProbeScript(target: RebuildProbeTarget): string {
     `v="$(docker exec "$id" cat ${PG17_DATA_DIR}/PG_VERSION)" || exit 3`,
     'echo "dataVersion=$v"',
     ...rebuildCatalogQueries(),
-    `f="$(df -Pk "$(dirname ${shellQuote(target.candidate)})" | awk 'NR == 2 { print $4 }')" || exit 3`,
+    `p=${shellQuote(target.candidate)}; archive=${shellQuote(target.dump)}`,
+    'parent="$(dirname "$p")"',
+    'exists() { [ -e "$1" ] || [ -L "$1" ]; }',
+    ...(target.privateCandidate
+      ? [
+          `sourceparent="$(dirname ${shellQuote(target.dataDir)})"`,
+          `slot=${shellQuote(target.privateCandidate)}`,
+          'root="$(dirname "$slot")"; state=legacy',
+          'can_allocate() { [ -d "$1" ] && [ "$(readlink -f "$1")" = "$1" ] && [ -x "$1" ] && [ -w "$1" ] && [ "$((0$(stat -c %a "$1") & 0022))" = 0 ]; }',
+          'if can_allocate "$parent"; then echo sourceParentWritable=yes; else echo sourceParentWritable=no; fi',
+          'if exists "$slot" && { exists "$p" || exists "$archive"; }; then state=conflict',
+          'elif exists "$slot" || { ! exists "$p" && ! exists "$archive" && ! can_allocate "$parent"; }; then',
+          '  state=private; p="$slot"; archive="$slot/source.dump"; parent="$root"',
+          `  if ! can_allocate "$root" || [ "$(stat -c %u "$root")" != "$(id -u)" ] || [ "$(readlink -f "$sourceparent")" != "$sourceparent" ] || [ "$(stat -c %d "$root")" != "$(stat -c %d ${shellQuote(target.dataDir)})" ]; then state=unavailable; fi`,
+          "fi",
+          'if [ "$state" = private ]; then printf "privateParent="; stat -c "%d:%i:%u:%a" "$root" || exit 3; fi',
+          'printf "layout=%s\\n" "$state"',
+        ]
+      : []),
+    'f="$(df -Pk "$parent" | awk \'NR == 2 { print $4 }\')" || exit 3',
     'echo "freeKb=$f"',
-    `if [ -e ${target.candidate} ] || [ -L ${target.candidate} ]; then echo candidate=present; else echo candidate=absent; fi`,
-    `if [ -e ${target.dump} ] || [ -L ${target.dump} ]; then echo dump=present; else echo dump=absent; fi`,
+    'if exists "$p"; then echo candidate=present; else echo candidate=absent; fi',
+    'if exists "$archive"; then echo dump=present; else echo dump=absent; fi',
   ].join("\n");
 }
 
@@ -205,6 +231,13 @@ export const RebuildFactsSchema = z.strictObject({
   publicOwner: z.string().min(1),
   sizeBytes: Count,
   freeBytes: Count,
+  sourceParentWritable: z.enum(["yes", "no"]).optional(),
+  layout: z.enum(["legacy", "private", "conflict", "unavailable"]).optional(),
+  /** Device, inode, uid and mode of the private slot's parent at planning time. */
+  privateParent: z
+    .string()
+    .regex(/^\d+:\d+:\d+:[0-7]{3,4}$/)
+    .optional(),
   candidate: Presence,
   dump: Presence,
   /** Client connections by login (`other` for any login besides the three). */
@@ -304,11 +337,15 @@ export function parseRebuildLook(service: string, stdout: string): RebuildLook {
     publicOwner: single.get("publicOwner"),
     sizeBytes: int("sizeBytes"),
     freeBytes: freeKb * 1024,
+    sourceParentWritable: single.get("sourceParentWritable"),
+    layout: single.get("layout"),
+    privateParent: single.get("privateParent"),
     candidate: single.get("candidate"),
     dump: single.get("dump"),
     clients,
   });
-  if (!parsed.success) throw unexpected(service, "its output was not what OpsCrew expects");
+  if (!parsed.success || (parsed.data.layout === "private" && !parsed.data.privateParent))
+    throw unexpected(service, "its output was not what OpsCrew expects");
   return { containers, facts: parsed.data };
 }
 

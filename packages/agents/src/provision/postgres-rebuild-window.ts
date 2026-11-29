@@ -54,6 +54,7 @@ export async function postgresWindow(
   const look = [
     "set -eu",
     `cd ${shellQuote(appDir(plan))}`,
+    `parent="$(dirname ${shellQuote(paths.source)})"; test "$(readlink -f "$parent")" = "$parent" && test -x "$parent" && test -w "$parent" || exit 74`,
     ...(previous
       ? [
           `prior=${shellQuote(`${paths.candidate}/window-${previous}`)}; test "$(cat "$prior/state")" = recovered && test "$(cat "$prior/identity")" = ${shellQuote(previous)}`,
@@ -69,6 +70,11 @@ export async function postgresWindow(
     'echo "space $free $used"',
   ].join("\n");
   const r = await remote.run("sh -s", { input: look + "\n", timeoutMs: 120000 });
+  if (r.exitCode === 74 && !r.timedOut)
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The deploy login cannot fence the original PostgreSQL source under its protected data parent. Keep the source running and use the supported host-administrator workflow before cutover.",
+    );
   if (r.timedOut || r.exitCode !== 0)
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

@@ -37,6 +37,7 @@ import {
 } from "./postgres-rebuild";
 import { PG17_DATA_DIR, parseRebuildLook, rebuildProbeScript } from "./postgres-rebuild-host";
 import { postgresRelease } from "./postgres-rebuild-release";
+import { rehearsalFailure } from "./postgres-rebuild-remote";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 
@@ -307,6 +308,43 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
     expect(command.startsWith("sh -c ")).toBe(true);
     for (const word of MUTATING) expect(command).not.toContain(word);
     expect(await readFile(generatedValuesFile(deps), "utf8")).toBe(text);
+  });
+
+  it("classifies rehearsal failure phases without relaying raw database or container output", () => {
+    for (const [marker, description] of [
+      ["dump", "dumping"],
+      ["candidate-start", "starting"],
+      ["restore", "restoring"],
+      ["verify", "roles and extensions"],
+    ]) {
+      const message = rehearsalFailure(
+        `private server diagnostic with a row\nopscrew-rehearsal:${marker}\n`,
+      );
+      expect(message).toContain(description);
+      expect(message).not.toContain("private");
+    }
+    expect(rehearsalFailure("opscrew-rehearsal:unknown")).toMatch(/did not report/);
+    expect(rehearsalFailure("opscrew-rehearsal:dump\nopscrew-rehearsal:verify")).toMatch(
+      /did not report/,
+    );
+    expect(rehearsalFailure("", true)).toContain("timed out");
+  });
+
+  it("binds a root-owned data parent's rehearsal to a private app and service namespace", async () => {
+    const plan = makePlan();
+    const legacy = await planFor(plan);
+    const rootOwned = await planFor(plan, { layout: "private", privateParent: "1:2:1000:750" });
+    expect(
+      (await planFor(plan, { layout: "private", privateParent: "1:3:1000:750" })).hash,
+    ).not.toBe(rootOwned.hash);
+    expect(rootOwned.hash).not.toBe(legacy.hash);
+    expect(rootOwned.lines.join("\n")).toContain(
+      `/srv/data/.opscrew-rebuild.${plan.app.name}.db/source.dump`,
+    );
+    await expect(planFor(plan, { layout: "conflict" })).rejects.toThrow(/both candidate locations/);
+    await expect(planFor(plan, { layout: "unavailable" })).rejects.toThrow(
+      /private rehearsal directory/,
+    );
   });
 
   it("shows the plan and refuses to rehearse without an approval gate", async () => {
@@ -795,6 +833,24 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     // This exercises multiple real Windows Git commits and pushes to a temporary bare origin.
     30_000,
   );
+
+  it("refuses unsupported staging of a verified private rehearsal before requesting a pause", async () => {
+    const plan = makePlan();
+    const s = await provisionProject(plan, keptValues({ recorded: [] }), (command) =>
+      command.includes('uid="$(id -u)"')
+        ? "7".repeat(64)
+        : lookOutput(plan, {
+            layout: "private",
+            privateParent: "1:2:1000:750",
+            candidate: "present",
+            dump: "present",
+          }),
+    );
+    await expect(runProvision(s.deps, { planOnly: true, services: s.services })).rejects.toThrow(
+      /rehearsal passed.*cannot fence/,
+    );
+    expect(s.handler.requests).toHaveLength(0);
+  });
 
   it("stops a --plan-only run at the rebuild's plan, with its hash and nothing changed", async () => {
     const plan = makePlan();

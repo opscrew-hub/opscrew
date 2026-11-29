@@ -57,6 +57,7 @@ export function cutoverScript(
     "flock -n 7 || { echo 'Another operation owns the application lock.' >&2; exit 1; }",
     `test "$(sha256sum .opscrew-postgres-release.json | cut -d ' ' -f 1)" = ${shellQuote(checkpoint.record)}`,
     `journal=${shellQuote(journal)}; work=${shellQuote(work)}; result=${shellQuote(generation)}; original=${shellQuote(paths.source)}`,
+    'parent="$(dirname "$original")"; test "$(readlink -f "$parent")" = "$parent" && test -x "$parent" && test -w "$parent" || exit 74',
     `test "$(readlink -f ${shellQuote(paths.candidate)})" = ${shellQuote(paths.candidate)}`,
     '[ ! -L "$journal" ] && [ ! -L compose.yaml ] || exit 1',
     wait,

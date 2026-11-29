@@ -32,7 +32,7 @@ export function prepareScript(input: RebuildInput, hash: string): string {
   if (![service, plan.app.name].every((name) => /^[a-z][a-z0-9-]*$/.test(name))) {
     throw new Error("Invalid PostgreSQL rebuild app or service name.");
   }
-  const paths = rebuildPaths(plan, change.service);
+  const paths = rebuildPaths(plan, change.service, facts.layout);
   const extensions = postgresExtensions(change.service);
   const load = loginsLoad({
     host: "localhost",
@@ -45,10 +45,20 @@ export function prepareScript(input: RebuildInput, hash: string): string {
   // The reader and writer both re-open the archive, which must be an actual file.
   const source = shellQuote(facts.container);
   const image = shellQuote(IMAGES.pgvector.ref);
-  const parent = paths.source.slice(0, paths.source.lastIndexOf("/"));
+  const legacy = rebuildPaths(plan, change.service);
+  const parent = paths.candidate.slice(0, paths.candidate.lastIndexOf("/"));
   return [
     "set -eu",
     "umask 077",
+    "step=source-preflight",
+    // The container ID, never a reusable name, authorizes stopping only this run's container.
+    'cid=""',
+    'on_exit() { status=$?; trap - EXIT HUP INT TERM; if [ -n "$cid" ]; then docker stop -t 30 "$cid" >/dev/null || true; fi; if [ "$status" != 0 ]; then printf "opscrew-rehearsal:%s\\n" "$step" >&2; fi; exit "$status"; }',
+    "trap on_exit EXIT",
+    "trap 'exit 129' HUP",
+    "trap 'exit 130' INT",
+    "trap 'exit 143' TERM",
+
     `cd ${shellQuote(appDir(plan))}`,
     "exec 7>.start.lock",
     "flock -n 7 || { echo 'Another deployment or snapshot owns the application lock.' >&2; exit 1; }",
@@ -59,43 +69,81 @@ export function prepareScript(input: RebuildInput, hash: string): string {
     `[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "${PG17_DATA_DIR}"}}{{.Type}}:{{.Source}}{{end}}{{end}}' "$source_id")" = ${shellQuote(`bind:${paths.source}`)} ] || exit 1`,
     `[ "$(readlink -f ${shellQuote(parent)})" = ${shellQuote(parent)} ] || { echo 'The data directory resolves elsewhere.' >&2; exit 1; }`,
     `[ -f ${shellQuote(`${service}.env`)} ] && [ ! -L ${shellQuote(`${service}.env`)} ] || exit 1`,
+    "step=storage-preflight",
     `candidate=${shellQuote(paths.candidate)}`,
     `archive=${shellQuote(paths.dump)}`,
     '[ ! -e "$candidate" ] && [ ! -L "$candidate" ] && [ ! -e "$archive" ] && [ ! -L "$archive" ] || { echo "The candidate or archive already exists. No existing copy was replaced." >&2; exit 1; }',
+    `test -w ${shellQuote(parent)} && test -x ${shellQuote(parent)} || { echo 'opscrew-rehearsal:unwritable-path' >&2; exit 1; }`,
+    ...(facts.layout === "private"
+      ? [
+          `test "$(readlink -f ${shellQuote(legacy.source)})" = ${shellQuote(legacy.source)} || exit 1`,
+          `test "$(stat -c '%d:%i:%u:%a' ${shellQuote(parent)})" = ${shellQuote(facts.privateParent ?? "invalid")} || { echo 'opscrew-rehearsal:unwritable-path' >&2; exit 1; }`,
+          `test ! -e ${shellQuote(legacy.candidate)} && test ! -L ${shellQuote(legacy.candidate)} && test ! -e ${shellQuote(legacy.dump)} && test ! -L ${shellQuote(legacy.dump)} || exit 1`,
+        ]
+      : []),
     // Pulling the targeted pinned image can fail with the source untouched.
+    "step=image-pull",
     `docker pull --quiet ${image} >/dev/null`,
+    "step=allocation",
     'mkdir -m 700 "$candidate"',
     'journal="$candidate/receipt"',
     `printf '%s\\n' ${shellQuote(hash)} "$source_id" > "$candidate/identity"`,
     `name=${shellQuote(`opscrew-pgrebuild-${hash.slice(0, 20)}`)}`,
-    // The container ID, never a reusable name, authorizes stopping only this run's container.
-    'cid=""',
-    'on_exit() { status=$?; trap - EXIT HUP INT TERM; if [ -n "$cid" ]; then docker stop -t 30 "$cid" >/dev/null || true; fi; exit "$status"; }',
-    "trap on_exit EXIT",
-    "trap 'exit 129' HUP",
-    "trap 'exit 130' INT",
-    "trap 'exit 143' TERM",
     'printf "%s\\n" preparing > "$journal"',
     // noclobber keeps paths another program placed here, including a dangling symlink.
+    "step=dump",
     '(set -C; docker exec "$source_id" pg_dump -U app -d app -Fc > "$archive")',
+    "step=archive-check",
     'test -s "$archive"',
     'sync -f "$archive"',
     'docker exec -i "$source_id" pg_restore --list < "$archive" > /dev/null',
     'checksum="$(sha256sum "$archive" | cut -d " " -f 1)"',
     'printf "%s\\n" "$checksum" > "$candidate/archive.sha256"',
+    "step=candidate-create",
     'mkdir -m 700 "$candidate/data"',
     `cid="$(docker create --name "$name" --label ${shellQuote(`dev.opscrew.postgres-rebuild=${hash}`)} --network none --restart no --env-file ${shellQuote(`${service}.env`)} --mount "type=bind,source=$candidate/data,target=${PG17_DATA_DIR}" --mount "type=bind,source=$archive,target=${ARCHIVE},readonly" ${image})"`,
     'printf "%s\\n" "$cid" > "$candidate/container"',
+    "step=candidate-start",
     'docker start "$cid" >/dev/null',
     'tries=0; until docker exec "$cid" pg_isready -q -h 127.0.0.1 -U app -d app; do tries=$((tries + 1)); [ "$tries" -lt 120 ] || { echo "The candidate did not start." >&2; exit 1; }; sleep 1; done',
+    "step=restore",
     `docker exec "$cid" sh -c ${shellQuote(`export PGPASSWORD="$POSTGRES_PASSWORD" && ${load}`)} >/dev/null 2>&1 || { echo 'The isolated candidate could not restore the archive.' >&2; exit 1; }`,
+    "step=verify",
     `docker exec "$cid" sh -c ${shellQuote(verify)} >/dev/null 2>&1 || { echo 'The restored extension or login checks failed.' >&2; exit 1; }`,
+    "step=receipt",
     'test "$checksum" = "$(sha256sum "$archive" | cut -d " " -f 1)"',
     'docker stop -t 30 "$cid" >/dev/null',
     'cid=""',
     'printf "%s\\n" prepared > "$candidate/receipt.next"; mv "$candidate/receipt.next" "$journal"; sync -f "$candidate"',
     `printf 'prepared %s %s\\n' ${shellQuote(hash)} "$checksum"`,
   ].join("\n");
+}
+
+const steps = {
+  "source-preflight": "verifying the deployment lock and source container",
+  "storage-preflight": "checking whether the candidate and archive paths are available",
+  "image-pull": "pulling the pinned pgvector image",
+  allocation: "creating the private candidate directory and identity record",
+  dump: "dumping the live database",
+  "archive-check": "validating the logical archive",
+  "candidate-create": "creating the isolated PostgreSQL container",
+  "candidate-start": "starting the isolated PostgreSQL container",
+  restore: "restoring the archive into the isolated candidate",
+  verify: "checking the restored roles and extensions",
+  receipt: "verifying the final checksum and recording the receipt",
+} as const;
+
+/** Show only markers generated by the rehearsal shell. Docker and PostgreSQL errors can contain data. */
+export function rehearsalFailure(stderr: string, timedOut?: boolean): string {
+  const lines = new Set(stderr.split(/\r?\n/));
+  if (lines.has("opscrew-rehearsal:unwritable-path"))
+    return "The deploy login cannot write to the approved rehearsal folder's parent. Verify its owner and permissions, then generate a fresh plan.";
+  const phases = Object.entries(steps).filter(([key]) => lines.has(`opscrew-rehearsal:${key}`));
+  if (phases.length === 1)
+    return `The isolated PostgreSQL rehearsal stopped while ${phases[0]![1]}.`;
+  return timedOut
+    ? "The isolated PostgreSQL rehearsal timed out before reporting a verified receipt."
+    : "The isolated PostgreSQL rehearsal did not report a verified archive.";
 }
 
 export async function prepareRebuild(
@@ -111,9 +159,9 @@ export async function prepareRebuild(
   if (result.timedOut || result.exitCode !== 0 || match?.[1] !== hash || !match[2]) {
     throw new OpsCrewError(
       "COMMAND_FAILED",
-      "The isolated PostgreSQL rehearsal did not report a verified archive. The source still serves the app.",
+      `${rehearsalFailure(result.stderr, result.timedOut)} The source still serves the app.`,
       {
-        hint: `Inspect the candidate receipt in ${rebuildPaths(input.plan, input.change.service).candidate} on the server. Keep the source volume with its original image.`,
+        hint: `Inspect the candidate receipt in ${rebuildPaths(input.plan, input.change.service, input.facts.layout).candidate} on the server. Generate a fresh read-only plan to check the slot. Retain existing artifacts and keep the source volume with its original image.`,
       },
     );
   }
@@ -126,7 +174,7 @@ export async function preparedArchive(
   input: RebuildInput,
   hash: string,
 ): Promise<string> {
-  const paths = rebuildPaths(input.plan, input.change.service);
+  const paths = rebuildPaths(input.plan, input.change.service, input.facts.layout);
   const source = input.facts.container;
   if (!HEX.test(hash) || !HEX.test(source)) throw new Error("Invalid PostgreSQL rebuild identity.");
   const script = [

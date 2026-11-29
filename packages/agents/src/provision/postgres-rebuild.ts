@@ -72,8 +72,17 @@ export interface RebuildPaths {
  * server), a new folder beside it for the candidate, and the dump beside both, on the same file
  * system. None of them depends on the plan's hash, which binds them.
  */
-export function rebuildPaths(plan: DeployPlan, service: Pick<PlanService, "name">): RebuildPaths {
+export function rebuildPaths(
+  plan: DeployPlan,
+  service: Pick<PlanService, "name">,
+  layout?: RebuildFacts["layout"],
+): RebuildPaths {
   const root = `/srv/data/${plan.app.name}`;
+  if (layout === "private") {
+    // Plan-validated names contain no dots. The separator makes app/service pairs unambiguous.
+    const candidate = `/srv/data/.opscrew-rebuild.${plan.app.name}.${service.name}`;
+    return { source: `${root}/${service.name}`, candidate, dump: `${candidate}/source.dump` };
+  }
   return {
     source: `${root}/${service.name}`,
     candidate: `${root}/${service.name}.pgvector-17`,
@@ -170,6 +179,14 @@ export function factRefusals(look: RebuildLook, expect: RebuildExpectations): st
     ];
   }
   const reasons: string[] = [];
+  if (facts.layout === "conflict")
+    reasons.push(
+      "both candidate locations have artifacts; preserve them and verify their identities before continuing",
+    );
+  if (facts.layout === "unavailable")
+    reasons.push(
+      "the deploy login cannot safely create a private rehearsal directory on the source filesystem; verify the provisioned data root is owned and writable by that login and has no group or other write access",
+    );
   const pinned = pinDigest(IMAGES.postgres.ref);
   if (!facts.digests.some((digest) => digest.endsWith(`@${pinned}`))) {
     reasons.push(
@@ -324,6 +341,11 @@ function planLines(input: RebuildInput, paths: RebuildPaths): string[] {
     `  Acquire the deployment lock, check the source container and image, write the custom-format pg_dump to ${paths.dump} (mode 0600), check the archive with pg_restore --list and SHA-256.`,
     `  Start the pinned target image isolated from all networks with bind-mounted data inside ${paths.candidate}/data. Load the regular archive file with the separate-login restore and verify the requested extensions and roles.`,
     `  Stop the candidate. Its protected receipt in ${paths.candidate} binds it to this plan, the source container, and the archive checksum. Existing backup or candidate paths are never overwritten.`,
+    ...(facts.layout === "private"
+      ? [
+          "The deploy login uses its own private rehearsal folder. Staging requires separate host-administrator support to fence the original source. This rehearsal leaves deployments and production writers running.",
+        ]
+      : []),
     "Stage 2, activate: a separate production cutover requires an approved final fresh backup under write fencing. A rehearsal never promotes its snapshot.",
     `Risk: musl's ${SOURCE_LOCALE} sorts text by code point and glibc's by language rules, so ORDER BY on text can return another order on the candidate; unique indexes are built again during the load and stop it on a conflict.`,
     `Recovery: the source in ${paths.source} continues serving throughout the rehearsal. Keep the verified archive and source volume. Once a future cutover accepts writes, remounting the old volume loses those writes.`,
@@ -339,7 +361,7 @@ function planLines(input: RebuildInput, paths: RebuildPaths): string[] {
  */
 export function rebuildHashInput(input: RebuildInput, lines: readonly string[]): unknown {
   const { plan, change, facts } = input;
-  const paths = rebuildPaths(plan, change.service);
+  const paths = rebuildPaths(plan, change.service, facts.layout);
   return {
     kind: "postgres-extension-rebuild",
     version: REBUILD_PLAN_VERSION,
@@ -369,6 +391,7 @@ export function rebuildHashInput(input: RebuildInput, lines: readonly string[]):
       image: IMAGES.pgvector.ref,
       extensions: [...change.planned].sort(),
       folder: paths.candidate,
+      ...(facts.layout === "private" ? { parent: facts.privateParent } : {}),
       dump: paths.dump,
     },
     writers: writersOf(plan),
@@ -379,7 +402,7 @@ export function rebuildHashInput(input: RebuildInput, lines: readonly string[]):
 /** The rebuild's production plan for `input`, its hash, estimates and alternatives. */
 export function rebuildPlan(input: RebuildInput): PostgresRebuild {
   const { facts } = input;
-  const paths = rebuildPaths(input.plan, input.change.service);
+  const paths = rebuildPaths(input.plan, input.change.service, facts.layout);
   const lines = planLines(input, paths);
   const clients = Object.entries(facts.clients)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -453,6 +476,7 @@ export async function postgresRebuildStep(
         dataDir: paths.source,
         candidate: paths.candidate,
         dump: paths.dump,
+        privateCandidate: rebuildPaths(plan, change.service, "private").candidate,
       },
       context.redact,
     );
@@ -482,6 +506,15 @@ export async function postgresRebuildStep(
     context.reporter.info(
       `The previous rehearsal for ${name} is intact. Verified archive SHA-256: ${rebuild.preparedChecksum}. The source still serves the app.`,
     );
+    if (input.facts.layout === "private" || input.facts.sourceParentWritable === "no") {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "The online PostgreSQL rehearsal passed. Staging is unavailable because this deploy login cannot fence the original source under its protected data parent.",
+        {
+          hint: "Keep the verified rehearsal and its receipt. Production and deployments are still running. Resume using a release with a supported host-administrator fence for this data parent.",
+        },
+      );
+    }
     if (context.stage !== undefined) return context.stage(input, rebuild, remote);
     return rebuild;
   }
