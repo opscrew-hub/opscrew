@@ -58,6 +58,7 @@ export {
 } from "./plan-apply";
 export { maskBySensitivity, maskSensitivePlanJson, SENSITIVE_VALUE } from "./plan-json";
 export { REGISTRY_TOKEN_VAR, REPOSITORY_TOKEN_VAR, stackPlanFile } from "./portainer";
+export { isPostgresRehearsalRequest } from "./postgres-rebuild-execute";
 export {
   chooseDeployBranch,
   DEPLOY_SETUP_BRANCH,

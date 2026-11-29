@@ -1,0 +1,781 @@
+/**
+ * The rebuild of an existing PostgreSQL onto the pgvector image (045, T4508): eligibility, the
+ * read-only look's parsing, the production plan and its hash, through `postgresExtensionsStep`
+ * (provision's real entry point) and `runProvision`, with a fake server shell.
+ */
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
+import { findExecutable, sha256Hex } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
+import { IMAGES, runtimeDir, serverDeployCondition } from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema, type PostgresExtension } from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it } from "vitest";
+import { parse, stringify } from "yaml";
+import { generatedValuesFile } from "../shared/app-secrets";
+import {
+  createProject,
+  createTestPhaseDeps,
+  FakeGitHub,
+  MemoryReporter,
+  projectRunner,
+  ScriptedApprovalHandler,
+  testPlan,
+} from "../testing";
+import { postgresExtensionsStep } from "./postgres-extensions";
+import {
+  factRefusals,
+  pinDigest,
+  type RebuildContext,
+  rebuildPaths,
+  rebuildRefusals,
+} from "./postgres-rebuild";
+import { PG17_DATA_DIR, parseRebuildLook, rebuildProbeScript } from "./postgres-rebuild-host";
+import { postgresRelease } from "./postgres-rebuild-release";
+import { runProvision } from "./run";
+import type { ProvisionServices } from "./types";
+
+const MIB = 1024 * 1024;
+const CONTAINER = "a".repeat(64);
+const IMAGE_ID = `sha256:${"b".repeat(64)}`;
+
+function makePlan(
+  o: {
+    extensions?: readonly PostgresExtension[];
+    logins?: boolean;
+    version?: string;
+    pooler?: boolean;
+  } = {},
+): DeployPlan {
+  const base = testPlan({ deployed: true });
+  return DeployPlanSchema.parse({
+    ...base,
+    services: base.services.map((service) =>
+      service.kind === "postgres"
+        ? {
+            ...service,
+            version: o.version ?? "17",
+            options: {
+              ...(o.logins === false ? {} : { logins: "separate" }),
+              extensions: [...(o.extensions ?? ["vector"])],
+              ...(o.pooler === true ? { pooler: "pgbouncer" } : {}),
+            },
+          }
+        : service,
+    ),
+  });
+}
+
+/** This environment's generated values after 047's switch, and with `recorded` extensions. */
+function keptValues(o: { owner?: boolean; recorded?: string[] } = {}) {
+  return {
+    dbPassword: fakeSecret("generic-password", "db"),
+    ...(o.owner === false
+      ? {}
+      : {
+          services: {
+            db: {
+              "owner-password": fakeSecret("generic-password", "owner"),
+              "runtime-password": fakeSecret("generic-password", "runtime"),
+            },
+          },
+        }),
+    ...(o.recorded === undefined ? {} : { postgresExtensions: { db: o.recorded } }),
+  };
+}
+
+type LookValue = string | readonly string[];
+
+/** What the look prints on a server on the rebuild's path, with `over` replacing keys. */
+function lookOutput(plan: DeployPlan, over: Record<string, LookValue | undefined> = {}): string {
+  const base: Record<string, LookValue> = {
+    containers: "1",
+    container: CONTAINER,
+    image: IMAGE_ID,
+    digest: [`postgres@${pinDigest(IMAGES.postgres.ref)}`],
+    arch: "amd64",
+    mount: [`bind /srv/data/${plan.app.name}/db ${PG17_DATA_DIR}`],
+    dataVersion: "17",
+    serverVersionNum: "170006",
+    locale: "UTF8|en_US.utf8|en_US.utf8|c|",
+    role: ["app", "app_owner", "app_runtime"],
+    otherRoles: "0",
+    otherDatabases: "0",
+    postgresObjects: "0",
+    templateObjects: "0",
+    roleSettings: "0",
+    tablespaces: "0",
+    slots: "0",
+    senders: "0",
+    prepared: "0",
+    subscriptions: "0",
+    sizeBytes: String(300 * MIB),
+    databaseOwner: "app_owner",
+    client: ["app_runtime", "app_runtime"],
+    extension: ["plpgsql"],
+    eventTriggers: "0",
+    publications: "0",
+    publicOwner: "app_owner",
+    freeKb: String(20 * 1024 * 1024),
+    candidate: "absent",
+    dump: "absent",
+  };
+  const merged: Record<string, LookValue> = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    if (value === undefined) delete merged[key];
+    else merged[key] = value;
+  }
+  return Object.entries(merged)
+    .flatMap(([key, value]) =>
+      typeof value === "string" ? [`${key}=${value}`] : value.map((v) => `${key}=${v}`),
+    )
+    .join("\n");
+}
+
+/** A fake shell on the app's server that answers every command with `stdout`, recording them. */
+function fakeRemote(stdout: (command: string) => string, exit = 0, stderr = "") {
+  const commands: string[] = [];
+  const remote: RemoteExec = {
+    host: "203.0.113.10",
+    run: async (command, options) => {
+      command = options?.input ?? command;
+      commands.push(command);
+      return { exitCode: exit, stdout: stdout(command), stderr };
+    },
+  };
+  return { remote, commands };
+}
+
+function rebuildContext(
+  remote: RemoteExec,
+  o: { planOnly?: boolean; environment?: string } = {},
+): RebuildContext & { reporter: MemoryReporter } {
+  return {
+    planOnly: o.planOnly ?? true,
+    environment: o.environment ?? "prod",
+    remote: async () => remote,
+    reporter: new MemoryReporter(),
+    redact: (text) => text,
+    command: "opscrew provision",
+  };
+}
+
+const roots: string[] = [];
+
+afterEach(async () => {
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+async function depsWith(kept: object) {
+  const deps = await createTestPhaseDeps();
+  roots.push(deps.paths.root);
+  await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
+  const text = `${JSON.stringify(kept)}\n`;
+  await writeFile(generatedValuesFile(deps), text);
+  return { deps, text };
+}
+
+/** Has data: `neverRan` finds none of the services empty. */
+const HAS_DATA = { neverRan: async () => [] as string[] };
+
+/** Words no part of the look may hold: it starts, stops, writes and changes nothing. */
+const MUTATING = [
+  "docker run",
+  "docker compose",
+  "docker stop",
+  "docker start",
+  "docker rm",
+  "docker create",
+  "rm -",
+  "mkdir",
+  "pg_dump",
+  "pg_restore",
+  "DROP ",
+  "CREATE ",
+  "ALTER ",
+  "INSERT ",
+  "UPDATE ",
+  "DELETE ",
+  "TRUNCATE",
+  "GRANT ",
+  "REVOKE ",
+  "PGPASSWORD",
+  "Config.Env",
+];
+
+async function planFor(
+  plan: DeployPlan,
+  over: Record<string, LookValue | undefined> = {},
+  o: { environment?: string; recorded?: string[] } = {},
+) {
+  const { deps } = await depsWith(keptValues({ recorded: o.recorded ?? [] }));
+  const { remote } = fakeRemote(() => lookOutput(plan, over));
+  const rebuild = await postgresExtensionsStep(deps, plan, {
+    command: "opscrew provision",
+    snapshot: HAS_DATA,
+    rebuild: rebuildContext(remote, { environment: o.environment ?? "prod" }),
+  });
+  if (rebuild === undefined) throw new Error("No rebuild plan.");
+  return rebuild;
+}
+
+describe("the PostgreSQL rebuild's plan (T4508)", () => {
+  it("holds manual image and rollback dispatches and rejects redistributing a migrated volume", () => {
+    const plan = makePlan();
+    const condition = serverDeployCondition(plan);
+    expect(condition).toContain("((inputs.rollback || inputs.digest) && fromJSON(");
+    expect(condition).toContain(".reason != 'postgres-rebuild'");
+    const deployment = { ...plan.deployment, postgresDataGenerations: { db: "a".repeat(64) } };
+    const checked = DeployPlanSchema.safeParse({
+      ...plan,
+      deployment,
+      move: { service: "db", from: "app", to: "data", step: "started", copy: "dump" },
+    });
+    expect(checked.success).toBe(false);
+    if (!checked.success)
+      expect(
+        checked.error.issues.some(
+          (issue) => issue.path.join(".") === "deployment.postgresDataGenerations.db",
+        ),
+      ).toBe(true);
+  });
+  it("stages only the checked-in PostgreSQL image and mounts, and binds them and the commit to a separate approval", () => {
+    const plan = makePlan();
+    const app = { image: "example/app", labels: { example: "retained" } };
+    const db = {
+      image: IMAGES.postgres.ref,
+      volumes: [`/srv/data/${plan.app.name}/db:${PG17_DATA_DIR}`],
+      env_file: ["db.env"],
+    };
+    const old = stringify({ name: plan.app.name, services: { app, db } });
+    const rehearsal = "a1".repeat(32),
+      archive = "b2".repeat(32),
+      commit = "c3".repeat(20);
+    const stage = postgresRelease(plan, "db", rehearsal, archive, commit, old);
+    const target = parse(stage.compose.text);
+    expect(target.services.app).toEqual(app);
+    expect(target.services.db.env_file).toEqual(db.env_file);
+    expect(target.services.db.image).toBe(IMAGES.pgvector.ref);
+    expect(target.services.db.volumes[0].bind.create_host_path).toBe(false);
+    expect(parse(stage.plan.text).deployment.postgresDataGenerations).toEqual({ db: rehearsal });
+    expect(postgresRelease(plan, "db", rehearsal, archive, "d4".repeat(20), old).hash).not.toBe(
+      stage.hash,
+    );
+    expect(() =>
+      postgresRelease(
+        plan,
+        "db",
+        rehearsal,
+        archive,
+        commit,
+        old.replace("/srv/data/", "/another/"),
+      ),
+    ).toThrow();
+  });
+  it("shows the plan with --plan-only after one read-only look, and changes nothing", async () => {
+    const plan = makePlan();
+    const { deps, text } = await depsWith(keptValues({ recorded: [] }));
+    const { remote, commands } = fakeRemote(() => lookOutput(plan));
+    const context = rebuildContext(remote);
+    const rebuild = await postgresExtensionsStep(deps, plan, {
+      command: "opscrew provision",
+      snapshot: HAS_DATA,
+      rebuild: context,
+    });
+    expect(rebuild?.hash).toMatch(/^[0-9a-f]{64}$/);
+    const shown = context.reporter.text();
+    const paths = rebuildPaths(plan, { name: "db" });
+    expect(shown).toContain(`Rebuild hash: ${rebuild?.hash}`);
+    expect(shown).toContain(pinDigest(IMAGES.pgvector.ref));
+    expect(shown).toContain(pinDigest(IMAGES.postgres.ref));
+    expect(shown).toContain(paths.candidate);
+    expect(shown).toContain(paths.dump);
+    expect(shown).toContain(CONTAINER.slice(0, 12));
+    expect(shown).toMatch(/remounting the old volume loses those writes/);
+    expect(shown).toMatch(/Cost:/);
+    expect(shown).toMatch(/online rehearsal takes about 11 minutes/);
+    expect(shown).toMatch(/put its `extensions` back to none/);
+    expect(shown).not.toContain(fakeSecret("generic-password", "owner"));
+    // One look, and nothing in it changes anything.
+    expect(commands).toHaveLength(1);
+    const [command = ""] = commands;
+    expect(command.startsWith("sh -c ")).toBe(true);
+    for (const word of MUTATING) expect(command).not.toContain(word);
+    expect(await readFile(generatedValuesFile(deps), "utf8")).toBe(text);
+  });
+
+  it("shows the plan and refuses to rehearse without an approval gate", async () => {
+    const plan = makePlan();
+    const { deps, text } = await depsWith(keptValues({ recorded: [] }));
+    const { remote, commands } = fakeRemote(() => lookOutput(plan));
+    const context = rebuildContext(remote, { planOnly: false });
+    const run = postgresExtensionsStep(deps, plan, {
+      command: "opscrew provision",
+      snapshot: HAS_DATA,
+      rebuild: context,
+    });
+    await expect(run).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    await expect(run).rejects.toThrow(/requires approval.*Nothing was changed/);
+    expect(context.reporter.text()).toMatch(/Rebuild hash: [0-9a-f]{64}/);
+    expect(commands).toHaveLength(1);
+    expect(await readFile(generatedValuesFile(deps), "utf8")).toBe(text);
+  });
+
+  it("binds the hash to every safety-critical fact and leaves volatile measurements out", async () => {
+    const plan = makePlan();
+    const hash = (await planFor(plan)).hash;
+    expect((await planFor(plan)).hash).toBe(hash);
+    // Measured again before any change, so not bound.
+    for (const over of [
+      { sizeBytes: String(900 * MIB) },
+      { freeKb: String(40 * 1024 * 1024) },
+      { client: ["app_runtime", "other"] },
+      { client: undefined },
+      { serverVersionNum: "170007" },
+    ]) {
+      expect((await planFor(plan, over)).hash).toBe(hash);
+    }
+    // Each identity or value the rebuild depends on changes it.
+    for (const over of [
+      { container: "c".repeat(64) },
+      { image: `sha256:${"d".repeat(64)}` },
+      { arch: "arm64" },
+      { locale: "UTF8|en_US.utf8|en_US.utf8|c|1.2" },
+    ]) {
+      expect((await planFor(plan, over)).hash).not.toBe(hash);
+    }
+    expect((await planFor(plan, {}, { environment: "staging" })).hash).not.toBe(hash);
+    expect((await planFor(makePlan({ extensions: ["vector", "pg_trgm"] }))).hash).not.toBe(hash);
+    // A contrib extension the database had before, kept, is part of the source.
+    const withTrgm = makePlan({ extensions: ["vector", "pg_trgm"] });
+    const kept = await planFor(
+      withTrgm,
+      { extension: ["pg_trgm", "plpgsql"] },
+      { recorded: ["pg_trgm"] },
+    );
+    expect(kept.hash).not.toBe((await planFor(withTrgm)).hash);
+  });
+
+  it.each([
+    [{ containers: "0" }, /0 containers of db run/],
+    [{ containers: "2" }, /2 containers of db run/],
+    [{ digest: [`postgres@sha256:${"e".repeat(64)}`] }, /doesn't run OpsCrew's pinned/],
+    [{ mount: [`volume db_data ${PG17_DATA_DIR}`] }, /isn't the folder .* bind-mounted/],
+    [{ mount: [`bind /srv/data/other/db ${PG17_DATA_DIR}`] }, /isn't the folder/],
+    [{ dataVersion: "16" }, /not 17/],
+    [{ locale: "UTF8|C|C|c|" }, /locale is C\/C/],
+    [{ locale: "UTF8|en-US|en-US|i|153.120" }, /provider i/],
+    [{ role: ["app", "app_owner"] }, /lacks some of the logins/],
+    [{ otherRoles: "1" }, /1 other logins or roles/],
+    [{ otherDatabases: "1" }, /1 other databases/],
+    [{ tablespaces: "1" }, /tablespaces/],
+    [{ slots: "1" }, /replication slots/],
+    [{ prepared: "2" }, /2 prepared transactions/],
+    [{ subscriptions: "1" }, /subscriptions/],
+    [{ publications: "1" }, /publications/],
+    [{ eventTriggers: "1" }, /event triggers/],
+    [{ databaseOwner: "app" }, /isn't owned by app_owner/],
+    [{ extension: ["hstore", "plpgsql"] }, /extensions OpsCrew didn't record \(hstore\)/],
+    [{ candidate: "present" }, /candidate's folder exists/],
+    [{ dump: "present" }, /dump exists/],
+    [{ freeKb: String(1024 * 1024) }, /1\.0 GiB free/],
+  ] as const)("refuses facts off the path (%o) with nothing changed", async (over, reason) => {
+    const plan = makePlan();
+    const { deps, text } = await depsWith(keptValues({ recorded: [] }));
+    const { remote } = fakeRemote(() => lookOutput(plan, over));
+    const context = rebuildContext(remote);
+    const run = postgresExtensionsStep(deps, plan, {
+      command: "opscrew provision",
+      snapshot: HAS_DATA,
+      rebuild: context,
+    });
+    await expect(run).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(run).rejects.toThrow(reason);
+    await expect(run).rejects.toThrow(/Nothing was changed/);
+    expect(context.reporter.text()).not.toContain("Rebuild hash");
+    expect(await readFile(generatedValuesFile(deps), "utf8")).toBe(text);
+  });
+
+  it("keeps the refusal, without a look, for a change off the path", async () => {
+    const cases: [DeployPlan, object, RegExp][] = [
+      // 047's switch isn't done: the owner's password isn't kept.
+      [makePlan(), keptValues({ owner: false, recorded: [] }), /separate logins yet/],
+      [makePlan({ version: "16" }), keptValues({ recorded: [] }), /PostgreSQL 16/],
+      [makePlan({ pooler: true }), keptValues({ recorded: [] }), /PgBouncer/],
+      [makePlan({ extensions: ["pg_trgm"] }), keptValues({ recorded: [] }), /^((?!rebuild).)*$/s],
+      // Already on the pgvector image.
+      [
+        makePlan({ extensions: ["vector", "pg_trgm"] }),
+        keptValues({ recorded: ["vector"] }),
+        /doesn't run the stock PostgreSQL image/,
+      ],
+      [
+        makePlan({ extensions: ["vector"] }),
+        keptValues({ recorded: ["pg_trgm"] }),
+        /removes pg_trgm/,
+      ],
+    ];
+    for (const [plan, kept, hint] of cases) {
+      const { deps, text } = await depsWith(kept);
+      const { remote, commands } = fakeRemote(() => lookOutput(plan));
+      const run = postgresExtensionsStep(deps, plan, {
+        command: "opscrew provision",
+        snapshot: HAS_DATA,
+        rebuild: rebuildContext(remote),
+      });
+      await expect(run).rejects.toThrow(
+        /db already has data.*can't add or remove extensions.*keep `extensions` as it was/i,
+      );
+      await expect(run).rejects.toSatisfy((error: { hint?: string }) =>
+        hint.test(error.hint ?? ""),
+      );
+      expect(commands).toEqual([]);
+      expect(await readFile(generatedValuesFile(deps), "utf8")).toBe(text);
+    }
+  });
+
+  it("names every reason a plan is off the path", () => {
+    const plan = makePlan({ version: "16", pooler: true });
+    const service = plan.services.find((s) => s.kind === "postgres");
+    if (service === undefined) throw new Error("No PostgreSQL in the test plan.");
+    // Only the target's provider matters here.
+    const portainer = {
+      ...plan,
+      target: { ...plan.target, provider: "portainer" },
+    } as unknown as DeployPlan;
+    const reasons = rebuildRefusals(
+      portainer,
+      { service, recorded: ["hstore"], planned: ["vector"] },
+      { ownerKept: false, others: 1 },
+    );
+    expect(reasons.join("\n")).toMatch(/runs on portainer/);
+    expect(reasons.join("\n")).toMatch(/other databases' extensions change/);
+    expect(reasons.join("\n")).toMatch(/PostgreSQL 16/);
+    expect(reasons.join("\n")).toMatch(/separate logins yet/);
+    expect(reasons.join("\n")).toMatch(/PgBouncer/);
+    expect(reasons.join("\n")).toMatch(/removes hstore/);
+    const on = makePlan();
+    const onService = on.services.find((s) => s.kind === "postgres");
+    if (onService === undefined) throw new Error("No PostgreSQL in the test plan.");
+    const change = { service: onService, recorded: [], planned: ["vector"] };
+    expect(rebuildRefusals(on, change, { ownerKept: true, others: 0 })).toEqual([]);
+    expect(rebuildRefusals(on, change, { ownerKept: false, others: 0 })).toHaveLength(1);
+  });
+
+  it("reads the look's output strictly and never quotes it", () => {
+    const plan = makePlan();
+    expect(parseRebuildLook("db", "containers=0\n")).toEqual({ containers: 0 });
+    const look = parseRebuildLook("db", lookOutput(plan));
+    expect(look.facts?.clients).toEqual({ app_runtime: 2 });
+    expect(look.facts?.freeBytes).toBe(20 * 1024 * 1024 * 1024);
+    expect(
+      factRefusals(look, {
+        service: "db",
+        source: rebuildPaths(plan, { name: "db" }).source,
+        recorded: [],
+      }),
+    ).toEqual([]);
+    for (const bad of [
+      "no equals sign",
+      `${lookOutput(plan)}\ncontainer=${CONTAINER}`,
+      lookOutput(plan, { container: "not-an-id" }),
+      lookOutput(plan, { sizeBytes: "-1" }),
+      lookOutput(plan, { candidate: undefined }),
+      lookOutput(plan, { mount: [`bind /srv/data/with space/db ${PG17_DATA_DIR}`] }),
+    ]) {
+      expect(() => parseRebuildLook("db", bad)).toThrow(/not what OpsCrew expects/);
+      try {
+        parseRebuildLook("db", bad);
+      } catch (error) {
+        expect(String(error)).not.toContain("no equals sign");
+      }
+    }
+  });
+
+  it("reports a failed look without lines that can quote data", async () => {
+    const plan = makePlan();
+    const { deps } = await depsWith(keptValues({ recorded: [] }));
+    const { remote } = fakeRemote(
+      () => "",
+      3,
+      "psql: error: something failed\nDETAIL:  Key (email)=(someone@example.com) exists.\n",
+    );
+    const run = postgresExtensionsStep(deps, plan, {
+      command: "opscrew provision",
+      snapshot: HAS_DATA,
+      rebuild: rebuildContext(remote),
+    });
+    await expect(run).rejects.toMatchObject({ code: "COMMAND_FAILED" });
+    await expect(run).rejects.toThrow(/psql: error: something failed.*Nothing was changed/s);
+    await expect(run).rejects.not.toThrow(/someone@example\.com/);
+  });
+
+  it("refuses names and paths it doesn't write before anything runs", () => {
+    const target = {
+      app: "shop",
+      service: "db",
+      dataDir: "/srv/data/shop/db",
+      candidate: "/srv/data/shop/db.pgvector-17",
+      dump: "/srv/data/shop/.opscrew-rebuild-db.dump",
+    };
+    expect(rebuildProbeScript(target)).toContain("com.docker.compose.service=db");
+    expect(() => rebuildProbeScript({ ...target, app: "shop; rm -rf /" })).toThrow();
+    expect(() => rebuildProbeScript({ ...target, candidate: "/srv/$(id)" })).toThrow();
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild (T4508)", () => {
+  async function provisionProject(
+    plan: DeployPlan,
+    kept: object,
+    output: (command: string) => string,
+    approve = true,
+  ) {
+    const created = await createProject(plan);
+    await created.git(created.root, "add", "opscrew/plan.yaml");
+    await created.git(created.root, "commit", "-q", "-m", "plan");
+    const handler = new ScriptedApprovalHandler((request) => ({
+      approved: approve,
+      ...(approve && request.confirmPhrase ? { confirmation: request.confirmPhrase } : {}),
+    }));
+    const deps = await createTestPhaseDeps({
+      root: created.root,
+      env: { ...process.env, OPSCREW_HOME: join(created.root, ".home-opscrew") },
+      runner: projectRunner(),
+      approvalHandler: handler,
+    });
+    await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
+    const keptText = `${JSON.stringify(kept)}\n`;
+    await writeFile(generatedValuesFile(deps), keptText);
+    const github = new FakeGitHub();
+    const shell = fakeRemote(output);
+    let snapshots = 0;
+    const services: ProvisionServices = {
+      github,
+      postgresRebuildRemote: async () => shell.remote,
+      snapshot: {
+        neverRan: async () => [],
+        take: async () => {
+          snapshots++;
+        },
+      },
+    };
+    return {
+      created,
+      deps,
+      handler,
+      github,
+      services,
+      keptText,
+      shell,
+      snapshots: () => snapshots,
+    };
+  }
+
+  it.each(["reconcile", "cancel", "concurrent rotation"])(
+    "stages the release, waits for its actual Git commit and can %s from the server checkpoint",
+    async (mode) => {
+      const plan = makePlan();
+      const checksum = "b".repeat(64),
+        appId = "c".repeat(64);
+      const composePath = `${runtimeDir(plan)}/compose.yaml`,
+        planPath = "opscrew/plan.yaml";
+      const source = stringify({
+        name: plan.app.name,
+        services: {
+          db: {
+            image: IMAGES.postgres.ref,
+            volumes: [`/srv/data/${plan.app.name}/db:${PG17_DATA_DIR}`],
+          },
+          app: { image: "example/app" },
+        },
+      });
+      const workflow = stringify({ jobs: { deploy: { if: serverDeployCondition(plan) } } });
+      let activation = "",
+        hostRecord = "absent",
+        afterRecovery = false;
+      const s = await provisionProject(plan, keptValues({ recorded: [] }), (cmd) => {
+        if (cmd.includes("p=.opscrew-postgres-release.json") && cmd.includes("else echo absent"))
+          return hostRecord;
+        if (cmd.includes("p=.opscrew-postgres-release.json") && cmd.includes("actual=absent")) {
+          const data = cmd.match(/printf %s '?([a-zA-Z0-9+/=]+)'? \| base64 -d/);
+          hostRecord = data?.[1] ? Buffer.from(data[1], "base64").toString("utf8") : "absent";
+          return hostRecord === "absent" ? "absent" : sha256Hex(hostRecord);
+        }
+        if (cmd.includes("on_exit()") && cmd.includes("advance forward"))
+          return afterRecovery ? `window ${activation} live` : "simulated connection loss";
+        if (cmd.includes('echo "space $free $used"'))
+          return `app ${appId} unless-stopped 0\ndb ${CONTAINER} unless-stopped 0\nspace 15000000 10000`;
+        if (cmd.includes('cat "$p/receipt"')) return checksum;
+        if (cmd.startsWith("sha256sum ")) return sha256Hex(source);
+        return lookOutput(plan, { candidate: "present", dump: "present" });
+      });
+      const { root, git } = s.created;
+      const commit = async () => {
+        await git(root, "add", "--", composePath, planPath, plan.cicd.workflowPath);
+        await git(root, "commit", "-qm", "fixture release");
+        await git(root, "push", "-q", "origin", "main");
+        return git(root, "rev-parse", "HEAD");
+      };
+      await mkdir(dirname(join(root, composePath)), { recursive: true });
+      await mkdir(dirname(join(root, plan.cicd.workflowPath)), { recursive: true });
+      await writeFile(join(root, composePath), source);
+      await writeFile(join(root, plan.cicd.workflowPath), workflow);
+      const original = await commit();
+      const files = new Map([
+        [
+          original,
+          {
+            [composePath]: source,
+            [plan.cicd.workflowPath]: workflow,
+            [planPath]: await readFile(s.deps.paths.files.plan, "utf8"),
+          },
+        ],
+      ]);
+      const github = Object.assign(s.github, {
+        fileText: async (_owner: string, _repo: string, path: string, ref: string) =>
+          files.get(ref)?.[path],
+      });
+      const services = { ...s.services, github, sleep: async () => {} };
+      const show = () => runProvision(s.deps, { services, planOnly: true });
+      const stage = await show();
+      expect(stage.postgresRebuildPlanHash).toMatch(/^[a-f0-9]{64}$/);
+      if (mode === "concurrent rotation") {
+        const real = github.createRepoVariableIfAbsent.bind(github);
+        const rotation = {
+          reason: "rotation",
+          since: "2026-11-01T00:00:00Z",
+          hash: "4".repeat(64),
+        };
+        github.createRepoVariableIfAbsent = async (...args) => {
+          const result = await real(...args);
+          github.variables.set(
+            "OPSCREW_DEPLOY_PAUSED",
+            JSON.stringify({ [plan.app.name + "/" + s.deps.paths.environment]: rotation }),
+          );
+          return result;
+        };
+        await expect(runProvision(s.deps, { services })).rejects.toThrow("Another operation");
+        expect(github.variables.size).toBe(1);
+        expect(await readFile(join(root, composePath), "utf8")).toBe(source);
+        return;
+      }
+      expect((await runProvision(s.deps, { services })).postgresReleaseStaged).toBe(true);
+      if (mode === "reconcile") github.variables.delete("OPSCREW_DEPLOY_PAUSED");
+      const newPlan = await readFile(s.deps.paths.files.plan, "utf8");
+      const newCompose = await readFile(join(root, composePath), "utf8");
+      expect(parse(newCompose).services.db.image).toBe(IMAGES.pgvector.ref);
+      expect((await show()).postgresCutover).toBeUndefined();
+      const merged = await commit();
+      files.set(merged, {
+        [composePath]: newCompose,
+        [plan.cicd.workflowPath]: workflow,
+        [planPath]: newPlan,
+      });
+      if (mode === "cancel") {
+        await rm(join(s.deps.paths.projectHomeDir, "pending_postgres_rebuild.json"));
+        const cancel = (planOnly: boolean) =>
+          runProvision(s.deps, { services, planOnly, cancelPostgresRebuild: true });
+        const preview = await cancel(true);
+        expect(preview.postgresRebuildPlanHash).not.toBe(stage.postgresRebuildPlanHash);
+        expect((await cancel(false)).postgresReleaseStaged).toBe(true);
+        expect(await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED")).toBeDefined();
+        const reverted = await commit();
+        const revertedPlan = await readFile(s.deps.paths.files.plan, "utf8");
+        files.set(reverted, {
+          [composePath]: source,
+          [plan.cicd.workflowPath]: workflow,
+          [planPath]: revertedPlan,
+        });
+        expect(parse(revertedPlan).deployment.postgresDataGenerations).toBeUndefined();
+        expect((await cancel(true)).postgresRebuildPlanHash).not.toBe(
+          preview.postgresRebuildPlanHash,
+        );
+        await cancel(false);
+        expect(
+          await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED"),
+        ).toBeUndefined();
+        expect(hostRecord).toBe("absent");
+        return;
+      }
+      const go = await show();
+      expect(go.postgresCutover).toBe(true);
+      activation = go.postgresRebuildPlanHash ?? "";
+      expect(activation).not.toBe(stage.postgresRebuildPlanHash);
+      await expect(runProvision(s.deps, { services })).rejects.toThrow("terminal state");
+      await rm(join(s.deps.paths.projectHomeDir, "pending_postgres_rebuild.json"));
+      await git(root, "commit", "--allow-empty", "-qm", "unrelated push during window");
+      await git(root, "push", "-q", "origin", "main");
+      const descendant = await git(root, "rev-parse", "HEAD");
+      files.set(descendant, {
+        [composePath]: newCompose,
+        [plan.cicd.workflowPath]: workflow,
+        [planPath]: newPlan,
+      });
+      const reconciled = await show();
+      expect(reconciled.postgresRebuildPlanHash).not.toBe(activation);
+      afterRecovery = true;
+      expect((await runProvision(s.deps, { services })).postgresActivated).toBe(true);
+      expect(s.handler.requests.at(-1)).toMatchObject({
+        kind: "iac-apply",
+        allowDestroy: true,
+        confirmPhrase: plan.app.name,
+        planHash: reconciled.postgresRebuildPlanHash,
+      });
+      expect(
+        JSON.parse(await readFile(generatedValuesFile(s.deps), "utf8")).postgresDataGenerations,
+      ).toEqual(parse(newPlan).deployment.postgresDataGenerations);
+      expect(await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED")).toBeUndefined();
+      expect(github.variables.size).toBe(0);
+    },
+  );
+
+  it("stops a --plan-only run at the rebuild's plan, with its hash and nothing changed", async () => {
+    const plan = makePlan();
+    const s = await provisionProject(plan, keptValues({ recorded: [] }), () => lookOutput(plan));
+    const planBefore = await readFile(s.deps.paths.files.plan, "utf8");
+    const result = await runProvision(s.deps, { planOnly: true, services: s.services });
+    expect(result.applied).toBe(false);
+    expect(result.postgresRebuildPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(s.deps.reporter.text()).toContain(`Rebuild hash: ${result.postgresRebuildPlanHash}`);
+    expect(s.shell.commands).toHaveLength(1);
+    expect(await readFile(s.deps.paths.files.plan, "utf8")).toBe(planBefore);
+    expect(await readFile(generatedValuesFile(s.deps), "utf8")).toBe(s.keptText);
+    expect(s.github.secrets.size).toBe(0);
+    expect(s.handler.requests.map((r: ApprovalRequest) => r.kind)).toEqual([]);
+    expect(s.snapshots()).toBe(0);
+  });
+
+  it("rehearses only the approved snapshot and leaves the source deployment unchanged", async () => {
+    const plan = makePlan();
+    let hash = "";
+    const checksum = "7".repeat(64);
+    const s = await provisionProject(plan, keptValues({ recorded: [] }), (command) =>
+      command.includes("docker create") ? `prepared ${hash} ${checksum}` : lookOutput(plan),
+    );
+    const shown = await runProvision(s.deps, { planOnly: true, services: s.services });
+    hash = shown.postgresRebuildPlanHash ?? "";
+    const result = await runProvision(s.deps, { approveHashes: [hash], services: s.services });
+    expect(result.postgresRebuildArchive).toBe(checksum);
+    expect(s.handler.requests.map((r) => r.planHash)).toEqual([hash]);
+    expect(s.shell.commands.filter((cmd) => cmd.includes("docker create"))).toHaveLength(1);
+    expect(await readFile(generatedValuesFile(s.deps), "utf8")).toBe(s.keptText);
+    expect(s.github.secrets.size).toBe(0);
+    expect(s.snapshots()).toBe(0);
+  });
+
+  it("creates no candidate or dump if the operator declines the hash", async () => {
+    const plan = makePlan();
+    const s = await provisionProject(
+      plan,
+      keptValues({ recorded: [] }),
+      () => lookOutput(plan),
+      false,
+    );
+    await expect(runProvision(s.deps, { services: s.services })).rejects.toMatchObject({
+      code: "APPROVAL_REFUSED",
+    });
+    expect(s.shell.commands.some((cmd) => cmd.includes("docker create"))).toBe(false);
+    expect(await readFile(generatedValuesFile(s.deps), "utf8")).toBe(s.keptText);
+  });
+});

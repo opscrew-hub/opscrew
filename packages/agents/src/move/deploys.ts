@@ -105,6 +105,12 @@ export async function requireNoOtherPause(
   const pause = await deployPauseOf(github, plan);
   if (pause === undefined || (pause.reason === "rotation" && pause.hash === own)) return;
   const key = checkEnvironmentKey(plan);
+  if (pause.reason === "postgres-rebuild") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The PostgreSQL rebuild has held the deploys of ${key} since ${pause.since}. Finish or recover it with opscrew provision before rotating credentials.`,
+    );
+  }
   if (pause.reason === "rotation") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

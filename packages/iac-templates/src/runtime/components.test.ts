@@ -166,6 +166,40 @@ describe("the services on a server", () => {
     ]);
   });
 
+  it("binds a migrated PostgreSQL and its existing PG_VERSION without creating missing paths", () => {
+    const generation = "a1".repeat(32);
+    const deployment = { postgresDataGenerations: { db: generation } };
+    const db: ServiceEntry = {
+      kind: "postgres",
+      version: "17",
+      options: { logins: "separate", extensions: ["vector"] },
+    };
+    const plan = withServices([db], { deployment });
+    const folder = `/srv/data/shop/db.pgvector-17-${generation}`;
+    expect(services(plan).db?.volumes).toEqual([
+      {
+        type: "bind",
+        source: folder,
+        target: "/var/lib/postgresql/data",
+        bind: { create_host_path: false },
+      },
+      {
+        type: "bind",
+        source: `${folder}/PG_VERSION`,
+        target: "/run/opscrew-migrated-pg-version",
+        read_only: true,
+        bind: { create_host_path: false },
+      },
+    ]);
+    expect(services(withServices([db])).db?.volumes).toEqual([
+      "/srv/data/shop/db:/var/lib/postgresql/data",
+    ]);
+    expect(() => withServices([{ kind: "postgres" }], { deployment })).toThrow();
+    expect(() =>
+      withServices([db], { deployment: { postgresDataGenerations: { db: "../../other" } } }),
+    ).toThrow();
+  });
+
   it("reads a service's settings and secrets from its env file", () => {
     const all = services(withServices([{ kind: "mysql" }, { kind: "nats" }, { kind: "kafka" }]));
     for (const name of ["mysql", "nats", "kafka"]) {

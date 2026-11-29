@@ -250,6 +250,12 @@ export async function requireNotPaused(
       { hint: `Run \`opscrew rollback --env ${target} --resume\`, then \`${command}\` again.` },
     );
   }
+  if (pause.reason === "postgres-rebuild") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The PostgreSQL rebuild has paused deploys for ${target}. Finish or recover it with opscrew provision before promoting a release.`,
+    );
+  }
   if (pause.reason === "rotation") {
     throw await rotationPauseRefusal(deps, {
       environment: target,

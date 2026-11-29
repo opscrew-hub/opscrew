@@ -158,6 +158,23 @@ describe("repository variables", () => {
     expect(calls.map((c) => c.method)).toEqual(["PATCH"]);
   });
 
+  it.each([
+    [201, true],
+    [409, false],
+    [422, false],
+  ])(
+    "claims a variable without ever overwriting another claimant (%s)",
+    async (status, expected) => {
+      const { client, calls } = setup({
+        [`POST ${API}/actions/variables`]: { status: Number(status), body: {} },
+      });
+      expect(
+        await client.createRepoVariableIfAbsent("acme", "shop", "OPSCREW_PG_TEST", "owned"),
+      ).toBe(expected);
+      expect(calls.map((call) => call.method)).toEqual(["POST"]);
+    },
+  );
+
   it("deletes a variable, and a missing one counts as deleted", async () => {
     const { client, calls } = setup({
       [`DELETE ${VARIABLE}`]: [{ status: 204 }, { status: 404, body: { message: "Not Found" } }],

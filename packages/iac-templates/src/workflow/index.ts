@@ -137,7 +137,8 @@ export {
 export { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 export { PAGES_PUBLISH_JOB, renderGithubPagesWorkflow } from "./github-pages";
 export { renderGitLabPipeline } from "./gitlab";
-export { DEPLOY_PAUSED_VARIABLE } from "./pause";
+export { serverDeployCondition } from "./jobs";
+export { DEPLOY_PAUSED_VARIABLE, postgresPauseVariable } from "./pause";
 export {
   PORTAINER_DEPLOY_SECRETS,
   PORTAINER_DEPLOY_SECRETS_NEW,

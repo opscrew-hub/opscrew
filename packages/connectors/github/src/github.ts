@@ -1000,6 +1000,22 @@ export class GitHubClient {
     return this.#parse(VariableSchema, json, what).value;
   }
 
+  /** Atomically claim a new repository variable. A concurrent owner's value is never updated. */
+  async createRepoVariableIfAbsent(
+    owner: string,
+    repo: string,
+    name: string,
+    value: string,
+  ): Promise<boolean> {
+    const result = await this.#request(
+      "POST",
+      `/repos/${owner}/${repo}/actions/variables`,
+      `claim the repository variable ${name}`,
+      { body: { name, value }, ok: [409, 422], permission: VARIABLES },
+    );
+    return result.status === 201;
+  }
+
   /** Sets the repository variable `name`: updates it, or creates it when it does not exist. */
   async setRepoVariable(owner: string, repo: string, name: string, value: string): Promise<void> {
     const what = `set the repository variable ${name}`;

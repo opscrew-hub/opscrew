@@ -1,5 +1,5 @@
 import { formatMoney, listText } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, postgresGenerationFolder } from "@opscrew/plan-schema";
 import { dataDirs, enabledServices, serviceSpec } from "../catalog";
 import { additionsPath, appDir, EDGE_PROXIES, type EdgeProxy, edgeProxy } from "../edge";
 import { CAA_ISSUERS } from "../infra/cloudflare";
@@ -33,7 +33,10 @@ function dataPlace(plan: DeployPlan, service: DeployPlan["services"][number]): s
     const dirs = dataDirs(spec);
     return `the Docker volume${dirs.length > 1 ? "s" : ""} ${listText(dirs.map(([name]) => `\`${projectOf(plan)}_${service.name}_${name}\``))}`;
   }
-  return `\`/srv/data/${plan.app.name}/${service.name}\``;
+  const generation = plan.deployment.postgresDataGenerations?.[service.name];
+  return generation === undefined
+    ? `\`/srv/data/${plan.app.name}/${service.name}\``
+    : `\`${postgresGenerationFolder(plan.app.name, service.name, generation)}\``;
 }
 
 /**

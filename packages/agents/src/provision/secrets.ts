@@ -98,6 +98,7 @@ const KEPT_VALUES = [
   "grants",
   "monitoring",
   "postgresExtensions",
+  "postgresDataGenerations",
   "generations",
   "history",
 ] as const;

@@ -7,6 +7,7 @@
  *   (`neverRan`), before anything is written or 047's switch runs.
  */
 import { listText, OpsCrewError } from "@opscrew/core";
+import { POSTGRES_OWNER_SECRET } from "@opscrew/iac-templates";
 import {
   type CloudDeployTarget,
   type DeployPlan,
@@ -24,6 +25,13 @@ import { planFile } from "../runners/words";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { hasDeployment } from "../shared/server-address";
 import type { LoginsSnapshot } from "./postgres-logins";
+import {
+  type PostgresRebuild,
+  postgresRebuildStep,
+  type RebuildContext,
+  rebuildOffHint,
+  rebuildRefusals,
+} from "./postgres-rebuild";
 
 /** Checks a cloud server target's `serverType` architecture against its provider's static catalogue. */
 async function cloudTargetArch(
@@ -119,6 +127,9 @@ function formatExtensionSet(list: readonly string[]): string {
  * 3. For any service whose extension set changed, checks `snapshot.neverRan`: if the database
  *    already has data, refuses before anything is written. A database that never ran yet is
  *    allowed to receive its extensions at creation.
+ * 4. With `rebuild` (`opscrew provision`), a single such database on the rebuild's narrow path
+ *    (T4508, `postgres-rebuild.ts`) gets the read-only preflight and the rebuild's plan instead:
+ *    returned with `planOnly`, or continued one approved rehearsal, staging or cutover step at a time.
  */
 export async function postgresExtensionsStep(
   deps: Pick<PhaseDeps, "paths">,
@@ -126,12 +137,26 @@ export async function postgresExtensionsStep(
   o: {
     command: string;
     snapshot: Pick<LoginsSnapshot, "neverRan">;
+    /**
+     * `opscrew provision`'s rebuild (T4508): a single database with data on the rebuild's narrow
+     * path gets its reviewed rebuild flow ({@link postgresRebuildStep}) instead of the refusal. Absent:
+     * every such change is refused.
+     */
+    rebuild?: RebuildContext;
   },
-): Promise<void> {
+): Promise<PostgresRebuild | undefined> {
   if (!plan.services.some((service) => service.enabled && service.kind === "postgres")) return;
   await requireExtensionsArch(plan, o.command);
 
   const kept = (await readStrict(generatedValuesFile(deps), GeneratedValuesSchema)) ?? {};
+  for (const [name, generation] of Object.entries(kept.postgresDataGenerations ?? {})) {
+    if (plan.deployment.postgresDataGenerations?.[name] !== generation) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The recorded PostgreSQL data generation of ${name} changed or was removed from the plan. Restore its verified generation before provisioning.`,
+      );
+    }
+  }
   const file = planFile(plan);
   if (kept.dbPassword === undefined) {
     if (!hasDeployment(plan)) return;
@@ -183,11 +208,23 @@ export async function postgresExtensionsStep(
   if (blocked.length === 1) {
     const [only] = blocked;
     if (only !== undefined) {
+      // T4508: the supported image change gets a separately approved rebuild.
+      const service = plan.services.find((each) => each.name === only.name);
+      let off = "";
+      if (service !== undefined && o.rebuild !== undefined) {
+        const change = { service, recorded: only.recorded, planned: only.planned };
+        const reasons = rebuildRefusals(plan, change, {
+          ownerKept: kept.services?.[service.name]?.[POSTGRES_OWNER_SECRET] !== undefined,
+          others: 0,
+        });
+        if (reasons.length === 0) return postgresRebuildStep(plan, change, o.rebuild);
+        off = rebuildOffHint(change, reasons);
+      }
       throw new OpsCrewError(
         "INVALID_INPUT",
         `${only.name} already has data, and OpsCrew can't add or remove extensions on an existing database yet: keep \`extensions\` as it was (${formatExtensionSet(only.recorded)}) in ${file}. A new database gets them at creation. Nothing was changed.`,
         {
-          hint: `Put ${only.name}'s \`extensions\` back to ${formatExtensionSet(only.recorded)} in ${file}, then run \`${o.command}\` again.`,
+          hint: `Put ${only.name}'s \`extensions\` back to ${formatExtensionSet(only.recorded)} in ${file}, then run \`${o.command}\` again.${off}`,
         },
       );
     }

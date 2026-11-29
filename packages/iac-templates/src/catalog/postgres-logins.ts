@@ -340,6 +340,8 @@ export function loginPassword(login: PostgresLogin): string {
 
 /** Where a load runs, and whether its container can make the logins. */
 export interface LoginsLoad {
+  /** Explicitly abort on the first error in a verified image upgrade or new-host restore. */
+  strict?: boolean;
   /**
    * The database's host, reached over TCP: as the superuser with `PGPASSWORD` from the caller, and
    * as the owner with its password from this container's environment.
@@ -435,7 +437,7 @@ export function loginsLoad(o: LoginsLoad): string {
     ? piped(transaction(roles(host)), "postgres", host)
     : `{ [ "$(${psql("postgres", host, " -At")} -c "${roleCount}")" = 2 ] || { echo ${shellQuote(missingLogins(host))} >&2; false; }; }`;
   const restore = (login: string, list: string, flags = "") =>
-    `pg_restore -h ${host} -U ${login} -d ${DATABASE}${flags} --single-transaction -L "$d/${list}" ${file}`;
+    `pg_restore -h ${host} -U ${login} -d ${DATABASE}${flags}${o.strict ? " --exit-on-error" : ""} --single-transaction -L "$d/${list}" ${file}`;
   const steps = [
     'd="$(mktemp -d)"',
     `trap 'rm -rf "$d"' EXIT`,

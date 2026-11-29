@@ -198,6 +198,9 @@ function pauseLine(
   rotation: string | undefined,
 ): string {
   const since = formatUtc(pause.since);
+  if (pause.reason === "postgres-rebuild") {
+    return `Deploys of ${name} have been paused since ${since} for the PostgreSQL rebuild. Run opscrew provision${flag} to continue.`;
+  }
   if (pause.reason === "move") {
     return `Deploys of ${name} are paused since ${since} for a move's maintenance window: \`opscrew provision${flag}\` ends it.`;
   }

@@ -36,6 +36,7 @@ import type { PhaseDeps } from "../context";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
+import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
 import { type Relogin, reloginCommand, restoreRelogins } from "./generations";
 import {
   dataHosts,
@@ -255,7 +256,20 @@ async function restoreOnHosts(
   checkImages(run, id, holders, allow);
   const relogins = await restoreRelogins(run, id, holders);
   const where = `on ${listText(holders.map((holder) => holder.name))}`;
-  await approveRestore(run, { id, holders, where, options, approvalFile: true, relogins });
+  const cold =
+    options.only && plan.deployment.postgresDataGenerations?.[options.only]
+      ? await coldPostgresPlan(app, plan, options.only, id)
+      : undefined;
+  const approval = {
+    id,
+    holders,
+    where,
+    options,
+    approvalFile: !cold,
+    relogins,
+    ...(cold ? { coldPostgres: cold } : {}),
+  };
+  await approveRestore(run, approval);
   // 4. The copies from the bucket, then the restores.
   for (const holder of holders.filter((each) => copies.has(each.server))) {
     const host = hosts.get(holder.server) as ScriptHost;
@@ -267,6 +281,40 @@ async function restoreOnHosts(
       server: holder.server,
       record: records.get(holder.server) as BucketAbout,
     });
+  }
+  if (cold) {
+    const fresh = await coldPostgresPlan(app, plan, cold.service, id);
+    if (
+      !fresh?.archive ||
+      fresh.machine !== cold.machine ||
+      fresh.compose !== cold.compose ||
+      (cold.archive && cold.archive !== fresh.archive)
+    )
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "The replacement server, its backup or runtime changed after approval. Review the cold restore again.",
+      );
+    if (!cold.archive) await approveRestore(run, { ...approval, coldPostgres: fresh });
+    const restored = await app.run(coldPostgresScript(plan, id, fresh), RESTORE_TIMEOUT_MS);
+    if (
+      restored.exitCode !== 0 ||
+      restored.timedOut ||
+      restored.stdout.trim() !== "restored " + coldReceipt(id, fresh)
+    )
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        "The replacement server did not confirm installing the verified PostgreSQL generation. Keep the app offline; inspect the generation and retry the approved restore.",
+      );
+    await auditOn(
+      run,
+      app,
+      "restore the PostgreSQL generation on a replacement server",
+      `${id}: ${cold.service}`,
+    );
+    deps.reporter.success(
+      `Restored ${cold.service} into its verified generation on the replacement server. Run the normal deployment to start the app.`,
+    );
+    return { id, where, services: [{ name: cold.service, server: APP_SERVER }], saved: {} };
   }
   const saved = await restoreEach(run, id, options, holders, hosts, app, relogins);
   const restored = holders.flatMap((holder) =>

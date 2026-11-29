@@ -255,6 +255,16 @@ export function jobsBeforeDeploy(
  * window. In an environment that follows a branch one of `build` and `verify`
  * is always skipped, so it checks their results itself (research R6, S3).
  */
+export function serverDeployCondition(plan: DeployPlan): string {
+  const imaged = imageJobs(plan)
+    .map((id) => `needs.${id}.result == 'success'`)
+    .join(" || ");
+  return deployBranchIf(
+    plan,
+    `!cancelled() && (${imaged}) && (${unpaused(plan, givesImage(plan))})`,
+  );
+}
+
 export function deployJob(
   plan: DeployPlan,
   name: string,
@@ -262,18 +272,12 @@ export function deployJob(
   previous: string,
   steps: readonly string[],
 ): string[] {
-  const imaged = imageJobs(plan)
-    .map((id) => `needs.${id}.result == 'success'`)
-    .join(" || ");
   const own = selfHosted(plan);
   return job({
     id: "deploy",
     name,
     needs: imageJobs(plan),
-    if: deployBranchIf(
-      plan,
-      `!cancelled() && (${imaged}) && (${unpaused(plan, givesImage(plan))})`,
-    ),
+    if: serverDeployCondition(plan),
     environment: githubEnvironment(plan),
     runsOn: own ? `[self-hosted, ${runnerLabel(plan)}]` : undefined,
     shell: own ? "bash" : undefined,

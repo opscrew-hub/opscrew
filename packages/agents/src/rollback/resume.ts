@@ -78,6 +78,12 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
     });
   }
   const deploySource = plan.environment?.deploySource;
+  if (pause?.reason === "postgres-rebuild") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A PostgreSQL rebuild holds the deploys of ${environment}. Finish or recover it with opscrew provision before resuming deploys.`,
+    );
+  }
   if (deploy && deploySource?.from === "promote") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

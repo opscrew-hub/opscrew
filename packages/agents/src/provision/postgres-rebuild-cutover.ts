@@ -1,0 +1,158 @@
+import { appDir, IMAGES, shellQuote } from "@opscrew/iac-templates";
+import { postgresGenerationFolder } from "@opscrew/plan-schema";
+import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
+import { sourceFence } from "./postgres-rebuild-fence";
+import { finalCopyScript } from "./postgres-rebuild-final";
+import type { PendingPostgresRelease } from "./postgres-rebuild-stage";
+import { type PostgresWindow, Window, windowCapacity } from "./postgres-rebuild-window";
+
+/** Durable phases. The forward marker is written and flushed before the first networked database start. */
+export function cutoverScript(
+  input: RebuildInput,
+  pending: PendingPostgresRelease,
+  approved: PostgresWindow,
+  targetText: string,
+  checkpoint: { record: string; recoveryOnly?: boolean },
+): string {
+  const window = Window.parse(approved);
+  if (!/^[a-f0-9]{64}$/.test(checkpoint.record))
+    throw new Error("Invalid PostgreSQL checkpoint digest.");
+  const { plan, change, facts } = input;
+  const service = change.service.name;
+  const paths = rebuildPaths(plan, change.service);
+  const generation = postgresGenerationFolder(plan.app.name, service, pending.rehearsal);
+  const journal = `${paths.candidate}/window-${window.hash}`;
+  const work = `${paths.candidate}/cutover-${window.hash}`;
+  const policy = (w: PostgresWindow["writers"][number]) =>
+    w.policy === "on-failure" && w.retries > 0 ? `on-failure:${w.retries}` : w.policy;
+  const db = window.writers.find(
+    (w) => w.service === service && (w.id === facts.container || window.previous !== undefined),
+  );
+  if (!db) throw new Error("Cutover excludes its source database.");
+  const writers = window.writers.filter((w) => w !== db);
+  const wait =
+    'wait_db() { n=0; until docker exec "$1" pg_isready -q -h 127.0.0.1 -U app -d app; do n=$((n+1)); [ "$n" -lt 120 ] || return 1; sleep 1; done; }';
+  const resumeWriters = writers.map(
+    (w) =>
+      `docker update --restart ${shellQuote(policy(w))} ${w.id} >/dev/null && docker start ${w.id} >/dev/null || return 1`,
+  );
+  const active = { ...input, facts: { ...facts, container: db.id } };
+  const freeze = finalCopyScript(active, pending.rehearsal, window.hash);
+  const undo = sourceFence(plan.app.name, service, db.id, window.hash, "restore");
+  return [
+    "set -eu",
+    "umask 077",
+    `cd ${shellQuote(appDir(plan))}`,
+    "exec 7>.start.lock",
+    "flock -n 7 || { echo 'Another operation owns the application lock.' >&2; exit 1; }",
+    `test "$(sha256sum .opscrew-postgres-release.json | cut -d ' ' -f 1)" = ${shellQuote(checkpoint.record)}`,
+    `journal=${shellQuote(journal)}; work=${shellQuote(work)}; result=${shellQuote(generation)}; original=${shellQuote(paths.source)}`,
+    `test "$(readlink -f ${shellQuote(paths.candidate)})" = ${shellQuote(paths.candidate)}`,
+    '[ ! -L "$journal" ] && [ ! -L compose.yaml ] || exit 1',
+    wait,
+    `control_digest() { docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --mount "type=bind,source=$result,target=/cluster,readonly" --entrypoint sha256sum ${shellQuote(IMAGES.pgvector.ref)} /cluster/global/pg_control; }`,
+    'state() { cat "$journal/state"; }',
+    'advance() { printf "%s\\n" "$1" > "$journal/state.next"; mv "$journal/state.next" "$journal/state"; sync -f "$journal"; }',
+    "resume_writers() {",
+    ...resumeWriters,
+    " return 0;",
+    "}",
+    // Before this marker no new networked PostgreSQL has started. Restoring the old one loses no writes.
+    "recover() {",
+    '  test "$(state)" = working || return 1',
+    `  retained="$original"; if [ -f "$original" ]; then retained="${paths.source}.original-${window.hash}"; fi`,
+    '  test -d "$retained" && test ! -L "$retained" && test "$(stat -c "%d:%i" "$retained")" = "$(cat "$journal/source-inode")" || return 1',
+    `  system="$(docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --mount "type=bind,source=$retained,target=/cluster,readonly" --entrypoint pg_controldata ${shellQuote(IMAGES.postgres.ref)} -D /cluster | awk -F ': *' '/^Database system identifier:/ { print $2 }')" || return 1`,
+    '  test -n "$system" && test "$system" = "$(cat "$journal/source-system")" || return 1',
+    `  copies="$(docker ps -q --filter ${shellQuote("label=dev.opscrew.postgres-cutover=" + window.hash)})" || return 1`,
+    `  for copy in $copies; do test "$(docker inspect -f '{{.HostConfig.NetworkMode}} {{.HostConfig.RestartPolicy.Name}}' "$copy")" = 'none no' && docker stop -t 30 "$copy" >/dev/null || return 1; done`,
+    `  cur="$(sha256sum compose.yaml | cut -d ' ' -f 1)"; case "$cur" in ${pending.sourceCompose}|${pending.targetCompose}) ;; *) return 1;; esac`,
+    `  test "$(sha256sum "$journal/source" | cut -d ' ' -f 1)" = ${shellQuote(pending.sourceCompose)} || return 1`,
+    '  tmp="$(mktemp .opscrew-pg-compose.XXXXXXXX)" && cat "$journal/source" > "$tmp" && sync -f "$tmp" && mv -T "$tmp" compose.yaml && sync -f . || return 1',
+    '  if [ -f "$original" ]; then (',
+    undo,
+    "  ) >/dev/null || return 1; fi",
+    '  if [ -e "$result" ]; then',
+    '    test -d "$result" && test ! -L "$result" && test -f "$work/result.identity" && test "$(stat -c "%d:%i" "$result")" = "$(cat "$work/result.identity")" || return 1',
+    '    test ! -e "$work/returned-generation" && mv -T "$result" "$work/returned-generation" || return 1',
+    "  fi",
+    '  ids="$(docker ps -aq --no-trunc)" || return 1',
+    `  if printf '%s\\n' "$ids" | grep -Fxq ${db.id}; then docker update --restart ${shellQuote(policy(db))} ${db.id} >/dev/null && docker start ${db.id} >/dev/null || return 1; else docker compose up -d --no-deps --pull never ${shellQuote(service)} >/dev/null 2>&1 || return 1; fi`,
+    `  old="$(docker compose ps -q ${shellQuote(service)})"; test -n "$old" && test "$(docker inspect -f '{{.Config.Image}}' "$old")" = ${shellQuote(IMAGES.postgres.ref)} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$old")" = "$original" && wait_db "$old" || return 1`,
+    '  printf "%s\\n" "$old" > "$journal/recovered-source"; sync -f "$journal"; resume_writers || return 1; advance recovered',
+    "}",
+    "install_target() {",
+    `  test "$(sha256sum "$journal/target" | cut -d ' ' -f 1)" = ${shellQuote(pending.targetCompose)} || return 1`,
+    `  cur="$(sha256sum compose.yaml | cut -d ' ' -f 1)"; case "$cur" in ${pending.sourceCompose}|${pending.targetCompose}) ;; *) return 1;; esac`,
+    '  tmp="$(mktemp .opscrew-pg-compose.XXXXXXXX)" && cat "$journal/target" > "$tmp" && sync -f "$tmp" && mv -T "$tmp" compose.yaml && sync -f . || return 1',
+    "}",
+    "recover_unstarted() {",
+    '  test "$(state)" = forward || return 1',
+    '  next="$(cat "$journal/prepared")" || return 1',
+    `  test "$(docker inspect -f '{{.State.Status}} {{.State.Running}} {{.State.StartedAt}}' "$next")" = 'created false 0001-01-01T00:00:00Z' || return 1`,
+    '  digest="$(control_digest)" && test "${digest%% *}" = "$(cat "$journal/pg-control")" || return 1',
+    "  advance working && recover",
+    "}",
+    "forward() {",
+    '  case "$(state)" in forward|live) ;; *) return 1;; esac',
+    "  install_target || return 1",
+    '  next="$(cat "$journal/prepared")" || return 1',
+    `  test "$(docker compose ps -aq ${shellQuote(service)})" = "$next" || return 1`,
+    '  docker start "$next" >/dev/null 2>&1 || { recover_unstarted; return $?; }',
+    `  docker update --restart ${shellQuote(policy(db))} "$next" >/dev/null || return 1`,
+    `  current="$(docker compose ps --status running -q ${shellQuote(service)})"; test -n "$current" || return 1`,
+    `  test "$(docker inspect -f '{{.Config.Image}}' "$current")" = ${shellQuote(IMAGES.pgvector.ref)} || return 1`,
+    `  test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}:{{.Source}}{{end}}{{end}}' "$current")" = ${shellQuote("bind:" + generation)} || return 1`,
+    '  wait_db "$current" && resume_writers || return 1',
+    "  advance live",
+    "}",
+    'if [ -d "$journal" ]; then',
+    `  test "$(cat "$journal/identity")" = ${shellQuote(window.hash)} || exit 1`,
+    '  case "$(state)" in working) recover;; forward|live) forward;; recovered) :;; *) echo "Incomplete cutover journal." >&2; exit 1;; esac',
+    `  printf 'window %s %s\\n' ${shellQuote(window.hash)} "$(state)"; exit 0`,
+    "fi",
+    ...(checkpoint.recoveryOnly ? ["exit 1"] : []),
+    `test "$(sha256sum compose.yaml | cut -d ' ' -f 1)" = ${shellQuote(pending.sourceCompose)}`,
+    ...window.writers.map(
+      (w) =>
+        `test "$(docker inspect -f '{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}' ${w.id})" = ${shellQuote(`${w.id} true ${w.policy} ${w.retries}`)}`,
+    ),
+    'test ! -e "$work" && test ! -L "$work" && test ! -e "$result" && test ! -L "$result" || exit 1',
+    ...windowCapacity(active),
+    'init="$(mktemp -d "$journal.init.XXXXXXXX")"',
+    'cp compose.yaml "$init/source"',
+    'stat -c "%d:%i" "$original" > "$init/source-inode"',
+    `docker exec ${db.id} pg_controldata -D /var/lib/postgresql/data | awk -F ': *' '/^Database system identifier:/ { print $2 }' > "$init/source-system"`,
+    'grep -Eq "^[0-9]{10,20}$" "$init/source-system"',
+    `printf '%s\\n' ${shellQuote(window.hash)} > "$init/identity"`,
+    `printf '%s' ${shellQuote(Buffer.from(targetText, "utf8").toString("base64"))} | base64 -d > "$init/target"`,
+    `test "$(sha256sum "$init/target" | cut -d ' ' -f 1)" = ${shellQuote(pending.targetCompose)}`,
+    'docker compose --project-directory "$PWD" -f "$init/target" config -q',
+    `docker image inspect -f '{{.Id}}' ${shellQuote(IMAGES.pgvector.ref)} > /dev/null`,
+    `docker image inspect -f '{{.Id}}' ${shellQuote(IMAGES.python.ref)} >/dev/null 2>&1 || docker pull -q ${shellQuote(IMAGES.python.ref)} >/dev/null`,
+    'printf "%s\\n" working > "$init/state"; sync -f "$init"; mv -T "$init" "$journal"; sync -f "$journal"',
+    'on_exit() { rc=$?; trap - EXIT HUP INT TERM; if [ "$rc" != 0 ] && [ "$(state)" = working ]; then recover || true; fi; exit "$rc"; }',
+    "trap on_exit EXIT",
+    "trap 'exit 129' HUP",
+    "trap 'exit 130' INT",
+    "trap 'exit 143' TERM",
+    ...[...writers, db].map(
+      (w) =>
+        `docker update --restart no ${w.id} >/dev/null && docker stop -t 60 ${w.id} >/dev/null`,
+    ),
+    "(",
+    freeze,
+    ") >/dev/null",
+    `test "$(sed -n '1p' "$work/verified")" = ${shellQuote(pending.rehearsal)} && test "$(sed -n '2p' "$work/verified")" = ${shellQuote(window.hash)}`,
+    "install_target",
+    `docker compose up --no-start --no-deps --no-build --pull never ${shellQuote(service)} >/dev/null 2>&1`,
+    `next="$(docker compose ps -aq ${shellQuote(service)})"; test -n "$next"`,
+    `test "$(docker inspect -f '{{.State.Status}} {{.State.Running}} {{.Config.Image}}' "$next")" = ${shellQuote("created false " + IMAGES.pgvector.ref)}`,
+    `test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$next")" = "$result"`,
+    'docker update --restart no "$next" >/dev/null',
+    'printf "%s\\n" "$next" > "$journal/prepared"; digest="$(control_digest)"; printf "%s\\n" "${digest%% *}" > "$journal/pg-control"; sync -f "$journal"',
+    "advance forward",
+    "forward",
+    `printf 'window %s %s\\n' ${shellQuote(window.hash)} "$(state)"`,
+  ].join("\n");
+}

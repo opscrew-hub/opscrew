@@ -1,0 +1,173 @@
+import { join } from "node:path";
+import type { RemoteExec } from "@opscrew/contracts";
+import {
+  canonicalJson,
+  OpsCrewError,
+  readTextIfExists,
+  sha256Hex,
+  writeFileAtomic,
+} from "@opscrew/core";
+import { appDir, IMAGES, runtimeDir, shellQuote } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { parseDocument } from "yaml";
+import type { PhaseDeps } from "../context";
+import { planFile } from "../runners/words";
+import { requestApproval } from "../shared/approvals";
+import { clearDeployPause, deployPauseOf, waitForDeploys } from "../shared/deploy-pause";
+import type { PostgresRebuild } from "./postgres-rebuild";
+import { saveCheckpoint } from "./postgres-rebuild-checkpoint";
+import { type PendingPostgresRelease, postgresRepository } from "./postgres-rebuild-stage";
+import type { ProvisionServices } from "./types";
+
+/** Revert a release by an ordinary commit. Never revert a database that may have accepted a write. */
+export async function cancelPostgres(
+  deps: PhaseDeps,
+  services: ProvisionServices,
+  plan: DeployPlan,
+  remote: RemoteExec,
+  pending: PendingPostgresRelease,
+  planOnly: boolean,
+  command: string,
+): Promise<PostgresRebuild> {
+  const stop = (msg: string) => new OpsCrewError("PHASE_PRECONDITION", msg);
+  const repo = await postgresRepository(deps, services, plan);
+  if (
+    pending.app !== plan.app.name ||
+    pending.environment !== deps.paths.environment ||
+    pending.branch !== plan.cicd.branch ||
+    pending.completed
+  )
+    throw stop(
+      "Only the active environment's unfinished PostgreSQL staging operation can be cancelled.",
+    );
+  const pause = await deployPauseOf(repo.github, plan);
+  if (pause && (pause.reason !== "postgres-rebuild" || pause.hash !== pending.stage))
+    throw stop("Another operation owns this environment's deployments.");
+  const path = planFile(plan),
+    composePath = runtimeDir(plan) + "/compose.yaml";
+  const originalCompose = await repo.file(composePath, pending.base);
+  const originalPlan = await repo.file(path, pending.base);
+  if (sha256Hex(originalCompose) !== pending.sourceCompose)
+    throw stop("The original PostgreSQL release no longer verifies.");
+  const doc = parseDocument(originalPlan);
+  const index = doc
+    .toJS({ maxAliasCount: 0 })
+    ?.services?.findIndex((s: { name: string }) => s.name === pending.service);
+  if (doc.errors.length || typeof index !== "number" || index < 0)
+    throw stop("The original plan does not contain the staged database.");
+  const extensions = pending.source.extensions.filter((e) => e !== "plpgsql");
+  const field = ["services", index, "options", "extensions"];
+  if (extensions.length) doc.setIn(field, extensions);
+  else doc.deleteIn(field);
+  const backout = doc.toString({ lineWidth: 0 });
+  const liveCompose = await repo.file(composePath),
+    livePlan = await repo.file(path);
+  if (
+    ![pending.sourceCompose, pending.targetCompose].includes(sha256Hex(liveCompose)) ||
+    ![sha256Hex(originalPlan), pending.targetPlan, sha256Hex(backout)].includes(sha256Hex(livePlan))
+  )
+    throw stop(
+      "The deployment branch changed the staged files. Reconcile their unrelated changes in a reviewed forward commit before cancelling.",
+    );
+  const ready =
+    liveCompose === originalCompose &&
+    (livePlan === backout ||
+      (extensions.length === 0 &&
+        !doc.hasIn(field) &&
+        originalPlan === livePlan &&
+        !parseDocument(livePlan).hasIn(field)));
+  const stage = ready ? "resume" : "prepare";
+  const hash = sha256Hex(
+    canonicalJson({
+      kind: "postgres-rebuild-cancel",
+      stage,
+      pending: pending.stage,
+      head: repo.ref,
+      compose: sha256Hex(originalCompose),
+      plan: sha256Hex(backout),
+    }),
+  );
+  const dir = `/srv/data/${plan.app.name}/${pending.service}`;
+  const guards = [
+    `cd ${shellQuote(appDir(plan))}`,
+    ...(pending.window
+      ? [
+          `j=${shellQuote(`${dir}.pgvector-17/window-${pending.window.hash}`)}; test ! -L "$j" && { test ! -e "$j" || { test "$(cat "$j/identity")" = ${shellQuote(pending.window.hash)} && test "$(cat "$j/state")" = recovered; }; } || exit 1`,
+        ]
+      : []),
+    `test "$(sha256sum compose.yaml | cut -d ' ' -f 1)" = ${shellQuote(pending.sourceCompose)}`,
+    `id="$(docker compose ps --status running -q ${shellQuote(pending.service)})"; test -n "$id" && test "$(docker inspect -f '{{.Config.Image}}' "$id")" = ${shellQuote(IMAGES.postgres.ref)} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$id")" = ${shellQuote(dir)} || exit 1`,
+  ];
+  const check = await remote.run("sh -s", { input: ["set -eu", ...guards].join("\n") + "\n" });
+  if (check.timedOut || check.exitCode !== 0)
+    throw stop(
+      "The original generation is not verified live, or maintenance is in progress. Finish or recover the existing window before cancelling.",
+    );
+  const lines = [
+    ready
+      ? `The original stock runtime is committed at ${repo.ref}. Clear only this operation's deployment pause.`
+      : `Stage the original PostgreSQL Compose file and its former extensions in ${path}. Review and merge both files, then repeat this command to resume deployments.`,
+    "Keep the original running database, its verified backups and the rehearsal copy.",
+  ];
+  const result = {
+    service: pending.service,
+    hash,
+    lines,
+    estimates: ["The original database stays online."],
+    alternatives: ["Continue the staged upgrade."],
+  };
+  deps.reporter.info([...lines, `Cancellation hash: ${hash}`].join("\n"));
+  if (planOnly) return result;
+  await requestApproval(deps, {
+    kind: "iac-apply",
+    title: "Cancel the staged PostgreSQL release",
+    details: lines.join("\n"),
+    hash,
+    refused: {
+      plan: "PostgreSQL release cancellation",
+      unchanged: "Deployments retain their current state.",
+      again: command,
+    },
+  });
+  await deps.approvals.assertApprovedPlan(hash);
+  if ((await repo.git.remoteBranchSha(plan.cicd.branch)) !== repo.ref)
+    throw stop("The release branch moved. Review the cancellation again.");
+  const cancelled = { ...pending, cancelling: true as const };
+  await saveCheckpoint(deps, remote, plan, pending, cancelled, guards);
+  if (!ready) {
+    for (const [name, dest, allowed, text] of [
+      [
+        composePath,
+        join(deps.paths.root, composePath),
+        [pending.sourceCompose, pending.targetCompose],
+        originalCompose,
+      ],
+      [
+        path,
+        deps.paths.files.plan,
+        [sha256Hex(originalPlan), pending.targetPlan, sha256Hex(backout)],
+        backout,
+      ],
+    ] as const) {
+      const local = await readTextIfExists(dest);
+      if (local === undefined || !allowed.some((d) => d === sha256Hex(local)))
+        throw stop(`Preserve the local changes to ${name} before staging cancellation.`);
+      if (local !== text) await writeFileAtomic(dest, text);
+    }
+    return { ...result, releaseStaged: true, cancellationStaged: true };
+  }
+  await waitForDeploys(deps, repo.github, plan, services, {
+    outcome: "the current database remains online.",
+    hint: "Retry cancellation after the deploy finishes.",
+  });
+  const now = await deployPauseOf(repo.github, plan);
+  if (
+    (await repo.git.remoteBranchSha(plan.cicd.branch)) !== repo.ref ||
+    (now && (now.reason !== "postgres-rebuild" || now.hash !== pending.stage))
+  )
+    throw stop("The release or its pause changed. Review cancellation again.");
+  if (now && !(await clearDeployPause(deps, repo.github, plan, "postgres-rebuild", pending.stage)))
+    throw stop("The release pause changed before cancellation completed.");
+  await saveCheckpoint(deps, remote, plan, cancelled, undefined, guards);
+  return { ...result, cancelled: true };
+}

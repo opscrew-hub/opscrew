@@ -1,0 +1,103 @@
+import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
+import { IMAGES, migratedPostgresMounts, runtimeDir } from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema, serializeArtifact } from "@opscrew/plan-schema";
+import { parseDocument } from "yaml";
+import { z } from "zod";
+import { planFile } from "../runners/words";
+import { PG17_DATA_DIR } from "./postgres-rebuild-host";
+
+const HASH = z.string().regex(/^[a-f0-9]{64}$/);
+const COMMIT = z.string().regex(/^[a-f0-9]{40}$/);
+
+export interface PostgresRelease {
+  service: string;
+  rehearsal: string;
+  archive: string;
+  baseCommit: string;
+  compose: { path: string; source: string; target: string; text: string };
+  plan: { path: string; target: string; text: string };
+  hash: string;
+  lines: string[];
+}
+
+/** Change just this service's image and data binds. All other services retain their committed settings. */
+export function postgresRelease(
+  plan: DeployPlan,
+  service: string,
+  rehearsal: string,
+  archive: string,
+  baseCommit: string,
+  composeText: string,
+): PostgresRelease {
+  HASH.parse(rehearsal);
+  HASH.parse(archive);
+  COMMIT.parse(baseCommit);
+  const generation = plan.deployment.postgresDataGenerations?.[service];
+  if (generation !== undefined && generation !== rehearsal)
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The deployment records a different PostgreSQL data generation.",
+    );
+  const next = DeployPlanSchema.parse({
+    ...plan,
+    deployment: {
+      ...plan.deployment,
+      postgresDataGenerations: { ...plan.deployment.postgresDataGenerations, [service]: rehearsal },
+    },
+  });
+  const doc = parseDocument(composeText, { uniqueKeys: true });
+  const base = ["services", service];
+  const spec = doc.toJS({ maxAliasCount: 0 })?.services?.[service];
+  if (
+    doc.errors.length ||
+    !spec ||
+    spec.image !== IMAGES.postgres.ref ||
+    canonicalJson(spec.volumes) !==
+      canonicalJson([`/srv/data/${plan.app.name}/${service}:${PG17_DATA_DIR}`])
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The committed database image or volume does not match the verified source. Inspect the deployed Compose file before continuing.",
+    );
+  }
+  doc.setIn([...base, "image"], IMAGES.pgvector.ref);
+  doc.setIn(
+    [...base, "volumes"],
+    doc.createNode(migratedPostgresMounts(plan.app.name, service, rehearsal)),
+  );
+  const text = doc.toString({ lineWidth: 0 });
+  const original = sha256Hex(composeText);
+  const target = sha256Hex(text);
+  const planText = serializeArtifact("plan", next);
+  const planTarget = sha256Hex(planText);
+  const lines = [
+    `Pause this environment's deployments on ${plan.cicd.branch} while the old database continues serving the app.`,
+    `Stage ${planFile(plan)} and ${runtimeDir(plan)}/compose.yaml from commit ${baseCommit}. The new release uses a verified existing data directory for ${service}.`,
+    `The staging approval neither stops production writers nor switches the database. The production cutover requires the committed artifacts and a separate approved plan.`,
+  ];
+  const hash = sha256Hex(
+    canonicalJson({
+      kind: "postgres-extension-stage-release",
+      version: 1,
+      app: plan.app.name,
+      branch: plan.cicd.branch,
+      rehearsal,
+      archive,
+      baseCommit,
+      original,
+      target,
+      planTarget,
+      lines,
+    }),
+  );
+  return {
+    service,
+    rehearsal,
+    archive,
+    baseCommit,
+    hash,
+    lines,
+    compose: { path: `${runtimeDir(plan)}/compose.yaml`, source: original, target, text },
+    plan: { path: planFile(plan), target: planTarget, text: planText },
+  };
+}

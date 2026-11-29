@@ -269,6 +269,59 @@ The check before the drop covers the extensions in your plan only. If the dump h
 the image lacks, the restore fails after the database was emptied. The snapshot itself stays as it
 was, so restore it again once the service runs an image that has that extension.
 
+### Add vector to an existing database
+
+OpsCrew can move a populated PostgreSQL 17 database from its pinned Alpine image to the pinned
+Debian pgvector image on a single cloud server or your own Linux server. The database must use
+[separate logins](#two-logins), the standard data directory and locale, and the generated GitHub
+Actions deployment. The upgrade adds `vector` and can keep or add supported `contrib` extensions.
+Provision explains any unsupported catalog objects, replication, additional databases, poolers or
+other conditions it finds. Keeping the existing database is always an option.
+
+Regenerate and merge the current deployment workflow first. Its PostgreSQL maintenance pause
+also gates explicit image deployments and rollback dispatches.
+
+1. Add `vector` to the service’s `extensions`, then run `npx opscrew provision --plan-only`.
+   Review the source identity, target image, collation change and disk requirement. Approving
+   the displayed rehearsal hash creates a private archive and restores it into a network-isolated
+   candidate. The original database continues accepting writes. The rehearsal ends with a stopped
+   candidate and its SHA-256 receipt on the server.
+2. Run `npx opscrew provision --plan-only` again. Approving the staging hash pauses deployments
+   for this environment, waits for running deployments to finish, and prepares the plan and Compose
+   files in your checkout. Review and merge those two files into the deployment branch. The app
+   stays online while deployments are paused.
+3. Run `npx opscrew provision --plan-only` from the provisioning environment. Review the distinct
+   cutover hash, commit, containers, disk estimate and expected downtime. Apply the displayed
+   command with `--approve <cutover-hash> --confirm <app>`. OpsCrew stops writers, preserves the
+   original data directory, and takes a fresh backup from an isolated copy of the stopped source.
+   It verifies restored roles, extensions, row contents, sequences and large objects before the
+   pgvector database accepts traffic. The generated Compose binds the verified data directory and
+   its existing `PG_VERSION` file. The successful cutover resumes the writers and deployments.
+
+Alpine and Debian can order the same text differently. A unique index can consequently fail to
+rebuild. An interruption before the replacement accepts traffic can recover the original cluster.
+After that point, recovery keeps the replacement and its new writes. Rerun the command with the
+same approved hash to resume an interrupted window. Keep the original cluster, rehearsal and final
+archives, and protected receipts on the server until your retention policy allows their removal.
+
+An operator with the environment's recovered credentials can continue from another checkout. The
+server holds the protected release record. If the deployment branch advanced, fetch it and review
+the reconciliation hash. The newer commit must descend from the approved one and retain the same
+plan, Compose file and workflow before deployments resume. Fix incompatible changes with a forward
+commit. To cancel before the replacement accepts writes, run
+`npx opscrew provision --cancel-postgres-rebuild --plan-only`. Approve the cancellation, merge
+the proposed restoration of the source release if needed, then approve resuming deployments.
+
+If you replace the whole server, recover the environment credentials and deploy the reviewed
+runtime files onto the replacement. Its strict database bind leaves the app offline until
+its data exists. Run `npx opscrew restore <snapshot-id> --only <service> --from offsite`
+with your off-server backup key, or use a complete snapshot already copied to the replacement.
+The cold-restore approval names the replacement machine, Compose checksum, archive checksum
+and database generation. With an off-server copy, the first approval downloads the archive
+and the next approves its exact bytes. The restore builds the replacement in isolation, checks
+the extension and roles, then installs it in the verified directory. Run the normal deployment
+to start serving again.
+
 ## A connection pooler for PHP apps
 
 A PHP app opens a new connection to PostgreSQL on every request, and PostgreSQL starts a new

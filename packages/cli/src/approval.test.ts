@@ -39,6 +39,28 @@ describe("NonInteractiveApprovalHandler", () => {
     });
   });
 
+  it("approves only the exact online Postgres restore rehearsal and its hash", async () => {
+    const request = apply({
+      kind: "remote-exec",
+      title: "Rehearse the PostgreSQL extension upgrade for db",
+    });
+    expect((await handler(HASH).request(request)).approved).toBe(true);
+    expect((await handler(OTHER).request(request)).approved).toBe(false);
+    expect((await handler().request(request)).approved).toBe(false);
+    const yes = new NonInteractiveApprovalHandler({ assumeYes: true, approver: "--yes", clock });
+    expect((await yes.request(request)).approved).toBe(false);
+    for (const title of [
+      "Activate the PostgreSQL extension upgrade for db",
+      request.title + " and restart",
+    ]) {
+      expect((await handler(HASH).request({ ...request, title })).approved).toBe(false);
+    }
+    expect(
+      (await handler(HASH).request({ ...request, allowDestroy: true, confirmPhrase: "db" }))
+        .approved,
+    ).toBe(false);
+  });
+
   it("refuses a different plan hash", async () => {
     const decision = await handler(OTHER).request(apply());
     expect(decision.approved).toBe(false);

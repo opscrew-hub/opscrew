@@ -5,10 +5,12 @@ import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema } from "./aws";
 import { AzureTargetSchema } from "./azure";
 import {
+  APP_SERVER,
   ComponentNameSchema,
   PlanServiceSchema,
   ProcessesSchema,
   poolerName,
+  postgresImageVariant,
   postgresPooler,
   REDIS_PROTOCOL_KINDS,
   ServerNameSchema,
@@ -2637,6 +2639,8 @@ const DeployPlanFieldsSchema = z.strictObject({
        * server's name. Design compares it with `services[].server` to find a move.
        */
       placement: z.record(ComponentNameSchema, z.string()).optional(),
+      /** Hash of the verified restore rehearsal for each migrated PostgreSQL data directory (045). */
+      postgresDataGenerations: z.record(ComponentNameSchema, PlanHashSchema).optional(),
       /**
        * The OpsCrew version that last wrote the generated files (`0.2.12`, or `0.2.12-dev.<commit>`
        * for a build between releases). Information only: no comparison reads it.
@@ -2656,6 +2660,29 @@ type DeployPlanFields = z.output<typeof DeployPlanFieldsSchema>;
 
 const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) => {
   const { environment } = plan;
+  for (const name of Object.keys(plan.deployment.postgresDataGenerations ?? {})) {
+    const service = plan.services.find((entry) => entry.name === name);
+    if (
+      !(isCloudTarget(plan.target) || plan.target.provider === "own") ||
+      !service ||
+      plan.move !== undefined ||
+      plan.retarget !== undefined ||
+      (plan.servers?.length ?? 0) > 0 ||
+      service.server !== undefined ||
+      (plan.deployment.placement?.[name] !== undefined &&
+        plan.deployment.placement[name] !== APP_SERVER) ||
+      service.kind !== "postgres" ||
+      service.version !== "17" ||
+      postgresImageVariant(service) !== "pgvector"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["deployment", "postgresDataGenerations", name],
+        message:
+          "a migrated PostgreSQL 17 pgvector data directory must stay on its original Docker server; moving or redistributing it is not supported",
+      });
+    }
+  }
   if (
     plan.dns.provider !== "none" &&
     plan.dns.domain === undefined &&
@@ -3213,6 +3240,11 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
   };
 });
 export type DeployPlan = z.output<typeof DeployPlanSchema>;
+
+/** The immutable sibling data directory produced by a particular PostgreSQL restore (045). */
+export function postgresGenerationFolder(app: string, service: string, generation: string): string {
+  return `/srv/data/${app}/${service}.pgvector-17-${generation}`;
+}
 
 /** Where the app runs, with a cloud target's image filled in. */
 export type DeployTarget = DeployPlan["target"];

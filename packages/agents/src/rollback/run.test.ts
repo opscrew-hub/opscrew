@@ -489,6 +489,20 @@ describe("opscrew rollback on a server", () => {
       expect(paused(world)).toEqual({ "shop/prod": entry });
     });
 
+    it("keeps a PostgreSQL release pause and does not dispatch an older rollback workflow", async () => {
+      const { world } = await prodWorld();
+      const entry = {
+        reason: "postgres-rebuild",
+        since: "2026-10-11T11:30:00.000Z",
+        hash: "a".repeat(64),
+      };
+      world.github.variables.set(DEPLOY_PAUSED_VARIABLE, JSON.stringify({ "shop/prod": entry }));
+      const err = await failure(world.run());
+      expect(err.message).toContain("PostgreSQL maintenance window");
+      expect(paused(world)).toEqual({ "shop/prod": entry });
+      expect(world.handler.requests).toHaveLength(0);
+    });
+
     it("while a credential rotation pauses the deploys, naming this computer's rotation", async () => {
       const { world } = await prodWorld();
       const entry = { reason: "rotation", since: "2026-10-11T11:30:00.000Z", hash: "a".repeat(64) };

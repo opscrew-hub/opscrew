@@ -97,6 +97,7 @@ import {
   staleSharedEdge,
 } from "../previews/setup";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
+import { readStrict } from "../rotate/values-pending";
 import {
   applyCloudRunner,
   checkCloudRunner,
@@ -140,6 +141,7 @@ import {
   writePlanIfChanged,
   writeRenderedFiles,
 } from "../shared";
+import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import {
   deployPauseOf,
   pinnedText,
@@ -150,6 +152,7 @@ import { requireGitPlatformRemote } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { appMemoryMb, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
 import { runPhase } from "../shared/phase-status";
+import { serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { appWords, otherAppsOnServer, requireNoOtherApps, unreachableHint } from "../shares/guard";
@@ -235,6 +238,14 @@ import { plannedImports } from "./plan-json";
 import { provisionPortainer } from "./portainer-flow";
 import { postgresExtensionsStep } from "./postgres-extensions";
 import { forgetSwitchPasswords, postgresLoginsStep, switchSnapshot } from "./postgres-logins";
+import { activatePostgres } from "./postgres-rebuild-activate";
+import { cancelPostgres } from "./postgres-rebuild-cancel";
+import { hostCheckpoint } from "./postgres-rebuild-checkpoint";
+import {
+  pendingPostgresRelease,
+  postgresTargetCommitted,
+  stagePostgres,
+} from "./postgres-rebuild-stage";
 import { type RecoveryCopy, requireDeployCheckout } from "./publish";
 import {
   committedTfvars,
@@ -2357,6 +2368,8 @@ async function loginsFirst(
   options: ProvisionOptions;
   switching?: readonly string[];
   beforeSwitch?: () => Promise<void>;
+  /** A `--plan-only` run that showed a PostgreSQL rebuild's plan (T4508) stops with this. */
+  stop?: ProvisionResult;
 }> {
   const plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
@@ -2372,7 +2385,105 @@ async function loginsFirst(
     take: (skip: readonly string[]) => takeSnapshot(deps, { skip, services: snapshotServices }),
   };
   const command = `opscrew ${phase}${flags}`;
-  await postgresExtensionsStep(deps, plan, { command, snapshot });
+  // Only provision plans a rebuild of an existing PostgreSQL (T4508); `opscrew dns` refuses it.
+  const rebuildRemote = services.postgresRebuildRemote;
+  const remoteForRebuild = () =>
+    rebuildRemote ? rebuildRemote(plan) : serverRemote(deps, plan, APP_SERVER);
+  const local = await pendingPostgresRelease(deps);
+  const generations = Object.entries(plan.deployment.postgresDataGenerations ?? {});
+  const records =
+    generations.length > 0
+      ? await readStrict(generatedValuesFile(deps), GeneratedValuesSchema)
+      : undefined;
+  const unknownGeneration = generations.some(
+    ([name, value]) => records?.postgresDataGenerations?.[name] !== value,
+  );
+  const ongoing =
+    local || unknownGeneration || options.cancelPostgresRebuild
+      ? await hostCheckpoint(await remoteForRebuild(), plan)
+      : undefined;
+  if (!ongoing && (local || unknownGeneration || options.cancelPostgresRebuild))
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "No matching staged PostgreSQL release exists on this server. Check the environment and its recovered deployment records before provisioning.",
+    );
+  if (ongoing && phase !== "provision")
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A PostgreSQL upgrade is in progress. Run opscrew provision${flags} to continue.`,
+    );
+  const rebuild =
+    ongoing && (options.cancelPostgresRebuild || ongoing.cancelling)
+      ? await cancelPostgres(
+          deps,
+          services,
+          plan,
+          await remoteForRebuild(),
+          ongoing,
+          options.planOnly === true,
+          command + " --cancel-postgres-rebuild",
+        )
+      : ongoing &&
+          (ongoing.window ||
+            generations.some(
+              ([name, value]) => name === ongoing.service && value === ongoing.rehearsal,
+            )) &&
+          (ongoing.window || (await postgresTargetCommitted(deps, services, plan, ongoing)))
+        ? await activatePostgres(deps, services, {
+            plan,
+            pending: ongoing,
+            remote: await remoteForRebuild(),
+            command,
+            planOnly: options.planOnly === true,
+          })
+        : await postgresExtensionsStep(deps, plan, {
+            command,
+            snapshot,
+            ...(phase === "provision"
+              ? {
+                  rebuild: {
+                    planOnly: options.planOnly === true,
+                    environment: deps.paths.environment,
+                    approvals: deps.approvals,
+                    stage: (input, rehearsal, remote) =>
+                      stagePostgres(deps, services, {
+                        input,
+                        rehearsal,
+                        remote,
+                        planOnly: options.planOnly === true,
+                        command,
+                      }),
+                    remote: remoteForRebuild,
+                    reporter: deps.reporter,
+                    redact: (text: string) => deps.redactor.redact(text),
+                    command,
+                  },
+                }
+              : {}),
+          });
+  if (rebuild !== undefined) {
+    return {
+      options,
+      stop: {
+        applied:
+          options.planOnly !== true &&
+          (rebuild.cancelled === true ||
+            rebuild.preparedChecksum !== undefined ||
+            rebuild.releaseStaged === true ||
+            rebuild.activated === true),
+        ...(rebuild.cancelled ? { postgresCancelled: true } : {}),
+        ...(rebuild.cancellationStaged ? { postgresCancellationStaged: true } : {}),
+        ...(rebuild.cutover ? { postgresCutover: true } : {}),
+        ...(rebuild.activated ? { postgresActivated: true } : {}),
+        ...(rebuild.releaseStaged === true ? { postgresReleaseStaged: true } : {}),
+        outputs: {},
+        postgresRebuildPlanHash: rebuild.hash,
+        ...(rebuild.preparedChecksum === undefined
+          ? {}
+          : { postgresRebuildArchive: rebuild.preparedChecksum }),
+      },
+    };
+  }
   const change = await postgresLoginsStep(deps, plan, { command, planOnly: options.planOnly });
   if (change === undefined) return { options };
   const { approveHashes } = options;
@@ -2400,6 +2511,7 @@ export async function runPhaseFlow(
 ): Promise<ProvisionResult> {
   return runPhase(deps, phase, async () => {
     const logins = await loginsFirst(deps, phase, options, extras);
+    if (logins.stop !== undefined) return logins.stop;
     try {
       const { beforeSwitch } = logins;
       const result = await provisionFlow(

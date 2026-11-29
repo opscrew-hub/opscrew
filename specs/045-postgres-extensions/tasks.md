@@ -18,4 +18,5 @@
 ## Later (not in `0.2.12`)
 
 - [ ] **T4508 — Snapshot-based rebuild for changing extensions on an existing database**: Add a hash-approved rebuild flow that takes a snapshot, recreates the database volume on the new image with extensions installed before `loginsSetup`, and loads the snapshot via `loginsLoad` (supporting safe Alpine/musl ↔ Debian/glibc moves without `REFRESH COLLATION VERSION` from NULL and without running superuser `CREATE EXTENSION` in an `app_owner`-controlled `public` schema).
+  - The first supported path adds pgvector to a populated stock PostgreSQL 17 service on one Linux Docker server with separate logins. It rehearses a logical restore online, stages the reviewed runtime under a deployment pause, and fences and copies the stopped source before restoring and verifying ownership, row security and the final data. Reverse image changes, PostGIS and moving a migrated generation remain outside this slice.
 - [ ] **T4509 — `postgis_topology` runtime grants**: Design and test safe non-superuser grants for `topology.CreateTopology()` under `logins: separate` before re-enabling `postgis_topology`.

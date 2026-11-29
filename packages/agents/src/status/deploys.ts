@@ -249,6 +249,10 @@ function pauseLines(
     return [`  Deploys: on${pushesDeploy(plan) ? ` (each push to ${branch} deploys)` : ""}`];
   }
   const since = formatUtc(pause.since);
+  if (pause.reason === "postgres-rebuild")
+    return [
+      `  Paused since ${since} for the PostgreSQL rebuild. Run opscrew provision${flag} to continue.`,
+    ];
   if (pause.reason === "move") {
     return [`  Paused since ${since} for a move's window: \`opscrew provision${flag}\` ends it.`];
   }

@@ -596,6 +596,11 @@ export async function rollbackServer(run: RollbackRun): Promise<RollbackResult> 
   const followed = await checkPending(run, github);
   if (followed !== undefined) return followed;
   const pause = await deployPauseOf(github, plan);
+  if (pause?.reason === "postgres-rebuild")
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "This environment has a PostgreSQL maintenance window. Run opscrew provision to finish or recover it before rolling back the app.",
+    );
   if (pause?.reason === "move") throw moveRefusal(run, pause.since);
   if (pause?.reason === "rotation") throw await rotationRefusal(run, pause);
   const branch = workflowBranch(plan, github.defaultBranch);

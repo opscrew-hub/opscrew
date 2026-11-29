@@ -10,6 +10,7 @@ import { formatUtc } from "@opscrew/secops";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
 import { shortDigest } from "../rollback/versions";
+import type { ColdPostgres } from "./cold-postgres";
 import { type Relogin, reloginLines } from "./generations";
 import { offsiteNoun, type RestoreServices } from "./restore-offsite";
 import type { SnapshotRun } from "./run";
@@ -208,6 +209,7 @@ export interface RestoreApproval {
   options: RestoreSnapshotOptions;
   /** True on servers and this computer, where a one-time approval file guards the script. */
   approvalFile: boolean;
+  coldPostgres?: ColdPostgres;
   /** The restored services rotated since their copy, given their current values once back. */
   relogins?: readonly Relogin[];
 }
@@ -222,6 +224,7 @@ export function restoreHash(run: SnapshotRun, input: RestoreApproval): string {
     canonicalJson({
       environment: run.environment,
       id: input.id,
+      ...(input.coldPostgres ? { coldPostgres: input.coldPostgres } : {}),
       from: input.options.from ?? "machines",
       allowOtherVersion: input.options.allowOtherVersion === true,
       parts: input.holders.map((holder) => ({
@@ -274,7 +277,16 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
       ? ["Only the data goes back (--allow-other-version): the version that runs now stays."]
       : []),
     ...reloginLines(input.relogins ?? []),
-    "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
+    ...(input.coldPostgres
+      ? [
+          `The replacement server has no existing generation for ${input.coldPostgres.service}. Its machine fingerprint is ${input.coldPostgres.machine}, and its Compose checksum is ${input.coldPostgres.compose}.`,
+          input.coldPostgres.archive
+            ? `Restore archive SHA-256 ${input.coldPostgres.archive} into a network-isolated database, then install verified generation ${input.coldPostgres.generation} on this host. The app stays offline until its normal deployment.`
+            : "This approval transfers the selected encrypted backup. After transfer, a separate approval names the archive checksum before its data is restored.",
+        ]
+      : [
+          "While it runs, the app's requests wait and the app stops until its data is back. OpsCrew first copies the data as it is now, and puts that copy back if the restore fails.",
+        ]),
     ...(holders.length > 1
       ? [
           "If the restore fails on one machine, OpsCrew puts back what it restored on the others too, under this approval.",

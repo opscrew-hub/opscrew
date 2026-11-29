@@ -24,7 +24,7 @@ import type {
   ServerSnapshotApi,
 } from "@opscrew/contracts";
 import type { EnginePreference } from "@opscrew/iac-engine";
-import type { CloudProvider } from "@opscrew/plan-schema";
+import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
 import type { TcpConnect } from "@opscrew/secops";
 import type { LocalhostServices } from "../localhost/services";
 import type { CloudRunnerHost } from "../runners/cloud";
@@ -99,6 +99,8 @@ export type GitHubApi = Pick<
   | "deleteRepoVariable"
   | "includedMinutes"
 > & {
+  /** Used only to verify the rollout workflow and exact committed runtime before a PostgreSQL cutover. */
+  fileText?: GitHubClient["fileText"];
   createOrphanBranch(input: DeployBranchInput): Promise<{ commit: string }>;
   replaceOrphanBranch(input: DeployBranchInput): Promise<{ commit: string; previous: string }>;
   branchHoldsOnly(
@@ -161,6 +163,11 @@ export interface ProvisionServices {
    * `opscrew snapshot`'s, with these services).
    */
   snapshot?: LoginsSnapshot;
+  /**
+   * The app's server's shell for the read-only look of a PostgreSQL rebuild's plan (045, T4508)
+   * (default: `serverRemote` with the server's recorded login and pinned host key).
+   */
+  postgresRebuildRemote?: (plan: DeployPlan) => Promise<RemoteExec>;
   /**
    * The Docker API of the server `server` (default: `docker system dial-stdio` over its login; in the
    * user's Portainer, `app`'s is Portainer's Docker proxy), where the off-server copy's write check
@@ -287,6 +294,7 @@ export interface OwnServerServices {
 }
 
 export interface ProvisionOptions {
+  cancelPostgresRebuild?: boolean;
   /** Plan and print the plan hash; do not apply. */
   planOnly?: boolean;
   /**
@@ -357,6 +365,19 @@ export interface ProvisionOptions {
 
 export interface ProvisionResult {
   planHash?: string;
+  /**
+   * With `--plan-only`: the hash of the plan to rebuild an existing PostgreSQL on the pgvector image
+   * (045, T4508), shown with its lines. The run stops there, with nothing changed, and this version
+   * applies no such plan.
+   */
+  postgresRebuildPlanHash?: string;
+  /** Verified archive checksum for an approved, isolated rehearsal. */
+  postgresRebuildArchive?: string;
+  postgresReleaseStaged?: boolean;
+  postgresCutover?: boolean;
+  postgresActivated?: boolean;
+  postgresCancelled?: boolean;
+  postgresCancellationStaged?: boolean;
   /**
    * The Cloudflare plan's SHA-256 hash (OpsCrew's shared rules and Zero Trust pieces), when it has
    * changes: applied by this run or, with `--plan-only`, the hash to approve.

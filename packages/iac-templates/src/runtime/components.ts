@@ -10,6 +10,7 @@ import {
   hasRemoteAppCopies,
   type PlanService,
   poolerName,
+  postgresGenerationFolder,
   postgresPooler,
 } from "@opscrew/plan-schema";
 import {
@@ -80,7 +81,19 @@ function dataMounts(
   service: PlanService,
   spec: ServiceSpec,
   target: ComponentTarget,
-): { mounts: string[]; volumes: string[] } {
+): {
+  mounts: (
+    | string
+    | {
+        type: "bind";
+        source: string;
+        target: string;
+        read_only?: true;
+        bind: { create_host_path: false };
+      }
+  )[];
+  volumes: string[];
+} {
   const single = typeof spec.dataDir === "string";
   const dirs = dataDirs(spec);
   if (target.kind === "portainer" || spec.namedVolume || plan.target.provider === "localhost") {
@@ -88,6 +101,13 @@ function dataMounts(
     return { mounts: dirs.map(([, dir], i) => `${volumes[i]}:${dir}`), volumes };
   }
   const base = `/srv/data/${plan.app.name}/${service.name}`;
+  const generation = plan.deployment.postgresDataGenerations?.[service.name];
+  if (generation !== undefined) {
+    return {
+      mounts: [...migratedPostgresMounts(plan.app.name, service.name, generation)],
+      volumes: [],
+    };
+  }
   return {
     mounts: dirs.map(([name, dir]) => `${single ? base : `${base}/${name}`}:${dir}`),
     volumes: [],
@@ -730,3 +750,23 @@ export const SERVER_CRONTAB = { file: "crontab", mount: `./crontab:${CRONTAB}:ro
 
 /** The crontab's config in a Portainer stack and on this computer. */
 export const STACK_CRONTAB = { source: "crontab", target: CRONTAB };
+
+/** The durable explicit binds shared by the generated Compose and the cutover release. */
+export function migratedPostgresMounts(app: string, service: string, generation: string) {
+  const folder = postgresGenerationFolder(app, service, generation);
+  return [
+    {
+      type: "bind",
+      source: folder,
+      target: "/var/lib/postgresql/data",
+      bind: { create_host_path: false },
+    },
+    {
+      type: "bind",
+      source: `${folder}/PG_VERSION`,
+      target: "/run/opscrew-migrated-pg-version",
+      read_only: true,
+      bind: { create_host_path: false },
+    },
+  ] as const;
+}

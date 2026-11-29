@@ -4,6 +4,7 @@ import {
   approvalRequestLines,
   isMaintenanceWindowRequest,
   isNewServerRepairRequest,
+  isPostgresRehearsalRequest,
 } from "@opscrew/agents";
 import type {
   ApprovalDecision,
@@ -219,7 +220,7 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
     ) {
       return undefined;
     }
-    if (!APPROVE_BY_HASH_KINDS.includes(request.kind)) {
+    if (!APPROVE_BY_HASH_KINDS.includes(request.kind) && !isPostgresRehearsalRequest(request)) {
       return `"${request.title}" needs a human approval and this run is not interactive. ${RUN_INTERACTIVELY}`;
     }
     if (request.allowDestroy === true || request.confirmPhrase !== undefined) {

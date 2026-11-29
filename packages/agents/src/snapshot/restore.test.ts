@@ -26,6 +26,7 @@ import {
   splitStagingPlan,
   stagingPlan,
 } from "./__fixtures__/world";
+import { coldReceipt } from "./cold-postgres";
 import { restoreSnapshot } from "./restore";
 
 const ID = "20261106T190000Z";
@@ -108,6 +109,71 @@ function journal(world: SnapshotWorld): string[] {
 }
 
 describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
+  it("binds an empty replacement host and the archive checksum before installing a migrated generation", async () => {
+    const original = plan(),
+      generation = "a".repeat(64),
+      archive = "c".repeat(64),
+      machine = "d".repeat(64),
+      compose = "e".repeat(64);
+    const migrated = DeployPlanSchema.parse({
+      ...original,
+      deployment: { ...original.deployment, postgresDataGenerations: { db: generation } },
+      services: original.services.map((s) =>
+        s.kind === "postgres"
+          ? { ...s, version: "17", options: { logins: "separate", extensions: ["vector"] } }
+          : s,
+      ),
+    });
+    const world = await snapshotWorld(migrated);
+    await store(world, "app", about([{ ...DB, image: IMAGES.pgvector.ref }]));
+    const connect = world.services.remote;
+    let installs = 0,
+      changed = false,
+      reads = 0;
+    world.services.remote = (address) => {
+      const base = connect?.(address);
+      if (!base) throw new Error("missing test host");
+      return {
+        ...base,
+        run: async (command, options) => {
+          if (command.includes("machine-id") && command.includes("echo present")) {
+            reads++;
+            return {
+              exitCode: 0,
+              stdout: `absent ${machine} ${compose} ${changed && reads % 2 === 0 ? "f".repeat(64) : archive}`,
+              stderr: "",
+            };
+          }
+          if (command.includes("dev.opscrew.cold-restore=")) {
+            installs++;
+            return {
+              exitCode: 0,
+              stdout:
+                "restored " +
+                coldReceipt(ID, { service: "db", generation, archive, machine, compose }),
+              stderr: "",
+            };
+          }
+          return base.run(command, options);
+        },
+      };
+    };
+    const options = { services: world.services, only: "db" };
+    expect((await restoreSnapshot(world.deps, ID, options)).saved).toEqual({});
+    expect(world.handler.requests.at(-1)).toMatchObject({
+      kind: "remote-exec",
+      confirmPhrase: migrated.app.name,
+      allowDestroy: true,
+    });
+    expect(world.handler.requests.at(-1)?.details).toContain(archive);
+    expect(installs).toBe(1);
+    changed = true;
+    reads = 0;
+    await expect(restoreSnapshot(world.deps, ID, options)).rejects.toThrow(
+      "changed after approval",
+    );
+    expect(installs).toBe(1);
+  });
   it("restores every part after a destroy-grade approval bound to the snapshot, with its one-time approval", async () => {
     const world = await snapshotWorld(plan());
     await store(world, "app", about([DB, KAFKA]));

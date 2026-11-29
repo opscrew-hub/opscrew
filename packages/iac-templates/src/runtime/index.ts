@@ -71,6 +71,7 @@ export {
   cronMemoryMb,
   FILES_VOLUME,
   hostSettingsServices,
+  migratedPostgresMounts,
   publishedOnNetwork,
   SQLITE_VOLUME,
   sqliteVolumeOwner,

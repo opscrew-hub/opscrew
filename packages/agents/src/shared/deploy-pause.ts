@@ -9,7 +9,11 @@
 import { posix } from "node:path";
 import type { GitHubClient } from "@opscrew/connector-github";
 import { OpsCrewError, realSleep } from "@opscrew/core";
-import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import {
+  checkEnvironmentKey,
+  DEPLOY_PAUSED_VARIABLE,
+  postgresPauseVariable,
+} from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -21,6 +25,7 @@ import { pollUntil } from "./wait";
 /** An environment's entry in `OPSCREW_DEPLOY_PAUSED`. It holds no secret. */
 export type DeployPause =
   | { reason: "move"; since: string }
+  | { reason: "postgres-rebuild"; since: string; hash: string }
   | {
       reason: "rotation";
       since: string;
@@ -43,6 +48,11 @@ export type DeployPause =
 /** An environment's entry in `OPSCREW_DEPLOY_PAUSED`, as OpsCrew reads it. */
 export const DeployPauseSchema: z.ZodType<DeployPause> = z.discriminatedUnion("reason", [
   z.object({ reason: z.literal("move"), since: z.string() }),
+  z.object({
+    reason: z.literal("postgres-rebuild"),
+    since: z.string(),
+    hash: z.string().regex(/^[0-9a-f]{64}$/),
+  }),
   z.object({
     reason: z.literal("rotation"),
     since: z.string(),
@@ -71,7 +81,28 @@ type Repo<K extends keyof GitHubClient> = {
   owner: string;
   repo: string;
 };
-type Writable = Repo<"getRepoVariable" | "setRepoVariable" | "deleteRepoVariable">;
+type Writable = Repo<"getRepoVariable" | "setRepoVariable" | "deleteRepoVariable"> & {
+  api: Partial<Pick<GitHubClient, "createRepoVariableIfAbsent">>;
+};
+
+const busy = () =>
+  new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "Another operation owns the deployment pause. Finish that operation before continuing.",
+  );
+async function postgresOwner(github: Repo<"getRepoVariable">, plan: DeployPlan) {
+  const key = postgresPauseVariable(plan);
+  if (!key) return undefined;
+  const value = await github.api.getRepoVariable(github.owner, github.repo, key);
+  if (value === undefined) return undefined;
+  try {
+    const current = DeployPauseSchema.parse(JSON.parse(value));
+    if (current.reason === "postgres-rebuild") return current;
+  } catch {
+    /* Refuse malformed state. */
+  }
+  throw busy();
+}
 type Deps = Pick<PhaseDeps, "audit">;
 
 function notOpsCrews({ owner, repo }: Repo<never>): OpsCrewError {
@@ -113,6 +144,8 @@ async function readPauses(
 /** The entry as OpsCrew writes it, its keys always in this order. */
 function stored(entry: DeployPause): DeployPause {
   if (entry.reason === "move") return { reason: "move", since: entry.since };
+  if (entry.reason === "postgres-rebuild")
+    return { reason: entry.reason, since: entry.since, hash: entry.hash };
   if (entry.reason === "rotation") {
     const { since, hash, restore } = entry;
     return {
@@ -238,7 +271,7 @@ export async function deployPauseOf(
   github: Repo<"getRepoVariable">,
   plan: DeployPlan,
 ): Promise<DeployPause | undefined> {
-  return (await readPauses(github, plan)).own;
+  return (await postgresOwner(github, plan)) ?? (await readPauses(github, plan)).own;
 }
 
 /**
@@ -267,9 +300,42 @@ export async function setDeployPause(
   github: Writable,
   plan: DeployPlan,
   entry: DeployPause,
+  onlyIfAbsent = false,
 ): Promise<DeployPause | undefined> {
-  const { all, own } = await readPauses(github, plan);
+  let { all, own } = await readPauses(github, plan);
+  if (entry.reason === "postgres-rebuild") {
+    const key = postgresPauseVariable(plan),
+      create = github.api.createRepoVariableIfAbsent?.bind(github.api);
+    if (!key || !create)
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "This GitHub adapter cannot claim an exclusive PostgreSQL maintenance pause.",
+      );
+    if (own && (own.reason !== "postgres-rebuild" || own.hash !== entry.hash)) throw busy();
+    const claimed = await create(github.owner, github.repo, key, JSON.stringify(stored(entry)));
+    if (!claimed && (await postgresOwner(github, plan))?.hash !== entry.hash) throw busy();
+    // A concurrent rotation either wrote its ordinary pause first (we yield), or observes our
+    // exclusive variable in its post-write check and yields before its own maintenance begins.
+    ({ all, own } = await readPauses(github, plan));
+    if (own && (own.reason !== "postgres-rebuild" || own.hash !== entry.hash)) {
+      if (claimed && (await postgresOwner(github, plan))?.hash === entry.hash)
+        await github.api.deleteRepoVariable(github.owner, github.repo, key);
+      throw busy();
+    }
+    if (own) return own;
+  } else if (
+    (onlyIfAbsent && own) ||
+    own?.reason === "postgres-rebuild" ||
+    (await postgresOwner(github, plan))
+  )
+    throw busy();
   await writePause(deps, github, plan, all, entry, entry.reason);
+  if (entry.reason !== "postgres-rebuild" && (await postgresOwner(github, plan))) {
+    const fresh = await readPauses(github, plan);
+    if (fresh.own && JSON.stringify(stored(fresh.own)) === JSON.stringify(stored(entry)))
+      await writePause(deps, github, plan, fresh.all, own, entry.reason);
+    throw busy();
+  }
   return own;
 }
 
@@ -299,9 +365,24 @@ export async function clearDeployPause(
   github: Writable,
   plan: DeployPlan,
   reason: DeployPause["reason"],
+  expectedHash?: string,
 ): Promise<boolean> {
   const { all, own } = await readPauses(github, plan);
-  if (own?.reason !== reason) return false;
+  if (reason === "postgres-rebuild" && expectedHash) {
+    const key = postgresPauseVariable(plan),
+      owner = await postgresOwner(github, plan);
+    if (!key || owner?.hash !== expectedHash) return false;
+    if (own?.reason === reason && own.hash === expectedHash)
+      await writePause(deps, github, plan, all, undefined, reason);
+    if ((await postgresOwner(github, plan))?.hash !== expectedHash) return false;
+    await github.api.deleteRepoVariable(github.owner, github.repo, key);
+    return true;
+  }
+  if (
+    own?.reason !== reason ||
+    (expectedHash !== undefined && (!("hash" in own) || own.hash !== expectedHash))
+  )
+    return false;
   await writePause(deps, github, plan, all, undefined, reason);
   return true;
 }

@@ -140,6 +140,12 @@ export async function runRetarget(
   options: RetargetOptions = {},
 ): Promise<RetargetResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  if (Object.keys(plan.deployment.postgresDataGenerations ?? {}).length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Moving a server with a migrated PostgreSQL data generation requires a generation-aware restore. Keep its current server in place.",
+    );
+  }
   // Never while the app's zone moves to another Cloudflare account.
   requireNoCloudflareMove(plan);
   const name = deps.paths.environment;

@@ -67,6 +67,7 @@ export const GeneratedValuesSchema = z.object({
   monitoring: MonitoringValuesSchema.optional().catch(undefined),
   /** PostgreSQL extensions recorded per service when provision creates the database (045). */
   postgresExtensions: z.record(z.string(), z.array(z.string())).optional(),
+  postgresDataGenerations: z.record(z.string(), z.string().regex(/^[0-9a-f]{64}$/)).optional(),
   /** Shared origin-verification header token(s) for `shared-header` edges (Bunny.net, Gcore). */
   edgeOriginToken: EdgeOriginTokenSchema.optional().catch(undefined),
 });

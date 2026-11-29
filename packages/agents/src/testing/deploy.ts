@@ -802,6 +802,11 @@ export class FakeGitHub implements GitHubApi {
   }
   /** Repository variables. */
   readonly variables = new Map<string, string>();
+  async createRepoVariableIfAbsent(_owner: string, _repo: string, name: string, value: string) {
+    if (this.variables.has(name)) return false;
+    this.variables.set(name, value);
+    return true;
+  }
   async getRepoVariable(_owner: string, _repo: string, name: string) {
     return this.variables.get(name);
   }

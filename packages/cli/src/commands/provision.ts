@@ -66,6 +66,7 @@ import { createStorageKeyPrompt } from "../ui/storage-key-prompt";
 
 /** Flags shared by `provision` and `dns`. */
 export interface InfraFlags {
+  cancelPostgresRebuild?: boolean;
   planOnly?: boolean;
   /** Every `--approve <hash>` (repeatable: on a server the user owns, one per plan). */
   approve?: string[];
@@ -484,6 +485,7 @@ export async function runInfraCommand(
         },
       });
       const result = await run(deps, {
+        ...(flags.cancelPostgresRebuild ? { cancelPostgresRebuild: true } : {}),
         ...(planOnly ? { planOnly: true } : {}),
         ...(liftRun ? { liftConfirmedBy: confirms } : {}),
         ...(hashes.length === 0 ? {} : { approveHashes: hashes }),
@@ -522,6 +524,18 @@ export async function runInfraCommand(
       // Why the stack plan comes in a later run, when it does.
       let stackFollows: string | undefined;
       if (planOnly) {
+        if (
+          result.postgresRebuildPlanHash !== undefined &&
+          result.postgresRebuildArchive === undefined
+        ) {
+          planned.push({
+            label: result.postgresCutover
+              ? "PostgreSQL production cutover"
+              : "PostgreSQL upgrade plan",
+            hash: result.postgresRebuildPlanHash,
+          });
+          if (result.postgresCutover && named !== undefined) confirmNames.add(named);
+        }
         // OpsCrew's shared Cloudflare resources change first: their plan is approved by its hash too.
         if (result.cloudflarePlanHash !== undefined) {
           planned.push({ label: "Cloudflare plan", hash: result.cloudflarePlanHash });
@@ -667,6 +681,36 @@ export async function runInfraCommand(
   const result = outcome;
 
   const { outputs, applied } = result.result;
+  if (result.result.postgresCancelled) {
+    ctx.stdout(
+      "The PostgreSQL upgrade was cancelled. The original database is live and deployments have resumed.\n",
+    );
+    return;
+  }
+  if (result.result.postgresActivated) {
+    ctx.stdout(
+      "The checked-in pgvector generation is live. OpsCrew retained the original cluster and both backups.\n",
+    );
+    return;
+  }
+  if (result.result.postgresReleaseStaged) {
+    if (result.result.postgresCancellationStaged) {
+      ctx.stdout(
+        "The original PostgreSQL release files are staged. Merge them, then repeat provision --cancel-postgres-rebuild to resume deployments.\n",
+      );
+      return;
+    }
+    ctx.stdout(
+      "The PostgreSQL release files are staged and deploys are paused. Merge the displayed files, then plan the production cutover.\n",
+    );
+    return;
+  }
+  if (result.result.postgresRebuildArchive !== undefined) {
+    ctx.stdout(
+      "The PostgreSQL restore rehearsal is complete. The source remains live. A fresh, write-fenced backup and separate approval are required for production cutover.\n",
+    );
+    return;
+  }
   if (planOnly) {
     if (result.planned.length > 0) {
       if (result.dnsDeletes !== undefined) {
@@ -944,6 +988,10 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--finish-move",
       "Once a moved service runs on its new server: delete its old copy and its data on the server it left (asks for the service's name), and nothing else",
+    )
+    .option(
+      "--cancel-postgres-rebuild",
+      "Restore the staged PostgreSQL release files and resume deployments after their reviewed rollback commit",
     )
     .option(
       "--public-image",
