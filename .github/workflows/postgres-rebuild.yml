@@ -1,0 +1,44 @@
+name: PostgreSQL rebuild
+
+on:
+  pull_request:
+    paths:
+      - packages/agents/src/provision/postgres-*
+      - packages/agents/src/snapshot/cold-postgres*
+      - packages/iac-templates/src/catalog/postgres*
+      - packages/iac-templates/src/workflow/snapshots.ts
+      - packages/iac-templates/src/workflow/snapshot-script.ts
+      - .github/workflows/postgres-rebuild.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-rebuild-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recovery:
+    name: Populated PostgreSQL cutover and recovery
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: docker version && docker compose version
+      - name: Rehearse the restore, interrupt the switch and recover a replacement host
+        env:
+          OPSCREW_DOCKER_TESTS: "1"
+        run: >-
+          pnpm --filter @opscrew/agents exec vitest run
+          src/provision/postgres-rebuild.test.ts
+          src/provision/postgres-rebuild.docker.test.ts
+          src/provision/postgres-rebuild-cutover.docker.test.ts
