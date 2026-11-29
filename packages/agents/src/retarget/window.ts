@@ -15,6 +15,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   monitoringServerName,
+  postgresExtensions,
   postgresLogins,
   type Retarget,
   serviceOf,
@@ -294,6 +295,9 @@ async function postgresOn(
     password,
     ...(owner !== undefined ? { ownerPassword: owner } : {}),
     ...(dbService !== undefined ? { image: serviceImageRef(dbService) } : {}),
+    ...(dbService !== undefined && postgresExtensions(dbService).length > 0
+      ? { extensions: postgresExtensions(dbService) }
+      : {}),
   };
 }
 

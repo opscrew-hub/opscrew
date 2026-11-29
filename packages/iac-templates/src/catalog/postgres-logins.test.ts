@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
+import type { PostgresExtension } from "@opscrew/plan-schema";
 import { afterAll, describe, expect, it } from "vitest";
 import { fakeBin, shWorks } from "../workflow/__fixtures__/sh";
 import {
@@ -90,6 +91,12 @@ const SCRIPTS: Record<string, string> = {
   "runtime's password": loginPassword(POSTGRES_RUNTIME),
   "load with the setup": loginsLoad({ host: "db", file: "/backup/app.dump", setup: true }),
   "load without the setup": loginsLoad({ host: "db", file: "/backup/app.dump", setup: false }),
+  "load with the target's extensions": loginsLoad({
+    host: "db",
+    file: "/backup/app.dump",
+    setup: true,
+    extensions: ["vector", "pg_trgm"],
+  }),
 };
 
 describe("the logins' names", () => {
@@ -376,5 +383,73 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
     const ran = run(loginsLoad({ host: "db", file, setup: true }), { PSQL_EXIT: "3" });
     expect(ran.status).not.toBe(0);
     expect(ran.calls).toHaveLength(2);
+  });
+
+  it("without extensions, runs exactly as before (no extension check or install)", () => {
+    expect(loginsLoad({ host: "db", file, setup: true, extensions: [] })).toBe(
+      loginsLoad({ host: "db", file, setup: true }),
+    );
+  });
+
+  describe("with the target's configured extensions (T4508)", () => {
+    const load = loginsLoad({ host: "db", file, setup: true, extensions: ["vector"] });
+
+    it("checks the image has them before anything is made or dropped, then installs them as the superuser before the owners move", () => {
+      // The fake psql prints 1 for every call: the availability count of one extension.
+      const ran = run(load, { ...DUMP, PSQL_PRINTS: "1" });
+      expect(ran.status, ran.output).toBe(0);
+      expect(ran.calls).toHaveLength(11);
+      const [toc, available, roles, database, first, install, moves] = ran.calls;
+      expect(toc).toBe(`pg_restore [-l] [${file}]`);
+      expect(available).toContain("[-At] [-h] [db] [-U] [app] [-d] [postgres]");
+      expect(roles).toContain("[-d] [postgres]");
+      expect(database).toContain("[DROP DATABASE IF EXISTS app WITH (FORCE)]");
+      expect(first).toMatch(/^pg_restore \[-h\] \[db\] \[-U\] \[app\] .*\[--no-owner\]/);
+      expect(install).toContain("[-h] [db] [-U] [app] [-d] [app]");
+      expect(install).not.toContain("[-At]");
+      expect(moves).toContain("[-U] [app] [-d] [app]");
+
+      const sql = ran.psqlStdin;
+      expect(sql).toContain("pg_available_extensions WHERE name IN ('vector')");
+      const create = sql.indexOf('CREATE EXTENSION IF NOT EXISTS "vector" CASCADE;');
+      const owners = sql.indexOf("ALTER DATABASE app OWNER TO app_owner;");
+      expect(create).toBeGreaterThan(0);
+      // Installed in a schema the superuser still owns, before the database moves to the owner.
+      expect(create).toBeLessThan(owners);
+      expect(sql).toContain("SET LOCAL search_path = public, pg_catalog;");
+      expect(sql.slice(0, create)).toContain("nspowner");
+    });
+
+    it("refuses with a plain message and drops nothing when the image lacks an extension", () => {
+      const ran = run(load, { ...DUMP, PSQL_PRINTS: "0" });
+      expect(ran.status).not.toBe(0);
+      expect(ran.calls).toHaveLength(2);
+      expect(ran.calls.join("\n")).not.toContain("DROP DATABASE");
+      expect(ran.output).toContain("PostgreSQL db's image lacks the extensions vector");
+      expect(ran.output).toContain("changed nothing");
+    });
+
+    it("says a failed availability read is a connection or login failure, not a missing extension, and drops nothing", () => {
+      const ran = run(load, { ...DUMP, PSQL_PRINTS: "", PSQL_EXIT: "2" });
+      expect(ran.status).not.toBe(0);
+      expect(ran.calls).toHaveLength(2);
+      expect(ran.calls.join("\n")).not.toContain("DROP DATABASE");
+      expect(ran.output).toContain(
+        "OpsCrew could not read PostgreSQL db's available extensions (its connection or login failed)",
+      );
+      expect(ran.output).not.toContain("lacks the extensions");
+    });
+
+    it("refuses an extension outside the supported list before writing any script", () => {
+      expect(() =>
+        loginsLoad({
+          host: "db",
+          file,
+          setup: true,
+          // An unchecked value, as a hand-edited plan could hold before validation.
+          extensions: ["vector; DROP TABLE x"] as unknown as PostgresExtension[],
+        }),
+      ).toThrow(/Unsupported PostgreSQL extension/);
+    });
   });
 });

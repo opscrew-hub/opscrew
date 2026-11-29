@@ -1,5 +1,14 @@
-import { type DeployPlan, DeployPlanSchema, type PostgresExtension } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  DeployPlanSchema,
+  type PostgresExtension,
+} from "@opscrew/plan-schema";
+import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testPlan } from "../__fixtures__/plans";
 import { renderDrill } from "../drill";
@@ -9,13 +18,74 @@ import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
 import { portainerSnapshotParts } from "../portainer-target/snapshots";
 import { renderPortainerStack } from "../portainer-target/stack";
 import { renderCompose } from "../runtime";
-import { snapshotParts } from "../workflow/snapshots";
+import { shellQuote } from "../runtime/services";
+import { fakeBin, shWorks } from "../workflow/__fixtures__/sh";
+import { snapshotScript } from "../workflow/snapshot-script";
+import { partRestore, snapshotFunctions, snapshotParts } from "../workflow/snapshots";
 import { withLogins } from "./__fixtures__/plans";
 import { initStepsFor, serviceImageKey, serviceImageRef } from "./index";
 import { extensionsCheck, extensionsSetup } from "./postgres-extensions";
 import { loginsCheck, loginsSetup } from "./postgres-logins";
 
 const APP_IMAGE = `ghcr.io/example/app@sha256:${"a".repeat(64)}`;
+
+const root = mkdtempSync(join(tmpdir(), "opscrew-postgres-extensions-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+/**
+ * The extensions a rendered restore in `text` checks are available before its drop, in its order
+ * and joined by `, `, when it also installs each of them after that check; undefined otherwise.
+ * Quotes and backslashes are dropped first, so any depth of `shellQuote` reads the same; the
+ * human messages are never read.
+ */
+function restoresExtensions(text: string): string | undefined {
+  const bare = text.replace(/['"\\]/g, "");
+  const check = /pg_available_extensions WHERE name IN \(([^)]*)\)/.exec(bare);
+  if (check === null) return undefined;
+  const checked = check[1]?.split(",").map((name) => name.trim()) ?? [];
+  const after = bare.slice(check.index + check[0].length);
+  const installed = [...after.matchAll(/CREATE EXTENSION IF NOT EXISTS (\S+) CASCADE;/g)].map(
+    (match) => match[1],
+  );
+  if (checked.some((name) => !installed.includes(name))) return undefined;
+  return checked.join(", ");
+}
+
+/**
+ * A fake tool that appends its name and arguments (one per `[…]`) to `$WORK/calls`, reads its
+ * stdin, prints `$<NAME>_PRINTS` and exits with `$<NAME>_EXIT` (`PSQL_…`, `PG_RESTORE_…`).
+ */
+function recorder(name: string): string {
+  const prefix = name.toUpperCase();
+  return [
+    "#!/bin/sh",
+    `printf '${name}' >> "$WORK/calls"`,
+    'for a in "$@"; do printf \' [%s]\' "$a" >> "$WORK/calls"; done',
+    'echo >> "$WORK/calls"',
+    "cat > /dev/null",
+    `[ -z "\${${prefix}_PRINTS:-}" ] || echo "$${prefix}_PRINTS"`,
+    `exit "\${${prefix}_EXIT:-0}"`,
+  ].join("\n");
+}
+
+/** `script` run by sh from a file, with fake `psql` and `pg_restore` first on PATH. */
+function runWithFakes(script: string, env: Record<string, string>) {
+  const work = mkdtempSync(join(root, "run-")).replaceAll("\\", "/");
+  fakeBin(work, { psql: recorder("psql"), pg_restore: recorder("pg_restore") });
+  const file = `${work}/script.sh`;
+  writeFileSync(file, `PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH; ${script}`);
+  const result = spawnSync("sh", [file], {
+    input: "",
+    env: { ...process.env, WORK: work, ...env },
+    encoding: "utf8",
+  });
+  const calls = existsSync(`${work}/calls`) ? readFileSync(`${work}/calls`, "utf8") : "";
+  return {
+    status: result.status,
+    output: `${result.stdout}${result.stderr}`,
+    calls: calls.split("\n").filter(Boolean),
+  };
+}
 
 function withExtensions(plan: DeployPlan, extensions: readonly PostgresExtension[]): DeployPlan {
   return DeployPlanSchema.parse({
@@ -78,6 +148,9 @@ describe("PostgreSQL extensions (045)", () => {
         drillFiles.find((file) => file.path.endsWith("/compose.yaml"))?.content ?? "",
       ) as { services: Record<string, { image: string }> };
       expect(drillCompose.services.db?.image).toBe(expectedRef);
+      // The drill's Compose files hold no restore: the server's snapshot script (its functions
+      // and drill command) checks exactly this plan's extensions and installs them (T4508).
+      expect(restoresExtensions(snapshotScript(plan).join("\n"))).toEqual(extensions.join(", "));
     }
   });
 
@@ -112,6 +185,11 @@ describe("PostgreSQL extensions (045)", () => {
       const drillDoc = parse(drill.services) as { services: Record<string, { image: string }> };
       expect(drillDoc.services.db?.image).toBe(expectedRef);
       expect(drillDoc.services["db-init"]?.image).toBe(expectedRef);
+      // Its services hold no restore: the manual and scheduled drills load the db part through
+      // partRestore, which checks exactly this plan's extensions and installs them (T4508).
+      const db = parts.find((part) => part.name === "db");
+      const load = db === undefined ? undefined : partRestore(db).load?.("/snapshot/db.dump");
+      expect(restoresExtensions(load ?? "")).toEqual(extensions.join(", "));
     }
   });
 
@@ -159,10 +237,83 @@ describe("PostgreSQL extensions (045)", () => {
     expect(setup).toContain('CREATE EXTENSION IF NOT EXISTS "uuid-ossp" CASCADE;');
   });
 
+  it("keeps the configured extensions in every restore of a snapshot, drills and Portainer's included (T4508)", () => {
+    for (const logins of [true, false]) {
+      const base = logins ? withLogins(testPlan()) : testPlan();
+      const plan = withExtensions(base, ["vector", "pg_trgm"]);
+      const part = snapshotParts(plan).find((each) => each.name === "db");
+      expect(part?.extensions).toEqual(["vector", "pg_trgm"]);
+      const load = part === undefined ? undefined : partRestore(part).load?.("/snapshot/db.dump");
+      expect(load).toBeDefined();
+      // Checked on the target before the database is dropped, installed after it is made anew.
+      const available = load?.indexOf("pg_available_extensions") ?? -1;
+      const dropped = load?.indexOf("DROP DATABASE IF EXISTS app") ?? -1;
+      const installed = load?.indexOf('CREATE EXTENSION IF NOT EXISTS "vector" CASCADE;') ?? -1;
+      expect(available).toBeGreaterThan(-1);
+      expect(dropped).toBeGreaterThan(available);
+      expect(installed).toBeGreaterThan(dropped);
+    }
+
+    // The Portainer drill restores through the same part.
+    const portainer = withExtensions(withLogins(portainerTestPlan({ postgres: true })), ["vector"]);
+    expect(portainerSnapshotParts(portainer).find((p) => p.name === "db")?.extensions).toEqual([
+      "vector",
+    ]);
+
+    // Without extensions the part and its restore are as before.
+    const plain = snapshotParts(withLogins(testPlan())).find((each) => each.name === "db");
+    expect(plain).not.toHaveProperty("extensions");
+    expect(plain === undefined ? "" : partRestore(plain).load?.("/f")).not.toContain(
+      "pg_available_extensions",
+    );
+  });
+
   it("produces byte-for-byte identical Compose output when extensions is unset", () => {
     const base = testPlan();
     const withEmpty = withExtensions(base, []);
     expect(renderCompose(withEmpty).content).toBe(renderCompose(base).content);
     expect(initStepsFor(withEmpty)).toEqual([]);
+  });
+});
+
+describe.skipIf(!shWorks())("a single login's in-place restore with extensions (T4508)", () => {
+  const plan = withExtensions(testPlan(), ["vector", "pg_trgm"]);
+  const part = snapshotParts(plan).find((each) => each.name === "db");
+  const load = part === undefined ? "" : (partRestore(part).load?.("/snapshot/db.dump") ?? "");
+
+  it("is the load the server's part_restore runs", () => {
+    expect(load).not.toBe("");
+    expect(snapshotFunctions(plan, APP_SERVER, '"$APPS_DIR"/app').join("\n")).toContain(
+      shellQuote(load),
+    );
+  });
+
+  it("drops nothing and restores nothing when the image lacks an extension", () => {
+    const ran = runWithFakes(load, { PSQL_PRINTS: "1" });
+    expect(ran.status).not.toBe(0);
+    expect(ran.calls).toHaveLength(1);
+    expect(ran.calls[0]).toContain("[-d] [postgres]");
+    expect(ran.output).toContain("PostgreSQL db's image lacks the extensions vector, pg_trgm");
+  });
+
+  it("drops nothing when the availability read itself fails, and says so", () => {
+    const ran = runWithFakes(load, { PSQL_EXIT: "2" });
+    expect(ran.status).not.toBe(0);
+    expect(ran.calls).toHaveLength(1);
+    expect(ran.output).toContain(
+      "OpsCrew could not read PostgreSQL db's available extensions (its connection or login failed)",
+    );
+    expect(ran.output).not.toContain("lacks the extensions");
+  });
+
+  it("with every extension offered, makes the database anew, restores the full dump, then installs", () => {
+    const ran = runWithFakes(load, { PSQL_PRINTS: "2" });
+    expect(ran.status, ran.output).toBe(0);
+    expect(ran.calls).toHaveLength(4);
+    const [available, recreate, restore, install] = ran.calls;
+    expect(available).toContain("[-d] [postgres]");
+    expect(recreate).toContain("[DROP DATABASE IF EXISTS app WITH (FORCE)]");
+    expect(restore).toMatch(/^pg_restore .*\[--single-transaction\] \[\/snapshot\/db\.dump\]$/);
+    expect(install).toMatch(/^psql .*\[-d\] \[app\]$/);
   });
 });

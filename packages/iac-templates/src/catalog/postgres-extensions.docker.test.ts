@@ -10,6 +10,14 @@
  *    `app_runtime` queries geometry & `spatial_ref_sys`. Also verifies that 047's `loginsSetup`
  *    keeps superuser ownership on an extension-created schema (e.g. `topology` from
  *    `postgis_topology`, whose `pg_depend` entry has `deptype = 'n'`).
+ * 3. T4508's candidate volume: an Alpine `postgres:17` source on a named volume with separate
+ *    logins and populated, indexed non-ASCII rows, a sequence, an identity and constraints, dumped
+ *    and loaded with `loginsLoad({ extensions: ["vector"] })` into a new named volume on the
+ *    Debian pgvector image, which keeps vector, the rows, owners and grants; the same load refuses
+ *    the source's own image (no vector) before dropping anything, and the source volume restarts
+ *    unchanged. The restore's install refuses the owner's `public` and changes no extension, and a
+ *    dump the source took with its single login, before the split, loads into a candidate with
+ *    separate logins the same way.
  *
  * Runs only with OPSCREW_DOCKER_TESTS=1. Removes every container and volume it creates in afterAll.
  */
@@ -20,7 +28,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { docker } from "../__fixtures__/docker";
 import { IMAGES } from "../pins";
 import { skipReason } from "../workflow/__fixtures__/sh";
-import { extensionsCheck, extensionsSetup } from "./postgres-extensions";
+import { extensionsCheck, extensionsInstall, extensionsSetup } from "./postgres-extensions";
 import {
   loginsCheck,
   loginsLoad,
@@ -37,11 +45,26 @@ if (reason) console.warn(`[iac-templates] skipping PostgreSQL extensions on Dock
 
 const RUN = randomBytes(3).toString("hex");
 const started: string[] = [];
+const volumes: string[] = [];
 const HOOK_MS = 300_000;
 
 afterAll(() => {
   for (const name of started) spawnSync("docker", ["rm", "-fv", name], { stdio: "ignore" });
+  for (const name of volumes) {
+    spawnSync("docker", ["volume", "rm", "-f", name], { stdio: "ignore" });
+  }
 }, HOOK_MS);
+
+/** A named volume of this run's, removed in afterAll. */
+function namedVolume(label: string): string {
+  const name = `opscrew-ext-${RUN}-${label}`;
+  volumes.push(name);
+  docker(["volume", "create", name]);
+  return name;
+}
+
+/** Where both pinned PostgreSQL 17 images keep their data. */
+const PG17_DATA = "/var/lib/postgresql/data";
 
 function dockerEnv(env: Record<string, string> = {}): NodeJS.ProcessEnv {
   return { ...process.env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*", ...env };
@@ -72,6 +95,8 @@ class ExtDatabase {
     readonly image: string,
     label: string,
     passwords?: { superuser: string; owner: string; runtime: string },
+    /** A named volume for the data folder; an anonymous one otherwise. */
+    readonly volume?: string,
   ) {
     this.name = `opscrew-ext-${RUN}-${label}`;
     this.passwords = passwords ?? {
@@ -90,9 +115,31 @@ class ExtDatabase {
       [RUNTIME_PASSWORD_ENV]: this.passwords.runtime,
     };
     started.push(this.name);
-    docker(["run", "-d", "--name", this.name, "--hostname", "db", ...envFlags(env), this.image], {
-      env: dockerEnv(env),
-    });
+    const mount = this.volume === undefined ? [] : ["-v", `${this.volume}:${PG17_DATA}`];
+    docker(
+      [
+        "run",
+        "-d",
+        "--name",
+        this.name,
+        "--hostname",
+        "db",
+        ...mount,
+        ...envFlags(env),
+        this.image,
+      ],
+      { env: dockerEnv(env) },
+    );
+    await this.ready();
+  }
+
+  /** Stops the container and starts it again on the same data, then waits until it answers. */
+  async restart(): Promise<void> {
+    docker(["restart", this.name]);
+    await this.ready();
+  }
+
+  private async ready(): Promise<void> {
     const deadline = Date.now() + 180_000;
     const ready = [
       "exec",
@@ -359,6 +406,223 @@ describe.skipIf(reason !== undefined)("PostgreSQL extensions on Docker (045)", (
           "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public'",
         ),
       ).toBe("app_owner");
+    },
+    HOOK_MS,
+  );
+
+  it(
+    "loads an Alpine PostgreSQL 17 dump into a new pgvector (Debian) volume keeping vector, data, owners and grants, refuses an image without vector before dropping anything, and leaves the source volume as it was (T4508)",
+    async () => {
+      // The source: the pinned Alpine (musl) PostgreSQL 17 on a volume of its own, separate logins.
+      const sourceVolume = namedVolume("alpine-source");
+      const source = new ExtDatabase(IMAGES.postgres.ref, "alpine-source", undefined, sourceVolume);
+      await source.start();
+      // Its single login's era: a table the superuser made, dumped before the split.
+      source.sql(
+        "CREATE TABLE legacy (id serial PRIMARY KEY, note text NOT NULL); INSERT INTO legacy (note) VALUES ('Đorđe'), ('naïve');",
+      );
+      const singleLoginDump = source.dumpBase64();
+      const sourceSetup = source.sh(loginsSetup("db"));
+      expect(sourceSetup.status, sourceSetup.output).toBe(0);
+      const migrate = source.as(
+        POSTGRES_OWNER,
+        [
+          "CREATE SEQUENCE invoice_no START 1000;",
+          "CREATE TABLE customers (id serial PRIMARY KEY, name text NOT NULL UNIQUE,",
+          "  CONSTRAINT name_not_blank CHECK (length(btrim(name)) > 0));",
+          "CREATE INDEX customers_name_idx ON customers (name);",
+          "CREATE TABLE orders (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,",
+          "  customer_id int NOT NULL REFERENCES customers (id),",
+          "  invoice bigint NOT NULL DEFAULT nextval('invoice_no'), note text);",
+        ].join("\n"),
+      );
+      expect(migrate.status, migrate.output).toBe(0);
+      const seed = source.as(
+        POSTGRES_RUNTIME,
+        [
+          "INSERT INTO customers (name) VALUES ('Željko'), ('čaša'), ('Ärger'), ('東京'), ('zebra'), ('Zebra');",
+          "INSERT INTO orders (customer_id, note) SELECT id, 'note ' || name FROM customers ORDER BY id;",
+        ].join("\n"),
+      );
+      expect(seed.status, seed.output).toBe(0);
+      const FINGERPRINT =
+        "SELECT md5(string_agg(c.id || ':' || c.name || ':' || o.id || ':' || o.invoice || ':' || o.note, ',' ORDER BY c.id)) FROM customers c JOIN orders o ON o.customer_id = c.id";
+      const fingerprint = source.sql(FINGERPRINT);
+      const lastInvoice = Number(source.sql("SELECT last_value FROM invoice_no"));
+      expect(lastInvoice).toBe(1005);
+
+      // The final logical dump, as a release or hand snapshot takes it (no writer runs here).
+      const dump = source.dumpBase64();
+
+      // The candidate: a new volume on the pinned pgvector (Debian, glibc) image, set up by the
+      // deploy's init steps on the new image (extensions, then logins).
+      const candidateVolume = namedVolume("debian-candidate");
+      const candidate = new ExtDatabase(
+        IMAGES.pgvector.ref,
+        "debian-candidate",
+        undefined,
+        candidateVolume,
+      );
+      await candidate.start();
+      const init = candidate.sh(extensionsSetup("db", ["vector"], { guardEventTriggers: true }));
+      expect(init.status, init.output).toBe(0);
+      expect(candidate.sh(loginsSetup("db")).status).toBe(0);
+      expect(candidate.sh(extensionsCheck(["vector"])).status).toBe(0);
+
+      // The dump the source took with its single login, before the split, loads into the
+      // candidate with separate logins: its table goes to the owner, the runtime login reads it,
+      // and vector is installed.
+      candidate.writeDumpFromBase64(singleLoginDump, "/tmp/single-login.dump");
+      const singleLoaded = candidate.load(
+        loginsLoad({
+          host: "db",
+          file: "/tmp/single-login.dump",
+          setup: true,
+          extensions: ["vector"],
+        }),
+      );
+      expect(singleLoaded.status, singleLoaded.output).toBe(0);
+      const legacyRead = candidate.as(
+        POSTGRES_RUNTIME,
+        "SELECT string_agg(note, ',' ORDER BY id) FROM legacy;",
+      );
+      expect(legacyRead.status, legacyRead.output).toBe(0);
+      expect(legacyRead.stdout).toBe("Đorđe,naïve");
+      expect(
+        candidate.sql("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE relname = 'legacy'"),
+      ).toBe("app_owner");
+      expect(candidate.sh(extensionsCheck(["vector"])).status).toBe(0);
+
+      candidate.writeDumpFromBase64(dump, "/tmp/source.dump");
+
+      // Before T4508 a load made the database anew from the dump alone, dropping pgvector.
+      const without = candidate.load(
+        loginsLoad({ host: "db", file: "/tmp/source.dump", setup: true }),
+      );
+      expect(without.status, without.output).toBe(0);
+      expect(candidate.sh(extensionsCheck(["vector"])).status).not.toBe(0);
+
+      // With the target's extensions, the same load keeps vector (and runs again cleanly).
+      const withVector = loginsLoad({
+        host: "db",
+        file: "/tmp/source.dump",
+        setup: true,
+        extensions: ["vector"],
+      });
+      for (let pass = 0; pass < 2; pass++) {
+        const loaded = candidate.load(withVector);
+        expect(loaded.status, loaded.output).toBe(0);
+      }
+      expect(candidate.sh(extensionsCheck(["vector"])).status).toBe(0);
+      expect(candidate.sh(loginsCheck()).status).toBe(0);
+      expect(
+        candidate.sql(
+          "SELECT pg_get_userbyid(e.extowner) || ' ' || n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'",
+        ),
+      ).toBe("app public");
+      expect(candidate.sql("SELECT rolsuper FROM pg_roles WHERE rolname = 'app_owner'")).toBe("f");
+      const databaseOwner = "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'app'";
+      expect(candidate.sql(databaseOwner)).toBe("app_owner");
+      expect(
+        candidate.sql(
+          "SELECT string_agg(relname || '=' || pg_get_userbyid(relowner), ',' ORDER BY relname) FROM pg_class WHERE relname IN ('customers', 'orders', 'invoice_no')",
+        ),
+      ).toBe("customers=app_owner,invoice_no=app_owner,orders=app_owner");
+
+      // The rows, the sequence's value and the identity carried over exactly.
+      expect(candidate.sql(FINGERPRINT)).toBe(fingerprint);
+      expect(candidate.as(POSTGRES_RUNTIME, "SELECT nextval('invoice_no');").stdout).toBe(
+        String(lastInvoice + 1),
+      );
+      expect(
+        candidate.as(
+          POSTGRES_RUNTIME,
+          "INSERT INTO orders (customer_id, note) VALUES (1, 'after') RETURNING id;",
+        ).stdout,
+      ).toBe("7");
+
+      // The non-ASCII text is found through its index, rebuilt under the new image's collation.
+      expect(
+        candidate.as(
+          POSTGRES_RUNTIME,
+          "SET enable_seqscan = off; SELECT name FROM customers WHERE name = '東京';",
+        ).stdout,
+      ).toBe("東京");
+
+      // The constraints hold for the runtime login, which still can't change the schema.
+      for (const refused of [
+        "INSERT INTO customers (name) VALUES ('   ');",
+        "INSERT INTO customers (name) VALUES ('čaša');",
+        "INSERT INTO orders (customer_id) VALUES (999);",
+        "CREATE TABLE intruder (id int);",
+      ]) {
+        expect(candidate.as(POSTGRES_RUNTIME, refused).status, refused).not.toBe(0);
+      }
+
+      // The owner's next migration uses vector; the runtime login queries it.
+      const vectorMigration = candidate.as(
+        POSTGRES_OWNER,
+        "ALTER TABLE customers ADD COLUMN embedding vector(3);",
+      );
+      expect(vectorMigration.status, vectorMigration.output).toBe(0);
+      expect(
+        candidate.as(
+          POSTGRES_RUNTIME,
+          "UPDATE customers SET embedding = '[1,0,0]' WHERE name = 'čaša'; UPDATE customers SET embedding = '[0,1,0]' WHERE name <> 'čaša'; SELECT name FROM customers ORDER BY embedding <-> '[0.9,0.1,0]' LIMIT 1;",
+        ).stdout,
+      ).toBe("čaša");
+
+      // The restore's install refuses `public` once the owner controls it, and changes no
+      // extension: `pg_trgm`, a supported name the database doesn't have yet, stays absent.
+      const extensionsNow =
+        "SELECT string_agg(extname || ' ' || extversion, ',' ORDER BY extname) FROM pg_extension";
+      const extensionsBefore = candidate.sql(extensionsNow);
+      expect(
+        candidate.sql("SELECT nspowner::regrole FROM pg_namespace WHERE nspname = 'public'"),
+      ).toBe("app_owner");
+      const guarded = candidate.load(
+        extensionsInstall("db", ["pg_trgm"], "db", { guardEventTriggers: true }),
+      );
+      expect(guarded.status).not.toBe(0);
+      expect(guarded.output).toContain(
+        "PostgreSQL db's schema public is no longer the superuser's",
+      );
+      expect(candidate.sql(extensionsNow)).toBe(extensionsBefore);
+      expect(candidate.sql("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'")).toBe(
+        "0",
+      );
+
+      // The B-tree indexes on text are consistent under glibc: checked as the superuser with
+      // amcheck in a schema of its own, never in the owner's `public`.
+      expect(
+        candidate.sql(
+          [
+            "SET search_path = pg_catalog;",
+            "CREATE SCHEMA opscrew_check;",
+            "CREATE EXTENSION amcheck SCHEMA opscrew_check;",
+            "SELECT opscrew_check.bt_index_check('public.customers_name_idx'::regclass, true);",
+            "SELECT opscrew_check.bt_index_check('public.customers_name_key'::regclass, true);",
+            "SELECT 'ok';",
+          ].join("\n"),
+        ),
+      ).toContain("ok");
+
+      // Fail closed: the source's own image has no vector, so the load refuses before it drops
+      // anything, and the source keeps every row.
+      source.writeDumpFromBase64(dump, "/tmp/source.dump");
+      const refused = source.load(withVector);
+      expect(refused.status).not.toBe(0);
+      expect(refused.output).toContain("lacks the extensions vector");
+      expect(source.sql(FINGERPRINT)).toBe(fingerprint);
+
+      // The source volume is untouched and still starts on its own image.
+      await source.restart();
+      expect(source.sql(FINGERPRINT)).toBe(fingerprint);
+      expect(source.sql("SELECT count(*) FROM pg_extension WHERE extname = 'vector'")).toBe("0");
+      expect(source.sh(loginsCheck()).status).toBe(0);
+      expect(docker(["volume", "inspect", "--format", "{{.Name}}", sourceVolume])).toBe(
+        sourceVolume,
+      );
     },
     HOOK_MS,
   );

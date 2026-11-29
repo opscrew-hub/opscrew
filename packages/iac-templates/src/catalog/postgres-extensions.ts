@@ -40,15 +40,18 @@ function sqlIdent(name: PostgresExtension): string {
   return `"${name.replaceAll('"', '""')}"`;
 }
 
-/** psql as the superuser on `app`, stopping at the first error: over socket or TCP to `host`. */
-function psql(host?: string, flags = ""): string {
+/**
+ * psql as the superuser on `database` (`app` by default), stopping at the first error: over socket
+ * or TCP to `host`.
+ */
+function psql(host?: string, flags = "", database = DATABASE): string {
   const to = host === undefined ? "" : ` -h ${host}`;
-  return `psql -X -q -v ON_ERROR_STOP=1${flags}${to} -U ${SUPERUSER} -d ${DATABASE}`;
+  return `psql -X -q -v ON_ERROR_STOP=1${flags}${to} -U ${SUPERUSER} -d ${database}`;
 }
 
 /** `sql` on psql's stdin via shell `printf`. */
-function piped(sql: readonly string[], host?: string, flags = ""): string {
-  return `printf '%s\\n' ${shellQuote(sql.join("\n"))} | ${psql(host, flags)}`;
+function piped(sql: readonly string[], host?: string, flags = "", database = DATABASE): string {
+  return `printf '%s\\n' ${shellQuote(sql.join("\n"))} | ${psql(host, flags, database)}`;
 }
 
 /** Same refusal as 047 when event triggers exist on a database with separate logins. */
@@ -103,4 +106,74 @@ export function extensionsSetup(
     ...names.map((name) => `CREATE EXTENSION IF NOT EXISTS ${sqlIdent(name)} CASCADE;`),
   ];
   return piped(sql);
+}
+
+/**
+ * A check, before a restore drops anything, that the image of the PostgreSQL at `host` (or the
+ * container's socket) offers every extension in `extensions` (T4508): it reads
+ * `pg_available_extensions` on the `postgres` database, which every cluster has, and fails with a
+ * plain message naming `service` otherwise. A psql that fails (no connection, a refused login) is
+ * said as such, never as a missing extension. One `{ … }` group, so it chains safely with `&&`.
+ * `true` without extensions.
+ */
+export function extensionsAvailable(
+  service: string,
+  extensions: readonly PostgresExtension[],
+  host?: string,
+): string {
+  const names = validatedExtensions(extensions);
+  if (names.length === 0) return "true";
+  const list = names.map(sqlString).join(", ");
+  const sql = [
+    "SET search_path = pg_catalog;",
+    `SELECT count(DISTINCT name) FROM pg_available_extensions WHERE name IN (${list});`,
+  ];
+  const lacks = `PostgreSQL ${service}'s image lacks the extensions ${names.join(", ")} (or some of them) that the plan asks for, so OpsCrew changed nothing in it. Run the image the plan names for this service, then try again.`;
+  const unread = `OpsCrew could not read PostgreSQL ${service}'s available extensions (its connection or login failed), so it changed nothing in it. Check that the service runs and accepts the app's login, then try again.`;
+  return `{ if _opscrew_ext="$(${piped(sql, host, " -At", "postgres")})"; then [ "$_opscrew_ext" = ${names.length} ] || { echo ${shellQuote(lacks)} >&2; false; }; else echo ${shellQuote(unread)} >&2; false; fi; }`;
+}
+
+/**
+ * The refusal of a `public` schema the superuser doesn't control: its own, or `pg_database_owner`'s
+ * while the superuser still owns the database. Superuser DDL in a schema another login controls
+ * could run that login's objects (T4508).
+ */
+function superuserPublic(service: string): string[] {
+  const msg = `PostgreSQL ${service}'s schema public is no longer the superuser's, so OpsCrew installs no extension into it. Restore the database again, which makes it anew, then try again.`;
+  return [
+    "DO $$",
+    "BEGIN",
+    "  IF NOT EXISTS (SELECT FROM pg_catalog.pg_namespace n WHERE n.nspname = 'public'",
+    `    AND (n.nspowner = '${SUPERUSER}'::pg_catalog.regrole OR (n.nspowner = 'pg_database_owner'::pg_catalog.regrole`,
+    `      AND (SELECT d.datdba FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database()) = '${SUPERUSER}'::pg_catalog.regrole))) THEN`,
+    `    RAISE EXCEPTION '${msg.replaceAll("'", "''")}';`,
+    "  END IF;",
+    "END $$;",
+  ];
+}
+
+/**
+ * The install of `extensions` into the database `app` of `host` (or the container's socket) while
+ * a restore makes it anew (T4508): in one transaction as the superuser, after the refusal of event
+ * triggers (with `guardEventTriggers`) and of a `public` the superuser doesn't control, each one
+ * `CREATE EXTENSION IF NOT EXISTS … CASCADE` in `public`. An extension the dump already made (in
+ * whatever schema it chose) stays as it is. `true` without extensions.
+ */
+export function extensionsInstall(
+  service: string,
+  extensions: readonly PostgresExtension[],
+  host?: string,
+  options: ExtensionsSetupOptions = {},
+): string {
+  const names = validatedExtensions(extensions);
+  if (names.length === 0) return "true";
+  const sql = [
+    "BEGIN;",
+    ...(options.guardEventTriggers === true ? eventTriggersGuard(service) : []),
+    ...superuserPublic(service),
+    "SET LOCAL search_path = public, pg_catalog;",
+    ...names.map((name) => `CREATE EXTENSION IF NOT EXISTS ${sqlIdent(name)} CASCADE;`),
+    "COMMIT;",
+  ];
+  return piped(sql, host);
 }

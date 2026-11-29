@@ -13,7 +13,9 @@
  * as the snapshots' commands export it; the others use the container's socket, which the image
  * trusts.
  */
+import type { PostgresExtension } from "@opscrew/plan-schema";
 import { shellQuote } from "../runtime/services";
+import { extensionsAvailable, extensionsInstall } from "./postgres-extensions";
 
 /** The login that owns the app's database and schema: the release command's. */
 export const POSTGRES_OWNER = "app_owner";
@@ -350,6 +352,13 @@ export interface LoginsLoad {
    * database's own container, or a copy of it); otherwise they must exist already.
    */
   setup: boolean;
+  /**
+   * The extensions the plan configures for the database (045, `options.extensions`), which the
+   * load keeps whether or not the dump holds them (T4508): it checks the image offers them before
+   * anything is made or dropped, and installs them as the superuser into the new database before
+   * its owners move. None by default: the load restores only the dump's own extensions.
+   */
+  extensions?: readonly PostgresExtension[];
 }
 
 /** Shown when a load finds no logins and may not make them; names the service only. */
@@ -410,9 +419,17 @@ function extensionRows(rows: boolean): string {
  *    rights, as the dump has them;
  * 7. the grants part, for the database's own grants, which a dump without `--create` lacks, and the
  *    runtime login's rights on a dump from before the logins.
+ * With `extensions` (T4508), the image's offer of them is checked right after step 1, and after
+ * step 4's restore of the dump's schemas and extensions, before the owners move, the superuser
+ * installs each one the dump lacks into `public`, which is still its own.
  */
 export function loginsLoad(o: LoginsLoad): string {
   const { host, file } = o;
+  const extensions = o.extensions ?? [];
+  // Validated here, so a bad name throws before any script is written.
+  const available = extensionsAvailable(host, extensions, host);
+  const install = extensionsInstall(host, extensions, host, { guardEventTriggers: true });
+  const withExtensions = extensions.length > 0;
   const roleCount = `SELECT count(*) FROM pg_roles WHERE rolname IN ('${OWNER}', '${RUNTIME}')`;
   const logins = o.setup
     ? piped(transaction(roles(host)), "postgres", host)
@@ -424,10 +441,12 @@ export function loginsLoad(o: LoginsLoad): string {
     `trap 'rm -rf "$d"' EXIT`,
     `pg_restore -l ${file} > "$d/toc"`,
     `{ ! grep -qE ${entries("EVENT TRIGGER")} "$d/toc" || { echo ${shellQuote(eventTriggers(host))} >&2; false; }; }`,
+    ...(withExtensions ? [available] : []),
     logins,
     `${psql("postgres", host)} -c "DROP DATABASE IF EXISTS ${DATABASE} WITH (FORCE)" -c "CREATE DATABASE ${DATABASE}"`,
     `{ grep -E ${entries(FIRST)} "$d/toc" || true; } > "$d/first"`,
     restore(SUPERUSER, "first", " --no-owner"),
+    ...(withExtensions ? [install] : []),
     piped(transaction(OWNERS), DATABASE, host),
     `${piped(EXTENSION_TABLES, DATABASE, host, " -At")} > "$d/extension-tables"`,
     `{ ${extensionRows(false)} | grep -vE ${entries(`${FIRST}|${LAST}`)} || true; } > "$d/owner"`,

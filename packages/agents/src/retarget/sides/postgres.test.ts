@@ -62,6 +62,10 @@ function fakeSide(project: string) {
     startingChecks: 0,
     /** Whether the deploy made the two logins (047): a logins' load refuses without them. */
     roles: true,
+    /** Whether the new side's image offers the plan's extensions (T4508). */
+    available: true,
+    /** The extension installs that ran (T4508). */
+    installed: 0,
   };
   const transport: DockerTransport = {
     async request(request) {
@@ -134,6 +138,22 @@ function fakeSide(project: string) {
       database.dropped += 1;
       if (database.restore !== "") return { exitCode: 1, stderr: database.restore };
       restored.push(file.data);
+      return { exitCode: 0 };
+    }
+    // The plan's extensions (T4508): the image's offer read, then their install.
+    if (container.cmd[0] === "sh" && script.includes("pg_available_extensions")) {
+      if (!loggedIn(container)) return refused;
+      return database.available
+        ? { exitCode: 0 }
+        : {
+            exitCode: 1,
+            stderr:
+              "PostgreSQL db's image lacks the extensions vector (or some of them) that the plan asks for, so OpsCrew changed nothing in it.\n",
+          };
+    }
+    if (container.cmd[0] === "sh" && script.includes("CREATE EXTENSION IF NOT EXISTS")) {
+      if (!loggedIn(container)) return refused;
+      database.installed += 1;
       return { exitCode: 0 };
     }
     if (container.cmd[0] === "psql") {
@@ -516,6 +536,73 @@ describe("Postgres in a move", () => {
     expect(loginsLoad({ host: "db", file: "/dump/app.dump", setup: false })).toContain(
       '-c "CREATE DATABASE app" ',
     );
+  });
+
+  describe("with the plan's extensions (T4508)", () => {
+    it("with two logins, hands them to the logins' load, which checks and installs them", async () => {
+      const old = fakeSide("example-app");
+      const next = fakeSide("opscrew-example-app");
+      const fresh = { ...next.db, ownerPassword: OWNER, extensions: ["vector"] as const };
+      const digest = await dumpPostgres(old.docker, old.db);
+      await copyDump(old, next);
+      await checkCopiedDump(next.docker, fresh, digest);
+      await restoreCheckedDump(next.docker, fresh);
+      const load = loginsLoad({
+        host: "db",
+        file: "/dump/app.dump",
+        setup: false,
+        extensions: ["vector"],
+      });
+      const commands = next.ran
+        .filter((container) => container.image === IMAGES.postgres.ref)
+        .map((container) => container.cmd);
+      expect(commands.slice(2)).toEqual([["sh", "-c", `. /tmp/opscrew.env && ${load}`]]);
+      expect(load).toContain("pg_available_extensions");
+      expect(load).toContain('CREATE EXTENSION IF NOT EXISTS "vector" CASCADE;');
+      expect(next.restored.map(String)).toEqual(["PGDMP rows of example-app"]);
+    });
+
+    it("without two logins, checks the image before emptying the database and installs them after the restore", async () => {
+      const old = fakeSide("example-app");
+      const next = fakeSide("opscrew-example-app");
+      const fresh = { ...next.db, extensions: ["vector"] as const };
+      const digest = await dumpPostgres(old.docker, old.db);
+      await copyDump(old, next);
+      await checkCopiedDump(next.docker, fresh, digest);
+      await restoreCheckedDump(next.docker, fresh);
+      const commands = next.ran
+        .filter((container) => container.image === IMAGES.postgres.ref)
+        .map((container) => container.cmd.join(" "));
+      expect(commands.slice(2).map((command) => command.split(" ")[0])).toEqual([
+        "sh",
+        "psql",
+        "pg_restore",
+        "sh",
+      ]);
+      expect(commands[2]).toContain("pg_available_extensions");
+      expect(commands[5]).toContain('CREATE EXTENSION IF NOT EXISTS "vector" CASCADE;');
+      expect(next.database.installed).toBe(1);
+      expect(containerText(next)).not.toContain(PASSWORD);
+    });
+
+    it("refuses plainly and drops nothing when the new side's image lacks an extension", async () => {
+      const old = fakeSide("example-app");
+      const next = fakeSide("opscrew-example-app");
+      next.database.available = false;
+      const fresh = { ...next.db, extensions: ["vector"] as const };
+      const digest = await dumpPostgres(old.docker, old.db);
+      await copyDump(old, next);
+      await checkCopiedDump(next.docker, fresh, digest);
+      const error = await restoreCheckedDump(next.docker, fresh).catch((caught: unknown) => caught);
+      expect(errorMessage(error)).toContain(
+        "Could not find the database's extensions on the new side",
+      );
+      expect(JSON.stringify(error)).toContain("Nothing was dropped.");
+      expect(next.database.dropped).toBe(0);
+      expect(next.restored).toEqual([]);
+      expect(next.database.installed).toBe(0);
+      expect(next.fake.containers.size).toBe(0);
+    });
   });
 
   it("pulls the pinned postgres image when the server lacks it", async () => {

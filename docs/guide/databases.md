@@ -243,6 +243,32 @@ when `npx opscrew provision` creates it:
 - If a database has never started yet (has no data), you can still adjust `options.extensions`
   before the first deploy.
 
+### Restores keep the extensions in your plan
+
+Every restore of a snapshot loads the dump into a newly created database: in place, in a restore
+drill, in your Portainer's scheduled drill and on the new side of a [move](retarget.md). OpsCrew
+keeps the extensions listed under `options.extensions` through that, even when the dump was taken
+before they were added:
+
+- Before anything is dropped, the restore checks that the database's image offers every one of
+  them. If one is missing, for example because the service still runs `postgres:17-alpine` while
+  the plan asks for `vector`, the restore stops with a message naming the extensions, and the
+  database stays as it was.
+- The superuser `app` then installs each one the dump lacks into `public`. With a single login,
+  that happens once the whole dump is loaded. With [separate logins](#two-logins), it happens
+  after the dump's own schemas and extensions are back and before `app_owner` gets the database.
+  Either way, `public` still belongs to the superuser at that moment. OpsCrew refuses to install
+  into a `public` that another login controls. An extension the dump already has stays where the
+  dump put it.
+- Your data, the owners, the sequences' values and `app_runtime`'s rights come back exactly as
+  the dump has them. Indexes are rebuilt by the database's own image, so text indexes match its
+  collation (glibc on the `pgvector` image, musl on Alpine).
+
+A restore never removes an extension that isn't in your plan: one the dump has comes back with it.
+The check before the drop covers the extensions in your plan only. If the dump has an extension
+the image lacks, the restore fails after the database was emptied. The snapshot itself stays as it
+was, so restore it again once the service runs an image that has that extension.
+
 ## A connection pooler for PHP apps
 
 A PHP app opens a new connection to PostgreSQL on every request, and PostgreSQL starts a new

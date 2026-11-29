@@ -5,6 +5,8 @@ import {
   type DeployPlan,
   giteaOf,
   ONLINE_SNAPSHOT_KINDS,
+  type PostgresExtension,
+  postgresExtensions,
   postgresLogins,
   REDIS_PROTOCOL_KINDS,
   type SelfHostedServiceKind,
@@ -13,6 +15,7 @@ import {
   snapshotsOn,
 } from "@opscrew/plan-schema";
 import { dataDirs, serviceImageRef, serviceSpec } from "../catalog";
+import { extensionsAvailable, extensionsInstall } from "../catalog/postgres-extensions";
 import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
@@ -94,6 +97,12 @@ export interface SnapshotPart {
    */
   logins?: true;
   /**
+   * PostgreSQL's configured extensions (045, `options.extensions`; none when it has none): every
+   * restore of the part checks the image offers them before it drops the database and installs
+   * them into the new one, so a dump without them never removes them (T4508).
+   */
+  extensions?: PostgresExtension[];
+  /**
    * The image the service runs, as its Compose service pins it, which `about.json` records with
    * its copy; none for the app's volumes.
    */
@@ -137,6 +146,9 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
       online: onlineKind(service.kind),
       ...("mode" in service.options ? { mode: service.options.mode } : {}),
       ...(postgresLogins(service) ? { logins: true as const } : {}),
+      ...(service.kind === "postgres" && postgresExtensions(service).length > 0
+        ? { extensions: [...postgresExtensions(service)] }
+        : {}),
       image: serviceImageRef(service),
     };
   });
@@ -376,16 +388,29 @@ const DATABASES: Record<(typeof DATABASE_KINDS)[number], DatabaseCommands> = {
  * The exact restore of the database `part` into its running service `host` from `file`: its
  * kind's, and with PostgreSQL's `logins: separate` (047) the logins' load (`loginsLoad`), which
  * makes any missing login first and restores the app's objects as the owner, with the passwords of
- * the container's environment (the service's own, or a drill copy's).
+ * the container's environment (the service's own, or a drill copy's). A PostgreSQL's configured
+ * extensions ({@link SnapshotPart.extensions}) are checked on the image before anything is dropped
+ * and installed into the new database, so a dump without them never removes them (T4508).
  */
 function databaseRestore(
   part: SnapshotPart & { kind: (typeof DATABASE_KINDS)[number] },
   host: string,
   file: string,
 ): string {
-  return part.logins === true
-    ? loginsLoad({ host, file, setup: true })
-    : DATABASES[part.kind].restore(host, file);
+  const extensions = part.kind === "postgres" ? (part.extensions ?? []) : [];
+  if (part.logins === true) {
+    return loginsLoad({
+      host,
+      file,
+      setup: true,
+      ...(extensions.length > 0 ? { extensions } : {}),
+    });
+  }
+  const restore = DATABASES[part.kind].restore(host, file);
+  if (extensions.length === 0) return restore;
+  // Without separate logins the app logs in as the superuser itself: no event trigger is refused,
+  // and the extensions go in after the dump, whose own choice of schema for one it holds stays.
+  return `${extensionsAvailable(host, extensions, host)} && ${restore} && ${extensionsInstall(host, extensions, host)}`;
 }
 
 /**

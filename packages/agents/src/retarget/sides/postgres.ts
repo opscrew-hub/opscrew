@@ -17,7 +17,15 @@ import {
   tarStream,
 } from "@opscrew/connector-docker";
 import { errorMessage, OpsCrewError } from "@opscrew/core";
-import { IMAGES, loginsLoad, OWNER_PASSWORD_ENV, shellQuote } from "@opscrew/iac-templates";
+import {
+  extensionsAvailable,
+  extensionsInstall,
+  IMAGES,
+  loginsLoad,
+  OWNER_PASSWORD_ENV,
+  shellQuote,
+} from "@opscrew/iac-templates";
+import type { PostgresExtension } from "@opscrew/plan-schema";
 import { pollUntil } from "../../shared";
 import { withoutData } from "../server-ops";
 import type { SideDocker } from "./types";
@@ -43,6 +51,11 @@ export interface MovePostgres {
   ownerPassword?: string;
   /** Pinned PostgreSQL image for one-off containers (defaults to `IMAGES.postgres.ref`). */
   image?: string;
+  /**
+   * The extensions the plan configures for the service (045): the restore checks the new side's
+   * image offers them before anything is dropped, and installs any the dump lacks (T4508).
+   */
+  extensions?: readonly PostgresExtension[];
 }
 
 /** The label on every one-off container of a dump, with its move volume as the value. */
@@ -100,6 +113,9 @@ function failed(what: string, result: OneOffResult, hint: string): OpsCrewError 
 
 const DATABASE_HINT =
   "Check that the app's Postgres service runs and accepts the app's login, then run the command again.";
+
+const EXTENSIONS_HINT =
+  "Nothing was dropped. Deploy the app on the new side with the image the plan names for its Postgres service, then run the command again.";
 
 /**
  * Runs `cmd` in a one-off postgres container with the move volume mounted, on the Postgres
@@ -291,11 +307,26 @@ export async function restoreCheckedDump(
 ): Promise<void> {
   const { client } = docker;
   await waitReady(client, db, waits);
+  const extensions = db.extensions ?? [];
   if (db.ownerPassword !== undefined) {
-    const script = `. ${OWNER_ENV} && ${loginsLoad({ host: db.service, file: DUMP, setup: false })}`;
+    const load = loginsLoad({
+      host: db.service,
+      file: DUMP,
+      setup: false,
+      ...(extensions.length > 0 ? { extensions } : {}),
+    });
+    const script = `. ${OWNER_ENV} && ${load}`;
     const loaded = await postgresOneOff(client, db, ["sh", "-c", script], true, db.ownerPassword);
     if (loaded.exitCode !== 0) throw failed("restore the database", loaded, DATABASE_HINT);
     return;
+  }
+  if (extensions.length > 0) {
+    // Before anything is dropped: the new side's image must offer every extension.
+    const script = extensionsAvailable(db.service, extensions, db.service);
+    const available = await postgresOneOff(client, db, ["sh", "-c", script], true);
+    if (available.exitCode !== 0) {
+      throw failed("find the database's extensions on the new side", available, EXTENSIONS_HINT);
+    }
   }
   await emptyPostgres(docker, db);
   const restored = await postgresOneOff(
@@ -316,6 +347,13 @@ export async function restoreCheckedDump(
     true,
   );
   if (restored.exitCode !== 0) throw failed("restore the database", restored, DATABASE_HINT);
+  if (extensions.length > 0) {
+    const script = extensionsInstall(db.service, extensions, db.service);
+    const installed = await postgresOneOff(client, db, ["sh", "-c", script], true);
+    if (installed.exitCode !== 0) {
+      throw failed("install the database's extensions", installed, DATABASE_HINT);
+    }
+  }
 }
 
 /**
