@@ -1,8 +1,10 @@
+import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { appDir, IMAGES, shellQuote } from "@opscrew/iac-templates";
 import { postgresGenerationFolder } from "@opscrew/plan-schema";
 import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
 import { sourceFence } from "./postgres-rebuild-fence";
 import { finalCopyScript } from "./postgres-rebuild-final";
+import { postgresSnapshotScripts } from "./postgres-rebuild-release";
 import type { PendingPostgresRelease } from "./postgres-rebuild-stage";
 import { type PostgresWindow, Window, windowCapacity } from "./postgres-rebuild-window";
 
@@ -20,6 +22,14 @@ export function cutoverScript(
   const { plan, change, facts } = input;
   const service = change.service.name;
   const paths = rebuildPaths(plan, change.service);
+  const snapshot = postgresSnapshotScripts(plan, service, change.recorded);
+  const sourceSnapshot = sha256Hex(snapshot.source),
+    targetSnapshot = sha256Hex(snapshot.target);
+  if (sourceSnapshot !== pending.snapshot.source || targetSnapshot !== pending.snapshot.target)
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "The snapshot program differs from the approved staging release. Resume with the same OpsCrew version and plan that prepared the cutover.",
+    );
   const generation = postgresGenerationFolder(plan.app.name, service, pending.rehearsal);
   const journal = `${paths.candidate}/window-${window.hash}`;
   const work = `${paths.candidate}/cutover-${window.hash}`;
@@ -103,7 +113,14 @@ export function cutoverScript(
     `  current="$(docker compose ps --status running -q ${shellQuote(service)})"; test -n "$current" || return 1`,
     `  test "$(docker inspect -f '{{.Config.Image}}' "$current")" = ${shellQuote(IMAGES.pgvector.ref)} || return 1`,
     `  test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}:{{.Source}}{{end}}{{end}}' "$current")" = ${shellQuote("bind:" + generation)} || return 1`,
-    '  wait_db "$current" && resume_writers || return 1',
+    '  wait_db "$current" || return 1',
+    // No target network writes can be rolled back at this point. A retry must finish the same
+    // checksum-bound snapshot program before restarting the writers or releasing the deploy pause.
+    "  test -f snapshot.sh && test ! -L snapshot.sh || return 1",
+    `  snap="$(sha256sum snapshot.sh | cut -d ' ' -f 1)"; case "$snap" in ${sourceSnapshot}|${targetSnapshot}) ;; *) return 1;; esac`,
+    `  test "$(sha256sum "$journal/target-snapshot" | cut -d ' ' -f 1)" = ${targetSnapshot} || return 1`,
+    '  tmp="$(mktemp .opscrew-pg-snapshot.XXXXXXXX)" && cat "$journal/target-snapshot" > "$tmp" && sync -f "$tmp" && mv -T "$tmp" snapshot.sh && sync -f . || return 1',
+    "  resume_writers || return 1",
     "  advance live",
     "}",
     'if [ -d "$journal" ]; then',
@@ -121,6 +138,9 @@ export function cutoverScript(
     ...windowCapacity(active),
     'init="$(mktemp -d "$journal.init.XXXXXXXX")"',
     'cp compose.yaml "$init/source"',
+    `test -f snapshot.sh && test ! -L snapshot.sh && test "$(sha256sum snapshot.sh | cut -d ' ' -f 1)" = ${sourceSnapshot}`,
+    `printf %s ${shellQuote(Buffer.from(snapshot.target).toString("base64"))} | base64 -d > "$init/target-snapshot"`,
+    `test "$(sha256sum "$init/target-snapshot" | cut -d ' ' -f 1)" = ${targetSnapshot}`,
     'stat -c "%d:%i" "$original" > "$init/source-inode"',
     `docker exec ${db.id} pg_controldata -D /var/lib/postgresql/data | awk -F ': *' '/^Database system identifier:/ { print $2 }' > "$init/source-system"`,
     'grep -Eq "^[0-9]{10,20}$" "$init/source-system"',

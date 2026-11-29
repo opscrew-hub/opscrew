@@ -7,7 +7,7 @@ import {
   sha256Hex,
   writeFileAtomic,
 } from "@opscrew/core";
-import { appDir, IMAGES, runtimeDir, shellQuote } from "@opscrew/iac-templates";
+import { appDir, IMAGES, runtimeDir, shellQuote, workflowStepPaths } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { parseDocument } from "yaml";
 import type { PhaseDeps } from "../context";
@@ -40,6 +40,13 @@ export async function cancelPostgres(
     throw stop(
       "Only the active environment's unfinished PostgreSQL staging operation can be cancelled.",
     );
+  if (
+    ![pending.sourceWorkflow, pending.workflow].includes(repo.workflow) ||
+    (await repo.workflowDigest(pending.base)) !== pending.sourceWorkflow
+  )
+    throw stop(
+      "Restore the reviewed deployment workflow and its helpers in a forward commit before cancelling the PostgreSQL release.",
+    );
   const pause = await deployPauseOf(repo.github, plan);
   if (pause && (pause.reason !== "postgres-rebuild" || pause.hash !== pending.stage))
     throw stop("Another operation owns this environment's deployments.");
@@ -70,6 +77,7 @@ export async function cancelPostgres(
       "The deployment branch changed the staged files. Reconcile their unrelated changes in a reviewed forward commit before cancelling.",
     );
   const ready =
+    repo.workflow === pending.sourceWorkflow &&
     liveCompose === originalCompose &&
     (livePlan === backout ||
       (extensions.length === 0 &&
@@ -106,7 +114,7 @@ export async function cancelPostgres(
   const lines = [
     ready
       ? `The original stock runtime is committed at ${repo.ref}. Clear only this operation's deployment pause.`
-      : `Stage the original PostgreSQL Compose file and its former extensions in ${path}. Review and merge both files, then repeat this command to resume deployments.`,
+      : `Stage the original deployment helpers, PostgreSQL Compose file and its former extensions in ${path}. Review and merge the staged files, then repeat this command to resume deployments.`,
     "Keep the original running database, its verified backups and the rehearsal copy.",
   ];
   const result = {
@@ -135,7 +143,22 @@ export async function cancelPostgres(
   const cancelled = { ...pending, cancelling: true as const };
   await saveCheckpoint(deps, remote, plan, pending, cancelled, guards);
   if (!ready) {
+    const originalWorkflow = await repo.file(plan.cicd.workflowPath, pending.base);
+    const allowedPaths = new Set([
+      plan.cicd.workflowPath,
+      ...workflowStepPaths(plan, originalWorkflow),
+    ]);
+    const restoreHelpers = await Promise.all(
+      pending.workflowChanges.map(async (f) => {
+        if (!allowedPaths.has(f.path))
+          throw stop("The pending release named a file outside this deployment workflow.");
+        const text = await repo.file(f.path, pending.base);
+        if (sha256Hex(text) !== f.source) throw stop("The original deployment helper changed.");
+        return [f.path, join(deps.paths.root, f.path), [f.source, f.target], text] as const;
+      }),
+    );
     for (const [name, dest, allowed, text] of [
+      ...restoreHelpers,
       [
         composePath,
         join(deps.paths.root, composePath),

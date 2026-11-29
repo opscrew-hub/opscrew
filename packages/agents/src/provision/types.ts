@@ -168,6 +168,10 @@ export interface ProvisionServices {
    * (default: `serverRemote` with the server's recorded login and pinned host key).
    */
   postgresRebuildRemote?: (plan: DeployPlan) => Promise<RemoteExec>;
+  /** Supply the environment's secret-free workflow renderer in offline adapter tests. */
+  postgresWorkflowFiles?: (
+    plan: DeployPlan,
+  ) => readonly import("@opscrew/iac-templates").RenderedFile[];
   /**
    * The Docker API of the server `server` (default: `docker system dial-stdio` over its login; in the
    * user's Portainer, `app`'s is Portainer's Docker proxy), where the off-server copy's write check

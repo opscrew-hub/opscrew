@@ -8,7 +8,12 @@ import { dirname, join } from "node:path";
 import type { ApprovalRequest, RemoteExec } from "@opscrew/contracts";
 import { findExecutable, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { IMAGES, runtimeDir, serverDeployCondition } from "@opscrew/iac-templates";
+import {
+  IMAGES,
+  type RenderedFile,
+  runtimeDir,
+  serverDeployCondition,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, type PostgresExtension } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
@@ -572,8 +577,8 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     };
   }
 
-  it.each(["reconcile", "cancel", "concurrent rotation"])(
-    "stages the release, waits for its actual Git commit and can %s from the server checkpoint",
+  it.each(["reconcile", "changed helper", "cancel", "concurrent rotation"])(
+    "stages an actual Git release and resumes from the server checkpoint (%s)",
     async (mode) => {
       const plan = makePlan();
       const checksum = "b".repeat(64),
@@ -590,7 +595,18 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
           app: { image: "example/app" },
         },
       });
-      const workflow = stringify({ jobs: { deploy: { if: serverDeployCondition(plan) } } });
+      const helper = "opscrew/deploy-steps/deploy-start.sh";
+      const attributes = "opscrew/deploy-steps/.gitattributes";
+      const helpers = { [helper]: "set -eu\n", [attributes]: "*.sh text eol=lf\n" };
+      const workflow = [
+        "jobs:",
+        "  deploy:",
+        "    if: " + JSON.stringify(serverDeployCondition(plan)),
+        "    steps:",
+        "      - run: |",
+        '          exec bash -e "$GITHUB_WORKSPACE/' + helper + '"',
+        "",
+      ].join("\n");
       let activation = "",
         hostRecord = "absent",
         afterRecovery = false;
@@ -612,23 +628,36 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       });
       const { root, git } = s.created;
       const commit = async () => {
-        await git(root, "add", "--", composePath, planPath, plan.cicd.workflowPath);
+        await git(
+          root,
+          "add",
+          "--",
+          composePath,
+          planPath,
+          plan.cicd.workflowPath,
+          helper,
+          attributes,
+        );
         await git(root, "commit", "-qm", "fixture release");
         await git(root, "push", "-q", "origin", "main");
         return git(root, "rev-parse", "HEAD");
       };
+      await mkdir(dirname(join(root, helper)), { recursive: true });
+      for (const [path, bytes] of Object.entries(helpers)) await writeFile(join(root, path), bytes);
+      await git(root, "add", "--", helper, attributes);
       await mkdir(dirname(join(root, composePath)), { recursive: true });
       await mkdir(dirname(join(root, plan.cicd.workflowPath)), { recursive: true });
       await writeFile(join(root, composePath), source);
       await writeFile(join(root, plan.cicd.workflowPath), workflow);
       const original = await commit();
-      const files = new Map([
+      const files = new Map<string, Record<string, string>>([
         [
           original,
           {
             [composePath]: source,
             [plan.cicd.workflowPath]: workflow,
             [planPath]: await readFile(s.deps.paths.files.plan, "utf8"),
+            ...helpers,
           },
         ],
       ]);
@@ -636,7 +665,25 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         fileText: async (_owner: string, _repo: string, path: string, ref: string) =>
           files.get(ref)?.[path],
       });
-      const services = { ...s.services, github, sleep: async () => {} };
+      const vectorHelper = "set -eu\n# configured vector snapshot and restore\n";
+      const services = {
+        ...s.services,
+        github,
+        sleep: async () => {},
+        postgresWorkflowFiles: (p: DeployPlan): RenderedFile[] => [
+          { path: p.cicd.workflowPath, content: workflow, kind: "workflow" },
+          { path: attributes, content: helpers[attributes], kind: "runtime" },
+          {
+            path: helper,
+            content: p.services
+              .find((x) => x.kind === "postgres")
+              ?.options.extensions?.includes("vector")
+              ? vectorHelper
+              : helpers[helper],
+            kind: "runtime",
+          },
+        ],
+      };
       const show = () => runProvision(s.deps, { services, planOnly: true });
       const stage = await show();
       expect(stage.postgresRebuildPlanHash).toMatch(/^[a-f0-9]{64}$/);
@@ -666,11 +713,14 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       const newCompose = await readFile(join(root, composePath), "utf8");
       expect(parse(newCompose).services.db.image).toBe(IMAGES.pgvector.ref);
       expect((await show()).postgresCutover).toBeUndefined();
+      expect(await readFile(join(root, helper), "utf8")).toBe(vectorHelper);
       const merged = await commit();
       files.set(merged, {
         [composePath]: newCompose,
         [plan.cicd.workflowPath]: workflow,
         [planPath]: newPlan,
+        ...helpers,
+        [helper]: vectorHelper,
       });
       if (mode === "cancel") {
         await rm(join(s.deps.paths.projectHomeDir, "pending_postgres_rebuild.json"));
@@ -680,12 +730,14 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         expect(preview.postgresRebuildPlanHash).not.toBe(stage.postgresRebuildPlanHash);
         expect((await cancel(false)).postgresReleaseStaged).toBe(true);
         expect(await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED")).toBeDefined();
+        expect(await readFile(join(root, helper), "utf8")).toBe(helpers[helper]);
         const reverted = await commit();
         const revertedPlan = await readFile(s.deps.paths.files.plan, "utf8");
         files.set(reverted, {
           [composePath]: source,
           [plan.cicd.workflowPath]: workflow,
           [planPath]: revertedPlan,
+          ...helpers,
         });
         expect(parse(revertedPlan).deployment.postgresDataGenerations).toBeUndefined();
         expect((await cancel(true)).postgresRebuildPlanHash).not.toBe(
@@ -704,17 +756,29 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       expect(activation).not.toBe(stage.postgresRebuildPlanHash);
       await expect(runProvision(s.deps, { services })).rejects.toThrow("terminal state");
       await rm(join(s.deps.paths.projectHomeDir, "pending_postgres_rebuild.json"));
-      await git(root, "commit", "--allow-empty", "-qm", "unrelated push during window");
+      if (mode === "changed helper") {
+        await writeFile(join(root, helper), "different helper bytes\n");
+        await git(root, "add", "--", helper);
+      }
+      await git(root, "commit", "--allow-empty", "-qm", "new release during window");
       await git(root, "push", "-q", "origin", "main");
       const descendant = await git(root, "rev-parse", "HEAD");
       files.set(descendant, {
         [composePath]: newCompose,
         [plan.cicd.workflowPath]: workflow,
         [planPath]: newPlan,
+        ...helpers,
+        [helper]: await readFile(join(root, helper), "utf8"),
       });
       const reconciled = await show();
       expect(reconciled.postgresRebuildPlanHash).not.toBe(activation);
       afterRecovery = true;
+      if (mode === "changed helper") {
+        await expect(runProvision(s.deps, { services })).rejects.toThrow("remains fenced");
+        expect(github.variables.size).toBeGreaterThan(0);
+        expect(hostRecord).not.toBe("absent");
+        return;
+      }
       expect((await runProvision(s.deps, { services })).postgresActivated).toBe(true);
       expect(s.handler.requests.at(-1)).toMatchObject({
         kind: "iac-apply",
@@ -728,6 +792,8 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       expect(await github.getRepoVariable("acme", "shop", "OPSCREW_DEPLOY_PAUSED")).toBeUndefined();
       expect(github.variables.size).toBe(0);
     },
+    // This exercises multiple real Windows Git commits and pushes to a temporary bare origin.
+    30_000,
   );
 
   it("stops a --plan-only run at the rebuild's plan, with its hash and nothing changed", async () => {

@@ -85,15 +85,15 @@ export async function activatePostgres(
   const compatible =
     !moved ||
     ((await release.git.isAncestor(window.release, release.ref)) &&
-      sha256Hex(await release.file(targetPath)) === pending.targetCompose &&
-      sha256Hex(await release.file(planFile(plan))) === pending.targetPlan &&
-      sha256Hex(await release.file(plan.cicd.workflowPath)) === pending.workflow);
+      sha256Hex((await release.optionalFile(targetPath)) ?? "") === pending.targetCompose &&
+      sha256Hex((await release.optionalFile(planFile(plan))) ?? "") === pending.targetPlan &&
+      (await release.workflowDigest(release.ref)) === pending.workflow);
   const lines = [...window.lines];
   if (moved)
     lines.push(
       compatible
-        ? `Resume the approved database transition and allow deploys from descendant commit ${release.ref}. Its plan, workflow and Compose are identical. Subsequent deploys can run the newer app code.`
-        : `Recover only an already-started window using its immutable release ${window.release}. Keep deploys paused at ${release.ref}. Fetch the branch and merge a forward commit restoring the reviewed plan, Compose and workflow before deployments can resume.`,
+        ? `Resume the approved database transition and allow deploys from descendant commit ${release.ref}. Its plan, workflow, deploy helpers and Compose are identical. Subsequent deploys can run the newer app code.`
+        : `Recover only an already-started window using its immutable release ${window.release}. Keep deploys paused at ${release.ref}. Fetch the branch and merge a forward commit restoring the reviewed plan, Compose, workflow and deploy helpers before deployments can resume.`,
     );
   const approval = moved
     ? sha256Hex(

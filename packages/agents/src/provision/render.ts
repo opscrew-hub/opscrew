@@ -382,6 +382,62 @@ export function withCloudflareZone(
   return cloudflare ? { ...plan, dns: { ...plan.dns, zone: cloudflare.zoneName } } : plan;
 }
 
+/** Render inputs from the environment's saved configuration for a read-only release preview. */
+export async function deploymentPreviewContext(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: {
+    services?: ProvisionServices;
+    foreignRecords?: "stop" | "report";
+    createDeployKey?: boolean;
+  } = {},
+) {
+  const requirements = await readRequirements(deps);
+  const git = await requireGitRepo(deps);
+  const github = await githubCoordinates(git);
+  const cloudflare = await setupCloudflare(deps, plan, options.services ?? {}, {
+    foreignRecords: options.foreignRecords ?? "stop",
+  });
+  plan = withCloudflareZone(plan, cloudflare);
+  const deployPublicKey = await deployPublicKeyFor(deps, options.createDeployKey !== false);
+  // The local record only (a preview runs no engine), and never a reason for it to fail.
+  const server = hidesServerAddress(plan)
+    ? undefined
+    : await readServerAddresses(deps.paths).then(
+        (record) => record.deployment,
+        () => undefined,
+      );
+  const own = await previewRender(deps, plan);
+  const { edge, values } = await recordedEdge(deps, plan);
+  const checkKeyLine = await renderedCheckKeyLine(
+    deps,
+    plan,
+    `${github.owner}/${github.repo}`,
+    options.createDeployKey !== false,
+  );
+  // OpsCrew's agent as provision decides it, asking GitHub when this computer reaches it.
+  const serverAgent = await previewServerAgent(deps, plan, async () => {
+    const api = options.services?.github;
+    if (api === null) return undefined;
+    const client = api ?? (await githubClientFromToken(deps));
+    return client === undefined ? undefined : { api: client, ...github };
+  });
+  const context = await deploymentRenderContext(deps, {
+    plan,
+    builderBranch: await builderBranch(deps.paths, plan),
+    requirements,
+    github,
+    deployPublicKey,
+    cloudflare,
+    server,
+    own,
+    edge,
+    ...(checkKeyLine !== undefined ? { checkKeyLine } : {}),
+    ...(serverAgent !== undefined ? { serverAgent } : {}),
+  });
+  return { plan, context, values, serverAgent, cloudflare };
+}
+
 /**
  * The files `opscrew provision` would write, compared with the repository, without writing
  * anything to it or recording a phase. Needs the Cloudflare token when the plan uses Cloudflare
@@ -417,54 +473,15 @@ export async function previewDeploymentFiles(
       { hint: `To see how the site deploys, read ${listText(files)} in the repository.` },
     );
   }
-  const requirements = await readRequirements(deps);
-  const git = await requireGitRepo(deps);
-  const github = await githubCoordinates(git);
-  const cloudflare = await setupCloudflare(deps, plan, options.services ?? {}, {
-    foreignRecords: options.foreignRecords ?? "stop",
-  });
-  plan = withCloudflareZone(plan, cloudflare);
-  const deployPublicKey = await deployPublicKeyFor(deps, options.createDeployKey !== false);
-  // The local record only (a preview runs no engine), and never a reason for it to fail.
-  const server = hidesServerAddress(plan)
-    ? undefined
-    : await readServerAddresses(deps.paths).then(
-        (record) => record.deployment,
-        () => undefined,
-      );
-  const own = await previewRender(deps, plan);
-  const { edge, values } = await recordedEdge(deps, plan);
-  const checkKeyLine = await renderedCheckKeyLine(
-    deps,
-    plan,
-    `${github.owner}/${github.repo}`,
-    options.createDeployKey !== false,
-  );
-  // OpsCrew's agent as provision decides it, asking GitHub when this computer reaches it.
-  const serverAgent = await previewServerAgent(deps, plan, async () => {
-    const api = options.services?.github;
-    if (api === null) return undefined;
-    const client = api ?? (await githubClientFromToken(deps));
-    return client === undefined ? undefined : { api: client, ...github };
-  });
+  const preview = await deploymentPreviewContext(deps, plan, options);
+  plan = preview.plan;
+  const { cloudflare, values, serverAgent, context } = preview;
   // On another environment's server, the recipe's edge is that environment's (`previewServer`).
   const shared =
     plan.environment?.previews?.server === undefined ? undefined : await previewServer(deps, plan);
   const files = deploymentFiles(
     plan,
-    await deploymentRenderContext(deps, {
-      plan,
-      builderBranch: await builderBranch(deps.paths, plan),
-      requirements,
-      github,
-      deployPublicKey,
-      cloudflare,
-      server,
-      own,
-      edge,
-      ...(checkKeyLine !== undefined ? { checkKeyLine } : {}),
-      ...(serverAgent !== undefined ? { serverAgent } : {}),
-    }),
+    context,
     values,
     plan.environment?.previews === undefined
       ? undefined

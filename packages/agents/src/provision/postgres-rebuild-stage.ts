@@ -18,6 +18,11 @@ import { hostCheckpoint, saveCheckpoint } from "./postgres-rebuild-checkpoint";
 import { RebuildFactsSchema } from "./postgres-rebuild-host";
 import { postgresRelease } from "./postgres-rebuild-release";
 import { Window } from "./postgres-rebuild-window";
+import {
+  prepareWorkflow,
+  workflowDigestAt,
+  writeWorkflowChanges,
+} from "./postgres-rebuild-workflow";
 import type { ProvisionServices } from "./types";
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -34,6 +39,17 @@ export const PendingSchema = z.strictObject({
   targetCompose: digest,
   targetPlan: digest,
   workflow: digest,
+  sourceWorkflow: digest,
+  snapshot: z.strictObject({ source: digest, target: digest }),
+  workflowChanges: z
+    .array(
+      z.strictObject({
+        path: z.string().regex(/^(?!.*(?:^|\/)\.\.(?:\/|$))[a-zA-Z0-9_./-]+$/),
+        source: digest,
+        target: digest,
+      }),
+    )
+    .max(128),
   base: commit,
   source: RebuildFactsSchema,
   window: Window.optional(),
@@ -69,19 +85,31 @@ export async function postgresRepository(
     throw stop("The release branch has no verified commit on origin.");
   const getFile = github.api.fileText?.bind(github.api);
   if (!getFile) throw stop("The GitHub adapter cannot read the committed release files.");
+  const optionalFile = (path: string, at = ref) => getFile(github.owner, github.repo, path, at);
   const file = async (path: string, at = ref) => {
-    const content = await getFile(github.owner, github.repo, path, at);
+    const content = await optionalFile(path, at);
     if (!content) throw stop(`The release is missing ${path} at ${at}.`);
     return content;
   };
-  const workflow = await file(plan.cicd.workflowPath, at ?? ref);
+  // The generated deploy job can carry its commands inline or run versioned shell helpers.
+  // Always read those helpers from the same immutable commit as the workflow.
+  const workflowDigest = async (rev: string, workflow?: string) => {
+    return workflowDigestAt(plan, (path) => optionalFile(path, rev), workflow);
+  };
+  const rev = at ?? ref;
+  const workflow = await file(plan.cicd.workflowPath, rev);
   const parsed = parse(workflow);
   const condition = parsed?.jobs?.deploy?.if;
   if (condition !== serverDeployCondition(plan))
     throw stop(
       "Regenerate and merge the deployment workflow with the current OpsCrew version. The committed deploy job must honor the PostgreSQL maintenance pause for pushes, explicit image deployments and rollbacks.",
     );
-  return { github, git, ref, file, workflow: sha256Hex(workflow) };
+  const digest = await workflowDigest(rev, workflow);
+  if (!digest)
+    throw stop(
+      "The release is missing a file used by its generated deployment workflow. Restore its helpers and line-ending attributes in a reviewed commit.",
+    );
+  return { github, git, ref, file, optionalFile, workflow: digest, workflowDigest };
 }
 
 export async function postgresTargetCommitted(
@@ -92,6 +120,7 @@ export async function postgresTargetCommitted(
 ) {
   const repo = await postgresRepository(deps, services, plan);
   return (
+    repo.workflow === pending.workflow &&
     sha256Hex(await repo.file(planFile(plan))) === pending.targetPlan &&
     sha256Hex(await repo.file(runtimeDir(plan) + "/compose.yaml")) === pending.targetCompose
   );
@@ -121,6 +150,9 @@ export async function stagePostgres(
   const baseCommit = old?.base ?? repository.ref;
   const path = `${runtimeDir(plan)}/compose.yaml`;
   const original = await repository.file(path, baseCommit);
+  const workflow = await prepareWorkflow(deps, services, input, rehearsal.hash, (p) =>
+    repository.file(p, baseCommit),
+  );
   const release = postgresRelease(
     plan,
     input.change.service.name,
@@ -128,6 +160,12 @@ export async function stagePostgres(
     checksum,
     baseCommit,
     original,
+    {
+      source: workflow.source,
+      target: workflow.target,
+      snapshot: workflow.snapshot,
+      changed: workflow.files.map((f) => f.path),
+    },
   );
   const pending: PendingPostgresRelease = {
     app: plan.app.name,
@@ -138,7 +176,14 @@ export async function stagePostgres(
     rehearsal: rehearsal.hash,
     archive: checksum,
     base: baseCommit,
-    workflow: repository.workflow,
+    workflow: workflow.target,
+    sourceWorkflow: workflow.source,
+    snapshot: workflow.snapshot,
+    workflowChanges: workflow.files.map((f) => ({
+      path: f.path,
+      source: sha256Hex(f.source),
+      target: sha256Hex(f.target),
+    })),
     sourceCompose: release.compose.source,
     targetCompose: release.compose.target,
     targetPlan: release.plan.target,
@@ -166,6 +211,7 @@ export async function stagePostgres(
   if (
     old &&
     repository.ref !== baseCommit &&
+    repository.workflow === pending.workflow &&
     (await repository.file(path)) === release.compose.text &&
     sha256Hex(await repository.file(release.plan.path)) === pending.targetPlan &&
     pause?.reason === "postgres-rebuild"
@@ -220,10 +266,11 @@ export async function stagePostgres(
   const confirmed = await deployPauseOf(repository.github, plan);
   if (confirmed?.reason !== "postgres-rebuild" || confirmed.hash !== release.hash)
     throw stop("The deployment pause changed before the release could be staged.");
+  await writeWorkflowChanges(deps.paths.root, workflow.files);
   await writeFileAtomic(join(deps.paths.root, release.compose.path), release.compose.text);
   await writeFileAtomic(deps.paths.files.plan, release.plan.text);
   deps.reporter.info(
-    `Review and merge ${release.plan.path} and ${release.compose.path} into ${plan.cicd.branch}. Keep deploys paused, then run ${command} --plan-only for the cutover.`,
+    `Review and merge ${[release.plan.path, release.compose.path, ...workflow.files.map((f) => f.path)].join(", ")} into ${plan.cicd.branch}. Keep deploys paused, then run ${command} --plan-only for the cutover.`,
   );
   return { ...staged, releaseStaged: true };
 }

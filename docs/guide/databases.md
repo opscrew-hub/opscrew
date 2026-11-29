@@ -278,8 +278,8 @@ Actions deployment. The upgrade adds `vector` and can keep or add supported `con
 Provision explains any unsupported catalog objects, replication, additional databases, poolers or
 other conditions it finds. Keeping the existing database is always an option.
 
-Regenerate and merge the current deployment workflow first. Its PostgreSQL maintenance pause
-also gates explicit image deployments and rollback dispatches.
+Regenerate and merge the deployment workflow and its generated step scripts first. Its PostgreSQL
+maintenance pause also gates explicit image deployments and rollback dispatches.
 
 1. Add `vector` to the service’s `extensions`, then run `npx opscrew provision --plan-only`.
    Review the source identity, target image, collation change and disk requirement. Approving
@@ -287,8 +287,9 @@ also gates explicit image deployments and rollback dispatches.
    candidate. The original database continues accepting writes. The rehearsal ends with a stopped
    candidate and its SHA-256 receipt on the server.
 2. Run `npx opscrew provision --plan-only` again. Approving the staging hash pauses deployments
-   for this environment, waits for running deployments to finish, and prepares the plan and Compose
-   files in your checkout. Review and merge those two files into the deployment branch. The app
+   for this environment, waits for running deployments to finish, and prepares the plan, Compose
+   file and generated deployment commands for the replacement database in your checkout. Review
+   and merge every listed file into the deployment branch. The app
    stays online while deployments are paused.
 3. Run `npx opscrew provision --plan-only` from the provisioning environment. Review the distinct
    cutover hash, commit, containers, disk estimate and expected downtime. Apply the displayed
@@ -307,7 +308,7 @@ archives, and protected receipts on the server until your retention policy allow
 An operator with the environment's recovered credentials can continue from another checkout. The
 server holds the protected release record. If the deployment branch advanced, fetch it and review
 the reconciliation hash. The newer commit must descend from the approved one and retain the same
-plan, Compose file and workflow before deployments resume. Fix incompatible changes with a forward
+plan, Compose file, deployment workflow and the helper files it runs before deployments resume. Fix incompatible changes with a forward
 commit. To cancel before the replacement accepts writes, run
 `npx opscrew provision --cancel-postgres-rebuild --plan-only`. Approve the cancellation, merge
 the proposed restoration of the source release if needed, then approve resuming deployments.

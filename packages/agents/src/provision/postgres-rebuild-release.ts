@@ -1,5 +1,5 @@
 import { canonicalJson, OpsCrewError, sha256Hex } from "@opscrew/core";
-import { IMAGES, migratedPostgresMounts, runtimeDir } from "@opscrew/iac-templates";
+import { IMAGES, migratedPostgresMounts, runtimeDir, snapshotScript } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, serializeArtifact } from "@opscrew/plan-schema";
 import { parseDocument } from "yaml";
 import { z } from "zod";
@@ -8,6 +8,28 @@ import { PG17_DATA_DIR } from "./postgres-rebuild-host";
 
 const HASH = z.string().regex(/^[a-f0-9]{64}$/);
 const COMMIT = z.string().regex(/^[a-f0-9]{40}$/);
+
+/** Stock and replacement restore programs, using the command GitHub installs on the server. */
+export function postgresSnapshotScripts(
+  plan: DeployPlan,
+  service: string,
+  recorded: readonly string[],
+) {
+  const generations = { ...plan.deployment.postgresDataGenerations };
+  delete generations[service];
+  const sourcePlan = DeployPlanSchema.parse({
+    ...plan,
+    deployment: { ...plan.deployment, postgresDataGenerations: generations },
+    services: plan.services.map((s) =>
+      s.name === service ? { ...s, options: { ...s.options, extensions: recorded } } : s,
+    ),
+  });
+  return {
+    sourcePlan,
+    source: snapshotScript(sourcePlan).join("\n") + "\n",
+    target: snapshotScript(plan).join("\n") + "\n",
+  };
+}
 
 export interface PostgresRelease {
   service: string;
@@ -28,6 +50,12 @@ export function postgresRelease(
   archive: string,
   baseCommit: string,
   composeText: string,
+  workflow?: {
+    source: string;
+    target: string;
+    changed: string[];
+    snapshot: { source: string; target: string };
+  },
 ): PostgresRelease {
   HASH.parse(rehearsal);
   HASH.parse(archive);
@@ -73,6 +101,11 @@ export function postgresRelease(
   const lines = [
     `Pause this environment's deployments on ${plan.cicd.branch} while the old database continues serving the app.`,
     `Stage ${planFile(plan)} and ${runtimeDir(plan)}/compose.yaml from commit ${baseCommit}. The new release uses a verified existing data directory for ${service}.`,
+    ...(workflow?.changed.length
+      ? [
+          `Stage the matching snapshot, restore and deploy commands in ${workflow.changed.join(", ")}.`,
+        ]
+      : []),
     `The staging approval neither stops production writers nor switches the database. The production cutover requires the committed artifacts and a separate approved plan.`,
   ];
   const hash = sha256Hex(
@@ -87,6 +120,7 @@ export function postgresRelease(
       original,
       target,
       planTarget,
+      workflow,
       lines,
     }),
   );

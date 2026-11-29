@@ -21,6 +21,7 @@ import { rebuildPlan } from "./postgres-rebuild";
 import { cutoverScript } from "./postgres-rebuild-cutover";
 import { databaseFingerprint } from "./postgres-rebuild-data";
 import { lookForRebuild } from "./postgres-rebuild-host";
+import { postgresSnapshotScripts } from "./postgres-rebuild-release";
 import { prepareRebuild } from "./postgres-rebuild-remote";
 import type { PendingPostgresRelease } from "./postgres-rebuild-stage";
 import { postgresWindow } from "./postgres-rebuild-window";
@@ -179,6 +180,8 @@ it.skipIf(!enabled)(
         environment: "test",
         facts: look.facts,
       };
+      const snapshots = postgresSnapshotScripts(plan, service.name, []);
+      save("snapshot.sh", snapshots.source);
       rehearsal = rebuildPlan(input).hash;
       const checksum = await prepareRebuild(remote, input, rehearsal);
       sql("INSERT INTO notes(body) VALUES ('after-online-rehearsal');");
@@ -208,6 +211,9 @@ it.skipIf(!enabled)(
         targetCompose: sha256Hex(targetText),
         targetPlan: sha256Hex("plan"),
         workflow: sha256Hex("workflow"),
+        sourceWorkflow: sha256Hex("source workflow"),
+        workflowChanges: [],
+        snapshot: { source: sha256Hex(snapshots.source), target: sha256Hex(snapshots.target) },
         base: commit,
         source: look.facts,
       };
@@ -223,6 +229,9 @@ it.skipIf(!enabled)(
       expect(interrupted.exitCode, interrupted.stderr).toBe(137);
       expect(await shell(cutoverScript(input, pending, first, targetText, { record }))).toBe(
         `window ${first.hash} recovered`,
+      );
+      expect(await shell(`cd ${root}; sha256sum snapshot.sh | cut -d ' ' -f 1`)).toBe(
+        sha256Hex(snapshots.source),
       );
       expect(sql("SELECT body FROM notes ORDER BY id")).toBe("initial\nafter-online-rehearsal");
       expect(
@@ -254,7 +263,7 @@ it.skipIf(!enabled)(
       attempts.push(second.hash);
       const normal = cutoverScript(input, pending, second, targetText, { record });
       const afterWrite = normal.replace(
-        'wait_db "$current" && resume_writers || return 1',
+        'wait_db "$current" || return 1',
         `wait_db "$current" || return 1; docker exec "$current" psql -Xq -U app -d app -c "INSERT INTO notes(body) VALUES ('first-target-write')"; exit 47`,
       );
       expect((await remote.run("sh -s", { input: afterWrite, timeoutMs: 300000 })).exitCode).toBe(
@@ -263,6 +272,9 @@ it.skipIf(!enabled)(
       expect(await shell(normal)).toBe(`window ${second.hash} live`);
       expect(sql("SELECT body FROM notes ORDER BY id")).toBe(
         "initial\nafter-online-rehearsal\nfirst-target-write",
+      );
+      expect(await shell(`cd ${root}; sha256sum snapshot.sh | cut -d ' ' -f 1`)).toBe(
+        sha256Hex(snapshots.target),
       );
       expect(sql("SELECT extname FROM pg_extension WHERE extname='vector'")).toBe("vector");
       expect(sql("SET ROLE app_runtime; SELECT body FROM notes ORDER BY id")).toBe("initial");
