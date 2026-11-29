@@ -16,6 +16,7 @@
 import type { RemoteExec } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError, sha256Hex } from "@opscrew/core";
 import { shellQuote } from "@opscrew/iac-templates";
+import { AppNameSchema } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { withoutData } from "../retarget/server-ops";
 
@@ -136,7 +137,7 @@ export function approvedCatalog(facts: RebuildFacts): string {
  * @throws Error when a name or path is not one OpsCrew writes (before anything runs).
  */
 export function rebuildProbeScript(target: RebuildProbeTarget): string {
-  if (!NAME.test(target.app) || !NAME.test(target.service)) {
+  if (!AppNameSchema.safeParse(target.app).success || !NAME.test(target.service)) {
     throw new Error(`Not an app or service name: ${JSON.stringify([target.app, target.service])}`);
   }
   for (const path of [

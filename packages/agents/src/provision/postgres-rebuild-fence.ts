@@ -1,4 +1,5 @@
 import { IMAGES, shellQuote } from "@opscrew/iac-templates";
+import { AppNameSchema } from "@opscrew/plan-schema";
 
 /**
  * Exchange a stopped cluster with a regular marker in one Linux filesystem operation. A stale
@@ -14,7 +15,8 @@ export function sourceFence(
   direction: "retire" | "restore",
 ): string {
   if (
-    ![app, service].every((v) => /^[a-z][a-z0-9-]*$/.test(v)) ||
+    !AppNameSchema.safeParse(app).success ||
+    !/^[a-z][a-z0-9-]*$/.test(service) ||
     ![sourceId, approvalHash].every((s) => /^[0-9a-f]{64}$/.test(s))
   ) {
     throw new Error("Invalid PostgreSQL source fence identity.");

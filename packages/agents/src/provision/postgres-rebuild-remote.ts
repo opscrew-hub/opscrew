@@ -8,7 +8,7 @@ import {
   loginsLoad,
   shellQuote,
 } from "@opscrew/iac-templates";
-import { postgresExtensions } from "@opscrew/plan-schema";
+import { AppNameSchema, postgresExtensions } from "@opscrew/plan-schema";
 import { moveTimeoutMs } from "../retarget/server-ops";
 import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
 import { PG17_DATA_DIR } from "./postgres-rebuild-host";
@@ -29,7 +29,7 @@ export function prepareScript(input: RebuildInput, hash: string): string {
   if (!HEX.test(hash) || !HEX.test(facts.container) || !/^sha256:[a-f0-9]{64}$/.test(facts.image)) {
     throw new Error("Invalid PostgreSQL rebuild identity.");
   }
-  if (![service, plan.app.name].every((name) => /^[a-z][a-z0-9-]*$/.test(name))) {
+  if (!AppNameSchema.safeParse(plan.app.name).success || !/^[a-z][a-z0-9-]*$/.test(service)) {
     throw new Error("Invalid PostgreSQL rebuild app or service name.");
   }
   const paths = rebuildPaths(plan, change.service, facts.layout);

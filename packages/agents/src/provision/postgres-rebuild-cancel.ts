@@ -14,7 +14,7 @@ import type { PhaseDeps } from "../context";
 import { planFile } from "../runners/words";
 import { requestApproval } from "../shared/approvals";
 import { clearDeployPause, deployPauseOf, waitForDeploys } from "../shared/deploy-pause";
-import type { PostgresRebuild } from "./postgres-rebuild";
+import { type PostgresRebuild, rebuildPaths } from "./postgres-rebuild";
 import { saveCheckpoint } from "./postgres-rebuild-checkpoint";
 import { type PendingPostgresRelease, postgresRepository } from "./postgres-rebuild-stage";
 import type { ProvisionServices } from "./types";
@@ -95,12 +95,13 @@ export async function cancelPostgres(
       plan: sha256Hex(backout),
     }),
   );
-  const dir = `/srv/data/${plan.app.name}/${pending.service}`;
+  const paths = rebuildPaths(plan, { name: pending.service }, pending.source.layout);
+  const dir = paths.source;
   const guards = [
     `cd ${shellQuote(appDir(plan))}`,
     ...(pending.window
       ? [
-          `j=${shellQuote(`${dir}.pgvector-17/window-${pending.window.hash}`)}; test ! -L "$j" && { test ! -e "$j" || { test "$(cat "$j/identity")" = ${shellQuote(pending.window.hash)} && test "$(cat "$j/state")" = recovered; }; } || exit 1`,
+          `j=${shellQuote(`${paths.candidate}/window-${pending.window.hash}`)}; test ! -L "$j" && { test ! -e "$j" || { test "$(cat "$j/identity")" = ${shellQuote(pending.window.hash)} && test "$(cat "$j/state")" = recovered; }; } || exit 1`,
         ]
       : []),
     `test "$(sha256sum compose.yaml | cut -d ' ' -f 1)" = ${shellQuote(pending.sourceCompose)}`,

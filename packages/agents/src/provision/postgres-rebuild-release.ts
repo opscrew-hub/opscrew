@@ -56,12 +56,16 @@ export function postgresRelease(
     changed: string[];
     snapshot: { source: string; target: string };
   },
+  generationId = rehearsal,
 ): PostgresRelease {
   HASH.parse(rehearsal);
   HASH.parse(archive);
   COMMIT.parse(baseCommit);
   const generation = plan.deployment.postgresDataGenerations?.[service];
-  if (generation !== undefined && generation !== rehearsal)
+  if (
+    ![rehearsal, `private-${rehearsal}`].includes(generationId) ||
+    (generation !== undefined && generation !== generationId)
+  )
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "The deployment records a different PostgreSQL data generation.",
@@ -70,7 +74,10 @@ export function postgresRelease(
     ...plan,
     deployment: {
       ...plan.deployment,
-      postgresDataGenerations: { ...plan.deployment.postgresDataGenerations, [service]: rehearsal },
+      postgresDataGenerations: {
+        ...plan.deployment.postgresDataGenerations,
+        [service]: generationId,
+      },
     },
   });
   const doc = parseDocument(composeText, { uniqueKeys: true });
@@ -80,6 +87,8 @@ export function postgresRelease(
     doc.errors.length ||
     !spec ||
     spec.image !== IMAGES.postgres.ref ||
+    (generationId.startsWith("private-") &&
+      (spec.command !== undefined || spec.entrypoint !== undefined)) ||
     canonicalJson(spec.volumes) !==
       canonicalJson([`/srv/data/${plan.app.name}/${service}:${PG17_DATA_DIR}`])
   ) {
@@ -91,7 +100,7 @@ export function postgresRelease(
   doc.setIn([...base, "image"], IMAGES.pgvector.ref);
   doc.setIn(
     [...base, "volumes"],
-    doc.createNode(migratedPostgresMounts(plan.app.name, service, rehearsal)),
+    doc.createNode(migratedPostgresMounts(plan.app.name, service, generationId)),
   );
   const text = doc.toString({ lineWidth: 0 });
   const original = sha256Hex(composeText);

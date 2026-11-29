@@ -327,6 +327,10 @@ export function rebuildAlternatives(plan: DeployPlan, change: RebuildChange): st
   ];
 }
 
+// This value is included in already-approved online rehearsal receipts.
+const LEGACY_PRIVATE_REHEARSAL_SCOPE =
+  "The deploy login uses its own private rehearsal folder. Staging requires separate host-administrator support to fence the original source. This rehearsal leaves deployments and production writers running.";
+
 /** The lines the hash binds, from the plan, the change and the facts (no volatile value). */
 function planLines(input: RebuildInput, paths: RebuildPaths): string[] {
   const { plan, change, facts } = input;
@@ -341,11 +345,7 @@ function planLines(input: RebuildInput, paths: RebuildPaths): string[] {
     `  Acquire the deployment lock, check the source container and image, write the custom-format pg_dump to ${paths.dump} (mode 0600), check the archive with pg_restore --list and SHA-256.`,
     `  Start the pinned target image isolated from all networks with bind-mounted data inside ${paths.candidate}/data. Load the regular archive file with the separate-login restore and verify the requested extensions and roles.`,
     `  Stop the candidate. Its protected receipt in ${paths.candidate} binds it to this plan, the source container, and the archive checksum. Existing backup or candidate paths are never overwritten.`,
-    ...(facts.layout === "private"
-      ? [
-          "The deploy login uses its own private rehearsal folder. Staging requires separate host-administrator support to fence the original source. This rehearsal leaves deployments and production writers running.",
-        ]
-      : []),
+    ...(facts.layout === "private" ? [LEGACY_PRIVATE_REHEARSAL_SCOPE] : []),
     "Stage 2, activate: a separate production cutover requires an approved final fresh backup under write fencing. A rehearsal never promotes its snapshot.",
     `Risk: musl's ${SOURCE_LOCALE} sorts text by code point and glibc's by language rules, so ORDER BY on text can return another order on the candidate; unique indexes are built again during the load and stop it on a conflict.`,
     `Recovery: the source in ${paths.source} continues serving throughout the rehearsal. Keep the verified archive and source volume. Once a future cutover accepts writes, remounting the old volume loses those writes.`,
@@ -410,7 +410,11 @@ export function rebuildPlan(input: RebuildInput): PostgresRebuild {
   return {
     service: input.change.service.name,
     hash: sha256Hex(canonicalJson(rebuildHashInput(input, lines))),
-    lines,
+    lines: lines.map((line) =>
+      line === LEGACY_PRIVATE_REHEARSAL_SCOPE
+        ? "The deploy login uses a private rehearsal folder. A separately approved cutover can retain the stopped stock cluster using its verified PostgreSQL configuration."
+        : line,
+    ),
     estimates: [
       `Database size: ${bytesText(facts.sizeBytes)}; free on its file system: ${bytesText(facts.freeBytes)} (the rebuild needs about ${bytesText(neededBytes(facts.sizeBytes))}).`,
       `The online rehearsal takes about ${rebuildMinutes(facts.sizeBytes)} minutes (more with large indexes). Only the later production cutover needs a maintenance window.`,
@@ -506,7 +510,7 @@ export async function postgresRebuildStep(
     context.reporter.info(
       `The previous rehearsal for ${name} is intact. Verified archive SHA-256: ${rebuild.preparedChecksum}. The source still serves the app.`,
     );
-    if (input.facts.layout === "private" || input.facts.sourceParentWritable === "no") {
+    if (input.facts.layout !== "private" && input.facts.sourceParentWritable === "no") {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         "The online PostgreSQL rehearsal passed. Staging is unavailable because this deploy login cannot fence the original source under its protected data parent.",

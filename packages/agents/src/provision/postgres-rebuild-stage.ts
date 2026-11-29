@@ -16,6 +16,7 @@ import { type PostgresRebuild, type RebuildInput, rebuildPlan } from "./postgres
 import { activatePostgres } from "./postgres-rebuild-activate";
 import { hostCheckpoint, saveCheckpoint } from "./postgres-rebuild-checkpoint";
 import { RebuildFactsSchema } from "./postgres-rebuild-host";
+import { generationRecord } from "./postgres-rebuild-layout";
 import { postgresRelease } from "./postgres-rebuild-release";
 import { Window } from "./postgres-rebuild-window";
 import {
@@ -28,7 +29,7 @@ import type { ProvisionServices } from "./types";
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
 const commit = z.string().regex(/^[0-9a-f]{40}$/);
 export const PendingSchema = z.strictObject({
-  app: z.string().regex(/^[a-z][a-z0-9-]*$/),
+  app: AppNameSchema,
   environment: z.string(),
   service: z.string().regex(/^[a-z][a-z0-9-]*$/),
   branch: z.string(),
@@ -150,7 +151,8 @@ export async function stagePostgres(
   const baseCommit = old?.base ?? repository.ref;
   const path = `${runtimeDir(plan)}/compose.yaml`;
   const original = await repository.file(path, baseCommit);
-  const workflow = await prepareWorkflow(deps, services, input, rehearsal.hash, (p) =>
+  const generation = generationRecord(rehearsal.hash, input.facts.layout);
+  const workflow = await prepareWorkflow(deps, services, input, generation, (p) =>
     repository.file(p, baseCommit),
   );
   const release = postgresRelease(
@@ -166,6 +168,7 @@ export async function stagePostgres(
       snapshot: workflow.snapshot,
       changed: workflow.files.map((f) => f.path),
     },
+    generation,
   );
   const pending: PendingPostgresRelease = {
     app: plan.app.name,

@@ -11,6 +11,7 @@ import { clearDeployPause, deployPauseOf, waitForDeploys } from "../shared/deplo
 import type { PostgresRebuild, RebuildInput } from "./postgres-rebuild";
 import { checkpointDigest, saveCheckpoint } from "./postgres-rebuild-checkpoint";
 import { cutoverScript } from "./postgres-rebuild-cutover";
+import { generationRecord } from "./postgres-rebuild-layout";
 import { type PendingPostgresRelease, postgresRepository } from "./postgres-rebuild-stage";
 import { postgresWindow } from "./postgres-rebuild-window";
 import type { ProvisionServices } from "./types";
@@ -35,7 +36,8 @@ export async function activatePostgres(
     !service ||
     plan.app.name !== pending.app ||
     deps.paths.environment !== pending.environment ||
-    plan.deployment.postgresDataGenerations?.[service.name] !== pending.rehearsal
+    plan.deployment.postgresDataGenerations?.[service.name] !==
+      generationRecord(pending.rehearsal, pending.source.layout)
   )
     throw refuse("The staged database generation or environment changed.");
   const release = await postgresRepository(deps, services, plan, pending.window?.release);
@@ -191,7 +193,7 @@ export async function activatePostgres(
     },
     postgresDataGenerations: {
       ...GeneratedValuesSchema.parse(values).postgresDataGenerations,
-      [service.name]: pending.rehearsal,
+      [service.name]: generationRecord(pending.rehearsal, pending.source.layout),
     },
   }));
   const completed = { ...saved, completed: true as const };

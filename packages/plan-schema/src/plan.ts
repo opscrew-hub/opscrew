@@ -106,7 +106,7 @@ export const CloudTargetSchema = z.strictObject({
 });
 
 /** An app's name (`plan.app.name`): DNS-label safe, as resource names derive from it. */
-const AppNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/, {
+export const AppNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/, {
   message: "must be 1-41 lower-case letters, digits or hyphens and start with a letter or digit",
 });
 

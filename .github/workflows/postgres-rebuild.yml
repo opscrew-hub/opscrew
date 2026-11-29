@@ -42,3 +42,5 @@ jobs:
           src/provision/postgres-rebuild.test.ts
           src/provision/postgres-rebuild.docker.test.ts
           src/provision/postgres-rebuild-cutover.docker.test.ts
+          src/provision/postgres-rebuild-private.docker.test.ts
+          src/snapshot/cold-fence.docker.test.ts
