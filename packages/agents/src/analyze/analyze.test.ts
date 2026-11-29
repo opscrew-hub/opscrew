@@ -2,7 +2,7 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isUserFacingError } from "@opscrew/core";
+import { isUserFacingError, orText } from "@opscrew/core";
 import { FakeAgentRuntime, fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import {
   type Architecture,
@@ -10,6 +10,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { addApp } from "../apps";
 import { appPlan } from "../apps/__fixtures__/sites";
@@ -175,10 +176,9 @@ describe("Analyst prompts", () => {
     expect(ANALYST_SYSTEM_PROMPT).toMatch(/deployment facts/);
   });
 
-  it("names both VPS providers", () => {
-    expect(ANALYST_SYSTEM_PROMPT).toContain(
-      "(Hetzner Cloud, DigitalOcean, Contabo, OVHcloud or Kamatera, Docker, Caddy)",
-    );
+  it("names every registered cloud server provider", () => {
+    const providers = orText(CLOUD_PROVIDERS.map(({ displayName }) => displayName));
+    expect(ANALYST_SYSTEM_PROMPT).toContain(`(${providers}, Docker, Caddy)`);
   });
 
   it("passes the facts as JSON", () => {

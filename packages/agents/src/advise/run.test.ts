@@ -9,6 +9,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { extraServerVariables } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { HOST_CHECKS } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { hostingTestPlan } from "../hosting/__fixtures__/account";
@@ -64,7 +65,8 @@ function onePlan(): DeployPlan {
 }
 
 /** The interview: important data, central Europe, €10 a month. */
-const REQUIREMENTS = makeRequirements({ dataCriticality: "important" });
+const REGION = "eu-central";
+const REQUIREMENTS = makeRequirements({ dataCriticality: "important", region: REGION });
 
 /** One alert and Dependabot's pull request, a token expiring in 5 days. */
 const ALERTS: DependabotAlerts = {
@@ -171,15 +173,11 @@ describe("runAdvise: one server", () => {
       "server app's figures",
       "secure's host checks on server app",
       "Hetzner Cloud's prices in nbg1",
-      "DigitalOcean's prices in fra1",
-      "DigitalOcean's prices in ams3",
-      "Contabo's prices in EU",
-      "OVHcloud's prices in DE1",
-      "OVHcloud's prices in SBG5",
-      "OVHcloud's prices in GRA11",
-      "OVHcloud's prices in WAW1",
-      "Kamatera's prices in EU-FR",
-      "Kamatera's prices in EU",
+      ...CLOUD_PROVIDERS.filter(({ id }) => id !== "hetzner").flatMap(({ displayName, regions }) =>
+        (regions.locations[REGION] ?? []).map(
+          (location) => `${displayName}'s prices in ${location}`,
+        ),
+      ),
       "Dependabot alerts",
       "Dependabot's open pull requests",
       "the GitHub token's expiry",
@@ -187,23 +185,15 @@ describe("runAdvise: one server", () => {
       "the statistics of PostgreSQL db on server app",
     ]);
     // No tokens here: the dated static prices, said so.
-    expect(report.notRead).toEqual([
-      expect.stringMatching(
-        /^live prices: Contabo has no price API, so prices come from Contabo's published price list dated \d{4}-\d{2}-\d{2}/,
-      ),
-      expect.stringMatching(
-        /^live prices: DIGITALOCEAN_TOKEN is not set, so prices come from DigitalOcean's published price list dated \d{4}-\d{2}-\d{2}/,
-      ),
-      expect.stringMatching(
-        /^live prices: HCLOUD_TOKEN is not set, so prices come from Hetzner's published price list dated \d{4}-\d{2}-\d{2}/,
-      ),
-      expect.stringMatching(
-        /^live prices: Kamatera has no price API, so prices come from Kamatera's published price list dated \d{4}-\d{2}-\d{2}/,
-      ),
-      expect.stringMatching(
-        /^live prices: OVH_CLIENT_ID is not set, so prices come from OVHcloud's published price list dated \d{4}-\d{2}-\d{2}/,
-      ),
-    ]);
+    const expectedWarnings = CLOUD_PROVIDERS.map(({ name, texts }) => {
+      const token = texts.design.livePricesVar;
+      const reason = token ? `${token} is not set` : `${name} has no price API`;
+      return `live prices: ${reason}, so prices come from ${name}'s published price list`;
+    }).sort();
+    const datedWarnings = report.notRead.map(
+      (warning) => warning.match(/^(.*) dated \d{4}-\d{2}-\d{2}\b/)?.[1],
+    );
+    expect(datedWarnings).toEqual(expectedWarnings);
     expect(s.github?.calls).toEqual([
       "dependabotAlerts example/example-app",
       "dependabotPulls example/example-app",

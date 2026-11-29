@@ -1,7 +1,9 @@
 // `opscrew init` for a provider whose credentials are a set (`credentials.mode: "all"`, as
 // Contabo's four): here DigitalOcean's definition with four variables and a fake connector.
 import type { CloudProviderDefinition, VpsConnector } from "@opscrew/contracts";
+import { listText, orText } from "@opscrew/core";
 import { writeArtifact } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
 import { createTestPhaseDeps } from "../testing";
 import { testPlan } from "../verify/__fixtures__/plan";
@@ -100,9 +102,16 @@ describe("opscrew init with credentials as a set", () => {
     const { SET_PASS: _pass, ...three } = ALL;
     const partial = await providerCheck(three, { offline: true });
     expect(partial.status).toBe("warn");
-    expect(partial.message).toContain(
-      "HCLOUD_TOKEN for Hetzner Cloud, SET_PASS for DigitalOcean, CNTB_OAUTH2_CLIENT_ID, CNTB_OAUTH2_CLIENT_SECRET, CNTB_OAUTH2_USER and CNTB_OAUTH2_PASS for Contabo, OVH_ENDPOINT, OVH_CLIENT_ID, OVH_CLIENT_SECRET and OVH_CLOUD_PROJECT_SERVICE for OVHcloud or KAMATERA_API_CLIENT_ID and KAMATERA_API_SECRET for Kamatera",
-    );
+    const alternatives = CLOUD_PROVIDERS.map(({ id, displayName, credentials }) => {
+      if (id === "digitalocean") return "SET_PASS for DigitalOcean";
+      const variables =
+        credentials.mode === "all" ? listText(credentials.envVars) : credentials.envVars[0];
+      return `${variables} for ${displayName}`;
+    });
+    expect(partial.message).toContain(orText(alternatives));
+    for (const key of Object.keys(three)) {
+      expect(partial.message).not.toContain(key);
+    }
     expect(partial.fix).toContain("For a cloud provider, set one provider's token or credentials.");
 
     const whole = await providerCheck(ALL, { offline: true });

@@ -1,6 +1,8 @@
 // Feature 027 (T2710): design refuses an app a hosting account can't run, naming a server target.
 import type { HostingFacts } from "@opscrew/contracts";
+import { orText } from "@opscrew/core";
 import type { ProjectFacts } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { makeFacts } from "../testing";
 import { type HostingFitInput, hostingMisfit, hostingRefusal } from "./fit";
@@ -226,12 +228,15 @@ describe("design's refusals", () => {
     expect(refusal.message).toBe(
       "A hosting account doesn't fit this app: the app runs a worker. Nothing was written.",
     );
-    expect(refusal.hint).toBe(
-      "Choose a server target with `opscrew interview`: Hetzner Cloud, DigitalOcean, Contabo, OVHcloud, Kamatera or a server you already have.",
-    );
+    const targets = orText([
+      ...CLOUD_PROVIDERS.map(({ displayName }) => displayName),
+      "a server you already have",
+    ]);
+    expect(refusal.hint).toBe(`Choose a server target with \`opscrew interview\`: ${targets}.`);
+
     const withFix = hostingRefusal({ reason: "x", fix: "Keep a hosted Redis." });
     expect(withFix.hint).toBe(
-      "Keep a hosted Redis. Otherwise choose a server target with `opscrew interview`: Hetzner Cloud, DigitalOcean, Contabo, OVHcloud, Kamatera or a server you already have.",
+      `Keep a hosted Redis. Otherwise choose a server target with \`opscrew interview\`: ${targets}.`,
     );
   });
 });

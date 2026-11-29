@@ -3,8 +3,10 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HostFactsSchema, type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { IacEngine, IacInitOptions, IacRunOptions } from "@opscrew/contracts";
+import { orText } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
@@ -186,8 +188,8 @@ describe("the server's address in OpsCrew's local state", () => {
         expect(hint).toMatch(
           /If this project deploys to your own server, do not delete the file: run `opscrew interview` again instead.*confirm the server's host key again/,
         );
-        expect(hint).toMatch(
-          /For Hetzner Cloud, DigitalOcean, Contabo, OVHcloud or Kamatera .*Delete \.opscrew\/server\.json/,
+        expect(hint).toContain(
+          `For ${orText(CLOUD_PROVIDERS.map(({ displayName }) => displayName))} you can also start over. Delete .opscrew/server.json and run the command again`,
         );
         expect(hint).toContain("on the computer that provisioned the server");
       }
