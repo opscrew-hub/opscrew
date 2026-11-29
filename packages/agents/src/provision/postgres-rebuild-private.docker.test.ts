@@ -259,13 +259,24 @@ it.skipIf(!yes)(
       const sourceSchema = {
         name: app,
         services: {
-          app: { image: IMAGES.busybox.ref, command: ["sleep", "3600"], restart: "unless-stopped" },
+          app: {
+            init: true,
+            image: IMAGES.busybox.ref,
+            command: ["sleep", "3600"],
+            restart: "unless-stopped",
+          },
           worker: {
+            init: true,
             image: IMAGES.busybox.ref,
             command: ["sleep", "3600"],
             restart: "on-failure:3",
           },
-          probe: { image: IMAGES.busybox.ref, command: ["sleep", "3600"], restart: "always" },
+          probe: {
+            init: true,
+            image: IMAGES.busybox.ref,
+            command: ["sleep", "3600"],
+            restart: "always",
+          },
           db: {
             container_name: db,
             image: IMAGES.postgres.ref,
