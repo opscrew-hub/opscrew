@@ -45,7 +45,7 @@ export function writerInventory(plan: DeployPlan, service: string): string[] {
   const names = [...new Set(["app", ...processServices(plan), service])];
   name.array().parse(names);
   return [
-    `releasing="$(docker ps -q --filter ${shellQuote(`label=com.docker.compose.project=${plan.app.name}`)} --filter label=com.docker.compose.service=release)"; test -z "$releasing" || exit 1`,
+    `releasing="$(docker ps -q --filter ${shellQuote(`label=com.docker.compose.project=${plan.app.name}`)} --filter label=com.docker.compose.service=release)" || exit 1; test -z "$releasing" || exit 1`,
     `for service in ${names.map(shellQuote).join(" ")}; do`,
     '  ids="$(docker compose ps --status running -q "$service")" || exit 1',
     '  for id in $ids; do printf "%s " "$service"; docker inspect -f \'{{.Id}} {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}\' "$id" || exit 1; done',

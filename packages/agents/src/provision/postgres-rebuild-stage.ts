@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, sha256Hex, writeFileAtomic } from "@opscrew/core";
 import { appDir, runtimeDir, serverDeployCondition, shellQuote } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { AppNameSchema, type DeployPlan } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";

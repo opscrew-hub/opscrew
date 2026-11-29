@@ -5,6 +5,10 @@ on:
     paths:
       - packages/agents/src/provision/postgres-*
       - packages/agents/src/snapshot/cold-postgres*
+      - packages/agents/src/snapshot/cold-fence*
+      - packages/connectors/ssh-host/src/postgres-cold-fence*
+      - packages/connectors/ssh-host/src/apply.ts
+      - packages/plan-schema/src/plan.ts
       - packages/iac-templates/src/catalog/postgres*
       - packages/iac-templates/src/workflow/snapshots.ts
       - packages/iac-templates/src/workflow/snapshot-script.ts
