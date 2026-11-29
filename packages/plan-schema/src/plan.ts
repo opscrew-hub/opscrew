@@ -110,6 +110,12 @@ const AppNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/, {
   message: "must be 1-41 lower-case letters, digits or hyphens and start with a letter or digit",
 });
 
+/** Existing generations use the raw rehearsal hash. New generations name a private workspace. */
+export const PostgresDataGenerationSchema = z.union([
+  PlanHashSchema,
+  z.string().regex(/^private-[0-9a-f]{64}$/),
+]);
+
 /**
  * A server the user already owns. OpsCrew neither creates nor deletes it and has no say over its
  * location, size, operating system or backups. Its address and SSH login are never committed:
@@ -2640,7 +2646,9 @@ const DeployPlanFieldsSchema = z.strictObject({
        */
       placement: z.record(ComponentNameSchema, z.string()).optional(),
       /** Hash of the verified restore rehearsal for each migrated PostgreSQL data directory (045). */
-      postgresDataGenerations: z.record(ComponentNameSchema, PlanHashSchema).optional(),
+      postgresDataGenerations: z
+        .record(ComponentNameSchema, PostgresDataGenerationSchema)
+        .optional(),
       /**
        * The OpsCrew version that last wrote the generated files (`0.2.12`, or `0.2.12-dev.<commit>`
        * for a build between releases). Information only: no comparison reads it.
@@ -3245,8 +3253,14 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
 });
 export type DeployPlan = z.output<typeof DeployPlanSchema>;
 
-/** The immutable sibling data directory produced by a particular PostgreSQL restore (045). */
+/** The immutable directory installed by the selected PostgreSQL rehearsal (045). */
 export function postgresGenerationFolder(app: string, service: string, generation: string): string {
+  AppNameSchema.parse(app);
+  ComponentNameSchema.parse(service);
+  PostgresDataGenerationSchema.parse(generation);
+  if (generation.startsWith("private-")) {
+    return `/srv/data/.opscrew-rebuild.${app}.${service}/live-${generation.slice("private-".length)}`;
+  }
   return `/srv/data/${app}/${service}.pgvector-17-${generation}`;
 }
 

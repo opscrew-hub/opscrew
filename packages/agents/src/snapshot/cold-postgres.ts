@@ -8,6 +8,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  PostgresDataGenerationSchema,
   postgresExtensions,
   postgresGenerationFolder,
 } from "@opscrew/plan-schema";
@@ -42,14 +43,16 @@ for target,source,readonly in (("/var/lib/postgresql/data",folder,False),("/run/
 
 function location(plan: DeployPlan, name: string, id: string) {
   requireSnapshotId(id);
-  const generation = hash.parse(plan.deployment.postgresDataGenerations?.[name]);
+  const generation = PostgresDataGenerationSchema.parse(
+    plan.deployment.postgresDataGenerations?.[name],
+  );
   const folder = postgresGenerationFolder(plan.app.name, name, generation);
   const root = folder.slice(0, folder.lastIndexOf("/"));
   return {
     generation,
     folder,
     root,
-    old: root + "/" + name,
+    old: `/srv/data/${plan.app.name}/${name}`,
     archive: `.snapshots/${id}/${name}.dump`,
   };
 }

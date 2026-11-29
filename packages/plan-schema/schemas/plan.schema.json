@@ -3579,8 +3579,16 @@
             "pattern": "^[a-z][a-z0-9-]*$"
           },
           "additionalProperties": {
-            "type": "string",
-            "pattern": "^[0-9a-fA-F]{64}$"
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-fA-F]{64}$"
+              },
+              {
+                "type": "string",
+                "pattern": "^private-[0-9a-f]{64}$"
+              }
+            ]
           }
         },
         "generatedBy": {

@@ -1,7 +1,11 @@
 import { isAbsolute, join } from "node:path";
 import { OpsCrewError, type Redactor, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import { PREVIOUS_VALUES } from "@opscrew/iac-templates";
-import { type DeployPlan, WireGuardKeySchema } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  PostgresDataGenerationSchema,
+  WireGuardKeySchema,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { readAppValues } from "../values/record";
@@ -67,7 +71,7 @@ export const GeneratedValuesSchema = z.object({
   monitoring: MonitoringValuesSchema.optional().catch(undefined),
   /** PostgreSQL extensions recorded per service when provision creates the database (045). */
   postgresExtensions: z.record(z.string(), z.array(z.string())).optional(),
-  postgresDataGenerations: z.record(z.string(), z.string().regex(/^[0-9a-f]{64}$/)).optional(),
+  postgresDataGenerations: z.record(z.string(), PostgresDataGenerationSchema).optional(),
   /** Shared origin-verification header token(s) for `shared-header` edges (Bunny.net, Gcore). */
   edgeOriginToken: EdgeOriginTokenSchema.optional().catch(undefined),
 });

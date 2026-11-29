@@ -166,8 +166,11 @@ describe("the services on a server", () => {
     ]);
   });
 
-  it("binds a migrated PostgreSQL and its existing PG_VERSION without creating missing paths", () => {
-    const generation = "a1".repeat(32);
+  const rehearsal = "a1".repeat(32);
+  it.each([
+    [rehearsal, `/srv/data/shop/db.pgvector-17-${rehearsal}`],
+    [`private-${rehearsal}`, `/srv/data/.opscrew-rebuild.shop.db/live-${rehearsal}`],
+  ])("binds PostgreSQL generation %s without creating missing paths", (generation, folder) => {
     const deployment = { postgresDataGenerations: { db: generation } };
     const db: ServiceEntry = {
       kind: "postgres",
@@ -175,7 +178,6 @@ describe("the services on a server", () => {
       options: { logins: "separate", extensions: ["vector"] },
     };
     const plan = withServices([db], { deployment });
-    const folder = `/srv/data/shop/db.pgvector-17-${generation}`;
     expect(services(plan).db?.volumes).toEqual([
       {
         type: "bind",
