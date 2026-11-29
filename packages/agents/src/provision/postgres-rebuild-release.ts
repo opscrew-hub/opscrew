@@ -5,6 +5,7 @@ import { parseDocument } from "yaml";
 import { z } from "zod";
 import { planFile } from "../runners/words";
 import { PG17_DATA_DIR } from "./postgres-rebuild-host";
+import { editableMap, literalString, literalStrings } from "./postgres-rebuild-yaml";
 
 const HASH = z.string().regex(/^[a-f0-9]{64}$/);
 const COMMIT = z.string().regex(/^[a-f0-9]{40}$/);
@@ -82,15 +83,17 @@ export function postgresRelease(
   });
   const doc = parseDocument(composeText, { uniqueKeys: true });
   const base = ["services", service];
-  const spec = doc.toJS({ maxAliasCount: 0 })?.services?.[service];
+  const root = editableMap(doc.contents);
+  const services = editableMap(root?.get("services", true));
+  const spec = editableMap(services?.get(service, true));
+  const volumes = literalStrings(spec?.get("volumes", true));
   if (
     doc.errors.length ||
     !spec ||
-    spec.image !== IMAGES.postgres.ref ||
-    (generationId.startsWith("private-") &&
-      (spec.command !== undefined || spec.entrypoint !== undefined)) ||
-    canonicalJson(spec.volumes) !==
-      canonicalJson([`/srv/data/${plan.app.name}/${service}:${PG17_DATA_DIR}`])
+    literalString(spec.get("image", true)) !== IMAGES.postgres.ref ||
+    (generationId.startsWith("private-") && (spec.has("command") || spec.has("entrypoint"))) ||
+    volumes?.length !== 1 ||
+    volumes[0] !== `/srv/data/${plan.app.name}/${service}:${PG17_DATA_DIR}`
   ) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

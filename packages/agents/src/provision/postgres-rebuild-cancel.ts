@@ -9,7 +9,7 @@ import {
 } from "@opscrew/core";
 import { appDir, IMAGES, runtimeDir, shellQuote, workflowStepPaths } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { parseDocument } from "yaml";
+import { isMap, isSeq, parseDocument } from "yaml";
 import type { PhaseDeps } from "../context";
 import { planFile } from "../runners/words";
 import { requestApproval } from "../shared/approvals";
@@ -17,6 +17,7 @@ import { clearDeployPause, deployPauseOf, waitForDeploys } from "../shared/deplo
 import { type PostgresRebuild, rebuildPaths } from "./postgres-rebuild";
 import { saveCheckpoint } from "./postgres-rebuild-checkpoint";
 import { type PendingPostgresRelease, postgresRepository } from "./postgres-rebuild-stage";
+import { editableMap, literalString, literalStrings } from "./postgres-rebuild-yaml";
 import type { ProvisionServices } from "./types";
 
 /** Revert a release by an ordinary commit. Never revert a database that may have accepted a write. */
@@ -57,11 +58,23 @@ export async function cancelPostgres(
   if (sha256Hex(originalCompose) !== pending.sourceCompose)
     throw stop("The original PostgreSQL release no longer verifies.");
   const doc = parseDocument(originalPlan);
-  const index = doc
-    .toJS({ maxAliasCount: 0 })
-    ?.services?.findIndex((s: { name: string }) => s.name === pending.service);
-  if (doc.errors.length || typeof index !== "number" || index < 0)
-    throw stop("The original plan does not contain the staged database.");
+  const entries = editableMap(doc.contents)?.get("services", true);
+  if (doc.errors.length || !isSeq(entries) || entries.anchor)
+    throw stop("The original plan must contain a directly editable list of services.");
+  const names = entries.items.map((entry) =>
+    isMap(entry) && !entry.has("<<") ? literalString(entry.get("name", true)) : undefined,
+  );
+  const index = names.indexOf(pending.service);
+  if (names.includes(undefined) || index < 0 || index !== names.lastIndexOf(pending.service))
+    throw stop("The original plan must identify the staged database unambiguously.");
+  const entry = editableMap(entries.items[index]);
+  const options = editableMap(entry?.get("options", true));
+  if (
+    !entry ||
+    (entry.has("options") && !options) ||
+    (options?.has("extensions") && !literalStrings(options.get("extensions", true)))
+  )
+    throw stop("The staged database options must be directly editable in the original plan.");
   const extensions = pending.source.extensions.filter((e) => e !== "plpgsql");
   const field = ["services", index, "options", "extensions"];
   if (extensions.length) doc.setIn(field, extensions);

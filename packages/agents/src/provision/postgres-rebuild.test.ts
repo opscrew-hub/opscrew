@@ -247,20 +247,29 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
   });
   it("stages only the checked-in PostgreSQL image and mounts, and binds them and the commit to a separate approval", () => {
     const plan = makePlan();
-    const app = { image: "example/app", labels: { example: "retained" } };
+    const security = ["no-new-privileges:true"];
+    const app = { image: "example/app", labels: { example: "retained" }, security_opt: security };
     const db = {
       image: IMAGES.postgres.ref,
       volumes: [`/srv/data/${plan.app.name}/db:${PG17_DATA_DIR}`],
       env_file: ["db.env"],
+      security_opt: security,
     };
     const old = stringify({ name: plan.app.name, services: { app, db } });
     const rehearsal = "a1".repeat(32),
       archive = "b2".repeat(32),
       commit = "c3".repeat(20);
     const stage = postgresRelease(plan, "db", rehearsal, archive, commit, old);
+    expect(old).toMatch(/security_opt: \*\w+/);
+    expect(stage.compose.text).toMatch(/security_opt: \*\w+/);
     const target = parse(stage.compose.text);
+    expect(target.services.db.security_opt).toEqual(security);
     expect(target.services.app).toEqual(app);
     expect(target.services.db.env_file).toEqual(db.env_file);
+    const sharedVolume = old.replace("    volumes:", "    volumes: &shared_data");
+    expect(() => postgresRelease(plan, "db", rehearsal, archive, commit, sharedVolume)).toThrow(
+      /committed database/,
+    );
     expect(target.services.db.image).toBe(IMAGES.pgvector.ref);
     expect(target.services.db.volumes[0].bind.create_host_path).toBe(false);
     expect(parse(stage.plan.text).deployment.postgresDataGenerations).toEqual({ db: rehearsal });
@@ -695,6 +704,18 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       await mkdir(dirname(join(root, plan.cicd.workflowPath)), { recursive: true });
       await writeFile(join(root, composePath), source);
       await writeFile(join(root, plan.cicd.workflowPath), workflow);
+      if (mode === "cancel") {
+        const originalPlan = await readFile(s.deps.paths.files.plan, "utf8");
+        let seen = 0;
+        const marked = originalPlan.replace(/: true$/gm, (match) => {
+          seen++;
+          if (seen === 1) return ": &enabled true";
+          return seen === 2 ? ": *enabled" : match;
+        });
+        expect(marked).toContain(": *enabled");
+        expect(parse(marked)).toEqual(parse(originalPlan));
+        await writeFile(s.deps.paths.files.plan, marked);
+      }
       const original = await commit();
       const files = new Map<string, Record<string, string>>([
         [
@@ -789,6 +810,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
           [planPath]: revertedPlan,
           ...helpers,
         });
+        expect(revertedPlan).toContain(": *enabled");
         expect(parse(revertedPlan).deployment.postgresDataGenerations).toBeUndefined();
         expect((await cancel(true)).postgresRebuildPlanHash).not.toBe(
           preview.postgresRebuildPlanHash,
