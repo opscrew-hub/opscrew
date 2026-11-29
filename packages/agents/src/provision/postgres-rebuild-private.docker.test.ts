@@ -122,7 +122,7 @@ it.skipIf(
       ).not.toBe(0);
       const renameCrash = privateConfigFence(original, approved, config, "retire").replace(
         "elif state != (False, True):",
-        "    os._exit(27)\\nelif state != (False, True):",
+        "    os._exit(27)\nelif state != (False, True):",
       );
       const interrupted = shell(renameCrash);
       expect(interrupted.status, interrupted.stderr).toBe(27);
@@ -131,8 +131,12 @@ it.skipIf(
         expect(sealed.status, sealed.stderr).toBe(0);
       }
       docker(["start", id]);
-      expect(docker(["wait", id])).toBe("1");
-      expect(docker(["logs", id])).toContain("Skipping initialization");
+      expect(Number(docker(["wait", id]))).toBeGreaterThan(0);
+      const logs = spawnSync("docker", ["logs", id], { encoding: "utf8" });
+      expect(logs.status).toBe(0);
+      expect(logs.stdout + logs.stderr).toMatch(
+        /could not access the server configuration file.*No such file/i,
+      );
       expect(
         shell(privateConfigFence(original, sha256Hex("different window"), config, "restore"))
           .status,
@@ -389,9 +393,20 @@ it.skipIf(!yes)(
       };
       // Lose the workstation with a partial pristine tar, after durably completing the tar
       // before the fence, or after starting the temporary offline clone. Each window is distinct.
-      for (const [marker, archiveComplete] of [
+      const extraction = () => {
+        const command = normal
+          .split("\n")
+          .find(
+            (line) =>
+              line.startsWith("docker run -i ") && line.includes("--name opscrew-pgextract-"),
+          );
+        if (!command) throw Error("The extraction command is missing from the test window.");
+        return command;
+      };
+      for (const [marker, archiveComplete, interruptExtraction] of [
         ['test -s "$work/pristine.partial"', false],
         ['sha256sum "$work/pristine.tar" > "$work/pristine.sha256"', true],
+        ["docker volume create --label", true, true],
         ['docker start "$frozen" > /dev/null; ready "$frozen"', true],
       ] as const) {
         register(first.hash);
@@ -399,14 +414,33 @@ it.skipIf(!yes)(
           ? normal.indexOf("\n", normal.indexOf(marker))
           : normal.indexOf(marker);
         expect(boundary).toBeGreaterThan(0);
+        // Hold a real volume user open to reproduce an interrupted extraction.
+        const held = interruptExtraction
+          ? extraction()
+              .replace("docker run -i ", "docker run -d ")
+              .replace(/ -ec '.+$/, " -c 'sleep 90' >/dev/null")
+          : "";
         const crashScript =
-          normal.slice(0, boundary) + "\nkill -KILL $$\n" + normal.slice(boundary);
+          normal.slice(0, boundary) +
+          "\n" +
+          held +
+          '\nkill -KILL "$$" "$BASHPID"\n' +
+          normal.slice(boundary);
         const result = await deploy.run("sh -s", { input: crashScript, timeoutMs: 300000 });
         expect(result.exitCode, result.stderr).toBe(137);
         if (archiveComplete) await verifyArchive(first.hash);
         expect(await shell(deploy, "sh -s", normal)).toBe(`window ${first.hash} recovered`);
         expect(await shell(deploy, "sh -s", normal)).toBe(`window ${first.hash} recovered`);
         expect(sql("SELECT count(*) FROM contents")).toBe("2");
+        expect(
+          docker([
+            "volume",
+            "ls",
+            "-q",
+            "--filter",
+            "label=dev.opscrew.postgres-cutover=" + first.hash,
+          ]),
+        ).toBe("");
         const resumed = await postgresWindow(deploy, input, pending, commit, first.hash);
         expect(resumed.config).toEqual(first.config);
         first = resumed;
@@ -416,7 +450,7 @@ it.skipIf(!yes)(
       // Simulate workstation loss after sealing but before starting the isolated copy.
       const early = normal.replace(
         'volumes="$(docker volume ls -q)"; if printf',
-        () => 'kill -KILL $$\nvolumes="$(docker volume ls -q)"; if printf',
+        () => 'kill -KILL "$$" "$BASHPID"\nvolumes="$(docker volume ls -q)"; if printf',
       );
       const crash = await deploy.run("sh -s", { input: early, timeoutMs: 300000 });
       expect(crash.exitCode, crash.stderr).toBe(137);
@@ -482,6 +516,10 @@ it.skipIf(!yes)(
           "/var/lib/postgresql/data/PG_VERSION",
         ]),
       ).toBe("17");
+      const retained = privateSlot + "/returned-" + first.hash;
+      await shell(deploy, `ln -s nonexistent '${retained}'`);
+      expect((await deploy.run("sh -s", { input: normal })).exitCode).not.toBe(0);
+      await shell(deploy, `test -L '${retained}' && unlink '${retained}'`);
       expect(await shell(deploy, "sh -s", normal)).toBe(`window ${first.hash} recovered`);
       await ready();
       expect(sql("SELECT count(*) FROM contents")).toBe("2");
