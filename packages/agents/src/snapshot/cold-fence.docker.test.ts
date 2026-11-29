@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { postgresColdFencePlan, postgresColdFenceScripts } from "@opscrew/connector-ssh-host";
 import { sha256Hex } from "@opscrew/core";
-import { IMAGES } from "@opscrew/iac-templates";
+import { IMAGES, shellQuote } from "@opscrew/iac-templates";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { expect, it } from "vitest";
+import { stagingPlan } from "./__fixtures__/world";
+import { coldPostgresScript } from "./cold-postgres";
 
 it.skipIf(process.env.OPSCREW_DOCKER_TESTS !== "1")(
   "installs the fence as root without overwriting existing data or following links",
@@ -72,6 +75,77 @@ chmod 755 /usr/bin/docker`,
         encoding: "utf8",
         timeout: 60000,
       },
+    );
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout.trim()).toBe("verified");
+  },
+);
+it.skipIf(process.env.OPSCREW_DOCKER_TESTS !== "1")(
+  "the deploy login can prepare an absent or owned stock parent, and stops at the offline database image",
+  () => {
+    const machineText = "6".repeat(32) + "\n";
+    const generation = "private-" + "7".repeat(64);
+    const source = stagingPlan([{ kind: "postgres", name: "db" }]);
+    const plan = DeployPlanSchema.parse({
+      ...source,
+      services: source.services.map((service) => ({
+        ...service,
+        version: "17",
+        options: { logins: "separate", extensions: ["vector"] },
+      })),
+      deployment: { ...source.deployment, postgresDataGenerations: { db: generation } },
+    });
+    const app = plan.app.name;
+    const prefix = `/srv/data/${app}`;
+    const slot = `/srv/data/.opscrew-rebuild.${app}.db`;
+    const project = `/srv/apps/${app}`;
+    const common = {
+      service: "db",
+      generation,
+      machine: sha256Hex(machineText),
+      compose: sha256Hex("runtime\n"),
+      archive: sha256Hex("dump\n"),
+    };
+    const dataRoot = "1:14:1001:755",
+      existing = "1:15:1001:700";
+    const render = (parent: string) =>
+      coldPostgresScript(plan, "backup17", {
+        ...common,
+        fence: { authority: "deploy", ready: false, uid: "1001", dataRoot, parent },
+      })
+        .replace(shellQuote(dataRoot), '"$TEST_DATA"')
+        .replace(shellQuote(existing), '"$TEST_PARENT"');
+    const script = [
+      "set -eu; umask 022",
+      "groupadd -g 1001 deploy; useradd -u 1001 -g deploy deploy",
+      `mkdir -p /srv/data ${project}/.snapshots/backup17; chown deploy /srv/data`,
+      `printf '%s\\n' ${machineText.trim()} > /etc/machine-id; printf 'runtime\\n' > ${project}/compose.yaml; printf 'dump\\n' > ${project}/.snapshots/backup17/db.dump; chown -R deploy ${project}`,
+      `cat >/usr/bin/docker <<'INVENTORY'
+#!/bin/sh
+case "$1" in
+ps) exit 0 ;;
+pull) touch /tmp/reached-image; exit 42 ;;
+*) exit 1 ;;
+esac
+INVENTORY
+chmod 755 /usr/bin/docker`,
+      `cd ${project}; export TEST_DATA="$(stat -c %d:%i:%u:%a /srv/data)"`,
+      ...["absent", existing].flatMap((parent, index) => [
+        `cat > /tmp/restore <<'CHECK_DEPLOY'\n${render(parent)}\nCHECK_DEPLOY`,
+        ...(index === 1 ? [`export TEST_PARENT="$(stat -c %d:%i:%u:%a ${prefix})"`] : []),
+        "if runuser -u deploy --preserve-environment -- sh /tmp/restore; then exit 1; fi",
+        "test -f /tmp/reached-image; rm /tmp/reached-image",
+        `test "$(stat -c %u:%a ${prefix})" = 1001:700; test "$(stat -c %u:%a:%h ${prefix}/db)" = 1001:444:1`,
+        `printf '%s\\n' 'opscrew:cold-generation:${generation}' | cmp - ${prefix}/db; test "$(stat -c %u:%a ${slot})" = 1001:700`,
+        `test ! -e ${slot}/live-${generation.slice(8)}`,
+        ...(index === 0 ? [`unlink ${prefix}/db`] : []),
+      ]),
+      "echo verified",
+    ].join("\n");
+    const run = spawnSync(
+      "docker",
+      ["run", "--rm", "-i", "--pull=never", "--network", "none", IMAGES.python.ref, "sh", "-s"],
+      { input: script, encoding: "utf8", timeout: 60000 },
     );
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout.trim()).toBe("verified");
