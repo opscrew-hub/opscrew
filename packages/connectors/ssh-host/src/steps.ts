@@ -138,6 +138,7 @@ import {
   networkFilterService,
 } from "./network-filter";
 import { canonicalIpv4Cidr, canonicalSshSource } from "./parse";
+import { postgresColdFenceScripts } from "./postgres-cold-fence";
 import { PINNED_IMAGE_RE } from "./privilege";
 import { networkSshRule, PublicSshFieldsSchema, publicSshRules } from "./public-ssh";
 import { runnerUnitText } from "./runner-unit";
@@ -5147,6 +5148,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return portainerScripts(plan, step);
     case "check-key":
       return checkKeyScripts(step);
+    case "postgres-cold-fence":
+      return postgresColdFenceScripts(plan, step);
     case "uptime-report":
       return uptimeReportScripts(plan, step);
     case "previews":

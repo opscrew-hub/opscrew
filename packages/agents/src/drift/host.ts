@@ -140,6 +140,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "tunnel-connector": "Cloudflare Tunnel connector",
   portainer: "Portainer",
   "check-key": "The scheduled check's key",
+  "postgres-cold-fence": "The replacement PostgreSQL stock-path marker",
   "uptime-report": "The uptime report (the server's checks sent to the Cloudflare uptime Worker)",
   beszel: "Beszel",
   alloy: "Grafana Alloy",
@@ -845,6 +846,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
       return [];
     // Planned by planAddon and planUptimeReport, never in the setup plan drift compares with.
     case "check-key":
+    case "postgres-cold-fence":
     case "uptime-report":
     case "beszel":
     case "alloy":

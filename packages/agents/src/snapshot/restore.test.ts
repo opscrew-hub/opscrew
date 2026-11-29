@@ -109,71 +109,119 @@ function journal(world: SnapshotWorld): string[] {
 }
 
 describe.skipIf(!SH_AVAILABLE)("opscrew restore on servers", () => {
-  it("binds an empty replacement host and the archive checksum before installing a migrated generation", async () => {
-    const original = plan(),
-      generation = "a".repeat(64),
-      archive = "c".repeat(64),
-      machine = "d".repeat(64),
-      compose = "e".repeat(64);
-    const migrated = DeployPlanSchema.parse({
-      ...original,
-      deployment: { ...original.deployment, postgresDataGenerations: { db: generation } },
-      services: original.services.map((s) =>
-        s.kind === "postgres"
-          ? { ...s, version: "17", options: { logins: "separate", extensions: ["vector"] } }
-          : s,
-      ),
-    });
-    const world = await snapshotWorld(migrated);
-    await store(world, "app", about([{ ...DB, image: IMAGES.pgvector.ref }]));
-    const connect = world.services.remote;
-    let installs = 0,
-      changed = false,
-      reads = 0;
-    world.services.remote = (address) => {
-      const base = connect?.(address);
-      if (!base) throw new Error("missing test host");
-      return {
-        ...base,
-        run: async (command, options) => {
-          if (command.includes("machine-id") && command.includes("echo present")) {
-            reads++;
-            return {
-              exitCode: 0,
-              stdout: `absent ${machine} ${compose} ${changed && reads % 2 === 0 ? "f".repeat(64) : archive}`,
-              stderr: "",
-            };
-          }
-          if (command.includes("dev.opscrew.cold-restore=")) {
-            installs++;
-            return {
-              exitCode: 0,
-              stdout:
-                "restored " +
-                coldReceipt(ID, { service: "db", generation, archive, machine, compose }),
-              stderr: "",
-            };
-          }
-          return base.run(command, options);
+  it.each(["legacy", "admin", "deploy"] as const)(
+    "binds the %s replacement path, the host and the archive before installing the generation",
+    async (authority) => {
+      const original = plan(),
+        generation = (authority === "legacy" ? "" : "private-") + "a".repeat(64),
+        archive = "c".repeat(64),
+        machine = "d".repeat(64),
+        compose = "e".repeat(64);
+      const migrated = DeployPlanSchema.parse({
+        ...original,
+        deployment: { ...original.deployment, postgresDataGenerations: { db: generation } },
+        services: original.services.map((s) =>
+          s.kind === "postgres"
+            ? { ...s, version: "17", options: { logins: "separate", extensions: ["vector"] } }
+            : s,
+        ),
+      });
+      const world = await snapshotWorld(migrated);
+      await store(world, "app", about([{ ...DB, image: IMAGES.pgvector.ref }]));
+      const connect = world.services.remote;
+      let installedFence = false;
+      const parent = authority === "deploy" ? "absent" : "1:3:0:755";
+      const identity = { dataRoot: "1:2:1001:755", parent, uid: "1001" };
+      world.services.serverHost = {
+        apply: async (_remote, hostPlan, options) => {
+          expect(hostPlan.steps.map((s) => s.id)).toEqual(["postgres-cold-fence"]);
+          expect(hostPlan.steps[0]?.params).toMatchObject({
+            ...identity,
+            machine,
+            compose,
+            archive,
+          });
+          expect(world.handler.requests.at(-1)?.planHash).toBe(options.approvedHash);
+          installedFence = true;
+          return { applied: ["postgres-cold-fence"], skipped: [] };
         },
       };
-    };
-    const options = { services: world.services, only: "db" };
-    expect((await restoreSnapshot(world.deps, ID, options)).saved).toEqual({});
-    expect(world.handler.requests.at(-1)).toMatchObject({
-      kind: "remote-exec",
-      confirmPhrase: migrated.app.name,
-      allowDestroy: true,
-    });
-    expect(world.handler.requests.at(-1)?.details).toContain(archive);
-    expect(installs).toBe(1);
-    changed = true;
-    reads = 0;
-    await expect(restoreSnapshot(world.deps, ID, options)).rejects.toThrow(
-      "changed after approval",
-    );
-    expect(installs).toBe(1);
-  });
+      let installs = 0,
+        changed = false,
+        reads = 0;
+      world.services.remote = (address) => {
+        const base = connect?.(address);
+        if (!base) throw new Error("missing test host");
+        return {
+          ...base,
+          run: async (command, options) => {
+            if (command.includes("machine-id") && command.includes("echo present")) {
+              reads++;
+              return {
+                exitCode: 0,
+                stdout:
+                  (authority === "legacy"
+                    ? ""
+                    : `fence ${identity.dataRoot} ${parent} ${identity.uid} ${authority} ${installedFence ? "ready" : "needed"}\n`) +
+                  `absent ${machine} ${compose} ${changed && reads % 2 === 0 ? "f".repeat(64) : archive}`,
+                stderr: "",
+              };
+            }
+            if (command.includes("dev.opscrew.cold-restore=")) {
+              installs++;
+              return {
+                exitCode: 0,
+                stdout:
+                  "restored " +
+                  coldReceipt(ID, {
+                    service: "db",
+                    generation,
+                    archive,
+                    machine,
+                    compose,
+                    ...(authority === "legacy"
+                      ? {}
+                      : { fence: { ...identity, authority, ready: installedFence } }),
+                  }),
+                stderr: "",
+              };
+            }
+            return base.run(command, options);
+          },
+        };
+      };
+      const options = { services: world.services, only: "db" };
+      expect((await restoreSnapshot(world.deps, ID, options)).saved).toEqual({});
+      expect(world.handler.requests.at(-1)).toMatchObject({
+        kind: "remote-exec",
+        confirmPhrase: migrated.app.name,
+        allowDestroy: true,
+      });
+      expect(world.handler.requests.at(-1)?.details).toContain(archive);
+      if (authority === "admin") {
+        expect(world.handler.requests.slice(-2).map((r) => r.kind)).toEqual([
+          "host-apply",
+          "remote-exec",
+        ]);
+        expect(world.handler.requests.at(-2)?.planHash).not.toBe(
+          world.handler.requests.at(-1)?.planHash,
+        );
+      } else {
+        expect(installedFence).toBe(false);
+        if (authority === "deploy")
+          expect(world.handler.requests.at(-1)?.details).toContain(
+            "create the missing private stock parent",
+          );
+      }
+      expect(installs).toBe(1);
+      changed = true;
+      reads = 0;
+      await expect(restoreSnapshot(world.deps, ID, options)).rejects.toThrow(
+        "changed after approval",
+      );
+      expect(installs).toBe(1);
+    },
+  );
   it("restores every part after a destroy-grade approval bound to the snapshot, with its one-time approval", async () => {
     const world = await snapshotWorld(plan());
     await store(world, "app", about([DB, KAFKA]));

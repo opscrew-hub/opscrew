@@ -188,6 +188,13 @@ export {
   planUndo,
   planUptimeReport,
 } from "./plan";
+export {
+  ColdRestoreIdentitySchema,
+  coldPostgresWriterCheck,
+  type PostgresColdFence,
+  postgresColdFencePlan,
+  postgresColdFenceScripts,
+} from "./postgres-cold-fence";
 export type { HostPrivilege } from "./privilege";
 export { type PublicSshParams, PublicSshParamsSchema } from "./public-ssh";
 export {

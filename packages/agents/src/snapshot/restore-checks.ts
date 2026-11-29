@@ -280,6 +280,11 @@ export async function approveRestore(run: SnapshotRun, input: RestoreApproval): 
     ...(input.coldPostgres
       ? [
           `The replacement server has no existing generation for ${input.coldPostgres.service}. Its machine fingerprint is ${input.coldPostgres.machine}, and its Compose checksum is ${input.coldPostgres.compose}.`,
+          ...(input.coldPostgres.fence?.authority === "deploy" && input.coldPostgres.archive
+            ? [
+                `The deploy login will ${input.coldPostgres.fence.parent === "absent" ? "create the missing private stock parent and " : ""}install the stock-path marker at /srv/data/${run.plan.app.name}/${input.coldPostgres.service} and prepare the private generation directory. The old deployment cannot initialize an empty database there.`,
+              ]
+            : []),
           input.coldPostgres.archive
             ? `Restore archive SHA-256 ${input.coldPostgres.archive} into a network-isolated database, then install verified generation ${input.coldPostgres.generation} on this host. The app stays offline until its normal deployment.`
             : "This approval transfers the selected encrypted backup. After transfer, a separate approval names the archive checksum before its data is restored.",

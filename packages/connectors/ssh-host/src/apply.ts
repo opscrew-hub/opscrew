@@ -827,6 +827,13 @@ export async function applyHostPlan(
   if (opts.version !== undefined && !/^[0-9A-Za-z.+-]{1,64}$/.test(opts.version)) {
     throw new OpsCrewError("INVALID_INPUT", "The OpsCrew version must be a version string.");
   }
+  const coldFence = valid.steps.some((step) => step.id === "postgres-cold-fence");
+  if (coldFence && (opts.rootImage !== undefined || valid.steps.length !== 1)) {
+    throw refuse(
+      "The replacement PostgreSQL fence requires a separate administrator host plan.",
+      "Use an authenticated administrator SSH login or its noninteractive sudo, then review the restore again.",
+    );
+  }
   if (opts.rootImage !== undefined) requireRootImage(opts.rootImage);
   if (valid.findings.length > 0) {
     throw refuse(
@@ -902,6 +909,12 @@ export async function applyHostPlan(
   const secondApp = valid.steps.some((step) => step.id === "app-dirs" && runAsOf(step) === "login");
   if (needsRoot) {
     const privilege = await probePrivilege(remote);
+    if (coldFence && privilege !== "root" && privilege !== "sudo") {
+      throw refuse(
+        "The replacement PostgreSQL fence requires an authenticated administrator login.",
+        "Review the saved host plan with the server administrator. Use the registered root or noninteractive sudo login to install its marker, then rerun the backup restore.",
+      );
+    }
     if (privilege === "sudo-password" || privilege === "none") {
       const finding =
         privilege === "sudo-password"
@@ -913,7 +926,7 @@ export async function applyHostPlan(
   }
   if (needsRoot && secondApp) {
     await appsCheck(ctx, []);
-  } else if (needsRoot) {
+  } else if (needsRoot && !coldFence) {
     ctx.recorder = await Recorder.load(ctx);
     await appsCheck(ctx, ctx.recorder.apps);
     // One of each add-on per server: another app's stays as it is, unless that app is gone and

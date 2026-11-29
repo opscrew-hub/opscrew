@@ -108,6 +108,21 @@ whole-server snapshot at its provider. You type its id to approve it (in a scrip
 
 ## Restoring
 
+For a replacement server whose plan names a migrated PostgreSQL generation, stage the
+reviewed Compose file and service environment with the app offline. Start with
+`npx opscrew restore <id> --only db --plan-only`.
+The plan identifies the replacement machine, the Compose file and the selected archive by
+checksum. When restoring an off-server copy, approve its transfer first so OpsCrew can verify
+the archive on the replacement machine.
+
+For a private generation, OpsCrew places a marker at the original database path to keep
+an older deployment from initializing an empty database. If the deploy login owns the
+original parent, the restore approval covers installing the marker. A missing parent is
+created privately only under a data directory owned by the deploy login. If an administrator
+owns the parent, review the separate host plan for the marker and its private working
+directory, then inspect and approve the backup restore. Keep the app offline until the
+restore has verified the database and installed its generation. The normal deploy starts it.
+
 ```bash
 npx opscrew restore 20261106T190000Z
 npx opscrew restore 20261106T190000Z --only db

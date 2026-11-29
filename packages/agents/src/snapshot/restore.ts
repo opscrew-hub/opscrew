@@ -36,6 +36,7 @@ import type { PhaseDeps } from "../context";
 import { restoreHostingSnapshot } from "../hosting/snapshot";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { APPROVAL_SECONDS } from "../rollback/database";
+import { ensureColdFence } from "./cold-fence";
 import { coldPostgresPlan, coldPostgresScript, coldReceipt } from "./cold-postgres";
 import { type Relogin, reloginCommand, restoreRelogins } from "./generations";
 import {
@@ -256,10 +257,11 @@ async function restoreOnHosts(
   checkImages(run, id, holders, allow);
   const relogins = await restoreRelogins(run, id, holders);
   const where = `on ${listText(holders.map((holder) => holder.name))}`;
-  const cold =
+  const probedCold =
     options.only && plan.deployment.postgresDataGenerations?.[options.only]
       ? await coldPostgresPlan(app, plan, options.only, id)
       : undefined;
+  const cold = probedCold ? await ensureColdFence(run, app, id, probedCold) : undefined;
   const approval = {
     id,
     holders,
@@ -283,17 +285,26 @@ async function restoreOnHosts(
     });
   }
   if (cold) {
-    const fresh = await coldPostgresPlan(app, plan, cold.service, id);
+    const checked = await coldPostgresPlan(app, plan, cold.service, id);
     if (
-      !fresh?.archive ||
-      fresh.machine !== cold.machine ||
-      fresh.compose !== cold.compose ||
-      (cold.archive && cold.archive !== fresh.archive)
+      !checked?.archive ||
+      checked.machine !== cold.machine ||
+      checked.compose !== cold.compose ||
+      checked.generation !== cold.generation ||
+      (cold.fence &&
+        (!checked.fence ||
+          cold.fence.parent !== checked.fence.parent ||
+          cold.fence.dataRoot !== checked.fence.dataRoot ||
+          cold.fence.uid !== checked.fence.uid ||
+          cold.fence.authority !== checked.fence.authority ||
+          (cold.fence.ready && !checked.fence.ready))) ||
+      (cold.archive && cold.archive !== checked.archive)
     )
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         "The replacement server, its backup or runtime changed after approval. Review the cold restore again.",
       );
+    const fresh = await ensureColdFence(run, app, id, checked);
     if (!cold.archive) await approveRestore(run, { ...approval, coldPostgres: fresh });
     const restored = await app.run(coldPostgresScript(plan, id, fresh), RESTORE_TIMEOUT_MS);
     if (

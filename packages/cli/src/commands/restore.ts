@@ -174,9 +174,8 @@ function restoreApprovals(
 ): (base: ApprovalHandler, clock: Clock) => ApprovalHandler {
   return (base, clock) =>
     new FlagConfirmation(base, {
-      // A Portainer's drill asks as a stack plan by its hash; every other restore and drill as a
-      // command on the machine.
-      kinds: ["remote-exec", "stack-apply"],
+      // The replacement PostgreSQL stock-path fence has its own host plan before the backup restore.
+      kinds: ["remote-exec", "stack-apply", "host-apply"],
       what: "a restore",
       names: confirm === undefined ? [] : [confirm],
       hashes: approve === undefined ? [] : [approve],

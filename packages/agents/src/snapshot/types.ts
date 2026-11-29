@@ -20,6 +20,8 @@ export interface SnapshotServices {
     | null;
   /** A server's shell, given its address (default: ssh with the login `opscrew logs` uses). */
   remote?: ProvisionServices["remote"];
+  /** The registered host adapter used only for a separately approved replacement database fence. */
+  serverHost?: Pick<NonNullable<ProvisionServices["serverHost"]>, "apply">;
   /** This computer (`target.provider: localhost`). */
   localhost?: LocalhostServices;
   /** The user's Portainer: its client (default: pinned to the confirmed certificate). */
