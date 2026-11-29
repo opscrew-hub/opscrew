@@ -24,7 +24,11 @@ import type {
 import { exists, OpsCrewError, tfstateFile } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { stateKeyName } from "@opscrew/iac-engine";
-import { checkEnvironmentKey, storageRootDir } from "@opscrew/iac-templates";
+import {
+  checkEnvironmentKey,
+  DEPLOY_PAUSED_VARIABLE,
+  storageRootDir,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { PortainerStacksSetup } from "../provision/portainer-flow";
@@ -293,8 +297,8 @@ class FakeGitHub {
   variable: string | undefined;
   failSecret: string | undefined;
   constructor(private readonly log: string[]) {}
-  async getRepoVariable() {
-    return this.variable;
+  async getRepoVariable(_owner: string, _repo: string, name: string) {
+    return name === DEPLOY_PAUSED_VARIABLE ? this.variable : undefined;
   }
   async setRepoVariable(_owner: string, _repo: string, _name: string, value: string) {
     this.variable = value;

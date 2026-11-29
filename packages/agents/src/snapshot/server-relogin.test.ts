@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import type { AppServer, CommandResult, RemoteExec, ServerSnapshotApi } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { checkEnvironmentKey, serviceSpec } from "@opscrew/iac-templates";
+import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE, serviceSpec } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import type { GitHubApi } from "../provision/types";
@@ -180,8 +180,8 @@ class RestoredServer {
 class FakeGitHub {
   variable: string | undefined;
   constructor(private readonly log: string[]) {}
-  async getRepoVariable() {
-    return this.variable;
+  async getRepoVariable(_owner: string, _repo: string, name: string) {
+    return name === DEPLOY_PAUSED_VARIABLE ? this.variable : undefined;
   }
   async setRepoVariable(_owner: string, _repo: string, _name: string, value: string) {
     this.variable = value;

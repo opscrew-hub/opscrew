@@ -4,7 +4,12 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
-import { RELEASE_DB_ENV, serviceSecrets, serviceSpec } from "@opscrew/iac-templates";
+import {
+  DEPLOY_PAUSED_VARIABLE,
+  RELEASE_DB_ENV,
+  serviceSecrets,
+  serviceSpec,
+} from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -186,8 +191,8 @@ class FakeGitHub {
 
   constructor(private readonly log: string[]) {}
 
-  async getRepoVariable() {
-    return this.variable;
+  async getRepoVariable(_owner: string, _repo: string, name: string) {
+    return name === DEPLOY_PAUSED_VARIABLE ? this.variable : undefined;
   }
   async setRepoVariable(_owner: string, _repo: string, _name: string, value: string) {
     this.variable = value;
