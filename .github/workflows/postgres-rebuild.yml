@@ -42,7 +42,7 @@ jobs:
         env:
           OPSCREW_DOCKER_TESTS: "1"
         run: >-
-          pnpm --filter @opscrew/agents exec vitest run
+          pnpm --filter @opscrew/agents exec vitest run --no-file-parallelism
           src/provision/postgres-rebuild.test.ts
           src/provision/postgres-rebuild.docker.test.ts
           src/provision/postgres-rebuild-cutover.docker.test.ts
