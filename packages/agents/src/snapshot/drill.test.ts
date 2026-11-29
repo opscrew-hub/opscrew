@@ -124,6 +124,7 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore --drill on a server", () => {
       `The snapshot ${ID} restored, and the app became healthy on it in 31 seconds, with no internet and without your production .env.`,
     );
     expect(report.proves).toContain(`a throwaway ${NAME} Compose project on the server`);
+    expect(report.proves).toContain("checked by its own health check");
     const [request] = world.handler.requests;
     expect(request).toMatchObject({
       kind: "remote-exec",
@@ -182,6 +183,29 @@ describe.skipIf(!SH_AVAILABLE)("opscrew restore --drill on a server", () => {
     expect(text).toContain("Restored db (PostgreSQL), 100 bytes, in 12 seconds");
     expect(text).toContain("Db holds 42 tables");
     expect(text).toContain(`What it proves: ${report.proves}.`);
+  });
+
+  it("reports elapsed uptime when the app has no health check", async () => {
+    const world = await snapshotWorld(plan());
+    await store(world);
+    await world.servers.app?.write(
+      "drill.out",
+      `drill-record 2026-11-18T14:06:10Z manual healthy id=${ID} parts=db:100:12 health=running:61 tables=db:2 removal=removed cleaned=no\n`,
+    );
+    const report = await drillSnapshot(world.deps, ID, { services: world.services });
+    expect(report).toMatchObject({
+      outcome: "healthy",
+      health: { state: "running", seconds: 61 },
+      tables: [{ service: "db", count: 2 }],
+    });
+    for (const text of [report.summary, report.proves]) {
+      expect(text).toContain("still running after 61 seconds");
+      expect(text).not.toMatch(/became healthy|checked by its own health check/);
+    }
+    const output = world.deps.reporter.text();
+    expect(output).toContain(report.summary);
+    expect(output).toContain(`What it proves: ${report.proves}.`);
+    expect(output).toContain("Db holds 2 tables");
   });
 
   it("drills the id given, --only and --keep carried to the machine, each its own hash", async () => {

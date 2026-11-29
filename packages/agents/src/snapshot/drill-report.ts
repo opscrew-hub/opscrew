@@ -36,8 +36,8 @@ const REMOVE_IT = (flags: string) =>
 export const DRILL_TARGET_WORDS: Record<
   DrillTarget,
   {
-    /** What a drill proves there, for the app `app`. */
-    proves: (app: string) => string;
+    /** What a drill proves there, for the app `app`, using the health record if present. */
+    proves: (app: string, health?: DrillRecord["health"]) => string;
     /** Where its scheduled drills' lines are, for the warning that none ran. */
     logged: (flags: string) => string;
     /** That its copy could not be removed, and what to do. */
@@ -47,22 +47,22 @@ export const DRILL_TARGET_WORDS: Record<
   }
 > = {
   server: {
-    proves: (app) =>
-      `the snapshot restored into a throwaway ${drillName(app)} Compose project on the server, and the app started on it with no internet and without the production .env, checked by its own health check; nothing of it had a public route`,
+    proves: (app, health) =>
+      `the snapshot restored into a throwaway ${drillName(app)} Compose project on the server, and the app started on it with no internet and without the production .env${appCheck(health)}; nothing of it had a public route`,
     logged: IN_ITS_LOG,
     notRemoved: REMOVE_IT,
     failedHint: LOOK_AT_IT,
   },
   computer: {
-    proves: (app) =>
-      `the snapshot restored into a throwaway ${drillName(app)} Compose project on this computer, and the app started on it with no internet and without the production .env, checked by its own health check; nothing of it had a route`,
+    proves: (app, health) =>
+      `the snapshot restored into a throwaway ${drillName(app)} Compose project on this computer, and the app started on it with no internet and without the production .env${appCheck(health)}; nothing of it had a route`,
     logged: IN_ITS_LOG,
     notRemoved: REMOVE_IT,
     failedHint: LOOK_AT_IT,
   },
   portainer: {
-    proves: (app) =>
-      `the snapshot restored into a throwaway opscrew-${drillName(app)} stack in your Portainer, and the app started on it with no internet and without the production values, its health read through the Docker proxy; nothing of it had a public route`,
+    proves: (app, health) =>
+      `the snapshot restored into a throwaway opscrew-${drillName(app)} stack in your Portainer, and the app started on it with no internet and without the production values${appCheck(health, "its health read through the Docker proxy")}; nothing of it had a public route`,
     logged: () =>
       "each scheduled one's line is in the log of its drill-<service> container in your Portainer",
     notRemoved: (flags) =>
@@ -119,14 +119,25 @@ function healthWords(health: DrillRecord["health"]): string {
   }
 }
 
+/** The check observed by a drill, when its record includes one. */
+function appCheck(
+  health: DrillRecord["health"],
+  passed = "checked by its own health check",
+): string {
+  if (health?.state === "running") return healthWords(health);
+  return health?.state === "healthy" ? `, ${passed}` : "";
+}
+
 /** The record's outcome in plain words, with what to do next (research R19). */
 export function drillSummary(record: DrillRecord, o: DrillWords): string {
   const snapshot = o.id === undefined ? "The snapshot" : `The snapshot ${o.id}`;
   const id = o.id === undefined ? {} : { id: o.id };
   const reason = record.reason ?? "";
   switch (record.result) {
-    case "healthy":
-      return `${snapshot} restored, and the app became healthy on it${healthWords(record.health)}, with no internet and without your production .env.`;
+    case "healthy": {
+      const state = record.health?.state === "healthy" ? "became healthy" : "started";
+      return `${snapshot} restored, and the app ${state} on it${healthWords(record.health)}, with no internet and without your production .env.`;
+    }
     case "unhealthy": {
       const logins =
         o.ownLogins.length === 0
@@ -194,7 +205,7 @@ export function drillReport(
     where: o.where,
     outcome: record.result,
     summary: drillSummary(record, o),
-    proves: DRILL_TARGET_WORDS[o.target].proves(o.app),
+    proves: DRILL_TARGET_WORDS[o.target].proves(o.app, record.health),
     parts: record.parts,
     ...(record.health === undefined ? {} : { health: record.health }),
     tables: record.tables,
