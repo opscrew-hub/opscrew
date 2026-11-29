@@ -89,13 +89,13 @@ const writerCheck = String.raw`def docker(*arguments):
     return subprocess.run(["/usr/bin/docker", *arguments], check=True, capture_output=True, timeout=45).stdout
 
 def no_writers():
-    sensitive = ("/srv/data/"+app, "/srv/data/"+slot_name, "/srv/apps/"+app)
+    sensitive = ("/srv/data/"+app+"/"+service,) if source_only else ("/srv/data/"+app, "/srv/data/"+slot_name, "/srv/apps/"+app)
     template = '{"project":{{json (index .Config.Labels "com.docker.compose.project")}},"status":{{json .State.Status}},"restart":{{json .HostConfig.RestartPolicy.Name}},"mounts":{{json .Mounts}}}'
     ids = docker("ps", "-aq", "--no-trunc").decode("ascii").split()
     for cid in ids:
         c = json.loads(docker("inspect", "--format", template, cid))
         if c["status"] in ("exited","created","dead") and c["restart"] in ("no","",None): continue
-        insist(c["project"] != app)
+        if not source_only: insist(c["project"] != app)
         for mount in c["mounts"] or []:
             if mount["Type"] != "bind" or not mount["RW"]: continue
             src = os.path.realpath(mount["Source"])
@@ -103,7 +103,8 @@ def no_writers():
 
 /** Fixed, read-only Docker inventory used by the deploy login as well as the protected host step. */
 export const coldPostgresWriterCheck = `import json, os, subprocess, sys
-app, service = sys.argv[1:]
+app, service = sys.argv[1:3]
+source_only = sys.argv[3:] == ["source-only"]
 slot_name = ".opscrew-rebuild."+app+"."+service
 def insist(condition):
     if not condition: sys.exit("An app writer still has access to the replacement database location.")
@@ -115,6 +116,7 @@ const PROGRAM = String.raw`import fcntl, hashlib, json, os, pwd, stat, subproces
 
 action, app, service, snapshot, rehearsal, machine, compose, archive, data_id, parent_id, uid = sys.argv[1:]
 uid = int(uid)
+source_only = False
 directory = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 regular = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
 marker = ("opscrew:cold-generation:private-" + rehearsal + "\n").encode("ascii")

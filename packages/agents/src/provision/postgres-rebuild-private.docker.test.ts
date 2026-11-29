@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteExec } from "@opscrew/contracts";
@@ -18,6 +18,7 @@ import { expect, it } from "vitest";
 import { stringify } from "yaml";
 import { testPlan } from "../testing";
 import { rebuildPaths, rebuildPlan } from "./postgres-rebuild";
+import { inspectStockConfig, privateConfigFence, StockConfig } from "./postgres-rebuild-config";
 import { cutoverScript } from "./postgres-rebuild-cutover";
 import { lookForRebuild } from "./postgres-rebuild-host";
 import { generationRecord } from "./postgres-rebuild-layout";
@@ -40,6 +41,133 @@ function docker(args: string[], input = "") {
   return p.stdout.trim();
 }
 
+const hostBash =
+  process.platform === "win32" && existsSync("C:/Program Files/Git/usr/bin/bash.exe")
+    ? "C:/Program Files/Git/usr/bin/bash.exe"
+    : "bash";
+it.skipIf(
+  process.env.OPSCREW_DOCKER_TESTS !== "1" ||
+    spawnSync("docker", ["version"], { stdio: "ignore" }).status !== 0,
+)(
+  "the stock database owner can retire and restore only the exact verified config",
+  () => {
+    const name = "cfg" + randomBytes(4).toString("hex"),
+      volume = name + "-pg";
+    docker(["volume", "create", volume]);
+    const mount = docker(["volume", "inspect", "-f", "{{.Mountpoint}}", volume]);
+    const approved = sha256Hex(name),
+      original = "/srv/data/" + name + "/db";
+    const shell = (script: string) =>
+      spawnSync(hostBash, ["-s"], {
+        input:
+          "set -eu\nexport PATH=/usr/bin:/bin:$PATH\n" + script.replaceAll(original, mount) + "\n",
+        encoding: "utf8",
+        timeout: 90000,
+        env: { ...process.env, MSYS_NO_PATHCONV: "1", MSYS2_ARG_CONV_EXCL: "*" },
+      });
+    try {
+      const id = docker([
+        "run",
+        "-d",
+        "--name",
+        name,
+        "--network",
+        "none",
+        "--restart",
+        "no",
+        "--mount",
+        `type=volume,source=${volume},target=/var/lib/postgresql/data`,
+        "-e",
+        "POSTGRES_USER=app",
+        "-e",
+        "POSTGRES_DB=app",
+        "-e",
+        "POSTGRES_HOST_AUTH_METHOD=trust",
+        IMAGES.postgres.ref,
+      ]);
+      const ready = () =>
+        shell(
+          `n=0; until docker exec ${id} pg_isready -q -h 127.0.0.1 -U app -d app; do n=$((n+1)); test "$n" -lt 60 || exit 1; sleep 1; done`,
+        );
+      {
+        const r = ready();
+        expect(r.status, r.stderr).toBe(0);
+      }
+      docker([
+        "exec",
+        id,
+        "psql",
+        "-Xq",
+        "-U",
+        "app",
+        "-d",
+        "app",
+        "-c",
+        "CREATE TABLE retained AS SELECT 1 AS value",
+      ]);
+      const proof = shell(inspectStockConfig(id).join("\n"));
+      expect(proof.status, proof.stderr).toBe(0);
+      const [, uid, gid, inode, digest, support] = proof.stdout.trim().split(" ");
+      const config = StockConfig.parse({ uid, gid, inode, digest, support });
+      docker(["stop", "-t", "30", id]);
+      expect(
+        shell(
+          privateConfigFence(
+            original,
+            approved,
+            { ...config, digest: sha256Hex("changed") },
+            "retire",
+          ),
+        ).status,
+      ).not.toBe(0);
+      const renameCrash = privateConfigFence(original, approved, config, "retire").replace(
+        "elif state != (False, True):",
+        "    os._exit(27)\\nelif state != (False, True):",
+      );
+      const interrupted = shell(renameCrash);
+      expect(interrupted.status, interrupted.stderr).toBe(27);
+      for (let i = 0; i < 2; i++) {
+        const sealed = shell(privateConfigFence(original, approved, config, "retire"));
+        expect(sealed.status, sealed.stderr).toBe(0);
+      }
+      docker(["start", id]);
+      expect(docker(["wait", id])).toBe("1");
+      expect(docker(["logs", id])).toContain("Skipping initialization");
+      expect(
+        shell(privateConfigFence(original, sha256Hex("different window"), config, "restore"))
+          .status,
+      ).not.toBe(0);
+      for (let i = 0; i < 2; i++) {
+        const back = shell(privateConfigFence(original, approved, config, "restore"));
+        expect(back.status, back.stderr).toBe(0);
+      }
+      docker(["start", id]);
+      {
+        const r = ready();
+        expect(r.status, r.stderr).toBe(0);
+      }
+      expect(shell(inspectStockConfig(id).join("\n")).stdout.trim()).toBe(proof.stdout.trim());
+      expect(
+        docker([
+          "exec",
+          id,
+          "psql",
+          "-XqAt",
+          "-U",
+          "app",
+          "-d",
+          "app",
+          "-c",
+          "SELECT value FROM retained",
+        ]),
+      ).toBe("1");
+    } finally {
+      spawnSync("docker", ["rm", "-fv", name], { stdio: "ignore" });
+      spawnSync("docker", ["volume", "rm", volume], { stdio: "ignore" });
+    }
+  },
+  240000,
+);
 it.skipIf(!yes)(
   "protects the stopped private-layout cluster and recovers before and after the first target write under the deploy login",
   async () => {
@@ -231,12 +359,12 @@ it.skipIf(!yes)(
       };
       const record = sha256Hex("fixture-checkpoint");
       await write(".opscrew-postgres-release.json", "fixture-checkpoint");
-      const first = await postgresWindow(deploy, input, pending, commit);
+      let first = await postgresWindow(deploy, input, pending, commit);
       expect(first.config?.uid).not.toBe("0");
       const register = (h: string) =>
         created.push("opscrew-frozen-" + h.slice(0, 20), "opscrew-final-" + h.slice(0, 20));
       register(first.hash);
-      const normal = cutoverScript(input, pending, first, target, { record });
+      let normal = cutoverScript(input, pending, first, target, { record });
       expect(first.writers.map((w) => w.service).sort()).toEqual(["app", "db", "probe", "worker"]);
       await shell(
         deploy,
@@ -250,10 +378,45 @@ it.skipIf(!yes)(
         `cd '${dirname}'; docker compose up -d --no-deps --scale worker=1 worker`,
       );
 
+      const work = (h: string) => `${privateSlot}/cutover-${h}`;
+      const verifyArchive = async (h: string) => {
+        const folder = work(h);
+        const config = first.config!;
+        await shell(
+          deploy,
+          `cd '${folder}'; test "$(stat -c %u:%a pristine.tar)" = "$(id -u):600" && sha256sum -c pristine.sha256 >/dev/null && test "$(tar -xOf pristine.tar ./postgresql.conf | sha256sum | cut -d ' ' -f 1)" = '${config.digest}' && test "$(tar -xOf pristine.tar ./global/pg_control | sha256sum | cut -d ' ' -f 1)" = "$(cut -d ' ' -f 1 source-control)"`,
+        );
+      };
+      // Lose the workstation with a partial pristine tar, after durably completing the tar
+      // before the fence, or after starting the temporary offline clone. Each window is distinct.
+      for (const [marker, archiveComplete] of [
+        ['test -s "$work/pristine.partial"', false],
+        ['sha256sum "$work/pristine.tar" > "$work/pristine.sha256"', true],
+        ['docker start "$frozen" > /dev/null; ready "$frozen"', true],
+      ] as const) {
+        register(first.hash);
+        const boundary = archiveComplete
+          ? normal.indexOf("\n", normal.indexOf(marker))
+          : normal.indexOf(marker);
+        expect(boundary).toBeGreaterThan(0);
+        const crashScript =
+          normal.slice(0, boundary) + "\nkill -KILL $$\n" + normal.slice(boundary);
+        const result = await deploy.run("sh -s", { input: crashScript, timeoutMs: 300000 });
+        expect(result.exitCode, result.stderr).toBe(137);
+        if (archiveComplete) await verifyArchive(first.hash);
+        expect(await shell(deploy, "sh -s", normal)).toBe(`window ${first.hash} recovered`);
+        expect(await shell(deploy, "sh -s", normal)).toBe(`window ${first.hash} recovered`);
+        expect(sql("SELECT count(*) FROM contents")).toBe("2");
+        const resumed = await postgresWindow(deploy, input, pending, commit, first.hash);
+        expect(resumed.config).toEqual(first.config);
+        first = resumed;
+        normal = cutoverScript(input, pending, first, target, { record });
+      }
+      register(first.hash);
       // Simulate workstation loss after sealing but before starting the isolated copy.
       const early = normal.replace(
-        'copy_cluster "$work/pristine/cluster"',
-        () => 'kill -KILL $$\ncopy_cluster "$work/pristine/cluster"',
+        'volumes="$(docker volume ls -q)"; if printf',
+        () => 'kill -KILL $$\nvolumes="$(docker volume ls -q)"; if printf',
       );
       const crash = await deploy.run("sh -s", { input: early, timeoutMs: 300000 });
       expect(crash.exitCode, crash.stderr).toBe(137);
@@ -322,6 +485,10 @@ it.skipIf(!yes)(
       expect(await shell(deploy, "sh -s", normal)).toBe(`window ${first.hash} recovered`);
       await ready();
       expect(sql("SELECT count(*) FROM contents")).toBe("2");
+      await shell(
+        deploy,
+        `test "$(stat -c '%d:%i' '${privateSlot}/returned-${first.hash}')" = "$(cat '${work(first.hash)}/result.identity')" && test ! -e '${work(first.hash)}/returned-generation'`,
+      );
       const second = await postgresWindow(deploy, input, pending, commit, first.hash);
       register(second.hash);
       expect(second.config).toEqual(first.config);
@@ -333,6 +500,17 @@ it.skipIf(!yes)(
       const stopped = await deploy.run("sh -s", { input: after, timeoutMs: 300000 });
       expect(stopped.exitCode, stopped.stderr).toBe(47);
       expect(await shell(deploy, "sh -s", forward)).toBe(`window ${second.hash} live`);
+      await verifyArchive(first.hash);
+      await verifyArchive(second.hash);
+      expect(
+        docker([
+          "volume",
+          "ls",
+          "-q",
+          "--filter",
+          "label=dev.opscrew.postgres-cutover=" + second.hash,
+        ]),
+      ).toBe("");
       expect(sql("SELECT count(*) FROM contents")).toBe("3");
       expect(sql("SELECT extname FROM pg_extension WHERE extname='vector'")).toBe("vector");
       for (const writer of first.writers.filter((w) => w.service !== "db")) {

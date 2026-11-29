@@ -410,12 +410,13 @@ export function rebuildPlan(input: RebuildInput): PostgresRebuild {
   return {
     service: input.change.service.name,
     hash: sha256Hex(canonicalJson(rebuildHashInput(input, lines))),
-    lines: lines.map((line) =>
-      line === LEGACY_PRIVATE_REHEARSAL_SCOPE
-        ? "The deploy login uses a private rehearsal folder. A separately approved cutover can retain the stopped stock cluster using its verified PostgreSQL configuration."
-        : line,
-    ),
+    lines,
     estimates: [
+      ...(facts.layout === "private"
+        ? [
+            "The quoted rehearsal scope above belongs to its original approval. Current releases support a later, independently approved stock-configuration cutover on this layout.",
+          ]
+        : []),
       `Database size: ${bytesText(facts.sizeBytes)}; free on its file system: ${bytesText(facts.freeBytes)} (the rebuild needs about ${bytesText(neededBytes(facts.sizeBytes))}).`,
       `The online rehearsal takes about ${rebuildMinutes(facts.sizeBytes)} minutes (more with large indexes). Only the later production cutover needs a maintenance window.`,
       `Client connections now: ${clients.length === 0 ? "none" : clients.join(", ")}.`,

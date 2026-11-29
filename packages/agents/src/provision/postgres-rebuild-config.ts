@@ -8,17 +8,18 @@ export const StockConfig = z.strictObject({
   gid: z.string().regex(/^[1-9]\d{0,9}$/),
   inode: z.string().regex(/^\d{1,20}:\d{1,20}:[0-7]{3,4}$/),
   digest: z.string().regex(/^[0-9a-f]{64}$/),
+  support: z.string().regex(/^[0-9a-f]{64}$/),
 });
 export type StockConfig = z.infer<typeof StockConfig>;
 
 /** The current release must use the stock executable and its canonical configuration. */
 export function inspectStockConfig(id: string): string[] {
   const directory = PG17_DATA_DIR;
-  const sql = `SELECT current_setting('config_file') = '${directory}/postgresql.conf' AND current_setting('data_directory') = '${directory}';`;
+  const sql = `SELECT current_setting('hba_file') = '${directory}/pg_hba.conf' AND current_setting('ident_file') = '${directory}/pg_ident.conf' AND current_setting('config_file') = '${directory}/postgresql.conf' AND current_setting('data_directory') = '${directory}';`;
   return [
     `test "$(docker inspect -f '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{len .Mounts}}' ${id})" = '["docker-entrypoint.sh"] ["postgres"] 1' || exit 75`,
     `test "$(docker exec ${id} psql -XqAt -v ON_ERROR_STOP=1 -U app -d postgres -c ${shellQuote(sql)})" = t || exit 75`,
-    `docker exec --user postgres ${id} sh -ec ${shellQuote(`cd "${directory}"; test -f postgresql.conf && test ! -L postgresql.conf && test "$(stat -c %u:%g:%h postgresql.conf)" = "$(id -u):$(id -g):1" && test -w . && printf "config %s %s %s %s\\n" "$(id -u)" "$(id -g)" "$(stat -c %d:%i:%a postgresql.conf)" "$(sha256sum postgresql.conf | cut -d ' ' -f 1)"`)} || exit 75`,
+    `docker exec --user postgres ${id} sh -ec ${shellQuote(`cd "${directory}"; for file in postgresql.conf postgresql.auto.conf pg_hba.conf pg_ident.conf; do test -f "$file" && test ! -L "$file" && test "$(stat -c %u:%g:%h "$file")" = "$(id -u):$(id -g):1" || exit 1; done; if grep -Eiq "^[[:space:]]*include(_dir|_if_exists)?[[:space:]=]" postgresql.conf postgresql.auto.conf pg_hba.conf pg_ident.conf; then exit 1; fi; test -w . && printf "config %s %s %s %s %s\\n" "$(id -u)" "$(id -g)" "$(stat -c %d:%i:%a postgresql.conf)" "$(sha256sum postgresql.conf | cut -d ' ' -f 1)" "$(sha256sum postgresql.auto.conf pg_hba.conf pg_ident.conf | sha256sum | cut -d ' ' -f 1)"`)} || exit 75`,
   ];
 }
 

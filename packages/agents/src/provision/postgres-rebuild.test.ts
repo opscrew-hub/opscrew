@@ -659,7 +659,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
         if (cmd.includes("on_exit()") && cmd.includes("advance forward"))
           return afterRecovery ? `window ${activation} live` : "simulated connection loss";
         if (cmd.includes('echo "space $free $used"'))
-          return `app ${appId} unless-stopped 0\ndb ${CONTAINER} unless-stopped 0\nspace 15000000 10000${mode === "private" ? "\nconfig 70 70 7:8:600 " + "6".repeat(64) : ""}`;
+          return `app ${appId} unless-stopped 0\ndb ${CONTAINER} unless-stopped 0\nspace 15000000 10000${mode === "private" ? "\nconfig 70 70 7:8:600 " + "6".repeat(64) + " " + "7".repeat(64) : ""}`;
         if (
           cmd.includes('cat "$p/receipt"') ||
           (cmd.includes('uid="$(id -u)"') && !cmd.includes("containers=$n"))

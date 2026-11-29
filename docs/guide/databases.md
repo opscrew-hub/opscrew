@@ -305,8 +305,7 @@ that login, share the source filesystem, and exclude group and other writes. The
 binds the exact archive path. OpsCrew verifies any existing rehearsal before selecting its next step.
 When the default stock PostgreSQL command uses its own regular
 `postgresql.conf` inside the data directory, the verified receipt also supports staging and cutover.
-The downtime plan binds the config file's identity and checksum. During the window OpsCrew makes a
-synchronized cold copy and retains it. The database's own operating-system account then moves its
+The downtime plan binds the original config file's identity and checksum and the supporting configuration. During the window OpsCrew writes a synchronized mode-0600 `pristine.tar` and its SHA-256 receipt under the private per-window folder. The deploy login owns these backup files. An isolated Docker volume holds the working copy and is removed after use or on recovery. Keep the pristine archive and its checksum together according to your backup retention policy. The database's own operating-system account then moves its
 configuration aside on the stopped original. An old release cannot start that database. Recovery
 before the replacement accepts traffic returns the same file to its original name. The protected
 parent and other applications keep their existing permissions. The separate copy requires space

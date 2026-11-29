@@ -37,6 +37,11 @@ export function windowCapacity(input: RebuildInput, recovered = false): string[]
     `used="$(docker exec ${recovered ? '"$recovered"' : shellQuote(hash.parse(input.facts.container))} du -sk /var/lib/postgresql/data | awk 'NR==1 {print $1}')"`,
     `free="$(df -Pk ${shellQuote(root)} | awk 'NR==2 {print $4}')"`,
     'for n in "$used" "$free"; do case "$n" in (""|*[!0-9]*) exit 1;; esac; done',
+    ...(input.facts.layout === "private"
+      ? [
+          `engine="$(docker info -f '{{.DockerRootDir}}')"; test -n "$engine"; volume_free="$(df -Pk "$engine" | awk 'NR==2 {print $4}')"; case "$volume_free" in ""|*[!0-9]*) exit 1;; esac; test "$volume_free" -ge "$((used+1048576))" || { echo "Insufficient Docker storage for the temporary offline cluster." >&2; exit 1; }`,
+        ]
+      : []),
     `test "$used" -gt 0 && test "$free" -ge "$((${input.facts.layout === "private" ? 5 : 4}*used+1048576))" || { echo "Insufficient free disk for the frozen copy, archives and rebuilt cluster." >&2; exit 1; }`,
   ];
 }
@@ -111,8 +116,8 @@ export async function postgresWindow(
   for (const row of r.stdout.trim().split(/\r?\n/)) {
     const [service, id, policy, retries] = row.split(" ");
     if (service === "config" && facts.layout === "private" && !config) {
-      const [, uid, gid, inode, digest] = row.split(" ");
-      config = StockConfig.parse({ uid, gid, inode, digest });
+      const [, uid, gid, inode, digest, support] = row.split(" ");
+      config = StockConfig.parse({ uid, gid, inode, digest, support });
       continue;
     }
     if (service === "recovered" && previous) {
@@ -156,7 +161,7 @@ export async function postgresWindow(
     `Retain ${paths.source} as an intact protected copy. Clone the stopped cluster read-only using its original image and take a new logical backup after all writes ended.`,
     ...(config
       ? [
-          "Retain a separate, synchronized cold copy. The PostgreSQL OS account then moves its own main configuration aside on the stopped source. Its original data directory stays in place and a stale stock release cannot start it.",
+          "Retain the deploy-owned, synchronized mode-0600 pristine.tar and its checksum. Use and remove a separately labelled, isolated Docker working volume. The PostgreSQL OS account then moves its own main configuration aside on the stopped source. Its original data directory stays in place and a stale stock release cannot start it.",
         ]
       : []),
     `Restore and compare rows, sequences, large objects, ownership, grants, row-level policies, functions and triggers. Serve the verified generation at ${postgresGenerationFolder(plan.app.name, change.service.name, generationRecord(pending.rehearsal, facts.layout))} using committed release ${commit}.`,

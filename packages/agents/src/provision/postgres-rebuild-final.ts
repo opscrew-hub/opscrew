@@ -9,6 +9,7 @@ import {
 import { postgresExtensions, postgresGenerationFolder } from "@opscrew/plan-schema";
 import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
 import { privateConfigFence, type StockConfig } from "./postgres-rebuild-config";
+import { privateColdCopy, privateWorkingCopy } from "./postgres-rebuild-copy";
 import { databaseFingerprint } from "./postgres-rebuild-data";
 import { sourceFence } from "./postgres-rebuild-fence";
 import { approvedCatalog, PG17_DATA_DIR, rebuildCatalogQueries } from "./postgres-rebuild-host";
@@ -76,20 +77,19 @@ export function finalCopyScript(
     "trap 'exit 143' TERM",
     // The original cluster never starts here. Refuse out-of-tree WAL or tablespace links.
     ...(config
-      ? [
-          `test "$(docker inspect -f '{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' ${facts.container})" = ${shellQuote(facts.container + " false no")}`,
-          `test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}:{{.Source}}{{end}}{{end}}' ${facts.container})" = ${shellQuote("bind:" + paths.source)}`,
-          // Each independently mounted, empty child is inside the private deploy-owned workspace.
-          'mkdir -m 700 "$work/pristine"; chmod 733 "$work/pristine" "$work/frozen"',
-          `copy_cluster() { docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user ${config.uid}:${config.gid} --mount "type=bind,source=$1,target=/original,readonly" --mount "type=bind,source=$2,target=/copy" --entrypoint sh ${shellQuote(IMAGES.postgres.ref)} -ec 'set -eu; umask 077; test ! -e /original/postmaster.pid && test "$(cat /original/PG_VERSION)" = 17 && test -z "$(find /original -type l -print -quit)" && LC_ALL=C pg_controldata /original | grep -Eq "^Database cluster state:[[:space:]]+shut down$" && mkdir /copy/cluster && cp -a /original/. /copy/cluster/ && cmp /original/global/pg_control /copy/cluster/global/pg_control && cmp /original/postgresql.conf /copy/cluster/postgresql.conf && sync -f /copy/cluster'; }`,
-          `copy_cluster ${shellQuote(paths.source)} "$work/pristine"; chmod 700 "$work/pristine"`,
+      ? privateColdCopy({
+          app: plan.app.name,
+          service: name,
+          source: paths.source,
+          id: facts.container,
+          window: approved,
+          config,
           freeze,
-          'copy_cluster "$work/pristine/cluster" "$work/frozen"; chmod 700 "$work/frozen"',
-        ]
+        })
       : [
           `docker run --rm --network none --read-only --mount ${shellQuote(`type=bind,source=${old},target=/original,readonly`)} --mount "type=bind,source=$work/frozen,target=/copy" --entrypoint sh ${shellQuote(IMAGES.postgres.ref)} -ec 'test -z "$(find /original -type l -print -quit)" && cp -a /original/. /copy/'`,
         ]),
-    `frozen="$(docker create --network none --restart no --name ${shellQuote(`opscrew-frozen-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "type=bind,source=$work/frozen${config ? "/cluster" : ""},target=${PG17_DATA_DIR}" ${shellQuote(IMAGES.postgres.ref)})"`,
+    `frozen="$(docker create --network none --restart no --name ${shellQuote(`opscrew-frozen-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "${config ? `type=volume,source=${privateWorkingCopy(approved).volume}` : "type=bind,source=$work/frozen"},target=${PG17_DATA_DIR}" ${shellQuote(IMAGES.postgres.ref)})"`,
     'printf "%s\\n" "$frozen" > "$work/source-container"',
     'ready() { tries=0; until docker exec "$1" pg_isready -q -h 127.0.0.1 -U app -d app; do tries=$((tries + 1)); test "$tries" -lt 120 || return 1; sleep 1; done; }',
     'docker start "$frozen" > /dev/null; ready "$frozen"',
@@ -103,6 +103,7 @@ export function finalCopyScript(
     'archive_digest="$(sha256sum "$work/final.dump" | cut -d " " -f 1)"',
     `source_digest="$(${databaseFingerprint('"$frozen"')}\n)"`,
     'docker stop -t 30 "$frozen" > /dev/null; frozen=""',
+    ...(config ? [privateWorkingCopy(approved).cleanup, "cleanup_clone"] : []),
     `final="$(docker create --network none --restart no --name ${shellQuote(`opscrew-final-${approved.slice(0, 20)}`)} --label ${shellQuote(`dev.opscrew.postgres-cutover=${approved}`)} --env-file ${env} --mount "type=bind,source=$result,target=${PG17_DATA_DIR}" --mount "type=bind,source=$work/final.dump,target=${archive},readonly" ${shellQuote(IMAGES.pgvector.ref)})"`,
     'printf "%s\\n" "$final" > "$work/target-container"',
     'docker start "$final" > /dev/null; ready "$final"',

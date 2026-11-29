@@ -3,6 +3,7 @@ import { appDir, IMAGES, shellQuote } from "@opscrew/iac-templates";
 import { postgresGenerationFolder } from "@opscrew/plan-schema";
 import { type RebuildInput, rebuildPaths } from "./postgres-rebuild";
 import { inspectStockConfig, privateConfigFence } from "./postgres-rebuild-config";
+import { privateWorkingCopy } from "./postgres-rebuild-copy";
 import { sourceFence } from "./postgres-rebuild-fence";
 import { finalCopyScript } from "./postgres-rebuild-final";
 import { generationRecord } from "./postgres-rebuild-layout";
@@ -89,6 +90,7 @@ export function cutoverScript(
     " return 0;",
     "}",
     // Before this marker no new networked PostgreSQL has started. Restoring the old one loses no writes.
+    ...(config ? [privateWorkingCopy(window.hash).cleanup] : []),
     "recover() {",
     '  test "$(state)" = working || return 1',
     `  retained="$original"; if [ -f "$original" ]; then retained="${paths.source}.original-${window.hash}"; fi`,
@@ -105,19 +107,31 @@ export function cutoverScript(
           // An interruption before the source stopped leaves it online. Verify its original file.
           `  if [ "$(docker inspect -f '{{.State.Running}}' ${db.id} 2>/dev/null || true)" = true ]; then`,
           `    observed="$( ( ${inspectStockConfig(db.id).join("\n")} ) )" || return 1`,
-          `    test "$observed" = ${shellQuote(`config ${config.uid} ${config.gid} ${config.inode} ${config.digest}`)} || return 1`,
+          `    test "$observed" = ${shellQuote(`config ${config.uid} ${config.gid} ${config.inode} ${config.digest} ${config.support}`)} || return 1`,
           "  else (",
           undo,
           "  ) >/dev/null || return 1; fi",
         ]
       : ['  if [ -f "$original" ]; then (', undo, "  ) >/dev/null || return 1; fi"]),
-    '  if [ -e "$result" ]; then',
-    '    test -d "$result" && test ! -L "$result" && test -f "$work/result.identity" && test "$(stat -c "%d:%i" "$result")" = "$(cat "$work/result.identity")" || return 1',
-    '    test ! -e "$work/returned-generation" && mv -T "$result" "$work/returned-generation" || return 1',
+    // PostgreSQL owns the private generation. Keep its original parent so rename never
+    // needs write permission on the database directory itself to update its ".." entry.
+    config
+      ? `  returned="$(dirname "$result")/returned-${window.hash}"`
+      : '  returned="$work/returned-generation"',
+    '  same_result() { test -d "$1" && test ! -L "$1" && test -f "$work/result.identity" && test ! -L "$work/result.identity" && test "$(stat -c "%d:%i" "$1")" = "$(cat "$work/result.identity")"; }',
+    '  if [ -e "$result" ] || [ -L "$result" ]; then',
+    '    same_result "$result" && test ! -e "$returned" && test ! -L "$returned" || return 1',
+    '    mv -nT -- "$result" "$returned" && test ! -e "$result" && test ! -L "$result" || return 1',
+    "  fi",
+    '  if [ -e "$returned" ] || [ -L "$returned" ]; then',
+    '    same_result "$returned" && sync -f "$(dirname "$returned")" || return 1',
+    '  elif [ -f "$work/result.identity" ]; then',
+    '    same_result "$work/new-generation" || return 1',
     "  fi",
     '  ids="$(docker ps -aq --no-trunc)" || return 1',
     `  if printf '%s\\n' "$ids" | grep -Fxq ${db.id}; then docker update --restart ${shellQuote(policy(db))} ${db.id} >/dev/null && docker start ${db.id} >/dev/null || return 1; else docker compose up -d --no-deps --pull never ${shellQuote(service)} >/dev/null 2>&1 || return 1; fi`,
     `  old="$(docker compose ps -q ${shellQuote(service)})"; test -n "$old" && test "$(docker inspect -f '{{.Config.Image}}' "$old")" = ${shellQuote(IMAGES.postgres.ref)} && test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}' "$old")" = "$original" && wait_db "$old" || return 1`,
+    ...(config ? ["  cleanup_clone || return 1"] : []),
     '  printf "%s\\n" "$old" > "$journal/recovered-source"; sync -f "$journal"; resume_writers || return 1; advance recovered',
     "}",
     "install_target() {",
@@ -171,7 +185,7 @@ export function cutoverScript(
     'test ! -e "$work" && test ! -L "$work" && test ! -e "$result" && test ! -L "$result" || exit 1',
     ...(config
       ? [
-          `observed="$( ( ${inspectStockConfig(db.id).join("\n")} ) )" && test "$observed" = ${shellQuote(`config ${config.uid} ${config.gid} ${config.inode} ${config.digest}`)} || exit 75`,
+          `observed="$( ( ${inspectStockConfig(db.id).join("\n")} ) )" && test "$observed" = ${shellQuote(`config ${config.uid} ${config.gid} ${config.inode} ${config.digest} ${config.support}`)} || exit 75`,
         ]
       : []),
     ...windowCapacity(active),
