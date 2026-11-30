@@ -884,6 +884,25 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     expect(s.snapshots()).toBe(0);
   });
 
+  it("keeps unrelated and stale plugin approvals from changing a populated database", async () => {
+    const plan = makePlan();
+    const s = await provisionProject(plan, keptValues({ recorded: [] }), () => lookOutput(plan));
+    const stale = "8".repeat(64);
+    for (const selected of [false, stale] as const) {
+      await expect(
+        runProvision(s.deps, {
+          postgresRebuildHash: selected,
+          approveHashes: [stale],
+          services: s.services,
+        }),
+      ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    }
+    expect(s.handler.requests).toHaveLength(0);
+    expect(s.shell.commands.some((cmd) => cmd.includes("docker create"))).toBe(false);
+    expect(s.snapshots()).toBe(0);
+    expect(await readFile(generatedValuesFile(s.deps), "utf8")).toBe(s.keptText);
+  });
+
   it("rehearses only the approved snapshot and leaves the source deployment unchanged", async () => {
     const plan = makePlan();
     let hash = "";
@@ -893,7 +912,11 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
     );
     const shown = await runProvision(s.deps, { planOnly: true, services: s.services });
     hash = shown.postgresRebuildPlanHash ?? "";
-    const result = await runProvision(s.deps, { approveHashes: [hash], services: s.services });
+    const result = await runProvision(s.deps, {
+      postgresRebuildHash: hash,
+      approveHashes: [hash],
+      services: s.services,
+    });
     expect(result.postgresRebuildArchive).toBe(checksum);
     expect(s.handler.requests.map((r) => r.planHash)).toEqual([hash]);
     expect(s.shell.commands.filter((cmd) => cmd.includes("docker create"))).toHaveLength(1);

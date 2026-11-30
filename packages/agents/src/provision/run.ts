@@ -2372,6 +2372,21 @@ async function loginsFirst(
   stop?: ProvisionResult;
 }> {
   const plan = extras.plan ?? (await readArtifact("plan", deps.paths.files.plan));
+  const selected = options.postgresRebuildHash;
+  const readOnlyRebuild = options.planOnly === true || selected === false;
+  if (typeof selected === "string" && !options.planOnly) {
+    const preview = await loginsFirst(
+      deps,
+      phase,
+      { ...options, planOnly: true },
+      { ...extras, plan },
+    );
+    if (preview.stop?.postgresRebuildPlanHash !== selected)
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "The PostgreSQL maintenance plan changed. Run opscrew_plan again.",
+      );
+  }
   const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const services = options.services ?? {};
   const { remote, localhost, portainer } = services;
@@ -2420,8 +2435,8 @@ async function loginsFirst(
           plan,
           await remoteForRebuild(),
           ongoing,
-          options.planOnly === true,
-          command + " --cancel-postgres-rebuild",
+          readOnlyRebuild,
+          `${command} --cancel-postgres-rebuild`,
         )
       : ongoing &&
           (ongoing.window ||
@@ -2434,7 +2449,7 @@ async function loginsFirst(
             pending: ongoing,
             remote: await remoteForRebuild(),
             command,
-            planOnly: options.planOnly === true,
+            planOnly: readOnlyRebuild,
           })
         : await postgresExtensionsStep(deps, plan, {
             command,
@@ -2442,7 +2457,7 @@ async function loginsFirst(
             ...(phase === "provision"
               ? {
                   rebuild: {
-                    planOnly: options.planOnly === true,
+                    planOnly: readOnlyRebuild,
                     environment: deps.paths.environment,
                     approvals: deps.approvals,
                     stage: (input, rehearsal, remote) =>
@@ -2450,7 +2465,7 @@ async function loginsFirst(
                         input,
                         rehearsal,
                         remote,
-                        planOnly: options.planOnly === true,
+                        planOnly: readOnlyRebuild,
                         command,
                       }),
                     remote: remoteForRebuild,
@@ -2462,6 +2477,11 @@ async function loginsFirst(
               : {}),
           });
   if (rebuild !== undefined) {
+    if (selected === false && !options.planOnly)
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "A PostgreSQL maintenance plan is pending. Call opscrew_plan and apply its postgresRebuildPlanHash separately.",
+      );
     return {
       options,
       stop: {
@@ -2478,12 +2498,18 @@ async function loginsFirst(
         ...(rebuild.releaseStaged === true ? { postgresReleaseStaged: true } : {}),
         outputs: {},
         postgresRebuildPlanHash: rebuild.hash,
+        postgresRebuildDetails: [...rebuild.lines, ...rebuild.estimates, ...rebuild.alternatives],
         ...(rebuild.preparedChecksum === undefined
           ? {}
           : { postgresRebuildArchive: rebuild.preparedChecksum }),
       },
     };
   }
+  if (typeof selected === "string")
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "No matching PostgreSQL maintenance is pending. Run opscrew_plan again.",
+    );
   const change = await postgresLoginsStep(deps, plan, { command, planOnly: options.planOnly });
   if (change === undefined) return { options };
   const { approveHashes } = options;
@@ -2580,12 +2606,25 @@ export async function runProvision(
   deps: PhaseDeps,
   options: RunProvisionOptions = {},
 ): Promise<ProvisionResult> {
+  if (options.finishMove && typeof options.postgresRebuildHash === "string")
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "PostgreSQL maintenance must run separately from a move.",
+    );
   if (options.finishMove === true) {
     await finishMove(deps, options.services ?? {});
     return { applied: false, outputs: {} };
   }
   // An unreadable plan is reported by the flow itself (and recorded as a failed phase).
   const plan = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
+  if (
+    typeof options.postgresRebuildHash === "string" &&
+    (!plan || (!isCloudTarget(plan.target) && plan.target.provider !== "own"))
+  )
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "PostgreSQL maintenance requires a supported single-server plan.",
+    );
   if (plan !== undefined) requireNoMoveInProgress(plan);
   if (plan?.target.provider === "aws") {
     const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(

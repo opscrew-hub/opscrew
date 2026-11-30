@@ -298,6 +298,8 @@ export interface OwnServerServices {
 }
 
 export interface ProvisionOptions {
+  /** A plugin apply may select one maintenance hash, or exclude maintenance from an ordinary apply. */
+  postgresRebuildHash?: string | false;
   cancelPostgresRebuild?: boolean;
   /** Plan and print the plan hash; do not apply. */
   planOnly?: boolean;
@@ -375,6 +377,8 @@ export interface ProvisionResult {
    * applies no such plan.
    */
   postgresRebuildPlanHash?: string;
+  /** The same plan, estimates and alternatives shown in the terminal. */
+  postgresRebuildDetails?: string[];
   /** Verified archive checksum for an approved, isolated rehearsal. */
   postgresRebuildArchive?: string;
   postgresReleaseStaged?: boolean;

@@ -1023,3 +1023,78 @@ describe("the approval dialog's text", () => {
     expect(less).toContain("Monthly cost change: -€4.51");
   });
 });
+const pgHash = "a7".repeat(32);
+describe.skipIf(!findExecutable("git"))("PostgreSQL maintenance through the deploy plugin", () => {
+  function maintenance(approvalHash = pgHash): typeof runProvision {
+    return async (phase, options) => {
+      const result = {
+        applied: false,
+        outputs: {},
+        postgresRebuildPlanHash: pgHash,
+        postgresRebuildDetails: [
+          "Stop writers, restore the new database, then verify rows.",
+          "Allow 18 minutes.",
+        ],
+        postgresCutover: true,
+      };
+      if (options?.planOnly) return result;
+      const decision = await phase.approvals.request({
+        kind: "iac-apply",
+        title: "Activate the database",
+        details: "Downtime: 18 minutes.",
+        planHash: approvalHash,
+        allowDestroy: true,
+        confirmPhrase: "shop",
+      });
+      if (!decision.approved) throw Error("The database approval was refused.");
+      return { ...result, applied: true, postgresActivated: true };
+    };
+  }
+  it("shows the maintenance plan, then asks the human for the app name", async () => {
+    const h = await connect({
+      tools: { runProvision: maintenance() },
+      elicit: () => ({
+        action: "accept",
+        content: { confirmation: "shop" },
+      }),
+    });
+    const plan = await h.call("opscrew_plan");
+    expect(dataOf(plan).postgresRebuildPlanHash).toBe(pgHash);
+    expect(textOf(plan)).toContain("Allow 18 minutes.");
+    const applied = await h.call("opscrew_apply", { postgresRebuildPlanHash: pgHash });
+    expect(applied.isError, textOf(applied)).toBeFalsy();
+    expect(dataOf(applied).postgresActivated).toBe(true);
+    expect(h.elicited).toHaveLength(1);
+    expect(h.elicited[0]?.requestedSchema.properties).toHaveProperty("confirmation");
+  });
+  it("refuses a changed hash before displaying a dialog and refuses mixed plans", async () => {
+    const h = await connect({
+      tools: { runProvision: maintenance("b6".repeat(32)) },
+      elicit: approveAll,
+    });
+    expect(await h.call("opscrew_apply", { postgresRebuildPlanHash: pgHash })).toHaveProperty(
+      "isError",
+      true,
+    );
+    expect(
+      await h.call("opscrew_apply", { postgresRebuildPlanHash: pgHash, planHash: pgHash }),
+    ).toHaveProperty("isError", true);
+    expect(h.elicited).toHaveLength(0);
+  });
+  it("requires a human answer in a client that supports dialogs", async () => {
+    const noDialog = await connect({ tools: { runProvision: maintenance() } });
+    expect(
+      (await noDialog.call("opscrew_apply", { postgresRebuildPlanHash: pgHash })).isError,
+    ).toBe(true);
+    const wrongName = await connect({
+      tools: { runProvision: maintenance() },
+      elicit: () => ({
+        action: "accept",
+        content: { confirmation: "wrong" },
+      }),
+    });
+    expect(
+      (await wrongName.call("opscrew_apply", { postgresRebuildPlanHash: pgHash })).isError,
+    ).toBe(true);
+  });
+});

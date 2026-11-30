@@ -249,6 +249,8 @@ infrastructure. Follow these steps in order and keep the user informed in plain 
    If the user wants to approve from here instead, call `opscrew_plan`, show them the plan, cost
    and policy results, then call `opscrew_apply` with the plan hash. OpsCrew asks the user in a
    dialog (a destroying plan needs them to type the server name); never claim approval yourself.
+   When the plan returns `postgresRebuildPlanHash`, show its downtime, risks and recovery options.
+   Pass that hash alone to `opscrew_apply`. The user confirms the app name for the database switch.
    Unless `OPSCREW_APP_ENV_FILE` is set, the deploy secrets still have to be stored by running
    `npx opscrew provision` in their terminal afterwards (it resumes without changing the server).
 
