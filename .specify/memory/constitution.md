@@ -66,6 +66,9 @@ governs every specification, plan, task and line of code in this repository.
   data schema cannot be established, the controller MUST stop and alert the owner. It MUST
   also alert the owner after a rollback. Database restores and schema changes are outside
   both approvals.
+  Each controller's credential MUST be isolated to the approved app and environment. It MUST
+  have no access to another environment's servers, data or secrets. If the provider cannot
+  enforce that isolation, the standing approval MUST be refused.
   Both controllers MUST enforce their scope on the target, record their actions in the audit
   log, and require a newly approved plan for any change to the bounds. The plan, design
   summary and guide MUST state where each controller's credential is held, what it can
