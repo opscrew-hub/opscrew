@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   describePortainerStatus,
   type PortainerResult,
@@ -11,7 +11,8 @@ import { OpsCrewError } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { CollectingReporter, type ResolvedMcpDeps } from "../deps";
-import { type CallExtra, dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
+import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import {
   appliedCloudflarePlan,
   IDEMPOTENT_WRITE,
@@ -79,7 +80,7 @@ export function registerPortainerTools(
       title: "Portainer status",
       description:
         "Show whether Portainer (a web UI for the containers) is on for this project, its version, how it is reached and where its admin password file is; never the password. Contacts nothing.",
-      inputSchema: { ...projectDirInput },
+      inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     ({ projectDir }) =>
@@ -108,13 +109,14 @@ export function registerPortainerTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_portainer_enable",
     {
       title: "Turn Portainer on",
       description:
         "Install Portainer CE on the deployment's server, reached through an SSH tunnel or, opt-in, a subdomain behind Cloudflare Access. The USER approves each plan in a dialog; its password stays on their computer.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         subdomain: z
           .string()
@@ -125,17 +127,17 @@ export function registerPortainerTools(
           .optional()
           .describe("With subdomain: the emails Access lets in."),
         ...skipOtherAppsCheckInput,
-      },
+      }),
       annotations: IDEMPOTENT_WRITE,
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, subdomain, allowEmails, skipOtherAppsCheck }, extra: CallExtra) =>
+    ({ projectDir, subdomain, allowEmails, skipOtherAppsCheck }, ctx: CallExtra) =>
       runTool(deps, "opscrew_portainer_enable", projectDir, async (call) => {
         // The phase deps are built once per call, so they carry the dialog's handler from the start.
-        const handler = dialogHandler(server, deps, extra);
+        const handler = dialogHandler(deps, ctx);
         const phase = await call.phaseDeps({ approvalHandler: handler });
         await refuseOnHosting(phase.paths.files.plan, "opscrew_portainer_enable");
-        requireDialogs(server, "npx opscrew portainer enable");
+        requireDialogs(ctx, "npx opscrew portainer enable");
         const result = await portainerEnable(phase, {
           ...(subdomain === undefined ? {} : { subdomain }),
           ...(allowEmails === undefined || allowEmails.length === 0 ? {} : { allowEmails }),
@@ -158,19 +160,20 @@ export function registerPortainerTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_portainer_disable",
     {
       title: "Turn Portainer off",
       description:
         "Remove Portainer from the server (and its subdomain's tunnel and Access). Its data stays: deleting it is terminal-only, `npx opscrew portainer disable --delete-data`. The USER approves each plan in a dialog.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         deleteData: z
           .boolean()
           .optional()
           .describe("Not accepted: deleting the data is terminal-only."),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -179,7 +182,7 @@ export function registerPortainerTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, deleteData }, extra: CallExtra) =>
+    ({ projectDir, deleteData }, ctx: CallExtra) =>
       runTool(deps, "opscrew_portainer_disable", projectDir, async (call) => {
         if (deleteData === true) {
           throw new OpsCrewError(
@@ -191,10 +194,10 @@ export function registerPortainerTools(
           );
         }
         // The phase deps are built once per call, so they carry the dialog's handler from the start.
-        const handler = dialogHandler(server, deps, extra);
+        const handler = dialogHandler(deps, ctx);
         const phase = await call.phaseDeps({ approvalHandler: handler });
         await refuseOnHosting(phase.paths.files.plan, "opscrew_portainer_disable");
-        requireDialogs(server, "npx opscrew portainer disable");
+        requireDialogs(ctx, "npx opscrew portainer disable");
         const result = await portainerDisable(phase, { ...services });
         return {
           text: changeText("disable", result),

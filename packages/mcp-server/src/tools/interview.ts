@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   appDetectOptions,
   buildComponentQuestions,
@@ -39,7 +39,7 @@ import {
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
-import { type CallExtra, clientSupportsElicitation, elicitOptions } from "./elicitation";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
 import { andApp, appInput, projectDirInput, runTool, toolApp, withHint } from "./shared";
 
 /**
@@ -231,7 +231,6 @@ const CertificateAnswer = z.object({ trust: z.boolean().optional() });
  * explicit "trust" in the dialog trusts it; declines, cancels and client errors trust nothing.
  */
 function certificateDialog(
-  server: McpServer,
   deps: Pick<ResolvedMcpDeps, "redactor">,
   extra: CallExtra,
 ): ConfirmPortainerCertificate {
@@ -248,25 +247,22 @@ function certificateDialog(
       "Your coding agent cannot confirm this for you.",
     ].join("\n");
     try {
-      const result = await server.server.elicitInput(
-        {
-          mode: "form",
-          message: deps.redactor.redact(message),
-          requestedSchema: {
-            type: "object",
-            properties: {
-              trust: {
-                type: "boolean",
-                title: "Trust this certificate",
-                description: `Portainer's certificate ${fingerprint}`,
-                default: false,
-              },
+      const result = await extra.elicit({
+        mode: "form",
+        message: deps.redactor.redact(message),
+        requestedSchema: {
+          type: "object",
+          properties: {
+            trust: {
+              type: "boolean",
+              title: "Trust this certificate",
+              description: `Portainer's certificate ${fingerprint}`,
+              default: false,
             },
-            required: ["trust"],
           },
+          required: ["trust"],
         },
-        elicitOptions(extra),
-      );
+      });
       if (result.action !== "accept") return false;
       const answer = CertificateAnswer.safeParse(result.content ?? {});
       return answer.success && answer.data.trust === true;
@@ -301,7 +297,7 @@ export function registerInterviewTools(
       title: "Interview questions",
       description:
         "List the deployment questions for this app, with choices, defaults and answer formats, including the follow-ups for an own server, Portainer or hosting account. Ask the user each, then call opscrew_save_requirements. Writes nothing.",
-      inputSchema: { ...projectDirInput, ...appInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app }) =>
@@ -443,19 +439,20 @@ export function registerInterviewTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_save_requirements",
     {
       title: "Save the deployment requirements",
       description:
         "Validate the user's answers and write opscrew/requirements.yaml; returns the requirements, or the answers to ask again. For a Portainer the user confirms its certificate in a dialog. Next: opscrew_design_options.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         answers: z
           .record(z.string(), AnswerValueSchema)
           .describe("Answers keyed by the answer ids opscrew_interview_questions lists."),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -463,7 +460,7 @@ export function registerInterviewTools(
         openWorldHint: true,
       },
     },
-    ({ projectDir, app, answers }, extra: CallExtra) =>
+    ({ projectDir, app, answers }, ctx: CallExtra) =>
       runTool(deps, "opscrew_save_requirements", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey });
@@ -471,9 +468,7 @@ export function registerInterviewTools(
         // a client without dialogs leaves nobody to confirm it, so the call stops.
         const portainer: PortainerInterviewOptions = {
           access: options.portainerAccess ?? createPortainerAccess({ redactor: deps.redactor }),
-          ...(clientSupportsElicitation(server)
-            ? { confirmCertificate: certificateDialog(server, deps, extra) }
-            : {}),
+          ...(ctx.supportsForms ? { confirmCertificate: certificateDialog(deps, ctx) } : {}),
         };
         const isPrivate = await repositoryPrivate(phase);
         let result: Awaited<ReturnType<typeof runInterview>>;

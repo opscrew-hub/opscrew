@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type DomainComparison,
   REGISTRAR_IDS,
@@ -68,7 +68,7 @@ export function registerDomainCheckTool(server: McpServer, deps: ResolvedMcpDeps
       title: "Check domain availability",
       description:
         "Check whether a domain can be bought, with prices and name suggestions, at one or every registrar set up. Never buys: the user runs `npx opscrew domain buy <domain>` or `npx opscrew domain connect <domain>` in their terminal.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         query: z
           .string()
@@ -88,7 +88,7 @@ export function registerDomainCheckTool(server: McpServer, deps: ResolvedMcpDeps
           .boolean()
           .optional()
           .describe("Compare every registrar set up; not with registrar."),
-      },
+      }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
     ({ projectDir, query, account, registrar, compare }) =>

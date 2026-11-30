@@ -6,10 +6,9 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { Client } from "@modelcontextprotocol/client";
+import type { CallToolResult } from "@modelcontextprotocol/server";
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { recordServerAddress, type SnapshotServices } from "@opscrew/agents";
 import { forbiddenFetch, ScriptedRunner, SERVER_IPV4, testPlan } from "@opscrew/agents/testing";
 import type { RemoteExec, ServerSnapshotApi } from "@opscrew/contracts";

@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   addRunnerHost,
   applyRunnerHost,
@@ -13,7 +13,8 @@ import {
 import { isUserFacingError, listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
-import { type CallExtra, dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
+import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import { projectDirInput, runTool, withHint } from "./shared";
 
 /** Test-only collaborators for the runner machine tools. */
@@ -103,7 +104,7 @@ export function registerRunnerHostTools(
       title: "List the runner machines",
       description:
         "List the runner machines this computer knows: CPU, Docker, the chosen hardening and the environments using each. Never their address. Writes nothing.",
-      inputSchema: { ...projectDirInput },
+      inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     ({ projectDir }) =>
@@ -132,13 +133,14 @@ export function registerRunnerHostTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_runner_host_add",
     {
       title: "Set up a runner machine",
       description:
         "Set up a machine of the user's as a runner machine over SSH (key file or agent, never a password), with optional hardening; its host plan is applied only after the USER approves it in a dialog. Then opscrew_env_set with runner host.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         name: NAME_INPUT,
         user: z.string().min(1).describe("SSH user: root or one with passwordless sudo."),
@@ -150,7 +152,7 @@ export function registerRunnerHostTools(
           .optional()
           .describe("Private key file path; omit for the SSH agent."),
         ...HARDEN_INPUTS,
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -159,10 +161,10 @@ export function registerRunnerHostTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, name, user, host, port, keyFile, harden, sshFrom }, extra: CallExtra) =>
+    ({ projectDir, name, user, host, port, keyFile, harden, sshFrom }, ctx: CallExtra) =>
       runTool(deps, "opscrew_runner_host_add", projectDir, async (call) => {
-        requireDialogs(server, addCommand(name));
-        const dialogs = dialogHandler(server, deps, extra);
+        requireDialogs(ctx, addCommand(name));
+        const dialogs = dialogHandler(deps, ctx);
         const phase = await call.phaseDeps({ approvalHandler: dialogs });
         // The first connection's host key is confirmed by the user in a dialog.
         const asking = { ...phase, interactive: true };
@@ -196,18 +198,19 @@ export function registerRunnerHostTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_runner_host_set",
     {
       title: "Change a runner machine's hardening",
       description:
         "Change a runner machine's hardening, only when the user asks (harden turns parts on, noHarden off); applied after the USER approves its host plan in a dialog.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         name: NAME_INPUT,
         ...HARDEN_INPUTS,
         noHarden: PARTS.describe("Parts to turn off."),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -216,7 +219,7 @@ export function registerRunnerHostTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, name, harden, noHarden, sshFrom }, extra: CallExtra) =>
+    ({ projectDir, name, harden, noHarden, sshFrom }, ctx: CallExtra) =>
       runTool(deps, "opscrew_runner_host_set", projectDir, async (call) => {
         const terminal = `npx opscrew runner host set ${name} --harden ssh|firewall`;
         if (harden === undefined && noHarden === undefined) {
@@ -224,8 +227,8 @@ export function registerRunnerHostTools(
             hint: 'For example harden ["firewall"] with sshFrom the user names, or noHarden ["ssh"].',
           });
         }
-        requireDialogs(server, terminal);
-        const dialogs = dialogHandler(server, deps, extra);
+        requireDialogs(ctx, terminal);
+        const dialogs = dialogHandler(deps, ctx);
         const phase = await call.phaseDeps({ approvalHandler: dialogs });
         let hash: string;
         try {
@@ -257,13 +260,14 @@ export function registerRunnerHostTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_runner_host_remove",
     {
       title: "Remove a runner machine",
       description:
         "Undo OpsCrew's setup on a runner machine and forget its login. Refused while an environment's deploy job runs there. Only when the user asks; they type its name in a dialog.",
-      inputSchema: { ...projectDirInput, name: NAME_INPUT },
+      inputSchema: z.object({ ...projectDirInput, name: NAME_INPUT }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -272,11 +276,11 @@ export function registerRunnerHostTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, name }, extra: CallExtra) =>
+    ({ projectDir, name }, ctx: CallExtra) =>
       runTool(deps, "opscrew_runner_host_remove", projectDir, async (call) => {
         const terminal = `npx opscrew runner host remove ${name}`;
-        requireDialogs(server, terminal);
-        const dialogs = dialogHandler(server, deps, extra);
+        requireDialogs(ctx, terminal);
+        const dialogs = dialogHandler(deps, ctx);
         const phase = await call.phaseDeps({ approvalHandler: dialogs });
         try {
           await removeRunnerHost(phase, {

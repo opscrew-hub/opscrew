@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   credentialInventory,
   credentialListLines,
@@ -6,6 +6,7 @@ import {
   tokenExpiries,
 } from "@opscrew/agents";
 import { readArtifact } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { appInput, environmentInput, projectDirInput, runTool, toolEnvironment } from "./shared";
 
@@ -23,7 +24,7 @@ export function registerCredentialsTool(server: McpServer, deps: ResolvedMcpDeps
       title: "List the credentials and their age",
       description:
         "List an environment's credentials by rotate name, how each rotates and its date, then the user's tokens with their expiry; never a value. Rotating stays in the user's terminal: `npx opscrew rotate <name>`.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment }) =>

@@ -24,6 +24,11 @@ Each app starts OpsCrew's server with `npx -y opscrew@<version> mcp`, at the ver
 ran the command with, so you need [Node.js](https://nodejs.org/) 22 or newer and npm on your `PATH`.
 The first start downloads OpsCrew (about 37 MB) and takes longer than the next ones.
 
+From OpsCrew 0.2.14, the same stdio command supports MCP revision `2026-07-28` through
+`server/discover` and older clients through `initialize`. Clients that support forms can show
+OpsCrew’s approval prompts. If a client cannot show a required prompt, the tool gives the
+user the terminal command to run.
+
 ## What it changes in each app
 
 | App | What OpsCrew changes | Approval dialogs in the chat |

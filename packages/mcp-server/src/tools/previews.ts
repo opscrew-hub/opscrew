@@ -1,6 +1,7 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { listPreviews, type PreviewServices, previewListLines } from "@opscrew/agents";
 import { readArtifact } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import {
   appInput,
@@ -28,7 +29,7 @@ export function registerPreviewTools(
       title: "List the previews",
       description:
         "List a preview environment's pull-request previews (number, address, state, commit, age, cap). Read-only. Removing one stays in the user's terminal: `npx opscrew preview destroy <n>`; its logs: `npx opscrew preview logs <n>`.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment }) =>

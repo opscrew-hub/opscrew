@@ -1,5 +1,4 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { ScriptedRunner } from "@opscrew/agents/testing";
 import { describe, expect, it } from "vitest";
 import { createOpscrewMcpServer } from "./server";

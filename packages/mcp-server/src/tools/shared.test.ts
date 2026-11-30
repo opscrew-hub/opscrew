@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/server";
 import { portainerAddressNames } from "@opscrew/agents";
 import { forbiddenFetch, ScriptedRunner } from "@opscrew/agents/testing";
 import { CONNECTION_HINT, OpsCrewError } from "@opscrew/core";

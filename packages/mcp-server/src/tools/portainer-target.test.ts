@@ -2,15 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import {
-  type CallToolResult,
-  type ElicitRequestFormParams,
-  ElicitRequestSchema,
-  type ElicitResult,
-} from "@modelcontextprotocol/sdk/types.js";
+import { Client } from "@modelcontextprotocol/client";
+import type {
+  CallToolResult,
+  ElicitRequestFormParams,
+  ElicitResult,
+} from "@modelcontextprotocol/server";
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import {
   type PortainerAccess,
   type PortainerEnvironment,
@@ -235,7 +233,7 @@ async function connect(
   const elicited: ElicitRequestFormParams[] = [];
   const answer = options.elicit;
   if (answer) {
-    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+    client.setRequestHandler("elicitation/create", async (request) => {
       const params = request.params as ElicitRequestFormParams;
       elicited.push(params);
       return answer(params);

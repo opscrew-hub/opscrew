@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { CHECK_MARK, initPassed, runInitChecks } from "@opscrew/agents";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
@@ -16,10 +16,10 @@ export function registerInitCheckTool(server: McpServer, deps: ResolvedMcpDeps):
       title: "OpsCrew preflight",
       description:
         "Check what OpsCrew needs (git and a GitHub remote, OpenTofu or Terraform, ssh, the cloud, Cloudflare and GitHub tokens, scanners, .gitignore); returns a checklist with fixes, never a token value. Changes nothing.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         offline: z.boolean().optional().describe("Only check that tokens are set."),
-      },
+      }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, offline }) =>

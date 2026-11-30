@@ -6,9 +6,9 @@
  * the test computer's public address and an MCP client session with the built CLI. Nothing here
  * prints; the test masks everything it logs.
  */
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { type PinnedRequest, pinnedRequest } from "@opscrew/connector-portainer";
 import {
   api,
@@ -476,7 +476,7 @@ export class McpSession {
     );
     const session = new McpSession(client, transport);
     transport.stderr?.on("data", (chunk: Buffer) => session.transcript.push(chunk.toString()));
-    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+    client.setRequestHandler("elicitation/create", async (request) => {
       const params = request.params as {
         message?: string;
         requestedSchema?: { properties?: Record<string, unknown> };
@@ -496,10 +496,13 @@ export class McpSession {
 
   /** Calls a tool (up to 30 minutes: an apply waits for Portainer). */
   async call(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
-    const result = await this.client.callTool({ name, arguments: args }, undefined, {
-      timeout: minutes(30),
-      maxTotalTimeout: minutes(30),
-    });
+    const result = await this.client.callTool(
+      { name, arguments: args },
+      {
+        timeout: minutes(30),
+        maxTotalTimeout: minutes(30),
+      },
+    );
     const content = Array.isArray(result.content) ? result.content : [];
     const text = content
       .map((item) => (item as { type?: string; text?: string }).text ?? "")

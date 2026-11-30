@@ -1,6 +1,6 @@
 import type { Readable, Writable } from "node:stream";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import type { McpServer } from "@modelcontextprotocol/server";
+import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio";
 import { NodeCommandRunner } from "@opscrew/core";
 import type { OpscrewMcpDeps } from "./deps";
 import { createOpscrewMcpServer } from "./server";
@@ -56,26 +56,38 @@ export async function startStdioServer(options: StdioServerOptions): Promise<Run
     }
   }
 
-  const server = createOpscrewMcpServer(deps);
-  const transport = new StdioServerTransport(
-    options.stdin ?? process.stdin,
-    options.stdout ?? process.stdout,
-  );
-  transport.onerror = (error) => log(`transport error: ${error.message}`);
-  await server.connect(transport);
-  log(`OpsCrew MCP server ${options.version} ready on stdio (project: ${deps.cwd}).`);
-
-  let closed = false;
-  return {
-    server,
-    async close() {
-      if (closed) return;
-      closed = true;
-      try {
-        await server.close();
-      } finally {
-        for (const undo of restore) undo();
-      }
-    },
-  };
+  try {
+    let server = createOpscrewMcpServer(deps);
+    let first = true;
+    const connection = serveStdio(
+      () => {
+        if (!first) server = createOpscrewMcpServer(deps);
+        first = false;
+        return server;
+      },
+      {
+        transport: new StdioServerTransport(
+          options.stdin ?? process.stdin,
+          options.stdout ?? process.stdout,
+        ),
+        onerror: (error) => log(`transport error: ${error.message}`),
+      },
+    );
+    log(`OpsCrew MCP server ${options.version} ready on stdio (project: ${deps.cwd}).`);
+    let closing: Promise<void> | undefined;
+    return {
+      get server() {
+        return server;
+      },
+      close() {
+        closing ??= connection.close().finally(() => {
+          for (const undo of restore) undo();
+        });
+        return closing;
+      },
+    };
+  } catch (error) {
+    for (const undo of restore) undo();
+    throw error;
+  }
 }

@@ -29,6 +29,8 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   managed-services targets (bundled inside `opscrew`, with the plugin contract/loader intact), 042
   GitLab + 043 Forgejo/Gitea + self-hosted Gitea add-on (#70/#71), and non-prod-first `design --env`.
 - **0.2.14** (the founder, 2026-11-28 — queued as GitHub issues `#63`, `#67`/`#69`, `#73`–`#85`):
+  - Upgrade the MCP server to the stable TypeScript SDK v2 for protocol revision `2026-07-28`,
+    with the existing stdio handshake for older clients ([#120](https://github.com/opscrew-hub/opscrew/issues/120)).
   - Remaining `035` first-wave providers: IONOS Cloud (`#63`) and UpCloud (`#67`/`#69`).
   - `037` second-wave providers: Vultr (`#73`), Akamai Cloud / Linode (`#74`), and Scaleway (`#75`).
   - Next provider task after this wave: make a new server provider available from its package

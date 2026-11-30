@@ -1,7 +1,8 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { summarizeFacts } from "@opscrew/agents";
 import { detectProjectDetails } from "@opscrew/detect";
 import type { ProjectFacts } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { projectDirInput, runTool } from "./shared";
 
@@ -51,7 +52,7 @@ export function registerDetectTool(server: McpServer, deps: ResolvedMcpDeps): vo
       title: "Detect the app's stack",
       description:
         "Detect the app's stack (frameworks, commands, port, environment variable names, services, Docker files, builder) and its deployment risks. Writes nothing. Next: opscrew_interview_questions.",
-      inputSchema: { ...projectDirInput },
+      inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     ({ projectDir }) =>

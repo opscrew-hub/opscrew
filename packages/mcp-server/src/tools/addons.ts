@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   ADDON_NAMES,
   type AddonResult,
@@ -16,7 +16,8 @@ import { exists, OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { CollectingReporter, type ResolvedMcpDeps } from "../deps";
-import { type CallExtra, dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
+import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import {
   appInput,
   appliedCloudflarePlan,
@@ -191,7 +192,7 @@ export function registerAddonTools(
       title: "Add-on status",
       description:
         "Show active add-ons (Beszel, Grafana Cloud, monitoring, Gitea), container state/memory, and how to open them. Read-only; no secrets.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment }) =>
@@ -209,13 +210,14 @@ export function registerAddonTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_addon_enable",
     {
       title: "Turn an add-on on",
       description:
         "Enable Beszel, Grafana Cloud, monitoring, or Gitea. Tokens come from env only. USER approves plans in a dialog; monitoring writes plan for `npx opscrew provision`.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
@@ -266,11 +268,11 @@ export function registerAddonTools(
         database: z.enum(["sqlite", "postgres"]).optional().describe("Gitea: sqlite or postgres."),
         webhookPath: z.string().optional().describe("Gitea: app webhook path."),
         ...skipOtherAppsCheckInput,
-      },
+      }),
       annotations: IDEMPOTENT_WRITE,
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, app, environment, addon, ...request }, extra: CallExtra) =>
+    ({ projectDir, app, environment, addon, ...request }, ctx: CallExtra) =>
       runTool(deps, "opscrew_addon_enable", projectDir, async (call) => {
         const given = Object.fromEntries(
           Object.entries(request).filter(([, value]) => value !== undefined),
@@ -284,8 +286,8 @@ export function registerAddonTools(
             data: changeData(result, []),
           };
         }
-        requireDialogs(server, `npx opscrew addon enable ${addon}`);
-        const handler = dialogHandler(server, deps, extra);
+        requireDialogs(ctx, `npx opscrew addon enable ${addon}`);
+        const handler = dialogHandler(deps, ctx);
         const { phase, plan, terminal } = await planOf(call, app, environment, {
           approvalHandler: handler,
         });
@@ -300,13 +302,14 @@ export function registerAddonTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_addon_disable",
     {
       title: "Turn an add-on off",
       description:
         "Remove an add-on from the app's server after the USER approves each plan in a dialog. Deleting Beszel's history is terminal-only (`npx opscrew addon disable beszel`); monitoring leaves the plan, for `npx opscrew provision`.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput, ...kindInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput, ...kindInput }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -315,7 +318,7 @@ export function registerAddonTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, app, environment, addon }, extra: CallExtra) =>
+    ({ projectDir, app, environment, addon }, ctx: CallExtra) =>
       runTool(deps, "opscrew_addon_disable", projectDir, async (call) => {
         if (addon === "monitoring") {
           const { phase, plan, terminal } = await planOf(call, app, environment);
@@ -325,8 +328,8 @@ export function registerAddonTools(
             data: changeData(result, []),
           };
         }
-        requireDialogs(server, `npx opscrew addon disable ${addon}`);
-        const handler = dialogHandler(server, deps, extra);
+        requireDialogs(ctx, `npx opscrew addon disable ${addon}`);
+        const handler = dialogHandler(deps, ctx);
         const { phase, plan, terminal } = await planOf(call, app, environment, {
           approvalHandler: handler,
         });

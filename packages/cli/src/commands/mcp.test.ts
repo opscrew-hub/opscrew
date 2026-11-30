@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/sdk/types.js";
 import type { CommandRunner } from "@opscrew/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
@@ -57,14 +56,15 @@ describe("opscrew mcp", () => {
       id: 1,
       method: "initialize",
       params: {
-        protocolVersion: LATEST_PROTOCOL_VERSION,
+        protocolVersion: "2025-11-25",
         capabilities: {},
         clientInfo: { name: "test", version: "0.0.0" },
       },
     });
     const init = (await out.waitFor(1)) as {
-      result: { serverInfo: { name: string; version: string } };
+      result: { protocolVersion: string; serverInfo: { name: string; version: string } };
     };
+    expect(init.result.protocolVersion).toBe("2025-11-25");
     expect(init.result.serverInfo).toMatchObject({ name: "opscrew", version: ctx.version });
     send({ jsonrpc: "2.0", method: "notifications/initialized" });
     send({ jsonrpc: "2.0", id: 2, method: "tools/list" });

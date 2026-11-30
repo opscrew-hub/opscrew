@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   applyCommand,
   BACKUPS_PLAN_SUFFIX,
@@ -52,8 +52,8 @@ import { CLOUD_CREDENTIALS } from "@opscrew/providers";
 import { DEEP_TOOL_NAME, type DeepToolResult } from "@opscrew/secops";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
 import {
-  type CallExtra,
   dialogHandler,
   type ElicitationApprovalHandler,
   REQUIRES_USER,
@@ -473,7 +473,7 @@ export function registerDeployTools(
       title: "Preview the deployment files",
       description:
         "Preview the files OpsCrew generates from opscrew/plan.yaml, each new, changed or unchanged; writes nothing in the repository (it may create the deploy key in the OpsCrew home). Next: opscrew_plan.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment }) =>
@@ -512,7 +512,7 @@ export function registerDeployTools(
     {
       title: "Plan the infrastructure",
       description: `Write the generated files and make each plan the deployment needs, with its hash, changes, monthly cost and policy results. Never applies: show the plans to the user, then call opscrew_apply with the hashes. Needs the provider's credentials (${CLOUD_CREDENTIALS}; PORTAINER_API_KEY for Portainer) and GitHub access in the server's environment.`,
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
@@ -527,7 +527,7 @@ export function registerDeployTools(
         replaceTokens: REPLACE_TOKENS_INPUT,
         pagesVerification: PAGES_VERIFICATION_INPUT,
         ...skipOtherAppsCheckInput,
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -806,13 +806,14 @@ export function registerDeployTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_apply",
     {
       title: "Apply an approved plan",
       description:
         "Pass the hashes and choices from opscrew_plan. The user approves each plan in a dialog. Deployment opens a PR. For hosting or missing OPSCREW_APP_ENV_FILE, finish with `npx opscrew provision`.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
@@ -846,7 +847,7 @@ export function registerDeployTools(
             "First recovery copy: the new age key's path outside the repo, chosen by the user.",
           ),
         ...skipOtherAppsCheckInput,
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -877,7 +878,7 @@ export function registerDeployTools(
         keyOut,
         skipOtherAppsCheck,
       },
-      extra: CallExtra,
+      ctx: CallExtra,
     ) =>
       runTool(deps, "opscrew_apply", projectDir, async (call) => {
         const runnerHashes = (runnerHostPlanHashes ?? []).map((value) => value.toLowerCase());
@@ -911,8 +912,8 @@ export function registerDeployTools(
             );
           const hash = postgresRebuildPlanHash.toLowerCase();
           const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
-          requireDialogs(server, `opscrew provision${flag}`);
-          const dialogs = dialogHandler(server, deps, extra);
+          requireDialogs(ctx, `opscrew provision${flag}`);
+          const dialogs = dialogHandler(deps, ctx);
           const phase = await call.phaseDeps({
             app: appKey,
             environment: name,
@@ -1018,8 +1019,8 @@ export function registerDeployTools(
           ...(publicImage === undefined ? {} : { publicImage }),
           ...(replaceTokens === undefined ? {} : { replaceTokens }),
         })}${skipOtherAppsFlag(skipOtherAppsCheck)}`;
-        requireDialogs(server, terminal);
-        const handler = dialogHandler(server, deps, extra);
+        requireDialogs(ctx, terminal);
+        const handler = dialogHandler(deps, ctx);
         const gate = new CloudflarePlanGate(
           handler,
           cloudflareHash,
@@ -1250,7 +1251,7 @@ export function registerDeployTools(
       title: "Security check of the deployment",
       description:
         "Re-scan, re-check policies, check the server's hardening (in Portainer, the app's stack) and probe its ports from outside; deep adds Lynis, ssh-audit and testssl.sh. Writes opscrew/SECURITY_REPORT.md; changes nothing.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
@@ -1259,7 +1260,7 @@ export function registerDeployTools(
           .boolean()
           .optional()
           .describe("Also run Lynis, ssh-audit and testssl.sh; only when the user asks."),
-      },
+      }),
       annotations: IDEMPOTENT_WRITE,
     },
     ({ projectDir, app, environment, offline, deep }) =>
@@ -1314,7 +1315,7 @@ export function registerDeployTools(
       title: "Verify the live deployment",
       description:
         "Check the live deployment from outside (DNS, HTTPS, redirect, health, headers, no .env or .git served, origin hidden, last deploy run) and write opscrew/RUNBOOK.md. Run it after the deploy pull request is merged.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
@@ -1322,7 +1323,7 @@ export function registerDeployTools(
           .string()
           .optional()
           .describe("Portainer behind the user's own proxy only: the app's address there."),
-      },
+      }),
       annotations: IDEMPOTENT_WRITE,
     },
     ({ projectDir, app, environment, url }) =>

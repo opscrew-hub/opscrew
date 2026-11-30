@@ -1,9 +1,10 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { addApp, listApps, removeApp } from "@opscrew/agents";
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
-import { type CallExtra, dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
+import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import { projectDirInput, runTool, toolApp } from "./shared";
 
 const KEY_INPUT = z.string().min(1).describe("App key, e.g. docs (lower-case letters, digits, -).");
@@ -20,7 +21,7 @@ export function registerAppTools(server: McpServer, deps: ResolvedMcpDeps): void
       title: "List the repository's apps",
       description:
         "List the repository's apps: the first (app .) and each further app with its key, folder and whether it is deployed. Pass a key as app to the other tools. Writes nothing.",
-      inputSchema: { ...projectDirInput },
+      inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     ({ projectDir }) =>
@@ -40,11 +41,11 @@ export function registerAppTools(server: McpServer, deps: ResolvedMcpDeps): void
       title: "Add an app of the repository",
       description:
         "Add a further app in its own folder of the repository (checks the folder and that its names are free) and write opscrew/apps/<key>/app.yaml. Next: the planning tools with app set to its key.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         key: KEY_INPUT,
         dir: z.string().min(1).describe("Its folder, e.g. sites/docs."),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -62,13 +63,14 @@ export function registerAppTools(server: McpServer, deps: ResolvedMcpDeps): void
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_app_remove",
     {
       title: "Remove an app of the repository",
       description:
         "Remove a further app's OpsCrew files and local data; its folder stays. Refused while deployed (`npx opscrew destroy --app <key>` first) and for the first app. Only when the user asks; they type its key in a dialog.",
-      inputSchema: { ...projectDirInput, key: KEY_INPUT },
+      inputSchema: z.object({ ...projectDirInput, key: KEY_INPUT }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -77,12 +79,12 @@ export function registerAppTools(server: McpServer, deps: ResolvedMcpDeps): void
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, key }, extra: CallExtra) =>
+    ({ projectDir, key }, ctx: CallExtra) =>
       runTool(deps, "opscrew_app_remove", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, key);
-        requireDialogs(server, `npx opscrew app remove ${key.trim()}`);
+        requireDialogs(ctx, `npx opscrew app remove ${key.trim()}`);
         const phase = await call.phaseDeps({
-          approvalHandler: dialogHandler(server, deps, extra),
+          approvalHandler: dialogHandler(deps, ctx),
           app: appKey,
         });
         // removeApp refuses the first app, a deployed one and one whose GitHub Pages verification

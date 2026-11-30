@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   addEnvironment,
   appFlag,
@@ -18,7 +18,8 @@ import { formatMoney, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
-import { type CallExtra, dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
+import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import {
   andApp,
   appInput,
@@ -56,7 +57,7 @@ export function registerEnvironmentTools(
       title: "List the app's environments",
       description:
         "List the app's environments: where each runs, how it gets new versions, where its deploy job runs and whether it is deployed. Writes nothing.",
-      inputSchema: { ...projectDirInput, ...appInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     ({ projectDir, app }) =>
@@ -83,7 +84,7 @@ export function registerEnvironmentTools(
       title: "Add an environment",
       description:
         "Add an environment beside prod (staging, dev, …) from the user's answers that differ from prod's, and design it with its cost; offer promotion first when a branch is named like it. Next: `npx opscrew provision --env <name>` or opscrew_plan with environment.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         name: NAME_INPUT,
@@ -97,7 +98,7 @@ export function registerEnvironmentTools(
           .string()
           .optional()
           .describe("The user's design option (default the recommended)."),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -144,7 +145,7 @@ export function registerEnvironmentTools(
       title: "Change how an environment gets new versions",
       description:
         "Change an environment's deploy source (main or another environment, never a cycle), branch, runner and build place. It reaches GitHub with the next provision.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         name: NAME_INPUT,
@@ -164,7 +165,7 @@ export function registerEnvironmentTools(
           .enum(["github", "runner"])
           .optional()
           .describe("With runner: where the image is built."),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -248,13 +249,14 @@ export function registerEnvironmentTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_env_remove",
     {
       title: "Remove an environment",
       description:
         "Remove an environment's files and local data. Refused while deployed (`npx opscrew destroy --env <name>` first), while another is promoted from it, and for prod. Only when the user asks; they type its name in a dialog.",
-      inputSchema: { ...projectDirInput, ...appInput, name: NAME_INPUT },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, name: NAME_INPUT }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -263,15 +265,15 @@ export function registerEnvironmentTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, app, name }, extra: CallExtra) =>
+    ({ projectDir, app, name }, ctx: CallExtra) =>
       runTool(deps, "opscrew_env_remove", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         requireDialogs(
-          server,
+          ctx,
           `npx opscrew env remove ${name}${await appFlag(call.projectDir, appKey)}`,
         );
         const phase = await call.phaseDeps({
-          approvalHandler: dialogHandler(server, deps, extra),
+          approvalHandler: dialogHandler(deps, ctx),
           app: appKey,
           environment: name,
         });
@@ -301,13 +303,14 @@ export function registerEnvironmentTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_promote",
     {
       title: "Promote an image to an environment",
       description:
         "Deploy to a promoted environment exactly the image or build its source runs; the USER approves it in a dialog. To undo a release, the user runs `npx opscrew rollback` in their terminal instead.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         to: NAME_INPUT.describe("Target environment, e.g. prod."),
@@ -326,7 +329,7 @@ export function registerEnvironmentTools(
           .describe(
             "Only after a refused rollback, once the user confirmed: the secret names listed.",
           ),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -335,15 +338,15 @@ export function registerEnvironmentTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, app, to, digest, version, allowOldSecrets }, extra: CallExtra) =>
+    ({ projectDir, app, to, digest, version, allowOldSecrets }, ctx: CallExtra) =>
       runTool(deps, "opscrew_promote", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const flag = await appFlag(call.projectDir, appKey);
         requireDialogs(
-          server,
+          ctx,
           `npx opscrew promote${flag} --to ${to}${digest === undefined ? "" : ` --digest ${digest}`}${version === undefined ? "" : ` --version ${version}`}${allowOldSecrets === undefined ? "" : ` --allow-old-secrets ${allowOldSecrets.join(",")}`}`,
         );
-        const dialogs = dialogHandler(server, deps, extra);
+        const dialogs = dialogHandler(deps, ctx);
         // The hash the user's dialog shows, for the result.
         let hash: string | undefined;
         const approvals: ApprovalHandler = {

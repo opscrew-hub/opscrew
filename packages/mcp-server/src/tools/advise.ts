@@ -1,6 +1,7 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { type RunAdviseOptions, renderAdviceReport, runAdvise } from "@opscrew/agents";
 import { readArtifact } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { appInput, environmentInput, projectDirInput, runTool, toolEnvironment } from "./shared";
 
@@ -22,7 +23,7 @@ export function registerAdviseTool(
       title: "Advise",
       description:
         "Propose changes to a deployed environment, most urgent first (size, cost, backups, updates, alerts, expiring tokens), with reasons and prices. Read-only. Applying is a terminal command only: `npx opscrew advise --apply <id>`.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment }) =>

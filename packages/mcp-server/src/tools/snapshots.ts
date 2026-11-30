@@ -1,6 +1,7 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { listSnapshots, type SnapshotServices, snapshotListLines } from "@opscrew/agents";
 import { readArtifact } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { refuseUnconfirmedOwnServer } from "./elicitation";
 import { appInput, environmentInput, projectDirInput, runTool, toolEnvironment } from "./shared";
@@ -23,7 +24,7 @@ export function registerSnapshotsTool(
       title: "List the snapshots",
       description:
         "List an environment's data snapshots, newest first, with kind, time, version, size, services, place and off-server copy. Read-only. Taking, restoring (`npx opscrew restore <id>`), deleting and scheduling snapshots stay in the user's terminal (`npx opscrew snapshot …`) because they ask for approval.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment }) =>

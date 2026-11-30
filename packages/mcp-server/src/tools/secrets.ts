@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   COPY_PATH,
   type ProvisionServices,
@@ -17,7 +17,8 @@ import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
-import { type CallExtra, dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
+import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import {
   appInput,
   environmentInput,
@@ -56,7 +57,7 @@ export function registerSecretsTools(
     {
       title: "Recovery copy status",
       description: `Show the encrypted recovery copy of OpsCrew's local files (${COPY_PATH}): last update, how many keys open it, whether it is behind, and its folder copy. Writes nothing.`,
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     ({ projectDir, app, environment }) =>
@@ -73,7 +74,7 @@ export function registerSecretsTools(
       title: "Restore from the recovery copy",
       description:
         "Rebuild OpsCrew's local files from the encrypted recovery copy with the age key file the user names. On a conflict nothing is written: ask the user which side to keep, then call again with onConflict.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
@@ -89,7 +90,7 @@ export function registerSecretsTools(
           .enum(["use-copy", "keep-local"])
           .optional()
           .describe("Only after the user chose which side to keep."),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -134,13 +135,14 @@ export function registerSecretsTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_secrets_rotate",
     {
       title: "New key for the recovery copy",
       description:
         "Make a new age key for the recovery copy, write it once to keyOut, re-encrypt the copy and propose it in a pull request, each step approved by the user in a dialog.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
@@ -153,7 +155,7 @@ export function registerSecretsTools(
           .nullable()
           .optional()
           .describe("Backup public key (age1…) to use instead; null drops it; omit to keep it."),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -162,13 +164,13 @@ export function registerSecretsTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, app, environment, keyOut, backup }, extra: CallExtra) =>
+    ({ projectDir, app, environment, keyOut, backup }, ctx: CallExtra) =>
       runTool(deps, "opscrew_secrets_rotate", projectDir, async (call) => {
         const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
         const file = fullPath(keyOut, "keyOut");
-        requireDialogs(server, `npx opscrew rotate recovery-key${flag} --key-out ${file}`);
+        requireDialogs(ctx, `npx opscrew rotate recovery-key${flag} --key-out ${file}`);
         const phase = await call.phaseDeps({
-          approvalHandler: dialogHandler(server, deps, extra),
+          approvalHandler: dialogHandler(deps, ctx),
           app: appKey,
           environment: name,
         });
@@ -203,12 +205,12 @@ export function registerSecretsTools(
       title: "Folder for the recovery copy",
       description:
         "Set a folder outside the repository, chosen by the user, that also gets the recovery copy on each change, or null to stop. This computer's setting.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
         folder: z.string().min(1).nullable().describe("Full folder path, or null to stop."),
-      },
+      }),
       annotations: IDEMPOTENT_WRITE,
     },
     ({ projectDir, app, environment, folder }) =>

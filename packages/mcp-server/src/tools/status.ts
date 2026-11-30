@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   buildStatusLines,
   type ComponentStatusOptions,
@@ -25,6 +25,7 @@ import {
   webServers,
   workerServers,
 } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { refuseUnconfirmedOwnServer } from "./elicitation";
 import {
@@ -192,7 +193,7 @@ export function registerStatusTool(
       title: "OpsCrew status",
       description:
         "Show where the project stands (phases, files, settings, component states and figures, versions, snapshots, alerts, certificates, network, moves) and the next step. Read-only. Rollbacks, VPN devices and moves stay in the user's terminal: `npx opscrew rollback`, `npx opscrew vpn add|grant`, `npx opscrew retarget`.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment }) =>

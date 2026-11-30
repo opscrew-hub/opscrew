@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   type PhaseDeps,
   type ProvisionServices,
@@ -8,13 +8,10 @@ import {
 } from "@opscrew/agents";
 import { resolveProjectPaths } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
+import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
-import {
-  type CallExtra,
-  clientSupportsElicitation,
-  dialogHandler,
-  hostKeyNeedsTerminal,
-} from "./elicitation";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
+import { dialogHandler, hostKeyNeedsTerminal } from "./elicitation";
 import {
   appInput,
   environmentInput,
@@ -37,7 +34,6 @@ export interface DriftToolOptions {
  * gets the plain, non-interactive deps. `app` is a further app's key (`undefined`: the first app).
  */
 async function driftPhaseDeps(
-  server: McpServer,
   deps: ResolvedMcpDeps,
   call: ToolCall,
   extra: CallExtra,
@@ -51,10 +47,9 @@ async function driftPhaseDeps(
   if (recorded === undefined || recorded.hostKey !== undefined) {
     return call.phaseDeps({ app, environment });
   }
-  if (!clientSupportsElicitation(server))
-    throw hostKeyNeedsTerminal("drift", "Nothing was checked.");
+  if (!extra.supportsForms) throw hostKeyNeedsTerminal("drift", "Nothing was checked.");
   const phase = await call.phaseDeps({
-    approvalHandler: dialogHandler(server, deps, extra),
+    approvalHandler: dialogHandler(deps, extra),
     app,
     environment,
   });
@@ -76,19 +71,20 @@ export function registerDriftTool(
   options: DriftToolOptions = {},
 ): void {
   const services = options.services === undefined ? {} : { services: options.services };
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_drift",
     {
       title: "Infrastructure drift",
       description:
         "Check whether the deployment still matches opscrew/plan.yaml (cloud and Cloudflare resources, unapplied changes, generated files, the server or Portainer setup). Read-only; the user undoes drift with `npx opscrew provision`.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment }, extra: CallExtra) =>
+    ({ projectDir, app, environment }, ctx: CallExtra) =>
       runTool(deps, "opscrew_drift", projectDir, async (call) => {
         const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
-        const phase = await driftPhaseDeps(server, deps, call, extra, appKey, name);
+        const phase = await driftPhaseDeps(deps, call, ctx, appKey, name);
         const report = await runDrift(phase, services);
         const plan = await readArtifact("plan", phase.paths.files.plan);
         return {

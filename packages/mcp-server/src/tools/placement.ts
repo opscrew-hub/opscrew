@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { placementEstimate, resolveCatalog } from "@opscrew/agents";
 import type { ComputeCatalog } from "@opscrew/contracts";
 import { formatMoney, OpsCrewError } from "@opscrew/core";
@@ -31,7 +31,7 @@ export function registerPlacementTool(
       title: "Estimate a service on a server of its own",
       description:
         "Estimate the monthly cost and per-query delay of giving one of the app's services its own server. Writes nothing; to place it, the user sets `server` on the service in opscrew/plan.yaml, then opscrew_select_design.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
@@ -49,7 +49,7 @@ export function registerPlacementTool(
           .min(1)
           .optional()
           .describe("Cloud server type; default the smallest that fits."),
-      },
+      }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment, service, provider, location, serverType }) =>

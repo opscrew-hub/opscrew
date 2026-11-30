@@ -13,7 +13,7 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/server": "^2.4.0",
     "@opscrew/agents": "workspace:*",
     "@opscrew/contracts": "workspace:*",
     "@opscrew/core": "workspace:*",
@@ -23,5 +23,8 @@
     "@opscrew/providers": "workspace:*",
     "@opscrew/secops": "workspace:*",
     "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0"
   }
 }

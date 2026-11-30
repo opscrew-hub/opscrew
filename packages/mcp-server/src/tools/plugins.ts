@@ -1,9 +1,10 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   bundledManagedProvider,
   listInstalledPlugins,
   OFFICIAL_PROVIDER_PLUGINS,
 } from "@opscrew/core";
+import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
 import { projectDirInput, runTool } from "./shared";
 
@@ -18,7 +19,7 @@ export function registerPluginsTool(server: McpServer, deps: ResolvedMcpDeps): v
       title: "List cloud provider plugins",
       description:
         "List official managed-cloud provider plugins (AWS, Azure, GCP) and install/bundled status.",
-      inputSchema: { ...projectDirInput },
+      inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     ({ projectDir }) =>

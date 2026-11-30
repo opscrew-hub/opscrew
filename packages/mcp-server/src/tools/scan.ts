@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { runScanPhase } from "@opscrew/agents";
 import { toPosixRelative } from "@opscrew/core";
 import { renderScanSummary } from "@opscrew/secops";
@@ -21,7 +21,7 @@ export function registerScanTool(server: McpServer, deps: ResolvedMcpDeps): void
       title: "Security scan",
       description:
         "Scan the repository for security problems (leaked keys, exposed data access, risky settings, vulnerable dependencies); writes opscrew/SECURITY_SCAN.md and returns the counts and the worst findings, masked.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         offline: z
           .boolean()
@@ -33,7 +33,7 @@ export function registerScanTool(server: McpServer, deps: ResolvedMcpDeps): void
           .max(100)
           .optional()
           .describe("How many findings to return (default 10)."),
-      },
+      }),
       annotations: IDEMPOTENT_WRITE,
     },
     ({ projectDir, offline, top }) =>

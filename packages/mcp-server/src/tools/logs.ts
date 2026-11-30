@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { type LogLine, type LogServices, lineText, readLogs } from "@opscrew/agents";
 import { readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -56,7 +56,7 @@ export function registerLogsTool(
     {
       title: "OpsCrew logs",
       description: `Read the app's latest log lines where it runs, secrets masked, at most ${MAX_LOG_LINES}. Call opscrew_status first, then read the failing part with a short since; failed: true reads the lines kept of a new version that failed its checks.`,
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
@@ -80,7 +80,7 @@ export function registerLogsTool(
           .boolean()
           .optional()
           .describe("Lines kept of the last version that failed its checks; not with since."),
-      },
+      }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment, service, since, tail, failed }) =>

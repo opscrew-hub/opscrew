@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { type OpscrewMcpDeps, resolveMcpDeps } from "./deps";
 import { CLOUD_IDS } from "./providers";
 import { registerAddonTools } from "./tools/addons";
@@ -8,6 +8,7 @@ import { registerCredentialsTool } from "./tools/credentials";
 import { registerDeployTools } from "./tools/deploy";
 import { registerDesignTools } from "./tools/design";
 import { registerDetectTool } from "./tools/detect";
+import { closeDialogs, verifyDialogState } from "./tools/dialog-tool";
 import { registerDomainCheckTool } from "./tools/domain";
 import { registerDriftTool } from "./tools/drift";
 import { registerEnvironmentTools } from "./tools/environments";
@@ -55,10 +56,15 @@ const INSTRUCTIONS = [
  */
 export function createOpscrewMcpServer(deps: OpscrewMcpDeps): McpServer {
   const resolved = resolveMcpDeps(deps);
-  const server = new McpServer(
+  const server: McpServer = new McpServer(
     { name: "opscrew", title: "OpsCrew", version: deps.version },
-    { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
+    {
+      capabilities: { tools: {} },
+      instructions: INSTRUCTIONS,
+      requestState: { verify: (token) => verifyDialogState(server, token) },
+    },
   );
+  server.server.onclose = () => closeDialogs(server);
   registerScanTool(server, resolved);
   registerDetectTool(server, resolved);
   registerInterviewTools(server, resolved);

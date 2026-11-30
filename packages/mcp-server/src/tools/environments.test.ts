@@ -1,14 +1,9 @@
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import {
-  type CallToolResult,
-  ElicitRequestSchema,
-  type ElicitResult,
-} from "@modelcontextprotocol/sdk/types.js";
+import { Client } from "@modelcontextprotocol/client";
+import type { CallToolResult, ElicitResult } from "@modelcontextprotocol/server";
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { type DriftReport, type PromoteGitHubApi, recordOwnServer } from "@opscrew/agents";
 import { createProject, forbiddenFetch, projectRunner, testPlan } from "@opscrew/agents/testing";
 import { exists, resolveProjectPaths, sha256Hex } from "@opscrew/core";
@@ -184,7 +179,7 @@ async function connect(options: { dialogs?: boolean; typed?: string } = {}) {
   const elicited: string[] = [];
   if (options.dialogs !== undefined) {
     const approve = options.dialogs;
-    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+    client.setRequestHandler("elicitation/create", async (request) => {
       elicited.push(String(request.params.message));
       const answer: ElicitResult = approve
         ? {

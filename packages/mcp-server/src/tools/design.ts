@@ -1,4 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { McpServer } from "@modelcontextprotocol/server";
 import {
   appDetectOptions,
   type DesignPreview,
@@ -31,12 +31,8 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import { CollectingReporter, type ResolvedMcpDeps } from "../deps";
-import {
-  type CallExtra,
-  clientSupportsElicitation,
-  dialogHandler,
-  hostKeyNeedsTerminal,
-} from "./elicitation";
+import { type CallExtra, registerDialogTool } from "./dialog-tool";
+import { dialogHandler, hostKeyNeedsTerminal } from "./elicitation";
 import {
   andApp,
   appInput,
@@ -96,12 +92,11 @@ export interface DesignToolOptions {
  * server on the first connection. The model never approves it.
  */
 function designApprovals(
-  server: McpServer,
   deps: ResolvedMcpDeps,
   extra: CallExtra,
 ): { approvalHandler?: ApprovalHandler } {
-  if (!clientSupportsElicitation(server)) return {};
-  return { approvalHandler: dialogHandler(server, deps, extra) };
+  if (!extra.supportsForms) return {};
+  return { approvalHandler: dialogHandler(deps, extra) };
 }
 
 /**
@@ -111,7 +106,7 @@ function designApprovals(
  * command instead. `undefined` for the other providers.
  */
 async function ownServerInput(
-  server: McpServer,
+  extra: CallExtra,
   phase: PhaseDeps,
   options: DesignToolOptions,
 ): Promise<OwnServerDesignInput | undefined> {
@@ -119,7 +114,7 @@ async function ownServerInput(
   if (requirements.provider !== "own") return undefined;
   const recorded = await readOwnServer(phase.paths).catch(() => undefined);
   const pinned = recorded?.hostKey !== undefined;
-  if (recorded !== undefined && !pinned && !clientSupportsElicitation(server)) {
+  if (recorded !== undefined && !pinned && !extra.supportsForms) {
     throw hostKeyNeedsTerminal("design", "Nothing was changed.");
   }
   // Only the first connection asks (a dialog for the user); a pinned key is checked silently.
@@ -274,28 +269,29 @@ export function registerDesignTools(
   deps: ResolvedMcpDeps,
   options: DesignToolOptions = {},
 ): void {
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_design_options",
     {
       title: "Deployment options",
       description:
         "Offer 2–3 deployment options for the saved requirements, each with monthly cost, budget fit and trade-offs, one recommended; for an own server, Portainer, hosting account or static-site host, that one target or why it doesn't fit. Writes nothing. Next: opscrew_select_design.",
-      inputSchema: { ...projectDirInput, ...appInput, ...environmentInput },
+      inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment }, extra: CallExtra) =>
+    ({ projectDir, app, environment }, ctx: CallExtra) =>
       runTool(deps, "opscrew_design_options", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment, {
           allowNew: true,
         });
         const phase = await call.phaseDeps({
-          ...designApprovals(server, deps, extra),
+          ...designApprovals(deps, ctx),
           app: appKey,
           environment: name,
         });
         await requireRequirements(phase);
         const hasArchitecture = await checkArchitecture(phase);
-        const ownServer = await ownServerInput(server, phase, options);
+        const ownServer = await ownServerInput(ctx, phase, options);
         const result = await previewDesign(deps, phase, hasArchitecture, ownServer);
         for (const warning of result.warnings) call.reporter.warn(warning);
         const recommended = result.options.find((o) => o.recommended);
@@ -401,27 +397,28 @@ export function registerDesignTools(
       }),
   );
 
-  server.registerTool(
+  registerDialogTool(
+    server,
     "opscrew_select_design",
     {
       title: "Choose a deployment option",
       description:
         "Write opscrew/plan.yaml for the option the user chose, with the code changes the app needs first and its build, deploy and supply-chain settings; settings the user edited are kept. Creates no infrastructure.",
-      inputSchema: {
+      inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         ...environmentInput,
         optionId: z.string().min(1).describe("An option id from opscrew_design_options."),
-      },
+      }),
       annotations: IDEMPOTENT_WRITE,
     },
-    ({ projectDir, app, environment, optionId }, extra: CallExtra) =>
+    ({ projectDir, app, environment, optionId }, ctx: CallExtra) =>
       runTool(deps, "opscrew_select_design", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment, {
           allowNew: true,
         });
         const phase = await call.phaseDeps({
-          ...designApprovals(server, deps, extra),
+          ...designApprovals(deps, ctx),
           app: appKey,
           environment: name,
         });
@@ -434,7 +431,7 @@ export function registerDesignTools(
             `Wrote ${toPosixRelative(phase.paths.root, phase.paths.files.architecture)} from deterministic detection.`,
           );
         }
-        const ownServer = await ownServerInput(server, phase, options);
+        const ownServer = await ownServerInput(ctx, phase, options);
         let result: DesignResult;
         try {
           result = await runDesign(phase, {

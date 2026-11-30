@@ -2,15 +2,13 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import {
-  type CallToolResult,
-  type ElicitRequestFormParams,
-  ElicitRequestSchema,
-  type ElicitResult,
-} from "@modelcontextprotocol/sdk/types.js";
+import { Client } from "@modelcontextprotocol/client";
+import type {
+  CallToolResult,
+  ElicitRequestFormParams,
+  ElicitResult,
+} from "@modelcontextprotocol/server";
+import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import { MONITORING_STATUS_COMMAND, recordServerAddress } from "@opscrew/agents";
 import {
   euCatalog,
@@ -160,7 +158,7 @@ async function connect(
   );
   const elicited: ElicitRequestFormParams[] = [];
   if (dialogs) {
-    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+    client.setRequestHandler("elicitation/create", async (request) => {
       const params = request.params as ElicitRequestFormParams;
       elicited.push(params);
       return approveAll(params);

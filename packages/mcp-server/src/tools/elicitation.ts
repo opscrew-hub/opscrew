@@ -1,5 +1,4 @@
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ElicitRequestFormParams } from "@modelcontextprotocol/sdk/types.js";
+import type { ElicitRequestFormParams, ElicitResult } from "@modelcontextprotocol/server";
 import { approvalRequestLines, readOwnServer } from "@opscrew/agents";
 import type {
   ApprovalDecision,
@@ -19,34 +18,18 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
-
-/** How long OpsCrew waits for the user to answer one dialog. */
-export const ELICITATION_TIMEOUT_MS = 30 * 60_000;
+import type { CallExtra } from "./dialog-tool";
 
 /** `_meta` that makes Claude Code ask for permission on every call, even in auto modes. */
 export const REQUIRES_USER = { "anthropic/requiresUserInteraction": true } as const;
-
-/** Per-call context the SDK passes to a tool callback (what the dialogs use). */
-export interface CallExtra {
-  requestId?: string | number;
-  signal?: AbortSignal;
-}
-
-/** True when the connected client declared form-mode MCP elicitation. */
-export function clientSupportsElicitation(server: McpServer): boolean {
-  const elicitation = server.server.getClientCapabilities()?.elicitation;
-  if (elicitation === undefined) return false;
-  // An empty capability object means form mode (backwards compatibility).
-  return elicitation.form !== undefined || elicitation.url === undefined;
-}
 
 /**
  * Stops a change before anything runs (for some callers before any plan exists) when the client
  * cannot show the approval dialog: through MCP only the user approves, in a dialog, never the
  * model. `terminal` is the command to run instead.
  */
-export function requireDialogs(server: McpServer, terminal: string): void {
-  if (clientSupportsElicitation(server)) return;
+export function requireDialogs(dialog: CallExtra, terminal: string): void {
+  if (dialog.supportsForms) return;
   throw new OpsCrewError(
     "APPROVAL_REFUSED",
     "This MCP client cannot show OpsCrew's approval dialog (MCP elicitation), so OpsCrew changes nothing. Nothing was changed.",
@@ -87,15 +70,6 @@ export async function refuseUnconfirmedOwnServer(
   }
 }
 
-/** The options of one dialog: the timeout, and the tool call it belongs to (with its abort signal). */
-export function elicitOptions(extra: CallExtra | undefined) {
-  return {
-    timeout: ELICITATION_TIMEOUT_MS,
-    ...(extra?.requestId !== undefined ? { relatedRequestId: extra.requestId } : {}),
-    ...(extra?.signal !== undefined ? { signal: extra.signal } : {}),
-  };
-}
-
 const ElicitedAnswer = z.object({
   approve: z.boolean().optional(),
   confirmation: z.string().optional(),
@@ -123,16 +97,15 @@ export class ElicitationApprovalHandler implements ApprovalHandler {
   readonly decisions: { kind: ApprovalKind; approved: boolean }[] = [];
 
   constructor(
-    private readonly server: McpServer,
+    private readonly dialog: CallExtra,
     private readonly options: {
       clock: Clock;
       redact: (text: string) => string;
-      extra?: CallExtra;
     },
   ) {}
 
   private approver(): string {
-    const client = this.server.server.getClientVersion()?.name;
+    const client = this.dialog.clientName;
     return `user via ${client ?? "MCP client"} (elicitation)`;
   }
 
@@ -167,12 +140,13 @@ export class ElicitationApprovalHandler implements ApprovalHandler {
             },
       required: [phrase === undefined ? "approve" : "confirmation"],
     };
-    let result: Awaited<ReturnType<McpServer["server"]["elicitInput"]>>;
+    let result: ElicitResult;
     try {
-      result = await this.server.server.elicitInput(
-        { mode: "form", message: this.options.redact(approvalMessage(request)), requestedSchema },
-        elicitOptions(this.options.extra),
-      );
+      result = await this.dialog.elicit({
+        mode: "form",
+        message: this.options.redact(approvalMessage(request)),
+        requestedSchema,
+      });
     } catch {
       return decide(false, {
         reason: "the approval dialog could not be shown or was not answered",
@@ -199,13 +173,11 @@ export class ElicitationApprovalHandler implements ApprovalHandler {
 
 /** The approval handler of a tool call: every request becomes a dialog for the user. */
 export function dialogHandler(
-  server: McpServer,
   deps: Pick<ResolvedMcpDeps, "clock" | "redactor">,
   extra: CallExtra,
 ): ElicitationApprovalHandler {
-  return new ElicitationApprovalHandler(server, {
+  return new ElicitationApprovalHandler(extra, {
     clock: deps.clock,
     redact: deps.redactor.redact,
-    extra,
   });
 }
