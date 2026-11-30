@@ -297,6 +297,7 @@ describe("the PostgreSQL rebuild's plan (T4508)", () => {
       snapshot: HAS_DATA,
       rebuild: context,
     });
+    expect(rebuild?.summary).toMatchObject({ phase: "rehearsal", minutes: 11 });
     expect(rebuild?.hash).toMatch(/^[0-9a-f]{64}$/);
     const shown = context.reporter.text();
     const paths = rebuildPaths(plan, { name: "db" });
@@ -753,6 +754,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       };
       const show = () => runProvision(s.deps, { services, planOnly: true });
       const stage = await show();
+      expect(stage.postgresRebuildSummary?.phase).toBe("staging");
       expect(stage.postgresRebuildPlanHash).toMatch(/^[a-f0-9]{64}$/);
       if (mode === "concurrent rotation") {
         const real = github.createRepoVariableIfAbsent.bind(github);
@@ -824,6 +826,10 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       }
       const go = await show();
       expect(go.postgresCutover).toBe(true);
+      expect(go.postgresRebuildSummary).toMatchObject({
+        phase: "cutover",
+        minutes: expect.any(Number),
+      });
       activation = go.postgresRebuildPlanHash ?? "";
       expect(activation).not.toBe(stage.postgresRebuildPlanHash);
       await expect(runProvision(s.deps, { services })).rejects.toThrow("terminal state");
@@ -844,6 +850,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with a PostgreSQL rebuild 
       });
       const reconciled = await show();
       expect(reconciled.postgresRebuildPlanHash).not.toBe(activation);
+      expect(reconciled.postgresRebuildSummary?.phase).toBe("recovery");
       afterRecovery = true;
       if (mode === "changed helper") {
         await expect(runProvision(s.deps, { services })).rejects.toThrow("remains fenced");

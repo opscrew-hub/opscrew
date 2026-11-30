@@ -42,6 +42,7 @@ import type { FirewallApis } from "../shared/firewalls";
 import type { ProviderBackupsApis } from "../shared/provider-backups";
 import type { OtherAppsServices } from "../shares/guard";
 import type { LoginsSnapshot } from "./postgres-logins";
+import type { PostgresRebuildSummary } from "./postgres-rebuild";
 import type { StorageKeyQuestion } from "./storage";
 
 /**
@@ -300,6 +301,8 @@ export interface OwnServerServices {
 export interface ProvisionOptions {
   /** A plugin apply may select one maintenance hash, or exclude maintenance from an ordinary apply. */
   postgresRebuildHash?: string | false;
+  /** Signals the start of private database diagnostics to callers that return reporter output. */
+  onPostgresRebuild?: () => void;
   cancelPostgresRebuild?: boolean;
   /** Plan and print the plan hash; do not apply. */
   planOnly?: boolean;
@@ -377,8 +380,8 @@ export interface ProvisionResult {
    * applies no such plan.
    */
   postgresRebuildPlanHash?: string;
-  /** The same plan, estimates and alternatives shown in the terminal. */
-  postgresRebuildDetails?: string[];
+  /** Model-facing effects and duration, without host or database identifiers. */
+  postgresRebuildSummary?: PostgresRebuildSummary;
   /** Verified archive checksum for an approved, isolated rehearsal. */
   postgresRebuildArchive?: string;
   postgresReleaseStaged?: boolean;

@@ -18,6 +18,22 @@ import type { ProvisionServices } from "./types";
 
 const refuse = (text: string) => new OpsCrewError("PHASE_PRECONDITION", text);
 
+/** Only these journal outcomes are safe to surface outside the operator's terminal. */
+const recoveryMessages = {
+  interrupted:
+    "The PostgreSQL maintenance run did not report a terminal state. Keep deploys paused and re-plan to resume from the durable journal.",
+  recovered:
+    "The original PostgreSQL and its writers were recovered before any target writes. Re-plan the next maintenance window with its new hash.",
+  fenced:
+    "The new database is live and remains fenced from the old one. Fetch the release branch, restore the approved runtime files in a forward commit if they changed, then re-plan to reconcile the pause.",
+} as const;
+
+export class PostgresRecoveryError extends OpsCrewError {
+  constructor(outcome: keyof typeof recoveryMessages) {
+    super("PHASE_PRECONDITION", recoveryMessages[outcome]);
+  }
+}
+
 /** Resume from the protected local approval record, including when the original is offline. */
 export async function activatePostgres(
   deps: PhaseDeps,
@@ -63,6 +79,10 @@ export async function activatePostgres(
       lines: [],
       estimates: [],
       alternatives: [],
+      summary: {
+        phase: "cutover",
+        text: "The database is already active and deployments have resumed. Finish clearing the maintenance checkpoint.",
+      },
       ...(planOnly ? {} : { activated: true }),
     };
   }
@@ -115,6 +135,19 @@ export async function activatePostgres(
     estimates: window.estimates,
     alternatives: ["Keep the current database online and retain the verified backups."],
     cutover: true,
+    summary:
+      pending.window || moved
+        ? {
+            phase: "recovery",
+            text: compatible
+              ? "Resume the approved database transition using its journal. The original can be recovered before the new database accepts writes. After that, recovery continues on the new database."
+              : "Recover the existing window using its reviewed release. Deployments stay paused until a forward commit restores the reviewed files.",
+          }
+        : {
+            phase: "cutover",
+            text: "Stop writers, preserve the original database, take a fresh backup and verify the restored data and permissions. The app is offline during the switch. Before the new database accepts writes, failure restores the original. After that, recovery preserves new writes on the new database.",
+            ...(window.estimatedMinutes === undefined ? {} : { minutes: window.estimatedMinutes }),
+          },
   };
   deps.reporter.info(
     [
@@ -165,15 +198,11 @@ export async function activatePostgres(
     reply.exitCode !== 0 ||
     ![`window ${window.hash} live`, `window ${window.hash} recovered`].includes(state)
   )
-    throw refuse(
-      `The PostgreSQL maintenance run did not report a terminal state. Keep deploys paused and rerun ${command} with the same approved hash. It reads the durable journal before choosing recovery.`,
-    );
+    throw new PostgresRecoveryError("interrupted");
   if (state.endsWith(" recovered")) {
     const { window: _window, ...prior } = saved;
     await saveCheckpoint(deps, remote, plan, saved, { ...prior, previousWindow: window.hash });
-    throw refuse(
-      "The original PostgreSQL and its writers were recovered before any target writes. Re-plan the next maintenance window with its new hash.",
-    );
+    throw new PostgresRecoveryError("recovered");
   }
   const latest = await deployPauseOf(release.github, plan);
   if (
@@ -182,9 +211,7 @@ export async function activatePostgres(
     !compatible ||
     (await release.git.remoteBranchSha(plan.cicd.branch)) !== release.ref
   )
-    throw refuse(
-      "The new database is live and remains fenced from the old one. Fetch the release branch, restore the approved runtime files in a forward commit if they changed, then run provision --plan-only to reconcile the pause.",
-    );
+    throw new PostgresRecoveryError("fenced");
   await changeGenerated(deps, (values) => ({
     ...values,
     postgresExtensions: {

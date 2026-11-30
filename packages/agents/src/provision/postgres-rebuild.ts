@@ -298,6 +298,14 @@ export interface PostgresRebuild {
   cancellationStaged?: boolean;
   cutover?: boolean;
   activated?: boolean;
+  /** Public operation summary: no identities or paths, only a safe aggregate duration. */
+  summary: PostgresRebuildSummary;
+}
+
+export interface PostgresRebuildSummary {
+  phase: "rehearsal" | "staging" | "cutover" | "recovery" | "cancellation";
+  text: string;
+  minutes?: number;
 }
 
 /** What the rebuild's plan is made from. */
@@ -422,6 +430,11 @@ export function rebuildPlan(input: RebuildInput): PostgresRebuild {
       `Client connections now: ${clients.length === 0 ? "none" : clients.join(", ")}.`,
     ],
     alternatives: rebuildAlternatives(input.plan, input.change),
+    summary: {
+      phase: "rehearsal",
+      text: "Online rehearsal of the PostgreSQL rebuild on a copy. The app stays online and production is unchanged.",
+      minutes: rebuildMinutes(facts.sizeBytes),
+    },
   };
 }
 

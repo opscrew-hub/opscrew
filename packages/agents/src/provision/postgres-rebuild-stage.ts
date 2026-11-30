@@ -210,6 +210,10 @@ export async function stagePostgres(
     lines: release.lines,
     estimates: ["The app remains online while the release is staged. No paid resource is created."],
     alternatives: ["Keep the original database in service."],
+    summary: {
+      phase: "staging",
+      text: "Pause automatic deployments and prepare the release files for review. The app stays online and accepts writes.",
+    },
   };
   if (
     old &&

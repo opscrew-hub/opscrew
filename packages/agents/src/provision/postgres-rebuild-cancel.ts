@@ -137,6 +137,12 @@ export async function cancelPostgres(
     lines,
     estimates: ["The original database stays online."],
     alternatives: ["Continue the staged upgrade."],
+    summary: {
+      phase: "cancellation" as const,
+      text: ready
+        ? "Clear the deployment pause. The original database stays online."
+        : "Prepare the original release files for review. The original database stays online and deployments remain paused until the files are merged.",
+    },
   };
   deps.reporter.info([...lines, `Cancellation hash: ${hash}`].join("\n"));
   if (planOnly) return result;

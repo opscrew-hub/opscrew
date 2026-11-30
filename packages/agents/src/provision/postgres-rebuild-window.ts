@@ -22,6 +22,7 @@ export const Window = z.strictObject({
   writers: z.array(Writer),
   lines: z.array(z.string()),
   estimates: z.array(z.string()),
+  estimatedMinutes: z.number().int().positive().optional(),
   previous: hash.optional(),
   config: StockConfig.optional(),
 });
@@ -194,6 +195,7 @@ export async function postgresWindow(
     release: commit,
     writers,
     lines,
+    estimatedMinutes: rebuildMinutes(physical) * 2,
     estimates: [
       `The source cluster occupies ${bytesText(physical)}. The destination filesystem has ${bytesText(free)} free. Allow about ${rebuildMinutes(physical) * 2} minutes for this window, depending on storage throughput and index size.`,
     ],

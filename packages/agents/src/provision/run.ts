@@ -2402,8 +2402,10 @@ async function loginsFirst(
   const command = `opscrew ${phase}${flags}`;
   // Only provision plans a rebuild of an existing PostgreSQL (T4508); `opscrew dns` refuses it.
   const rebuildRemote = services.postgresRebuildRemote;
-  const remoteForRebuild = () =>
-    rebuildRemote ? rebuildRemote(plan) : serverRemote(deps, plan, APP_SERVER);
+  const remoteForRebuild = () => {
+    options.onPostgresRebuild?.();
+    return rebuildRemote ? rebuildRemote(plan) : serverRemote(deps, plan, APP_SERVER);
+  };
   const local = await pendingPostgresRelease(deps);
   const generations = Object.entries(plan.deployment.postgresDataGenerations ?? {});
   const records =
@@ -2498,7 +2500,7 @@ async function loginsFirst(
         ...(rebuild.releaseStaged === true ? { postgresReleaseStaged: true } : {}),
         outputs: {},
         postgresRebuildPlanHash: rebuild.hash,
-        postgresRebuildDetails: [...rebuild.lines, ...rebuild.estimates, ...rebuild.alternatives],
+        postgresRebuildSummary: rebuild.summary,
         ...(rebuild.preparedChecksum === undefined
           ? {}
           : { postgresRebuildArchive: rebuild.preparedChecksum }),

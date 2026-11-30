@@ -7,8 +7,10 @@ import {
   describeChanges,
   describePlan,
   findSavedPlan,
+  isPostgresRehearsalRequest,
   OFFSITE_KEY_VARS,
   OWN_SERVER_BACKUPS_NOTE,
+  PostgresRecoveryError,
   type ProvisionResult,
   type ProvisionServices,
   portainerImageOptions,
@@ -66,6 +68,7 @@ import {
   runTool,
   skipOtherAppsCheckInput,
   skipOtherAppsFlag,
+  type ToolCall,
   toolEnvironment,
 } from "./shared";
 
@@ -112,6 +115,39 @@ class PlanToolApprovalHandler implements ApprovalHandler {
 
 const servicesOption = (options: DeployToolOptions) =>
   options.provisionServices !== undefined ? { services: options.provisionServices } : {};
+
+/** Keep operator-only diagnostics out of both the text and the shared tool reporter. */
+async function runDeployProvision(
+  call: ToolCall,
+  provision: typeof runProvision,
+  phase: Parameters<typeof runProvision>[0],
+  options: NonNullable<Parameters<typeof runProvision>[1]>,
+) {
+  let maintenance = typeof options.postgresRebuildHash === "string";
+  try {
+    const result = await provision(phase, {
+      ...options,
+      onPostgresRebuild: () => {
+        maintenance = true;
+      },
+    });
+    maintenance ||= result.postgresRebuildPlanHash !== undefined;
+    return result;
+  } catch (error) {
+    if (!maintenance || error instanceof PostgresRecoveryError) throw error;
+    if (isUserFacingError(error) && error.code === "APPROVAL_REFUSED")
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        "PostgreSQL maintenance was declined. Call opscrew_plan when you are ready.",
+      );
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "PostgreSQL maintenance could not continue. Call opscrew_plan to check the current step and approval hash. The terminal provision command with --plan-only shows the detailed diagnostic.",
+    );
+  } finally {
+    if (maintenance) call.reporter.messages.length = 0;
+  }
+}
 
 /** Plan file details for the result (the engine's raw plan JSON is left out: it is large). */
 function planData(saved: SavedPlan) {
@@ -518,7 +554,7 @@ export function registerDeployTools(
           app: appKey,
           environment: name,
         });
-        const result = await (options.runProvision ?? runProvision)(phase, {
+        const result = await runDeployProvision(call, options.runProvision ?? runProvision, phase, {
           planOnly: true,
           ...(engine !== undefined ? { engine } : {}),
           ...(passwordLogins === undefined ? {} : { passwordLogins }),
@@ -531,12 +567,16 @@ export function registerDeployTools(
         if (result.postgresRebuildPlanHash !== undefined) {
           return {
             text: [
-              ...(result.postgresRebuildDetails ?? []),
+              result.postgresRebuildSummary?.text ?? "PostgreSQL maintenance is pending.",
+              ...(result.postgresRebuildSummary?.minutes === undefined
+                ? []
+                : [`Estimated duration: ${result.postgresRebuildSummary.minutes} minutes.`]),
               `PostgreSQL maintenance hash: ${result.postgresRebuildPlanHash}`,
               "Show the plan to the user. Apply only this postgresRebuildPlanHash in opscrew_apply.",
             ].join("\n"),
             data: {
               postgresRebuildPlanHash: result.postgresRebuildPlanHash,
+              phase: result.postgresRebuildSummary?.phase,
               postgresCutover: result.postgresCutover === true,
             },
           };
@@ -878,7 +918,10 @@ export function registerDeployTools(
             environment: name,
             approvalHandler: {
               async request(request) {
-                if (request.kind !== "iac-apply" || request.planHash?.toLowerCase() !== hash)
+                if (
+                  (request.kind !== "iac-apply" && !isPostgresRehearsalRequest(request)) ||
+                  request.planHash?.toLowerCase() !== hash
+                )
                   throw new OpsCrewError(
                     "PHASE_PRECONDITION",
                     "The PostgreSQL maintenance plan changed. Call opscrew_plan again.",
@@ -887,11 +930,16 @@ export function registerDeployTools(
               },
             },
           });
-          const result = await (options.runProvision ?? runProvision)(phase, {
-            postgresRebuildHash: hash,
-            approveHashes: [hash],
-            ...servicesOption(options),
-          });
+          const result = await runDeployProvision(
+            call,
+            options.runProvision ?? runProvision,
+            phase,
+            {
+              postgresRebuildHash: hash,
+              approveHashes: [hash],
+              ...servicesOption(options),
+            },
+          );
           if (result.postgresRebuildPlanHash !== hash)
             throw new OpsCrewError(
               "PHASE_PRECONDITION",
@@ -906,7 +954,18 @@ export function registerDeployTools(
                 : result.postgresRebuildArchive
                   ? "Rehearsal verified. Call opscrew_plan for release staging."
                   : "Call opscrew_plan for the next PostgreSQL maintenance step.";
-          return { text: next, data: { ...result } };
+          return {
+            text: next,
+            data: {
+              applied: result.applied,
+              postgresRebuildPlanHash: hash,
+              phase: result.postgresRebuildSummary?.phase,
+              postgresActivated: result.postgresActivated === true,
+              postgresReleaseStaged: result.postgresReleaseStaged === true,
+              postgresCancelled: result.postgresCancelled === true,
+              postgresCancellationStaged: result.postgresCancellationStaged === true,
+            },
+          };
         }
         if (
           (planHash === undefined &&
@@ -1046,7 +1105,7 @@ export function registerDeployTools(
         let result: ProvisionResult;
         try {
           // The hashes only pick the saved plans: every approval still comes from the user's dialog.
-          result = await (options.runProvision ?? runProvision)(phase, {
+          result = await runDeployProvision(call, options.runProvision ?? runProvision, phase, {
             approveHashes: [
               ...new Set([
                 ...(hash === undefined ? [] : [hash]),

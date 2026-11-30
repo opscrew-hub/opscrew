@@ -18,6 +18,7 @@ import {
   localPlanFile,
   localPlanHash,
   PlanRefusedError,
+  PostgresRecoveryError,
   type ProvisionServices,
   runProvision,
 } from "@opscrew/agents";
@@ -1025,29 +1026,48 @@ describe("the approval dialog's text", () => {
 });
 const pgHash = "a7".repeat(32);
 describe.skipIf(!findExecutable("git"))("PostgreSQL maintenance through the deploy plugin", () => {
-  function maintenance(approvalHash = pgHash): typeof runProvision {
+  function maintenance(
+    approvalHash = pgHash,
+    step: "cutover" | "rehearsal" = "cutover",
+  ): typeof runProvision {
     return async (phase, options) => {
+      options?.onPostgresRebuild?.();
+      phase.reporter.warn("private database diagnostic");
       const result = {
         applied: false,
         outputs: {},
         postgresRebuildPlanHash: pgHash,
-        postgresRebuildDetails: [
-          "Stop writers, restore the new database, then verify rows.",
-          "Allow 18 minutes.",
-        ],
-        postgresCutover: true,
+        postgresRebuildSummary: {
+          phase: step,
+          text: "Review the database maintenance.",
+          minutes: 18,
+        },
+        postgresCutover: step === "cutover",
       };
       if (options?.planOnly) return result;
       const decision = await phase.approvals.request({
-        kind: "iac-apply",
-        title: "Activate the database",
-        details: "Downtime: 18 minutes.",
+        ...(step === "cutover"
+          ? {
+              kind: "iac-apply" as const,
+              title: "Activate the database",
+              allowDestroy: true,
+              confirmPhrase: "shop",
+            }
+          : {
+              kind: "remote-exec" as const,
+              title: "Rehearse the PostgreSQL extension upgrade for db",
+            }),
+        details: "Human-only database details",
         planHash: approvalHash,
-        allowDestroy: true,
-        confirmPhrase: "shop",
       });
       if (!decision.approved) throw Error("The database approval was refused.");
-      return { ...result, applied: true, postgresActivated: true };
+      return {
+        ...result,
+        applied: true,
+        ...(step === "rehearsal"
+          ? { postgresRebuildArchive: "private archive checksum" }
+          : { postgresActivated: true }),
+      };
     };
   }
   it("shows the maintenance plan, then asks the human for the app name", async () => {
@@ -1060,12 +1080,46 @@ describe.skipIf(!findExecutable("git"))("PostgreSQL maintenance through the depl
     });
     const plan = await h.call("opscrew_plan");
     expect(dataOf(plan).postgresRebuildPlanHash).toBe(pgHash);
-    expect(textOf(plan)).toContain("Allow 18 minutes.");
+    expect(textOf(plan)).toContain("18 minutes");
+    expect(dataOf(plan).phase).toBe("cutover");
+    expect(JSON.stringify(plan)).not.toContain("private database diagnostic");
     const applied = await h.call("opscrew_apply", { postgresRebuildPlanHash: pgHash });
     expect(applied.isError, textOf(applied)).toBeFalsy();
     expect(dataOf(applied).postgresActivated).toBe(true);
+    expect(JSON.stringify(applied)).not.toContain("private database diagnostic");
     expect(h.elicited).toHaveLength(1);
     expect(h.elicited[0]?.requestedSchema.properties).toHaveProperty("confirmation");
+  });
+  it("approves an online rehearsal through its remote-exec dialog and reports the next step", async () => {
+    const h = await connect({
+      tools: { runProvision: maintenance(pgHash, "rehearsal") },
+      elicit: approveAll,
+    });
+    const result = await h.call("opscrew_apply", { postgresRebuildPlanHash: pgHash });
+    expect(result.isError, textOf(result)).toBeFalsy();
+    expect(textOf(result)).toContain("release staging");
+    expect(h.elicited).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toMatch(/private archive|private database/);
+  });
+  it("returns the recovery outcome while keeping private diagnostics out of errors", async () => {
+    for (const [error, message] of [
+      [new PostgresRecoveryError("recovered"), "writers were recovered"],
+      [new Error("private database diagnostic"), "check the current step"],
+    ] as const) {
+      const h = await connect({
+        tools: {
+          runProvision: async (phase, options) => {
+            options?.onPostgresRebuild?.();
+            phase.reporter.info("private database diagnostic");
+            throw error;
+          },
+        },
+      });
+      const result = await h.call("opscrew_plan");
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain(message);
+      expect(JSON.stringify(result)).not.toContain("private database diagnostic");
+    }
   });
   it("refuses a changed hash before displaying a dialog and refuses mixed plans", async () => {
     const h = await connect({
@@ -1086,6 +1140,14 @@ describe.skipIf(!findExecutable("git"))("PostgreSQL maintenance through the depl
     expect(
       (await noDialog.call("opscrew_apply", { postgresRebuildPlanHash: pgHash })).isError,
     ).toBe(true);
+    const declined = await connect({
+      tools: { runProvision: maintenance(pgHash, "rehearsal") },
+      elicit: () => ({ action: "decline" }),
+    });
+    expect(
+      (await declined.call("opscrew_apply", { postgresRebuildPlanHash: pgHash })).isError,
+    ).toBe(true);
+    expect(declined.elicited).toHaveLength(1);
     const wrongName = await connect({
       tools: { runProvision: maintenance() },
       elicit: () => ({
