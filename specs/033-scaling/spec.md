@@ -2,7 +2,7 @@
 
 **Feature Branch**: `033-scaling`  
 **Created**: 2026-11-27  
-**Status**: In Progress (Phase 1 — Manual copies across servers; Phase 2 automatic scaling & crash-loop auto-rollback wait on the MINOR constitution amendment for standing approvals)  
+**Status**: Phase 1 shipped. Constitution 1.13.0 permits the bounded Phase 2 recipes in #84.
 **Research**: [research.md](research.md) | **ADR**: [ADR 0039](../../docs/adr/0039-scaling-across-servers.md)
 
 ## Overview
@@ -56,7 +56,7 @@ As a developer, I want every deploy and rollback to roll across my web copies on
 - `opscrew rollback` (with `--database keep`), `opscrew status`, `opscrew drift`, `opscrew verify`, `opscrew rotate`, and `opscrew destroy` cover all copy servers cleanly. In-place database-mutating rollbacks (`--database snapshot|migrations`) and `opscrew restore` are refused fail-closed while remote copies run so no copy can write to a database being restored.
 
 ## Out of Scope for Phase 1 (Deferred to Phase 2)
-- Automatic scaling recipes & crash-loop auto-rollback (require MINOR constitution amendment for standing approvals, plus live provider snapshot boot benchmarks).
+- Automatic scaling recipes and crash-loop auto-rollback under the limits in Constitution I. Live provider snapshot boot benchmarks are needed to set cooldowns.
 - Managed cloud load balancers (Hetzner LB11, DigitalOcean LB, OVHcloud Octavia, Cloudflare LB) — Phase 1 ships the universal `$0` front-server WireGuard load balancer that works identically across all providers and own servers; `scaling.loadBalancer.kind` is designed to add managed LBs additively later.
 - Canary / percentage rollouts (`kamal-proxy rollout set --percent`).
 - Self-hosted PostgreSQL streaming replicas / manual `pg_promote()`.

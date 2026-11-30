@@ -39,7 +39,7 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - `055` Environment password protection — HTTP Basic Auth & Cloudflare Access (`#81`).
   - `056` Tailscale and Headscale private mesh network (`#82`).
   - `057` Database replicas and standby failover (`#83`).
-  - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`; Wave B needs MINOR constitution amendment).
+  - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`). Constitution 1.13.0 permits the two Wave B recipes. Live provider boot benchmarks are still needed to choose cooldowns.
   - `059` Azure DevOps git platform adapter (`#85`).
 
 ## 019 Rollback

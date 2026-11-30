@@ -12,7 +12,7 @@ OpsCrew's split placement (ADR 0022, Feature `018`) places databases, caches, an
 
 ### D1. Phased delivery preserving Constitution I & IV
 - **Phase 1 (this ADR)** ships manual horizontal copies of stateless web and worker services across any mix of supported cloud providers and the user's own servers. Every change is planned and approved by SHA-256 hash — zero changes to the constitution or approval model.
-- **Phase 2 (future)** will add automatic scaling recipes and crash-loop auto-rollback only after a MINOR constitution amendment introduces standing approvals for bounded scaling recipes and live provider snapshot benchmarks settle cooldowns.
+- **Phase 2 (future)** will add automatic scaling recipes and crash-loop auto-rollback within the bounds of Constitution 1.13.0, approved for #84. Live provider snapshot benchmarks must still establish cooldowns.
 
 ### D2. Plan representation extends Feature `018` placement
 - Extra copy servers are normal entries in `plan.servers[]` (so they automatically get Terraform modules across any provider mix, WireGuard mesh membership, deploy keys, and host hardening).
