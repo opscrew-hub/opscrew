@@ -771,7 +771,7 @@ export function registerDeployTools(
     {
       title: "Apply an approved plan",
       description:
-        "Apply exactly the plans opscrew_plan returned (every hash, same names, same choices), each after the USER approves it in a dialog, then open the deploy pull request. Deploy secrets need OPSCREW_APP_ENV_FILE, else the user finishes with `npx opscrew provision`, as for a hosting account.",
+        "Pass the hashes and choices from opscrew_plan. The user approves each plan in a dialog. Deployment opens a PR. For hosting or missing OPSCREW_APP_ENV_FILE, finish with `npx opscrew provision`.",
       inputSchema: {
         ...projectDirInput,
         ...appInput,
@@ -779,7 +779,7 @@ export function registerDeployTools(
         postgresRebuildPlanHash: z
           .string()
           .optional()
-          .describe("Only the PostgreSQL maintenance hash returned by opscrew_plan. Pass alone."),
+          .describe("PostgreSQL maintenance hash. Pass alone."),
         planHash: z.string().optional().describe("The plan's hash from opscrew_plan."),
         cloudflarePlanHash: z.string().optional().describe("The Cloudflare plan's hash."),
         hostPlanHash: z.string().optional().describe("Own server: the host plan's hash."),
