@@ -60,10 +60,16 @@ governs every specification, plan, task and line of code in this repository.
   its plan. The plan MUST specify the restart threshold, post-deploy observation window and how
   to identify the previous known-good application release. If a release passes its initial
   health check and then crosses the threshold within that window, the controller MAY remove
-  the crashing copy and roll the application back once for that release. It MUST alert the
-  owner. Persistent data, database restores and schema changes are outside both approvals.
+  the crashing application copy and roll the application back once for that release. The
+  rollback MUST keep the servers and data volumes. Any destructive removal requires the
+  destructive approval above when the plan is installed. If compatibility with the current
+  data schema cannot be established, the controller MUST stop and alert the owner. It MUST
+  also alert the owner after a rollback. Database restores and schema changes are outside
+  both approvals.
   Both controllers MUST enforce their scope on the target, record their actions in the audit
-  log, and require a newly approved plan for any change to the bounds.
+  log, and require a newly approved plan for any change to the bounds. The plan, design
+  summary and guide MUST state where each controller's credential is held, what it can
+  reach, and who could use that credential to exceed the recipe's limits.
 - Purchases (for example registering a domain) cost money and cannot be undone: they need an
   approval of their own kind with the price shown and a typed confirmation of the item, are never
   granted by a blanket flag, and in non-interactive mode need the exact item and a price bound.
