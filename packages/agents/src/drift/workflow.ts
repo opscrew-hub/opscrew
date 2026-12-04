@@ -67,7 +67,7 @@ export async function workflowDrift(
   if (outcome === undefined || outcome.status === "pass") return undefined;
 
   if (outcome.status === "not-checked") {
-    return { status: "not-checked", findings: [], reason: outcome.reason };
+    return { status: "not-checked", findings: [], reason: deps.redactor.redact(outcome.reason) };
   }
 
   return {
