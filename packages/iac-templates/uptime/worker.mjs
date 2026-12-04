@@ -66,7 +66,16 @@ const UNIX_SECONDS = /^\d{1,12}$/;
 const HEX_32 = /^[0-9a-f]{64}$/i;
 
 /** The statuses that fail; any other passes. */
-const FAILING = new Set(["warn", "high", "failed", "copy-failed", "late", "expired", "old"]);
+const FAILING = new Set([
+  "warn",
+  "high",
+  "failed",
+  "copy-failed",
+  "late",
+  "expired",
+  "old",
+  "alert",
+]);
 
 /** Why the last scheduled drill failed, by its result: check.mjs's `DRILL_FAILURES`. */
 export const DRILL_FAILURES = {
@@ -74,6 +83,42 @@ export const DRILL_FAILURES = {
   unhealthy:
     "the app did not become healthy on the restored data, with no internet and none of production's .env values.",
   failed: "the copy could not be made, cut off from the internet or started.",
+};
+
+/** Fixed sentences for each controller alert action: check.mjs's `CONTROLLER_ALERTS`. */
+export const CONTROLLER_ALERTS = {
+  "rollback-once": {
+    title: "rolled back after a crash loop",
+    what: "rolled the app back once to the previous release after a crash loop and paused automatic deploys.",
+  },
+  "stop-schema-unknown": {
+    title: "stopped rollback (unknown schema compatibility)",
+    what: "stopped without rolling back because schema compatibility with the previous release could not be established.",
+  },
+  "stop-invalid-target": {
+    title: "stopped rollback (invalid rollback target)",
+    what: "stopped without rolling back because the recorded previous release digest was missing or invalid.",
+  },
+  "recipe-changed": {
+    title: "refused to run (recipe hash changed)",
+    what: "refused to run because its installed recipe file no longer matches the approved SHA-256 hash.",
+  },
+  "refused-state": {
+    title: "refused to act (unreachable copy or invalid state)",
+    what: "refused to act because a copy could not be reached or the observed state was invalid.",
+  },
+  "refused-budget": {
+    title: "refused to scale out (monthly budget cap)",
+    what: "refused to scale out while a trigger stayed hot because adding a copy would exceed the monthly budget cap.",
+  },
+  "disarmed-crash-loop": {
+    title: "saw a new crash loop while disarmed",
+    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
+  },
+  disarmed: {
+    title: "saw a new crash loop while disarmed",
+    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
+  },
 };
 
 /** check.mjs's hints, by check. */
@@ -85,6 +130,8 @@ export const HINTS = {
     "To see why, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod; `npx opscrew restore --drill` runs a drill now. Each drill's line stays on the server, in .snapshots/drills.log in the app's folder.",
   certificate:
     "Certificates are normally renewed 30 days before they expire, so this one's renewal is failing. To see why, run `npx opscrew status` in this repository; on a server, `npx opscrew logs --service edge` shows the reverse proxy's lines.",
+  controller:
+    "To see the controller state and recent actions, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. After an automatic rollback, push a fix and run `npx opscrew rollback --env <env> --resume` to resume deploys and re-arm the controller. Each action stays on the server, in .controllers/actions.log in the app's folder.",
 };
 
 /** How a credential's date came about: check.mjs's `CREDENTIAL_DATES`. */
@@ -453,6 +500,16 @@ const REPORT_FIELDS = {
       { failed: ["result", "at"] },
     )(value) &&
     (value.status !== "failed" || Object.hasOwn(DRILL_FAILURES, value.result)),
+  controller: check(
+    {
+      status: oneOf("ok", "alert", "none", "unknown"),
+      controller: oneOf("crash-loop", "autoscale"),
+      action: matches(/^[a-z][a-z0-9-]{0,39}$/),
+      at: matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/),
+    },
+    [],
+    { alert: ["controller", "action", "at"] },
+  ),
   certificates: listOf(
     check(
       {
@@ -515,7 +572,12 @@ function merge(report, stored, at) {
       return item;
     }
     const since = failed ? last.since : iso(at * 1000);
-    if (last?.status !== item.status) changes.push({ kind, item, since });
+    const controllerChanged =
+      kind === "controller" &&
+      (last?.controller !== item.controller ||
+        last?.action !== item.action ||
+        last?.at !== item.at);
+    if (last?.status !== item.status || controllerChanged) changes.push({ kind, item, since });
     return { ...item, since };
   };
   const kept = {
@@ -523,6 +585,9 @@ function merge(report, stored, at) {
     disk: next("disk", report.disk),
     snapshot: next("snapshot", report.snapshot),
     drill: next("drill", report.drill),
+    ...(report.controller === undefined
+      ? {}
+      : { controller: next("controller", report.controller) }),
     certificates: report.certificates.map((item) => next("certificate", item)),
     ...(report.credentials === undefined
       ? {}
@@ -538,6 +603,7 @@ function checksOf(report) {
     ["disk", report.disk],
     ["snapshot", report.snapshot],
     ["drill", report.drill],
+    ...(report.controller === undefined ? [] : [["controller", report.controller]]),
     ...report.certificates.map((item) => ["certificate", item]),
     ...(report.credentials ?? []).map((item) => ["credential", item]),
   ];
@@ -559,6 +625,7 @@ function serverMessage(entry, server, { kind, item, since }, at) {
       disk: `the disk on ${server.id}`,
       snapshot: `the scheduled snapshot on ${server.id}`,
       drill: `the scheduled restore drill on ${server.id}`,
+      controller: `the scaling controller on ${server.id}`,
       certificate: `the certificate on ${item.hostname}`,
       credential: `the age of the credential ${item.name}`,
     }[kind];
@@ -624,6 +691,19 @@ function failure(entry, server, kind, item) {
           ? `No scheduled restore drill of ${app} has run on the server ${on} within twice its ${schedule}: each was skipped or did not start.`
           : `No scheduled restore drill of ${app} has run on the server ${on} since ${utc(item.at)}, more than twice its ${schedule}: each was skipped or did not start.`,
       hint: HINTS.drill,
+    };
+  }
+  if (kind === "controller") {
+    const desc = Object.hasOwn(CONTROLLER_ALERTS, item.action)
+      ? CONTROLLER_ALERTS[item.action]
+      : {
+          title: "raised an alert",
+          what: "recorded an alert that requires owner attention.",
+        };
+    return {
+      title: `${item.controller} controller ${desc.title} on ${on}`,
+      what: `The ${item.controller} controller of ${app} on the server ${on} at ${utc(item.at)}: ${desc.what}`,
+      hint: HINTS.controller,
     };
   }
   if (kind === "certificate") {

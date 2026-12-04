@@ -46,6 +46,7 @@ import {
   type ServiceContainer,
   serviceContainers,
 } from "./components";
+import { type ControllersStatus, controllerStatusReport } from "./controllers";
 import { type DeployState, deployStateReport } from "./deploys";
 import { drillStatusReport } from "./drill";
 import { type HomeRead, hideHomeAddresses, homeStatusLines, readHomeServer } from "./home";
@@ -226,6 +227,8 @@ export interface ComponentStatusReport {
   monitoring?: MonitoringReading;
   /** The last snapshot and the scheduled ones that failed, once the app was deployed (024). */
   snapshot?: SnapshotStatus;
+  /** Scaling controllers (crash-loop rollback, autoscaler) on the app's server (058, ADR 0042). */
+  controllers?: ControllersStatus;
 }
 
 /** One of the app's servers as `status` read it (feature 018). */
@@ -360,6 +363,10 @@ export async function componentStatusReport(
     (plan.target.provider !== "localhost" && snapshots.snapshot === undefined)
       ? { lines: [] }
       : await drillStatusReport(deps, plan, snapshots.drillLog, snapshotServices);
+  const controllers =
+    serverless || report.status === undefined || deploys.controllersOutput === undefined
+      ? { lines: [] }
+      : await controllerStatusReport(deps, plan, deploys.controllersOutput);
   const state = await checkStateReport(deps, plan, options.services?.github);
   return {
     ...report,
@@ -367,10 +374,12 @@ export async function componentStatusReport(
       report.lines,
       deploys.lines,
       [...snapshots.lines, ...drills.lines],
+      controllers.lines,
       state.lines,
     ),
     ...(deploys.deploys !== undefined ? { deploys: { ...versions, ...deploys.deploys } } : {}),
     ...(snapshots.snapshot !== undefined ? { snapshot: snapshots.snapshot } : {}),
+    ...(controllers.controllers !== undefined ? { controllers: controllers.controllers } : {}),
     ...(state.check !== undefined ? { check: state.check } : {}),
   };
 }

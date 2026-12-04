@@ -73,6 +73,9 @@ const PAUSE_REASONS = {
  * schedule's file (the drills step writes it when it installs or changes the schedule) and of the
  * oldest scheduled snapshot's folder, from when its drills had a snapshot to restore.
  */
+const CONTROLLER_READ =
+  "echo scheduled $a controller $(test -f $d.controllers/actions.log && tail -n 200 $d.controllers/actions.log 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|recipe-changed|refused-state|refused-budget|disarmed-crash-loop)$/) {last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}');";
+
 export const CHECK_COMMAND = [
   "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
   "for d in /srv/apps/*/; do",
@@ -80,21 +83,68 @@ export const CHECK_COMMAND = [
   "a=${d%/}; a=${a##*/};",
   "case $a in *[!a-z0-9-]*) continue;; esac;",
   "l=$d.snapshots/scheduled.log;",
-  "test -f $l || continue;",
-  "echo scheduled $a at $(stat -c %Y $l);",
-  "m=$(grep -anE '^[0-9]{8}T[0-9]{6}Z$' $l | tail -n 1);",
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
-  "test -z $m || echo scheduled $a id ${m#*:};",
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
-  "echo scheduled $a after $(tail -n +$((${m%%:*}+1)) $l | grep -c '[^[:space:]]');",
-  "for p in $d.snapshots/*.partial; do",
-  "if test -d $p; then flock -n $d.start.lock true || echo scheduled $a running; fi;",
-  "break;",
-  "done;",
-  "echo scheduled $a drill $(grep -aE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z scheduled (healthy|unhealthy|not-restored|failed) ' $d.snapshots/drills.log 2>/dev/null | tail -n 1 | cut -d ' ' -f 1,3);",
-  "s=$(stat -c %Y $d.drill-recipe/schedule 2>/dev/null) && o=$(ls $d.snapshots 2>/dev/null | grep -xE '[0-9]{8}T[0-9]{6}Z' | head -n 1) && test x$o != x && t=$(stat -c %Y $d.snapshots/$o) && echo scheduled $a since $((s>t?s:t)) || true;",
+  [
+    "if test -f $l; then",
+    "echo scheduled $a at $(stat -c %Y $l);",
+    "m=$(grep -anE '^[0-9]{8}T[0-9]{6}Z$' $l | tail -n 1);",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+    "test -z $m || echo scheduled $a id ${m#*:};",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+    "echo scheduled $a after $(tail -n +$((${m%%:*}+1)) $l | grep -c '[^[:space:]]');",
+    "for p in $d.snapshots/*.partial; do",
+    "if test -d $p; then flock -n $d.start.lock true || echo scheduled $a running; fi;",
+    "break;",
+    "done;",
+    "echo scheduled $a drill $(grep -aE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z scheduled (healthy|unhealthy|not-restored|failed) ' $d.snapshots/drills.log 2>/dev/null | tail -n 1 | cut -d ' ' -f 1,3);",
+    "s=$(stat -c %Y $d.drill-recipe/schedule 2>/dev/null) && o=$(ls $d.snapshots 2>/dev/null | grep -xE '[0-9]{8}T[0-9]{6}Z' | head -n 1) && test x$o != x && t=$(stat -c %Y $d.snapshots/$o) && echo scheduled $a since $((s>t?s:t)) || true;",
+    "fi;",
+  ].join(" "),
+  CONTROLLER_READ,
   "done",
 ].join(" ");
+
+/** The answer's line on the latest unresolved controller alert: time, controller and action. */
+const CONTROLLER_LINE =
+  /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) (crash-loop|autoscale) ([a-z][a-z0-9-]{0,39})$/;
+
+/** Fixed sentences for each controller alert action (ADR 0042 D9). */
+export const CONTROLLER_ALERTS = {
+  "rollback-once": {
+    title: "rolled back after a crash loop",
+    what: "rolled the app back once to the previous release after a crash loop and paused automatic deploys.",
+  },
+  "stop-schema-unknown": {
+    title: "stopped rollback (unknown schema compatibility)",
+    what: "stopped without rolling back because schema compatibility with the previous release could not be established.",
+  },
+  "stop-invalid-target": {
+    title: "stopped rollback (invalid rollback target)",
+    what: "stopped without rolling back because the recorded previous release digest was missing or invalid.",
+  },
+  "recipe-changed": {
+    title: "refused to run (recipe hash changed)",
+    what: "refused to run because its installed recipe file no longer matches the approved SHA-256 hash.",
+  },
+  "refused-state": {
+    title: "refused to act (unreachable copy or invalid state)",
+    what: "refused to act because a copy could not be reached or the observed state was invalid.",
+  },
+  "refused-budget": {
+    title: "refused to scale out (monthly budget cap)",
+    what: "refused to scale out while a trigger stayed hot because adding a copy would exceed the monthly budget cap.",
+  },
+  "disarmed-crash-loop": {
+    title: "saw a new crash loop while disarmed",
+    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
+  },
+  disarmed: {
+    title: "saw a new crash loop while disarmed",
+    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
+  },
+};
+
+export const CONTROLLER_HINT =
+  "To see the controller state and recent actions, run `npx opscrew status` in this repository, with `--app <key>` and `--env <name>` for an app or environment other than the first app's prod. After an automatic rollback, push a fix and run `npx opscrew rollback --env <env> --resume` to resume deploys and re-arm the controller. Each action stays on the server, in .controllers/actions.log in the app's folder.";
 
 /** A scheduled snapshot's id: the hour of its slot, `20261107T030000Z`. */
 const SCHEDULED_ID = /^\d{8}T\d{6}Z$/;
@@ -373,6 +423,17 @@ function checksOf(environment, servers, records) {
       every: snapshots.drill.every,
     });
   }
+  const controllerServer =
+    environment.controller === undefined ? undefined : servers.get(environment.controller.server);
+  if (controllerServer !== undefined) {
+    checks.push({
+      key: `${environment.key}/controller/${controllerServer.id}`,
+      kind: "controller",
+      environment,
+      server: controllerServer,
+      app: environment.controller.app,
+    });
+  }
   for (const [name, date] of records.get(environment.key) ?? []) {
     checks.push({
       key: `${environment.key}/credential/${name}`,
@@ -418,6 +479,7 @@ function describe(key) {
       disk: "the disk",
       snapshot: "the scheduled snapshot",
       drill: "the scheduled restore drill",
+      controller: "the scaling controller",
     }[kind] ?? kind;
   return `${appLabel(key)}, ${what} on ${target}`;
 }
@@ -428,6 +490,7 @@ function runCheck(check, thresholds, read, io) {
   if (check.kind === "certificate") return checkCertificate(check, thresholds, io);
   if (check.kind === "snapshot") return checkSnapshot(check, read, io);
   if (check.kind === "drill") return checkDrill(check, read, io);
+  if (check.kind === "controller") return checkController(check, read, io);
   if (check.kind === "credential") return checkCredential(check, io);
   return checkDisk(check, thresholds, read, io);
 }
@@ -811,6 +874,51 @@ async function checkDrill(check, read, io) {
   }
   io.log(`${server.id}: the last scheduled restore drill of ${app} passed.`);
   return null;
+}
+
+/**
+ * The latest unresolved controller alert of the app on the server, from its
+ * `scheduled <app> controller` line (ADR 0042 D9): empty after `controller` passes (resolves any
+ * open issue); `<ISO UTC time> <controller> <action>` opens or updates an issue with fixed
+ * sentences only (never quoting raw log text or secrets); absent line warns that the server's
+ * check key predates controller alerts and leaves existing issues untouched.
+ */
+async function checkController(check, read, io) {
+  const { server, app } = check;
+  const output = await read(server);
+  if (output === undefined) return undefined;
+  const prefix = `scheduled ${app} controller`;
+  const line = output.split("\n").find((each) => each === prefix || each.startsWith(`${prefix} `));
+  if (line === undefined) {
+    io.log(
+      `::warning::The server ${server.id} was set up before the scheduled check read controller alerts, so its controllers are not checked. \`npx opscrew provision\` gives the app's server and the servers you own the new key line; another server OpsCrew created gets it when it is created again.`,
+    );
+    return undefined;
+  }
+  const rest = line.slice(prefix.length).trim();
+  if (rest === "") {
+    io.log(`${server.id}: no open controller alert for ${app}.`);
+    return null;
+  }
+  const match = CONTROLLER_LINE.exec(rest);
+  if (match === null) {
+    io.log(
+      `::warning::The server ${server.id} answered about ${app}'s controllers in a form the check cannot read.`,
+    );
+    return undefined;
+  }
+  const [, at, controller, action] = match;
+  const desc = Object.hasOwn(CONTROLLER_ALERTS, action)
+    ? CONTROLLER_ALERTS[action]
+    : {
+        title: "raised an alert",
+        what: "recorded an alert that requires owner attention.",
+      };
+  return {
+    title: `OpsCrew check: ${appLabel(check.key)} ${controller} controller ${desc.title} on ${server.id}`,
+    what: `The ${controller} controller of ${app} on the server ${server.id} at ${utc(new Date(at))}: ${desc.what}`,
+    hint: CONTROLLER_HINT,
+  };
 }
 
 /**

@@ -336,6 +336,18 @@ export function drillProject(app: string): { name: string; data: string } {
   return { name, data: appDirs(name).data };
 }
 
+/** The controllers' append-only action log in the app's folder (ADR 0042 D9). */
+export const CONTROLLER_ACTIONS_LOG = ".controllers/actions.log";
+
+/**
+ * The part of {@link CHECK_KEY_COMMAND} that reads an app's latest unresolved alerting line from
+ * `.controllers/actions.log` (ADR 0042 D9). Bounded to the last 200 lines; prints only
+ * `<ISO UTC time> <controller> <action>` (never `reason`, secrets, IPs or app logs), or nothing
+ * after `controller` when no alert is open. Uses zero double quotes so it sits inside OpenSSH's
+ * `command="..."`.
+ */
+const CONTROLLER_READ = `echo scheduled $a controller $(test -f $d${CONTROLLER_ACTIONS_LOG} && tail -n 200 $d${CONTROLLER_ACTIONS_LOG} 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|recipe-changed|refused-state|refused-budget|disarmed-crash-loop)$/) {last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}');`;
+
 /**
  * The part of {@link CHECK_KEY_COMMAND} that reads an app's last scheduled restore drill, and
  * since when its schedule has had a scheduled snapshot to restore.
@@ -345,23 +357,40 @@ const DRILL_READ = [
   `s=$(stat -c %Y $d${DRILL_RECIPE}/${DRILL_SCHEDULE_FILE} 2>/dev/null) && o=$(ls $d.snapshots 2>/dev/null | grep -xE '[0-9]{8}T[0-9]{6}Z' | head -n 1) && test x$o != x && t=$(stat -c %Y $d.snapshots/$o) && echo scheduled $a since $((s>t?s:t)) || true;`,
 ].join(" ");
 
+/** The per-app scheduled snapshot body shared by the current and older check key commands. */
+const SNAPSHOTS_BODY = [
+  "echo scheduled $a at $(stat -c %Y $l);",
+  "m=$(grep -anE '^[0-9]{8}T[0-9]{6}Z$' $l | tail -n 1);",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "test -z $m || echo scheduled $a id ${m#*:};",
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "echo scheduled $a after $(tail -n +$((${m%%:*}+1)) $l | grep -c '[^[:space:]]');",
+  "for p in $d.snapshots/*.partial; do",
+  "if test -d $p; then flock -n $d.start.lock true || echo scheduled $a running; fi;",
+  "break;",
+  "done;",
+].join(" ");
+
 /**
  * The only command the check's key can run (OpenSSH's forced command), whatever the client asks.
  * It only reads, and it is one line with no `"`, as it sits inside `command="..."`. In the C
  * locale (any byte is text to grep), it prints
  * `df -P -B1 /`, then the line `scheduled` (an older OpsCrew's key, which ran only `df`, prints
- * none), then, for each app folder with a scheduled snapshot's log
- * (`.snapshots/scheduled.log`, feature 024), lines that start with `scheduled <app> `:
- * - `at <seconds>`: when the log was last written, in Unix seconds;
- * - `id <id>`: the log's last scheduled snapshot id line, which `snapshot.sh` prints once the
- *   snapshot is taken; none without one;
- * - `after <n>`: how many non-empty lines follow it (all of them without one);
- * - `running`: a snapshot is being taken (a `.partial` folder while the app's start lock is held);
- * - `drill`, then the end and result of the last scheduled restore drill that ran (feature 029),
- *   from `.snapshots/drills.log`: nothing after `drill` when none has;
- * - `since <seconds>`, while the app has scheduled restore drills (`.drill-recipe/schedule`) and a
- *   scheduled snapshot: the later of the schedule file's time (the drills step writes it when it
- *   installs or changes the schedule) and the oldest scheduled snapshot folder's, in Unix seconds.
+ * none), then, for each app folder under `/srv/apps`:
+ * - when `.snapshots/scheduled.log` exists (feature 024), lines starting with `scheduled <app> `:
+ *   - `at <seconds>`: when the log was last written, in Unix seconds;
+ *   - `id <id>`: the log's last scheduled snapshot id line, which `snapshot.sh` prints once the
+ *     snapshot is taken; none without one;
+ *   - `after <n>`: how many non-empty lines follow it (all of them without one);
+ *   - `running`: a snapshot is being taken (a `.partial` folder while the app's start lock is held);
+ *   - `drill`, then the end and result of the last scheduled restore drill that ran (feature 029),
+ *     from `.snapshots/drills.log`: nothing after `drill` when none has;
+ *   - `since <seconds>`, while the app has scheduled restore drills (`.drill-recipe/schedule`) and
+ *     a scheduled snapshot: the later of the schedule file's time and the oldest scheduled snapshot
+ *     folder's, in Unix seconds;
+ * - `controller`, followed by `<ISO UTC time> <controller> <action>` when `.controllers/actions.log`
+ *   has an unresolved alerting line (feature 058, ADR 0042 D9), or nothing after `controller` when
+ *   none is open.
  *
  * Nothing else of the logs. `CHECK_COMMAND` in `@opscrew/iac-templates`' `check.mjs` is a copy,
  * which the server's own runner runs, and its `scheduledLog` the same reading of a log's lines.
@@ -373,23 +402,37 @@ export const CHECK_KEY_COMMAND = [
   "a=${d%/}; a=${a##*/};",
   "case $a in *[!a-z0-9-]*) continue;; esac;",
   "l=$d.snapshots/scheduled.log;",
-  "test -f $l || continue;",
-  "echo scheduled $a at $(stat -c %Y $l);",
-  "m=$(grep -anE '^[0-9]{8}T[0-9]{6}Z$' $l | tail -n 1);",
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
-  "test -z $m || echo scheduled $a id ${m#*:};",
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
-  "echo scheduled $a after $(tail -n +$((${m%%:*}+1)) $l | grep -c '[^[:space:]]');",
-  "for p in $d.snapshots/*.partial; do",
-  "if test -d $p; then flock -n $d.start.lock true || echo scheduled $a running; fi;",
-  "break;",
-  "done;",
-  DRILL_READ,
+  `if test -f $l; then ${SNAPSHOTS_BODY} ${DRILL_READ} fi;`,
+  CONTROLLER_READ,
   "done",
 ].join(" ");
 
 /** The check key's command before it read restore drills (feature 024): an older form. */
-const SNAPSHOTS_CHECK_KEY_COMMAND = CHECK_KEY_COMMAND.replace(` ${DRILL_READ}`, "");
+const SNAPSHOTS_CHECK_KEY_COMMAND = [
+  "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
+  `for d in ${APPS_DIR}/*/; do`,
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "a=${d%/}; a=${a##*/};",
+  "case $a in *[!a-z0-9-]*) continue;; esac;",
+  "l=$d.snapshots/scheduled.log;",
+  "test -f $l || continue;",
+  SNAPSHOTS_BODY,
+  "done",
+].join(" ");
+
+/** The check key's command before it read controller alerts (feature 029): an older form. */
+const DRILLS_CHECK_KEY_COMMAND = [
+  "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
+  `for d in ${APPS_DIR}/*/; do`,
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  "a=${d%/}; a=${a##*/};",
+  "case $a in *[!a-z0-9-]*) continue;; esac;",
+  "l=$d.snapshots/scheduled.log;",
+  "test -f $l || continue;",
+  SNAPSHOTS_BODY,
+  DRILL_READ,
+  "done",
+].join(" ");
 
 /**
  * A repository's check key line in authorized_keys, as the spike tested it under OpsCrew's sshd
@@ -418,12 +461,12 @@ function literalRe(text: string): string {
 export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe(CHECK_KEY_COMMAND)}" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /**
- * ERE (and JavaScript RegExp) for an older OpsCrew's check key line, which ran only `df`, or read
- * the scheduled snapshots but not the restore drills: the deploy-key step keeps it too, and
- * inspection lists it with neither the deploy keys nor the check keys, so the check reads what it
- * reads until the check-key step replaces it.
+ * ERE (and JavaScript RegExp) for an older OpsCrew's check key line, which ran only `df`, read
+ * only scheduled snapshots, or read snapshots and restore drills without controller alerts: the
+ * deploy-key step keeps it too, and inspection lists it with neither the deploy keys nor the check
+ * keys, so the check reads what it reads until the check-key step replaces it.
  */
-export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
+export const OLD_CHECK_KEY_LINE_RE = `^restrict,command="(df -P -B1 /|${literalRe(SNAPSHOTS_CHECK_KEY_COMMAND)}|${literalRe(DRILLS_CHECK_KEY_COMMAND)})" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;
 
 /** The recipe file that is the preview command, the only one written runnable (0755). */
 export const PREVIEW_COMMAND_FILE = "bin/opscrew-preview";

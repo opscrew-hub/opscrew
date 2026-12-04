@@ -24,12 +24,14 @@ import {
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, servicesOf } from "../deps";
+import { quietReporter } from "../reporter";
 import { addEnvOption, chooseEnvironment } from "../ui/environment";
 import { retargetStatusLine } from "../ui/retarget";
 import { addHostKeyOption, checkApproveFlags } from "./provision";
 
 interface StatusFlags {
   ip?: boolean;
+  json?: boolean;
   hostKey?: string;
   /** `--app <key>`: the repository's app. */
   app?: string;
@@ -170,12 +172,24 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--ip",
       "Print only the server's IPv4 address (for scripts, e.g. ssh deploy@$(opscrew status --ip))",
-    );
+    )
+    .option("--json", "Print the status as JSON");
   addEnvOption(command);
   addHostKeyOption(command).action(async (flags: StatusFlags) => {
     checkApproveFlags("status", flags);
+    if (flags.ip === true && flags.json === true) {
+      throw new OpsCrewError("INVALID_INPUT", "--json does not go with --ip.", {
+        hint: "Run `opscrew status --json` for the JSON report, or `opscrew status --ip` for the IPv4 address.",
+      });
+    }
+    const json = flags.json === true;
     const { app, name, flag } = await chooseEnvironment(ctx, flags, "status");
-    const deps = createPhaseDeps(ctx, { ai: false, app, environment: name });
+    const deps = createPhaseDeps(ctx, {
+      ai: false,
+      app,
+      environment: name,
+      ...(json ? { reporter: quietReporter(ctx.reporter) } : {}),
+    });
     const { paths } = deps;
     // A missing or unreadable plan simply means nothing is deployed and no move is recorded.
     const plan = await readArtifact("plan", paths.files.plan).catch(() => undefined);
@@ -214,6 +228,53 @@ export function register(program: Command, ctx: CliContext): void {
     const move = plan === undefined ? undefined : retargetStatusLine(plan);
     // A move to another Cloudflare account: each environment's step, and B's prepared apps.
     const cloudflareMove = await cloudflareMoveStatus(deps);
+    if (json) {
+      const { provision, vpn } = servicesOf(ctx);
+      const components =
+        plan === undefined
+          ? undefined
+          : await componentStatusReport(deps, plan, {
+              ...(flags.hostKey?.trim() === undefined ? {} : { hostKey: flags.hostKey.trim() }),
+              services: provision ?? {},
+              ...(vpn === undefined ? {} : { network: vpn }),
+            });
+      const tls =
+        plan === undefined || plan.target.provider === "hosting"
+          ? undefined
+          : await tlsStatusReport(deps, plan, {
+              ...(servicesOf(ctx).verify?.tlsConnect !== undefined
+                ? { tlsConnect: servicesOf(ctx).verify?.tlsConnect }
+                : {}),
+              ...(provision !== undefined ? { services: provision } : {}),
+            });
+      ctx.stdout(
+        `${JSON.stringify(
+          {
+            projectDir: paths.root,
+            phases: state.phases,
+            ...(components?.status !== undefined ? { components: components.status } : {}),
+            ...(components?.resources !== undefined ? { resources: components.resources } : {}),
+            ...(components?.deploys !== undefined ? { deploys: components.deploys } : {}),
+            ...(components?.snapshot !== undefined ? { snapshot: components.snapshot } : {}),
+            ...(components?.controllers !== undefined
+              ? { controllers: components.controllers }
+              : {}),
+            ...(components?.check !== undefined ? { check: components.check } : {}),
+            ...(components?.servers !== undefined ? { servers: components.servers } : {}),
+            ...(components?.links !== undefined ? { links: components.links } : {}),
+            ...(components?.devices !== undefined ? { devices: components.devices } : {}),
+            ...(components?.grants !== undefined ? { grants: components.grants } : {}),
+            ...(components?.monitoring !== undefined ? { monitoring: components.monitoring } : {}),
+            ...(tls !== undefined ? { tls: tls.lines } : {}),
+            ...(move !== undefined ? { move } : {}),
+            ...(cloudflareMove !== undefined ? { cloudflareMove } : {}),
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      return;
+    }
     const moves = [...(move === undefined ? [] : [move]), ...(cloudflareMove?.lines ?? [])];
     const moveLines = moves.length === 0 ? [] : ["", "Move in progress:", ...moves];
     const serverLines = await addressLines(deps, plan);

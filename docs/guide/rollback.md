@@ -438,6 +438,69 @@ pinned commit and digest and no secret. The same variable pauses deploys while a
 refuses while it is there. Your GitHub token needs the Variables permission for this (see
 [The GitHub token](security.md#the-github-token)).
 
+## Automatic rollback on a crash loop
+
+A release can pass its initial health check and then crash repeatedly once real requests arrive.
+On a single server or a multi-server app deployment, OpsCrew can install a local crash-loop
+rollback controller on `app` through a host plan approved by its SHA-256 hash.
+
+- **What it watches:** after a release passes its initial health check, the controller counts web
+  container restarts during the approved post-deploy observation window (300 seconds by default).
+  Outside that window, its timer exits immediately.
+- **What it does:** when restarts cross the approved threshold (3 restarts by default), it rolls
+  the web service back **once** for that release to the previous image digest recorded on the
+  server (`.env.previous`), without running the release command and without touching servers, data
+  volumes, or databases. If schema compatibility with the previous release cannot be established
+  from the server's migration records, it stops without rolling back and alerts you.
+- **Pause and disarm:** after rolling back once, the controller writes `.controllers/paused` in the
+  app's folder on the server and disarms itself so it never oscillates between releases. While
+  `.controllers/paused` is present, the deploy workflow refuses before making any change to the
+  server. Once you push a fix, run:
+
+  ```bash
+  npx opscrew rollback --env <env> --resume
+  ```
+
+  `--resume` clears `.controllers/paused` (and `OPSCREW_DEPLOY_PAUSED` when set) and re-arms the
+  crash-loop controller through a hash-approved host plan step.
+- **Records and status:** every action and refusal is appended to `.controllers/actions.log` on
+  `app` (no secrets, IP addresses, or application logs). `npx opscrew status` shows whether the
+  controller is armed, disarmed, or paused, compares the installed recipe hash against the approved
+  hash, shows recent actions and any open alert, and copies new actions once into your local audit
+  log.
+
+### Alerts and alert delay
+
+Installing the crash-loop controller requires an active alert path: either OpsCrew's scheduled
+check (with its check key on the server) or Cloudflare uptime server reports. Both alert on
+automatic rollbacks, stops for unknown schema compatibility or an invalid target, a changed recipe
+file, an unreachable copy, or a disarmed controller seeing another crash loop.
+
+Alerts are delivered on the schedule of the alert channel you use rather than instantaneously:
+
+- **GitHub Actions scheduled check:** alerts arrive on the check's interval (60 minutes by default
+  in a private repository, or 15 minutes in a public repository), opening or updating a GitHub
+  issue and posting to your configured webhook.
+- **Cloudflare uptime server reports:** alerts arrive within about 5 minutes via your configured
+  webhook. Where your DNS is on Cloudflare, OpsCrew recommends server reports for faster
+  notifications.
+
+### Where the controller runs and what it can reach
+
+The crash-loop rollback (and the autoscaler) run on your server `app` as its deploy user. They hold
+no cloud, GitHub or registry credential. On `app` they can use Docker, which reaches every
+container and file on that server; with copies, a key on `app` lets them run only OpsCrew's copy
+command for this app on each copy. They can reach this app's containers in this environment on
+these servers, and nothing of another app or environment. Anyone with root on these servers, or in
+their docker group, can use that access beyond the recipe's limits. That includes the deploy
+runner, so anyone who can push to the branch that deploys, edit the deploy workflow or read the
+deploy key in the repository's secrets.
+
+Because Docker access on `app` reaches every container on that server, OpsCrew refuses to install
+an autonomous controller on a server shared with another app, another environment, another app's
+runner, or pull-request previews. Changing any bound (threshold, observation window, or recipe)
+requires a new host plan approved by its SHA-256 hash.
+
 ## Each target
 
 | Where the app runs | How it goes back |

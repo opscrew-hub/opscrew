@@ -1,0 +1,483 @@
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { RemoteExec } from "@opscrew/contracts";
+import { sha256Hex } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it } from "vitest";
+import { recordServerAddress } from "../shared";
+import { createTestPhaseDeps, SERVER_IPV4, testPlan } from "../testing";
+import {
+  CONTROLLERS_MARK,
+  type ControllerActionEntry,
+  controllerStatusLines,
+  controllerStatusReport,
+  controllersCommand,
+  isControllerAlertAction,
+  openControllerAlert,
+  parseControllerActionsLog,
+  parseControllersOutput,
+  recordApprovedControllerHash,
+  syncControllerActionsToAudit,
+} from "./controllers";
+
+const NOW = new Date("2026-12-04T20:30:00.000Z");
+const CRASH_HASH = sha256Hex("crash-loop-recipe-v1");
+const AUTOSCALE_HASH = sha256Hex("autoscale-recipe-v1");
+const OTHER_HASH = sha256Hex("tampered-recipe");
+const FROM_DIGEST = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+const TO_DIGEST = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+
+function deployedPlan() {
+  const base = testPlan({ deployed: true });
+  return DeployPlanSchema.parse({
+    ...base,
+    deployment: { ...base.deployment, firstDeployAt: "2026-12-01T10:00:00.000Z" },
+  });
+}
+
+function actionLine(overrides: Partial<ControllerActionEntry> = {}): string {
+  return JSON.stringify({
+    time: "2026-12-04T20:10:00Z",
+    controller: "crash-loop",
+    recipeHash: CRASH_HASH,
+    action: "rollback-once",
+    reason: "Rolled back after 3 restarts within 300s.",
+    from: FROM_DIGEST,
+    to: TO_DIGEST,
+    holder: "inv-001",
+    alertOwner: true,
+    ...overrides,
+  });
+}
+
+function fakeControllersOutput(parts: {
+  crashLoopHash?: string;
+  autoscaleHash?: string;
+  crashLoopState?: unknown;
+  autoscaleState?: unknown;
+  autoscaleRecipe?: unknown;
+  paused?: unknown;
+  activeCopies?: string[];
+  actions?: string[];
+}): string {
+  return [
+    `${CONTROLLERS_MARK}present`,
+    `${CONTROLLERS_MARK}crash-loop-hash`,
+    parts.crashLoopHash ?? "",
+    `${CONTROLLERS_MARK}autoscale-hash`,
+    parts.autoscaleHash ?? "",
+    `${CONTROLLERS_MARK}crash-loop-state`,
+    parts.crashLoopState === undefined ? "" : JSON.stringify(parts.crashLoopState),
+    `${CONTROLLERS_MARK}autoscale-state`,
+    parts.autoscaleState === undefined ? "" : JSON.stringify(parts.autoscaleState),
+    `${CONTROLLERS_MARK}autoscale-recipe`,
+    parts.autoscaleRecipe === undefined ? "" : JSON.stringify(parts.autoscaleRecipe),
+    `${CONTROLLERS_MARK}paused`,
+    parts.paused === undefined ? "" : JSON.stringify(parts.paused),
+    `${CONTROLLERS_MARK}active-copies`,
+    ...(parts.activeCopies ?? []),
+    `${CONTROLLERS_MARK}actions`,
+    ...(parts.actions ?? []),
+    "",
+  ].join("\n");
+}
+
+describe("parseControllerActionsLog and openControllerAlert", () => {
+  it("parses valid JSONL lines and skips blank or malformed lines", () => {
+    const text = [
+      "",
+      "not json at all",
+      JSON.stringify({ time: "bad-time", controller: "crash-loop" }),
+      actionLine({ time: "2026-12-04T20:05:00Z", holder: "h1" }),
+      actionLine({
+        time: "2026-12-04T20:15:00Z",
+        controller: "autoscale",
+        recipeHash: AUTOSCALE_HASH,
+        action: "scale-out",
+        reason: "CPU stayed above 80% for 60s.",
+        copies: ["web2"],
+        from: undefined,
+        to: undefined,
+        holder: "h2",
+        alertOwner: false,
+      }),
+    ].join("\n");
+
+    const parsed = parseControllerActionsLog(text);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]?.action).toBe("rollback-once");
+    expect(isControllerAlertAction(parsed[0] as ControllerActionEntry)).toBe(true);
+    expect(parsed[1]?.action).toBe("scale-out");
+    expect(isControllerAlertAction(parsed[1] as ControllerActionEntry)).toBe(false);
+  });
+
+  it("keeps a crash-loop alert open across autoscale scale-out and resolves it on resumed", () => {
+    const entries = parseControllerActionsLog(
+      [
+        actionLine({ time: "2026-12-04T20:05:00Z", holder: "h1", action: "rollback-once" }),
+        actionLine({
+          time: "2026-12-04T20:10:00Z",
+          controller: "autoscale",
+          recipeHash: AUTOSCALE_HASH,
+          action: "scale-out",
+          reason: "Scaled out to web2.",
+          copies: ["web2"],
+          holder: "h2",
+          alertOwner: false,
+        }),
+      ].join("\n"),
+    );
+
+    expect(openControllerAlert(entries, "crash-loop")?.action).toBe("rollback-once");
+    expect(openControllerAlert(entries, "autoscale")).toBeUndefined();
+    expect(openControllerAlert(entries)?.action).toBe("rollback-once");
+
+    const resolved = parseControllerActionsLog(
+      [
+        ...entries.map((e) => JSON.stringify(e)),
+        actionLine({
+          time: "2026-12-04T20:20:00Z",
+          action: "resumed",
+          reason: "Deploys resumed and controller re-armed.",
+          holder: "h3",
+          alertOwner: false,
+        }),
+      ].join("\n"),
+    );
+    expect(openControllerAlert(resolved, "crash-loop")).toBeUndefined();
+    expect(openControllerAlert(resolved)).toBeUndefined();
+  });
+});
+
+describe("parseControllersOutput and controllerStatusLines", () => {
+  it("parses paused/disarmed crash-loop state, recipe mismatch, active copies, cooldown left and last 5 actions", () => {
+    const actions = [
+      actionLine({
+        time: "2026-12-04T19:01:00Z",
+        holder: "h1",
+        action: "stop-schema-unknown",
+        reason: "Schema unknown 1.",
+      }),
+      actionLine({
+        time: "2026-12-04T19:02:00Z",
+        holder: "h2",
+        action: "stop-schema-unknown",
+        reason: "Schema unknown 2.",
+      }),
+      actionLine({
+        time: "2026-12-04T19:03:00Z",
+        holder: "h3",
+        action: "stop-schema-unknown",
+        reason: "Schema unknown 3.",
+      }),
+      actionLine({
+        time: "2026-12-04T19:04:00Z",
+        holder: "h4",
+        action: "stop-schema-unknown",
+        reason: "Schema unknown 4.",
+      }),
+      actionLine({
+        time: "2026-12-04T19:05:00Z",
+        holder: "h5",
+        action: "stop-schema-unknown",
+        reason: "Schema unknown 5.",
+      }),
+      actionLine({
+        time: "2026-12-04T20:10:00Z",
+        holder: "h6",
+        action: "rollback-once",
+        reason: "Rolled back after 3 restarts.",
+      }),
+      actionLine({
+        time: "2026-12-04T20:28:00Z",
+        controller: "autoscale",
+        recipeHash: OTHER_HASH,
+        action: "scale-out",
+        reason: "High CPU sustained.",
+        copies: ["web2", "web3"],
+        from: undefined,
+        to: undefined,
+        holder: "a1",
+        alertOwner: false,
+      }),
+    ];
+    const stdout = fakeControllersOutput({
+      crashLoopHash: CRASH_HASH,
+      autoscaleHash: OTHER_HASH,
+      crashLoopState: {
+        armed: false,
+        disarmedReason: "rolled back after crash loop",
+        lastRollbackAt: "2026-12-04T20:10:00Z",
+        rolledBackReleases: [FROM_DIGEST],
+      },
+      paused: {
+        fromDigest: FROM_DIGEST,
+        toDigest: TO_DIGEST,
+        pausedAt: "2026-12-04T20:10:00Z",
+        reason: "crash-loop rollback",
+      },
+      autoscaleState: {
+        armed: true,
+        lastScaleAtMs: NOW.getTime() - 180_000,
+      },
+      autoscaleRecipe: { cooldownSeconds: 300 },
+      activeCopies: ["web2", "web3"],
+      actions,
+    });
+
+    const parsed = parseControllersOutput(stdout, {
+      nowMs: NOW.getTime(),
+      approvedHashes: { "crash-loop": CRASH_HASH, autoscale: AUTOSCALE_HASH },
+    });
+    expect(parsed.present).toBe(true);
+    expect(parsed.controllers).toHaveLength(2);
+
+    const [crash, auto] = parsed.controllers;
+    expect(crash).toMatchObject({
+      controller: "crash-loop",
+      state: "paused",
+      armed: false,
+      paused: true,
+      disarmedReason: "rolled back after crash loop",
+      installedRecipeHash: CRASH_HASH,
+      approvedRecipeHash: CRASH_HASH,
+      recipeHashMatches: true,
+    });
+    expect(crash?.recentActions).toHaveLength(5);
+    expect(crash?.recentActions[0]?.action).toBe("rollback-once");
+    expect(crash?.openAlert?.action).toBe("rollback-once");
+
+    expect(auto).toMatchObject({
+      controller: "autoscale",
+      state: "armed",
+      armed: true,
+      paused: false,
+      installedRecipeHash: OTHER_HASH,
+      approvedRecipeHash: AUTOSCALE_HASH,
+      recipeHashMatches: false,
+      activeCopies: ["web2", "web3"],
+      cooldownLeftSeconds: 120,
+    });
+    expect(auto?.openAlert).toBeUndefined();
+
+    const lines = controllerStatusLines(
+      { controllers: parsed.controllers, syncedAuditCount: 7 },
+      " --env prod",
+    );
+    const text = lines.join("\n");
+    expect(text).toContain(
+      "Crash-loop rollback: paused and disarmed (rolled back after crash loop)",
+    );
+    expect(text).toContain("Run `npx opscrew rollback --env prod --resume` once the fix is ready.");
+    expect(text).toContain(`sha256:${CRASH_HASH.slice(0, 12)} (matches approved recipe)`);
+    expect(text).toContain("Open alert: rollback-once at 2026-12-04 20:10 UTC");
+    expect(text).toContain(
+      `sha256:${OTHER_HASH.slice(0, 12)} (mismatch: approved sha256:${AUTOSCALE_HASH.slice(0, 12)})`,
+    );
+    expect(text).toContain("Active copies: web2, web3; cooldown left: 120s");
+  });
+
+  it("supports disarmed: true format in crash-loop.state.json", () => {
+    const stdout = fakeControllersOutput({
+      crashLoopHash: CRASH_HASH,
+      crashLoopState: { disarmed: true, disarmedReason: "manual disarm" },
+    });
+    const parsed = parseControllersOutput(stdout, { nowMs: NOW.getTime() });
+    expect(parsed.controllers[0]).toMatchObject({
+      state: "disarmed",
+      armed: false,
+      paused: false,
+      disarmedReason: "manual disarm",
+    });
+  });
+
+  it("returns present: false when .controllers is absent", () => {
+    const parsed = parseControllersOutput(`${CONTROLLERS_MARK}absent\n`, {
+      nowMs: NOW.getTime(),
+    });
+    expect(parsed).toEqual({ present: false, entries: [], controllers: [] });
+  });
+});
+
+describe("syncControllerActionsToAudit deduplication", () => {
+  it("appends each new action once by (time, holder) as target-originated and never duplicates across calls", async () => {
+    const deps = await createTestPhaseDeps({ clock: { now: () => NOW } });
+    const plan = deployedPlan();
+    const secret = fakeSecret("generic-password", "controller-reason");
+    deps.redactor.addLiteral(secret, "SECRET_VAL");
+    const entries = parseControllerActionsLog(
+      [
+        actionLine({
+          time: "2026-12-04T20:10:00Z",
+          holder: "inv-1",
+          action: "rollback-once",
+          reason: `Rolled back cleanly (${secret}).`,
+        }),
+        // Duplicate (time, holder) in the same batch must not be written twice.
+        actionLine({
+          time: "2026-12-04T20:10:00Z",
+          holder: "inv-1",
+          action: "rollback-once",
+          reason: "Duplicate line.",
+        }),
+        actionLine({
+          time: "2026-12-04T20:11:00Z",
+          holder: "inv-2",
+          controller: "autoscale",
+          recipeHash: AUTOSCALE_HASH,
+          action: "noop",
+          reason: "Steady.",
+          alertOwner: false,
+        }),
+        actionLine({
+          time: "2026-12-04T20:12:00Z",
+          holder: "inv-3",
+          controller: "autoscale",
+          recipeHash: AUTOSCALE_HASH,
+          action: "refused-budget",
+          reason: "Exceeds monthly cap.",
+          alertOwner: true,
+        }),
+      ].join("\n"),
+    );
+
+    const first = await syncControllerActionsToAudit(deps, plan, entries);
+    expect(first).toBe(2);
+    expect(deps.audit.entries).toHaveLength(2);
+    expect(deps.audit.entries[0]).toMatchObject({
+      at: "2026-12-04T20:10:00Z",
+      kind: "provider-call",
+      actor: "opscrew",
+      action: "crash-loop:rollback-once",
+      target: "shop:prod",
+      decision: "allow",
+    });
+    expect(deps.audit.entries[0]?.detail).toContain(
+      `[target holder=inv-1 recipe=${CRASH_HASH.slice(0, 12)}]`,
+    );
+    expect(deps.audit.entries[0]?.detail).not.toContain(secret);
+    expect(deps.audit.entries[1]).toMatchObject({
+      at: "2026-12-04T20:12:00Z",
+      action: "autoscale:refused-budget",
+      target: "shop:prod",
+      decision: "deny",
+    });
+
+    // Second call with the exact same entries appends nothing.
+    const second = await syncControllerActionsToAudit(deps, plan, entries);
+    expect(second).toBe(0);
+    expect(deps.audit.entries).toHaveLength(2);
+
+    // A new entry with the same timestamp but a different holder IS appended once.
+    const extra = parseControllerActionsLog(
+      actionLine({
+        time: "2026-12-04T20:12:00Z",
+        holder: "inv-4",
+        action: "disarmed-crash-loop",
+        reason: "New crash loop while disarmed.",
+      }),
+    );
+    const third = await syncControllerActionsToAudit(deps, plan, [...entries, ...extra]);
+    expect(third).toBe(1);
+    expect(deps.audit.entries).toHaveLength(3);
+    expect(deps.audit.entries[2]?.action).toBe("crash-loop:disarmed-crash-loop");
+  });
+});
+
+describe("controllerStatusReport over SSH", () => {
+  it("reads controller state, syncs audit log once across repeated status calls, and hides absent controllers", async () => {
+    const deps = await createTestPhaseDeps({ clock: { now: () => NOW } });
+    const plan = deployedPlan();
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    await mkdir(join(deps.paths.files.deployKey, ".."), { recursive: true });
+    await writeFile(deps.paths.files.deployKey, "placeholder deploy key\n");
+    await recordApprovedControllerHash(deps.paths, "crash-loop", CRASH_HASH);
+
+    const stdout = fakeControllersOutput({
+      crashLoopHash: CRASH_HASH,
+      crashLoopState: { armed: true },
+      actions: [
+        actionLine({
+          time: "2026-12-04T20:10:00Z",
+          holder: "inv-99",
+          action: "stop-schema-unknown",
+          reason: "Migration records unavailable.",
+        }),
+      ],
+    });
+    const remote = (host: string): RemoteExec => ({
+      host,
+      run: async () => ({ exitCode: 0, stdout, stderr: "" }),
+    });
+
+    const first = await controllerStatusReport(deps, plan, { services: { remote } });
+    expect(first.controllers?.syncedAuditCount).toBe(1);
+    expect(first.controllers?.controllers[0]?.recipeHashMatches).toBe(true);
+    expect(first.lines.join("\n")).toContain("Open alert: stop-schema-unknown");
+
+    const second = await controllerStatusReport(deps, plan, { services: { remote } });
+    expect(second.controllers?.syncedAuditCount).toBe(0);
+    const controllerAudits = deps.audit.entries.filter((e) => e.action.startsWith("crash-loop:"));
+    expect(controllerAudits).toHaveLength(1);
+  });
+});
+
+function hasShTools(): boolean {
+  const probe = spawnSync("sh", [
+    "-c",
+    "command -v sha256sum >/dev/null && command -v tail >/dev/null",
+  ]);
+  return probe.status === 0;
+}
+
+describe.skipIf(!hasShTools())("controllersCommand in a real shell", () => {
+  let dir: string | undefined;
+  afterEach(async () => {
+    if (dir !== undefined) await rm(dir, { recursive: true, force: true });
+  });
+
+  it("reads recipe hash, state, pause, active-copies and actions.log from disk without touching .env", async () => {
+    dir = await mkdtemp(join(tmpdir(), "opscrew-controllers-cmd-"));
+    const appPath = join(dir, "shop");
+    const ctrlPath = join(appPath, ".controllers");
+    await mkdir(ctrlPath, { recursive: true });
+    const recipeText = '{"restartThreshold":3}\n';
+    const expectedHash = sha256Hex(recipeText);
+    const envSecret = fakeSecret("generic-password", "env-secret");
+    await writeFile(join(appPath, ".env"), `APP_SECRET=${envSecret}\n`);
+    await writeFile(join(ctrlPath, "crash-loop.json"), recipeText);
+    await writeFile(join(ctrlPath, "crash-loop.state.json"), JSON.stringify({ armed: false }));
+    await writeFile(
+      join(ctrlPath, "paused"),
+      JSON.stringify({ pausedAt: "2026-12-04T20:10:00Z", reason: "rollback" }),
+    );
+    await writeFile(
+      join(ctrlPath, "actions.log"),
+      `${actionLine({ recipeHash: expectedHash, holder: "shell-1" })}\n`,
+    );
+
+    const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const cmd = controllersCommand(deployedPlan()).replace("/srv/apps/shop", `${root}/shop`);
+    const result = spawnSync("sh", ["-c", cmd], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain(envSecret);
+
+    const parsed = parseControllersOutput(result.stdout, {
+      nowMs: NOW.getTime(),
+      approvedHashes: { "crash-loop": expectedHash },
+    });
+    expect(parsed.present).toBe(true);
+    expect(parsed.controllers[0]).toMatchObject({
+      controller: "crash-loop",
+      state: "paused",
+      installedRecipeHash: expectedHash,
+      recipeHashMatches: true,
+    });
+    expect(parsed.entries).toHaveLength(1);
+  });
+});

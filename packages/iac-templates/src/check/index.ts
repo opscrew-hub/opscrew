@@ -156,6 +156,12 @@ export function renderCheck(input: {
    * `opscrew rotate` adds for it (` --env staging`, or empty).
    */
   credentials?: Readonly<Record<string, { names: readonly string[]; flags: string }>>;
+  /**
+   * Environments with a scaling controller installed (crash-loop rollback or autoscaler, feature
+   * 058 / ADR 0042), by {@link checkEnvironmentKey}. Also inferred when `plan.scaling` declares
+   * `crashLoopRollback` or `autoscale`.
+   */
+  controllers?: Readonly<Record<string, boolean>>;
 }): RenderedFile[] {
   const { repo } = input;
   const plans = input.plans
@@ -179,21 +185,24 @@ export function renderCheck(input: {
       seen.add(server.id);
       return server;
     };
-    const app = serverOf(plan, input.serverIds?.[checkEnvironmentKey(plan)]);
+    const key = checkEnvironmentKey(plan);
+    const app = serverOf(plan, input.serverIds?.[key]);
     const extras = extraServersOf(plan);
     const snapshots = scheduledSnapshots(plan, app, extras);
+    const controller = controllerCheckOf(plan, app, input.controllers?.[key]);
     const server = once(app);
     const extraServers = extras.flatMap((extra) => once(extra) ?? []);
     return {
       plan,
       environment: {
-        key: checkEnvironmentKey(plan),
+        key,
         hosts: checkHosts(plan),
         ...(server === undefined ? {} : { server }),
         ...(extraServers.length === 0 ? {} : { extraServers }),
         ...(snapshots === undefined ? {} : { snapshots }),
+        ...(controller === undefined ? {} : { controller }),
         ...(plan.observability?.check?.credentials === true
-          ? { credentials: credentialsOf(plan, input.credentials?.[checkEnvironmentKey(plan)]) }
+          ? { credentials: credentialsOf(plan, input.credentials?.[key]) }
           : {}),
       },
     };
@@ -337,6 +346,25 @@ function scheduledSnapshots(
     servers,
     ...(onApp && every !== undefined ? { drill: { server: app.id, every } } : {}),
   };
+}
+
+/**
+ * With a scaling controller enabled (crash-loop rollback or autoscaler, feature 058 / ADR 0042)
+ * on `plan`'s app server, the app's folder name and the app server's id so `check.mjs` reads
+ * `.controllers/actions.log` alerts from that server.
+ */
+function controllerCheckOf(
+  plan: DeployPlan,
+  app: CheckServer | undefined,
+  enabled?: boolean,
+): CheckEnvironment["controller"] {
+  if (app === undefined) return undefined;
+  const scaling = plan.scaling as { crashLoopRollback?: unknown; autoscale?: unknown } | undefined;
+  const active =
+    enabled === true ||
+    scaling?.crashLoopRollback !== undefined ||
+    scaling?.autoscale !== undefined;
+  return active ? { app: plan.app.name, server: app.id } : undefined;
 }
 
 /**

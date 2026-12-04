@@ -595,6 +595,20 @@ describe("renderCheck: the credentials' ages", () => {
       );
     expect(first(true)).toBe(first(false));
   });
+
+  it("includes controller check target in check.json when scaling controller is enabled (058)", () => {
+    const plan = withCheck(testPlan({ domain: "example.com" }));
+    const files = renderCheck({
+      plans: [plan],
+      repo: PUBLIC,
+      controllers: { "shop/prod": true },
+    });
+    expect(configOf(files).environments[0]).toMatchObject({
+      key: "shop/prod",
+      controller: { app: "shop", server: "hetzner-shop" },
+    });
+    expect(file(files, "opscrew/check/check.json")).toMatchSnapshot();
+  });
 });
 
 describe("the generated copy of check.mjs", () => {

@@ -1471,4 +1471,100 @@ describe("a report as the server's script (uptime-report.sh) sends it", () => {
       "OpsCrew check: shop (prod) no scheduled restore drill on hetzner-shop",
     );
   });
+
+  it("posts controller alert transitions (open, escalate, resolve) and skips duplicate heartbeats", async () => {
+    const world = reporting();
+    // Initial ok state posts nothing
+    const okBody = JSON.stringify({
+      version: 1,
+      server: "hetzner-shop",
+      kind: "change",
+      disk: { status: "ok", percent: 40, free: 25_000_000_000, total: 42_000_000_000 },
+      snapshot: { status: "none" },
+      drill: { status: "none" },
+      controller: { status: "ok" },
+      certificates: [{ hostname: "shop.example.com", status: "ok", days: 60 }],
+    });
+    expect(await curl(world, okBody)).toBe(204);
+    expect(world.posts).toEqual([]);
+
+    // Open rollback-once alert posts webhook with fixed sentences
+    world.now += FIVE_MINUTES;
+    const rollbackBody = JSON.stringify({
+      version: 1,
+      server: "hetzner-shop",
+      kind: "change",
+      disk: { status: "ok", percent: 40, free: 25_000_000_000, total: 42_000_000_000 },
+      snapshot: { status: "none" },
+      drill: { status: "none" },
+      controller: {
+        status: "alert",
+        controller: "crash-loop",
+        action: "rollback-once",
+        at: "2026-12-04T20:10:00Z",
+      },
+      certificates: [{ hostname: "shop.example.com", status: "ok", days: 60 }],
+    });
+    expect(await curl(world, rollbackBody)).toBe(204);
+    expect(world.posts).toHaveLength(1);
+    expect(world.posts[0]?.headers.title).toBe(
+      "OpsCrew check: shop (prod) crash-loop controller rolled back after a crash loop on hetzner-shop",
+    );
+    expect(world.posts[0]?.body).toContain(
+      "The crash-loop controller of shop on the server hetzner-shop at 2026-12-04 20:10 UTC: rolled the app back once",
+    );
+    expect(world.posts[0]?.body).toContain("npx opscrew rollback --env <env> --resume");
+
+    // Duplicate heartbeat for the exact same alert posts nothing
+    world.now += FIVE_MINUTES;
+    expect(await curl(world, rollbackBody)).toBe(204);
+    expect(world.posts).toHaveLength(1);
+
+    // Escalation to disarmed-crash-loop posts a new alert
+    world.now += FIVE_MINUTES;
+    const disarmedBody = rollbackBody
+      .replace("rollback-once", "disarmed-crash-loop")
+      .replace("2026-12-04T20:10:00Z", "2026-12-04T20:15:00Z");
+    expect(await curl(world, disarmedBody)).toBe(204);
+    expect(world.posts).toHaveLength(2);
+    expect(world.posts[1]?.headers.title).toBe(
+      "OpsCrew check: shop (prod) crash-loop controller saw a new crash loop while disarmed on hetzner-shop",
+    );
+
+    // Budget refusal from autoscale posts alert
+    world.now += FIVE_MINUTES;
+    const budgetBody = JSON.stringify({
+      version: 1,
+      server: "hetzner-shop",
+      kind: "change",
+      disk: { status: "ok", percent: 40, free: 25_000_000_000, total: 42_000_000_000 },
+      snapshot: { status: "none" },
+      drill: { status: "none" },
+      controller: {
+        status: "alert",
+        controller: "autoscale",
+        action: "refused-budget",
+        at: "2026-12-04T20:20:00Z",
+      },
+      certificates: [{ hostname: "shop.example.com", status: "ok", days: 60 }],
+    });
+    expect(await curl(world, budgetBody)).toBe(204);
+    expect(world.posts).toHaveLength(3);
+    expect(world.posts[2]?.headers.title).toBe(
+      "OpsCrew check: shop (prod) autoscale controller refused to scale out (monthly budget cap) on hetzner-shop",
+    );
+
+    // Resolving back to ok posts resolved message
+    world.now += FIVE_MINUTES;
+    expect(await curl(world, okBody)).toBe(204);
+    expect(world.posts).toHaveLength(4);
+    expect(world.posts[3]?.headers.title).toBe(
+      "OpsCrew check: resolved, shop (prod), the scaling controller on hetzner-shop",
+    );
+
+    // Invalid controller shape is refused with 400
+    world.now += FIVE_MINUTES;
+    const badBody = rollbackBody.replace("crash-loop", "unknown-ctrl");
+    expect(await curl(world, badBody)).toBe(400);
+  });
 });

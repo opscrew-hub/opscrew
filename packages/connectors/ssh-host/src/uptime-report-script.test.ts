@@ -308,6 +308,89 @@ describe.skipIf(reason !== undefined)(
       });
     });
 
+    it("reads controller alerts from .controllers/actions.log, reports transitions once and clears on resolution", () => {
+      on({}, (sh) => {
+        // Without actions.log: controller ok
+        expect(only(runReport(sh)).body.controller).toEqual({ status: "ok" });
+        // Second run with no change sends nothing
+        expect(runReport(sh).sent).toEqual([]);
+
+        // Open alert in actions.log triggers a change report with controller fields only (no reason/secrets)
+        const secret = "super-secret-value-never-leaked";
+        sh.write(
+          `${APP_DIR}/.controllers/actions.log`,
+          `${JSON.stringify({
+            time: "2026-12-04T20:10:00Z",
+            controller: "crash-loop",
+            recipeHash: "a".repeat(64),
+            action: "rollback-once",
+            reason: `Rolled back (${secret})`,
+            holder: "inv-1",
+            alertOwner: true,
+          })}\n`,
+        );
+        const alertRun = runReport(sh);
+        const alertBody = only(alertRun).body;
+        expect(alertBody.controller).toEqual({
+          status: "alert",
+          controller: "crash-loop",
+          action: "rollback-once",
+          at: "2026-12-04T20:10:00Z",
+        });
+        expect(JSON.stringify(alertBody)).not.toContain(secret);
+        expect(alertRun.journal).not.toContain(secret);
+
+        // Same alert does not send again
+        expect(runReport(sh).sent).toEqual([]);
+
+        // Escalation to disarmed-crash-loop triggers a new change report
+        sh.write(
+          `${APP_DIR}/.controllers/actions.log`,
+          `${[
+            JSON.stringify({
+              time: "2026-12-04T20:10:00Z",
+              controller: "crash-loop",
+              recipeHash: "a".repeat(64),
+              action: "rollback-once",
+              reason: "Rolled back",
+              holder: "inv-1",
+              alertOwner: true,
+            }),
+            JSON.stringify({
+              time: "2026-12-04T20:15:00Z",
+              controller: "crash-loop",
+              recipeHash: "a".repeat(64),
+              action: "disarmed-crash-loop",
+              reason: "Still crashing while disarmed",
+              holder: "inv-2",
+              alertOwner: true,
+            }),
+          ].join("\n")}\n`,
+        );
+        expect(only(runReport(sh)).body.controller).toEqual({
+          status: "alert",
+          controller: "crash-loop",
+          action: "disarmed-crash-loop",
+          at: "2026-12-04T20:15:00Z",
+        });
+
+        // Resolution line clears alert back to ok
+        sh.write(
+          `${APP_DIR}/.controllers/actions.log`,
+          `${JSON.stringify({
+            time: "2026-12-04T20:20:00Z",
+            controller: "crash-loop",
+            recipeHash: "a".repeat(64),
+            action: "resumed",
+            reason: "Resumed and re-armed",
+            holder: "inv-3",
+            alertOwner: false,
+          })}\n`,
+        );
+        expect(only(runReport(sh)).body.controller).toEqual({ status: "ok" });
+      });
+    });
+
     it("reads each hostname's certificate on 127.0.0.1:443 with it as SNI, and reads no file", () => {
       on({ hosts: ["a.example.com", "b.example.com", "c.example.com", "d.example.com"] }, (sh) => {
         cert(sh, "a.example.com", 15);
@@ -411,7 +494,7 @@ describe.skipIf(reason !== undefined)(
           names.map((name) => ({ name, status: "old", days: 400, source: "made" })),
         );
         expect(run.journal).toBe(
-          "uptime report: disk ok, snapshot none, drill none, credential app:SECRET_KEY_BASE old, credential grant:laptop/cache old; sent a change report\n",
+          "uptime report: disk ok, snapshot none, drill none, controller ok, credential app:SECRET_KEY_BASE old, credential grant:laptop/cache old; sent a change report\n",
         );
         expect(sh.read("/statedir/state")).toMatch(/^status credential:grant:laptop\/cache old$/m);
         // The next run reads them back from its state: no change, nothing sent.
@@ -547,7 +630,7 @@ describe.skipIf(reason !== undefined)(
           expect(text.toLowerCase()).not.toContain(KEY.slice(0, 16));
         }
         expect(run.journal).toBe(
-          "uptime report: disk ok, snapshot none, drill none, certificate shop.example.com ok, certificate www.shop.example.com ok; sent a change report\n",
+          "uptime report: disk ok, snapshot none, drill none, controller ok, certificate shop.example.com ok, certificate www.shop.example.com ok; sent a change report\n",
         );
       });
     });
@@ -574,10 +657,16 @@ describe.skipIf(reason !== undefined)(
             "disk",
             "snapshot",
             "drill",
+            "controller",
             "certificates",
             "credentials",
           ]);
-          expect(body).toMatchObject({ version: 1, server: "hetzner-shop", kind: "change" });
+          expect(body).toMatchObject({
+            version: 1,
+            server: "hetzner-shop",
+            kind: "change",
+            controller: { status: "ok" },
+          });
           expect(Object.keys(body.disk as object)).toEqual(["status", "percent", "free", "total"]);
           expect(Object.keys(body.snapshot as object)).toEqual(["status", "id"]);
           expect(Object.keys(body.drill as object)).toEqual(["status", "result", "at"]);

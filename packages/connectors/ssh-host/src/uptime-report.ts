@@ -27,7 +27,7 @@ import {
 } from "./types";
 
 /** The script and units' version: a step never replaces a newer copy on the server. */
-export const UPTIME_REPORT_VERSION = 1;
+export const UPTIME_REPORT_VERSION = 2;
 
 /** The shared script. */
 export const UPTIME_REPORT_SCRIPT = "/usr/local/lib/opscrew/uptime-report.sh";
@@ -225,7 +225,7 @@ answer=$(${UPTIME_REPORT_READ}) || answer=''
 read_ok=no
 case "$NL$answer$NL" in *"\${NL}scheduled$NL"*) read_ok=yes ;; esac
 # The answer's lines: df's last one, and this app's \`scheduled <app> \` ones.
-dfline='' s_at='' s_id='' s_after='' s_running=no d_seen=no d_line='' d_since=''
+dfline='' s_at='' s_id='' s_after='' s_running=no d_seen=no d_line='' d_since='' c_seen=no c_line=''
 while IFS= read -r l; do
   case "$l" in
     "scheduled $APP "*) l=\${l#"scheduled $APP "} ;;
@@ -243,6 +243,8 @@ while IFS= read -r l; do
     drill) d_seen=yes ;;
     'drill '*) d_seen=yes d_line=\${l#drill } ;;
     'since '*) d_since=\${l#since } ;;
+    controller) c_seen=yes ;;
+    'controller '*) c_seen=yes c_line=\${l#controller } ;;
   esac
 done <<EOF
 $answer
@@ -325,8 +327,37 @@ if [ -n "$DRILL" ]; then
     esac
   fi
 fi
-statuses="disk $disk\${NL}snapshot $snapshot\${NL}drill $drill"
-said="disk $disk, snapshot $snapshot, drill $drill"
+controller=unknown
+controller_state=unknown
+controller_json='{"status":"unknown"}'
+if [ "$read_ok" = yes ] && [ "$c_seen" = yes ]; then
+  if [ -z "$c_line" ]; then
+    controller=ok
+    controller_state=ok
+    controller_json='{"status":"ok"}'
+  else
+    c_at=\${c_line%% *} c_rest=\${c_line#* }
+    c_ctrl=\${c_rest%% *} c_act=\${c_rest#* }
+    case "$c_at" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z)
+        case "$c_ctrl" in
+          crash-loop | autoscale)
+            case "$c_act" in
+              '' | *[!a-z0-9-]*) ;;
+              *)
+                controller=alert
+                controller_state="alert:$c_ctrl:$c_act:$c_at"
+                controller_json="{\\"status\\":\\"alert\\",\\"controller\\":\\"$c_ctrl\\",\\"action\\":\\"$c_act\\",\\"at\\":\\"$c_at\\"}"
+                ;;
+            esac
+            ;;
+        esac
+        ;;
+    esac
+  fi
+fi
+statuses="disk $disk\${NL}snapshot $snapshot\${NL}drill $drill\${NL}controller $controller_state"
+said="disk $disk, snapshot $snapshot, drill $drill, controller $controller"
 
 # 4. The certificates this server serves for the app, as Caddy serves them on 127.0.0.1:443 with
 # each hostname as SNI: no file is read. No TLS answer is none.
@@ -443,7 +474,7 @@ EOF
 kind=heartbeat
 if [ "$changed" = yes ] || [ -z "$sent" ]; then kind=change; fi
 if [ "$kind" = change ] || [ $((NOW - sent)) -ge "$DAY" ]; then
-  body="{\\"version\\":1,\\"server\\":\\"$SERVER\\",\\"kind\\":\\"$kind\\",\\"disk\\":$disk_json,\\"snapshot\\":$snapshot_json,\\"drill\\":$drill_json,\\"certificates\\":[$certs]$creds_json}"
+  body="{\\"version\\":1,\\"server\\":\\"$SERVER\\",\\"kind\\":\\"$kind\\",\\"disk\\":$disk_json,\\"snapshot\\":$snapshot_json,\\"drill\\":$drill_json,\\"controller\\":$controller_json,\\"certificates\\":[$certs]$creds_json}"
   sign "$NOW$NL$body"
   code=$(printf '%s' "$body" | curl -sS --max-time 20 -o /dev/null -w '%{http_code}' -A "$AGENT" \\
     -H 'Content-Type: application/json' -H "X-OpsCrew-Entry: $ENTRY" -H "X-OpsCrew-Time: $NOW" \\

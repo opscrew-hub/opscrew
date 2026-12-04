@@ -781,6 +781,14 @@ const StoredReportSchema = z.looseObject({
   disk: z.looseObject({ status: z.string(), percent: z.number().optional() }),
   snapshot: z.looseObject({ status: z.string() }),
   drill: z.looseObject({ status: z.string() }),
+  controller: z
+    .looseObject({
+      status: z.string(),
+      controller: z.string().optional(),
+      action: z.string().optional(),
+      at: z.string().optional(),
+    })
+    .optional(),
   certificates: z.array(
     z.looseObject({ hostname: z.string(), status: z.string(), days: z.number().optional() }),
   ),
@@ -829,6 +837,11 @@ function serverText(
     `disk ${report.disk.status}${report.disk.percent === undefined ? "" : ` (${report.disk.percent}% used)`}`,
     `snapshot ${report.snapshot.status}`,
     `restore drill ${report.drill.status}`,
+    ...(report.controller?.status === "alert"
+      ? [
+          `controller alert (${report.controller.controller ?? "controller"}: ${report.controller.action ?? "alert"})`,
+        ]
+      : []),
     ...report.certificates.map(
       (item) =>
         `certificate of ${item.hostname} ${item.status}${item.days === undefined ? "" : ` (${plural(item.days, "day")} left)`}`,

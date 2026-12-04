@@ -6,6 +6,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
 import {
   allocateNetwork,
+  CONTROLLERS_MARK,
   type OwnServerServices,
   type PromoteGitHubApi,
   recordOwnServer,
@@ -454,6 +455,58 @@ describe("opscrew_status: the app's components (FR-1331)", () => {
     });
     expect(text).not.toContain(SERVER_IPV4);
     expect(JSON.stringify(data)).not.toContain(SERVER_IPV4);
+  });
+
+  it("surfaces controller state, recent actions and open alerts in text and structured data (058)", async () => {
+    const recipeHash = "c".repeat(64);
+    const server = [
+      "==opscrew-deploys:running",
+      `ghcr.io/acme/shop@sha256:${"2".repeat(64)}`,
+      "==opscrew-deploys:previous",
+      `ghcr.io/acme/shop@sha256:${"1".repeat(64)}`,
+      "==opscrew-deploys:since",
+      String(Date.UTC(2026, 9, 11, 10, 4) / 1000),
+      `${CONTROLLERS_MARK}present`,
+      `${CONTROLLERS_MARK}crash-loop-hash`,
+      recipeHash,
+      `${CONTROLLERS_MARK}crash-loop-state`,
+      JSON.stringify({ armed: false, disarmedReason: "rolled back after crash loop" }),
+      `${CONTROLLERS_MARK}paused`,
+      JSON.stringify({ pausedAt: "2026-10-11T10:05:00Z", reason: "rollback" }),
+      `${CONTROLLERS_MARK}actions`,
+      JSON.stringify({
+        time: "2026-10-11T10:05:00Z",
+        controller: "crash-loop",
+        recipeHash,
+        action: "rollback-once",
+        reason: "Rolled back after 3 restarts.",
+        holder: "mcp-inv-1",
+        alertOwner: true,
+      }),
+    ].join("\n");
+
+    const { text, data } = await call(deployedPlan(), "shop-app-1|running\n", 0, undefined, {
+      server,
+    });
+
+    expect(text).toContain("Controllers (read from the server now):");
+    expect(text).toContain("Crash-loop rollback: paused and disarmed");
+    expect(text).toContain("Open alert: rollback-once at 2026-10-11 10:05 UTC");
+    expect(data).toMatchObject({
+      controllers: {
+        syncedAuditCount: 1,
+        controllers: [
+          expect.objectContaining({
+            controller: "crash-loop",
+            state: "paused",
+            armed: false,
+            paused: true,
+            installedRecipeHash: recipeHash,
+            openAlert: expect.objectContaining({ action: "rollback-once", holder: "mcp-inv-1" }),
+          }),
+        ],
+      },
+    });
   });
 
   it("a server it cannot read is a note; before a deploy was seen, nothing is read", async () => {

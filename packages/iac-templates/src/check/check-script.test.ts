@@ -1194,6 +1194,132 @@ describe("scheduled restore drills", () => {
   });
 });
 
+/** The line CHECK_COMMAND prints about `app`'s latest unresolved controller alert. */
+function controllerLine(
+  app: string,
+  alert?: { at: string; controller: "crash-loop" | "autoscale"; action: string },
+): string {
+  return `scheduled ${app} controller${alert === undefined ? "" : ` ${alert.at} ${alert.controller} ${alert.action}`}\n`;
+}
+
+describe("scaling controller alerts", () => {
+  const KEY = "example-app/prod/controller/hetzner-example-app";
+
+  function world(line: string): World {
+    const w = new World();
+    w.config = config({
+      webhook: "slack",
+      environments: [
+        { ...PROD, controller: { app: "example-app", server: "hetzner-example-app" } },
+      ],
+    });
+    w.disks.set(SERVER_HOST, `${df(40)}${line}`);
+    return w;
+  }
+
+  it.each([
+    [
+      "crash-loop",
+      "rollback-once",
+      "OpsCrew check: example-app (prod) crash-loop controller rolled back after a crash loop on hetzner-example-app",
+    ],
+    [
+      "crash-loop",
+      "stop-schema-unknown",
+      "OpsCrew check: example-app (prod) crash-loop controller stopped rollback (unknown schema compatibility) on hetzner-example-app",
+    ],
+    [
+      "crash-loop",
+      "recipe-changed",
+      "OpsCrew check: example-app (prod) crash-loop controller refused to run (recipe hash changed) on hetzner-example-app",
+    ],
+    [
+      "autoscale",
+      "refused-state",
+      "OpsCrew check: example-app (prod) autoscale controller refused to act (unreachable copy or invalid state) on hetzner-example-app",
+    ],
+    [
+      "autoscale",
+      "refused-budget",
+      "OpsCrew check: example-app (prod) autoscale controller refused to scale out (monthly budget cap) on hetzner-example-app",
+    ],
+    [
+      "crash-loop",
+      "disarmed-crash-loop",
+      "OpsCrew check: example-app (prod) crash-loop controller saw a new crash loop while disarmed on hetzner-example-app",
+    ],
+  ] as const)(
+    "opens a GitHub issue and posts to the webhook for %s %s",
+    async (controller, action, expectedTitle) => {
+      const w = world(
+        controllerLine("example-app", { at: "2026-10-28T11:30:00Z", controller, action }),
+      );
+      expect(await run(env(), w.io())).toBe(0);
+      const [issue] = w.open();
+      expect(issue?.title).toBe(expectedTitle);
+      expect(issue?.body).toContain(`<!-- opscrew-check:${KEY} -->`);
+      expect(issue?.body).toContain(
+        `The ${controller} controller of example-app on the server hetzner-example-app at 2026-10-28 11:30 UTC:`,
+      );
+      expect(issue?.body).toContain("npx opscrew rollback --env <env> --resume");
+      expect(w.posts).toHaveLength(1);
+    },
+  );
+
+  it("updates the open issue when the alert escalates and closes it when resolved", async () => {
+    const w = world(
+      controllerLine("example-app", {
+        at: "2026-10-28T11:30:00Z",
+        controller: "crash-loop",
+        action: "rollback-once",
+      }),
+    );
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+
+    // Escalation to disarmed-crash-loop comments on and updates the existing issue.
+    w.disks.set(
+      SERVER_HOST,
+      `${df(40)}${controllerLine("example-app", {
+        at: "2026-10-28T11:45:00Z",
+        controller: "crash-loop",
+        action: "disarmed-crash-loop",
+      })}`,
+    );
+    await run(env(), w.io());
+    expect(w.open()).toHaveLength(1);
+    expect(w.open()[0]?.title).toContain("saw a new crash loop while disarmed");
+    expect(w.open()[0]?.comments).toHaveLength(1);
+
+    // Resolution (empty controller line) closes the issue and notifies webhook.
+    w.disks.set(SERVER_HOST, `${df(40)}${controllerLine("example-app")}`);
+    await run(env(), w.io());
+    expect(w.open()).toEqual([]);
+    expect(w.posts).toHaveLength(2);
+  });
+
+  it("warns without closing an open issue when the server's check key predates controller alerts", async () => {
+    const w = world("");
+    expect(await run(env(), w.io())).toBe(0);
+    expect(w.open()).toEqual([]);
+    expect(w.logs).toContain(
+      "::warning::The server hetzner-example-app was set up before the scheduled check read controller alerts, so its controllers are not checked. `npx opscrew provision` gives the app's server and the servers you own the new key line; another server OpsCrew created gets it when it is created again.",
+    );
+  });
+
+  it("rejects malformed controller output and never leaks secrets into issues or logs", async () => {
+    const w = world(
+      `scheduled example-app controller 2026-10-28T11:30:00Z crash-loop ${SECRETS.inBody}\n`,
+    );
+    expect(await run(env(), w.io())).toBe(0);
+    expect(w.open()).toEqual([]);
+    expect(w.logs).toContain(
+      "::warning::The server hetzner-example-app answered about example-app's controllers in a form the check cannot read.",
+    );
+    expect(w.texts().join("\n")).not.toContain(SECRETS.inBody);
+  });
+});
+
 /** True when `program` runs in sh here. */
 function inShell(program: string): boolean {
   return spawnSync("sh", ["-c", `command -v ${program}`]).status === 0;
@@ -1268,6 +1394,68 @@ describe.skipIf(!inShell("stat") || !inShell("tail"))("CHECK_COMMAND in a real s
     await write("apps/example-app/.drill-recipe/schedule", "weekly\n");
     await write("apps/Odd name/.snapshots/scheduled.log", "failed\n");
     await mkdir(join(dir, "apps/no-log"), { recursive: true });
+    // Controller alerts: shop has an open crash-loop rollback alert followed by autoscale scale-out
+    // (must keep crash-loop alert open and never leak secret reason); no-log has NO scheduled.log
+    // yet still gets its .controllers/actions.log read; example-app has a resolved alert.
+    await write(
+      "apps/shop/.controllers/actions.log",
+      [
+        JSON.stringify({
+          time: "2026-10-28T10:00:00.500Z",
+          controller: "crash-loop",
+          recipeHash: "a".repeat(64),
+          action: "rollback-once",
+          reason: `secret ${secret}`,
+          holder: "h1",
+          alertOwner: true,
+        }),
+        JSON.stringify({
+          time: "2026-10-28T10:05:00Z",
+          controller: "autoscale",
+          recipeHash: "b".repeat(64),
+          action: "scale-out",
+          reason: "high cpu",
+          holder: "h2",
+        }),
+        "",
+      ].join("\n"),
+    );
+    await write(
+      "apps/no-log/.controllers/actions.log",
+      `${JSON.stringify({
+        time: "2026-10-28T11:00:00Z",
+        controller: "crash-loop",
+        recipeHash: "c".repeat(64),
+        action: "stop-schema-unknown",
+        reason: `unknown schema ${secret}`,
+        holder: "h3",
+        alertOwner: true,
+      })}\n`,
+    );
+    await write(
+      "apps/example-app/.controllers/actions.log",
+      [
+        JSON.stringify({
+          time: "2026-10-28T09:00:00Z",
+          controller: "crash-loop",
+          recipeHash: "a".repeat(64),
+          action: "rollback-once",
+          reason: "rolled back",
+          holder: "h4",
+          alertOwner: true,
+        }),
+        JSON.stringify({
+          time: "2026-10-28T09:30:00Z",
+          controller: "crash-loop",
+          recipeHash: "a".repeat(64),
+          action: "resumed",
+          reason: "resumed",
+          holder: "h5",
+          alertOwner: false,
+        }),
+        "",
+      ].join("\n"),
+    );
     // A stand-in for flock: the start lock is held.
     await write("bin/flock", "#!/bin/sh\nexit 1\n");
     spawnSync("chmod", ["+x", join(dir, "bin/flock")]);
@@ -1289,7 +1477,9 @@ describe.skipIf(!inShell("stat") || !inShell("tail"))("CHECK_COMMAND in a real s
     for (const [app, lines] of Object.entries(logs)) {
       const printed = out.filter(
         (line) =>
-          line.startsWith(`scheduled ${app} `) && !line.startsWith(`scheduled ${app} since `),
+          line.startsWith(`scheduled ${app} `) &&
+          !line.startsWith(`scheduled ${app} since `) &&
+          !line.startsWith(`scheduled ${app} controller`),
       );
       expect(printed[0]).toMatch(new RegExp(`^scheduled ${app} at \\d+$`));
       const expected = scheduled(app, new Date(0), lines, app === "blog").split("\n");
@@ -1299,6 +1489,14 @@ describe.skipIf(!inShell("stat") || !inShell("tail"))("CHECK_COMMAND in a real s
     expect(out).toContain("scheduled shop drill 2026-10-28T03:20:00Z not-restored");
     expect(out).toContain("scheduled example-app drill");
     expect(out).toContain("scheduled blog drill");
+    expect(out).toContain(
+      "scheduled shop controller 2026-10-28T10:00:00Z crash-loop rollback-once",
+    );
+    expect(out).toContain(
+      "scheduled no-log controller 2026-10-28T11:00:00Z crash-loop stop-schema-unknown",
+    );
+    expect(out).toContain("scheduled example-app controller");
+    expect(out).toContain("scheduled blog controller");
     // The later of shop's schedule and its oldest scheduled snapshot; none without either.
     expect(out).toContain(`scheduled shop since ${seconds("2026-10-21T10:00:00Z")}`);
     expect(out.filter((line) => line.includes(" since "))).toHaveLength(1);

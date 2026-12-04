@@ -81,6 +81,15 @@ export interface UptimeReport {
     at?: string;
     since?: string;
   };
+  /** Optional scaling controller alert status from `.controllers/actions.log` (ADR 0042 D9). */
+  controller?: {
+    status: "ok" | "alert" | "none" | "unknown";
+    controller?: "crash-loop" | "autoscale";
+    action?: string;
+    /** When the alerting action was recorded, `2026-12-04T20:10:00Z`. */
+    at?: string;
+    since?: string;
+  };
   certificates: {
     hostname: string;
     status: "ok" | "warn" | "expired" | "none";
@@ -141,7 +150,22 @@ export const DISK_WARN: number;
 export const DISK_HIGH: number;
 export const CERT_DAYS: number;
 export const DRILL_FAILURES: Readonly<Record<"not-restored" | "unhealthy" | "failed", string>>;
-export const HINTS: Readonly<Record<"disk" | "snapshot" | "drill" | "certificate", string>>;
+export const CONTROLLER_ALERTS: Readonly<
+  Record<
+    | "rollback-once"
+    | "stop-schema-unknown"
+    | "stop-invalid-target"
+    | "recipe-changed"
+    | "refused-state"
+    | "refused-budget"
+    | "disarmed-crash-loop"
+    | "disarmed",
+    { readonly title: string; readonly what: string }
+  >
+>;
+export const HINTS: Readonly<
+  Record<"disk" | "snapshot" | "drill" | "certificate" | "controller", string>
+>;
 export const CREDENTIAL_DATES: Readonly<Record<"rotated" | "made" | "first-deploy", string>>;
 
 export function runUptime(env: UptimeEnv, io: UptimeIo): Promise<void>;
