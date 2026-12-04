@@ -109,6 +109,8 @@ describe("034 AWS image architecture matches the compute's design, HCL and build
       const t = v.target();
       expect(awsComputeArchitecture(t)).toBe(v.arch);
       expect(computeTf(t)).toMatch(v.hcl);
+      // ec2-compose is built and deployed by OpsCrew's server workflow, not an AWS one (#87).
+      if (t.compute === "ec2-compose") return;
 
       const wf = workflow(t);
       const platform = v.arch === "arm64" ? "linux/arm64" : "linux/amd64";

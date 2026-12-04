@@ -421,3 +421,96 @@ describe("034 AWS SecOps static policies (T3406)", () => {
     ).toBe(true);
   });
 });
+
+describe("034 ec2-compose SSH open only as the plan allows (#87)", () => {
+  const OPEN = ["0.0.0.0/0", "::/0"];
+
+  function ec2Plan(sshAllowedCidrs: readonly string[], compute = "ec2-compose"): DeployPlan {
+    const plan = awsPlan();
+    return {
+      ...plan,
+      target: { ...plan.target, compute },
+      security: { sshAllowedCidrs: [...sshAllowedCidrs] },
+    } as unknown as DeployPlan;
+  }
+
+  function groupWith(ingress: Record<string, unknown>) {
+    return makePlanJson([
+      {
+        address: "aws_security_group.app",
+        type: "aws_security_group",
+        values: { ingress: [ingress] },
+      },
+    ]);
+  }
+
+  const ssh = (cidrs: Record<string, unknown> = { cidr_blocks: ["0.0.0.0/0"] }) =>
+    groupWith({ from_port: 22, to_port: 22, protocol: "tcp", ...cidrs });
+
+  const sensitive = (planJson: unknown, plan: DeployPlan) =>
+    evaluateAwsPlanPolicies(planJson, plan).filter(
+      (r) => r.policyId === "aws-sg-no-open-sensitive-ports",
+    );
+
+  it("passes TCP 22 open to the internet on ec2-compose when the plan allows it, as on servers", () => {
+    for (const cidrs of [
+      { cidr_blocks: ["0.0.0.0/0"] },
+      { ipv6_cidr_blocks: ["::/0"] },
+      { cidr_blocks: ["0.0.0.0/0"], ipv6_cidr_blocks: ["::/0"] },
+    ]) {
+      const results = evaluateAwsPlanPolicies(ssh(cidrs), ec2Plan(OPEN));
+      expect(sensitive(ssh(cidrs), ec2Plan(OPEN))).toEqual([]);
+      const planned = results.find((r) => r.policyId === "ssh-not-public");
+      expect(planned).toMatchObject({ passed: true, severity: "high" });
+      expect(planned?.message).toContain(
+        "open to the internet as the plan allows; only key logins are accepted",
+      );
+      expect(blockingPolicyFailures(results)).toEqual([]);
+    }
+  });
+
+  it("refuses it when the plan narrows sshAllowedCidrs, or allows only the other family", () => {
+    expect(sensitive(ssh(), ec2Plan(["203.0.113.0/24"]))).toHaveLength(1);
+    expect(
+      sensitive(ssh({ cidr_blocks: ["0.0.0.0/0"], ipv6_cidr_blocks: ["::/0"] }), ec2Plan(["::/0"])),
+    ).toHaveLength(1);
+    expect(
+      blockingPolicyFailures(evaluateAwsPlanPolicies(ssh(), ec2Plan(["203.0.113.0/24"]))),
+    ).not.toEqual([]);
+  });
+
+  it("refuses port 22 open to the internet on every other AWS compute", () => {
+    for (const compute of ["ecs-fargate", "ecs-ec2", "lightsail-containers", "lambda-web"]) {
+      expect(sensitive(ssh(), ec2Plan(OPEN, compute))).toHaveLength(1);
+    }
+  });
+
+  it("refuses wider ranges, all protocols, UDP and database ports even on ec2-compose", () => {
+    for (const ingress of [
+      { from_port: 0, to_port: 65535, protocol: "tcp", cidr_blocks: ["0.0.0.0/0"] },
+      { from_port: 20, to_port: 22, protocol: "tcp", cidr_blocks: ["0.0.0.0/0"] },
+      { from_port: 0, to_port: 0, protocol: "-1", cidr_blocks: ["0.0.0.0/0"] },
+      { from_port: 22, to_port: 22, protocol: "udp", cidr_blocks: ["0.0.0.0/0"] },
+      { from_port: 5432, to_port: 5432, protocol: "tcp", cidr_blocks: ["0.0.0.0/0"] },
+      { from_port: 3306, to_port: 3306, protocol: "tcp", ipv6_cidr_blocks: ["::/0"] },
+    ]) {
+      expect(sensitive(groupWith(ingress), ec2Plan(OPEN))).toHaveLength(1);
+    }
+  });
+
+  it("applies the same to standalone ingress rule resources", () => {
+    const rule = (values: Record<string, unknown>) =>
+      makePlanJson([
+        {
+          address: "aws_vpc_security_group_ingress_rule.ssh",
+          type: "aws_vpc_security_group_ingress_rule",
+          values,
+        },
+      ]);
+    const tcp22 = { from_port: 22, to_port: 22, ip_protocol: "tcp", cidr_ipv4: "0.0.0.0/0" };
+    expect(sensitive(rule(tcp22), ec2Plan(OPEN))).toEqual([]);
+    expect(sensitive(rule(tcp22), ec2Plan(["203.0.113.0/24"]))).toHaveLength(1);
+    expect(sensitive(rule(tcp22), ec2Plan(OPEN, "ecs-fargate"))).toHaveLength(1);
+    expect(sensitive(rule({ ...tcp22, ip_protocol: "-1" }), ec2Plan(OPEN))).toHaveLength(1);
+  });
+});

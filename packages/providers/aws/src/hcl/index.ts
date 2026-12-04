@@ -154,6 +154,11 @@ export interface RenderAwsHclContext {
    * from that repository, which is empty until the first deploy pushes to it (#87).
    */
   readonly appImage?: string;
+  /**
+   * The networks that reach an `ec2-compose` host's SSH port, which OpsCrew's server deploy uses
+   * (the plan's `security.sshAllowedCidrs`). Absent or empty: the host admits no SSH.
+   */
+  readonly sshAllowedCidrs?: readonly string[];
   /** Optional `floci` / custom endpoint URL (e.g., `http://localhost:4566`) for local emulator tests. */
   readonly endpointUrl?: string;
   /**
@@ -595,29 +600,6 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecretsForDeployment")}`
         Resource = "arn:\${local.partition}:lambda:\${var.aws_region}:\${local.account_id}:function:\${local.resource_name}"
       }`;
   }
-  if (compute === "ec2-compose") {
-    // Run Command on the app's host only (by its Name tag, so the policy is known at plan time),
-    // with the stock shell-script document. Not ssm:ListCommandInvocations: it can't be scoped and
-    // would read every app's Run Command output in the account.
-    return `,
-      {
-        Sid      = "RunCommandOnAppHost"
-        Effect   = "Allow"
-        Action   = ["ssm:SendCommand"]
-        Resource = "arn:\${local.partition}:ec2:\${var.aws_region}:\${local.account_id}:instance/*"
-        Condition = {
-          StringEquals = {
-            "ssm:resourceTag/Name" = local.resource_name
-          }
-        }
-      },
-      {
-        Sid      = "RunShellScriptDocument"
-        Effect   = "Allow"
-        Action   = ["ssm:SendCommand"]
-        Resource = "arn:\${local.partition}:ssm:\${var.aws_region}::document/AWS-RunShellScript"
-      }`;
-  }
   // The app's cluster holds the worker services too; each worker's task definition family is
   // named one by one, never by a wildcard another app's family could match (#87).
   const families = ["", ...checkedWorkers(ctx.workers).map((worker) => `-${worker.name}`)].map(
@@ -654,7 +636,31 @@ ${hclSecretDescribeStatement("DescribeAppSecret")}`
       }`;
 }
 
+/**
+ * The account and partition every ARN is built from, and the app's resource name. IAM documents
+ * name the app's resources by ARNs built from these, never from the resources themselves:
+ * OpenTofu then knows every document at plan time, before the first apply creates them, so
+ * OpsCrew's policy gate can read it.
+ */
+const IDENTITY_LOCALS = `data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
+locals {
+  account_id    = data.aws_caller_identity.current.account_id
+  partition     = data.aws_partition.current.partition
+  resource_name = "opscrew-\${var.app_name}-\${var.environment}"
+}
+`;
+
 function renderIamOidcTf(ctx: RenderAwsHclContext): string {
+  if (ctx.target.compute === "ec2-compose") {
+    // OpsCrew's server deploy reaches the host over SSH and its image is on GHCR (#87): no GitHub
+    // OIDC role, no ECR repository.
+    return `# ec2-compose deploys as OpsCrew's servers do, over SSH with the image on GHCR: no AWS deploy
+# role and no ECR repository.
+${IDENTITY_LOCALS}`;
+  }
   const sub = hclString(githubOidcSubject(ctx.github));
   // Default false so existing AWS accounts with GitHub OIDC already configured do not fail with EntityAlreadyExists.
   const oidcResource =
@@ -676,19 +682,7 @@ locals {
 }`;
 
   return `# Keyless GitHub Actions OIDC deploy role (strict StringEquals on aud and exact sub; zero wildcards).
-data "aws_caller_identity" "current" {}
-
-data "aws_partition" "current" {}
-
-# IAM documents name the app's resources by their ARNs built from these, never from the resources
-# themselves: OpenTofu then knows every document at plan time, before the first apply creates them,
-# so OpsCrew's policy gate can read it.
-locals {
-  account_id    = data.aws_caller_identity.current.account_id
-  partition     = data.aws_partition.current.partition
-  resource_name = "opscrew-\${var.app_name}-\${var.environment}"
-}
-
+${IDENTITY_LOCALS}
 ${oidcResource}
 
 resource "aws_iam_role" "github_deploy" {
@@ -773,7 +767,7 @@ ${ingress}
 `;
 }
 
-/** The ec2-compose host's ingress: Caddy's HTTP, HTTPS and HTTP/3 from the internet, no SSH. */
+/** The ec2-compose host's web ingress: Caddy's HTTP, HTTPS and HTTP/3 from the internet. */
 const EC2_WEB_INGRESS = [
   ["HTTP", 80, "tcp"],
   ["HTTPS", 443, "tcp"],
@@ -791,6 +785,32 @@ const EC2_WEB_INGRESS = [
 `,
   )
   .join("");
+
+/**
+ * The ec2-compose host's SSH ingress, for OpsCrew's server deploy: from the given networks only
+ * (the plan's `security.sshAllowedCidrs`), IPv4 and IPv6 apart; none without networks.
+ */
+function ec2SshIngress(cidrs: readonly string[] | undefined): string {
+  const v4 = (cidrs ?? []).filter((cidr) => !cidr.includes(":"));
+  const v6 = (cidrs ?? []).filter((cidr) => cidr.includes(":"));
+  if (v4.length === 0 && v6.length === 0) return "";
+  const list = (values: readonly string[]) =>
+    `[${values.map((value) => `"${hclString(value)}"`).join(", ")}]`;
+  const both = v4.length > 0 && v6.length > 0;
+  const lines = [
+    ...(v4.length > 0 ? [`    cidr_blocks${both ? "     " : ""} = ${list(v4)}`] : []),
+    ...(v6.length > 0 ? [`    ipv6_cidr_blocks = ${list(v6)}`] : []),
+  ];
+  return `
+  ingress {
+    description = "SSH for the OpsCrew deploy, from the allowed networks of the plan"
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+${lines.join("\n")}
+  }
+`;
+}
 
 /**
  * Whether the load balancer serves HTTPS: only with the domain's ACM certificate, and only once
@@ -1382,76 +1402,22 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
     // Canonical names the x86_64 images amd64.
     const amiArch = awsComputeArchitecture(ctx.target) === "arm64" ? "arm64" : "amd64";
     return `# One host (Graviton by default) running the app with Docker Compose behind Caddy, as on
-# OpsCrew's servers. Caddy answers HTTP and HTTPS (HTTP/3 too); there is no SSH from the
-# internet: deploys run through Systems Manager Run Command.
-${renderAppSecurityGroupBlock(EC2_WEB_INGRESS)}
+# OpsCrew's servers, and deployed as they are: over SSH (from the plan's allowed networks only),
+# with the image pulled from GHCR. Caddy answers HTTP and HTTPS (HTTP/3 too).
+${renderAppSecurityGroupBlock(EC2_WEB_INGRESS + ec2SshIngress(ctx.sshAllowedCidrs))}
 # Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
 data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/${amiArch}/hvm/ebs-gp3/ami-id"
 }
 
-# The host's role: registers with Systems Manager (Run Command) and pulls the app's images.
-resource "aws_iam_role" "instance" {
-  name = "opscrew-\${var.app_name}-\${var.environment}-host"
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect    = "Allow"
-        Principal = { Service = "ec2.amazonaws.com" }
-        Action    = "sts:AssumeRole"
-      }
-    ]
-  })
-}
-
-resource "aws_iam_role_policy_attachment" "instance_ssm" {
-  role       = aws_iam_role.instance.name
-  policy_arn = "arn:\${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
-}
-
-resource "aws_iam_role_policy" "instance_ecr_pull" {
-  name = "opscrew-\${var.app_name}-\${var.environment}-host-ecr-pull"
-  role = aws_iam_role.instance.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Sid      = "EcrAuth"
-        Effect   = "Allow"
-        Action   = ["ecr:GetAuthorizationToken"]
-        Resource = "*"
-      },
-      {
-        Sid    = "AppRepositoryPull"
-        Effect = "Allow"
-        Action = [
-          "ecr:BatchCheckLayerAvailability",
-          "ecr:BatchGetImage",
-          "ecr:GetDownloadUrlForLayer"
-        ]
-        Resource = "arn:\${local.partition}:ecr:\${var.aws_region}:\${local.account_id}:repository/\${local.resource_name}"
-      }
-    ]
-  })
-}
-
-resource "aws_iam_instance_profile" "app" {
-  name = "opscrew-\${var.app_name}-\${var.environment}-host"
-  role = aws_iam_role.instance.name
-}
-
 # user_data: OpsCrew's server first-boot file, which OpsCrew writes beside this HCL (Docker and
-# Compose, the deploy user and its folders, the host firewall).
+# Compose, the deploy user with the deploy key, its folders, the host firewall).
 resource "aws_instance" "app" {
   ami                         = data.aws_ssm_parameter.ubuntu.value
   instance_type               = "${instanceType}"
   subnet_id                   = local.public_subnet_ids[0]
   vpc_security_group_ids      = [aws_security_group.app.id]
   associate_public_ip_address = true
-  iam_instance_profile        = aws_iam_instance_profile.app.name
   user_data                   = file("\${path.module}/cloud-init.yaml")
 
   metadata_options {
@@ -1947,13 +1913,17 @@ output "instance_public_ip" {
 }
 
 output "instance_id" {
-  description = "The host's EC2 instance id (Systems Manager Run Command target)."
+  description = "The host's EC2 instance id."
   value       = aws_instance.app.id
 }
 `
           : "";
 
-  return `output "deploy_role_arn" {
+  // ec2-compose has no deploy role or ECR repository: it deploys as OpsCrew's servers do (#87).
+  const deployOutputs =
+    ctx.target.compute === "ec2-compose"
+      ? ""
+      : `output "deploy_role_arn" {
   description = "GitHub Actions OIDC IAM role ARN for keyless deployments."
   value       = aws_iam_role.github_deploy.arn
 }
@@ -1963,7 +1933,8 @@ output "ecr_repository_url" {
   value       = aws_ecr_repository.app.repository_url
 }
 
-output "log_group_name" {
+`;
+  return `${deployOutputs}output "log_group_name" {
   description = "CloudWatch Logs group name for opscrew logs."
   value       = aws_cloudwatch_log_group.app.name
 }

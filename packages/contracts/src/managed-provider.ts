@@ -287,6 +287,11 @@ export interface ManagedCloudProviderDefinition {
      * left out of the plan.
      */
     readonly appImage?: string;
+    /**
+     * The networks (IPv4 or IPv6 CIDR blocks) that may reach a host's SSH port, for a compute
+     * deployed over SSH (the plan's `security.sshAllowedCidrs`). Absent or empty: no SSH rule.
+     */
+    readonly sshAllowedCidrs?: readonly string[];
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

@@ -75,7 +75,7 @@ describe("the lists of files OpsCrew renders into a managed-cloud root", () => {
             githubRepo: "acme/shop",
             containerPort: 3000,
           }) ?? []),
-          ...awsHostFiles(target),
+          ...awsHostFiles(target, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnly deploy"),
         ]);
       }
     }
