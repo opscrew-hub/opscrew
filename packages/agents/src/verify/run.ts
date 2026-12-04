@@ -81,6 +81,7 @@ import {
 import { verifyPreviews } from "./previews";
 import { verifySite } from "./serverless";
 import { serverChecks } from "./servers";
+import { checkWorkflowMatches } from "./workflow";
 
 /** Network functions for `opscrew verify`; each defaults to a Node built-in adapter. */
 export interface RunVerifyOptions {
@@ -400,6 +401,14 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       flag,
     })),
   );
+  // Generated workflow integrity (feature 061, FR-6105): compare what runs on GitHub with the marker.
+  const workflowCheck = await checkWorkflowMatches({
+    root: paths.root,
+    plan,
+    github,
+    flag,
+  });
+  if (workflowCheck !== undefined) checked.push(workflowCheck);
   // The route reads as "your route"; addresses a public resolver gave (and other registered
   // names) are masked.
   const checks = checked.map((check) =>

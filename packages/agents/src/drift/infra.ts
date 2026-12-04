@@ -259,6 +259,7 @@ export async function finishDriftReport(
   const portainerDifferences = found.portainer?.differences.length ?? 0;
   const ruleDifferences = found.cloudflareRules?.length ?? 0;
   const siteDifferences = found.site?.length ?? 0;
+  const workflowDifferences = found.workflows?.findings.length ?? 0;
   const clean =
     drift.length === 0 &&
     pending.length === 0 &&
@@ -269,6 +270,7 @@ export async function finishDriftReport(
     portainerDifferences === 0 &&
     ruleDifferences === 0 &&
     siteDifferences === 0 &&
+    workflowDifferences === 0 &&
     planFile === undefined;
   const { notes: foundNotes, ...rest } = found;
   const generated = generatedByNote(plan.deployment.generatedBy);
@@ -291,7 +293,7 @@ export async function finishDriftReport(
     target: plan.infra.dir,
     detail: clean
       ? "no drift"
-      : `${drift.length} changed outside OpsCrew, ${pending.length} pending, ${files.changed.length + files.created.length} files differ${found.host !== undefined ? `, ${hostDifferences} differences on the server` : ""}${found.portainer !== undefined ? `, ${portainerDifferences} differences in Portainer` : ""}${found.cloudflareRules !== undefined ? `, ${ruleDifferences} differences in OpsCrew's shared Cloudflare rules` : ""}${found.site !== undefined ? `, ${siteDifferences} differences of the site` : ""}${planFile !== undefined ? `, ${planFile} not committed` : ""}`,
+      : `${drift.length} changed outside OpsCrew, ${pending.length} pending, ${files.changed.length + files.created.length} files differ${found.host !== undefined ? `, ${hostDifferences} differences on the server` : ""}${found.portainer !== undefined ? `, ${portainerDifferences} differences in Portainer` : ""}${found.cloudflareRules !== undefined ? `, ${ruleDifferences} differences in OpsCrew's shared Cloudflare rules` : ""}${found.site !== undefined ? `, ${siteDifferences} differences of the site` : ""}${workflowDifferences > 0 ? `, ${workflowDifferences} running workflows differ` : ""}${planFile !== undefined ? `, ${planFile} not committed` : ""}`,
   });
   return report;
 }

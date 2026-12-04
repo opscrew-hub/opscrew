@@ -50,6 +50,32 @@ export interface HostingDifference {
   detail: string;
 }
 
+/**
+ * One marked workflow whose copy at the deploy branch's tip on GitHub differs from its approved
+ * marker (feature 061, FR-6105): names the file and why it differs, never a secret.
+ */
+export interface WorkflowDriftFinding {
+  path: string;
+  /** Plain English summary ("The running workflow differs from the approved one"). */
+  title: string;
+  /** What differed and how to inspect or restore it. */
+  detail: string;
+}
+
+/**
+ * The running-workflow part of a drift report (FR-6105): either mismatches naming the files, or
+ * "not checked" with the reason (a fetch failure, missing GitHub token, or a non-GitHub platform).
+ */
+export interface WorkflowDrift {
+  status: "mismatch" | "not-checked";
+  /** Deploy branch read on GitHub (present when checked). */
+  branch?: string;
+  /** Findings naming each file whose running copy differs from the approved one. */
+  findings: WorkflowDriftFinding[];
+  /** Why the running workflows were not checked (when `status === "not-checked"`). */
+  reason?: string;
+}
+
 /** The Portainer part of a drift report. */
 export interface PortainerDrift {
   /** The environment checked, by its name in Portainer. */
@@ -132,6 +158,11 @@ export interface DriftReport {
   site?: SiteDifference[];
   /** An app on a hosting account: how the account and GitHub differ from OpsCrew's record. */
   hosting?: HostingDifference[];
+  /**
+   * Marked workflows checked at the deploy branch's tip on GitHub (FR-6105): mismatches or why
+   * they were not checked. Absent when every marked workflow matches or none is marked.
+   */
+  workflows?: WorkflowDrift;
   /** True when nothing drifted, nothing is pending and every file (and the server or site) matches. */
   clean: boolean;
   /** The IaC engine of the check; absent on this computer (the localhost target has none). */

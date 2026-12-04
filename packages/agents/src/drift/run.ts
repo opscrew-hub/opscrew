@@ -39,6 +39,7 @@ import { providerBackupsNotes } from "./provider-backups";
 import { namedDifferences, type ServersDriftOptions, serversDrift } from "./servers";
 import { siteDrift } from "./site";
 import type { DriftedResource, DriftOptions, DriftReport } from "./types";
+import { workflowDrift } from "./workflow";
 
 /**
  * A server the user owns whose plan manages nothing on Cloudflare (no DNS, no tunnel) has no cloud
@@ -246,6 +247,10 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
     host = { ...host, differences: [...(host?.differences ?? []), ...recipe] };
   }
 
+  // 5e. Marked workflows on GitHub's deploy branch against their approved markers (FR-6105).
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const workflows = await workflowDrift(deps, plan, services, flag);
+
   return finishDriftReport(deps, plan, {
     drift,
     pending,
@@ -257,6 +262,7 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
     foreignDnsRecords: preview.foreignDnsRecords ?? [],
     ...(host !== undefined ? { host } : {}),
     ...(cloudflareRules !== undefined ? { cloudflareRules } : {}),
+    ...(workflows !== undefined ? { workflows } : {}),
     engine: engine.info,
     provider,
     notes,

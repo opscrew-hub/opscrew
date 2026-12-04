@@ -24,3 +24,4 @@ export * from "./server-record";
 export * from "./ssh-keys";
 export * from "./vps-target";
 export * from "./wait";
+export * from "./workflow-digest";

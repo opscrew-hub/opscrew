@@ -36,6 +36,7 @@ import {
 import type { DnsResolver, TlsCertificateInfo, TlsConnect } from "./net";
 import { ownHeadersCheck } from "./own-headers";
 import type { VerifyResult } from "./run";
+import { checkWorkflowMatches } from "./workflow";
 
 /** GitHub Pages' published addresses (its A and AAAA records for an apex domain). */
 const GITHUB_PAGES_RANGES: CloudflareRanges = {
@@ -536,6 +537,14 @@ export async function verifySite(
       ),
     );
   }
+
+  const workflowCheck = await checkWorkflowMatches({
+    root: deps.paths.root,
+    plan,
+    github: input.github,
+    flag: input.flag,
+  });
+  if (workflowCheck !== undefined) checked.push(workflowCheck);
 
   const checks = checked.map((check) => editCheckText(check, (t) => deps.redactor.redact(t)));
   reportChecks(reporter, checks);
