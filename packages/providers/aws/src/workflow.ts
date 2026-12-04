@@ -359,6 +359,15 @@ export function renderAwsDeployWorkflow(input: RenderAwsWorkflowInput): ManagedC
           SERVICE_NAME: ${yamlString(serviceName)}
         run: |
           set -euo pipefail
+          # The function is created by the provision after the first image is in the repository.
+          if ! found="$(aws lambda get-function --function-name "$SERVICE_NAME" 2>&1)"; then
+            if grep -q ResourceNotFoundException <<< "$found"; then
+              echo "::notice title=Run provision again::The app's first image is pushed. Run npx opscrew provision again to create the Lambda function from it."
+              exit 0
+            fi
+            echo "$found" >&2
+            exit 1
+          fi
           aws lambda update-function-code \\
             --function-name "$SERVICE_NAME" \\
             --image-uri "$IMAGE_URI"

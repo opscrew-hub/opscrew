@@ -174,6 +174,13 @@ On Lightsail Containers, the `app_endpoint` output is the container service's de
 (`<service>.<id>.<region>.cs.amazonlightsail.com`); on Lambda, it is the function URL's host
 (`<id>.lambda-url.<region>.on.aws`). Both are bare host names, `CNAME` targets for your domain.
 
+On Lambda, the first setup takes two runs of `npx opscrew provision`. Lambda takes an image only
+from the app's own ECR repository, which is empty at first, so the first run creates the repository
+and the rest without the function, and says so. The first deploy then pushes your image, and its
+workflow notes that the function doesn't exist yet. Run `npx opscrew provision` again: it creates
+the function from that image, with its URL and the domain's record. Each later deploy updates the
+function itself, and a later apply keeps the image it deployed.
+
 On Lightsail Containers, the service pulls your image straight from the app's ECR repository. Each
 deploy opens your app's port (`app.port` in `opscrew/plan.yaml`) and serves it at the service's
 default domain, with a health check on your app's health route (`app.healthPath`; any status from

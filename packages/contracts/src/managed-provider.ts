@@ -188,6 +188,15 @@ export interface ManagedCloudConnector {
     readonly region: string;
     readonly name: string;
   }): Promise<string | undefined>;
+  /**
+   * The newest image in one of the app's container repositories, as `repository@sha256:…`, for a
+   * compute that takes its first image only from there; `undefined` when the repository is empty
+   * or missing. Read-only. Optional.
+   */
+  latestImage?(input: {
+    readonly region: string;
+    readonly repository: string;
+  }): Promise<string | undefined>;
   listSnapshots(input: {
     readonly region: string;
     readonly identifierPrefix: string;
@@ -272,6 +281,12 @@ export interface ManagedCloudProviderDefinition {
     readonly secretNames?: readonly string[];
     /** The app's enabled workers (the plan's `processes.workers`). */
     readonly workers?: readonly ManagedCloudWorker[];
+    /**
+     * The app's newest image in its own registry (`repository@sha256:…`, from the connector's
+     * `latestImage`), for a compute that can't start without it: until it is set, that compute is
+     * left out of the plan.
+     */
+    readonly appImage?: string;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

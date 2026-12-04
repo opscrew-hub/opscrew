@@ -31,8 +31,20 @@ const VARIANTS: ReadonlyArray<{
   sets: string[];
   appKind?: "fullstack" | "worker";
   workers?: boolean;
+  /** The app's image in its ECR repository (lambda-web plans its function only with it). */
+  appImage?: true;
 }> = [
-  { name: "lambda-web", preset: "lean", sets: ["compute.service=lambda-web"] },
+  {
+    name: "lambda-web, before its first image",
+    preset: "lean",
+    sets: ["compute.service=lambda-web"],
+  },
+  {
+    name: "lambda-web",
+    preset: "lean",
+    sets: ["compute.service=lambda-web"],
+    appImage: true,
+  },
   { name: "lightsail-containers", preset: "lean", sets: ["compute.service=lightsail-containers"] },
   { name: "ec2-compose", preset: "lean", sets: ["compute.service=ec2-compose"] },
   { name: "ecs-fargate, no NAT", preset: "lean", sets: ["compute.service=ecs-fargate"] },
@@ -151,6 +163,11 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
         secretNames: ["API_KEY"],
+        ...(variant.appImage === true
+          ? {
+              appImage: `123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-prod@sha256:${"a".repeat(64)}`,
+            }
+          : {}),
         ...(variant.workers === true
           ? {
               workers: [

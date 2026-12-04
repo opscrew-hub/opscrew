@@ -141,6 +141,12 @@ export interface RenderAwsHclContext {
   readonly secretNames?: readonly string[];
   /** The app's enabled workers (the plan's `processes.workers`): on ECS, a service each (#87). */
   readonly workers?: readonly ManagedCloudWorker[];
+  /**
+   * The app's newest image in its ECR repository (`repository@sha256:…`). `lambda-web` plans its
+   * function, the function URL and `app_endpoint` only once it is set: Lambda takes an image only
+   * from that repository, which is empty until the first deploy pushes to it (#87).
+   */
+  readonly appImage?: string;
   /** Optional `floci` / custom endpoint URL (e.g., `http://localhost:4566`) for local emulator tests. */
   readonly endpointUrl?: string;
   /**
@@ -269,6 +275,50 @@ variable "app_image" {
  * Public, whose httpd answers the load balancer's health check (see `placeholderCommand`).
  */
 const PLACEHOLDER_IMAGE = "public.ecr.aws/docker/library/busybox:1.37";
+
+/**
+ * Where the function would be while the app's ECR repository has no image yet: Lambda takes an
+ * image only from there, so the first deploy pushes one and the next provision creates it (#87).
+ */
+const lambdaWaitsForImage = `
+# The Lambda function comes in a later plan: Lambda takes an image only from the app's ECR
+# repository, which the first deploy fills. Then \`opscrew provision\` plans the function from it.
+`;
+
+/**
+ * The function and its URL, started from the newest image in the app's ECR repository (read when
+ * planning, so this file is the same for every image) and kept at each deploy's image afterwards.
+ */
+function lambdaFunctionBlock(ctx: RenderAwsHclContext, environment: string): string {
+  return `
+data "aws_ecr_image" "app" {
+  repository_name = "opscrew-\${var.app_name}-\${var.environment}"
+  most_recent     = true
+}
+
+resource "aws_lambda_function" "app" {
+  function_name = "opscrew-\${var.app_name}-\${var.environment}"
+  role          = aws_iam_role.lambda_exec.arn
+  package_type  = "Image"
+  image_uri     = data.aws_ecr_image.app.image_uri
+  architectures = ["${awsComputeArchitecture(ctx.target)}"]
+  timeout       = 30
+  memory_size   = 512
+${environment}
+  lifecycle {
+    # The deploy workflow updates each release's image; a later apply keeps it.
+    ignore_changes = [image_uri]
+  }
+
+  depends_on = [aws_cloudwatch_log_group.lambda]
+}
+
+resource "aws_lambda_function_url" "app" {
+  function_name      = aws_lambda_function.app.function_name
+  authorization_type = "NONE"
+}
+`;
+}
 
 /** `value` single-quoted for `sh`. */
 function shellQuote(value: string): string {
@@ -1403,29 +1453,7 @@ resource "aws_iam_role_policy" "lambda_logs" {
     ]
   })
 }
-${secretsPolicy}
-resource "aws_lambda_function" "app" {
-  function_name = "opscrew-\${var.app_name}-\${var.environment}"
-  role          = aws_iam_role.lambda_exec.arn
-  package_type  = "Image"
-  image_uri     = var.app_image
-  architectures = ["${awsComputeArchitecture(ctx.target)}"]
-  timeout       = 30
-  memory_size   = 512
-${environment}
-  lifecycle {
-    # The deploy workflow updates each release's image; a later apply keeps it.
-    ignore_changes = [image_uri]
-  }
-
-  depends_on = [aws_cloudwatch_log_group.lambda]
-}
-
-resource "aws_lambda_function_url" "app" {
-  function_name      = aws_lambda_function.app.function_name
-  authorization_type = "NONE"
-}
-`;
+${secretsPolicy}${ctx.appImage === undefined ? lambdaWaitsForImage : lambdaFunctionBlock(ctx, environment)}`;
   }
 
   if (compute === "ecs-fargate" || compute === "ecs-ec2") {
@@ -1775,7 +1803,7 @@ output "app_endpoint" {
   value       = ${hostOf("aws_lightsail_container_service.app.url")}
 }
 `
-      : ctx.target.compute === "lambda-web"
+      : ctx.target.compute === "lambda-web" && ctx.appImage !== undefined
         ? `
 output "app_endpoint" {
   description = "The function URL's host: the app's address, and the CNAME target for its domain."

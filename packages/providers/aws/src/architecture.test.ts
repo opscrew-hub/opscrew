@@ -7,6 +7,10 @@ import {
   renderAwsHcl,
 } from "./index";
 
+/** The app's image in its ECR repository, which `lambda-web` needs before its function is planned. */
+const APP_IMAGE =
+  "123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-prod@sha256:" + "a".repeat(64);
+
 /**
  * Each AWS compute runs one CPU architecture end to end: the design prices it, the HCL runs it and
  * the deploy workflow builds the image for it (#87). The workflow builds on GitHub's standard
@@ -38,6 +42,7 @@ function computeTf(t: ReturnType<typeof target>): string {
       infraDir: "infra",
       target: t,
       github: { owner: "acme", repo: "shop", environmentName: "prod" },
+      appImage: APP_IMAGE,
     }).find((f) => f.path === "infra/compute.tf")?.content ?? ""
   );
 }

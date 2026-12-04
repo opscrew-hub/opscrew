@@ -41,6 +41,7 @@ import {
 } from "./loader";
 import {
   type AwsAppSecretValue,
+  awsAppImage,
   awsSecretBundleName,
   awsSecretNames,
   awsSecretsBundled,
@@ -228,6 +229,9 @@ export async function runAwsDrift(
   const { plan, target } = await resolvePlanAndTarget(deps, options);
   const plugin = await loadAwsPlugin(deps, options);
   const infraDir = path.resolve(deps.paths.root, plan.infra.dir);
+  // As provision renders it: lambda-web's function once the app's image exists.
+  const connector = resolveAwsConnector(plugin, deps, options);
+  const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
 
   const expectedFiles = plugin.renderHcl({
     appName: plan.app.name,
@@ -242,6 +246,7 @@ export async function runAwsDrift(
     secretNames: awsSecretNames(plan),
     workers: awsWorkers(plan),
     ...(options.endpointUrl === undefined ? {} : { endpointUrl: options.endpointUrl }),
+    ...(appImage === undefined ? {} : { appImage }),
   });
 
   const driftedFiles: string[] = [];

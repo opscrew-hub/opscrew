@@ -261,4 +261,83 @@ describe("034 AWS SigV4 connector (T3407)", () => {
     type = "AccessDeniedException";
     await expect(connector.readSecret?.(input)).rejects.toThrow(/returned HTTP 400/);
   });
+
+  it("finds the newest tagged image of an ECR repository across pages, by its digest (#87)", async () => {
+    const calls: { url: string; target: string | undefined; body: string }[] = [];
+    const pages = [
+      {
+        imageDetails: [
+          {
+            registryId: "123456789012",
+            repositoryName: "opscrew-shop-prod",
+            imageDigest: `sha256:${"1".repeat(64)}`,
+            imagePushedAt: 1764835200.5,
+          },
+        ],
+        nextToken: "page-2",
+      },
+      {
+        imageDetails: [
+          {
+            registryId: "123456789012",
+            repositoryName: "opscrew-shop-prod",
+            imageDigest: `sha256:${"2".repeat(64)}`,
+            imagePushedAt: 1764838800,
+          },
+          {
+            registryId: "123456789012",
+            repositoryName: "opscrew-shop-prod",
+            imageDigest: `sha256:${"3".repeat(64)}`,
+            imagePushedAt: 1764831600,
+          },
+        ],
+      },
+    ];
+    const fetch: FetchLike = async (url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({ url: String(url), target: headers["x-amz-target"], body: String(init?.body) });
+      return new Response(JSON.stringify(pages[calls.length - 1]), { status: 200 });
+    };
+    const connector = createAwsConnector({
+      fetch,
+      env: { AWS_ACCESS_KEY_ID: "test-access-key", AWS_SECRET_ACCESS_KEY: "test-secret-key" },
+      redactor: makeFakeRedactor(),
+      now: () => new Date("2026-11-27T12:00:00.000Z"),
+    });
+
+    expect(
+      await connector.latestImage?.({ region: "eu-central-1", repository: "opscrew-shop-prod" }),
+    ).toBe(
+      `123456789012.dkr.ecr.eu-central-1.amazonaws.com/opscrew-shop-prod@sha256:${"2".repeat(64)}`,
+    );
+    expect(calls.map((c) => c.target)).toEqual([
+      "AmazonEC2ContainerRegistry_V20150921.DescribeImages",
+      "AmazonEC2ContainerRegistry_V20150921.DescribeImages",
+    ]);
+    expect(calls[0]?.url).toBe("https://api.ecr.eu-central-1.amazonaws.com/");
+    expect(JSON.parse(calls[0]?.body ?? "{}")).toEqual({
+      repositoryName: "opscrew-shop-prod",
+      filter: { tagStatus: "TAGGED" },
+      maxResults: 1000,
+    });
+    expect(JSON.parse(calls[1]?.body ?? "{}")).toMatchObject({ nextToken: "page-2" });
+  });
+
+  it("answers undefined for an empty or missing ECR repository, and fails plainly otherwise (#87)", async () => {
+    let answer: { status: number; body: unknown } = { status: 200, body: { imageDetails: [] } };
+    const fetch: FetchLike = async () =>
+      new Response(JSON.stringify(answer.body), { status: answer.status });
+    const connector = createAwsConnector({
+      fetch,
+      env: { AWS_ACCESS_KEY_ID: "test-access-key", AWS_SECRET_ACCESS_KEY: "test-secret-key" },
+      redactor: makeFakeRedactor(),
+      now: () => new Date("2026-11-27T12:00:00.000Z"),
+    });
+    const input = { region: "us-east-1", repository: "opscrew-shop-prod" };
+    expect(await connector.latestImage?.(input)).toBeUndefined();
+    answer = { status: 400, body: { __type: "RepositoryNotFoundException", message: "synthetic" } };
+    expect(await connector.latestImage?.(input)).toBeUndefined();
+    answer = { status: 400, body: { __type: "AccessDeniedException", message: "synthetic" } };
+    await expect(connector.latestImage?.(input)).rejects.toThrow(/returned HTTP 400/);
+  });
 });

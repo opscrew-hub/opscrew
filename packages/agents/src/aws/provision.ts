@@ -15,6 +15,7 @@ import path from "node:path";
 import type {
   IacApplyResult,
   IacEngine,
+  ManagedCloudConnector,
   ManagedCloudRenderedFile,
   ManagedCloudSecretWrite,
   ManagedCloudWorker,
@@ -227,6 +228,23 @@ function syncAwsDns(
 }
 
 /**
+ * The app's newest image in its ECR repository, for `lambda-web` only: Lambda takes an image only
+ * from there, so the function is planned once the first deploy has pushed one (#87). Read-only.
+ */
+export async function awsAppImage(
+  connector: ManagedCloudConnector,
+  plan: DeployPlan,
+  target: { readonly compute: string; readonly region: string },
+  environment: string,
+): Promise<string | undefined> {
+  if (target.compute !== "lambda-web") return undefined;
+  return connector.latestImage?.({
+    region: target.region,
+    repository: `opscrew-${plan.app.name}-${environment}`,
+  });
+}
+
+/**
  * Renders AWS OpenTofu HCL & keyless OIDC workflow, plans, runs `@opscrew/secops` AWS policies,
  * enforces plan-hash-bound approval, applies (a plan without changes is neither asked nor applied),
  * populates secrets out-of-band, then writes the domain's records in its Cloudflare zone through a
@@ -264,6 +282,12 @@ export async function runAwsProvision(
   }
 
   const endpointUrl = options.endpointUrl ?? deps.env.AWS_ENDPOINT_URL;
+  const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
+  if (target.compute === "lambda-web" && appImage === undefined) {
+    deps.reporter.info(
+      "The Lambda function isn't planned yet: Lambda takes an image only from the app's own ECR repository, which is still empty. Push the first deploy's image (merge the deploy setup pull request, or run its workflow), then run `npx opscrew provision` again.",
+    );
+  }
   const hclFiles = plugin.renderHcl({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -279,6 +303,7 @@ export async function runAwsProvision(
     secretNames: awsSecretNames(plan),
     workers: awsWorkers(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
+    ...(appImage === undefined ? {} : { appImage }),
   });
 
   const workflowFile = plugin.renderWorkflow({
