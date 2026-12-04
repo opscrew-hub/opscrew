@@ -161,9 +161,8 @@ gateway, and private otherwise. It takes one subnet of each kind per Availabilit
 with the lowest id, since a load balancer takes at most one per zone. Only the region's own
 Availability Zones count: subnets in a Local Zone, a Wavelength Zone or on an Outpost are left
 out. The load balancer reaches your app in any of the VPC's CIDR blocks, not only its first. If the
-load balancer would
-get public subnets in fewer than two zones, or the database private subnets in fewer than two, the
-plan stops and says so before anything changes.
+load balancer would get public subnets in fewer than two zones, or the database private subnets in
+fewer than two, the plan stops and says so before anything changes.
 
 On EC2 + Compose, your app runs on one instance (Ubuntu 24.04; Graviton unless you pick another
 instance type) that starts with the same first-boot setup as OpsCrew's servers: Docker with

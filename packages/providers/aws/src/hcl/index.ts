@@ -391,8 +391,6 @@ data "aws_route_table" "vpc" {
 # Outpost is left out of both lists: a load balancer, RDS or an ECS service there would fail or
 # leave the region's zones.
 data "aws_availability_zones" "standard" {
-  all_availability_zones = true
-
   filter {
     name   = "zone-type"
     values = ["availability-zone"]
@@ -407,7 +405,7 @@ locals {
   ]))
   subnet_in_zone = {
     for id, s in data.aws_subnet.vpc :
-    id => contains(data.aws_availability_zones.standard.names, s.availability_zone) && coalesce(s.outpost_arn, "") == ""
+    id => contains(data.aws_availability_zones.standard.names, s.availability_zone) && (s.outpost_arn == null || s.outpost_arn == "")
   }
 
   main_route_table_id = one([

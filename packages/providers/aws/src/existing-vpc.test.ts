@@ -101,10 +101,10 @@ describe("034 existing-VPC subnets are public or private by their route tables (
 
   it("counts only the region's own availability zones: no Local Zone, Wavelength or Outposts subnet", () => {
     expect(vpc).toMatch(
-      /data "aws_availability_zones" "standard" \{\n\s+all_availability_zones = true\n\n\s+filter \{\n\s+name\s+= "zone-type"\n\s+values = \["availability-zone"\]/,
+      /data "aws_availability_zones" "standard" \{\n\s+filter \{\n\s+name\s+= "zone-type"\n\s+values = \["availability-zone"\]/,
     );
     expect(value(vpc, "subnet_in_zone")).toBe(
-      '{ for id, s in data.aws_subnet.vpc : id => contains(data.aws_availability_zones.standard.names, s.availability_zone) && coalesce(s.outpost_arn, "") == ""',
+      '{ for id, s in data.aws_subnet.vpc : id => contains(data.aws_availability_zones.standard.names, s.availability_zone) && (s.outpost_arn == null || s.outpost_arn == "")',
     );
     expect(value(vpc, "public_subnets_by_az")).toContain(
       "if local.subnet_in_zone[id] && local.subnet_public[id]",
