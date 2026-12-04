@@ -340,6 +340,7 @@ export function sizeFor(
   components: Components = designComponents({ facts, requirements }).components,
   edge: EdgeProxy = "caddy",
   monitoring?: MonitoringSettings,
+  noWeb?: boolean,
 ): Sizing {
   const { services } = components;
   const postgres = serviceOf(components, "postgres") !== undefined;
@@ -363,7 +364,9 @@ export function sizeFor(
   // Dragonfly is offered on 2 vCPUs or more (FR-1321a).
   if (dragonfly) vcpus = Math.max(vcpus, DRAGONFLY_MIN_VCPUS);
   const limitsMb = appMemoryMb({ ...components, observability: { monitoring } });
-  const edgeMb = edgeMemoryMb(edge);
+  // An app without a web process runs neither the shared edge nor its own kamal-proxy (FR-6813).
+  const withoutWeb = noWeb ?? facts.appKind === "worker";
+  const edgeMb = withoutWeb ? 0 : edgeMemoryMb(edge);
   const smallestServerMb = Math.max(
     0,
     ...services

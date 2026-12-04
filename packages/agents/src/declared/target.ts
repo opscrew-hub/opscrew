@@ -5,17 +5,30 @@ export type DeclaredTargetKind = "serverless" | "serverless-static" | "hosting" 
 
 type DeclaredWeb = NonNullable<DeclaredApp["app"]>;
 
-const MANAGED_CLOUD_APP_FIELDS = new Set<keyof DeclaredWeb>(["port", "healthPath", "env"]);
+// `healthCheck` is never stripped on any target (feature 068, research Q6): a non-web app on a
+// refused target stops design with FR-6803's reason rather than reporting `healthCheck` not used.
+const MANAGED_CLOUD_APP_FIELDS = new Set<keyof DeclaredWeb>([
+  "port",
+  "healthPath",
+  "healthCheck",
+  "env",
+]);
 const SERVERLESS_APP_FIELDS = new Set<keyof DeclaredWeb>([
   "port",
   "healthPath",
+  "healthCheck",
   "buildContext",
   "env",
 ]);
-const SERVERLESS_STATIC_APP_FIELDS = new Set<keyof DeclaredWeb>(["buildContext", "env"]);
+const SERVERLESS_STATIC_APP_FIELDS = new Set<keyof DeclaredWeb>([
+  "healthCheck",
+  "buildContext",
+  "env",
+]);
 const HOSTING_APP_FIELDS = new Set<keyof DeclaredWeb>([
   "port",
   "healthPath",
+  "healthCheck",
   "buildContext",
   "releaseCommand",
   "env",
@@ -24,6 +37,7 @@ const HOSTING_APP_FIELDS = new Set<keyof DeclaredWeb>([
 const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
   "port",
   "healthPath",
+  "healthCheck",
   "buildContext",
   "dockerfile",
   "releaseCommand",

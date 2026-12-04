@@ -28,6 +28,7 @@ import { githubClientFromToken } from "../shared/github";
 import { type CodeChange, under } from "./code-changes";
 import { selfHostedServices } from "./components";
 import { convertMoney } from "./cost";
+import { NO_WEB_TARGET_REASON } from "./plan";
 
 /** What design learned for a server-less target, which the plan's target is written from. */
 export interface ServerlessDesignChoice {
@@ -86,7 +87,11 @@ function serverlessMisfit(
   facts: ProjectFacts,
   site: SiteDetection | undefined,
   keep: Requirements["keepExternalServices"],
+  noWeb = false,
 ): ServerlessMisfit | undefined {
+  if (noWeb || facts.appKind === "worker") {
+    return { reason: NO_WEB_TARGET_REASON, fix: CHOOSE_SERVER };
+  }
   const name = serverlessName(provider);
   if (site === undefined) return noSite(facts, name);
   const need = site.serverNeeds[0];
@@ -192,10 +197,12 @@ export async function serverlessTargetsFor(
   root: string,
   facts: ProjectFacts,
   keep: Requirements["keepExternalServices"],
+  noWeb = false,
 ): Promise<ServerlessProvider[]> {
+  if (noWeb || facts.appKind === "worker") return [];
   const site = await detectSite(root, facts);
   return (["cloudflare-workers", "github-pages"] as const).filter(
-    (provider) => serverlessMisfit(provider, facts, site, keep) === undefined,
+    (provider) => serverlessMisfit(provider, facts, site, keep, noWeb) === undefined,
   );
 }
 
@@ -241,9 +248,10 @@ export function requireServerlessFit(
   site: SiteDetection | undefined,
   requirements: Requirements,
   pages: PagesAnswer | undefined,
+  noWeb = false,
 ): asserts site is SiteDetection {
   const misfit =
-    serverlessMisfit(provider, facts, site, requirements.keepExternalServices) ??
+    serverlessMisfit(provider, facts, site, requirements.keepExternalServices, noWeb) ??
     domainMisfit(provider, requirements);
   if (misfit !== undefined) throw refusal(provider, misfit);
   if (pages?.allowed === "no") throw refusal(provider, PAGES_NOT_ALLOWED);

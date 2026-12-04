@@ -25,6 +25,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { designWorkers } from "../design/components";
+import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
@@ -184,15 +185,22 @@ export async function runAwsDesign(
   const rawFacts = options.facts ?? (architecture as NonNullable<typeof architecture>).facts;
   const rawDeclared =
     options.declared !== undefined ? options.declared : await readDeclared(deps.paths.files);
+  const declaredPath = toPosixRelative(deps.paths.root, deps.paths.files.declared);
+  // A re-design keeps the user's app.env (see `keptAppEnv`).
+  const previous = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
+  if (noWebCheckOf({ declared: rawDeclared, previous, facts: rawFacts }) !== undefined) {
+    throw refuseNoWebTarget(
+      "AWS",
+      rawDeclared?.app?.healthCheck === undefined ? undefined : declaredPath,
+    );
+  }
   const { declared, notUsed } = declaredForTarget(
     rawDeclared,
     "managed-cloud",
     "AWS",
-    toPosixRelative(deps.paths.root, deps.paths.files.declared),
+    declaredPath,
   );
   const facts = withDeclaredFacts(rawFacts, declared);
-  // A re-design keeps the user's app.env (see `keptAppEnv`).
-  const previous = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadAwsPlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();

@@ -39,6 +39,7 @@ import {
   EnvironmentSchema,
   environmentsOf,
   gameServerAgentOf,
+  type HealthCheck,
   infraDirFor,
   isCloudProvider,
   isHostingTarget,
@@ -53,6 +54,7 @@ import {
   readArtifact,
   readOptionalArtifact,
   type ServerlessProvider,
+  webProcessOf,
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
@@ -77,6 +79,7 @@ import {
   withDeclaredFacts,
   withoutDeclaredChanges,
 } from "../declared";
+import { defaultBranchOf } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { environmentPaths, referenceAppName } from "../environments/paths";
@@ -184,7 +187,7 @@ import {
 } from "./own";
 import { designPlacement, onAppServer, type PlacementOptions } from "./placement";
 import { hasPlacement, type PlacementEdits, readPlanWithEdits } from "./placement-edits";
-import { optionToPlan } from "./plan";
+import { noWebCheckOf, optionToPlan, refuseNoWebTarget } from "./plan";
 import {
   buildPortainerOption,
   componentsKeepData,
@@ -222,7 +225,7 @@ import {
 import { ownServerMemory, regionLocations, type ServerApp, sizeFor } from "./sizing";
 import { noProviderBackupsText, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 import { checkKeptFolder, checkSqliteFolder, volumeOwnerWarning } from "./storage";
-import { keptDeploy } from "./strategy";
+import { keptDeploy, snapshotSettings } from "./strategy";
 import { designWording } from "./wording";
 
 /**
@@ -484,9 +487,22 @@ export async function previewDesignOptions(
   }
   // Every preview runs on the preview server, without placement or monitoring.
   const previews = previous?.environment?.previews;
+  const noWeb = noWebCheckOf({
+    declared: inputs.declared,
+    previous: source?.plan ?? previous,
+    facts: inputs.rawFacts,
+  });
+  const declaredPath =
+    inputs.rawDeclared?.app?.healthCheck === undefined
+      ? undefined
+      : toPosixRelative(deps.paths.root, deps.paths.files.declared);
+  if (noWeb !== undefined && previews !== undefined) {
+    throw refuseNoWebTarget("Preview environments", declaredPath);
+  }
   return priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
     previous,
     shared: source?.plan,
+    ...(noWeb === undefined ? {} : { noWeb }),
     localhost: { services: options.localhost, environment: previous ?? {} },
     ...(previews !== undefined
       ? { previews: { cap: previews.cap } }
@@ -519,7 +535,32 @@ async function ownServerAccess(
   deps: PhaseDeps,
   input: OwnServerDesignInput | undefined,
   requirements: Requirements,
+  noWeb?: HealthCheck,
+  declaredPath?: string,
 ): Promise<OwnServerServing> {
+  if (noWeb !== undefined) {
+    if (input?.serving === "tunnel" || input?.access === "tunnel") {
+      throw refuseNoWebTarget("A server behind a Cloudflare Tunnel", declaredPath);
+    }
+    const recorded = await readOwnServer(deps.paths);
+    if (recorded?.home !== undefined) {
+      throw refuseNoWebTarget("A server at home", declaredPath);
+    }
+    const reachable = input?.access === "public" ? true : recorded?.reachable;
+    if (reachable === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "opscrew/requirements.yaml says the app runs on a server you already have, but OpsCrew does not know how to reach it on this computer.",
+        {
+          hint: "Run `opscrew interview` and answer the questions about your server, then run `opscrew design` again.",
+        },
+      );
+    }
+    if (!reachable) {
+      throw refuseNoWebTarget("A server behind a Cloudflare Tunnel", declaredPath);
+    }
+    return "dns-only";
+  }
   if (input?.serving !== undefined) return input.serving;
   if (input?.access === "tunnel") return "tunnel";
   const recorded = await readOwnServer(deps.paths);
@@ -564,7 +605,7 @@ type Designed = Omit<DesignedComponents, "warnings">;
  */
 async function priceOwnServer(
   deps: PhaseDeps,
-  { facts, requirements }: DesignInputs,
+  { facts, requirements, rawDeclared }: DesignInputs,
   catalog: ComputeCatalog,
   warnings: string[],
   input: OwnServerDesignInput | undefined,
@@ -572,14 +613,20 @@ async function priceOwnServer(
   onApp: Components,
   edge: EdgeProxy,
   previews: PlanBasis["previews"],
+  noWeb: HealthCheck | undefined,
 ): Promise<DesignPreview> {
   const say = (text: string) => deps.redactor.redact(text);
   const warn = warner(deps, warnings);
-  const serving = await ownServerAccess(deps, input, requirements);
+  const declaredPath =
+    rawDeclared?.app?.healthCheck === undefined
+      ? undefined
+      : toPosixRelative(deps.paths.root, deps.paths.files.declared);
+  const serving = await ownServerAccess(deps, input, requirements, noWeb, declaredPath);
   const access = servingAccess(serving);
   const first = input?.shares?.first;
+  const sizedFacts = noWeb === undefined ? facts : { ...facts, appKind: "worker" as const };
   const own = await buildOwnServerOption({
-    facts,
+    facts: sizedFacts,
     requirements,
     catalog,
     access,
@@ -606,7 +653,7 @@ async function priceOwnServer(
     deps.reporter.info(say(sharedBackupsNote(first.app.name)));
     warn(sharedAccessWarning(first.app.name));
   } else if (host === undefined) deps.reporter.info(OWN_SERVER_BACKUPS_NOTE);
-  appWarnings(facts, designed.components, warn);
+  appWarnings(sizedFacts, designed.components, warn);
   return {
     options: [option],
     priceSource: "live",
@@ -739,6 +786,8 @@ async function componentsFor(
 interface PlanBasis {
   previous: DeployPlan | undefined;
   shared: DeployPlan | undefined;
+  /** Health check for an app without a web process (FR-6813); skips the edge in sizing and refuses unsupported targets. */
+  noWeb?: HealthCheck | undefined;
   /**
    * This computer: its CPU and port probe, and the environment block whose deploy source decides
    * where the image comes from (the new environment's, else the previous plan's).
@@ -932,8 +981,15 @@ async function priceOptions(
   ownServer: OwnServerDesignInput | undefined,
   basis: PlanBasis,
 ): Promise<PricedPreview> {
-  const { previous, shared, placed = {}, monitoring } = basis;
+  const { previous, shared, placed = {}, monitoring, noWeb } = basis;
   const { facts, requirements } = inputs;
+  if (noWeb !== undefined && !onOneServer(requirements.provider)) {
+    const declaredPath =
+      inputs.rawDeclared?.app?.healthCheck === undefined
+        ? undefined
+        : toPosixRelative(deps.paths.root, deps.paths.files.declared);
+    throw refuseNoWebProvider(requirements.provider, declaredPath);
+  }
   // The user's own server is the catalogue's only offer; its vCPUs decide whether Dragonfly is
   // offered there.
   const ownCatalog =
@@ -991,6 +1047,7 @@ async function priceOptions(
       components,
       edge,
       basis.previews,
+      noWeb,
     );
   }
   const provider = requestedProvider(requirements);
@@ -1016,6 +1073,7 @@ async function priceOptions(
   const planned = plannedBackups(previous, provider, requirements);
   const { previews } = basis;
   // A preview server is sized for its cap, or holds as many previews as the chosen type does.
+  const sizedFacts = noWeb === undefined ? facts : { ...facts, appKind: "worker" as const };
   const optionSet = async (from: ComputeCatalog) => {
     const sized =
       previews === undefined
@@ -1023,11 +1081,11 @@ async function priceOptions(
         : await previewCapacity(
             from,
             previews,
-            sizeFor(facts, requirements, components, edge),
+            sizeFor(sizedFacts, requirements, components, edge),
             regionLocations(region, provider),
           );
     const options = await buildDesignOptionSet({
-      facts,
+      facts: sizedFacts,
       requirements,
       catalog: sized?.catalog ?? from,
       now,
@@ -1080,7 +1138,7 @@ async function priceOptions(
       ),
     );
   }
-  appWarnings(facts, designed.components, warn);
+  appWarnings(sizedFacts, designed.components, warn);
   return {
     options: designOptions,
     priceSource,
@@ -1201,31 +1259,57 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     paths,
     previous ?? newPlanBasis(inputs.requirements, options.environment),
   );
+  const initialBranch = previous?.cicd.branch ?? options.branch ?? defaultBranchOf(inputs.facts);
+  const sharedPrevious =
+    basis?.plan ?? (prodPlan?.cicd.branch === initialBranch ? prodPlan : previous);
+  const noWeb = noWebCheckOf({
+    declared: inputs.declared,
+    previous: sharedPrevious,
+    facts: inputs.rawFacts,
+  });
+  const declaredPath =
+    inputs.rawDeclared?.app?.healthCheck === undefined
+      ? undefined
+      : toPosixRelative(paths.root, paths.files.declared);
+  if (noWeb !== undefined && !onOneServer(inputs.requirements.provider)) {
+    throw refuseNoWebProvider(inputs.requirements.provider, declaredPath);
+  }
+  if (noWeb !== undefined && previews !== undefined) {
+    throw refuseNoWebTarget("Preview environments", declaredPath);
+  }
 
   let ownServer = options.ownServer;
   let home: HomeDesign | undefined;
   const flags = await commandFlags(paths.root, name, paths.app);
   if (inputs.requirements.provider === "own") {
     // A second app is served as the app whose server it shares is (plan 7., step 3).
-    if (ownServer?.shares !== undefined) {
+    if (noWeb === undefined && ownServer?.shares !== undefined) {
       requireSharedServing(ownServer.shares.first, inputs.requirements, flags);
     }
     // A tunnel without a Cloudflare domain cannot be provisioned: stop before writing anything.
-    const serving = await ownServerAccess(deps, ownServer, inputs.requirements);
+    const serving = await ownServerAccess(
+      deps,
+      ownServer,
+      inputs.requirements,
+      noWeb,
+      declaredPath,
+    );
     const access = servingAccess(serving);
-    if (tunnelNeedsCloudflareDomain(inputs.requirements, access)) {
+    if (noWeb === undefined && tunnelNeedsCloudflareDomain(inputs.requirements, access)) {
       const { message, hint } = tunnelDomainMessage();
       throw new OpsCrewError("PHASE_PRECONDITION", message, { hint });
     }
     ownServer = { ...ownServer, access, serving };
     // A server at home: what it sees of its network decides how it serves, or stops design,
     // before anything is said (a proxied app's address is hidden from here on) or written.
-    home = await designHome(deps, {
-      serving,
-      network: ownServer.homeNetwork,
-      previous,
-      requirements: inputs.requirements,
-    });
+    if (noWeb === undefined) {
+      home = await designHome(deps, {
+        serving,
+        network: ownServer.homeNetwork,
+        previous,
+        requirements: inputs.requirements,
+      });
+    }
   }
 
   // On another environment's server, what that environment's own containers take there
@@ -1246,6 +1330,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const preview = await priceOptions(deps, inputs, options.catalog, warnings, ownServer, {
     previous,
     shared: basis?.plan,
+    ...(noWeb === undefined ? {} : { noWeb }),
     ...(sharedPreviews === undefined ? {} : { sharedPreviews }),
     localhost: {
       services: options.localhost,
@@ -1327,7 +1412,14 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     readScanReport(paths.files.scanReportJson),
   ]);
   const derivedChanges = withoutDeclaredChanges(
-    deriveCodeChanges(facts, build?.builder, scan, signals, chosen.target.provider),
+    deriveCodeChanges(
+      facts,
+      build?.builder,
+      scan,
+      signals,
+      chosen.target.provider,
+      noWeb !== undefined,
+    ),
     inputs.declared,
   );
   const codeChanges =
@@ -1348,6 +1440,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ...(serverless !== undefined ? { serverless } : {}),
       ...(hosting !== undefined ? { hosting } : {}),
       ...(build !== undefined ? { build } : {}),
+      ...(noWeb === undefined ? {} : { noWeb }),
       components: planned,
       placed: edits.placed,
     });
@@ -1456,8 +1549,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   );
   // The services placed on other servers, those servers, the private network and a move (018).
   // Neither a server-less site nor a hosting account has a server: no proxy of OpsCrew's runs.
+  // An app without a web process runs no edge and no kamal-proxy either (FR-6813).
   const noServer = serverless !== undefined || hosting !== undefined;
-  const edgeMb = noServer ? 0 : edgeMemoryMb(edgeProxy(kept));
+  const edgeMb = noServer || noWeb !== undefined ? 0 : edgeMemoryMb(edgeProxy(kept));
   const placement = await designPlacement(
     deps,
     {
@@ -1524,6 +1618,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   } else if (chosen.target.provider === "own") {
     // On the user's own server, its memory must hold this app next to the other OpsCrew apps,
     // and the previews another environment runs there.
+    const ownEdgeMb =
+      noWeb !== undefined && (shares === undefined || webProcessOf(shares.first) === undefined)
+        ? 0
+        : edgeMemoryMb(edgeProxy(plan));
     const memory = ownServerMemory(
       chosen.target.memoryGb * 1024,
       appMemoryMb(onApp),
@@ -1533,7 +1631,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
           ? []
           : [{ ...sharedPreviews, tunnel: false, proxy: false }]),
       ],
-      edgeMemoryMb(edgeProxy(plan)),
+      ownEdgeMb,
     );
     if (memory?.refused !== undefined) {
       throw new OpsCrewError("PHASE_PRECONDITION", memory.refused.message, {
@@ -1728,9 +1826,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   else if (migrations !== undefined) reporter.info(say(migrations.text));
   for (const line of supplyLines) reporter.info(line);
   // vercel.json's routing rules become the app's additions for the server's proxy (FR-1446).
-  const additions = noServer
-    ? { lines: [], warnings: [] }
-    : await vercelAdditions(paths.root, plan, facts);
+  const additions =
+    noServer || noWeb !== undefined
+      ? { lines: [], warnings: [] }
+      : await vercelAdditions(paths.root, plan, facts);
   const additionLines = additions.lines.map(say);
   for (const line of additionLines) reporter.info(line);
   for (const warning of additions.warnings) warn(warning);
@@ -2107,6 +2206,13 @@ function providerName(id: DeployProvider): string {
   return providerProfile(id).displayName;
 }
 
+/** Refuses a target that cannot run an app without a web process (FR-6803). */
+function refuseNoWebProvider(provider: DeployProvider, declaredPath?: string): OpsCrewError {
+  const name = providerName(provider);
+  const label = name.charAt(0).toUpperCase() + name.slice(1);
+  return refuseNoWebTarget(label, declaredPath);
+}
+
 /**
  * Why the requested provider cannot replace the plan's (a live deployment moves only through
  * `opscrew retarget`), or `undefined` when the switch is allowed. `outcome` is the message's last
@@ -2418,7 +2524,14 @@ function keepPlanSettings(
     ...(previous.observability === undefined
       ? {}
       : { observability: keptObservability(fresh, previous.observability) }),
-    deploy: keptDeploy(fresh, previous),
+    deploy:
+      fresh.app.healthCheck !== undefined
+        ? {
+            ...fresh.deploy,
+            drainSeconds: previous.deploy.drainSeconds,
+            ...snapshotSettings(previous.deploy),
+          }
+        : keptDeploy(fresh, previous),
     cicd: {
       ...fresh.cicd,
       ...gitPlatformOf(previous),

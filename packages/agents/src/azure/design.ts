@@ -24,6 +24,7 @@ import {
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
+import { noWebCheckOf, refuseNoWebTarget } from "../design/plan";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
 import { type AzurePluginOptions, loadAzurePlugin } from "./loader";
@@ -117,11 +118,19 @@ export async function runAzureDesign(
     options.facts ?? (await readArtifact("architecture", deps.paths.files.architecture)).facts;
   const rawDeclared =
     options.declared !== undefined ? options.declared : await readDeclared(deps.paths.files);
+  const declaredPath = toPosixRelative(deps.paths.root, deps.paths.files.declared);
+  const previous = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
+  if (noWebCheckOf({ declared: rawDeclared, previous, facts: rawFacts }) !== undefined) {
+    throw refuseNoWebTarget(
+      "Azure",
+      rawDeclared?.app?.healthCheck === undefined ? undefined : declaredPath,
+    );
+  }
   const { declared, notUsed } = declaredForTarget(
     rawDeclared,
     "managed-cloud",
     "Azure",
-    toPosixRelative(deps.paths.root, deps.paths.files.declared),
+    declaredPath,
   );
   const facts = withDeclaredFacts(rawFacts, declared);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));

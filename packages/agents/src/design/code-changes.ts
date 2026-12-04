@@ -289,7 +289,9 @@ export function deriveCodeChanges(
   scan?: ScanFindings,
   signals: CodeChangeSignals = {},
   targetProvider?: DeployPlan["target"]["provider"],
+  noWeb?: boolean,
 ): CodeChange[] {
+  const withoutWeb = noWeb ?? facts.appKind === "worker";
   const changes: CodeChange[] = [];
   const add = (id: string, kind: CodeChangeKind, path: string, reason: string) => {
     changes.push({ id, kind, path, reason, status: "pending" });
@@ -324,7 +326,7 @@ export function deriveCodeChanges(
   }
 
   const health = healthRouteFor(facts, signals);
-  if (builder !== undefined && health.file !== undefined) {
+  if (builder !== undefined && !withoutWeb && health.file !== undefined) {
     add(
       "health-endpoint",
       "health-endpoint",
@@ -333,7 +335,7 @@ export function deriveCodeChanges(
     );
   }
 
-  if (builder !== undefined && facts.appKind !== "static-spa") {
+  if (builder !== undefined && !withoutWeb && facts.appKind !== "static-spa") {
     // When the app's own Dockerfile sets the port, only the app's own code must read it, not a
     // helper script or a test (`isAppCodeFile`).
     const appDir = appDirOf(facts);
@@ -389,6 +391,7 @@ export function deriveCodeChanges(
 
   if (
     builder !== undefined &&
+    !withoutWeb &&
     facts.appKind !== "static-spa" &&
     targetProvider !== undefined &&
     usesOpsCrewEdge(targetProvider)

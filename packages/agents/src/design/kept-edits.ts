@@ -1,5 +1,6 @@
 import {
   type DeployPlan,
+  type HealthCheck,
   isHostingTarget,
   isServerlessTarget,
   type Migrations,
@@ -71,6 +72,16 @@ export function keptEdits(
         kept("app.healthPath", sharedWeb.healthPath, freshWeb.healthPath, file);
         app = { ...app, healthPath: sharedWeb.healthPath };
       }
+    }
+    const sharedCheck = shared.app.healthCheck;
+    const freshCheck = fresh.app.healthCheck;
+    if (
+      sharedCheck !== undefined &&
+      freshCheck !== undefined &&
+      !sameHealthCheck(sharedCheck, freshCheck)
+    ) {
+      kept("app.healthCheck", showHealthCheck(sharedCheck), showHealthCheck(freshCheck), file);
+      app = { ...app, healthCheck: sharedCheck };
     }
     const before = shared.app.releaseCommand;
     const found = fresh.app.releaseCommand;
@@ -157,6 +168,17 @@ export function keptEdits(
         `Set app.${field} to ${show(now)} as in ${planFile(shared)}: the environments built from the same code share it, so ${show(own)} from ${planFile(previous)} no longer applies.`,
       );
     }
+    const ownCheck = previous.app.healthCheck;
+    const nowCheck = app.healthCheck;
+    if (
+      ownCheck !== undefined &&
+      !sameHealthCheck(ownCheck, nowCheck) &&
+      sameHealthCheck(nowCheck, shared.app.healthCheck)
+    ) {
+      lines.push(
+        `Set app.healthCheck to ${nowCheck === undefined ? "none" : showHealthCheck(nowCheck)} as in ${planFile(shared)}: the environments built from the same code share it, so ${showHealthCheck(ownCheck)} from ${planFile(previous)} no longer applies.`,
+      );
+    }
     const own = previous.app.migrations;
     const now = app.migrations;
     if (
@@ -217,6 +239,18 @@ export function keptEdits(
     target = { ...target, site };
   }
   return { plan: { ...withStorage(fresh), target }, lines, warnings };
+}
+
+/** True when both are absent or describe the same non-web health check. */
+function sameHealthCheck(a: HealthCheck | undefined, b: HealthCheck | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.kind !== b.kind) return false;
+  return a.kind === "process" || (b.kind === "command" && a.command === b.command);
+}
+
+/** `app.healthCheck` in a line: `process`, or `command (\`...\`)`. */
+function showHealthCheck(check: HealthCheck): string {
+  return check.kind === "process" ? "process" : `command (\`${check.command}\`)`;
 }
 
 /** True when both are absent or name the same tool and commands. */
