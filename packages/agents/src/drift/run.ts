@@ -101,7 +101,17 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
   }
   if (plan.target.provider === "portainer") return portainerDrift(deps, plan, options);
   if (plan.target.provider === "localhost") return localDrift(deps, plan);
-  if (plan.target.provider === "hosting") return hostingDrift(deps, plan);
+  if (plan.target.provider === "hosting") {
+    const report = await hostingDrift(deps, plan);
+    const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    const workflows = await workflowDrift(deps, plan, services, flag);
+    if (workflows === undefined) return report;
+    return {
+      ...report,
+      workflows,
+      clean: report.clean && workflows.findings.length === 0,
+    };
+  }
   if (isServerlessProvider(plan.target.provider)) return siteDrift(deps, plan, options);
   const statePath = tfstateFile(deps.paths);
   const cloudResources = !(await ownWithoutCloudResources(plan, statePath));

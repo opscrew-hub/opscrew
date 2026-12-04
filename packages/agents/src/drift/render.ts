@@ -188,10 +188,12 @@ export function renderDriftReport(
   const site = report.site ?? [];
   const hosting = report.hosting ?? [];
   const workflowFindings = report.workflows?.findings ?? [];
-  const workflowNotChecked =
+  const workflowNote =
     report.workflows?.status === "not-checked"
       ? `Running workflows: not checked (${report.workflows.reason ?? "unavailable"}).`
-      : undefined;
+      : report.workflows?.status === "pending"
+        ? `Note: Running workflows pending on ${report.workflows.branch ?? "the deploy branch"} (${report.workflows.reason ?? "merge OpsCrew's pull request, or pull"}).`
+        : undefined;
   const edited = new Set(report.files.edited ?? []);
   const files = [
     ...report.files.changed.map((path) => ({
@@ -228,7 +230,7 @@ export function renderDriftReport(
                 : ownServer
                   ? "The deployment matches the plan: your server is set up as OpsCrew left it, and the Cloudflare resources, the state, the infrastructure code and the generated files all agree."
                   : "The deployment matches the plan: the live infrastructure, the state, the infrastructure code and the generated files all agree.",
-      ...(workflowNotChecked !== undefined ? [workflowNotChecked] : []),
+      ...(workflowNote !== undefined ? [workflowNote] : []),
       ...notes,
     );
     return lines.join("\n");
@@ -360,8 +362,8 @@ export function renderDriftReport(
       lines.push(`  ~ ${item.path}: ${item.title}`, `      ${item.detail}`);
     }
     lines.push("");
-  } else if (workflowNotChecked !== undefined) {
-    lines.push(workflowNotChecked, "");
+  } else if (workflowNote !== undefined) {
+    lines.push(workflowNote, "");
   }
 
   if (notes.length > 0) lines.push(...notes, "");

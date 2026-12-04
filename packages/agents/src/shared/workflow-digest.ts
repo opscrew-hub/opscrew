@@ -46,7 +46,13 @@ export interface WorkflowMismatch {
 /** Outcome of comparing marked workflows with the deploy branch's tip on GitHub (FR-6105). */
 export type RunningWorkflowResult =
   | { status: "pass"; branch: string; files: string[] }
-  | { status: "mismatch"; branch: string; findings: WorkflowMismatch[] }
+  | { status: "pending"; branch: string; files: WorkflowMismatch[] }
+  | {
+      status: "mismatch";
+      branch: string;
+      findings: WorkflowMismatch[];
+      pending?: WorkflowMismatch[];
+    }
   | { status: "not-checked"; reason: string; platformUnsupported?: true };
 
 /** Read-only GitHub access needed to verify what runs at the deploy branch's tip. */
@@ -62,7 +68,36 @@ export interface RunningWorkflowGitHub {
   getDefaultBranch?: (owner: string, repo: string) => Promise<string>;
 }
 
-const CHECK_SCRIPT_PATH = "opscrew/check/check.mjs";
+/** Repo-relative path of the scheduled check script. */
+export const CHECK_SCRIPT_PATH = "opscrew/check/check.mjs";
+
+/**
+ * Pure list of generated workflow and helper-script paths that belong to `plan`, sorted by path.
+ * Pass `deployWorkflowText` when already read so helper scripts referenced by `workflowStepPaths`
+ * are included too. Shared by verify/drift (`markedWorkflowFiles`) and `opscrew workflows check`.
+ */
+export function generatedWorkflowPaths(plan: DeployPlan, deployWorkflowText?: string): string[] {
+  const candidates = new Set<string>([plan.cicd.workflowPath]);
+  if (plan.environment?.previews !== undefined) {
+    candidates.add(previewWorkflowPath(plan));
+  }
+  if (
+    plan.observability?.check?.enabled === true &&
+    plan.observability.check.runner !== "cloudflare"
+  ) {
+    candidates.add(`.github/workflows/${CHECK_WORKFLOW_FILE}`);
+    candidates.add(CHECK_SCRIPT_PATH);
+  }
+  if (homeMode(plan)) {
+    candidates.add(`.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`);
+  }
+  if (deployWorkflowText !== undefined) {
+    for (const helper of workflowStepPaths(plan, deployWorkflowText)) {
+      candidates.add(helper);
+    }
+  }
+  return [...candidates].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
 
 /** Human-readable name for a non-GitHub CI/CD platform. */
 function cicdPlatformLabel(provider: DeployPlan["cicd"]["provider"]): string {
@@ -100,41 +135,16 @@ export async function markedWorkflowFiles(
   root: string,
   plan: DeployPlan,
 ): Promise<MarkedWorkflowFile[]> {
-  const candidates = new Set<string>([plan.cicd.workflowPath]);
-  if (plan.environment?.previews !== undefined) {
-    candidates.add(previewWorkflowPath(plan));
-  }
-  if (
-    plan.observability?.check?.enabled === true &&
-    plan.observability.check.runner !== "cloudflare"
-  ) {
-    candidates.add(`.github/workflows/${CHECK_WORKFLOW_FILE}`);
-    candidates.add(CHECK_SCRIPT_PATH);
-  }
-  if (homeMode(plan)) {
-    candidates.add(`.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`);
-  }
-
-  const found = new Map<string, MarkedWorkflowFile>();
-  const inspect = async (path: string) => {
-    if (found.has(path)) return undefined;
-    const text = await readTextIfExists(join(root, path));
-    if (text === undefined) return undefined;
+  const deployText = await readTextIfExists(join(root, plan.cicd.workflowPath));
+  const found: MarkedWorkflowFile[] = [];
+  for (const path of generatedWorkflowPaths(plan, deployText)) {
+    const text =
+      path === plan.cicd.workflowPath ? deployText : await readTextIfExists(join(root, path));
+    if (text === undefined) continue;
     const marker = parseMarker(text);
-    if (marker !== undefined) found.set(path, { path, marker });
-    return text;
-  };
-
-  for (const path of candidates) {
-    const text = await inspect(path);
-    if (text !== undefined && path === plan.cicd.workflowPath) {
-      for (const helper of workflowStepPaths(plan, text)) {
-        await inspect(helper);
-      }
-    }
+    if (marker !== undefined) found.push({ path, marker });
   }
-
-  return [...found.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return found;
 }
 
 /**
@@ -191,6 +201,7 @@ export async function checkRunningWorkflows(input: {
   }
 
   const findings: WorkflowMismatch[] = [];
+  const pending: WorkflowMismatch[] = [];
   for (const { path, marker } of marked) {
     let remoteText: string | undefined;
     try {
@@ -202,7 +213,7 @@ export async function checkRunningWorkflows(input: {
       };
     }
     if (remoteText === undefined) {
-      findings.push({ path, reason: `${path} was not found on ${branch}` });
+      pending.push({ path, reason: `${path} is not on ${branch} yet` });
       continue;
     }
     const remoteMarker = parseMarker(remoteText);
@@ -215,15 +226,23 @@ export async function checkRunningWorkflows(input: {
         reason: `${path} on ${branch} differs from its marker digest`,
       });
     } else if (remoteDigest !== marker.digest) {
-      findings.push({
+      pending.push({
         path,
-        reason: `${path} on ${branch} differs from the approved copy in this checkout`,
+        reason: `${path} on ${branch} has a different approved OpsCrew copy than this checkout`,
       });
     }
   }
 
   if (findings.length > 0) {
-    return { status: "mismatch", branch, findings };
+    return {
+      status: "mismatch",
+      branch,
+      findings,
+      ...(pending.length > 0 ? { pending } : {}),
+    };
+  }
+  if (pending.length > 0) {
+    return { status: "pending", branch, files: pending };
   }
   return { status: "pass", branch, files: marked.map((file) => file.path) };
 }

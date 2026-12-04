@@ -3,9 +3,11 @@ import { dirname, join } from "node:path";
 import { ACTIONS, stampMarker, TEMPLATE_REVISIONS } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { hostedApp } from "../hosting/__fixtures__/account";
 import { createTestPhaseDeps, FakeGitHub, ScriptedRunner, testPlan } from "../testing";
 import { finishDriftReport } from "./infra";
 import { renderDriftReport } from "./render";
+import { runDrift } from "./run";
 import { workflowDrift } from "./workflow";
 
 const WORKFLOW_PATH = ".github/workflows/opscrew-deploy.yml";
@@ -139,6 +141,42 @@ describe("workflowDrift (FR-6105)", () => {
     expect(noToken?.reason).toContain("GITHUB_TOKEN");
   });
 
+  it("reports pending as a note and keeps drift clean when the workflow is missing on the branch or has another valid OpsCrew copy", async () => {
+    const { deps, plan, wf } = await setupProject();
+
+    // 1. Not on the deploy branch yet (open deploy-setup PR).
+    const missing = await workflowDrift(deps, plan, {
+      github: fakeGithub({ [WORKFLOW_PATH]: undefined }).github,
+    });
+    expect(missing?.status).toBe("pending");
+    expect(missing?.findings).toEqual([]);
+    expect(missing?.reason).toContain("Merge OpsCrew's pull request into main, or pull");
+
+    const missingReport = await finishDriftReport(deps, plan, {
+      drift: [],
+      pending: [],
+      files: { changed: [], created: [] },
+      foreignDnsRecords: [],
+      ...(missing !== undefined ? { workflows: missing } : {}),
+      provider: "hetzner",
+      notes: [],
+    });
+    expect(missingReport.clean).toBe(true);
+    const missingText = renderDriftReport(missingReport, plan);
+    expect(missingText).toContain("Note: Running workflows pending on main");
+    expect(missingText).toContain("Merge OpsCrew's pull request into main, or pull");
+
+    // 2. Different valid OpsCrew marker on the deploy branch (behind checkout or open update PR).
+    const otherValid = stamped(`${BASE_WORKFLOW}      - run: echo earlier-release\n`);
+    expect(otherValid).not.toBe(wf);
+    const behind = await workflowDrift(deps, plan, {
+      github: fakeGithub({ [WORKFLOW_PATH]: otherValid }).github,
+    });
+    expect(behind?.status).toBe("pending");
+    expect(behind?.findings).toEqual([]);
+    expect(behind?.reason).toContain("Merge OpsCrew's pull request into main, or pull");
+  });
+
   it("reports 'not checked' for non-GitHub CI/CD platforms", async () => {
     const base = testPlan({ deployed: true });
     for (const cicd of [
@@ -157,5 +195,41 @@ describe("workflowDrift (FR-6105)", () => {
       expect(result?.status, cicd.provider).toBe("not-checked");
       expect(result?.reason?.toLowerCase(), cicd.provider).toContain("not checked");
     }
+  });
+
+  it("runs workflowDrift on hosting early returns in runDrift", async () => {
+    const app = await hostedApp();
+    await mkdir(join(app.root, "opscrew/hosting"), { recursive: true });
+    await writeFile(join(app.root, "opscrew/hosting/agent.sh"), "#!/bin/bash\n");
+    await writeFile(join(app.root, "opscrew/hosting/prod.sh"), "APP='notes'\n");
+    const wfPath = app.plan.cicd.workflowPath;
+    const localWf = stampMarker(
+      {
+        path: wfPath,
+        content: BASE_WORKFLOW,
+        template: { id: "gha-hosting", revision: TEMPLATE_REVISIONS["gha-hosting"] },
+      },
+      "0.2.14",
+    ).content;
+    await mkdir(dirname(join(app.root, wfPath)), { recursive: true });
+    await writeFile(join(app.root, wfPath), localWf, "utf8");
+
+    const baseDeps = await app.deps();
+    const deps = {
+      ...baseDeps,
+      runner: new ScriptedRunner((command, args) =>
+        command === "git" && args.includes("get-url")
+          ? { exitCode: 0, stdout: "https://github.com/acme/shop.git\n", stderr: "" }
+          : baseDeps.runner.run(command, args),
+      ),
+    };
+
+    const tampered = `${localWf}      - run: echo tampered-on-github\n`;
+    const report = await runDrift(deps, {
+      services: { github: fakeGithub({ [wfPath]: tampered }).github },
+    });
+    expect(report.clean).toBe(false);
+    expect(report.workflows?.status).toBe("mismatch");
+    expect(report.workflows?.findings[0]?.path).toBe(wfPath);
   });
 });

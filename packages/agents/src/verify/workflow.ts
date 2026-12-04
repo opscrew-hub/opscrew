@@ -64,6 +64,22 @@ export async function checkWorkflowMatches(
     );
   }
 
+  if (outcome.status === "pending") {
+    const files = outcome.files.map((item) => item.path).join(", ");
+    const reasons = outcome.files.map((item) => item.reason).join("; ");
+    return checkResult(
+      CHECK_ID,
+      CHECK_TITLE,
+      "medium",
+      "warn",
+      `Pending on ${outcome.branch}: ${files} (${reasons}). Merge OpsCrew's pull request into ${outcome.branch}, or pull.`,
+      {
+        remediation: `Merge OpsCrew's pull request into ${outcome.branch}, or pull the latest ${outcome.branch} and run \`opscrew verify${flag}\` again.`,
+        target: outcome.files[0]?.path,
+      },
+    );
+  }
+
   if (outcome.status === "not-checked") {
     if (outcome.platformUnsupported) {
       return checkResult(

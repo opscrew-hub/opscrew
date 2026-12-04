@@ -63,16 +63,17 @@ export interface WorkflowDriftFinding {
 }
 
 /**
- * The running-workflow part of a drift report (FR-6105): either mismatches naming the files, or
- * "not checked" with the reason (a fetch failure, missing GitHub token, or a non-GitHub platform).
+ * The running-workflow part of a drift report (FR-6105): mismatches naming the files, pending
+ * (an open pull request not merged yet or a checkout behind the deploy branch), or "not checked"
+ * with the reason (a fetch failure, missing GitHub token, or a non-GitHub platform).
  */
 export interface WorkflowDrift {
-  status: "mismatch" | "not-checked";
+  status: "mismatch" | "pending" | "not-checked";
   /** Deploy branch read on GitHub (present when checked). */
   branch?: string;
   /** Findings naming each file whose running copy differs from the approved one. */
   findings: WorkflowDriftFinding[];
-  /** Why the running workflows were not checked (when `status === "not-checked"`). */
+  /** Why the running workflows are pending or were not checked. */
   reason?: string;
 }
 

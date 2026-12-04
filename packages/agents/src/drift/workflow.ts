@@ -66,6 +66,18 @@ export async function workflowDrift(
   });
   if (outcome === undefined || outcome.status === "pass") return undefined;
 
+  if (outcome.status === "pending") {
+    const reasons = outcome.files.map((item) => item.reason).join("; ");
+    return {
+      status: "pending",
+      branch: outcome.branch,
+      findings: [],
+      reason: deps.redactor.redact(
+        `${reasons}. Merge OpsCrew's pull request into ${outcome.branch}, or pull.`,
+      ),
+    };
+  }
+
   if (outcome.status === "not-checked") {
     return { status: "not-checked", findings: [], reason: deps.redactor.redact(outcome.reason) };
   }
