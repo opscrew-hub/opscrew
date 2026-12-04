@@ -86,7 +86,7 @@ const FIXTURES: readonly { name: string; target: AwsTarget }[] = [
   { name: "ecs-fargate-arm64", target: targetFor("ecs-fargate", "arm64") },
   { name: "lightsail-containers", target: targetFor("lightsail-containers") },
   { name: "lambda-web", target: targetFor("lambda-web") },
-  { name: "ec2-compose", target: targetFor("ec2-compose") },
+  // Not ec2-compose: OpsCrew's server deploy workflow deploys it, not an AWS one (#87).
 ];
 
 describe("AWS workflow template revision guard (061)", () => {
