@@ -74,6 +74,7 @@ catalogue. Its schema is
 - [Deploys without downtime](zero-downtime.md)
 - [Self-hosted runners and runner machines: where the deploy job and the build run](runners.md)
 - [The image supply chain](supply-chain.md)
+- [Keeping generated workflows up to date](workflow-updates.md)
 - [The reverse proxy: Caddy, nginx or OpenLiteSpeed, and your own rules](reverse-proxy.md)
 
 ## What runs next to your app
@@ -157,5 +158,7 @@ warns when it runs from the system's temporary folder, which the system may clea
 
 The plan records which OpsCrew version last wrote the generated files (`deployment.generatedBy`),
 and `npx opscrew drift` shows it as a note. A build of OpsCrew between two releases names itself
-`<version>-dev.<commit>`, so its files never pass for a release's. The generated files themselves
-don't name the version, so upgrading OpsCrew alone changes none of them.
+`<version>-dev.<commit>`, so its files never pass for a release's. Generated pipeline files carry a
+one-line marker with the generator version, template revision, and pin-normalized digest so OpsCrew
+can preserve hand edits and flag advisories offline ([keeping generated workflows up to
+date](workflow-updates.md)).
