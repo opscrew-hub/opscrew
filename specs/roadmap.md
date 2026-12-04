@@ -68,6 +68,13 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - `057` Database replicas and standby failover (`#83`).
   - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`). Constitution 1.13.0 permits the two Wave B recipes. Live provider boot benchmarks are still needed to choose cooldowns.
   - `059` Azure DevOps git platform adapter (`#85`).
+  - **A bounded standing approval for a game server's day-to-day actions** (the founder,
+    2026-12-04: in 0.2.14). An ADR in the style of 0026, 0033, 0034 and 0042; the constitution's
+    list of standing approvals names it (a MINOR amendment, the founder confirms its wording);
+    plan-schema and iac-templates install the target's agent with its bounds from a hash-approved
+    plan; SecOps rules check the bounds (no secret-named config keys, no absolute paths, no
+    traversal). Game servers' public ports still come with 067.
+    [#162](https://github.com/opscrew-hub/opscrew/issues/162)
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The
