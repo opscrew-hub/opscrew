@@ -31,6 +31,7 @@ import {
   ECS_EC2_ROOT_VOLUME_GB,
   type EcsContainerRefs,
   type EcsContainerValue,
+  ec2ComposeVolumeGb,
   ecsAppContainer,
   ecsEc2Capacity,
   ecsTaskSettings,
@@ -1313,6 +1314,7 @@ resource "aws_instance" "app" {
   root_block_device {
     encrypted   = true
     volume_type = "gp3"
+    volume_size = ${ec2ComposeVolumeGb(ctx.target)}
   }
 
   tags = {
@@ -1322,6 +1324,16 @@ resource "aws_instance" "app" {
   lifecycle {
     # A newer Ubuntu image or first-boot file never replaces the host (and its deployed app).
     ignore_changes = [ami, user_data]
+  }
+}
+
+# The host keeps its public address across a stop and start, so the domain's record stays right.
+resource "aws_eip" "app" {
+  domain   = "vpc"
+  instance = aws_instance.app.id
+
+  tags = {
+    Name = "opscrew-\${var.app_name}-\${var.environment}"
   }
 }
 `;
@@ -1785,13 +1797,13 @@ output "app_endpoint" {
         : ctx.target.compute === "ec2-compose"
           ? `
 output "app_endpoint" {
-  description = "The host's public DNS name: the app's address, and the CNAME target for its domain."
-  value       = aws_instance.app.public_dns
+  description = "The host's public DNS name (its Elastic IP's): the app's address, and the CNAME target for its domain."
+  value       = aws_eip.app.public_dns
 }
 
 output "instance_public_ip" {
-  description = "The host's public IPv4 address (the A record target for its domain)."
-  value       = aws_instance.app.public_ip
+  description = "The host's Elastic IP address (the A record target for its domain)."
+  value       = aws_eip.app.public_ip
 }
 
 output "instance_id" {
