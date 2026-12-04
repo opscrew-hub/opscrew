@@ -69,7 +69,7 @@ const SCAN_DIRS = [
   ".azure-pipelines",
   "opscrew",
 ];
-const SCAN_ROOT_FILES = [".gitlab-ci.yml", "bitbucket-pipelines.yml"];
+const SCAN_ROOT_FILES = [".gitlab-ci.yml", "bitbucket-pipelines.yml", "azure-pipelines.yml"];
 const SKIP_DIRS = new Set(["node_modules", ".git", ".opscrew", "dist", ".terraform"]);
 const MAX_SCAN_BYTES = 1024 * 1024;
 
