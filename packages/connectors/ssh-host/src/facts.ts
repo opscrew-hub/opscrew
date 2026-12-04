@@ -644,6 +644,8 @@ export const HostFactsSchema = z.object({
   snapshotSchedules: z.array(z.string()).default([]),
   /** The apps whose folder holds a snapshots folder (`snapshotsDir(app)`, not a link), in order. */
   snapshotDirs: z.array(z.string()).default([]),
+  /** Root-owned game-server bounds manifest SHA-256 digests already on the server, keyed by app name. */
+  gameAgentBounds: z.record(z.string(), z.string()).optional(),
   /**
    * Each app's scheduled restore drills (the `drills` step), by app, in order: `recipe`, its folder
    * has `.drill-recipe/` (not a link), with the SHA-256 of each file there by path (never

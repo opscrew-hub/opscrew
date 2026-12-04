@@ -18,6 +18,7 @@ import {
   addressUpdaterName,
   drillName,
   gameAgentApprovalNote,
+  gameAgentBoundsHash,
   homeIpv4,
   homeIpv6Proxied,
   homeMode,
@@ -26,6 +27,7 @@ import {
   keepNewerPins,
   type OwnAccessMode,
   ownAccessMode,
+  renderGameAgentBounds,
   renderPortainerCompose,
   renderTunnelConnectorCompose,
   siteHosts,
@@ -36,6 +38,7 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
+  gameServerAgentOf,
   type OwnDeployTarget,
   servicesOn,
 } from "@opscrew/plan-schema";
@@ -415,6 +418,9 @@ export async function desiredHost(
   // Kernel settings the services need (vm.max_map_count for the search engines).
   const sysctl = hostSysctl(plan);
   const drills = await desiredDrills(deps, plan);
+  const gameAgentCfg = gameServerAgentOf(plan);
+  const gameBounds = gameAgentCfg === undefined ? undefined : renderGameAgentBounds(plan);
+  const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
   const first =
     run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
   return {
@@ -430,6 +436,15 @@ export async function desiredHost(
     ...(filtered && run.webSources !== undefined ? { webFilter: run.webSources } : {}),
     ...(homeMode(plan) && run.home !== undefined ? homeHost(plan, run.home) : {}),
     ...(drills !== undefined ? { drills } : {}),
+    ...(gameAgentCfg !== undefined && gameBounds !== undefined && gameBoundsHash !== undefined
+      ? {
+          gameAgent: {
+            boundsJson: gameBounds.content,
+            boundsSha256: gameBoundsHash,
+            allowedActions: [...gameAgentCfg.allowedActions],
+          },
+        }
+      : {}),
     ...(first !== undefined ? { shares: { host: hostDescription(first.plan) } } : {}),
   };
 }

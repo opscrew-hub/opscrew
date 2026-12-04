@@ -34,17 +34,22 @@ const VALID_FULL_AGENT = {
       allowedKeys: ["motd", "difficulty", "max-players", "pvp", "view-distance"],
     },
     {
-      path: "config/gameplay.toml",
+      path: "config/gameplay.ini",
       allowedKeys: ["gamemode", "level_name", "tick-rate"],
     },
   ],
   updateLimits: {
     requireBackupFirst: true as const,
+    buildMarkerPath: "version.txt",
   },
   backupLimits: {
     dir: "backups/worlds",
   },
 };
+
+function recreateDeploy(base: Awaited<ReturnType<typeof basePlan>>) {
+  return { ...base.deploy, strategy: "recreate" as const };
+}
 
 describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
   it("applies documented defaults for dataDir, updateLimits, and backupLimits", () => {
@@ -57,6 +62,7 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
       requireBackupFirst: true,
       minIntervalSeconds: DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS,
       minFreeDiskMb: DEFAULT_GAME_MIN_FREE_DISK_MB,
+      buildMarkerPath: "version.txt",
     });
     expect(parsed.backupLimits).toEqual({
       dir: "backups/worlds",
@@ -94,26 +100,118 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
 
     const enabled = DeployPlanSchema.parse({
       ...base,
+      deploy: recreateDeploy(base),
       gameServer: { agent: VALID_FULL_AGENT },
     });
     expect(gameServerAgentOf(enabled)?.enabled).toBe(true);
   });
 
-  it("accepts gameServer.agent on cloud VPS and own Linux server targets", async () => {
+  it("accepts gameServer.agent on cloud VPS and own Linux server targets with recreate strategy", async () => {
     const base = await basePlan();
     const cloud = DeployPlanSchema.safeParse({
       ...base,
+      deploy: recreateDeploy(base),
       gameServer: { agent: VALID_FULL_AGENT },
     });
     expect(cloud.success).toBe(true);
 
     const own = DeployPlanSchema.safeParse({
       ...base,
+      deploy: recreateDeploy(base),
       target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" },
       gameServer: { agent: VALID_FULL_AGENT },
     });
     expect(own.success).toBe(true);
   });
+
+  it("refuses rolling deploy strategy, scaling, and extra app copies when gameServer.agent is enabled (N2)", async () => {
+    const base = await basePlan();
+    const rolling = DeployPlanSchema.safeParse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "rolling" },
+      gameServer: { agent: VALID_FULL_AGENT },
+    });
+    expect(rolling.success).toBe(false);
+    expect(
+      rolling.error?.issues.find((i) => i.path.join(".") === "deploy.strategy")?.message,
+    ).toMatch(/recreate/i);
+
+    const withScaling = DeployPlanSchema.safeParse({
+      ...base,
+      deploy: recreateDeploy(base),
+      scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } },
+      gameServer: { agent: VALID_FULL_AGENT },
+    });
+    expect(withScaling.success).toBe(false);
+    expect(withScaling.error?.issues.find((i) => i.path.join(".") === "scaling")?.message).toMatch(
+      /single stateful container/i,
+    );
+
+    const withExtraCopy = DeployPlanSchema.safeParse({
+      ...base,
+      deploy: recreateDeploy(base),
+      servers: [
+        {
+          name: "copy-2",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "nbg1",
+            serverType: "cx23",
+            backups: false,
+          },
+        },
+      ],
+      app: { ...base.app, servers: ["copy-2"] },
+      gameServer: { agent: VALID_FULL_AGENT },
+    });
+    expect(withExtraCopy.success).toBe(false);
+    expect(
+      withExtraCopy.error?.issues.find((i) => i.path.join(".") === "app.servers")?.message,
+    ).toMatch(/single stateful container/i);
+  });
+
+  it.each([
+    "game-agent",
+    "game-agent-extra",
+    "agent",
+    "edge",
+    "services",
+    "tls",
+    "opscrew",
+    "game-backups",
+    "backups",
+    "crontab",
+    "compose.yaml",
+    "game-agent/nested",
+    "agent/sub",
+  ])("refuses reserved OpsCrew runtime name %j for dataDir (N3)", (badDataDir) => {
+    const parsed = GameServerAgentSchema.safeParse({
+      enabled: true,
+      dataDir: badDataDir,
+      allowedActions: ["status"],
+    });
+    expect(parsed.success, badDataDir).toBe(false);
+  });
+
+  it.each([
+    "config/settings.json",
+    "config/game.yaml",
+    "config/game.yml",
+    "config/world.toml",
+    "config/server.xml",
+    "server",
+  ])(
+    "refuses unsupported structured config file extension %j in writableConfigs (S5)",
+    (badCfg) => {
+      const parsed = GameServerAgentSchema.safeParse({
+        enabled: true,
+        allowedActions: ["config-edit"],
+        writableConfigs: [{ path: badCfg, allowedKeys: ["motd"] }],
+      });
+      expect(parsed.success, badCfg).toBe(false);
+    },
+  );
 
   it("rejects empty, duplicate, or unknown allowedActions", () => {
     expect(
@@ -384,7 +482,7 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     for (const [cfgPath, backupDir] of [
       ["config/server.properties", "config"],
       ["config/server.properties", "config/server.properties"],
-      ["config", "config/backups"],
+      ["config/sub/game.ini", "config"],
     ] as const) {
       const overlap = GameServerAgentSchema.safeParse({
         enabled: true,

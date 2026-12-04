@@ -3,7 +3,9 @@ import {
   type DeployPlan,
   GAME_SERVER_ACTIONS,
   gamePathsOverlap,
+  gameServerDataDirIssue,
   gameServerPathIssue,
+  gameServerWritableConfigPathIssue,
   isSecretGameConfigKey,
   onOneServer,
 } from "@opscrew/plan-schema";
@@ -29,7 +31,10 @@ function policy(
  * disabled.
  */
 export function evaluateGameServerPolicies(
-  deployPlan: Pick<DeployPlan, "app" | "environment" | "target" | "gameServer">,
+  deployPlan: Pick<
+    DeployPlan,
+    "app" | "environment" | "target" | "deploy" | "scaling" | "gameServer"
+  >,
 ): PolicyResult[] {
   const rawAgent = deployPlan.gameServer?.agent as unknown;
   if (rawAgent === undefined || rawAgent === null || typeof rawAgent !== "object") return [];
@@ -53,6 +58,30 @@ export function evaluateGameServerPolicies(
       targetSupported
         ? `The game-server action agent targets ${provider} (${appName} / ${envName}), where Docker Compose and hash-approved host plans apply.`
         : `The game-server action agent cannot run on ${provider}${isPreview ? " (preview environment)" : ""}; restrict it to a persistent cloud VPS or own Linux server.`,
+    ),
+  );
+
+  // 0b. Single-container recreate deploy strategy (N2: prevents <project>-app-2 and world corruption)
+  const deployStrategy = deployPlan.deploy?.strategy;
+  const hasScaling = deployPlan.scaling !== undefined;
+  const hasExtraAppCopies = (deployPlan.app?.servers?.length ?? 0) > 0;
+  const singleContainerOk = deployStrategy === "recreate" && !hasScaling && !hasExtraAppCopies;
+  const singleContainerReasons = [
+    ...(deployStrategy !== "recreate"
+      ? [`deploy.strategy is "${String(deployStrategy)}" (must be "recreate")`]
+      : []),
+    ...(hasScaling ? ["scaling is configured"] : []),
+    ...(hasExtraAppCopies ? ["app.servers declares extra copies"] : []),
+  ];
+  results.push(
+    policy(
+      "game-server-single-recreate-container",
+      "Game-server deployment uses recreate strategy with a single app copy",
+      "critical",
+      singleContainerOk,
+      singleContainerOk
+        ? 'deploy.strategy is "recreate" with no scaling or extra app copies, keeping single-container targeting (<project>-app-1) and preventing overlapping world writes.'
+        : `Blocked multi-copy or rolling game-server deployment (${singleContainerReasons.join("; ")}); set deploy.strategy to "recreate" and remove scaling/app.servers.`,
     ),
   );
 
@@ -114,15 +143,15 @@ export function evaluateGameServerPolicies(
     ),
   );
 
-  // 3. All relative paths (dataDir, worldDir, writableConfigs[].path, backupLimits.dir) must be
-  //    strictly safe relative paths with no $, :, traversal, or sensitive targets, and
-  //    backupLimits.dir must not overlap worldDir or any writableConfigs path (D3 & D6).
+  // 3. All relative paths (dataDir, worldDir, writableConfigs[].path, backupLimits.dir, buildMarkerPath)
+  //    must be strictly safe relative paths with no reserved OpsCrew runtime names (N3), supported
+  //    config extensions (S5), and non-overlapping backupLimits.dir (D3 & N4).
   const pathViolations: string[] = [];
   if (agent.dataDir !== undefined) {
     if (typeof agent.dataDir !== "string") {
       pathViolations.push("dataDir is not a string");
     } else {
-      const issue = gameServerPathIssue(agent.dataDir);
+      const issue = gameServerDataDirIssue(agent.dataDir);
       if (issue !== undefined) pathViolations.push(`dataDir "${agent.dataDir}" (${issue})`);
     }
   }
@@ -141,9 +170,26 @@ export function evaluateGameServerPolicies(
       pathViolations.push(`writableConfigs[${index}].path is missing or not a string`);
       continue;
     }
-    const issue = gameServerPathIssue(rawPath);
+    const issue = gameServerWritableConfigPathIssue(rawPath);
     if (issue !== undefined) {
       pathViolations.push(`"${rawPath}" (${issue})`);
+    }
+  }
+  const rawUpdateLimits = agent.updateLimits;
+  const updateLimits =
+    rawUpdateLimits !== null && typeof rawUpdateLimits === "object"
+      ? (rawUpdateLimits as Record<string, unknown>)
+      : undefined;
+  if (updateLimits?.buildMarkerPath !== undefined) {
+    if (typeof updateLimits.buildMarkerPath !== "string") {
+      pathViolations.push("updateLimits.buildMarkerPath is not a string");
+    } else {
+      const markerIssue = gameServerPathIssue(updateLimits.buildMarkerPath);
+      if (markerIssue !== undefined) {
+        pathViolations.push(
+          `updateLimits.buildMarkerPath "${updateLimits.buildMarkerPath}" (${markerIssue})`,
+        );
+      }
     }
   }
   const rawBackupLimits = agent.backupLimits;
@@ -217,11 +263,6 @@ export function evaluateGameServerPolicies(
   // 5. game-update requires updateLimits.requireBackupFirst === true, valid backupLimits.dir, and worldDir
   const gameUpdateEnabled = actionSet.has("game-update");
   const worldBackupEnabled = actionSet.has("world-backup");
-  const rawUpdateLimits = agent.updateLimits;
-  const updateLimits =
-    rawUpdateLimits !== null && typeof rawUpdateLimits === "object"
-      ? (rawUpdateLimits as Record<string, unknown>)
-      : undefined;
   const hasRequireBackupFirst = updateLimits?.requireBackupFirst === true;
   const hasBackupDir = backupDir !== undefined && gameServerPathIssue(backupDir) === undefined;
   const hasWorldDir = worldDir !== undefined && gameServerPathIssue(worldDir) === undefined;
@@ -237,7 +278,7 @@ export function evaluateGameServerPolicies(
       !gameUpdateEnabled && !worldBackupEnabled
         ? "Neither game-update nor world-backup is in allowedActions."
         : updateSafe
-          ? "game-update and world-backup enforce requireBackupFirst: true with validated worldDir and non-overlapping backupLimits.dir (ADR 0043 D3)."
+          ? "game-update and world-backup enforce requireBackupFirst: true with validated worldDir and isolated backupLimits.dir (ADR 0043 D3)."
           : gameUpdateEnabled && !hasRequireBackupFirst
             ? "game-update is in allowedActions without updateLimits.requireBackupFirst: true; every game update must take a world backup first and abort if the backup fails (ADR 0043 D3)."
             : !hasWorldDir
@@ -253,7 +294,7 @@ export function evaluateGameServerPolicies(
       "Disclosure: who on the server can exceed game-server agent bounds (ADR 0043 D7)",
       "info",
       true,
-      `The game-server action agent's bearer token is scoped to ${appName} (${envName}) and enforces game-agent.bounds.json (verified against its plan-approved SHA-256 hash) on the target. However, anything with root on the server, access to the deploy user, or access to the Docker daemon (including a self-hosted deploy runner running repository code in the \`docker\` group on that server) can alter the bounds manifest or the game container directly and exceed these bounds.`,
+      `The game-server action agent's bearer token is scoped to ${appName} (${envName}) and enforces the root-owned read-only bounds manifest at /etc/opscrew/game-agent/${appName}/bounds.json (installed by a SHA-256 hash-approved host plan). However, anything with root on the server, access to the deploy user, or access to the Docker daemon (including a self-hosted deploy runner running repository code in the \`docker\` group on that server) can alter the bounds manifest or the game container directly and exceed these bounds.`,
     ),
   );
 

@@ -1383,6 +1383,8 @@ export interface ScriptOptions {
   preview?: boolean;
   /** OpsCrew's agent (`RenderContext.serverAgent`): its deploy lines, or its removal. */
   serverAgent?: "on" | "removed" | undefined;
+  /** Game-server action agent (`RenderContext.gameAgent`): `removed` when deleted from plan. */
+  gameAgent?: "removed" | undefined;
 }
 
 /**
@@ -1781,7 +1783,8 @@ export function switchCommands(
   const steady = steadyServices(plan);
   const agent = o.serverAgent === "on";
   const gameAgent = gameServerAgentOf(plan) !== undefined;
-  const gameAgentDisabled = plan.gameServer?.agent?.enabled === false;
+  const gameAgentDisabled =
+    !gameAgent && (plan.gameServer?.agent?.enabled === false || o.gameAgent === "removed");
   const keepIds = agent || gameAgent;
   const canary = o.preview !== true && canaryOnServer(plan);
   const data = databaseRollback(plan, o);

@@ -2,7 +2,9 @@
 import { type DeployPlan, gameServerAgentOf } from "@opscrew/plan-schema";
 import {
   GAME_AGENT_AUDIT_LOG_FILE,
+  GAME_AGENT_BACKUP_PREFIX,
   GAME_AGENT_BOUNDS_FILE,
+  GAME_AGENT_DATA_PREFIX,
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
@@ -28,9 +30,9 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
  * Upload step lines run as the `deploy` user on the app's server before `docker compose up`:
  * - writes `game-agent.env` via stdin with `umask 077` (never in command args or logs);
  * - records `OPSCREW_DEPLOY_UID` / `OPSCREW_DEPLOY_GID` in `.env` (idempotently, preserving other keys);
- * - pre-creates `<dataDir>`, `<dataDir>/<worldDir>` (when set), `<dataDir>/<backupLimits.dir>`
- *   (when set), and the `game-agent.audit.jsonl` file (`chmod 0640`) so Docker never creates
- *   root-owned directories in their place.
+ * - pre-creates `game-data/<dataDir>`, `game-data/<dataDir>/<worldDir>` (when set), isolated
+ *   sibling `game-backups/<backupLimits.dir>` (when set), and the `game-agent.audit.jsonl` file
+ *   (`chmod 0640`) so Docker never creates root-owned directories in their place.
  */
 export function gameAgentUploadLines(
   plan: DeployPlan,
@@ -41,10 +43,13 @@ export function gameAgentUploadLines(
   if (agent === undefined) return [];
   const ids =
     '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
+  const dataRoot = `${GAME_AGENT_DATA_PREFIX}/${agent.dataDir}`;
   const dirs = [
-    agent.dataDir,
-    ...(agent.worldDir !== undefined ? [`${agent.dataDir}/${agent.worldDir}`] : []),
-    ...(agent.backupLimits !== undefined ? [`${agent.dataDir}/${agent.backupLimits.dir}`] : []),
+    dataRoot,
+    ...(agent.worldDir !== undefined ? [`${dataRoot}/${agent.worldDir}`] : []),
+    ...(agent.backupLimits !== undefined
+      ? [`${GAME_AGENT_BACKUP_PREFIX}/${agent.backupLimits.dir}`]
+      : []),
   ];
   const prepare = `mkdir -p ${dirs.join(" ")} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
   return [
@@ -66,8 +71,9 @@ export function gameAgentRestart(folder: string): string[] {
 
 /**
  * Cleanly stops and removes the game-server action agent, its scoped proxy, `game-agent.env`,
- * `game-agent.bounds.json`, and `game-agent/` when `gameServer.agent.enabled` is turned off
- * (ADR 0043 D1). Keeps `game-agent.audit.jsonl` and game data intact; safe no-op when absent.
+ * any legacy `game-agent.bounds.json`, and `game-agent/` when `gameServer.agent` is disabled or
+ * removed (ADR 0043 D1). Keeps `game-agent.audit.jsonl`, `game-data/`, and `game-backups/`
+ * intact; safe no-op when absent.
  */
 export function gameAgentRemoval(project: string): string[] {
   return [

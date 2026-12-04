@@ -16,6 +16,7 @@ function validDeployPlan(gameServer?: unknown): DeployPlan {
       serverType: "cx23",
       backups: true,
     },
+    deploy: { strategy: "recreate" },
     services: [],
     externalServices: [],
     cost: {
@@ -46,7 +47,7 @@ function rawPlanWithAgent(
     gameServer: {
       agent: {
         enabled: true,
-        dataDir: "game-data",
+        dataDir: "data",
         worldDir: "world",
         allowedActions: [
           "start",
@@ -361,5 +362,46 @@ describe("evaluateGameServerPolicies (ADR 0043 D6 & D7)", () => {
     );
     expect(portainerRule?.passed).toBe(false);
     expect(portainerRule?.severity).toBe("critical");
+  });
+
+  it("blocks rolling deploy, scaling, extra copies (N2), reserved dataDir (N3), and structured config extensions (S5)", () => {
+    const rolling = rawPlanWithAgent({}, { deploy: { strategy: "rolling", drainSeconds: 30 } });
+    expect(
+      evaluateGameServerPolicies(rolling).find(
+        (r) => r.policyId === "game-server-single-recreate-container",
+      )?.passed,
+    ).toBe(false);
+
+    const scaled = rawPlanWithAgent(
+      {},
+      { scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } } },
+    );
+    expect(
+      evaluateGameServerPolicies(scaled).find(
+        (r) => r.policyId === "game-server-single-recreate-container",
+      )?.passed,
+    ).toBe(false);
+
+    for (const badDataDir of ["game-agent", "agent", "edge", "services", "game-backups"]) {
+      const raw = rawPlanWithAgent({ dataDir: badDataDir });
+      expect(
+        evaluateGameServerPolicies(raw).find(
+          (r) => r.policyId === "game-server-writable-config-paths-safe",
+        )?.passed,
+        badDataDir,
+      ).toBe(false);
+    }
+
+    for (const badCfg of ["config.json", "settings.yaml", "world.toml"]) {
+      const raw = rawPlanWithAgent({
+        writableConfigs: [{ path: badCfg, allowedKeys: ["motd"] }],
+      });
+      expect(
+        evaluateGameServerPolicies(raw).find(
+          (r) => r.policyId === "game-server-writable-config-paths-safe",
+        )?.passed,
+        badCfg,
+      ).toBe(false);
+    }
   });
 });

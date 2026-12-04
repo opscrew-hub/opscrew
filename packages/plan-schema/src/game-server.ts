@@ -3,8 +3,8 @@
  * issue #162).
  *
  * A project owner opts in per app and environment through `opscrew/plan.yaml`. Every bound is
- * named explicitly here so the installing plan's SHA-256 approval binds to it and the target
- * action agent enforces the read-only bounds manifest (`game-agent.bounds.json`) locally.
+ * named explicitly here so the installing host plan's SHA-256 approval binds to it and the target
+ * action agent enforces the root-owned read-only bounds manifest locally.
  */
 import { z } from "zod";
 
@@ -25,8 +25,8 @@ export type GameServerAction = (typeof GAME_SERVER_ACTIONS)[number];
 
 export const GameServerActionSchema = z.enum(GAME_SERVER_ACTIONS);
 
-/** Default relative game data folder shared between the game service (`app`) and the agent. */
-export const DEFAULT_GAME_DATA_DIR = "game-data";
+/** Default relative folder name under `./game-data/` shared between `app` and `opscrew-game-agent`. */
+export const DEFAULT_GAME_DATA_DIR = "data";
 
 /** Default minimum interval (seconds) between `game-update` runs. */
 export const DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS = 300;
@@ -42,6 +42,32 @@ const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
 /** Directory names forbidden at ANY path segment (case-insensitive). */
 const FORBIDDEN_PATH_SEGMENTS = new Set([".ssh", ".git", "secrets"]);
+
+/**
+ * Top-level OpsCrew runtime names forbidden for `dataDir` so a game container can never mount
+ * OpsCrew's own proxy Caddyfile, agent scripts, env files, or backup folders (review-177 N3).
+ */
+export const RESERVED_GAME_DATA_DIRS = new Set([
+  "game-agent",
+  "agent",
+  "edge",
+  "services",
+  "tls",
+  "opscrew",
+  "game-backups",
+  "backups",
+  "crontab",
+  "compose.yaml",
+]);
+
+/** Supported key=value configuration file extensions for `writableConfigs[].path` (review-177 S5). */
+export const ALLOWED_GAME_CONFIG_EXTENSIONS = [
+  ".properties",
+  ".ini",
+  ".cfg",
+  ".conf",
+  ".txt",
+] as const;
 
 /** Exact filenames forbidden regardless of directory (case-insensitive). */
 const FORBIDDEN_BASENAMES = new Set([
@@ -221,12 +247,65 @@ export function gameServerPathIssue(rawPath: string): string | undefined {
   return undefined;
 }
 
+/**
+ * Validates `dataDir`: must satisfy {@link gameServerPathIssue} AND never start with a reserved
+ * OpsCrew runtime folder name (`game-agent`, `agent`, `edge`, `services`, `tls`, `opscrew`,
+ * `game-backups`, `backups`, `crontab`, `compose.yaml`) so the game container can never mount
+ * OpsCrew's own agent scripts, proxy Caddyfile, or backup folders (review-177 N3).
+ */
+export function gameServerDataDirIssue(rawPath: string): string | undefined {
+  const baseIssue = gameServerPathIssue(rawPath);
+  if (baseIssue !== undefined) return baseIssue;
+  const first = (rawPath.split("/")[0] ?? "").toLowerCase();
+  if (RESERVED_GAME_DATA_DIRS.has(first) || first.startsWith("game-agent")) {
+    return `must not use OpsCrew's reserved runtime name "${first}"; choose a dedicated data folder name such as "${DEFAULT_GAME_DATA_DIR}"`;
+  }
+  return undefined;
+}
+
+/**
+ * Validates a writable config file path: must satisfy {@link gameServerPathIssue} AND end in a
+ * supported `key=value` extension (`.properties`, `.ini`, `.cfg`, `.conf`, `.txt`) so structured
+ * formats like `.json`, `.yaml`, or `.yml` are never corrupted by line edits (review-177 S5).
+ */
+export function gameServerWritableConfigPathIssue(rawPath: string): string | undefined {
+  const baseIssue = gameServerPathIssue(rawPath);
+  if (baseIssue !== undefined) return baseIssue;
+  const lower = rawPath.toLowerCase();
+  if (!ALLOWED_GAME_CONFIG_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+    return `must use a supported key=value config extension (${ALLOWED_GAME_CONFIG_EXTENSIONS.join(", ")}) so config-edit never corrupts structured files like JSON or YAML`;
+  }
+  return undefined;
+}
+
 /** Safe relative path under the game data root (strict POSIX identifier segments; no traversal or secret files). */
 export const GameServerRelativePathSchema = z
   .string()
   .min(1, "must be a non-empty relative path under the game data root")
   .superRefine((value, ctx) => {
     const issue = gameServerPathIssue(value);
+    if (issue !== undefined) {
+      ctx.addIssue({ code: "custom", message: issue });
+    }
+  });
+
+/** Safe relative `dataDir` name under `./game-data/`, forbidding OpsCrew reserved runtime names. */
+export const GameServerDataDirSchema = z
+  .string()
+  .min(1, "must be a non-empty relative data folder name")
+  .superRefine((value, ctx) => {
+    const issue = gameServerDataDirIssue(value);
+    if (issue !== undefined) {
+      ctx.addIssue({ code: "custom", message: issue });
+    }
+  });
+
+/** Safe relative `key=value` config file path under `/game-data`. */
+export const GameServerWritableConfigPathSchema = z
+  .string()
+  .min(1, "must be a non-empty relative config file path")
+  .superRefine((value, ctx) => {
+    const issue = gameServerWritableConfigPathIssue(value);
     if (issue !== undefined) {
       ctx.addIssue({ code: "custom", message: issue });
     }
@@ -249,8 +328,8 @@ export const GameServerConfigKeySchema = z
 
 /** One writable game config file and its exact allowlisted non-secret key names. */
 export const GameServerWritableConfigSchema = z.strictObject({
-  /** Relative path inside `dataDir`, for example `server.properties`. */
-  path: GameServerRelativePathSchema,
+  /** Relative `key=value` config file path inside `/game-data`, for example `server.properties`. */
+  path: GameServerWritableConfigPathSchema,
   /** Exact non-secret key names permitted to be edited in this file. */
   allowedKeys: z
     .array(GameServerConfigKeySchema)
@@ -272,12 +351,20 @@ export const GameServerUpdateLimitsSchema = z.strictObject({
   minIntervalSeconds: z.int().min(60).default(DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS),
   /** Minimum free disk space in MB required before starting an update (at least 100 MB; default 1024 MB). */
   minFreeDiskMb: z.int().min(100).default(DEFAULT_GAME_MIN_FREE_DISK_MB),
+  /**
+   * Optional relative path inside `/game-data` holding the game's build/version marker (for
+   * example `version.txt` or a Steam appmanifest) read before and after updates for the audit log.
+   */
+  buildMarkerPath: GameServerRelativePathSchema.optional(),
 });
 export type GameServerUpdateLimits = z.output<typeof GameServerUpdateLimitsSchema>;
 
 /** Safety bounds required when `"world-backup"` or `"game-update"` is in `allowedActions` (ADR 0043 D2 & D3). */
 export const GameServerBackupLimitsSchema = z.strictObject({
-  /** Relative directory inside `dataDir` where world backups are stored (must not overlap `worldDir` or `writableConfigs`). */
+  /**
+   * Relative subfolder under `./game-backups/` (isolated sibling outside `./game-data/`, never
+   * mounted into the game container) where world backup archives are stored.
+   */
   dir: GameServerRelativePathSchema,
   /** Maximum number of world backup archives to keep (1-100; default 10). */
   maxCount: z.int().min(1).max(100).default(DEFAULT_GAME_BACKUP_MAX_COUNT),
@@ -289,15 +376,15 @@ export type GameServerBackupLimits = z.output<typeof GameServerBackupLimitsSchem
 /** Bounded game-server action agent configuration (`plan.gameServer.agent`, ADR 0043). */
 export const GameServerAgentSchema = z
   .strictObject({
-    /** True installs the outbound-only game-server action agent and its read-only bounds manifest. */
+    /** True installs the outbound-only game-server action agent and its root-owned bounds manifest. */
     enabled: z.boolean(),
     /**
-     * Relative folder under the app's directory mounted into both the game service (`app`) and
-     * the game-server action agent at `/game-data` (default `"game-data"`).
+     * Relative folder under `./game-data/` mounted into both the game service (`app`) and
+     * `opscrew-game-agent` at `/game-data` (default `"data"`). Never an OpsCrew runtime folder.
      */
-    dataDir: GameServerRelativePathSchema.default(DEFAULT_GAME_DATA_DIR),
+    dataDir: GameServerDataDirSchema.default(DEFAULT_GAME_DATA_DIR),
     /**
-     * Relative path of the live world folder inside `dataDir` (for example `"world"`). Required
+     * Relative path of the live world folder inside `/game-data` (for example `"world"`). Required
      * when `"world-backup"` or `"game-update"` is in `allowedActions`; must never overlap
      * `backupLimits.dir`.
      */
@@ -309,7 +396,7 @@ export const GameServerAgentSchema = z
       .refine((actions) => new Set(actions).size === actions.length, {
         message: "allowedActions must not contain duplicate actions",
       }),
-    /** Relative config files inside `dataDir` and allowlisted non-secret keys (required when `config-edit` is allowed). */
+    /** Relative `key=value` config files inside `/game-data` and allowlisted non-secret keys (required when `config-edit` is allowed). */
     writableConfigs: z.array(GameServerWritableConfigSchema).optional(),
     /** Update safety bounds (required when `game-update` is allowed). */
     updateLimits: GameServerUpdateLimitsSchema.optional(),

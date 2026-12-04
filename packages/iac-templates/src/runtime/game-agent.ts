@@ -7,6 +7,7 @@ import {
   type GameServerUpdateLimits,
   type GameServerWritableConfig,
   gameServerAgentOf,
+  gameServerDataDirIssue,
   gameServerPathIssue,
   normalizeGameRelativePath,
   onOneServer,
@@ -45,6 +46,15 @@ export const GAME_AGENT_PROXY_MEMORY_MB = 32;
 /** File name of the read-only target-enforced bounds manifest (ADR 0043 D2). */
 export const GAME_AGENT_BOUNDS_FILE = "game-agent.bounds.json";
 
+/** Root-owned host directory where the hash-approved host plan installs per-app bounds manifests. */
+export const GAME_AGENT_HOST_BOUNDS_DIR = "/etc/opscrew/game-agent";
+
+/** Fixed host subdirectory prefix under the app folder holding game data (`./game-data/<dataDir>`). */
+export const GAME_AGENT_DATA_PREFIX = "game-data";
+
+/** Fixed sibling host subdirectory prefix holding backups (`./game-backups/<dir>`), never mounted in `app`. */
+export const GAME_AGENT_BACKUP_PREFIX = "game-backups";
+
 /** File name of the redacted JSONL audit log on the target (ADR 0043 D4). */
 export const GAME_AGENT_AUDIT_LOG_FILE = "game-agent.audit.jsonl";
 
@@ -57,15 +67,19 @@ export const GAME_AGENT_CONTAINER_AUDIT_LOG_PATH = "/var/log/opscrew/game-agent.
 /** Mount path of the shared game data folder inside both `app` and `opscrew-game-agent`. */
 export const GAME_AGENT_CONTAINER_DATA_DIR = "/game-data";
 
+/** Mount path of the isolated backup folder inside `opscrew-game-agent` alone (never mounted in `app`). */
+export const GAME_AGENT_CONTAINER_BACKUP_DIR = "/game-backups";
+
 /** Env file holding ONLY the game-server agent's per-environment bearer token and WebSocket URL. */
 export const GAME_AGENT_ENV_FILE = "game-agent.env";
 
-/** The target-enforced read-only JSON bounds manifest written to `game-agent.bounds.json`. */
+/** The target-enforced read-only JSON bounds manifest installed by a hash-approved host plan. */
 export interface GameAgentBoundsManifest {
   schemaVersion: 1;
   app: string;
   environment: string;
   service: "app";
+  hostBoundsPath: string;
   dataDir: string;
   worldDir?: string;
   auditLogPath: string;
@@ -75,6 +89,11 @@ export interface GameAgentBoundsManifest {
   updateLimits?: GameServerUpdateLimits;
   backupLimits?: GameServerBackupLimits;
   disclosure: string;
+}
+
+/** Root-owned host path of the bounds manifest: `/etc/opscrew/game-agent/<app>/bounds.json`. */
+export function gameAgentHostBoundsPath(plan: Pick<DeployPlan, "app">): string {
+  return `${GAME_AGENT_HOST_BOUNDS_DIR}/${plan.app.name}/bounds.json`;
 }
 
 /** Host path of the redacted JSONL audit log on the target: `<appDir>/game-agent.audit.jsonl`. */
@@ -89,13 +108,18 @@ export function gameAgentAuditLogPath(plan: DeployPlan): string {
 export function gameServerBoundsDisclosure(plan?: Pick<DeployPlan, "app" | "environment">): string {
   const scope =
     plan === undefined ? "this app and environment" : `${plan.app.name} (${environmentName(plan)})`;
+  const hostPath =
+    plan === undefined
+      ? `${GAME_AGENT_HOST_BOUNDS_DIR}/<app>/bounds.json`
+      : gameAgentHostBoundsPath(plan);
   return (
     `The game-server action agent's bearer token is scoped to ${scope} and enforces the ` +
-    `read-only bounds in ${GAME_AGENT_BOUNDS_FILE} on the server (verified against its ` +
-    `plan-approved SHA-256 digest at startup). However, anything with root on the server, ` +
-    `access to the deploy user, or access to the Docker daemon (including a self-hosted deploy ` +
-    `runner running repository code in the \`docker\` group on that server) can alter the ` +
-    `bounds manifest or the game container directly and exceed these bounds.`
+    `root-owned read-only bounds in ${hostPath} on the server (installed only by a SHA-256 ` +
+    `hash-approved host plan and verified against its plan-approved SHA-256 digest at startup). ` +
+    `However, anything with root on the server, access to the deploy user, or access to the ` +
+    `Docker daemon (including a self-hosted deploy runner running repository code in the ` +
+    `\`docker\` group on that server) can alter the game container or compose configuration ` +
+    `directly and exceed these bounds.`
   );
 }
 
@@ -103,6 +127,8 @@ export function gameServerBoundsDisclosure(plan?: Pick<DeployPlan, "app" | "envi
  * Validates that the game-server action agent can be rendered for `plan`:
  * - target must be a cloud VPS or own Linux server (never serverless, hosting, managed cloud,
  *   Portainer, localhost, or a preview environment);
+ * - the app must run as a single recreated container (`deploy.strategy: "recreate"`, no `scaling`,
+ *   no extra `app.servers`) so the scoped proxy's `<project>-app-1` container name matches;
  * - no service, worker, or cron job may collide with the game agent's reserved Compose service names.
  * @throws OpsCrewError `INVALID_INPUT`
  */
@@ -115,6 +141,24 @@ export function checkGameServerAgent(plan: DeployPlan): void {
       `The game-server action agent runs only on a persistent cloud server or your own Linux server (not ${plan.target.provider}${plan.environment?.previews ? " preview" : ""}).`,
       {
         hint: `Disable or remove \`gameServer.agent\` in ${planFilePath(plan)}, then run \`opscrew provision\` again.`,
+      },
+    );
+  }
+  if (plan.deploy.strategy !== "recreate") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The game-server action agent requires \`deploy.strategy: "recreate"\` in ${planFilePath(plan)} so the game server runs as a single stable container.`,
+      {
+        hint: `Set \`deploy.strategy: "recreate"\` in ${planFilePath(plan)}, then run \`opscrew provision\` again.`,
+      },
+    );
+  }
+  if (plan.scaling !== undefined || (plan.app.servers?.length ?? 0) > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The game-server action agent requires a single game-server container (no \`scaling\` and no extra \`app.servers\`) in ${planFilePath(plan)}.`,
+      {
+        hint: `Remove \`scaling\` and extra \`app.servers\` in ${planFilePath(plan)}, then run \`opscrew provision\` again.`,
       },
     );
   }
@@ -135,7 +179,19 @@ export function checkGameServerAgent(plan: DeployPlan): void {
   }
 }
 
-/** Validates and normalizes a relative path before placing it in a Compose volume mount. */
+/** Validates and normalizes `gameServer.agent.dataDir` before placing it under `./game-data/`. */
+function safeDataMountSubpath(rawPath: string): string {
+  const issue = gameServerDataDirIssue(rawPath);
+  if (issue !== undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `gameServer.agent.dataDir "${rawPath}" is not allowed: ${issue}.`,
+    );
+  }
+  return normalizeGameRelativePath(rawPath);
+}
+
+/** Validates and normalizes a relative path before placing it under `./game-backups/`. */
 function safeRelativeMountPath(rawPath: string, label: string): string {
   const issue = gameServerPathIssue(rawPath);
   if (issue !== undefined) {
@@ -146,14 +202,16 @@ function safeRelativeMountPath(rawPath: string, label: string): string {
 
 /**
  * Shared folder bind mount added to the `app` Compose service when `gameServer.agent.enabled === true`
- * so the game container and `opscrew-game-agent` operate on the exact same game data folder.
- * Returns `[]` when `gameServer.agent` is absent or disabled (keeping existing plans byte-identical).
+ * so the game container and `opscrew-game-agent` operate on the exact same isolated folder
+ * (`./game-data/<dataDir>:/game-data`, never colliding with runtime folders like `game-agent/` or
+ * `edge/`). Returns `[]` when `gameServer.agent` is absent or disabled (keeping existing plans
+ * byte-identical).
  */
 export function gameAgentAppVolumes(plan: DeployPlan): string[] {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return [];
-  const dataDir = safeRelativeMountPath(agent.dataDir, "gameServer.agent.dataDir");
-  return [`./${dataDir}:${GAME_AGENT_CONTAINER_DATA_DIR}`];
+  const dataDir = safeDataMountSubpath(agent.dataDir);
+  return [`./${GAME_AGENT_DATA_PREFIX}/${dataDir}:${GAME_AGENT_CONTAINER_DATA_DIR}`];
 }
 
 /**
@@ -168,6 +226,7 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
     app: plan.app.name,
     environment: environmentName(plan),
     service: "app",
+    hostBoundsPath: gameAgentHostBoundsPath(plan),
     dataDir: agent.dataDir,
     ...(agent.worldDir !== undefined ? { worldDir: agent.worldDir } : {}),
     auditLogPath: gameAgentAuditLogPath(plan),
@@ -184,8 +243,13 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
 }
 
 /**
- * Renders `<runtimeDir>/game-agent.bounds.json` for `plan`, or `undefined` when `gameServer.agent`
- * is absent or disabled.
+ * Renders the deterministic JSON content of the bounds manifest for `plan` (for host-plan
+ * installation to `/etc/opscrew/game-agent/<app>/bounds.json` and inspection), or `undefined`
+ * when `gameServer.agent` is absent or disabled.
+ *
+ * Note: this file is NOT emitted into repository runtime uploads (`renderGameAgentFiles`); it is
+ * installed solely by the root-owned, SHA-256 hash-approved `game-agent` host step so CI cannot
+ * widen bounds without re-approval (ADR 0043 D1).
  */
 export function renderGameAgentBounds(plan: DeployPlan): RenderedFile | undefined {
   const bounds = buildGameAgentBounds(plan);
@@ -198,9 +262,9 @@ export function renderGameAgentBounds(plan: DeployPlan): RenderedFile | undefine
 }
 
 /**
- * Deterministic SHA-256 hex digest of the rendered `game-agent.bounds.json` manifest (ADR 0043 D1),
- * or `undefined` when `gameServer.agent` is absent or disabled. Embedded in Compose and surfaced
- * in host/provision plan approvals so any bound change requires a newly hash-approved plan.
+ * Deterministic SHA-256 hex digest of the rendered bounds manifest (ADR 0043 D1), or `undefined`
+ * when `gameServer.agent` is absent or disabled. Embedded in Compose and bound into the
+ * hash-approved host plan so any bound change requires a fresh hash-approved host plan.
  */
 export function gameAgentBoundsHash(plan: DeployPlan): string | undefined {
   const file = renderGameAgentBounds(plan);
@@ -219,22 +283,24 @@ export function gameAgentApprovalNote(plan: DeployPlan): string | undefined {
   if (agent === undefined || hash === undefined) return undefined;
   return (
     `Game-server standing approval (ADR 0043): permits [${agent.allowedActions.join(", ")}] ` +
-    `on ${plan.app.name} (${environmentName(plan)}); bounds SHA-256 ${hash} (any change to ` +
-    `these bounds requires a new hash-approved plan). ${gameServerBoundsDisclosure(plan)}`
+    `on ${plan.app.name} (${environmentName(plan)}); root-owned bounds at ` +
+    `${gameAgentHostBoundsPath(plan)} with SHA-256 ${hash} (any change to these bounds requires ` +
+    `a new hash-approved host plan). ${gameServerBoundsDisclosure(plan)}`
   );
 }
 
 /**
- * Renders all runtime files needed for the game-server action agent (`game-agent.bounds.json`,
- * `game-agent/Caddyfile`, and `game-agent/game-agent.mjs`), or `[]` when
+ * Renders the runtime files uploaded with Compose for the game-server action agent
+ * (`game-agent/Caddyfile` and `game-agent/game-agent.mjs`), or `[]` when
  * `plan.gameServer?.agent?.enabled !== true`.
+ *
+ * Deliberately excludes the bounds manifest: `/etc/opscrew/game-agent/<app>/bounds.json` is
+ * installed only by the root-owned, SHA-256 hash-approved host plan (never uploaded from CI).
  */
 export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return [];
   checkGameServerAgent(plan);
-  const boundsFile = renderGameAgentBounds(plan);
-  if (boundsFile === undefined) return [];
   const caddyfile: RenderedFile = {
     path: `${runtimeDir(plan)}/game-agent/Caddyfile`,
     content: renderGameAgentCaddyfile({
@@ -249,7 +315,7 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
     content: renderGameAgentScript(),
     kind: "runtime",
   };
-  return [boundsFile, caddyfile, scriptFile];
+  return [caddyfile, scriptFile];
 }
 
 /** A Compose variable the deploy writes into `.env`, required. */
@@ -260,12 +326,14 @@ function deployId(name: string): string {
 /**
  * Compose services, isolated network, and scoped proxy socket volume for the game-server action
  * agent (ADR 0043 D2 & D4):
- * - `opscrew-game-agent`: outbound WebSocket only (zero published ports), read-only root, no
- *   capabilities, 64 MB limit, mounts `game-agent/game-agent.mjs` (`:ro`) and
- *   `game-agent.bounds.json` (`:ro`), verifies `OPSCREW_GAME_BOUNDS_SHA256` at startup, uses
- *   `required: false` for `game-agent.env` so `docker compose up` never fails before token setup,
- *   mounts the shared game data folder (never fragile single-file mounts) only when data actions
- *   are enabled, and never mounts `/var/run/docker.sock`, `.env`, `app.env`, `agent.env`, or SSH keys;
+ * - `opscrew-game-agent`: outbound WebSocket (`wss://`) only (zero published ports), read-only
+ *   root, no capabilities, 64 MB limit, mounts `game-agent/game-agent.mjs` (`:ro`) and the
+ *   root-owned host bounds manifest `/etc/opscrew/game-agent/<app>/bounds.json` (`:ro`), verifies
+ *   `OPSCREW_GAME_BOUNDS_SHA256` (fail-closed) at startup, uses `required: false` for
+ *   `game-agent.env` so `docker compose up` never fails before token setup, mounts
+ *   `./game-data/<dataDir>:/game-data` (`:ro` when `config-edit` is off) and isolated sibling
+ *   `./game-backups/<dir>:/game-backups` (never mounted in `app`), and never mounts
+ *   `/var/run/docker.sock`, `.env`, `app.env`, `agent.env`, or SSH keys;
  * - `opscrew-game-agent-proxy`: `network_mode: "none"` Caddy proxy exposing only the approved
  *   actions on the single game service container `<project>-app-1` (never `containers/json`).
  */
@@ -289,7 +357,7 @@ export function gameAgentServices(
 
   const volumes: string[] = [
     "./game-agent/game-agent.mjs:/game-agent/game-agent.mjs:ro",
-    `./${GAME_AGENT_BOUNDS_FILE}:${GAME_AGENT_CONTAINER_BOUNDS_PATH}:ro`,
+    `${gameAgentHostBoundsPath(plan)}:${GAME_AGENT_CONTAINER_BOUNDS_PATH}:ro`,
     `./${GAME_AGENT_AUDIT_LOG_FILE}:${GAME_AGENT_CONTAINER_AUDIT_LOG_PATH}`,
     `${GAME_AGENT_PROXY_VOLUME}:${GAME_AGENT_PROXY_SOCKET_DIR}`,
   ];
@@ -299,18 +367,18 @@ export function gameAgentServices(
     agent.allowedActions.includes("world-backup") || agent.allowedActions.includes("game-update");
 
   if (needsConfigWrite || needsBackup) {
-    const dataDir = safeRelativeMountPath(agent.dataDir, "gameServer.agent.dataDir");
-    if (needsConfigWrite) {
-      // Folder mount avoids host-symlink mount pitfalls and supports atomic temp+rename writes;
-      // game-agent.mjs confines edits to allowlisted paths/keys with O_NOFOLLOW + realpath.
-      volumes.push(`./${dataDir}:${GAME_AGENT_CONTAINER_DATA_DIR}`);
-    } else if (agent.backupLimits !== undefined) {
-      // When config-edit is disabled, mount the live data folder read-only and only the
-      // separate non-overlapping backup folder writable.
-      const backupDir = safeRelativeMountPath(agent.backupLimits.dir, "backupLimits.dir");
-      volumes.push(`./${dataDir}:${GAME_AGENT_CONTAINER_DATA_DIR}:ro`);
-      volumes.push(`./${dataDir}/${backupDir}:${GAME_AGENT_CONTAINER_DATA_DIR}/${backupDir}`);
-    }
+    const dataDir = safeDataMountSubpath(agent.dataDir);
+    volumes.push(
+      needsConfigWrite
+        ? `./${GAME_AGENT_DATA_PREFIX}/${dataDir}:${GAME_AGENT_CONTAINER_DATA_DIR}`
+        : `./${GAME_AGENT_DATA_PREFIX}/${dataDir}:${GAME_AGENT_CONTAINER_DATA_DIR}:ro`,
+    );
+  }
+  if (needsBackup && agent.backupLimits !== undefined) {
+    // Sibling folder mounted ONLY inside opscrew-game-agent (never in `app`), eliminating
+    // symlink-mount races and preventing a compromised game server from corrupting backups.
+    const backupDir = safeRelativeMountPath(agent.backupLimits.dir, "backupLimits.dir");
+    volumes.push(`./${GAME_AGENT_BACKUP_PREFIX}/${backupDir}:${GAME_AGENT_CONTAINER_BACKUP_DIR}`);
   }
 
   const service = {

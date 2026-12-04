@@ -154,6 +154,13 @@ export interface RenderContext {
    * before.
    */
   serverAgent?: "on" | "removed" | undefined;
+  /**
+   * Game-server action agent (ADR 0043): `removed` when the environment had `gameServer.agent`
+   * enabled before and later removed the entire `gameServer` block from `plan.yaml`, so the next
+   * deploy stops and removes the agent containers and `game-agent.env` cleanly; absent keeps
+   * non-game-server snapshots byte-identical.
+   */
+  gameAgent?: "removed" | undefined;
 }
 
 /**

@@ -94,6 +94,7 @@ import {
   hostFindings,
   privilegeFindings,
 } from "./findings";
+import { buildGameAgentStep } from "./game-agent";
 import { type GrantParams, GrantParamsSchema, grantEngine } from "./grant";
 import {
   clashingRoutes,
@@ -1981,6 +1982,17 @@ function allBlocked(desired: DesiredHost): HostStep[] {
     ...(desired.drills !== undefined
       ? [step("drills", `Schedule the restore drills of "${desired.app}"`, "blocked", {}, reason)]
       : []),
+    ...(desired.gameAgent !== undefined
+      ? [
+          step(
+            "game-agent",
+            `Install root-owned game-server bounds manifest for "${desired.app}"`,
+            "blocked",
+            {},
+            reason,
+          ),
+        ]
+      : []),
   ];
   if (desired.runner !== undefined) {
     steps.push(step("github-runner", "Install the GitHub Actions runner", "blocked", {}, reason));
@@ -2153,6 +2165,7 @@ export function planHost(
     appRecordStep(ctx),
     updaterStep(ctx, command),
     drillsStep(ctx),
+    buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
     tunnelStep(ctx),
     portainerStep(ctx),
@@ -2269,6 +2282,17 @@ function secondAppBlocked(desired: DesiredHost): HostStep[] {
     step("app-record", `Record the OpsCrew app "${desired.app}"`, "blocked", {}, reason),
     ...(desired.drills !== undefined
       ? [step("drills", `Schedule the restore drills of "${desired.app}"`, "blocked", {}, reason)]
+      : []),
+    ...(desired.gameAgent !== undefined
+      ? [
+          step(
+            "game-agent",
+            `Install root-owned game-server bounds manifest for "${desired.app}"`,
+            "blocked",
+            {},
+            reason,
+          ),
+        ]
       : []),
     ...(desired.runner !== undefined
       ? [step("github-runner", "Install the GitHub Actions runner", "blocked", {}, reason)]

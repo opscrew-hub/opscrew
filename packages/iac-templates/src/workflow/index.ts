@@ -8,6 +8,7 @@ import {
   appCopyServers,
   type DeployPlan,
   type ExtraServer,
+  gameServerAgentOf,
   isHostingTarget,
   isServerlessTarget,
   monitoringOf,
@@ -844,8 +845,10 @@ const SAVE_PREVIOUS = `rm -f .env.previous ${DATABASE_CHANGED} && if [ -f .env ]
 const SAVE_PREVIOUS_AGENT = `rm -f .env.previous ${DATABASE_CHANGED} && if grep -qs "^APP_IMAGE=" .env; then cp .env .env.previous && sed -n "s/^APP_IMAGE=//p" .env; fi`;
 
 /** What the start step runs in the app's folder to save the running version ({@link Upload}). */
-function savePrevious(upload: Upload): string {
-  return upload.serverAgent === "on" ? SAVE_PREVIOUS_AGENT : SAVE_PREVIOUS;
+function savePrevious(plan: DeployPlan, upload: Upload): string {
+  return upload.serverAgent === "on" || gameServerAgentOf(plan) !== undefined
+    ? SAVE_PREVIOUS_AGENT
+    : SAVE_PREVIOUS;
 }
 
 /**
@@ -953,7 +956,10 @@ function startStep(
     `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""}${canary ? ' "$CANARY_PERCENT"' : ""} <<'REMOTE'`,
     // The services' one-time setup steps come from the catalog; no entry has any yet.
     ...remote(
-      switchCommands(plan, initStepsFor(plan), edgeFiles, { serverAgent: ctx.serverAgent }),
+      switchCommands(plan, initStepsFor(plan), edgeFiles, {
+        serverAgent: ctx.serverAgent,
+        gameAgent: ctx.gameAgent,
+      }),
     ),
     '    } | tee "$RUNNER_TEMP/opscrew-start.out"',
     `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
@@ -1312,7 +1318,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     reach: {
       env: hostEnv,
       prelude: [sshOpts],
-      savePrevious: OVER_SSH(`cd ${dir} && ${savePrevious(upload)}`),
+      savePrevious: OVER_SSH(`cd ${dir} && ${savePrevious(plan, upload)}`),
       readRunning: OVER_SSH(readRunning(dir)),
       held,
       login: [
@@ -1962,7 +1968,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     reach: {
       env: [],
       prelude: local ? [...localDeployLock(plan), dir] : [dir],
-      savePrevious: `cd "$dir" && ${savePrevious(upload)}`,
+      savePrevious: `cd "$dir" && ${savePrevious(plan, upload)}`,
       readRunning: `(${readRunning('"$dir"')})`,
       held,
       // The scripts run here, so they must not inherit the job's token. On this computer the app's

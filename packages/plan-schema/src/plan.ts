@@ -1141,6 +1141,32 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       "cannot be enabled in a preview environment: the game-server action agent runs on a persistent server; set gameServer.agent.enabled to false or remove gameServer.agent",
     );
   }
+  // N2: dedicated game servers are single stateful containers; rolling deploys create <project>-app-2
+  // and overlap writes to the live world folder. Mirror the SQLite recreate rule.
+  if (plan.deploy.strategy !== "recreate") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["deploy", "strategy"],
+      message:
+        'must be "recreate" when gameServer.agent.enabled is true: rolling deploys start a second copy (<project>-app-2) that overlaps writes to the world folder and breaks single-container targeting',
+    });
+  }
+  if (plan.scaling !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["scaling"],
+      message:
+        "cannot be used when gameServer.agent.enabled is true: a dedicated game server runs a single stateful container; remove scaling or disable gameServer.agent",
+    });
+  }
+  if ((plan.app.servers?.length ?? 0) > 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["app", "servers"],
+      message:
+        "cannot run extra copies of app when gameServer.agent.enabled is true: a dedicated game server runs a single stateful container; remove app.servers or disable gameServer.agent",
+    });
+  }
 }
 
 /**

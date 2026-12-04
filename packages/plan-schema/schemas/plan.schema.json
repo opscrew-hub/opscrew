@@ -3566,7 +3566,7 @@
               "type": "boolean"
             },
             "dataDir": {
-              "default": "game-data",
+              "default": "data",
               "type": "string",
               "minLength": 1
             },
@@ -3632,6 +3632,10 @@
                   "type": "integer",
                   "minimum": 100,
                   "maximum": 9007199254740991
+                },
+                "buildMarkerPath": {
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "required": ["requireBackupFirst"],

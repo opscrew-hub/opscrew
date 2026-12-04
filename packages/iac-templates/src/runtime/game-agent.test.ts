@@ -28,10 +28,12 @@ import {
 import {
   buildGameAgentBounds,
   GAME_AGENT_AUDIT_LOG_FILE,
-  GAME_AGENT_BOUNDS_FILE,
+  GAME_AGENT_BACKUP_PREFIX,
   GAME_AGENT_CONTAINER_AUDIT_LOG_PATH,
+  GAME_AGENT_CONTAINER_BACKUP_DIR,
   GAME_AGENT_CONTAINER_BOUNDS_PATH,
   GAME_AGENT_CONTAINER_DATA_DIR,
+  GAME_AGENT_DATA_PREFIX,
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_NETWORK,
   GAME_AGENT_PROXY_SERVICE,
@@ -41,6 +43,7 @@ import {
   gameAgentAppVolumes,
   gameAgentAuditLogPath,
   gameAgentBoundsHash,
+  gameAgentHostBoundsPath,
   gameServerBoundsDisclosure,
   renderGameAgentBounds,
   renderGameAgentFiles,
@@ -85,7 +88,7 @@ const FULL_GAME_AGENT = {
       allowedKeys: ["motd", "difficulty", "max-players", "pvp"],
     },
     {
-      path: "config/world.toml",
+      path: "config/world.ini",
       allowedKeys: ["view-distance", "gamemode"],
     },
   ],
@@ -93,17 +96,25 @@ const FULL_GAME_AGENT = {
     requireBackupFirst: true as const,
     minIntervalSeconds: 600,
     minFreeDiskMb: 2048,
+    buildMarkerPath: "version.txt",
   },
   backupLimits: {
-    dir: "backups/worlds",
+    dir: "worlds",
     maxCount: 14,
     minFreeDiskMb: 2048,
   },
 };
 
+function recreateBase(base: DeployPlan = testPlan()): DeployPlan {
+  return {
+    ...base,
+    deploy: { ...base.deploy, strategy: "recreate" },
+  };
+}
+
 function gamePlan(
   agent: Record<string, unknown> | undefined = FULL_GAME_AGENT,
-  base: DeployPlan = testPlan(),
+  base: DeployPlan = recreateBase(),
 ): DeployPlan {
   if (agent === undefined) return base;
   return DeployPlanSchema.parse({
@@ -135,11 +146,12 @@ describe("when gameServer.agent is absent or disabled", () => {
 });
 
 describe("when gameServer.agent is enabled", () => {
-  it("adds outbound-only game-agent service + scoped proxy, shared data folder mount on app, :ro bounds/script mounts, and zero published ports", () => {
-    const plan = gamePlan();
+  it("mounts root-owned host bounds :ro, isolated ./game-data and sibling ./game-backups, outbound-only network, and zero published ports", () => {
+    const base = recreateBase();
+    const plan = gamePlan(FULL_GAME_AGENT, base);
     const file = renderCompose(plan, { opscrewVersion: VERSION });
     const doc = parse(file.content) as Compose;
-    const before = parse(renderCompose(testPlan(), { opscrewVersion: VERSION }).content) as Compose;
+    const before = parse(renderCompose(base, { opscrewVersion: VERSION }).content) as Compose;
     const expectedHash = gameAgentBoundsHash(plan);
     expect(expectedHash).toMatch(/^[0-9a-f]{64}$/);
     expect(file.content).toContain(
@@ -151,9 +163,13 @@ describe("when gameServer.agent is enabled", () => {
       GAME_AGENT_SERVICE,
       GAME_AGENT_PROXY_SERVICE,
     ]);
-    // Both `app` and `opscrew-game-agent` share the exact same game data folder mount.
+    // Both `app` and `opscrew-game-agent` share the fixed-prefix ./game-data/<dataDir> mount (N3).
     expect(doc.services.app?.volumes).toContain(
-      `./${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_CONTAINER_DATA_DIR}`,
+      `./${GAME_AGENT_DATA_PREFIX}/${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_CONTAINER_DATA_DIR}`,
+    );
+    // `app` NEVER mounts the sibling backup folder (N4).
+    expect(doc.services.app?.volumes?.some((v) => v.includes(GAME_AGENT_BACKUP_PREFIX))).toBe(
+      false,
     );
     expect(doc.networks).toEqual({ ...before.networks, [GAME_AGENT_NETWORK]: {} });
     expect(doc.volumes).toEqual({ ...before.volumes, [GAME_AGENT_PROXY_VOLUME]: {} });
@@ -207,13 +223,14 @@ describe("when gameServer.agent is enabled", () => {
       expect(volume).not.toContain(".ssh");
     }
 
-    // Read-only script + bounds manifest mounts, audit log mount, and shared data folder mount (no fragile single-file config mounts!)
+    // Root-owned host bounds manifest :ro (N1), audit log, scoped proxy socket, fixed-prefix data dir (N3), sibling backup dir (N4)
     expect(agent.volumes).toEqual([
       "./game-agent/game-agent.mjs:/game-agent/game-agent.mjs:ro",
-      `./${GAME_AGENT_BOUNDS_FILE}:${GAME_AGENT_CONTAINER_BOUNDS_PATH}:ro`,
+      `${gameAgentHostBoundsPath(plan)}:${GAME_AGENT_CONTAINER_BOUNDS_PATH}:ro`,
       `./${GAME_AGENT_AUDIT_LOG_FILE}:${GAME_AGENT_CONTAINER_AUDIT_LOG_PATH}`,
       `${GAME_AGENT_PROXY_VOLUME}:${GAME_AGENT_PROXY_SOCKET_DIR}`,
-      `./${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_CONTAINER_DATA_DIR}`,
+      `./${GAME_AGENT_DATA_PREFIX}/${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_CONTAINER_DATA_DIR}`,
+      `./${GAME_AGENT_BACKUP_PREFIX}/worlds:${GAME_AGENT_CONTAINER_BACKUP_DIR}`,
     ]);
 
     expect(agent.environment).toEqual({
@@ -232,20 +249,23 @@ describe("when gameServer.agent is enabled", () => {
     expect(file.content).toMatchSnapshot();
   });
 
-  it("renders game-agent.bounds.json, Caddyfile, and bounded game-agent.mjs whose payload matches plan.yaml and hash", () => {
-    const plan = gamePlan();
+  it("excludes bounds manifest from CI runtime uploads (N1) while rendering deterministic bounds + hardened game-agent.mjs", () => {
+    const base = recreateBase();
+    const plan = gamePlan(FULL_GAME_AGENT, base);
     const files = renderRuntimeFiles(plan);
-    const before = renderRuntimeFiles(testPlan());
+    const before = renderRuntimeFiles(base);
     expect(files.slice(0, before.length)).toEqual(before);
 
+    // CI runtime uploads ONLY include Caddyfile + game-agent.mjs — NEVER game-agent.bounds.json (N1).
     const added = files.slice(before.length);
     expect(added.map((f) => [f.path, f.kind])).toEqual([
-      ["opscrew/runtime/game-agent.bounds.json", "runtime"],
       ["opscrew/runtime/game-agent/Caddyfile", "runtime"],
       ["opscrew/runtime/game-agent/game-agent.mjs", "runtime"],
     ]);
+    expect(files.some((f) => f.path.endsWith("bounds.json"))).toBe(false);
 
-    const boundsFile = added[0];
+    // Host-plan bounds renderer produces deterministic JSON matching plan.yaml and SHA-256 hash.
+    const boundsFile = renderGameAgentBounds(plan);
     expect(boundsFile?.content.endsWith("}\n")).toBe(true);
     expect(gameAgentBoundsHash(plan)).toBe(sha256Hex(boundsFile?.content ?? ""));
 
@@ -255,6 +275,7 @@ describe("when gameServer.agent is enabled", () => {
       app: plan.app.name,
       environment: "prod",
       service: "app",
+      hostBoundsPath: "/etc/opscrew/game-agent/shop/bounds.json",
       dataDir: DEFAULT_GAME_DATA_DIR,
       worldDir: "world",
       auditLogPath: gameAgentAuditLogPath(plan),
@@ -267,38 +288,47 @@ describe("when gameServer.agent is enabled", () => {
     });
 
     // Changing any bound changes the SHA-256 bounds hash (D1).
-    const changedPlan = gamePlan({ ...FULL_GAME_AGENT, allowedActions: ["status"] });
+    const changedPlan = gamePlan({ ...FULL_GAME_AGENT, allowedActions: ["status"] }, base);
     expect(gameAgentBoundsHash(changedPlan)).not.toBe(gameAgentBoundsHash(plan));
 
-    // Bounded script enforces hash verification, O_NOFOLLOW, realpath, O_APPEND, and pre-update backup.
-    const script = added[2]?.content ?? "";
-    expect(script).toContain("OPSCREW_GAME_BOUNDS_SHA256");
+    // Bounded script enforces all S1-S7 invariants.
+    const script = added[1]?.content ?? "";
+    expect(script).toContain("/^[0-9a-f]{64}$/.test(EXPECTED_SHA256)"); // S7 fail-closed hash
+    expect(script).toContain('parsedUrl.protocol !== "wss:"'); // S3 wss:// enforcement
+    expect(script).toContain("RATE_LIMIT_MAX_REQUESTS"); // S3 rate limit
+    expect(script).toContain("let updateInFlight = false;"); // S1 concurrency lock
+    expect(script).toContain("/stop"); // S1 stop before backup
+    expect(script).toContain("BACKUP_ROOT"); // N4 isolated sibling backup root
+    expect(script).toContain("redactValue"); // S2 recursive JSON-escape-safe redaction
+    expect(script).toContain("buildMarkerPath"); // S4 optional build marker + fallback
+    expect(script).toContain("fchmodSync"); // S5 preserve POSIX permissions
+    expect(script).toContain('action === "console-stream"'); // S6 bounded redacted logs
+    expect(script).toContain('action === "console-command"'); // S6 single-line attach stdin
     expect(script).toContain("O_NOFOLLOW");
     expect(script).toContain("realpathSync");
     expect(script).toContain("O_APPEND");
-    expect(script).toContain("requireBackupFirst !== true");
-    expect(script).toContain("Config?.Env");
 
     expect(boundsFile?.content).toMatchSnapshot();
   });
 
-  it("mounts /game-data read-only when config-edit is absent and world-backup is enabled", () => {
+  it("mounts /game-data read-only and sibling /game-backups writable (zero nested mounts) when config-edit is absent (N4)", () => {
     const backupOnly = gamePlan({
       enabled: true,
       dataDir: "mc-data",
       worldDir: "world",
       allowedActions: ["status", "world-backup"],
-      backupLimits: { dir: "backups", maxCount: 7, minFreeDiskMb: 512 },
+      backupLimits: { dir: "worlds", maxCount: 7, minFreeDiskMb: 512 },
     });
     const doc = parse(renderCompose(backupOnly).content) as Compose;
-    expect(doc.services.app?.volumes).toContain("./mc-data:/game-data");
+    expect(doc.services.app?.volumes).toContain("./game-data/mc-data:/game-data");
     const agent = doc.services[GAME_AGENT_SERVICE] as Service;
-    expect(agent.volumes).toContain("./mc-data:/game-data:ro");
-    expect(agent.volumes).toContain("./mc-data/backups:/game-data/backups");
+    expect(agent.volumes).toContain("./game-data/mc-data:/game-data:ro");
+    expect(agent.volumes).toContain("./game-backups/worlds:/game-backups");
+    expect(agent.volumes?.some((v) => v.includes(":/game-data/"))).toBe(false);
   });
 
   it("reflects staging environment and minimal read-only bounds without data mounts or POST routes", () => {
-    const staging = inEnvironment(testPlan(), { name: "staging" });
+    const staging = recreateBase(inEnvironment(testPlan(), { name: "staging" }));
     const plan = gamePlan(
       {
         enabled: true,
@@ -310,6 +340,7 @@ describe("when gameServer.agent is enabled", () => {
     const bounds = buildGameAgentBounds(plan);
     expect(bounds?.app).toBe("shop-staging");
     expect(bounds?.environment).toBe("staging");
+    expect(bounds?.hostBoundsPath).toBe("/etc/opscrew/game-agent/shop-staging/bounds.json");
     expect(bounds?.auditLogPath).toBe("/srv/apps/shop-staging/game-agent.audit.jsonl");
     expect(bounds?.allowedActions).toEqual(["status"]);
     expect(bounds?.writableConfigs).toEqual([]);
@@ -321,7 +352,7 @@ describe("when gameServer.agent is enabled", () => {
     const agent = doc.services[GAME_AGENT_SERVICE] as Service;
     expect(agent.volumes).toEqual([
       "./game-agent/game-agent.mjs:/game-agent/game-agent.mjs:ro",
-      `./${GAME_AGENT_BOUNDS_FILE}:${GAME_AGENT_CONTAINER_BOUNDS_PATH}:ro`,
+      `${gameAgentHostBoundsPath(plan)}:${GAME_AGENT_CONTAINER_BOUNDS_PATH}:ro`,
       `./${GAME_AGENT_AUDIT_LOG_FILE}:${GAME_AGENT_CONTAINER_AUDIT_LOG_PATH}`,
       `${GAME_AGENT_PROXY_VOLUME}:${GAME_AGENT_PROXY_SOCKET_DIR}`,
     ]);
@@ -372,13 +403,15 @@ describe("when gameServer.agent is enabled", () => {
     expect(postRe.test("/v1.47/containers/other-app-1/start")).toBe(false);
     expect(postRe.test("/v1.47/containers/create")).toBe(false);
 
-    // game-update allows restart/start/stop on <project>-app-1 (still never exec/create/images)
+    // game-update allows stop/start/restart on <project>-app-1 (still never exec/create/images)
     const updatePost = gameAgentPostPathPattern({
       project: "mc",
       service: "app",
       allowedActions: ["game-update", "world-backup"],
     });
     const updateRe = new RegExp(updatePost ?? "");
+    expect(updateRe.test("/v1.47/containers/mc-app-1/stop")).toBe(true);
+    expect(updateRe.test("/v1.47/containers/mc-app-1/start")).toBe(true);
     expect(updateRe.test("/v1.47/containers/mc-app-1/restart")).toBe(true);
     expect(updateRe.test("/v1.47/containers/mc-app-1/exec")).toBe(false);
 
@@ -391,13 +424,13 @@ describe("when gameServer.agent is enabled", () => {
     ).toBeUndefined();
   });
 
-  it("wires deploy workflow preparation, env delivery, recreate, and clean removal when disabled", () => {
+  it("wires deploy workflow preparation, env delivery, recreate, and clean removal when disabled or deleted (S7)", () => {
     const plan = gamePlan();
     const wf = workflowWithScripts(plan, testContext()).content;
     expect(wf).toContain(GAME_AGENT_URL_VARIABLE);
     expect(wf).toContain(GAME_AGENT_TOKEN_SECRET);
     expect(wf).toContain(`umask 077 && cat > /srv/apps/shop/${GAME_AGENT_ENV_FILE}`);
-    expect(wf).toContain("mkdir -p game-data game-data/world game-data/backups/worlds");
+    expect(wf).toContain("mkdir -p game-data/data game-data/data/world game-backups/worlds");
     expect(wf).toContain(`touch ${GAME_AGENT_AUDIT_LOG_FILE}`);
     expect(wf).toContain(`--force-recreate ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE}`);
 
@@ -407,16 +440,26 @@ describe("when gameServer.agent is enabled", () => {
       expect(disabledWf).toContain(line);
     }
 
+    // S7: removing the entire gameServer block with ctx.gameAgent === "removed" still cleans up.
+    const removedWf = workflowWithScripts(testPlan(), {
+      ...testContext(),
+      gameAgent: "removed",
+    }).content;
+    for (const line of gameAgentRemoval("shop")) {
+      expect(removedWf).toContain(line);
+    }
+
     // Non-game plans stay 100% free of game-agent workflow lines.
     const plainWf = workflowWithScripts(testPlan(), testContext()).content;
     expect(plainWf).not.toContain(GAME_AGENT_SERVICE);
     expect(plainWf).not.toContain(GAME_AGENT_ENV_FILE);
   });
 
-  it("includes plain-English ADR 0043 D7 disclosure and bounds SHA-256 in approval note", () => {
+  it("includes plain-English ADR 0043 D7 disclosure and root-owned host bounds path in approval note", () => {
     const plan = gamePlan();
     const disclosure = gameServerBoundsDisclosure(plan);
     expect(disclosure).toContain("shop (prod)");
+    expect(disclosure).toContain("/etc/opscrew/game-agent/shop/bounds.json");
     expect(disclosure).toMatch(/\broot\b/i);
     expect(disclosure).toMatch(/deploy user/i);
     expect(disclosure).toMatch(/deploy runner/i);
@@ -424,22 +467,36 @@ describe("when gameServer.agent is enabled", () => {
 
     const note = gameAgentApprovalNote(plan);
     expect(note).toContain(gameAgentBoundsHash(plan));
+    expect(note).toContain("/etc/opscrew/game-agent/shop/bounds.json");
     expect(note).toContain(disclosure);
   });
 
-  it("refuses plans whose service, worker, or cron job collides with game-agent service names", () => {
+  it("refuses plans whose strategy is not recreate or whose services collide with game-agent names", () => {
+    // Defense-in-depth N2 check even if an unparsed rolling plan reaches renderCompose.
+    const rollingRaw = {
+      ...testPlan(),
+      deploy: { ...testPlan().deploy, strategy: "rolling" as const },
+      gameServer: {
+        agent: { enabled: true, dataDir: "data", allowedActions: ["status" as const] },
+      },
+    } as DeployPlan;
+    expect(() => renderCompose(rollingRaw)).toThrow(OpsCrewError);
+    expect(() => renderRuntimeFiles(rollingRaw)).toThrow(OpsCrewError);
+
     const badService = gamePlan(
       FULL_GAME_AGENT,
-      withServices([{ kind: "valkey", name: GAME_AGENT_SERVICE }]),
+      recreateBase(withServices([{ kind: "valkey", name: GAME_AGENT_SERVICE }])),
     );
     expect(() => renderCompose(badService)).toThrow(OpsCrewError);
     expect(() => renderRuntimeFiles(badService)).toThrow(OpsCrewError);
 
     const badWorker = gamePlan(
       FULL_GAME_AGENT,
-      withProcesses(testPlan(), {
-        workers: [{ name: GAME_AGENT_PROXY_SERVICE, command: "node worker.js" }],
-      }),
+      recreateBase(
+        withProcesses(testPlan(), {
+          workers: [{ name: GAME_AGENT_PROXY_SERVICE, command: "node worker.js" }],
+        }),
+      ),
     );
     expect(() => renderCompose(badWorker)).toThrow(OpsCrewError);
   });
