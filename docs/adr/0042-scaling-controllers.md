@@ -267,8 +267,8 @@ This is for the amendment. It is settled here so version 1 builds nothing that b
   word never counts.
   1. With no lease, or an expired one, the run writes its own: the systemd invocation id as
      `holder`, and an expiry at the action's time limit.
-  2. It also writes `lastScaleAtMs`, before acting.
-  3. Only then does it call the evaluator with that lease.
+  2. It calls the evaluator with that lease.
+  3. When the evaluator returns an action, the run writes `lastScaleAtMs` first, then acts.
   4. A run that crashed mid-action leaves both. The next runs get the library's `cooldown` until
      the lease expires, and the cooldown counts from the attempt, not from a success that never
      came.
