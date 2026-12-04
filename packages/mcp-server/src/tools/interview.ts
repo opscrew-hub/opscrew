@@ -19,11 +19,13 @@ import {
   type PortainerInterviewOptions,
   providerFromTokens,
   providerProfile,
+  readDeclared,
   readServerAddresses,
   repositoryPrivate,
   requestedProvider,
   runInterview,
   serverlessTargetsFor,
+  withDeclaredFacts,
   withPlanSettings,
 } from "@opscrew/agents";
 import { isUserFacingError, type ProjectPaths, toPosixRelative } from "@opscrew/core";
@@ -311,7 +313,8 @@ export function registerInterviewTools(
           appKey === undefined
             ? undefined
             : (await appsOf(paths.root)).find((one) => one.key === appKey)?.dir;
-        const { facts, source } = await loadFacts(paths, appDir);
+        const { facts: detectedFacts, source } = await loadFacts(paths, appDir);
+        const facts = withDeclaredFacts(detectedFacts, await readDeclared(paths.files));
         const previous = await loadPrevious(paths);
         // In a repository with several deployable folders, the first app's first question is
         // which one to deploy; a further app's folder is its record's.

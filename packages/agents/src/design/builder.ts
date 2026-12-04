@@ -359,6 +359,7 @@ export function chooseBuilder(
   facts: ProjectFacts,
   plan: Pick<DeployPlan, "app"> | undefined,
   _arch: BuildArch,
+  declared?: { builder: ImageBuilder; file: string },
 ): BuilderChoice | { refused: string } {
   const recorded = plan?.app.build;
   const language = runtimeLanguageOf(facts);
@@ -383,6 +384,22 @@ export function chooseBuilder(
       ? { githubToken: true as const }
       : {}),
   });
+  if (declared !== undefined) {
+    const check = userChoiceCheck(facts, declared.builder, language, runtime.version, stack);
+    if ("problem" in check) {
+      return {
+        refused: `${declared.file} sets app.build.builder to ${declared.builder}, but ${check.problem}. Set it to ${decision.builder}, or remove app.build.builder from ${declared.file} to let OpsCrew choose; plan.yaml was not changed.`,
+      };
+    }
+    return {
+      ...common(declared.builder),
+      warnings: [...warnings, ...check.warnings],
+      builder: declared.builder,
+      chosen: "user",
+      reason: `You chose ${BUILDER_NAMES[declared.builder]} in ${declared.file} (app.build.builder).`,
+      probe: probeFor(declared.builder, language, stack),
+    };
+  }
   if (recorded?.chosen === "user") {
     const check = userChoiceCheck(facts, recorded.builder, language, runtime.version, stack);
     if ("problem" in check) {

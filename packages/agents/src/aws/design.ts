@@ -6,12 +6,13 @@
  * own zod schemas (`AwsTargetSchema`, `DeployPlanSchema`).
  */
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   type AwsPreset,
   type AwsTarget,
   AwsTargetSchema,
   type CostEstimate,
+  type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
   type DesignOption,
@@ -22,6 +23,7 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { designWorkers } from "../design/components";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
@@ -93,6 +95,8 @@ export interface RunAwsDesignOptions extends AwsPluginOptions {
   readonly facts?: ProjectFacts;
   /** Explicit requirements override (default: `opscrew/requirements.yaml`). */
   readonly requirements?: Requirements;
+  /** Explicit declared app fragment override (default: `opscrew/declared.yaml`). */
+  readonly declared?: DeclaredApp;
   /** Default git branch for generated CI/CD workflow. */
   readonly branch?: string;
   /** App name override (defaults to sanitized project directory/facts name). */
@@ -177,7 +181,16 @@ export async function runAwsDesign(
     options.facts === undefined
       ? await readArtifact("architecture", deps.paths.files.architecture)
       : undefined;
-  const facts = options.facts ?? (architecture as NonNullable<typeof architecture>).facts;
+  const rawFacts = options.facts ?? (architecture as NonNullable<typeof architecture>).facts;
+  const rawDeclared =
+    options.declared !== undefined ? options.declared : await readDeclared(deps.paths.files);
+  const { declared, notUsed } = declaredForTarget(
+    rawDeclared,
+    "managed-cloud",
+    "AWS",
+    toPosixRelative(deps.paths.root, deps.paths.files.declared),
+  );
+  const facts = withDeclaredFacts(rawFacts, declared);
   // A re-design keeps the user's app.env (see `keptAppEnv`).
   const previous = await readArtifact("plan", deps.paths.files.plan).catch(() => undefined);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
@@ -347,7 +360,7 @@ export async function runAwsDesign(
       : ("none" as const);
 
   const deployTagsMode = requirements.deployTags ?? "off";
-  const plan: DeployPlan = DeployPlanSchema.parse({
+  const basePlan: DeployPlan = DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -355,7 +368,7 @@ export async function runAwsDesign(
       name: appName,
       port: facts.port ?? 3000,
       healthPath: facts.healthEndpoint ?? "/health",
-      env: keptAppEnv(awsAppEnv(facts), previous, architecture?.generatedAt),
+      env: keptAppEnv(awsAppEnv(rawFacts), previous, architecture?.generatedAt),
     },
     target: finalTarget,
     processes: { workers: designed.workers, cron: [] },
@@ -387,6 +400,14 @@ export async function runAwsDesign(
       sign: requirements.signImages ?? false,
     },
   });
+
+  const applied = applyDeclared(basePlan, declared, rawFacts, previous?.app);
+  const plan = applied.plan;
+  for (const line of [...applied.lines, ...notUsed]) {
+    const redacted = deps.redactor.redact(line);
+    lines.push(redacted);
+    deps.reporter.info(redacted);
+  }
 
   await writePlan(deps, deps.paths.files.plan, plan);
 

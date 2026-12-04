@@ -426,7 +426,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
         ? `The app keeps the folder ${files?.dir}/ on a persistent volume, but ${unknown}`
         : move === undefined
           ? `The app keeps its SQLite database in ${sqlite.dir}/ on a persistent volume, but ${unknown}`
-          : `The app keeps its SQLite database in ${move.from}/, which also holds the app's own files, so OpsCrew would move it to ${move.dir}/ and point ${move.variable} there. It cannot: ${unknown}`,
+          : `The app keeps its SQLite database in ${move.from}/, which also holds the app's own files, so OpsCrew would move it to ${sqlite.dir}/ and point ${move.variable} there. It cannot: ${unknown}`,
       {
         hint: `Add a WORKDIR with an absolute path to the last stage of ${plan.app.dockerfile} (for example WORKDIR /app), then run \`opscrew analyze\` and \`opscrew design\` again.`,
       },
