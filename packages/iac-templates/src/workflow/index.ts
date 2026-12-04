@@ -120,6 +120,7 @@ import {
 import {
   appFolder,
   appHoldCommands,
+  CONTROLLERS_DIR,
   canaryRollbackCommands,
   copyServerPrepullCommands,
   copyServerRollbackCommands,
@@ -131,6 +132,7 @@ import {
   HELD_STOP,
   heldProbe,
   heldSaid,
+  KEPT_START_SCRIPT,
   MOVE_COPIED_NOTICE,
   MOVE_WAITING_NOTICE,
   OTHERS_HELD,
@@ -203,13 +205,18 @@ export {
   snapshotParts,
 } from "./snapshots";
 export {
+  CONTROLLER_PAUSED_FILE,
+  CONTROLLERS_DIR,
   canaryRollbackCommands,
   copyServerPrepullCommands,
   copyServerRollbackCommands,
   copyServerSwitchCommands,
   DATABASE_CHANGED,
   type EdgeFiles,
+  KEPT_START_SCRIPT,
   OTHERS_HELD,
+  PREVIOUS_RELEASE_RECORD,
+  RELEASE_RECORD,
   rollbackCommands,
   switchCommands,
 } from "./switch";
@@ -897,6 +904,8 @@ interface Reach {
   prelude: readonly string[];
   /** The command that runs {@link SAVE_PREVIOUS} in the app's folder. */
   savePrevious: string;
+  /** The command that saves the kept start script ({@link KEPT_START_SCRIPT}) from stdin. */
+  saveStart: string;
   /** The command that prints the image the app's machine runs ({@link readRunning}). */
   readRunning: string;
   /** The command that prints `held` and its holder while the app is held ({@link heldProbe}). */
@@ -982,16 +991,25 @@ function startStep(
         ]
       : savePreviousLines.map((line) => `    ${line}`)),
     ...reach.login,
-    "    {",
-    `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""}${canary ? ' "$CANARY_PERCENT"' : ""} <<'REMOTE'`,
+    "    cat > \"$RUNNER_TEMP/opscrew-start.sh\" <<'REMOTE'",
     // The services' one-time setup steps come from the catalog; no entry has any yet.
-    ...remote(
-      switchCommands(plan, initStepsFor(plan), edgeFiles, {
+    ...remote([
+      "#!/bin/sh",
+      ...switchCommands(plan, initStepsFor(plan), edgeFiles, {
         serverAgent: ctx.serverAgent,
         gameAgent: ctx.gameAgent,
       }),
-    ),
+    ]),
+    "    {",
+    `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""}${canary ? ' "$CANARY_PERCENT"' : ""} < "$RUNNER_TEMP/opscrew-start.sh"`,
     '    } | tee "$RUNNER_TEMP/opscrew-start.out"',
+    ...(canary
+      ? [
+          '    if [[ "$MODE" != canary ]]; then',
+          `      ${reach.saveStart} < "$RUNNER_TEMP/opscrew-start.sh"`,
+          "    fi",
+        ]
+      : [`    ${reach.saveStart} < "$RUNNER_TEMP/opscrew-start.sh"`]),
     `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
     `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
   ];
@@ -1352,6 +1370,9 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
       env: hostEnv,
       prelude: [sshOpts],
       savePrevious: OVER_SSH(`cd ${dir} && ${savePrevious(plan, upload)}`),
+      saveStart: OVER_SSH(
+        `umask 077 && mkdir -p ${dir}/${CONTROLLERS_DIR} && cat > ${dir}/${KEPT_START_SCRIPT}.new && chmod 700 ${dir}/${KEPT_START_SCRIPT}.new && mv -f ${dir}/${KEPT_START_SCRIPT}.new ${dir}/${KEPT_START_SCRIPT}`,
+      ),
       readRunning: OVER_SSH(readRunning(dir)),
       held,
       login: [
@@ -2007,6 +2028,9 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
       env: [],
       prelude: local ? [...localDeployLock(plan), dir] : [dir],
       savePrevious: `cd "$dir" && ${savePrevious(plan, upload)}`,
+      saveStart: HERE(
+        `umask 077 && mkdir -p "$dir"/${CONTROLLERS_DIR} && cat > "$dir"/${KEPT_START_SCRIPT}.new && chmod 700 "$dir"/${KEPT_START_SCRIPT}.new && mv -f "$dir"/${KEPT_START_SCRIPT}.new "$dir"/${KEPT_START_SCRIPT}`,
+      ),
       readRunning: `(${readRunning('"$dir"')})`,
       held,
       // The scripts run here, so they must not inherit the job's token. On this computer the app's

@@ -27,7 +27,14 @@ import {
 } from "./shared";
 import { OFFSITE_ENV_FILE, OFFSITE_ENV_SECRET } from "./snapshot-script";
 import { snapshotParts } from "./snapshots";
-import { dockerConfig, type EdgeFiles, START_OUTCOME, switchCommands } from "./switch";
+import {
+  CONTROLLERS_DIR,
+  dockerConfig,
+  type EdgeFiles,
+  KEPT_START_SCRIPT,
+  START_OUTCOME,
+  switchCommands,
+} from "./switch";
 
 /**
  * The shell of the pipelines OpsCrew writes for platforms other than GitHub (GitLab CI, Azure
@@ -365,12 +372,18 @@ export function serverSteps(
     ? `umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && printf '%s\\n' "${token}" | DOCKER_CONFIG=${targetDockerConfig} docker login "$REGISTRY_HOST" -u "${user}" --password-stdin`
     : `printf '%s\\n' "${token}" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p ${targetDockerConfig} && chmod 700 ${targetDockerConfig} && DOCKER_CONFIG=${targetDockerConfig} docker login '$REGISTRY_HOST' -u '${user}' --password-stdin"`;
   const serverLogoutFunc = onServer
-    ? `cleanup_logout() { DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true;${onExit} }`
-    : `cleanup_logout() { ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true;${onExit} }`;
+    ? `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true;${onExit} }`
+    : `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true;${onExit} }`;
+  const saveStartCmd = `umask 077 && mkdir -p ${targetDir}/${CONTROLLERS_DIR} && cat > ${targetDir}/${KEPT_START_SCRIPT}.new && chmod 700 ${targetDir}/${KEPT_START_SCRIPT}.new && mv -f ${targetDir}/${KEPT_START_SCRIPT}.new ${targetDir}/${KEPT_START_SCRIPT}`;
   const switchLine = (args: string) =>
-    onServer
-      ? `cat <<'OPSCREW_SWITCH_EOF' | sh -s -- ${args}\n${startScript}\nOPSCREW_SWITCH_EOF`
-      : `cat <<'OPSCREW_SWITCH_EOF' | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- ${args}\n${startScript}\nOPSCREW_SWITCH_EOF`;
+    [
+      'START_SCRIPT_TMP="$(umask 077 && mktemp)"',
+      `cat <<'OPSCREW_SWITCH_EOF' > "$START_SCRIPT_TMP"\n#!/bin/sh\n${startScript}\nOPSCREW_SWITCH_EOF`,
+      onServer
+        ? `sh -s -- ${args} < "$START_SCRIPT_TMP"`
+        : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- ${args} < "$START_SCRIPT_TMP"`,
+      `${onTarget(saveStartCmd)} < "$START_SCRIPT_TMP"`,
+    ].join("\n");
   const upload = onServer
     ? [
         `mkdir -p ${shellQuote(targetDir)}`,

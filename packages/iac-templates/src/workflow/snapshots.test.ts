@@ -1133,8 +1133,15 @@ describe.skipIf(!shWorks())(
           fresh();
           const rolledBack = run(switchCommands(plan, []), B, "rollback");
           expect(rolledBack.status, rolledBack.output).toBe(0);
-          // A rollback makes a deploy's calls without the release command.
-          expect(calls()).toEqual(deployCalls.filter((call) => !call.endsWith("-T release")));
+          // A rollback makes a deploy's calls without the release command (and inspects the local
+          // image instead of pulling when the target digest is already present on the server).
+          expect(calls()).toEqual(
+            deployCalls
+              .filter((call) => !call.endsWith("-T release"))
+              .map((call) =>
+                call === "docker compose pull" ? `docker image inspect ${image(B)}` : call,
+              ),
+          );
           for (const call of deployCalls) {
             expect(call).not.toMatch(
               / --entrypoint sh | compose stop | compose start |kamal-proxy pause/,

@@ -1129,8 +1129,8 @@ jobs:
           if [[ -n "$previous" && ! "$previous" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=/srv/apps/shop-staging/.docker docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"
-          {
-            ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" <<'REMOTE'
+          cat > "$RUNNER_TEMP/opscrew-start.sh" <<'REMOTE'
+          #!/bin/sh
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
@@ -1144,10 +1144,56 @@ jobs:
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             exit 1
           fi
+          if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
+            _pause_digest() {
+              case "$1" in
+                "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;
+                sha256:* | *@sha256:*) ;;
+                *) return 1 ;;
+              esac
+              _pd_hex="\${1##*sha256:}"
+              case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac
+              [ "\${#_pd_hex}" -eq 64 ]
+            }
+            _pause_time() {
+              case "$1" in
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)
+                  _pt_frac="\${1#*.}"; _pt_frac="\${_pt_frac%Z}"
+                  case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+                *) return 1 ;;
+              esac
+            }
+            _pause_from=""; _pause_to=""; _pause_at=""
+            if [ -r .controllers/paused ]; then
+              _pause_vals="$(awk 'function pick(pat, s,   m) {   if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }   return "" } { buf = buf "\\n" $0 } END {   f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }   if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }   if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }   printf "%s\\n%s\\n%s\\n", f, t, a }' .controllers/paused 2> /dev/null || true)"
+              _pause_from="$(printf '%s\\n' "$_pause_vals" | sed -n '1p')"
+              _pause_to="$(printf '%s\\n' "$_pause_vals" | sed -n '2p')"
+              _pause_at="$(printf '%s\\n' "$_pause_vals" | sed -n '3p')"
+              _pause_digest "$_pause_from" || _pause_from=""
+              _pause_digest "$_pause_to" || _pause_to=""
+              _pause_time "$_pause_at" || _pause_at=""
+            fi
+            _pause_detail=""
+            if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then
+              _pause_detail="from $_pause_from to $_pause_to"
+            elif [ -n "$_pause_to" ]; then
+              _pause_detail="to $_pause_to"
+            elif [ -n "$_pause_from" ]; then
+              _pause_detail="from $_pause_from"
+            fi
+            if [ -n "$_pause_at" ]; then
+              _pause_detail="\${_pause_detail:+$_pause_detail }at $_pause_at"
+            fi
+            if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
+            printf '::error::Deploys of shop-staging are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env staging --resume\` to resume deploys.\\n' "$_pause_detail"
+            exit 1
+          fi
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
+          _release_ran=false
           rm -f .database.changed
           database=keep
           target="\${1##*@sha256:}"
@@ -1190,7 +1236,9 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-          docker compose pull
+          if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
+            docker compose pull
+          fi
           docker compose up -d --no-deps --wait db
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -1385,9 +1433,36 @@ jobs:
             docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null
             edge exec -T kamal-proxy kamal-proxy remove shop-staging < /dev/null > /dev/null 2>&1 || true
           fi
+          _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+          _rel_at="\${_rel_now% *}"
+          _rel_sec="\${_rel_now#* }"
+          case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
+          if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
+          _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+          _rel_mig=null
+          case "$APP_IMAGE" in *@sha256:*)
+            _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+            if [ -f "$_rel_schema" ]; then
+              _rel_mig_hex=""
+              if command -v sha256sum > /dev/null 2>&1; then
+                _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+              elif command -v shasum > /dev/null 2>&1; then
+                _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+              fi
+              case "$_rel_mig_hex" in
+                "" | *[!0-9a-f]*) ;;
+                *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+              esac
+            fi ;;
+          esac
+          if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+          (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
           echo finished > .start.outcome
           REMOTE
+          {
+            ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/shop-staging/.controllers && cat > /srv/apps/shop-staging/.controllers/start.sh.new && chmod 700 /srv/apps/shop-staging/.controllers/start.sh.new && mv -f /srv/apps/shop-staging/.controllers/start.sh.new /srv/apps/shop-staging/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh"
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
       - id: health
@@ -1506,6 +1581,7 @@ jobs:
               fi
               docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null
             } >&2
+            if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
             rm -f .env.previous .processes.previous
             echo "$result"
             exit 0
@@ -1540,6 +1616,7 @@ jobs:
               docker rm "$id" > /dev/null
             done
           } >&2
+          if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
           rm -f .env.previous .processes.previous
           echo restored
           REMOTE
@@ -2892,8 +2969,8 @@ jobs:
           if [[ -n "$previous" && ! "$previous" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=/srv/apps/shop/.docker docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"
-          {
-            ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" <<'REMOTE'
+          cat > "$RUNNER_TEMP/opscrew-start.sh" <<'REMOTE'
+          #!/bin/sh
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
@@ -2907,10 +2984,56 @@ jobs:
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             exit 1
           fi
+          if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
+            _pause_digest() {
+              case "$1" in
+                "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;
+                sha256:* | *@sha256:*) ;;
+                *) return 1 ;;
+              esac
+              _pd_hex="\${1##*sha256:}"
+              case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac
+              [ "\${#_pd_hex}" -eq 64 ]
+            }
+            _pause_time() {
+              case "$1" in
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)
+                  _pt_frac="\${1#*.}"; _pt_frac="\${_pt_frac%Z}"
+                  case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+                *) return 1 ;;
+              esac
+            }
+            _pause_from=""; _pause_to=""; _pause_at=""
+            if [ -r .controllers/paused ]; then
+              _pause_vals="$(awk 'function pick(pat, s,   m) {   if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }   return "" } { buf = buf "\\n" $0 } END {   f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }   if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }   if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }   printf "%s\\n%s\\n%s\\n", f, t, a }' .controllers/paused 2> /dev/null || true)"
+              _pause_from="$(printf '%s\\n' "$_pause_vals" | sed -n '1p')"
+              _pause_to="$(printf '%s\\n' "$_pause_vals" | sed -n '2p')"
+              _pause_at="$(printf '%s\\n' "$_pause_vals" | sed -n '3p')"
+              _pause_digest "$_pause_from" || _pause_from=""
+              _pause_digest "$_pause_to" || _pause_to=""
+              _pause_time "$_pause_at" || _pause_at=""
+            fi
+            _pause_detail=""
+            if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then
+              _pause_detail="from $_pause_from to $_pause_to"
+            elif [ -n "$_pause_to" ]; then
+              _pause_detail="to $_pause_to"
+            elif [ -n "$_pause_from" ]; then
+              _pause_detail="from $_pause_from"
+            fi
+            if [ -n "$_pause_at" ]; then
+              _pause_detail="\${_pause_detail:+$_pause_detail }at $_pause_at"
+            fi
+            if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
+            printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
+            exit 1
+          fi
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
+          _release_ran=false
           rm -f .database.changed
           database=keep
           target="\${1##*@sha256:}"
@@ -2953,7 +3076,9 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-          docker compose pull
+          if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
+            docker compose pull
+          fi
           docker compose up -d --no-deps --wait db
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -3148,9 +3273,36 @@ jobs:
             docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
             edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
           fi
+          _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+          _rel_at="\${_rel_now% *}"
+          _rel_sec="\${_rel_now#* }"
+          case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
+          if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
+          _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+          _rel_mig=null
+          case "$APP_IMAGE" in *@sha256:*)
+            _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+            if [ -f "$_rel_schema" ]; then
+              _rel_mig_hex=""
+              if command -v sha256sum > /dev/null 2>&1; then
+                _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+              elif command -v shasum > /dev/null 2>&1; then
+                _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+              fi
+              case "$_rel_mig_hex" in
+                "" | *[!0-9a-f]*) ;;
+                *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+              esac
+            fi ;;
+          esac
+          if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+          (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
           echo finished > .start.outcome
           REMOTE
+          {
+            ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh"
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
       - id: health
@@ -3269,6 +3421,7 @@ jobs:
               fi
               docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
             } >&2
+            if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
             rm -f .env.previous .processes.previous
             echo "$result"
             exit 0
@@ -3303,6 +3456,7 @@ jobs:
               docker rm "$id" > /dev/null
             done
           } >&2
+          if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
           rm -f .env.previous .processes.previous
           echo restored
           REMOTE
@@ -4244,8 +4398,8 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
           if [[ -n "$previous" && ! "$previous" =~ ^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then previous=unknown; fi
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=/srv/apps/shop-eu-staging/.docker docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"
-          {
-            ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" <<'REMOTE'
+          cat > "$RUNNER_TEMP/opscrew-start.sh" <<'REMOTE'
+          #!/bin/sh
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
@@ -4259,10 +4413,56 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             exit 1
           fi
+          if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
+            _pause_digest() {
+              case "$1" in
+                "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;
+                sha256:* | *@sha256:*) ;;
+                *) return 1 ;;
+              esac
+              _pd_hex="\${1##*sha256:}"
+              case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac
+              [ "\${#_pd_hex}" -eq 64 ]
+            }
+            _pause_time() {
+              case "$1" in
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)
+                  _pt_frac="\${1#*.}"; _pt_frac="\${_pt_frac%Z}"
+                  case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+                *) return 1 ;;
+              esac
+            }
+            _pause_from=""; _pause_to=""; _pause_at=""
+            if [ -r .controllers/paused ]; then
+              _pause_vals="$(awk 'function pick(pat, s,   m) {   if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }   return "" } { buf = buf "\\n" $0 } END {   f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }   if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }   if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }   printf "%s\\n%s\\n%s\\n", f, t, a }' .controllers/paused 2> /dev/null || true)"
+              _pause_from="$(printf '%s\\n' "$_pause_vals" | sed -n '1p')"
+              _pause_to="$(printf '%s\\n' "$_pause_vals" | sed -n '2p')"
+              _pause_at="$(printf '%s\\n' "$_pause_vals" | sed -n '3p')"
+              _pause_digest "$_pause_from" || _pause_from=""
+              _pause_digest "$_pause_to" || _pause_to=""
+              _pause_time "$_pause_at" || _pause_at=""
+            fi
+            _pause_detail=""
+            if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then
+              _pause_detail="from $_pause_from to $_pause_to"
+            elif [ -n "$_pause_to" ]; then
+              _pause_detail="to $_pause_to"
+            elif [ -n "$_pause_from" ]; then
+              _pause_detail="from $_pause_from"
+            fi
+            if [ -n "$_pause_at" ]; then
+              _pause_detail="\${_pause_detail:+$_pause_detail }at $_pause_at"
+            fi
+            if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
+            printf '::error::Deploys of shop-eu-staging are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env eu-staging --resume\` to resume deploys.\\n' "$_pause_detail"
+            exit 1
+          fi
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
+          _release_ran=false
           rm -f .database.changed
           database=keep
           target="\${1##*@sha256:}"
@@ -4305,7 +4505,9 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-          docker compose pull
+          if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
+            docker compose pull
+          fi
           docker compose up -d --no-deps --wait db
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -4500,9 +4702,36 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
             docker compose exec -T app-proxy kamal-proxy resume shop-eu-staging < /dev/null
             edge exec -T kamal-proxy kamal-proxy remove shop-eu-staging < /dev/null > /dev/null 2>&1 || true
           fi
+          _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+          _rel_at="\${_rel_now% *}"
+          _rel_sec="\${_rel_now#* }"
+          case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
+          if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
+          _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+          _rel_mig=null
+          case "$APP_IMAGE" in *@sha256:*)
+            _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+            if [ -f "$_rel_schema" ]; then
+              _rel_mig_hex=""
+              if command -v sha256sum > /dev/null 2>&1; then
+                _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+              elif command -v shasum > /dev/null 2>&1; then
+                _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+              fi
+              case "$_rel_mig_hex" in
+                "" | *[!0-9a-f]*) ;;
+                *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+              esac
+            fi ;;
+          esac
+          if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+          (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
           echo finished > .start.outcome
           REMOTE
+          {
+            ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/shop-eu-staging/.controllers && cat > /srv/apps/shop-eu-staging/.controllers/start.sh.new && chmod 700 /srv/apps/shop-eu-staging/.controllers/start.sh.new && mv -f /srv/apps/shop-eu-staging/.controllers/start.sh.new /srv/apps/shop-eu-staging/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh"
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
       - id: health
@@ -4621,6 +4850,7 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
               fi
               docker compose exec -T app-proxy kamal-proxy resume shop-eu-staging < /dev/null
             } >&2
+            if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
             rm -f .env.previous .processes.previous
             echo "$result"
             exit 0
@@ -4655,6 +4885,7 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
               docker rm "$id" > /dev/null
             done
           } >&2
+          if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
           rm -f .env.previous .processes.previous
           echo restored
           REMOTE
@@ -5556,8 +5787,8 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           printf '%s\\n' "$REGISTRY_TOKEN" | DOCKER_CONFIG="$dir"/.docker docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset REGISTRY_TOKEN
-          {
-            sh -s -- "$IMAGE" "$MODE" <<'REMOTE'
+          cat > "$RUNNER_TEMP/opscrew-start.sh" <<'REMOTE'
+          #!/bin/sh
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
@@ -5571,10 +5802,56 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             exit 1
           fi
+          if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
+            _pause_digest() {
+              case "$1" in
+                "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;
+                sha256:* | *@sha256:*) ;;
+                *) return 1 ;;
+              esac
+              _pd_hex="\${1##*sha256:}"
+              case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac
+              [ "\${#_pd_hex}" -eq 64 ]
+            }
+            _pause_time() {
+              case "$1" in
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)
+                  _pt_frac="\${1#*.}"; _pt_frac="\${_pt_frac%Z}"
+                  case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+                *) return 1 ;;
+              esac
+            }
+            _pause_from=""; _pause_to=""; _pause_at=""
+            if [ -r .controllers/paused ]; then
+              _pause_vals="$(awk 'function pick(pat, s,   m) {   if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }   return "" } { buf = buf "\\n" $0 } END {   f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }   if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }   if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }   printf "%s\\n%s\\n%s\\n", f, t, a }' .controllers/paused 2> /dev/null || true)"
+              _pause_from="$(printf '%s\\n' "$_pause_vals" | sed -n '1p')"
+              _pause_to="$(printf '%s\\n' "$_pause_vals" | sed -n '2p')"
+              _pause_at="$(printf '%s\\n' "$_pause_vals" | sed -n '3p')"
+              _pause_digest "$_pause_from" || _pause_from=""
+              _pause_digest "$_pause_to" || _pause_to=""
+              _pause_time "$_pause_at" || _pause_at=""
+            fi
+            _pause_detail=""
+            if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then
+              _pause_detail="from $_pause_from to $_pause_to"
+            elif [ -n "$_pause_to" ]; then
+              _pause_detail="to $_pause_to"
+            elif [ -n "$_pause_from" ]; then
+              _pause_detail="from $_pause_from"
+            fi
+            if [ -n "$_pause_at" ]; then
+              _pause_detail="\${_pause_detail:+$_pause_detail }at $_pause_at"
+            fi
+            if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
+            printf '::error::Deploys of shop-staging are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env staging --resume\` to resume deploys.\\n' "$_pause_detail"
+            exit 1
+          fi
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
+          _release_ran=false
           rm -f .database.changed
           database=keep
           target="\${1##*@sha256:}"
@@ -5617,7 +5894,9 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-          docker compose pull
+          if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
+            docker compose pull
+          fi
           docker compose up -d --no-deps --wait db
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -5812,9 +6091,36 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null
             edge exec -T kamal-proxy kamal-proxy remove shop-staging < /dev/null > /dev/null 2>&1 || true
           fi
+          _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+          _rel_at="\${_rel_now% *}"
+          _rel_sec="\${_rel_now#* }"
+          case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
+          if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
+          _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+          _rel_mig=null
+          case "$APP_IMAGE" in *@sha256:*)
+            _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+            if [ -f "$_rel_schema" ]; then
+              _rel_mig_hex=""
+              if command -v sha256sum > /dev/null 2>&1; then
+                _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+              elif command -v shasum > /dev/null 2>&1; then
+                _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+              fi
+              case "$_rel_mig_hex" in
+                "" | *[!0-9a-f]*) ;;
+                *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+              esac
+            fi ;;
+          esac
+          if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+          (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
           echo finished > .start.outcome
           REMOTE
+          {
+            sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
+          (umask 077 && mkdir -p "$dir"/.controllers && cat > "$dir"/.controllers/start.sh.new && chmod 700 "$dir"/.controllers/start.sh.new && mv -f "$dir"/.controllers/start.sh.new "$dir"/.controllers/start.sh) < "$RUNNER_TEMP/opscrew-start.sh"
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
       - id: health
@@ -5932,6 +6238,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               fi
               docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null
             } >&2
+            if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
             rm -f .env.previous .processes.previous
             echo "$result"
             exit 0
@@ -5966,6 +6273,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               docker rm "$id" > /dev/null
             done
           } >&2
+          if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
           rm -f .env.previous .processes.previous
           echo restored
           REMOTE
@@ -6872,8 +7180,8 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           fi
           printf '%s\\n' "$REGISTRY_TOKEN" | DOCKER_CONFIG="$dir"/.docker docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           unset REGISTRY_TOKEN
-          {
-            sh -s -- "$IMAGE" "$MODE" <<'REMOTE'
+          cat > "$RUNNER_TEMP/opscrew-start.sh" <<'REMOTE'
+          #!/bin/sh
           APPS_DIR="\${OPSCREW_APPS_DIR:-/srv/apps}"
           EDGE_DIR="\${OPSCREW_EDGE_DIR:-/srv/edge}"
           set -eu
@@ -6887,10 +7195,56 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             echo '::error::A move to this server waits for the app'\\''s data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.'
             exit 1
           fi
+          if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
+            _pause_digest() {
+              case "$1" in
+                "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;
+                sha256:* | *@sha256:*) ;;
+                *) return 1 ;;
+              esac
+              _pd_hex="\${1##*sha256:}"
+              case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac
+              [ "\${#_pd_hex}" -eq 64 ]
+            }
+            _pause_time() {
+              case "$1" in
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+                [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)
+                  _pt_frac="\${1#*.}"; _pt_frac="\${_pt_frac%Z}"
+                  case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+                *) return 1 ;;
+              esac
+            }
+            _pause_from=""; _pause_to=""; _pause_at=""
+            if [ -r .controllers/paused ]; then
+              _pause_vals="$(awk 'function pick(pat, s,   m) {   if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }   return "" } { buf = buf "\\n" $0 } END {   f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }   if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }   if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }   printf "%s\\n%s\\n%s\\n", f, t, a }' .controllers/paused 2> /dev/null || true)"
+              _pause_from="$(printf '%s\\n' "$_pause_vals" | sed -n '1p')"
+              _pause_to="$(printf '%s\\n' "$_pause_vals" | sed -n '2p')"
+              _pause_at="$(printf '%s\\n' "$_pause_vals" | sed -n '3p')"
+              _pause_digest "$_pause_from" || _pause_from=""
+              _pause_digest "$_pause_to" || _pause_to=""
+              _pause_time "$_pause_at" || _pause_at=""
+            fi
+            _pause_detail=""
+            if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then
+              _pause_detail="from $_pause_from to $_pause_to"
+            elif [ -n "$_pause_to" ]; then
+              _pause_detail="to $_pause_to"
+            elif [ -n "$_pause_from" ]; then
+              _pause_detail="from $_pause_from"
+            fi
+            if [ -n "$_pause_at" ]; then
+              _pause_detail="\${_pause_detail:+$_pause_detail }at $_pause_at"
+            fi
+            if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
+            printf '::error::Deploys of shop-dev are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env dev --resume\` to resume deploys.\\n' "$_pause_detail"
+            exit 1
+          fi
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
+          _release_ran=false
           rm -f .database.changed
           database=keep
           target="\${1##*@sha256:}"
@@ -6933,7 +7287,9 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-          docker compose pull
+          if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
+            docker compose pull
+          fi
           docker compose up -d --no-deps --wait db
           install_edge() {
           mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
@@ -7128,9 +7484,36 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             docker compose exec -T app-proxy kamal-proxy resume shop-dev < /dev/null
             edge exec -T kamal-proxy kamal-proxy remove shop-dev < /dev/null > /dev/null 2>&1 || true
           fi
+          _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+          _rel_at="\${_rel_now% *}"
+          _rel_sec="\${_rel_now#* }"
+          case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
+          if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
+          _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+          _rel_mig=null
+          case "$APP_IMAGE" in *@sha256:*)
+            _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+            if [ -f "$_rel_schema" ]; then
+              _rel_mig_hex=""
+              if command -v sha256sum > /dev/null 2>&1; then
+                _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+              elif command -v shasum > /dev/null 2>&1; then
+                _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+              fi
+              case "$_rel_mig_hex" in
+                "" | *[!0-9a-f]*) ;;
+                *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+              esac
+            fi ;;
+          esac
+          if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+          (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
           echo finished > .start.outcome
           REMOTE
+          {
+            sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
+          (umask 077 && mkdir -p "$dir"/.controllers && cat > "$dir"/.controllers/start.sh.new && chmod 700 "$dir"/.controllers/start.sh.new && mv -f "$dir"/.controllers/start.sh.new "$dir"/.controllers/start.sh) < "$RUNNER_TEMP/opscrew-start.sh"
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
       - id: health
@@ -7260,6 +7643,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               fi
               docker compose exec -T app-proxy kamal-proxy resume shop-dev < /dev/null
             } >&2
+            if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
             rm -f .env.previous .processes.previous
             echo "$result"
             exit 0
@@ -7294,6 +7678,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               docker rm "$id" > /dev/null
             done
           } >&2
+          if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
           rm -f .env.previous .processes.previous
           echo restored
           REMOTE

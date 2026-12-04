@@ -223,7 +223,7 @@ describe("the deploy job with extra servers", () => {
       "|| (steps.others.outcome == 'success' && steps.start.outcome == 'skipped'))",
     );
     expect(stepOf(staging, "start").run).toContain(
-      `sh -s -- "$IMAGE" "$MODE" "$RESTORED" <<'REMOTE'`,
+      `sh -s -- "$IMAGE" "$MODE" "$RESTORED" < "$RUNNER_TEMP/opscrew-start.sh"`,
     );
 
     // Snapshots off: the deploy job is the one without them, step for step.
