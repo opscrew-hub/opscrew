@@ -1106,8 +1106,8 @@ describe("Azure destroy removes the domain's records (issue #86)", () => {
 
 describe("a script approves a Azure plan by the hash --plan-only printed (#86)", () => {
   /** The fake engine, its plans written as real files whose SHA-256 is the plan's hash. */
-  function filedEngine() {
-    const engine = fakeEngine();
+  function filedEngine(outputs?: Record<string, unknown>) {
+    const engine = fakeEngine(outputs === undefined ? undefined : { outputs });
     const plan = engine.plan.bind(engine);
     let count = 0;
     engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
@@ -1154,5 +1154,70 @@ describe("a script approves a Azure plan by the hash --plan-only printed (#86)",
       vi.mocked(engine.plan).mock.invocationCallOrder[1] ?? Number.POSITIVE_INFINITY,
     ).toBeGreaterThan(vi.mocked(engine.apply).mock.invocationCallOrder[0] ?? 0);
     expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
+  });
+
+  it("a binding round the script didn't approve gives its saved hash, and --approve with it binds the domain", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const engine = filedEngine({
+      asuid_validation_records: [
+        { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+      ],
+      app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+    });
+    const cloudflare = fakeManagedZone();
+    // The script approves the first plan and the records, as `--approve` with their hashes would;
+    // the binding's plan doesn't exist yet when it runs, so its hash is not among them.
+    const gate = deps.approvals.request.bind(deps.approvals);
+    let infraRequests = 0;
+    const request = vi.spyOn(deps.approvals, "request").mockImplementation(async (r) => {
+      if (r.kind === "iac-apply" && ++infraRequests === 2) {
+        return {
+          id: "binding",
+          kind: r.kind,
+          title: r.title,
+          planHash: r.planHash,
+          approved: false,
+          approver: "--approve flag",
+          decidedAt: "2026-11-27T12:00:00.000Z",
+          reason: "not among the --approve hashes",
+        };
+      }
+      return gate(r);
+    });
+    const run = (extra: { approveHashes?: readonly string[] } = {}) =>
+      runAzureProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: cloudflare.managed,
+        ...extra,
+      });
+
+    const first = await run();
+    expect(engine.applyCalls).toBe(1);
+    expect(first.applied).toBe(true);
+    expect(first.domainBound).toBe(false);
+    const binding = first.bindingPlanHash as string;
+    expect(binding).toMatch(/^[0-9a-f]{64}$/);
+    const saved = await findSavedPlan(deps.paths.files.plansDir, binding);
+    expect(saved?.planFile.endsWith(".azure.tfplan")).toBe(true);
+    expect(saved?.appliedAt).toBeUndefined();
+    expect(vi.mocked(deps.reporter.info).mock.calls.flat().join("\n")).toContain(
+      `opscrew provision --approve ${binding}`,
+    );
+
+    request.mockImplementation(gate);
+    const second = await run({ approveHashes: [binding] });
+    // The saved binding plan is applied as it was reviewed, without planning it again.
+    expect(engine.plan).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(engine.apply).mock.calls[1]?.[1]).toBe(saved?.planFile);
+    expect(second.domainBound).toBe(true);
+    expect(second.bindingPlanHash).toBeUndefined();
   });
 });
