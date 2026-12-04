@@ -576,27 +576,33 @@ function caddySecretEntrypoint(
     basicAuth?: { realm: string; healthPath: string };
   },
 ): string {
-  const lines: string[] = ["set -e", "umask 077"];
-  if (o.originTls) {
+  const originCommand = (variable: string) => {
     const files = [
       'BEGIN { f = "origin.pem" }',
       '/-BEGIN [A-Z ]*PRIVATE KEY-/ { f = "origin.key" }',
       '/-BEGIN CERTIFICATE-/ && f == "origin.key" { f = "pull.pem" }',
       `{ print > ("${dir}/" f) }`,
     ].join(" ");
-    const variable = PORTAINER_STACK_VARIABLES.originTls;
-    lines.push(`printf '%s' "$${variable}" | base64 -d | awk '${files}' && unset ${variable}`);
-  }
-  if (o.basicAuth !== undefined) {
-    const variable = PORTAINER_STACK_VARIABLES.basicAuth;
-    lines.push(
-      `IFS=: read -r _ba_user _ba_hash <<EOF\n$${variable}\nEOF`,
-      basicAuthShellCheck('echo "OPSCREW_BASIC_AUTH is missing or invalid" >&2; exit 1'),
-      `${basicAuthShellRender("caddy", o.basicAuth, [PORTAINER_VERSION_PATH])} > "${dir}/${BASIC_AUTH_FILE.caddy}"`,
-      `unset _ba_user _ba_hash ${variable}`,
+    return `printf '%s' "$${variable}" | base64 -d | awk '${files}' && unset ${variable}`;
+  };
+  const execCaddy = "exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile";
+  if (o.basicAuth === undefined) {
+    return [`umask 077 && ${originCommand(PORTAINER_STACK_VARIABLES.originTls)}`, execCaddy].join(
+      "\n",
     );
   }
-  lines.push("exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile");
+  const lines: string[] = ["set -e", "umask 077"];
+  if (o.originTls) {
+    lines.push(originCommand(PORTAINER_STACK_VARIABLES.originTls));
+  }
+  const variable = PORTAINER_STACK_VARIABLES.basicAuth;
+  lines.push(
+    `IFS=: read -r _ba_user _ba_hash <<EOF\n$${variable}\nEOF`,
+    basicAuthShellCheck('echo "OPSCREW_BASIC_AUTH is missing or invalid" >&2; exit 1'),
+    `${basicAuthShellRender("caddy", o.basicAuth, [PORTAINER_VERSION_PATH])} > "${dir}/${BASIC_AUTH_FILE.caddy}"`,
+    `unset _ba_user _ba_hash ${variable}`,
+    execCaddy,
+  );
   return lines.join("\n");
 }
 

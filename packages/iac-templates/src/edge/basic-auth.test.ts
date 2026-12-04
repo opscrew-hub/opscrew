@@ -164,7 +164,8 @@ describe("HTTP Basic Auth across Caddy, nginx, and OpenLiteSpeed (055)", () => {
       "location              /usr/local/lsws/conf/auth/shop.htpasswd",
     );
     expect(vhconf?.content).toContain("realm                   opscrew_basic_auth");
-    expect(vhconf?.content).toContain('authName                "Private Beta"');
+    expect(vhconf?.content).toContain("authName                Private Beta");
+    expect(vhconf?.content).not.toContain('authName                "Private Beta"');
     expect(vhconf?.content).toContain("required                valid-user");
     expect(vhconf?.content).toContain("context exp:^/api/health\\.json$ {");
     // OpenLiteSpeed's root check() copies basic-auth.htpasswd into 0750/0640 root:nogroup for nobody workers.
@@ -211,26 +212,64 @@ describe("HTTP Basic Auth across Caddy, nginx, and OpenLiteSpeed (055)", () => {
       ...base,
       target: { ...base.target, edge: "nginx" },
     });
-    // Plans without Basic Auth emit no basic-auth lines at all (preserving existing deploy snapshots).
+    // Plans without Basic Auth emit no basic-auth lines at all (preserving existing deploy snapshots),
+    // and remove the app's tls dir when neither originTls nor originToken nor basicAuth is active.
     const withoutBasicAuth = switchCommands(plainNginx, [], {
       originTls: false,
       additions: false,
     }).join("\n");
     expect(withoutBasicAuth).not.toContain("basic-auth");
+    expect(withoutBasicAuth).toContain('rm -rf "$EDGE_DIR"/tls/shop');
+  });
 
-    // Explicit removal backs up and removes the file, restoring on reload failure.
-    const turningOff = switchCommands(plainNginx, [], {
-      originTls: false,
-      additions: false,
-      basicAuth: "removed",
-    }).join("\n");
-    expect(turningOff).toContain(
-      'mv -f "$EDGE_DIR"/tls/shop/basic-auth.htpasswd "$EDGE_DIR"/tls/shop/basic-auth.htpasswd.previous',
+  it("keeps baseline security headers on Caddy 401 responses via handle_errors (server and Portainer)", () => {
+    const serverPlan = withBasicAuth({ domain: "staging.example.com", healthPath: "/health" });
+    const serverCaddy = renderCaddyfile(serverPlan, ctx).content;
+    const expectedErrorBlock = [
+      "\thandle_errors {",
+      "\t\theader {",
+      '\t\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"',
+      "\t\t\t-Server",
+      "\t\t\t-X-Powered-By",
+      "\t\t}",
+      '\t\theader ?X-Content-Type-Options "nosniff"',
+      '\t\theader ?X-Frame-Options "SAMEORIGIN"',
+      '\t\theader ?Referrer-Policy "strict-origin-when-cross-origin"',
+      '\t\trespond "{err.status_code} {err.status_text}" {err.status_code}',
+      "\t}",
+    ].join("\n");
+    expect(serverCaddy).toContain("\timport /etc/caddy/tls/shop/basic-auth.caddy");
+    expect(serverCaddy).toContain(expectedErrorBlock);
+
+    const base = testPlan({ domain: "staging.example.com" });
+    const portainerPlan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, healthPath: "/health" },
+      target: {
+        provider: "portainer",
+        mode: "portainer-stack",
+        environmentId: 1,
+        arch: "amd64",
+        redeploy: "updater",
+        web: { mode: "caddy" },
+      },
+      security: {
+        ...base.security,
+        basicAuth: { username: "ops" },
+      },
+    });
+    const portainerStack = renderPortainerStack(portainerPlan, ctx).content;
+    expect(portainerStack).toContain("import /etc/caddy/tls/shop/basic-auth.caddy");
+    expect(portainerStack).toContain("handle_errors {");
+    expect(portainerStack).toContain(
+      'Strict-Transport-Security "max-age=31536000; includeSubDomains"',
     );
-    expect(turningOff).toContain(
-      'if [ -f "$EDGE_DIR"/tls/shop/basic-auth.htpasswd.previous ]; then mv -f "$EDGE_DIR"/tls/shop/basic-auth.htpasswd.previous "$EDGE_DIR"/tls/shop/basic-auth.htpasswd; else rm -f "$EDGE_DIR"/tls/shop/basic-auth.htpasswd; fi',
+    expect(portainerStack).toContain('header ?X-Content-Type-Options "nosniff"');
+    expect(portainerStack).toContain('header ?X-Frame-Options "SAMEORIGIN"');
+    expect(portainerStack).toContain('header ?Referrer-Policy "strict-origin-when-cross-origin"');
+    expect(portainerStack).toContain(
+      'respond "{err.status_code} {err.status_text}" {err.status_code}',
     );
-    expect(turningOff).not.toContain("basic-auth.htpasswd.new");
   });
 
   it("uploads OPSCREW_BASIC_AUTH in GitLab CI and Azure Pipelines workflows", () => {

@@ -584,7 +584,7 @@ export function openlitespeedSite(
         ? []
         : [
             set("realm", "opscrew_basic_auth"),
-            set("authName", `"${basicAuth.realm}"`),
+            set("authName", basicAuth.realm),
             set("required", "valid-user"),
           ]),
       ...heredoc("extraHeaders", headers),

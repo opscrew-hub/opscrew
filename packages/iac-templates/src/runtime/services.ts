@@ -440,7 +440,8 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       : [`\treverse_proxy ${targets} {`, ...proxy, "\t}"]),
     ...header,
     ...rolloutCookie,
-    // The same headers on the responses Caddy writes itself, such as a 502 while the app is down.
+    // The same headers on the responses Caddy writes itself, such as a 502 while the app is down
+    // or a 401 challenge from `basic_auth` (Caddy keeps `WWW-Authenticate` on the error response).
     "\thandle_errors {",
     ...header.map((line) => `\t${line}`),
     '\t\trespond "{err.status_code} {err.status_text}" {err.status_code}',

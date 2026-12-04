@@ -2983,6 +2983,23 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
       });
       return;
     }
+    if (isHostingTarget(target)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message:
+          "is not supported on shared hosting targets (OpsCrew does not provision Cloudflare Access for shared hosting app hostnames); remove security.cloudflareAccess",
+      });
+      return;
+    }
+    if (isManagedCloudTarget(target)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message: `is not supported on "${target.provider}" managed cloud targets (OpsCrew does not provision Cloudflare Access for managed cloud app hostnames); remove security.cloudflareAccess`,
+      });
+      return;
+    }
     if (target.provider === "cloudflare-workers") {
       if (target.workersDev) {
         ctx.addIssue({

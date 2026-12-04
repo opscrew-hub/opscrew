@@ -18,7 +18,7 @@ import {
   variablesTf,
   versionsTf,
 } from "./hcl";
-import { ACCESS_HOLD_TFVARS, ACCESS_HOLD_VARIABLES } from "./tunnel";
+import { ACCESS_HOLD_VARIABLES } from "./tunnel";
 
 const GITHUB_OWNER_VARIABLE: VariableSpec = {
   name: "github_owner",

@@ -8,7 +8,7 @@ import type { AccessApplicationInput } from "@opscrew/connector-cloudflare";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testPlan } from "../testing";
-import { accessHostnames, type MoveMark, type ReadMark } from "./marks";
+import { accessHostnames, type MoveMark, markContents, parseMarks, type ReadMark } from "./marks";
 import { protectInB } from "./switch-access";
 import type { MoveSession, MoveZone } from "./types";
 
@@ -20,13 +20,16 @@ function makeSession(options: {
   existingApps?: Array<{ id: string; name: string; domain?: string }>;
   existingRecords?: Array<{ id: string; type: string; name: string; content: string }>;
 }) {
+  const existingApps = [...(options.existingApps ?? [])];
+  const existingRecords = [...(options.existingRecords ?? [])];
   const createdApps: AccessApplicationInput[] = [];
   const createdRecords: Array<{ type: string; name: string; content: string }> = [];
   const bClient = {
-    listAccessApplications: async () => options.existingApps ?? [],
+    listAccessApplications: async () => existingApps,
     listAccessPolicies: async () =>
       options.policies ?? [
         { id: "pol-app", name: "OpsCrew app (shop)" },
+        { id: "pol-app-health", name: "OpsCrew app health bypass (shop)" },
         { id: "pol-portainer", name: "OpsCrew Portainer (shop)" },
       ],
     accessIdentityProviders: async () => [
@@ -34,15 +37,20 @@ function makeSession(options: {
     ],
     createAccessApplication: async (_accountId: string, input: AccessApplicationInput) => {
       createdApps.push(input);
-      return `app-${createdApps.length}`;
+      const id = `app-${createdApps.length}`;
+      existingApps.push({ id, name: input.name, domain: input.domain });
+      return id;
     },
-    listZoneRecords: async () => options.existingRecords ?? [],
+    listZoneRecords: async () => existingRecords,
     listTunnels: async () => options.tunnels ?? [],
     createZoneRecords: async (
       _zoneId: string,
       records: Array<{ type: string; name: string; content: string }>,
     ) => {
-      createdRecords.push(...records);
+      for (const record of records) {
+        createdRecords.push(record);
+        existingRecords.push({ id: `rec-${existingRecords.length + 1}`, ...record });
+      }
     },
   };
   const session = {
@@ -137,6 +145,17 @@ describe("cloudflare-move switch-access (Feature 055)", () => {
     expect(accessHostnames(vpsWithAccess, ZONE)).toEqual([
       { hostname: ZONE, kind: "app" },
       { hostname: `www.${ZONE}`, kind: "app" },
+      { hostname: `${ZONE}/api/health`, kind: "app-health" },
+      { hostname: `www.${ZONE}/api/health`, kind: "app-health" },
+    ]);
+
+    const rootHealthWithAccess = DeployPlanSchema.parse({
+      ...vpsWithAccess,
+      app: { ...vpsWithAccess.app, healthPath: "/" },
+    });
+    expect(accessHostnames(rootHealthWithAccess, ZONE)).toEqual([
+      { hostname: ZONE, kind: "app" },
+      { hostname: `www.${ZONE}`, kind: "app" },
     ]);
 
     const previewsWithAccess = DeployPlanSchema.parse({
@@ -156,5 +175,64 @@ describe("cloudflare-move switch-access (Feature 055)", () => {
     expect(accessHostnames(previewsWithAccess, ZONE)).toEqual([
       { hostname: `*.preview.${ZONE}`, kind: "app" },
     ]);
+  });
+
+  it("creates the app_health bypass application in B and creates zero duplicates on rerun (apex + www)", async () => {
+    const { session, zone, createdApps, createdRecords } = makeSession({
+      tunnels: [{ id: "tun-app", name: "opscrew-shop" }],
+    });
+    const mark: MoveMark = {
+      app: "shop",
+      envs: ["prod"],
+      hosts: ["shop.example.com", "www.shop.example.com"],
+      sites: [],
+      access: [
+        { hostname: "shop.example.com", kind: "app", environment: "prod" },
+        { hostname: "www.shop.example.com", kind: "app", environment: "prod" },
+        { hostname: "shop.example.com/health", kind: "app-health", environment: "prod" },
+        { hostname: "www.shop.example.com/health", kind: "app-health", environment: "prod" },
+      ],
+    };
+    const markName = "_opscrew-move.shop-12345678.example.com";
+    // Verify the mark roundtrips through TXT serialization with app-health destinations intact.
+    const serialized = markContents(mark);
+    const parsed = parseMarks(
+      serialized.map((content, i) => ({
+        id: `r${i}`,
+        type: "TXT",
+        name: markName,
+        content,
+        ttl: 1,
+      })),
+    );
+    expect(parsed.damaged).toEqual([]);
+    expect(parsed.marks[0]?.mark).toEqual(mark);
+
+    const read: ReadMark = { name: markName, ids: ["1"], mark };
+    await protectInB(session, [read], zone);
+
+    expect(createdApps).toHaveLength(2);
+    expect(createdApps[0]).toMatchObject({
+      name: "OpsCrew app (shop)",
+      domain: "shop.example.com",
+      destinations: ["shop.example.com", "www.shop.example.com"],
+      policies: [{ id: "pol-app", precedence: 1 }],
+      allowedIdps: ["idp-otp"],
+      autoRedirectToIdentity: true,
+    });
+    expect(createdApps[1]).toEqual({
+      name: "OpsCrew app health (shop)",
+      domain: "shop.example.com/health",
+      destinations: ["shop.example.com/health", "www.shop.example.com/health"],
+      appLauncherVisible: false,
+      sessionDuration: "24h",
+      policies: [{ id: "pol-app-health", precedence: 1 }],
+    });
+    expect(createdRecords).toEqual([]);
+
+    // Re-running protectInB after the first run must create zero duplicate Access applications.
+    await protectInB(session, [read], zone);
+    expect(createdApps).toHaveLength(2);
+    expect(createdRecords).toEqual([]);
   });
 });

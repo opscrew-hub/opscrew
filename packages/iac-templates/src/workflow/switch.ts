@@ -1088,10 +1088,9 @@ export interface EdgeFiles {
   /**
    * HTTP Basic Auth (055): `true` swaps `basic-auth.<ext>.new` into `/srv/edge/tls/<app>/` under
    * the edge lock (restoring on reload failure and cleaning up another proxy's stale basic-auth
-   * file on proxy switch); `"removed"` backs up and removes a previously installed file with
-   * rollback on reload failure; absent/`false` emits no basic-auth lines.
+   * file on proxy switch); absent/`false` emits no basic-auth lines.
    */
-  basicAuth?: boolean | "removed";
+  basicAuth?: boolean;
   /**
    * nginx and OpenLiteSpeed: the hostnames certbot gets the app's certificate for, and the
    * account's contact email; the upload left the app's site before its first certificate as
@@ -1157,7 +1156,6 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const originTokenFile = o.originToken === true && !local ? ORIGIN_TOKEN_FILE[proxy] : undefined;
   const basicAuthFile = BASIC_AUTH_FILE[proxy];
   const hasBasicAuth = o.basicAuth === true;
-  const managesBasicAuth = hasBasicAuth || o.basicAuth === "removed";
   const otherBasicAuthFiles = [
     ...new Set(
       replacedProxies(proxy)
@@ -1211,7 +1209,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
         : [
             `if [ -f ${tls}/${originTokenFile}.previous ]; then mv -f ${tls}/${originTokenFile}.previous ${tls}/${originTokenFile}; else rm -f ${tls}/${originTokenFile}; fi`,
           ]),
-      ...(managesBasicAuth
+      ...(hasBasicAuth
         ? [
             `if [ -f ${tls}/${basicAuthFile}.previous ]; then mv -f ${tls}/${basicAuthFile}.previous ${tls}/${basicAuthFile}; else rm -f ${tls}/${basicAuthFile}; fi`,
           ]
@@ -1353,10 +1351,10 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `  if [ -f ${tls}/${originTokenFile} ]; then mv -f ${tls}/${originTokenFile} ${tls}/${originTokenFile}.previous; else rm -f ${tls}/${originTokenFile}.previous; fi`,
           `  mv -f ${tls}/${originTokenFile}.new ${tls}/${originTokenFile}`,
         ]),
-    ...(managesBasicAuth
+    ...(hasBasicAuth
       ? [
           `  if [ -f ${tls}/${basicAuthFile} ]; then mv -f ${tls}/${basicAuthFile} ${tls}/${basicAuthFile}.previous; else rm -f ${tls}/${basicAuthFile}.previous; fi`,
-          ...(hasBasicAuth ? [`  mv -f ${tls}/${basicAuthFile}.new ${tls}/${basicAuthFile}`] : []),
+          `  mv -f ${tls}/${basicAuthFile}.new ${tls}/${basicAuthFile}`,
         ]
       : []),
     ...(proxy !== "caddy" && !local
@@ -1398,7 +1396,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       ? `  rm -f ${[
           ...tlsFiles.split(" "),
           ...(originTokenFile === undefined ? [] : [originTokenFile]),
-          ...(managesBasicAuth ? [basicAuthFile] : []),
+          ...(hasBasicAuth ? [basicAuthFile] : []),
         ]
           .map((f) => `${tls}/${f}.previous`)
           .join(" ")}`

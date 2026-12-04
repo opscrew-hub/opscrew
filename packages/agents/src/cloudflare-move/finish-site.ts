@@ -20,6 +20,7 @@ const ACCESS_RESOURCES: Readonly<Record<MoveMark["access"][number]["kind"], stri
   beszel: "beszel",
   app: "app",
   "app-tunnel": "app",
+  "app-health": "app_health",
 };
 
 /** A piece of the main root the switch made in B: its address and, when B has it, its import id. */
@@ -78,7 +79,7 @@ async function accessPieces(
   const tunnelBacked = tunnelMode(environment.plan);
   const seenApps = new Set<string>();
   return access.flatMap(({ hostname, kind }) => {
-    const app = apps.find((one) => one.domain?.toLowerCase() === hostname);
+    const app = apps.find((one) => one.domain?.toLowerCase() === hostname.toLowerCase());
     const record = records.find(
       (one) => one.type.toUpperCase() === "CNAME" && one.name === hostname,
     );
@@ -92,8 +93,8 @@ async function accessPieces(
         ...(app === undefined ? {} : { id: `accounts/${b.accountId}/${app.id}` }),
       });
     }
-    const isAppKind = kind === "app" || kind === "app-tunnel";
-    if (!isAppKind || tunnelBacked) {
+    const isAppKind = kind === "app" || kind === "app-tunnel" || kind === "app-health";
+    if (!isAppKind || (kind === "app-tunnel" && tunnelBacked)) {
       adopted.push({
         address: `module.${tunnel}.cloudflare_dns_record.route[${JSON.stringify(hostname)}]`,
         ...(record === undefined ? {} : { id: `${zoneId}/${record.id}` }),

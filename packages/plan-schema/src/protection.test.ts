@@ -288,4 +288,145 @@ describe("environment protection schema (055)", () => {
     );
     expect(portainerBasicAuth.success).toBe(true);
   });
+
+  it("refuses security.cloudflareAccess on shared hosting and managed clouds (AWS, Azure, GCP)", () => {
+    const unsupportedTargets: Array<{ label: string; target: Record<string, unknown> }> = [
+      {
+        label: "shared hosting",
+        target: {
+          provider: "hosting",
+          panel: "cpanel",
+          app: "php",
+          webRoot: "public",
+        },
+      },
+      {
+        label: "aws",
+        target: {
+          provider: "aws",
+          mode: "aws-managed",
+          region: "us-east-1",
+          preset: "lean",
+          compute: "lightsail-containers",
+          components: {
+            compute: {
+              service: "lightsail-containers",
+              why: "Flat-rate container.",
+              alternatives: [],
+              monthlyCostUsd: 7,
+              config: { power: "nano", scale: 1 },
+            },
+            database: {
+              service: "rds-postgres",
+              why: "Managed PostgreSQL.",
+              alternatives: [],
+              monthlyCostUsd: 14,
+              config: { instanceClass: "db.t4g.micro", multiAz: false },
+            },
+            network: {
+              service: "vpc-public-strict-sg",
+              why: "Public VPC with strict SG.",
+              alternatives: [],
+              monthlyCostUsd: 0,
+              config: { natGateway: false },
+            },
+          },
+        },
+      },
+      {
+        label: "azure",
+        target: {
+          provider: "azure",
+          mode: "azure-managed",
+          region: "westeurope",
+          preset: "lean",
+          compute: "container-apps",
+          components: {
+            compute: {
+              service: "container-apps",
+              why: "Consumption container apps.",
+              alternatives: [],
+              monthlyCostUsd: 8,
+              config: { minReplicas: 0, maxReplicas: 3 },
+            },
+            database: {
+              service: "flexible-postgres",
+              why: "Managed PostgreSQL.",
+              alternatives: [],
+              monthlyCostUsd: 15,
+              config: { sku: "B_Standard_B1ms", zoneRedundant: false },
+            },
+            network: {
+              service: "vnet-private-delegation",
+              why: "Private VNet delegation.",
+              alternatives: [],
+              monthlyCostUsd: 0,
+              config: { natGateway: false },
+            },
+          },
+        },
+      },
+      {
+        label: "gcp",
+        target: {
+          provider: "gcp",
+          mode: "gcp-managed",
+          region: "us-central1",
+          preset: "lean",
+          compute: "cloud-run",
+          components: {
+            compute: {
+              service: "cloud-run",
+              why: "Scale-to-zero Cloud Run.",
+              alternatives: [],
+              monthlyCostUsd: 5,
+              config: { minInstances: 0, maxInstances: 4 },
+            },
+            database: {
+              service: "cloud-sql-postgres",
+              why: "Managed Cloud SQL.",
+              alternatives: [],
+              monthlyCostUsd: 11,
+              config: { tier: "db-f1-micro", regionalHa: false },
+            },
+            network: {
+              service: "direct-vpc-egress",
+              why: "Direct VPC egress.",
+              alternatives: [],
+              monthlyCostUsd: 0,
+              config: { cloudNat: false },
+            },
+          },
+        },
+      },
+    ];
+
+    for (const { label, target } of unsupportedTargets) {
+      const result = DeployPlanSchema.safeParse(
+        basePlan({
+          target,
+          dns: {
+            provider: "cloudflare",
+            domain: "shop.example.com",
+            zone: "example.com",
+            proxied: true,
+          },
+          security: {
+            cloudflareAccess: { allowedEmails: ["alice@example.com"] },
+          },
+        }),
+      );
+      expect(result.success, `cloudflareAccess should be refused on ${label}`).toBe(false);
+      if (!result.success) {
+        expect(
+          result.error.issues.some(
+            (i) =>
+              i.path.join(".") === "security.cloudflareAccess" &&
+              i.message.includes("not supported"),
+          ),
+          `expected security.cloudflareAccess refusal on ${label}, got: ${JSON.stringify(result.error.issues)}`,
+        ).toBe(true);
+      }
+    }
+  });
 });

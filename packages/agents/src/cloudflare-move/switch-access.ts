@@ -26,8 +26,8 @@ interface Protected {
   policy: string;
   /** The tunnel its record points at, by name. */
   tunnel: string;
-  /** The service token's application (SSH, Portainer's webhook), else a login by one-time PIN. */
-  service: boolean;
+  /** How this Access application authenticates: service token, one-time PIN login, or bypass. */
+  auth: "service" | "pin" | "bypass";
   /** True when the hostname is routed through `tunnel` and needs a proxied tunnel CNAME in B. */
   tunnelRoute: boolean;
 }
@@ -41,7 +41,7 @@ function appName(mark: MoveMark, environment: string): string {
  * What the modules make for each hostname the mark protects: the deploy's service hostname (SSH
  * `ssh-<app>.<zone>` on the app's tunnel, or Portainer's webhook `portainer-<app>.<zone>` on its
  * own tunnel), Portainer's and Beszel's subdomains, and an app's own hostnames behind a one-time
- * PIN (`security.cloudflareAccess`).
+ * PIN (`security.cloudflareAccess`) plus its optional health bypass destination.
  */
 function protectedOf(mark: MoveMark, zone: string): Protected[] {
   return mark.access.map(({ hostname, kind, environment }) => {
@@ -53,14 +53,23 @@ function protectedOf(mark: MoveMark, zone: string): Protected[] {
         ...own,
         name: words,
         policy: words,
-        service: false,
+        auth: "pin",
         tunnelRoute: kind === "app-tunnel",
+      };
+    }
+    if (kind === "app-health") {
+      return {
+        ...own,
+        name: `OpsCrew app health (${name})`,
+        policy: `OpsCrew app health bypass (${name})`,
+        auth: "bypass",
+        tunnelRoute: false,
       };
     }
     if (kind !== "service") {
       const label = kind === "portainer" ? "Portainer" : "Beszel";
       const words = `OpsCrew ${label} (${name})`;
-      return { ...own, name: words, policy: words, service: false, tunnelRoute: true };
+      return { ...own, name: words, policy: words, auth: "pin", tunnelRoute: true };
     }
     const webhook = hostname === `portainer-${name}.${zone}`;
     return {
@@ -68,7 +77,7 @@ function protectedOf(mark: MoveMark, zone: string): Protected[] {
       name: `OpsCrew ${webhook ? "Portainer webhook" : "SSH"} (${name})`,
       policy: `OpsCrew deploy (${name})`,
       ...(webhook ? { tunnel: `opscrew-${name}-portainer` } : {}),
-      service: true,
+      auth: "service",
       tunnelRoute: true,
     };
   });
@@ -111,20 +120,21 @@ export async function protectInB(
       grouped.set(one.name, { meta: one, hostnames: [one.hostname] });
     }
   }
-  const toMake = [...grouped.values()].filter(
-    ({ hostnames }) =>
-      !hostnames.every((hostname) => apps.some((app) => app.domain?.toLowerCase() === hostname)),
-  );
+  // A multi-destination Access application's `domain` is its primary destination (`hostnames[0]`).
+  const toMake = [...grouped.values()].filter(({ hostnames }) => {
+    const primary = hostnames[0]?.toLowerCase();
+    return !apps.some((app) => app.domain?.toLowerCase() === primary);
+  });
   if (toMake.length > 0) {
     const policies = await b.client.listAccessPolicies(b.accountId);
-    const pin = toMake.some(({ meta }) => !meta.service)
+    const pin = toMake.some(({ meta }) => meta.auth === "pin")
       ? (await b.client.accessIdentityProviders(b.accountId)).find((p) => p.type === "onetimepin")
       : undefined;
     for (const { meta: one, hostnames } of toMake) {
       const primary = hostnames[0] as string;
       const policy = policies.find((p) => p.name === one.policy);
       if (policy === undefined) throw missing(session, `Access policy ${one.policy}`, one.app);
-      if (!one.service && pin === undefined) {
+      if (one.auth === "pin" && pin === undefined) {
         throw missing(session, "one-time PIN login for Cloudflare Access", one.app);
       }
       const input: AccessInput = {
@@ -134,9 +144,11 @@ export async function protectInB(
         appLauncherVisible: false,
         sessionDuration: "24h",
         policies: [{ id: policy.id, precedence: 1 }],
-        ...(one.service
+        ...(one.auth === "service"
           ? { serviceAuth401Redirect: true }
-          : { allowedIdps: [pin?.id as string], autoRedirectToIdentity: true }),
+          : one.auth === "pin"
+            ? { allowedIdps: [pin?.id as string], autoRedirectToIdentity: true }
+            : {}),
       };
       deps.reporter.step(
         `Protecting ${hostnames.join(", ")} with Cloudflare Access in the new account`,

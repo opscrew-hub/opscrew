@@ -42,6 +42,11 @@ const NameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]*$/);
 const AccessHostnameSchema = z.union([
   FqdnSchema,
   z.string().regex(/^\*\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/),
+  z
+    .string()
+    .regex(
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+[/][A-Za-z0-9._~/-]+$/,
+    ),
 ]);
 
 const MoveMarkSchema = z.strictObject({
@@ -55,12 +60,13 @@ const MoveMarkSchema = z.strictObject({
    * (B refuses Access applications on a pending zone): a service token's (a tunnel's SSH,
    * Portainer's webhook), Portainer's or Beszel's subdomain, or an app's own Access-protected
    * hostnames (`security.cloudflareAccess`, `"app-tunnel"` when served over the app's tunnel,
-   * `"app"` otherwise, including wildcard preview zones), with its environment.
+   * `"app"` otherwise, including wildcard preview zones, and `"app-health"` for a non-root health
+   * bypass destination `<hostname><healthPath>`), with its environment.
    */
   access: z.array(
     z.strictObject({
       hostname: AccessHostnameSchema,
-      kind: z.enum(["service", "portainer", "beszel", "app", "app-tunnel"]),
+      kind: z.enum(["service", "portainer", "beszel", "app", "app-tunnel", "app-health"]),
       environment: EnvironmentNameSchema,
     }),
   ),
@@ -106,6 +112,13 @@ export function accessHostnames(
   const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone } };
   const inZone = (hostname: string) => hostname === zone || hostname.endsWith(`.${zone}`);
   const appKind: MoveMark["access"][number]["kind"] = tunnelMode(plan) ? "app-tunnel" : "app";
+  const appHealthPath =
+    plan.security.cloudflareAccess !== undefined &&
+    plan.environment?.previews === undefined &&
+    plan.app.healthPath.startsWith("/") &&
+    plan.app.healthPath !== "/"
+      ? plan.app.healthPath
+      : undefined;
   const appHosts: [MoveMark["access"][number]["kind"], string][] =
     plan.security.cloudflareAccess === undefined
       ? []
@@ -121,6 +134,14 @@ export function accessHostnames(
                     MoveMark["access"][number]["kind"],
                     string,
                   ][])
+                : []),
+              ...(appHealthPath !== undefined
+                ? ([
+                    ["app-health", `${plan.dns.domain}${appHealthPath}`],
+                    ...(plan.dns.www
+                      ? [["app-health", `www.${plan.dns.domain}${appHealthPath}`]]
+                      : []),
+                  ] as [MoveMark["access"][number]["kind"], string][])
                 : []),
             ]
           : [];

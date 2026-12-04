@@ -275,6 +275,11 @@ describe.skipIf(!findExecutable("git"))("adoptSite", () => {
     };
     w.fresh.accessApps.push(
       { id: "b-app-access", name: "OpsCrew app (shop)", domain },
+      {
+        id: "b-app-health-access",
+        name: "OpsCrew app health (shop)",
+        domain: `${domain}${w.environment.plan.app.healthPath}`,
+      },
       { id: "b-portainer-access", name: "OpsCrew Portainer (shop)", domain: `portainer.${ZONE}` },
     );
     const portainerRec = w.cloudflare.addRecord(w.bZone, {
@@ -284,7 +289,7 @@ describe.skipIf(!findExecutable("git"))("adoptSite", () => {
       proxied: true,
     });
     // Even if a CNAME existed or not, `app` is NOT in tunnelMode (only Portainer uses a tunnel),
-    // so finish-site must import app[0] WITHOUT importing module.tunnel.cloudflare_dns_record.route for domain/www!
+    // so finish-site must import app[0] and app_health[0] WITHOUT importing module.tunnel.cloudflare_dns_record.route for domain/www!
     expect(await adoptSite(w.session, w.environment)).toBeUndefined();
     const imported = w.engine.imports.map(({ address, id }) => [address, id]);
     expect(imported).toEqual([
@@ -299,6 +304,10 @@ describe.skipIf(!findExecutable("git"))("adoptSite", () => {
       [
         "module.access.cloudflare_zero_trust_access_application.app[0]",
         `accounts/${w.fresh.id}/b-app-access`,
+      ],
+      [
+        "module.access.cloudflare_zero_trust_access_application.app_health[0]",
+        `accounts/${w.fresh.id}/b-app-health-access`,
       ],
     ]);
   });
