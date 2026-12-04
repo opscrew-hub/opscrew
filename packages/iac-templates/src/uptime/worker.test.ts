@@ -1520,15 +1520,26 @@ describe("a report as the server's script (uptime-report.sh) sends it", () => {
     expect(await curl(world, rollbackBody)).toBe(204);
     expect(world.posts).toHaveLength(1);
 
-    // Escalation to disarmed-crash-loop posts a new alert
+    // Escalation to disarmed posts a new alert
     world.now += FIVE_MINUTES;
     const disarmedBody = rollbackBody
-      .replace("rollback-once", "disarmed-crash-loop")
+      .replace("rollback-once", "disarmed")
       .replace("2026-12-04T20:10:00Z", "2026-12-04T20:15:00Z");
     expect(await curl(world, disarmedBody)).toBe(204);
     expect(world.posts).toHaveLength(2);
     expect(world.posts[1]?.headers.title).toBe(
       "OpsCrew check: shop (prod) crash-loop controller saw a new crash loop while disarmed on hetzner-shop",
+    );
+
+    // Escalation to already-rolled-back posts its fixed alert text
+    world.now += FIVE_MINUTES;
+    const alreadyBody = rollbackBody
+      .replace("rollback-once", "already-rolled-back")
+      .replace("2026-12-04T20:10:00Z", "2026-12-04T20:17:00Z");
+    expect(await curl(world, alreadyBody)).toBe(204);
+    expect(world.posts).toHaveLength(3);
+    expect(world.posts[2]?.headers.title).toBe(
+      "OpsCrew check: shop (prod) crash-loop controller stopped rollback (release already rolled back once) on hetzner-shop",
     );
 
     // Budget refusal from autoscale posts alert
@@ -1549,16 +1560,16 @@ describe("a report as the server's script (uptime-report.sh) sends it", () => {
       certificates: [{ hostname: "shop.example.com", status: "ok", days: 60 }],
     });
     expect(await curl(world, budgetBody)).toBe(204);
-    expect(world.posts).toHaveLength(3);
-    expect(world.posts[2]?.headers.title).toBe(
+    expect(world.posts).toHaveLength(4);
+    expect(world.posts[3]?.headers.title).toBe(
       "OpsCrew check: shop (prod) autoscale controller refused to scale out (monthly budget cap) on hetzner-shop",
     );
 
     // Resolving back to ok posts resolved message
     world.now += FIVE_MINUTES;
     expect(await curl(world, okBody)).toBe(204);
-    expect(world.posts).toHaveLength(4);
-    expect(world.posts[3]?.headers.title).toBe(
+    expect(world.posts).toHaveLength(5);
+    expect(world.posts[4]?.headers.title).toBe(
       "OpsCrew check: resolved, shop (prod), the scaling controller on hetzner-shop",
     );
 

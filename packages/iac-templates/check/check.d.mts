@@ -160,11 +160,11 @@ export const CONTROLLER_ALERTS: Readonly<
     | "rollback-once"
     | "stop-schema-unknown"
     | "stop-invalid-target"
+    | "disarmed"
+    | "already-rolled-back"
     | "recipe-changed"
     | "refused-state"
-    | "refused-budget"
-    | "disarmed-crash-loop"
-    | "disarmed",
+    | "refused-budget",
     { readonly title: string; readonly what: string }
   >
 >;

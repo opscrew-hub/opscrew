@@ -345,9 +345,11 @@ if [ "$read_ok" = yes ] && [ "$c_seen" = yes ]; then
             case "$c_act" in
               '' | *[!a-z0-9-]*) ;;
               *)
-                controller=alert
-                controller_state="alert:$c_ctrl:$c_act:$c_at"
-                controller_json="{\\"status\\":\\"alert\\",\\"controller\\":\\"$c_ctrl\\",\\"action\\":\\"$c_act\\",\\"at\\":\\"$c_at\\"}"
+                if [ "\${#c_act}" -le 40 ]; then
+                  controller=alert
+                  controller_state="alert:$c_ctrl:$c_act:$c_at"
+                  controller_json="{\\"status\\":\\"alert\\",\\"controller\\":\\"$c_ctrl\\",\\"action\\":\\"$c_act\\",\\"at\\":\\"$c_at\\"}"
+                fi
                 ;;
             esac
             ;;

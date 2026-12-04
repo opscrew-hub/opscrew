@@ -58,6 +58,14 @@ const PAUSE_REASONS = {
 };
 
 /**
+ * Bounded, double-quote-free POSIX awk read of each app's latest unresolved alerting line from
+ * `.controllers/actions.log` (ADR 0042 D9). Uses only strict POSIX awk constructs compatible with
+ * Debian/Ubuntu mawk as well as gawk.
+ */
+const CONTROLLER_READ =
+  "echo scheduled $a controller $(test -f $d.controllers/actions.log && tail -n 200 $d.controllers/actions.log 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|disarmed|already-rolled-back|recipe-changed|refused-state|refused-budget)$/) {last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}');";
+
+/**
  * What each server runs for the check: the check key's forced command there (a copy of
  * `CHECK_KEY_COMMAND` in OpsCrew's `@opscrew/connector-ssh-host`), which the server's own runner
  * runs here. It only reads. It prints `df -P -B1 /`, then the line `scheduled` (which an older
@@ -71,11 +79,10 @@ const PAUSE_REASONS = {
  * that log either. Then, while the app has scheduled restore drills (`.drill-recipe/schedule`) and
  * a scheduled snapshot, `scheduled <app> since <Unix seconds>`: the later of the times of the
  * schedule's file (the drills step writes it when it installs or changes the schedule) and of the
- * oldest scheduled snapshot's folder, from when its drills had a snapshot to restore.
+ * oldest scheduled snapshot's folder, from when its drills had a snapshot to restore. Finally,
+ * `scheduled <app> controller`, with the latest unresolved controller alert from
+ * `.controllers/actions.log` (time, controller and action only), if any.
  */
-const CONTROLLER_READ =
-  "echo scheduled $a controller $(test -f $d.controllers/actions.log && tail -n 200 $d.controllers/actions.log 2>/dev/null | awk -v s=' ' -v Z=Z '{gsub(/\\\\\\042/,z); t=z; c=z; act=z; al=0; if (match($0, /[{,][ \\t]*\\042time\\042[ \\t]*:[ \\t]*\\042[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9](\\.[0-9]+)?Z\\042/)) {t=substr($0,RSTART,RLENGTH); sub(/^.*\\042time\\042[ \\t]*:[ \\t]*\\042/,z,t); sub(/(\\.[0-9]+)?Z\\042$/,z,t); t=t Z} if (match($0, /[{,][ \\t]*\\042controller\\042[ \\t]*:[ \\t]*\\042(crash-loop|autoscale)\\042/)) {c=substr($0,RSTART,RLENGTH); sub(/^.*\\042controller\\042[ \\t]*:[ \\t]*\\042/,z,c); sub(/\\042$/,z,c)} if (match($0, /[{,][ \\t]*\\042action\\042[ \\t]*:[ \\t]*\\042[a-z][a-z0-9-]*\\042/)) {act=substr($0,RSTART,RLENGTH); sub(/^.*\\042action\\042[ \\t]*:[ \\t]*\\042/,z,act); sub(/\\042$/,z,act)} if ($0 ~ /[{,][ \\t]*\\042alertOwner\\042[ \\t]*:[ \\t]*true([ \\t]*[,}])/) al=1; if (t!=z && c!=z && act!=z) {if (al || act ~ /^(rollback-once|stop-schema-unknown|stop-invalid-target|recipe-changed|refused-state|refused-budget|disarmed-crash-loop)$/) {last[c]=t s c s act; seq[c]=NR} else {delete last[c]; delete seq[c]}}} END {best=0; out=z; for (c in last) if (seq[c]>best) {best=seq[c]; out=last[c]} if (out!=z) print out}');";
-
 export const CHECK_COMMAND = [
   "export LC_ALL=C; df -P -B1 / && echo scheduled &&",
   "for d in /srv/apps/*/; do",
@@ -121,6 +128,14 @@ export const CONTROLLER_ALERTS = {
     title: "stopped rollback (invalid rollback target)",
     what: "stopped without rolling back because the recorded previous release digest was missing or invalid.",
   },
+  disarmed: {
+    title: "saw a new crash loop while disarmed",
+    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
+  },
+  "already-rolled-back": {
+    title: "stopped rollback (release already rolled back once)",
+    what: "stopped without rolling back again because this release has already been automatically rolled back once.",
+  },
   "recipe-changed": {
     title: "refused to run (recipe hash changed)",
     what: "refused to run because its installed recipe file no longer matches the approved SHA-256 hash.",
@@ -132,14 +147,6 @@ export const CONTROLLER_ALERTS = {
   "refused-budget": {
     title: "refused to scale out (monthly budget cap)",
     what: "refused to scale out while a trigger stayed hot because adding a copy would exceed the monthly budget cap.",
-  },
-  "disarmed-crash-loop": {
-    title: "saw a new crash loop while disarmed",
-    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
-  },
-  disarmed: {
-    title: "saw a new crash loop while disarmed",
-    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
   },
 };
 

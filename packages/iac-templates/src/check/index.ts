@@ -33,7 +33,12 @@ import {
 import { snapshotParts } from "../workflow/snapshots";
 import { templateOf } from "../workflow/template";
 
-export { CHECK_COMMAND, scheduledFailed, scheduledLog } from "../../check/check.mjs";
+export {
+  CHECK_COMMAND,
+  CONTROLLER_ALERTS,
+  scheduledFailed,
+  scheduledLog,
+} from "../../check/check.mjs";
 
 /** The check's workflow file in `.github/workflows/`. */
 export const CHECK_WORKFLOW_FILE = "opscrew-check.yml";

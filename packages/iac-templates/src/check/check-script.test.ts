@@ -1230,6 +1230,21 @@ describe("scaling controller alerts", () => {
     ],
     [
       "crash-loop",
+      "stop-invalid-target",
+      "OpsCrew check: example-app (prod) crash-loop controller stopped rollback (invalid rollback target) on hetzner-example-app",
+    ],
+    [
+      "crash-loop",
+      "disarmed",
+      "OpsCrew check: example-app (prod) crash-loop controller saw a new crash loop while disarmed on hetzner-example-app",
+    ],
+    [
+      "crash-loop",
+      "already-rolled-back",
+      "OpsCrew check: example-app (prod) crash-loop controller stopped rollback (release already rolled back once) on hetzner-example-app",
+    ],
+    [
+      "crash-loop",
       "recipe-changed",
       "OpsCrew check: example-app (prod) crash-loop controller refused to run (recipe hash changed) on hetzner-example-app",
     ],
@@ -1242,11 +1257,6 @@ describe("scaling controller alerts", () => {
       "autoscale",
       "refused-budget",
       "OpsCrew check: example-app (prod) autoscale controller refused to scale out (monthly budget cap) on hetzner-example-app",
-    ],
-    [
-      "crash-loop",
-      "disarmed-crash-loop",
-      "OpsCrew check: example-app (prod) crash-loop controller saw a new crash loop while disarmed on hetzner-example-app",
     ],
   ] as const)(
     "opens a GitHub issue and posts to the webhook for %s %s",
@@ -1277,13 +1287,13 @@ describe("scaling controller alerts", () => {
     await run(env(), w.io());
     expect(w.open()).toHaveLength(1);
 
-    // Escalation to disarmed-crash-loop comments on and updates the existing issue.
+    // Escalation to disarmed comments on and updates the existing issue.
     w.disks.set(
       SERVER_HOST,
       `${df(40)}${controllerLine("example-app", {
         at: "2026-10-28T11:45:00Z",
         controller: "crash-loop",
-        action: "disarmed-crash-loop",
+        action: "disarmed",
       })}`,
     );
     await run(env(), w.io());
@@ -1536,6 +1546,90 @@ describe.skipIf(!inShell("stat") || !inShell("tail"))("CHECK_COMMAND in a real s
     expect(summary).toContain(
       "- blog/prod/snapshot/hetzner-example-app: not checked (see the log)",
     );
+  });
+
+  it("keeps alerting when rollback-once is followed by disarmed or already-rolled-back without alertOwner (including under POSIX awk)", async () => {
+    dir = await mkdtemp(join(tmpdir(), "opscrew-check-ctrl-awk-"));
+    const write = async (path: string, text: string) => {
+      await mkdir(join(dir as string, path, ".."), { recursive: true });
+      await writeFile(join(dir as string, path), text);
+    };
+    await write(
+      "apps/disarmed-app/.controllers/actions.log",
+      [
+        JSON.stringify({
+          time: "2026-10-28T10:00:00Z",
+          controller: "crash-loop",
+          recipeHash: "a".repeat(64),
+          action: "rollback-once",
+          reason: "Rolled back",
+          holder: "h1",
+          alertOwner: true,
+        }),
+        // No alertOwner field: must still stay alerting, never resolve!
+        JSON.stringify({
+          time: "2026-10-28T10:15:00Z",
+          controller: "crash-loop",
+          recipeHash: "a".repeat(64),
+          action: "disarmed",
+          reason: "Disarmed after rollback",
+          holder: "h2",
+        }),
+        "",
+      ].join("\n"),
+    );
+    await write(
+      "apps/already-app/.controllers/actions.log",
+      [
+        JSON.stringify({
+          time: "2026-10-28T10:00:00Z",
+          controller: "crash-loop",
+          recipeHash: "a".repeat(64),
+          action: "rollback-once",
+          reason: "Rolled back",
+          holder: "h1",
+          alertOwner: true,
+        }),
+        // No alertOwner field: must still stay alerting, never resolve!
+        JSON.stringify({
+          time: "2026-10-28T10:20:00Z",
+          controller: "crash-loop",
+          recipeHash: "a".repeat(64),
+          action: "already-rolled-back",
+          reason: "Release already rolled back once",
+          holder: "h3",
+        }),
+        "",
+      ].join("\n"),
+    );
+
+    const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const command = CHECK_COMMAND.replaceAll("/srv/apps", `${root}/apps`);
+    const result = spawnSync("sh", ["-c", command], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    const out = result.stdout.split("\n");
+    expect(out).toContain(
+      "scheduled disarmed-app controller 2026-10-28T10:15:00Z crash-loop disarmed",
+    );
+    expect(out).toContain(
+      "scheduled already-app controller 2026-10-28T10:20:00Z crash-loop already-rolled-back",
+    );
+
+    // If the host awk supports --posix (e.g. gawk), verify the script passes strict POSIX mode too.
+    if (spawnSync("awk", ["--posix", "BEGIN { exit 0 }"]).status === 0) {
+      const posixCmd = command.replace("awk -v", "awk --posix -v");
+      const posixResult = spawnSync("sh", ["-c", posixCmd], { encoding: "utf8" });
+      expect(posixResult.status, posixResult.stderr).toBe(0);
+      const posixOut = posixResult.stdout.split("\n");
+      expect(posixOut).toContain(
+        "scheduled disarmed-app controller 2026-10-28T10:15:00Z crash-loop disarmed",
+      );
+      expect(posixOut).toContain(
+        "scheduled already-app controller 2026-10-28T10:20:00Z crash-loop already-rolled-back",
+      );
+    }
   });
 });
 

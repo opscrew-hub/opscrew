@@ -2,14 +2,18 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkKeyLine } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { CHECK_COMMAND, CONTROLLER_ALERTS } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
+import { evaluateCrashLoopRollback } from "../scaling";
 import { recordServerAddress } from "../shared";
 import { createTestPhaseDeps, SERVER_IPV4, testPlan } from "../testing";
 import {
+  CONTROLLER_ALERT_ACTIONS,
   CONTROLLERS_MARK,
   type ControllerActionEntry,
   controllerStatusLines,
@@ -60,9 +64,13 @@ function fakeControllersOutput(parts: {
   autoscaleState?: unknown;
   autoscaleRecipe?: unknown;
   paused?: unknown;
+  pausedPresent?: boolean;
+  pausedRaw?: string;
   activeCopies?: string[];
   actions?: string[];
 }): string {
+  const pausedExists =
+    parts.pausedPresent ?? (parts.paused !== undefined || parts.pausedRaw !== undefined);
   return [
     `${CONTROLLERS_MARK}present`,
     `${CONTROLLERS_MARK}crash-loop-hash`,
@@ -75,8 +83,14 @@ function fakeControllersOutput(parts: {
     parts.autoscaleState === undefined ? "" : JSON.stringify(parts.autoscaleState),
     `${CONTROLLERS_MARK}autoscale-recipe`,
     parts.autoscaleRecipe === undefined ? "" : JSON.stringify(parts.autoscaleRecipe),
+    `${CONTROLLERS_MARK}paused-present`,
+    pausedExists ? "yes" : "",
     `${CONTROLLERS_MARK}paused`,
-    parts.paused === undefined ? "" : JSON.stringify(parts.paused),
+    parts.pausedRaw !== undefined
+      ? parts.pausedRaw
+      : parts.paused === undefined
+        ? ""
+        : JSON.stringify(parts.paused),
     `${CONTROLLERS_MARK}active-copies`,
     ...(parts.activeCopies ?? []),
     `${CONTROLLERS_MARK}actions`,
@@ -294,6 +308,58 @@ describe("parseControllersOutput and controllerStatusLines", () => {
     });
   });
 
+  it.each([
+    ["empty", ""],
+    ["non-JSON", "paused by rollback\n"],
+  ])("reports paused state and resume command when .controllers/paused is %s", (_, raw) => {
+    const stdout = fakeControllersOutput({
+      crashLoopHash: CRASH_HASH,
+      pausedPresent: true,
+      pausedRaw: raw,
+    });
+    const parsed = parseControllersOutput(stdout, { nowMs: NOW.getTime() });
+    expect(parsed.controllers[0]).toMatchObject({
+      controller: "crash-loop",
+      state: "paused",
+      armed: false,
+      paused: true,
+    });
+    expect(parsed.controllers[0]?.pause).toBeUndefined();
+    const text = controllerStatusLines(
+      { controllers: parsed.controllers, syncedAuditCount: 0 },
+      " --env prod",
+    ).join("\n");
+    expect(text).toContain("Crash-loop rollback: paused and disarmed");
+    expect(text).toContain(
+      "Paused. Run `npx opscrew rollback --env prod --resume` once the fix is ready.",
+    );
+  });
+
+  it("strips ASCII control characters and ANSI escape sequences from server-supplied strings", () => {
+    const ansiReason = "\u001b[31mRolled back\u001b[0m\r\x07";
+    const ansiHolder = "inv-\u001b[2J1\x00";
+    const ansiDisarmed = "stopped\u001b[1m now\x07";
+    const ansiPause = "pause\r\nreason\u001b[33m";
+    const stdout = fakeControllersOutput({
+      crashLoopHash: CRASH_HASH,
+      crashLoopState: { armed: false, disarmedReason: ansiDisarmed },
+      paused: { pausedAt: "2026-12-04T20:10:00Z", reason: ansiPause },
+      actions: [actionLine({ reason: ansiReason, holder: ansiHolder })],
+    });
+    const parsed = parseControllersOutput(stdout, { nowMs: NOW.getTime() });
+    const ctrl = parsed.controllers[0];
+    expect(ctrl?.disarmedReason).toBe("stopped[1m now");
+    expect(ctrl?.pause?.reason).toBe("pausereason[33m");
+    expect(parsed.entries[0]?.reason).toBe("[31mRolled back[0m");
+    expect(parsed.entries[0]?.holder).toBe("inv-[2J1");
+    const rendered = controllerStatusLines(
+      { controllers: parsed.controllers, syncedAuditCount: 0 },
+      "",
+    ).join("\n");
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: asserts terminal control chars were stripped.
+    expect(rendered).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f]/);
+  });
+
   it("returns present: false when .controllers is absent", () => {
     const parsed = parseControllersOutput(`${CONTROLLERS_MARK}absent\n`, {
       nowMs: NOW.getTime(),
@@ -302,8 +368,101 @@ describe("parseControllersOutput and controllerStatusLines", () => {
   });
 });
 
+describe("controller alert action consistency across packages", () => {
+  const extractAwkActions = (cmd: string): string[] => {
+    const match = /act ~ \/\^\(([a-z0-9|-]+)\)\$\//.exec(cmd);
+    expect(match?.[1]).toBeDefined();
+    return (match?.[1] ?? "").split("|");
+  };
+
+  it("keeps CHECK_KEY_COMMAND, CHECK_COMMAND, CONTROLLER_ALERTS and CONTROLLER_ALERT_ACTIONS identical", () => {
+    expect(extractAwkActions(checkKeyLine("ssh-ed25519 AAAA", "test"))).toEqual([
+      ...CONTROLLER_ALERT_ACTIONS,
+    ]);
+    expect(extractAwkActions(CHECK_COMMAND)).toEqual([...CONTROLLER_ALERT_ACTIONS]);
+    expect(Object.keys(CONTROLLER_ALERTS)).toEqual([...CONTROLLER_ALERT_ACTIONS]);
+  });
+
+  it("covers every evaluateCrashLoopRollback decision that sets alertOwner: true", () => {
+    const policy = {
+      app: "shop",
+      environment: "prod",
+      restartThreshold: 3,
+      observationWindowSeconds: 600,
+    };
+    const baseObs = {
+      releaseDigest: FROM_DIGEST,
+      initialHealthCheckPassed: true,
+      deployedAtMs: NOW.getTime() - 60_000,
+      restartCount: 3,
+      releaseMarkers: {
+        currentMigrationRecord: "1".repeat(64),
+        previousMigrationRecord: "1".repeat(64),
+      },
+    };
+    const decisions = [
+      // rollback-once
+      evaluateCrashLoopRollback(
+        policy,
+        { disarmed: false, rolledBackReleases: [] },
+        baseObs,
+        { recordedDigestImage: TO_DIGEST },
+        NOW.getTime(),
+      ),
+      // stop-schema-unknown
+      evaluateCrashLoopRollback(
+        policy,
+        { disarmed: false, rolledBackReleases: [] },
+        { ...baseObs, releaseMarkers: {} },
+        { recordedDigestImage: TO_DIGEST },
+        NOW.getTime(),
+      ),
+      // stop-invalid-target
+      evaluateCrashLoopRollback(
+        policy,
+        { disarmed: false, rolledBackReleases: [] },
+        baseObs,
+        { recordedDigestImage: "ghcr.io/acme/shop:latest" },
+        NOW.getTime(),
+      ),
+      // disarmed
+      evaluateCrashLoopRollback(
+        policy,
+        { disarmed: true, disarmedReason: "previous rollback", rolledBackReleases: [] },
+        baseObs,
+        { recordedDigestImage: TO_DIGEST },
+        NOW.getTime(),
+      ),
+      // already-rolled-back
+      evaluateCrashLoopRollback(
+        policy,
+        { disarmed: false, rolledBackReleases: [FROM_DIGEST] },
+        baseObs,
+        { recordedDigestImage: TO_DIGEST },
+        NOW.getTime(),
+      ),
+    ];
+
+    const alertingActions = decisions.map((d) => {
+      expect("alertOwner" in d && d.alertOwner).toBe(true);
+      return d.action;
+    });
+    expect(alertingActions).toEqual([
+      "rollback-once",
+      "stop-schema-unknown",
+      "stop-invalid-target",
+      "disarmed",
+      "already-rolled-back",
+    ]);
+    for (const action of alertingActions) {
+      expect(CONTROLLER_ALERT_ACTIONS).toContain(action);
+      expect(action in CONTROLLER_ALERTS).toBe(true);
+    }
+  });
+});
+
 describe("syncControllerActionsToAudit deduplication", () => {
-  it("appends each new action once by (time, holder) as target-originated and never duplicates across calls", async () => {
+  it("appends each new action once by (time, holder, controller, action) as target-originated and never duplicates across calls", async () => {
     const deps = await createTestPhaseDeps({ clock: { now: () => NOW } });
     const plan = deployedPlan();
     const secret = fakeSecret("generic-password", "controller-reason");
@@ -316,7 +475,7 @@ describe("syncControllerActionsToAudit deduplication", () => {
           action: "rollback-once",
           reason: `Rolled back cleanly (${secret}).`,
         }),
-        // Duplicate (time, holder) in the same batch must not be written twice.
+        // Duplicate (time, holder, controller, action) in the same batch must not be written twice.
         actionLine({
           time: "2026-12-04T20:10:00Z",
           holder: "inv-1",
@@ -371,19 +530,28 @@ describe("syncControllerActionsToAudit deduplication", () => {
     expect(second).toBe(0);
     expect(deps.audit.entries).toHaveLength(2);
 
-    // A new entry with the same timestamp but a different holder IS appended once.
+    // Same (time, holder) with a distinct action AND a distinct holder are both appended once.
     const extra = parseControllerActionsLog(
-      actionLine({
-        time: "2026-12-04T20:12:00Z",
-        holder: "inv-4",
-        action: "disarmed-crash-loop",
-        reason: "New crash loop while disarmed.",
-      }),
+      [
+        actionLine({
+          time: "2026-12-04T20:10:00Z",
+          holder: "inv-1",
+          action: "disarmed",
+          reason: "Disarmed right after rollback in the same second.",
+        }),
+        actionLine({
+          time: "2026-12-04T20:12:00Z",
+          holder: "inv-4",
+          action: "already-rolled-back",
+          reason: "Release already rolled back once.",
+        }),
+      ].join("\n"),
     );
     const third = await syncControllerActionsToAudit(deps, plan, [...entries, ...extra]);
-    expect(third).toBe(1);
-    expect(deps.audit.entries).toHaveLength(3);
-    expect(deps.audit.entries[2]?.action).toBe("crash-loop:disarmed-crash-loop");
+    expect(third).toBe(2);
+    expect(deps.audit.entries).toHaveLength(4);
+    expect(deps.audit.entries[2]?.action).toBe("crash-loop:disarmed");
+    expect(deps.audit.entries[3]?.action).toBe("crash-loop:already-rolled-back");
   });
 });
 
@@ -479,5 +647,30 @@ describe.skipIf(!hasShTools())("controllersCommand in a real shell", () => {
       recipeHashMatches: true,
     });
     expect(parsed.entries).toHaveLength(1);
+  });
+
+  it("detects an empty .controllers/paused marker file on disk as paused", async () => {
+    dir = await mkdtemp(join(tmpdir(), "opscrew-controllers-paused-"));
+    const appPath = join(dir, "shop");
+    const ctrlPath = join(appPath, ".controllers");
+    await mkdir(ctrlPath, { recursive: true });
+    await writeFile(join(ctrlPath, "paused"), "");
+
+    const root = spawnSync("sh", ["-c", 'cd "$1" && pwd', "sh", dir], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const cmd = controllersCommand(deployedPlan()).replace("/srv/apps/shop", `${root}/shop`);
+    const result = spawnSync("sh", ["-c", cmd], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+
+    const parsed = parseControllersOutput(result.stdout, { nowMs: NOW.getTime() });
+    expect(parsed.present).toBe(true);
+    expect(parsed.controllers[0]).toMatchObject({
+      controller: "crash-loop",
+      state: "paused",
+      armed: false,
+      paused: true,
+    });
+    expect(parsed.controllers[0]?.pause).toBeUndefined();
   });
 });

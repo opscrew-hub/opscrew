@@ -2,8 +2,9 @@
  * `status`'s scaling controller section (Feature 058, ADR 0042 D9 & Decision 7): reads the
  * target's `/srv/apps/<app>/.controllers/` state, pause marker, recipe hashes and `actions.log`
  * over `status`'s existing read-only SSH path (never adding a credential or reading secrets),
- * deduplicates new actions by `(time, holder)` and copies each once into the user's local audit
- * log via `recordCrashLoopAudit` / `recordAutoscaleAudit`, and formats the per-controller summary.
+ * deduplicates new actions by `(time, holder, controller, action)` and copies each once into the
+ * user's local audit log via `recordCrashLoopAudit` / `recordAutoscaleAudit`, and formats the
+ * per-controller summary.
  */
 import { join } from "node:path";
 import { errorText, isUserFacingError, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
@@ -28,14 +29,21 @@ export const CONTROLLER_ALERT_ACTIONS = [
   "rollback-once",
   "stop-schema-unknown",
   "stop-invalid-target",
+  "disarmed",
+  "already-rolled-back",
   "recipe-changed",
   "refused-state",
   "refused-budget",
-  "disarmed-crash-loop",
 ] as const;
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
+
+/** Strips ASCII control characters (including ANSI escape sequences' ESC) from server-supplied strings. */
+function stripControlChars(value: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strips terminal control characters from untrusted server text.
+  return value.replace(/[\u0000-\u001f\u007f]/g, "");
+}
 
 /** One JSONL line of `/srv/apps/<app>/.controllers/actions.log` (ADR 0042 D9). */
 export const ControllerActionEntrySchema = z.object({
@@ -47,11 +55,11 @@ export const ControllerActionEntrySchema = z.object({
     .min(1)
     .max(64)
     .regex(/^[a-z0-9-]+$/),
-  reason: z.string().max(500),
+  reason: z.string().max(500).transform(stripControlChars),
   copies: z.array(z.string().min(1).max(64)).optional(),
   from: z.string().max(256).optional(),
   to: z.string().max(256).optional(),
-  holder: z.string().min(1).max(128),
+  holder: z.string().min(1).max(128).transform(stripControlChars),
   alertOwner: z.boolean().optional(),
 });
 export type ControllerActionEntry = z.infer<typeof ControllerActionEntrySchema>;
@@ -60,7 +68,7 @@ export type ControllerActionEntry = z.infer<typeof ControllerActionEntrySchema>;
 const CrashLoopStateFileSchema = z.object({
   armed: z.boolean().optional(),
   disarmed: z.boolean().optional(),
-  disarmedReason: z.string().max(500).optional(),
+  disarmedReason: z.string().max(500).transform(stripControlChars).optional(),
   lastRollbackAt: z.string().regex(ISO_UTC).optional(),
   rolledBackReleases: z.array(z.string().max(256)).optional(),
 });
@@ -69,7 +77,7 @@ const CrashLoopStateFileSchema = z.object({
 const AutoscaleStateFileSchema = z.object({
   armed: z.boolean().optional(),
   disarmed: z.boolean().optional(),
-  disarmedReason: z.string().max(500).optional(),
+  disarmedReason: z.string().max(500).transform(stripControlChars).optional(),
   activeStatelessCopies: z.array(z.string().min(1).max(64)).optional(),
   activeCopies: z.array(z.string().min(1).max(64)).optional(),
   lastScaleAtMs: z.number().finite().nonnegative().optional(),
@@ -86,7 +94,7 @@ export const ControllerPauseFileSchema = z.object({
   fromDigest: z.string().max(256).optional(),
   toDigest: z.string().max(256).optional(),
   pausedAt: z.string().regex(ISO_UTC).optional(),
-  reason: z.string().max(500).optional(),
+  reason: z.string().max(500).transform(stripControlChars).optional(),
 });
 export type ControllerPauseFile = z.infer<typeof ControllerPauseFileSchema>;
 
@@ -154,6 +162,8 @@ export const CONTROLLERS_READ_SNIPPET = [
   'if [ -f .controllers/autoscale.state.json ]; then head -c 16384 .controllers/autoscale.state.json 2>/dev/null; echo ""; fi;',
   `echo '${CONTROLLERS_MARK}autoscale-recipe';`,
   'if [ -f .controllers/autoscale.json ]; then head -c 16384 .controllers/autoscale.json 2>/dev/null; echo ""; fi;',
+  `echo '${CONTROLLERS_MARK}paused-present';`,
+  "if [ -f .controllers/paused ]; then echo yes; fi;",
   `echo '${CONTROLLERS_MARK}paused';`,
   'if [ -f .controllers/paused ]; then head -c 8192 .controllers/paused 2>/dev/null; echo ""; fi;',
   `echo '${CONTROLLERS_MARK}active-copies';`,
@@ -269,6 +279,7 @@ export function parseControllersOutput(
     AutoscaleRecipeHintSchema,
   );
   const pause = parseJsonSection(parts.get("paused"), ControllerPauseFileSchema);
+  const pausedPresent = parts.get("paused-present")?.[0]?.trim() === "yes";
   const activeCopiesFile = (parts.get("active-copies") ?? [])
     .map((line) => line.trim())
     .filter((line) => /^[a-z0-9][a-z0-9-]*$/.test(line));
@@ -276,10 +287,11 @@ export function parseControllersOutput(
   const controllers: ControllerStateSummary[] = [];
 
   const crashEntries = entries.filter((entry) => entry.controller === "crash-loop");
+  const paused = pausedPresent || pause !== undefined;
   const hasCrashLoop =
     crashLoopHash !== undefined ||
     crashLoopState !== undefined ||
-    pause !== undefined ||
+    paused ||
     crashEntries.length > 0 ||
     input.approvedHashes?.["crash-loop"] !== undefined;
 
@@ -289,8 +301,7 @@ export function parseControllersOutput(
         ? crashLoopState.armed
         : crashLoopState?.disarmed !== undefined
           ? !crashLoopState.disarmed
-          : pause === undefined;
-    const paused = pause !== undefined;
+          : !paused;
     const state: ControllerStateSummary["state"] = paused ? "paused" : armed ? "armed" : "disarmed";
     const approvedRecipeHash = input.approvedHashes?.["crash-loop"];
     const openAlert = openControllerAlert(crashEntries, "crash-loop");
@@ -400,16 +411,21 @@ function auditSeenFile(paths: Pick<ProjectPaths, "stateDir">): string {
   return join(paths.stateDir, "controller-audit-seen.json");
 }
 
-/** Deduplication key for a target action entry (ADR 0042 D9: by time and holder). */
+/**
+ * Deduplication key for a target action entry: `(time, holder, controller, action)` — a superset
+ * of ADR 0042 D9's `(time, holder)` so two distinct actions recorded within the same second by one
+ * invocation are never conflated.
+ */
 export function controllerActionDedupKey(
-  entry: Pick<ControllerActionEntry, "time" | "holder">,
+  entry: Pick<ControllerActionEntry, "time" | "holder" | "controller" | "action">,
 ): string {
-  return `${entry.time}|${entry.holder}`;
+  return `${entry.time}|${entry.holder}|${entry.controller}|${entry.action}`;
 }
 
 /**
  * Copies new target-originated controller actions from `entries` into `deps.audit` once,
- * deduplicating by `(time, holder)` across runs using a machine-local cursor in `.opscrew/`.
+ * deduplicating by `(time, holder, controller, action)` across runs using an atomically written
+ * machine-local cursor in `.opscrew/` (best-effort across concurrent local processes).
  * Returns the count of newly appended entries.
  */
 export async function syncControllerActionsToAudit(
@@ -493,10 +509,10 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
     const reasonSuffix = ctrl.disarmedReason === undefined ? "" : ` (${ctrl.disarmedReason})`;
     lines.push(`  ${title}: ${stateWords}${reasonSuffix}`);
 
-    if (ctrl.pause !== undefined) {
+    if (ctrl.paused) {
       const since =
-        ctrl.pause.pausedAt === undefined ? "" : ` since ${formatUtc(ctrl.pause.pausedAt)}`;
-      const reason = ctrl.pause.reason === undefined ? "" : `: ${ctrl.pause.reason}`;
+        ctrl.pause?.pausedAt === undefined ? "" : ` since ${formatUtc(ctrl.pause.pausedAt)}`;
+      const reason = ctrl.pause?.reason === undefined ? "" : `: ${ctrl.pause.reason}`;
       lines.push(
         `    Paused${since}${reason}. Run \`npx opscrew rollback${flags} --resume\` once the fix is ready.`,
       );

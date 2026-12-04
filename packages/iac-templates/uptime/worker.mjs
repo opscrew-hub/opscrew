@@ -99,6 +99,14 @@ export const CONTROLLER_ALERTS = {
     title: "stopped rollback (invalid rollback target)",
     what: "stopped without rolling back because the recorded previous release digest was missing or invalid.",
   },
+  disarmed: {
+    title: "saw a new crash loop while disarmed",
+    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
+  },
+  "already-rolled-back": {
+    title: "stopped rollback (release already rolled back once)",
+    what: "stopped without rolling back again because this release has already been automatically rolled back once.",
+  },
   "recipe-changed": {
     title: "refused to run (recipe hash changed)",
     what: "refused to run because its installed recipe file no longer matches the approved SHA-256 hash.",
@@ -110,14 +118,6 @@ export const CONTROLLER_ALERTS = {
   "refused-budget": {
     title: "refused to scale out (monthly budget cap)",
     what: "refused to scale out while a trigger stayed hot because adding a copy would exceed the monthly budget cap.",
-  },
-  "disarmed-crash-loop": {
-    title: "saw a new crash loop while disarmed",
-    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
-  },
-  disarmed: {
-    title: "saw a new crash loop while disarmed",
-    what: "detected a new crash loop while disarmed after an earlier automatic rollback, so it took no further action.",
   },
 };
 

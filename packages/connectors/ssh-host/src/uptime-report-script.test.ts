@@ -343,7 +343,7 @@ describe.skipIf(reason !== undefined)(
         // Same alert does not send again
         expect(runReport(sh).sent).toEqual([]);
 
-        // Escalation to disarmed-crash-loop triggers a new change report
+        // Escalation to disarmed triggers a new change report
         sh.write(
           `${APP_DIR}/.controllers/actions.log`,
           `${[
@@ -360,7 +360,7 @@ describe.skipIf(reason !== undefined)(
               time: "2026-12-04T20:15:00Z",
               controller: "crash-loop",
               recipeHash: "a".repeat(64),
-              action: "disarmed-crash-loop",
+              action: "disarmed",
               reason: "Still crashing while disarmed",
               holder: "inv-2",
               alertOwner: true,
@@ -370,9 +370,28 @@ describe.skipIf(reason !== undefined)(
         expect(only(runReport(sh)).body.controller).toEqual({
           status: "alert",
           controller: "crash-loop",
-          action: "disarmed-crash-loop",
+          action: "disarmed",
           at: "2026-12-04T20:15:00Z",
         });
+
+        // Action strings over 40 chars are rejected as unknown (keeping prior state, never sending an invalid action that the Worker would refuse with 400)
+        sh.write(
+          `${APP_DIR}/.controllers/actions.log`,
+          `${JSON.stringify({
+            time: "2026-12-04T20:18:00Z",
+            controller: "crash-loop",
+            recipeHash: "a".repeat(64),
+            action: "a".repeat(41),
+            reason: "Too long action name",
+            holder: "inv-long",
+            alertOwner: true,
+          })}\n`,
+        );
+        const longActionRun = runReport(sh);
+        expect(longActionRun.sent).toEqual([]);
+        expect(longActionRun.journal).toContain("controller unknown");
+        rmSync(sh.native("/statedir/state"), { recursive: true, force: true });
+        expect(only(runReport(sh)).body.controller).toEqual({ status: "unknown" });
 
         // Resolution line clears alert back to ok
         sh.write(
