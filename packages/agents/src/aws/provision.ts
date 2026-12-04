@@ -25,6 +25,12 @@ import { OpsCrewError } from "@opscrew/core";
 import { type AwsTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import {
+  type ManagedPlan,
+  managedPlan,
+  markManagedPlanApplied,
+  saveManagedPlan,
+} from "../provision/managed-plan";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type ManagedDnsRecord,
@@ -65,6 +71,11 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
   readonly endpointUrl?: string;
   /** When true, stops after rendering, planning, and policy checks without applying. */
   readonly planOnly?: boolean;
+  /**
+   * Every hash given with `--approve`: one that names this cloud's saved plan (from an earlier
+   * `--plan-only`) is applied instead of planning again.
+   */
+  readonly approveHashes?: readonly string[];
 }
 
 /** One of the app's secret values, by its environment variable name. */
@@ -322,9 +333,13 @@ export async function runAwsProvision(
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
   await options.engine.init(infraDir, { env: deps.env });
-  const planFile = path.join(deps.paths.stateDir, `aws-${deps.paths.environment}.tfplan`);
-  await mkdir(path.dirname(planFile), { recursive: true });
-  const planSummary = await options.engine.plan(infraDir, planFile, { env: deps.env });
+  const planned: ManagedPlan = await managedPlan(deps, {
+    cloud: "aws",
+    engine: options.engine,
+    dir: infraDir,
+    ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+  });
+  const planSummary = planned.summary;
 
   const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
   const failures = blockingPolicyFailures(policyResults);
@@ -347,6 +362,9 @@ export async function runAwsProvision(
       },
     );
   }
+
+  // Saved like a server target's plan, so the hash shown can be approved by a later run.
+  await saveManagedPlan(deps, planned, policyResults);
 
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   if (options.planOnly === true) {
@@ -411,7 +429,7 @@ export async function runAwsProvision(
   deps.reporter.step("Applying approved AWS plan");
   const applyResult = await options.engine.apply(
     infraDir,
-    planFile,
+    planSummary.planFile,
     {
       approvedPlanHash: planSummary.planHash,
       ...(planSummary.hasDestroy ? { allowDestroy: true } : {}),
@@ -426,6 +444,7 @@ export async function runAwsProvision(
     planHash: planSummary.planHash,
     result: applyResult,
   });
+  await markManagedPlanApplied(deps, planned, policyResults);
 
   let writtenSecretNames: readonly string[] = [];
   if (secretWrites.length > 0) {

@@ -2771,6 +2771,8 @@ async function provisionManagedCloud(
     githubRepo,
     ...(zone === undefined ? {} : { cloudflare: zone }),
     ...(options.planOnly === true ? { planOnly: true } : {}),
+    // A hash that names the cloud's saved plan applies it instead of planning again.
+    ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
   };
   const result =
     plan.target.provider === "aws"

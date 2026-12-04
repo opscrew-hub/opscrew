@@ -93,7 +93,7 @@ outside Cloudflare yourself. Once the records are in place, turn on the binding 
 `npx opscrew design --set compute.customDomain=true`.
 
 In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
-Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. On managed clouds, an infrastructure hash printed by an earlier `--plan-only` run doesn't match the plan the approving run makes yet, so approve the infrastructure plan in a terminal.
+Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. The infrastructure plan is saved too: `--approve` with its hash applies exactly the plan you reviewed, without planning again. A hash whose plan was already applied plans afresh, and that new plan needs its own approval.
 
 `npx opscrew status` shows the app's address (`app_fqdn`). `npx opscrew verify` checks the domain, or
 that address when there's no domain.

@@ -79,7 +79,7 @@ that case OpsCrew writes no record for your domain and tells you so. Choose the 
 lists the records for you to create yourself.
 
 In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
-Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. On managed clouds, an infrastructure hash printed by an earlier `--plan-only` run doesn't match the plan the approving run makes yet, so approve the infrastructure plan in a terminal.
+Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. The infrastructure plan is saved too: `--approve` with its hash applies exactly the plan you reviewed, without planning again. A hash whose plan was already applied plans afresh, and that new plan needs its own approval.
 
 `npx opscrew status` shows the app's address. `npx opscrew verify` checks the domain, or that address
 when there's no domain.

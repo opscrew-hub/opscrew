@@ -1,4 +1,5 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { OPSCREW_MANAGED_COMMENT } from "@opscrew/connector-cloudflare";
@@ -28,6 +29,7 @@ import {
 } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
+import { findSavedPlan } from "../provision";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
   planAzureRetarget,
@@ -1099,5 +1101,58 @@ describe("Azure destroy removes the domain's records (issue #86)", () => {
     expect(result.destroyed).toBe(true);
     expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply", "cloudflare-apply"]);
     expect(cloudflare.records()).toEqual(['TXT asuid.shop.example.com "other"']);
+  });
+});
+
+describe("a script approves a Azure plan by the hash --plan-only printed (#86)", () => {
+  /** The fake engine, its plans written as real files whose SHA-256 is the plan's hash. */
+  function filedEngine() {
+    const engine = fakeEngine();
+    const plan = engine.plan.bind(engine);
+    let count = 0;
+    engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
+      count += 1;
+      const bytes = `azure plan ${count}`;
+      await mkdir(path.dirname(args[1]), { recursive: true });
+      await writeFile(args[1], bytes);
+      const planHash = createHash("sha256").update(bytes).digest("hex");
+      return { ...(await plan(...args)), planHash };
+    });
+    return engine;
+  }
+
+  it("--plan-only saves the plan, and --approve with its hash applies it without planning again", async () => {
+    const { deps } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const engine = filedEngine();
+    const run = (extra: { planOnly?: true; approveHashes?: readonly string[] }) =>
+      runAzureProvision(deps, {
+        plan: designed.plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+        ...extra,
+      });
+
+    const first = await run({ planOnly: true });
+    const hash = first.planSummary.planHash;
+    const saved = await findSavedPlan(deps.paths.files.plansDir, hash);
+    expect(saved?.planFile.endsWith(".azure.tfplan")).toBe(true);
+    expect(engine.applyCalls).toBe(0);
+
+    const second = await run({ approveHashes: [hash] });
+    expect(second.applied).toBe(true);
+    const [, planFile, applyOptions] = vi.mocked(engine.apply).mock.calls[0] ?? [];
+    expect(planFile).toBe(first.planSummary.planFile);
+    expect(applyOptions).toMatchObject({ approvedPlanHash: hash });
+    expect(
+      vi.mocked(engine.plan).mock.invocationCallOrder[1] ?? Number.POSITIVE_INFINITY,
+    ).toBeGreaterThan(vi.mocked(engine.apply).mock.invocationCallOrder[0] ?? 0);
+    expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
   });
 });
