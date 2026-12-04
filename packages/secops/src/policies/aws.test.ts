@@ -290,4 +290,131 @@ describe("034 AWS SecOps static policies (T3406)", () => {
       expect.arrayContaining(["aws-oidc-strict-sub", "aws-iam-least-privilege"]),
     );
   });
+
+  it("passes bounded ECS Application Auto Scaling when deploy role holds no autoscaling permissions (058, ADR 0042 D11)", () => {
+    const planJson = makePlanJson([
+      {
+        address: "aws_appautoscaling_target.app",
+        type: "aws_appautoscaling_target",
+        values: {
+          service_namespace: "ecs",
+          scalable_dimension: "ecs:service:DesiredCount",
+          min_capacity: 1,
+          max_capacity: 4,
+        },
+      },
+      {
+        address: "aws_appautoscaling_policy.app_cpu",
+        type: "aws_appautoscaling_policy",
+        values: {
+          policy_type: "TargetTrackingScaling",
+          target_tracking_scaling_policy_configuration: [
+            {
+              target_value: 70,
+              scale_in_cooldown: 300,
+              scale_out_cooldown: 60,
+              disable_scale_in: true,
+            },
+          ],
+        },
+      },
+      {
+        address: "aws_iam_role_policy.github_deploy_least_privilege",
+        type: "aws_iam_role_policy",
+        values: {
+          role: "opscrew-shop-prod-deploy",
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "DeployRollout",
+                Effect: "Allow",
+                Action: ["ecs:DescribeServices", "ecs:RegisterTaskDefinition", "ecs:UpdateService"],
+                Resource: ["arn:aws:ecs:us-east-1:123:service/opscrew-shop-prod/*"],
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+
+    const results = evaluateAwsPlanPolicies(planJson, awsPlan());
+    expect(blockingPolicyFailures(results)).toEqual([]);
+    expect(
+      results.some((r) => r.policyId === "aws-autoscale-deploy-role-isolated" && r.passed),
+    ).toBe(true);
+    expect(
+      results.some(
+        (r) =>
+          r.policyId === "aws-autoscale-deploy-role-updateservice-note" &&
+          r.severity === "info" &&
+          r.passed,
+      ),
+    ).toBe(true);
+  });
+
+  it("blocks ECS Application Auto Scaling when deploy role grants application-autoscaling/autoscaling permissions, bounds are invalid/unknown, or scale-in is enabled without plan authorization", () => {
+    const planJson = makePlanJson([
+      {
+        address: "aws_appautoscaling_target.bad_bounds",
+        type: "aws_appautoscaling_target",
+        values: {
+          service_namespace: "ecs",
+          scalable_dimension: "ecs:service:DesiredCount",
+          min_capacity: 2,
+          max_capacity: 2,
+        },
+      },
+      {
+        address: "aws_appautoscaling_policy.unauthorized_scale_in",
+        type: "aws_appautoscaling_policy",
+        values: {
+          policy_type: "TargetTrackingScaling",
+          target_tracking_scaling_policy_configuration: [
+            {
+              target_value: 70,
+              scale_in_cooldown: 300,
+              scale_out_cooldown: 60,
+              disable_scale_in: false,
+            },
+          ],
+        },
+      },
+      {
+        address: "aws_iam_role_policy.github_deploy_least_privilege",
+        type: "aws_iam_role_policy",
+        values: {
+          role: "opscrew-shop-prod-deploy",
+          policy: JSON.stringify({
+            Version: "2012-10-17",
+            Statement: [
+              {
+                Sid: "ForbiddenScaling",
+                Effect: "Allow",
+                Action: [
+                  "application-autoscaling:RegisterScalableTarget",
+                  "autoscaling:UpdateAutoScalingGroup",
+                ],
+                Resource: "arn:aws:application-autoscaling:us-east-1:123:scalable-target/*",
+              },
+            ],
+          }),
+        },
+      },
+    ]);
+
+    const results = evaluateAwsPlanPolicies(planJson, awsPlan());
+    const blockingIds = blockingPolicyFailures(results).map((r) => r.policyId);
+    expect(blockingIds).toEqual(
+      expect.arrayContaining(["aws-autoscale-bounds", "aws-autoscale-deploy-role-isolated"]),
+    );
+    expect(
+      results.some(
+        (r) =>
+          !r.passed &&
+          r.resource === "aws_appautoscaling_policy.unauthorized_scale_in" &&
+          r.message.includes("allowScaleInRemoval"),
+      ),
+    ).toBe(true);
+  });
 });

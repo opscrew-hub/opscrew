@@ -27,6 +27,7 @@ import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } fro
 import { designWorkers } from "../design/components";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
+import { awsAutoscaleApprovalText, awsTargetAutoscale } from "./autoscale";
 import { type AwsPluginOptions, type LoadedAwsPlugin, loadAwsPlugin } from "./loader";
 
 const PRESETS: readonly AwsPreset[] = ["lean", "balanced", "production-ha"];
@@ -335,6 +336,16 @@ export async function runAwsDesign(
   for (const [componentName, component] of Object.entries(finalTarget.components)) {
     lines.push(
       `${componentName}: ${component.service} ($${component.monthlyCostUsd.toFixed(2)}/mo) — ${component.why}`,
+    );
+  }
+  const finalAutoscale = awsTargetAutoscale(finalTarget);
+  if (finalAutoscale !== undefined) {
+    lines.push(
+      awsAutoscaleApprovalText(
+        finalTarget,
+        finalAutoscale,
+        `opscrew-${sanitizeAppName(options.appName ?? facts.name)}-${deps.paths.environment}`,
+      ),
     );
   }
   if (finalTarget.exceptions.length > 0) {

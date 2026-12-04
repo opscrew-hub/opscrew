@@ -526,6 +526,206 @@ function checkSecurityGroups(resources: readonly PlannedResourceJson[]): PolicyR
   return out;
 }
 
+const AUTOSCALE_FORBIDDEN_PREFIXES = ["application-autoscaling:", "autoscaling:"];
+
+/**
+ * Checks ECS Application Auto Scaling bounds, scale-in approval alignment, and deploy-role
+ * isolation (Feature 058, ADR 0042 D11).
+ *
+ * - Every `aws_appautoscaling_target` must have known integer bounds (`1 <= min < max`).
+ * - Every `aws_appautoscaling_policy` must use `TargetTrackingScaling` with a positive target,
+ *   non-negative cooldowns, and `disable_scale_in = true` unless the plan explicitly authorizes
+ *   `compute.config.allowScaleInRemoval === true`.
+ * - Deploy role policies must never grant `application-autoscaling:*` or `autoscaling:*`
+ *   permissions so CI cannot alter the scaling bounds or scalable target.
+ */
+function checkEcsAutoscale(
+  resources: readonly PlannedResourceJson[],
+  deployPlan: DeployPlan,
+): PolicyResult[] {
+  const out: PolicyResult[] = [];
+  const targets = resources.filter((r) => r.type === "aws_appautoscaling_target");
+  const policies = resources.filter((r) => r.type === "aws_appautoscaling_policy");
+
+  const planAllowScaleIn =
+    deployPlan.target.provider === "aws" &&
+    deployPlan.target.components.compute?.config.allowScaleInRemoval === true;
+
+  for (const target of targets) {
+    const minUnknown = target.unknown?.min_capacity === true;
+    const maxUnknown = target.unknown?.max_capacity === true;
+    const min = target.values.min_capacity;
+    const max = target.values.max_capacity;
+    const namespace = target.values.service_namespace;
+    const dimension = target.values.scalable_dimension;
+
+    const validBounds =
+      !minUnknown &&
+      !maxUnknown &&
+      typeof min === "number" &&
+      Number.isInteger(min) &&
+      typeof max === "number" &&
+      Number.isInteger(max) &&
+      min >= 1 &&
+      max > min;
+    const validDimension = namespace !== "ecs" || dimension === "ecs:service:DesiredCount";
+
+    out.push(
+      policy(
+        "aws-autoscale-bounds",
+        "Application Auto Scaling target enforces bounded min/max capacity",
+        "high",
+        validBounds && validDimension,
+        !validBounds
+          ? `${target.address} must define known integer bounds with 1 <= min_capacity < max_capacity at plan time (got min=${String(min)}, max=${String(max)}).`
+          : !validDimension
+            ? `${target.address} uses unexpected scalable_dimension "${String(dimension)}" for ECS (expected "ecs:service:DesiredCount").`
+            : `${target.address} bounds ${String(namespace)} scaling to ${min}-${max} tasks.`,
+        target.address,
+      ),
+    );
+  }
+
+  for (const scalingPolicy of policies) {
+    const policyType = scalingPolicy.values.policy_type;
+    const rawConfigs = scalingPolicy.values.target_tracking_scaling_policy_configuration;
+    const configs = Array.isArray(rawConfigs)
+      ? rawConfigs.filter(isRecord)
+      : isRecord(rawConfigs)
+        ? [rawConfigs]
+        : [];
+    const cfg = configs[0];
+    const targetValue = cfg?.target_value;
+    const disableScaleIn = cfg?.disable_scale_in === true;
+    const scaleInCooldown = cfg?.scale_in_cooldown;
+    const scaleOutCooldown = cfg?.scale_out_cooldown;
+
+    const validType = policyType === "TargetTrackingScaling" && cfg !== undefined;
+    const validTarget =
+      typeof targetValue === "number" && Number.isFinite(targetValue) && targetValue > 0;
+    const validCooldowns =
+      (scaleInCooldown === undefined ||
+        (typeof scaleInCooldown === "number" &&
+          Number.isInteger(scaleInCooldown) &&
+          scaleInCooldown >= 0)) &&
+      (scaleOutCooldown === undefined ||
+        (typeof scaleOutCooldown === "number" &&
+          Number.isInteger(scaleOutCooldown) &&
+          scaleOutCooldown >= 0));
+    const scaleInAuthorized = disableScaleIn || planAllowScaleIn;
+
+    out.push(
+      policy(
+        "aws-autoscale-bounds",
+        "Application Auto Scaling policy uses target tracking and matches approved scale-in setting",
+        "high",
+        validType && validTarget && validCooldowns && scaleInAuthorized,
+        !validType
+          ? `${scalingPolicy.address} must use TargetTrackingScaling with a target_tracking_scaling_policy_configuration block.`
+          : !validTarget
+            ? `${scalingPolicy.address} must set a positive target_value (got ${String(targetValue)}).`
+            : !validCooldowns
+              ? `${scalingPolicy.address} must set non-negative integer cooldowns.`
+              : !scaleInAuthorized
+                ? `${scalingPolicy.address} enables scale-in (disable_scale_in = false), but the plan does not authorize compute.allowScaleInRemoval = true.`
+                : `${scalingPolicy.address} tracks target ${targetValue} with scale-in ${disableScaleIn ? "disabled" : "authorized by plan"}.`,
+        scalingPolicy.address,
+      ),
+    );
+  }
+
+  if (targets.length === 0 && policies.length === 0) {
+    return out;
+  }
+
+  // ADR 0042 D11: when ECS Application Auto Scaling is present, no deploy role policy may grant
+  // application-autoscaling:* or autoscaling:* permissions.
+  const oidcRoleNames = new Set<string>();
+  for (const r of resources) {
+    if (r.type !== "aws_iam_role") continue;
+    const doc = parseJsonDoc(r.values.assume_role_policy);
+    const isOidc = statementsOf(doc).some((s) => s.Action === "sts:AssumeRoleWithWebIdentity");
+    const name = typeof r.values.name === "string" ? r.values.name : "";
+    if (isOidc || /deploy/i.test(r.address) || /deploy/i.test(name)) {
+      if (name !== "") oidcRoleNames.add(name);
+      oidcRoleNames.add(r.address);
+    }
+  }
+
+  const isDeployPolicy = (r: PlannedResourceJson): boolean => {
+    if (/deploy/i.test(r.address)) return true;
+    const role = typeof r.values.role === "string" ? r.values.role : "";
+    const name = typeof r.values.name === "string" ? r.values.name : "";
+    return oidcRoleNames.has(role) || /deploy/i.test(role) || /deploy/i.test(name);
+  };
+
+  for (const r of resources) {
+    if ((r.type === "aws_iam_role_policy" || r.type === "aws_iam_policy") && isDeployPolicy(r)) {
+      const isUnknown = r.unknown?.policy === true;
+      const doc = parseJsonDoc(r.values.policy);
+      if (isUnknown || doc === undefined) {
+        out.push(
+          policy(
+            "aws-autoscale-deploy-role-isolated",
+            "Deploy role cannot alter Application Auto Scaling targets or policies",
+            "critical",
+            false,
+            `${r.address} has an unknown or unparseable IAM policy at plan time (fail-closed: cannot verify zero autoscaling permissions).`,
+            r.address,
+          ),
+        );
+        continue;
+      }
+
+      const forbidden: string[] = [];
+      let grantsUpdateService = false;
+      for (const stmt of statementsOf(doc)) {
+        if (stmt.Effect !== "Allow") continue;
+        for (const action of stringList(stmt.Action)) {
+          const lower = action.toLowerCase();
+          if (
+            lower === "*" ||
+            AUTOSCALE_FORBIDDEN_PREFIXES.some((prefix) => lower.startsWith(prefix))
+          ) {
+            forbidden.push(action);
+          }
+          if (lower === "ecs:updateservice" || lower === "ecs:*") {
+            grantsUpdateService = true;
+          }
+        }
+      }
+
+      out.push(
+        policy(
+          "aws-autoscale-deploy-role-isolated",
+          "Deploy role cannot alter Application Auto Scaling targets or policies",
+          "critical",
+          forbidden.length === 0,
+          forbidden.length === 0
+            ? `${r.address} holds no application-autoscaling:* or autoscaling:* permissions.`
+            : `${r.address} grants scaling-bound permissions (${forbidden.join(", ")}) to the deploy role; remove them so CI cannot exceed the approved autoscaling bounds.`,
+          r.address,
+        ),
+      );
+
+      if (forbidden.length === 0 && grantsUpdateService) {
+        out.push(
+          policy(
+            "aws-autoscale-deploy-role-updateservice-note",
+            "AWS IAM note: ecs:UpdateService cannot separate desiredCount from taskDefinition",
+            "info",
+            true,
+            `${r.address} grants ecs:UpdateService for task-definition rollouts (AWS IAM has no condition key for desiredCount); the deploy workflow omits --desired-count and Application Auto Scaling enforces min/max bounds.`,
+            r.address,
+          ),
+        );
+      }
+    }
+  }
+
+  return out;
+}
+
 /** Evaluates all deterministic AWS SecOps policies against Terraform/OpenTofu plan JSON. */
 export function evaluateAwsPlanPolicies(planJson: unknown, deployPlan: DeployPlan): PolicyResult[] {
   const resources = plannedResources(planJson);
@@ -536,5 +736,6 @@ export function evaluateAwsPlanPolicies(planJson: unknown, deployPlan: DeployPla
     ...checkDatabases(resources, deployPlan),
     ...checkStorageAndSecrets(resources, configExprs, deployPlan),
     ...checkSecurityGroups(resources),
+    ...checkEcsAutoscale(resources, deployPlan),
   ];
 }

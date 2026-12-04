@@ -99,6 +99,29 @@ const VARIANTS: ReadonlyArray<{
     preset: "balanced",
     sets: ["compute.service=ecs-ec2", "pins.existingVpcId=vpc-0123456789abcdef0"],
   },
+  {
+    name: "ecs-fargate with Application Auto Scaling (CPU + ALB requests)",
+    preset: "balanced",
+    sets: [
+      "compute.minCopies=1",
+      "compute.maxCopies=4",
+      "compute.cpuTargetPercent=70",
+      "compute.requestsPerTarget=500",
+      "pins.budgetCapUsd=200",
+    ],
+  },
+  {
+    name: "ecs-ec2 with Application Auto Scaling (CPU + scale-in enabled)",
+    preset: "balanced",
+    sets: [
+      "compute.service=ecs-ec2",
+      "compute.minCopies=1",
+      "compute.maxCopies=3",
+      "compute.cpuTargetPercent=75",
+      "compute.allowScaleInRemoval=true",
+      "pins.budgetCapUsd=250",
+    ],
+  },
 ];
 
 describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute (#87)", () => {

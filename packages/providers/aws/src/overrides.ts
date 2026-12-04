@@ -6,6 +6,12 @@
 import { type AwsTarget, AwsTargetSchema } from "@opscrew/plan-schema";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
 import { AwsProviderError } from "./connector";
+import {
+  checkEcsAutoscaleBudget,
+  ecsAutoscaleConfig,
+  ecsAutoscaleInitialDesiredCount,
+  ecsAutoscaleSummary,
+} from "./ecs-autoscale";
 import { checkEcsEc2Fit } from "./ecs-task";
 import {
   AWS_UNIT_RATES_USD,
@@ -114,6 +120,7 @@ export function applyAwsOverrides(
   const draft: AwsTarget = structuredClone(target);
   const changes: string[] = [];
   let computeChanged = false;
+  let desiredCountExplicit = false;
 
   for (const expr of expressions) {
     const entry = parseAwsSetFlag(expr);
@@ -122,6 +129,12 @@ export function applyAwsOverrides(
     // The compute's price reads the network too: instances behind a NAT Gateway have no IPv4.
     if (head === "compute" || head === "network" || entry.path === "pins.noNat") {
       computeChanged = true;
+    }
+    if (
+      head === "compute" &&
+      (field === "desiredCount" || (field === "config" && sub === "desiredCount"))
+    ) {
+      desiredCountExplicit = true;
     }
 
     if (parts.length === 1 && (head === "region" || head === "preset" || head === "compute")) {
@@ -211,19 +224,44 @@ export function applyAwsOverrides(
 
   // Refuses an architecture AWS doesn't run, or one the compute's hardware doesn't, at --set time.
   awsComputeArchitecture(parsed.data);
+  // Validates ECS Application Auto Scaling bounds, triggers, and worst-case cap (ADR 0042 D11).
+  const autoscale = ecsAutoscaleConfig(parsed.data);
+  if (autoscale !== undefined && parsed.data.components.compute !== undefined) {
+    const cfg = parsed.data.components.compute.config;
+    cfg.scaleOutCooldownSeconds = autoscale.scaleOutCooldownSeconds;
+    cfg.scaleInCooldownSeconds = autoscale.scaleInCooldownSeconds;
+    cfg.allowScaleInRemoval = autoscale.allowScaleInRemoval;
+    if (parsed.data.pins.budgetCapUsd === undefined) {
+      cfg.monthlyBudgetCapUsd = autoscale.monthlyBudgetCapUsd;
+    }
+    if (!desiredCountExplicit) {
+      const current = typeof cfg.desiredCount === "number" ? cfg.desiredCount : autoscale.minCopies;
+      cfg.desiredCount = Math.min(autoscale.maxCopies, Math.max(autoscale.minCopies, current));
+      computeChanged = true;
+    } else {
+      ecsAutoscaleInitialDesiredCount(parsed.data, autoscale);
+    }
+  }
   // And an ECS on EC2 task size two copies of which don't fit one instance.
   checkEcsEc2Fit(parsed.data);
   // Reprices the compute once all its fields are set: its architecture, instance type or size.
   const compute = parsed.data.components.compute;
   const repriced = computeChanged ? awsComputeMonthlyPrice(parsed.data) : undefined;
   if (compute !== undefined && repriced !== undefined) compute.monthlyCostUsd = repriced.monthlyUsd;
+  if (autoscale !== undefined) {
+    checkEcsAutoscaleBudget(parsed.data, autoscale);
+  }
   const after = estimateAwsMonthlyCost(parsed.data);
+  const warnings =
+    autoscale === undefined
+      ? after.warnings
+      : [...after.warnings, ecsAutoscaleSummary(parsed.data, autoscale)];
   return {
     target: parsed.data,
     beforeMonthlyUsd: before.totalMonthlyUsd,
     afterMonthlyUsd: after.totalMonthlyUsd,
     deltaMonthlyUsd: roundUsd(after.totalMonthlyUsd - before.totalMonthlyUsd),
     changes,
-    warnings: after.warnings,
+    warnings,
   };
 }

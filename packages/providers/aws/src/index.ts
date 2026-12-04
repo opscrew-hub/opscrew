@@ -28,6 +28,19 @@ export {
   designAwsTarget,
 } from "./design";
 export {
+  type AwsEcsAutoscaleConfig,
+  type AwsEcsAutoscaleMaxCost,
+  checkEcsAutoscaleBudget,
+  DEFAULT_ECS_SCALE_IN_COOLDOWN_SECONDS,
+  DEFAULT_ECS_SCALE_OUT_COOLDOWN_SECONDS,
+  ECS_AUTOSCALE_CONFIG_KEYS,
+  ecsAutoscaleConfig,
+  ecsAutoscaleInitialDesiredCount,
+  ecsAutoscaleMaxMonthlyCost,
+  ecsAutoscaleSummary,
+  hasEcsAutoscaleConfig,
+} from "./ecs-autoscale";
+export {
   AWS_PROVIDER_VERSION,
   awsDbIdentifier,
   githubOidcSubject,

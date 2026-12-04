@@ -1824,6 +1824,95 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
       );
     }
   });
+
+  it("058 ECS autoscaling: refuses over-cap designs, records bounds & who-can-exceed in design/approval, and requires allowDestroy + typed phrase when scale-in is enabled (ADR 0042 D11)", async () => {
+    const { deps } = await createTestDeps();
+    await expect(
+      runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        setFlags: [
+          "compute.minCopies=1",
+          "compute.maxCopies=10",
+          "compute.cpuTargetPercent=70",
+          "pins.budgetCapUsd=60",
+        ],
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/exceeds the monthly budget cap of \$60\.00\/mo/);
+
+    // Scale-in disabled (default): approval names bounds + who can exceed, without allowDestroy.
+    const noScaleIn = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      setFlags: [
+        "compute.minCopies=1",
+        "compute.maxCopies=4",
+        "compute.cpuTargetPercent=70",
+        "compute.requestsPerTarget=500",
+        "pins.budgetCapUsd=200",
+      ],
+      allowWorkspaceFallback: true,
+    });
+    expect(noScaleIn.lines.some((l) => l.includes("ECS Application Auto Scaling"))).toBe(true);
+    expect(noScaleIn.lines.some((l) => l.includes("Who can exceed bounds"))).toBe(true);
+
+    const requestNoScaleIn = vi.spyOn(deps.approvals, "request");
+    await runAwsProvision(deps, {
+      plan: noScaleIn.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const iacReqNoScaleIn = requestNoScaleIn.mock.calls.find(([r]) => r.kind === "iac-apply")?.[0];
+    expect(iacReqNoScaleIn?.details).toContain("opscrew-shop-api-prod");
+    expect(iacReqNoScaleIn?.details).toContain("1-4 tasks");
+    expect(iacReqNoScaleIn?.details).toContain("CPU target 70%");
+    expect(iacReqNoScaleIn?.details).toContain("ALB 500 req/target");
+    expect(iacReqNoScaleIn?.details).toContain("Who can exceed bounds");
+    expect(iacReqNoScaleIn?.allowDestroy).toBeUndefined();
+    expect(iacReqNoScaleIn?.confirmPhrase).toBeUndefined();
+
+    // Scale-in enabled: requires allowDestroy + typed phrase "<app>-<env>".
+    const wrongPhrase = await createTestDeps({ confirmText: "shop-api" });
+    const withScaleIn = await runAwsDesign(wrongPhrase.deps, {
+      optionId: "aws-balanced",
+      setFlags: [
+        "compute.minCopies=1",
+        "compute.maxCopies=4",
+        "compute.cpuTargetPercent=70",
+        "compute.allowScaleInRemoval=true",
+        "pins.budgetCapUsd=200",
+      ],
+      allowWorkspaceFallback: true,
+    });
+    await expect(
+      runAwsProvision(wrongPhrase.deps, {
+        plan: withScaleIn.plan,
+        engine: fakeEngine(),
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+      }),
+    ).rejects.toThrow(/was not approved/);
+
+    const rightPhrase = await createTestDeps({ confirmText: "shop-api-prod" });
+    const requestWithScaleIn = vi.spyOn(rightPhrase.deps.approvals, "request");
+    const provisioned = await runAwsProvision(rightPhrase.deps, {
+      plan: withScaleIn.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    expect(provisioned.applied).toBe(true);
+    const iacReqScaleIn = requestWithScaleIn.mock.calls.find(([r]) => r.kind === "iac-apply")?.[0];
+    expect(iacReqScaleIn?.allowDestroy).toBe(true);
+    expect(iacReqScaleIn?.confirmPhrase).toBe("shop-api-prod");
+    expect(iacReqScaleIn?.details).toContain("scale-in enabled");
+  });
 });
 
 describe("a script approves an AWS plan by the hash --plan-only printed (#86)", () => {
