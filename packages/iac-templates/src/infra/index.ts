@@ -496,7 +496,11 @@ function mainTf(
     const ipv4 = lbRoot?.dnsIpv4 ?? liveAddr.ipv4;
     const ipv6 = lbRoot?.dnsIpv6 ?? liveAddr.ipv6;
     const ipv6Rec = lbRoot?.dnsIpv6Record ?? ipv6Record(plan, shape.live);
-    lines.push(...dnsModule(zone, ipv4, ipv6, ipv6Rec));
+    lines.push(
+      ...dnsModule(zone, ipv4, ipv6, ipv6Rec, undefined, {
+        dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined,
+      }),
+    );
     lines.push(...adoptingImports(shape, ctx));
   }
   for (const entry of edgeRoots) {

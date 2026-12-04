@@ -37,7 +37,7 @@ import {
   requireOwnServerKey,
 } from "../shared/own-server";
 import type { CloudflareApi, GitHubApi, ProvisionServices } from "./types";
-import { tunnelTokenPermissions } from "./zero-trust";
+import { accessTokenPermissions, tunnelTokenPermissions } from "./zero-trust";
 
 /** Cloudflare facts the render context needs. */
 export interface CloudflareSetup {
@@ -365,6 +365,7 @@ export async function setupCloudflare(
   /** A Cloudflare Tunnel is part of the plan, so the token needs the tunnel permissions. */
   const tunnels =
     usesTunnel(plan) || (portainer !== undefined && (portainer.appTunnel || portainer.webhook));
+  const appAccess = plan.security.cloudflareAccess !== undefined;
   const connector = cloudflareConnector(deps);
   const requirement = connector.credentials;
   const api: CloudflareApi | null =
@@ -472,7 +473,11 @@ export async function setupCloudflare(
     return setup;
   } catch (error) {
     if (error instanceof OpsCrewError && error.code === "CREDENTIALS_INVALID") {
-      const needs = tunnels ? tunnelTokenPermissions() : requirement.scopes.join(", ");
+      const needs = tunnels
+        ? tunnelTokenPermissions()
+        : appAccess
+          ? accessTokenPermissions()
+          : requirement.scopes.join(", ");
       throw new OpsCrewError("CREDENTIALS_INVALID", error.message, {
         hint: `The Cloudflare token needs: ${needs}. Create one at ${requirement.createUrl}`,
       });

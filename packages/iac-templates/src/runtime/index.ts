@@ -17,6 +17,7 @@ import {
   appDir,
   appProxyAlias,
   appProxyUpstream,
+  basicAuthSiteFor,
   caddyAdditionsFile,
   copyProxyUpstreams,
   EDGE_PROJECT,
@@ -566,6 +567,7 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
           healthPath: plan.app.healthPath,
         }
       : undefined;
+  const basicAuth = basicAuthSiteFor(plan, "caddy", ctx.preview?.app);
   const site: Parameters<typeof caddySite>[0] =
     plan.target.provider === "localhost"
       ? {
@@ -574,6 +576,7 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
           upstream,
           local: { dir: originTlsDir(app), httpsPort: plan.target.ports.https },
           additions,
+          basicAuth,
         }
       : {
           mode: tunnelMode(plan) ? "tunnel" : "direct",
@@ -587,6 +590,7 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
           noindex: ctx.preview !== undefined,
           sharedOriginHeader: sharedOriginHeaderFor(plan, "caddy"),
           loadBalance,
+          basicAuth,
           rolloutCookie: ctx.preview === undefined && canaryEnabled(plan),
         };
   const lines = [
@@ -632,6 +636,7 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
     remoteUpstreams.length > 0
       ? { upstreams: remoteUpstreams, policy: loadBalancerPolicy(plan) }
       : undefined;
+  const basicAuth = basicAuthSiteFor(plan, "nginx");
   const site: NginxSite =
     plan.target.provider === "localhost"
       ? {
@@ -641,6 +646,7 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
           local: { httpsPort: plan.target.ports.https },
           maxBodyMb: plan.app.maxBodyMb,
           additions,
+          basicAuth,
         }
       : {
           app,
@@ -658,6 +664,7 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
           redirects: redirectedHosts(plan),
           sharedOriginHeader: sharedOriginHeaderFor(plan, "nginx"),
           loadBalance,
+          basicAuth,
           rolloutCookie: ctx.preview === undefined && canaryEnabled(plan),
         };
   const lines = [
@@ -694,6 +701,7 @@ function openlitespeedSiteFiles(
     ? []
     : copyProxyUpstreams(plan);
   const loadBalance = remoteUpstreams.length > 0 ? { upstreams: remoteUpstreams } : undefined;
+  const basicAuth = basicAuthSiteFor(plan, "openlitespeed");
   const site: OpenLiteSpeedSite =
     plan.target.provider === "localhost"
       ? {
@@ -702,6 +710,7 @@ function openlitespeedSiteFiles(
           hosts: [localhostSite(ctx.localhost).hostname],
           local: { httpsPort: plan.target.ports.https },
           additions,
+          basicAuth,
         }
       : {
           app,
@@ -713,6 +722,7 @@ function openlitespeedSiteFiles(
           redirects: redirectedHosts(plan),
           sharedOriginHeader: sharedOriginHeaderFor(plan, "openlitespeed"),
           loadBalance,
+          basicAuth,
           rolloutCookie: ctx.preview === undefined && canaryEnabled(plan),
         };
   const files = openlitespeedSite(site);

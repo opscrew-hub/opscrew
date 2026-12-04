@@ -1,0 +1,204 @@
+import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { blockingPolicyFailures, evaluatePlanPolicies } from "./plan";
+
+function serverPlan(
+  overrides: { healthPath?: string; basicAuth?: boolean; access?: boolean } = {},
+) {
+  return DeployPlanSchema.parse({
+    schemaVersion: 1,
+    createdAt: "2026-10-11T12:00:00.000Z",
+    updatedAt: "2026-10-11T12:00:00.000Z",
+    app: {
+      name: "shop-staging",
+      port: 3000,
+      healthPath: overrides.healthPath ?? "/health",
+      env: [],
+    },
+    environment: { name: "staging" },
+    target: {
+      provider: "hetzner",
+      mode: "vps-compose",
+      location: "nbg1",
+      serverType: "cx23",
+      backups: true,
+    },
+    services: [],
+    externalServices: [],
+    cost: {
+      monthly: { amount: 7.09, currency: "EUR" },
+      breakdown: [{ item: "server", monthly: { amount: 7.09, currency: "EUR" } }],
+      pricesIncludeVat: false,
+      source: "static",
+      asOf: "2026-06-15T00:00:00.000Z",
+    },
+    codeChanges: [],
+    infra: {},
+    dns: {
+      provider: "cloudflare",
+      domain: "staging.example.com",
+      zone: "example.com",
+      proxied: true,
+    },
+    cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
+    security: {
+      ...(overrides.basicAuth ? { basicAuth: { username: "preview" } } : {}),
+      ...(overrides.access
+        ? {
+            httpAllowedFrom: "edge",
+            cloudflareAccess: { allowedEmails: ["alice@example.com"] },
+          }
+        : {}),
+    },
+  });
+}
+
+function workersPlan(www = false) {
+  return DeployPlanSchema.parse({
+    schemaVersion: 1,
+    createdAt: "2026-10-11T12:00:00.000Z",
+    updatedAt: "2026-10-11T12:00:00.000Z",
+    app: { name: "docs-staging", port: 3000, healthPath: "/health", env: [] },
+    environment: { name: "staging" },
+    target: {
+      provider: "cloudflare-workers",
+      mode: "workers-assets",
+      worker: "docs-staging",
+      render: "static",
+      notFound: "single-page-application",
+      workersDev: false,
+      previewUrls: false,
+      site: { tool: "none", outputDir: "public" },
+    },
+    services: [],
+    externalServices: [],
+    cost: {
+      monthly: { amount: 0, currency: "USD" },
+      breakdown: [],
+      pricesIncludeVat: false,
+      source: "static",
+      asOf: "2026-06-15T00:00:00.000Z",
+    },
+    codeChanges: [],
+    infra: {},
+    dns: {
+      provider: "cloudflare",
+      domain: "staging.example.com",
+      zone: "example.com",
+      proxied: true,
+      www,
+    },
+    cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
+    security: {
+      cloudflareAccess: { allowedEmails: ["alice@example.com"] },
+    },
+  });
+}
+
+describe("environment protection SecOps policies (055)", () => {
+  it("passes basic-auth-root-health-path and emits non-blocking webhook/OAuth callback warning", () => {
+    const plan = serverPlan({ basicAuth: true });
+    const results = evaluatePlanPolicies(
+      { planned_values: { root_module: { resources: [] } } },
+      plan,
+    );
+    const rootHealth = results.find((r) => r.policyId === "basic-auth-root-health-path");
+    const callbackWarn = results.find((r) => r.policyId === "environment-protection-callbacks");
+
+    expect(results.some((r) => r.policyId === "basic-auth-hash-format")).toBe(false);
+    expect(rootHealth?.passed).toBe(true);
+    expect(callbackWarn?.severity).toBe("low");
+    expect(callbackWarn?.passed).toBe(false);
+    expect(callbackWarn?.message).toContain("webhooks");
+    expect(callbackWarn?.message).toContain("OAuth callbacks");
+    expect(blockingPolicyFailures(results)).toEqual([]);
+  });
+
+  it("warns (medium, non-blocking) when Basic Auth is enabled with healthPath '/'", () => {
+    const plan = serverPlan({ basicAuth: true, healthPath: "/" });
+    const results = evaluatePlanPolicies(
+      { planned_values: { root_module: { resources: [] } } },
+      plan,
+    );
+    const rootHealth = results.find((r) => r.policyId === "basic-auth-root-health-path");
+    expect(rootHealth?.passed).toBe(false);
+    expect(rootHealth?.severity).toBe("medium");
+    expect(blockingPolicyFailures(results)).toEqual([]);
+  });
+
+  it("blocks when security.cloudflareAccess is enabled but Terraform plan omits Access resources", () => {
+    const plan = workersPlan(true);
+    const missing = evaluatePlanPolicies(
+      { planned_values: { root_module: { resources: [] } } },
+      plan,
+    );
+    expect(blockingPolicyFailures(missing).map((f) => f.policyId)).toContain(
+      "cloudflare-access-applied",
+    );
+
+    const partialPlanJson = {
+      planned_values: {
+        root_module: {
+          child_modules: [
+            {
+              address: "module.access",
+              resources: [
+                {
+                  address: "module.access.cloudflare_zero_trust_access_policy.app[0]",
+                  mode: "managed",
+                  type: "cloudflare_zero_trust_access_policy",
+                  name: "app",
+                  values: { decision: "allow" },
+                },
+                {
+                  address: "module.access.cloudflare_zero_trust_access_application.app[0]",
+                  mode: "managed",
+                  type: "cloudflare_zero_trust_access_application",
+                  name: "app",
+                  values: {
+                    type: "self_hosted",
+                    domain: "staging.example.com",
+                    destinations: [
+                      { type: "public", uri: "staging.example.com" },
+                      { type: "public", uri: "www.staging.example.com" },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const ok = evaluatePlanPolicies(partialPlanJson, plan);
+    expect(ok.find((r) => r.policyId === "cloudflare-access-applied")?.passed).toBe(true);
+    expect(blockingPolicyFailures(ok)).toEqual([]);
+
+    // During a Cloudflare account move while B's zone is pending, shadow-plans sets
+    // `access_applications = false` so only the Access policy is planned.
+    const heldBackPlanJson = {
+      variables: { access_applications: { value: false } },
+      planned_values: {
+        root_module: {
+          child_modules: [
+            {
+              address: "module.access",
+              resources: [
+                {
+                  address: "module.access.cloudflare_zero_trust_access_policy.app[0]",
+                  mode: "managed",
+                  type: "cloudflare_zero_trust_access_policy",
+                  name: "app",
+                  values: { decision: "allow" },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const heldBack = evaluatePlanPolicies(heldBackPlanJson, plan);
+    expect(heldBack.find((r) => r.policyId === "cloudflare-access-applied")?.passed).toBe(true);
+    expect(blockingPolicyFailures(heldBack)).toEqual([]);
+  });
+});

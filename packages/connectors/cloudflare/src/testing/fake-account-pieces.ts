@@ -259,8 +259,9 @@ function accessItems(
 function createAccessApp(ctx: PieceContext, body: unknown): FakeReply {
   const sent = body as Record<string, unknown> & { name?: unknown; domain?: unknown };
   const domain = String(sent.domain ?? "").toLowerCase();
+  const host = domain.split("/")[0] ?? domain;
   const zone = ctx.zones
-    .filter((z) => inZone(domain, z.name))
+    .filter((z) => inZone(host, z.name))
     .sort((a, b) => b.name.length - a.name.length)[0];
   if (zone?.status !== "active") {
     return refuse(400, 12130, "access.api.error.invalid_request: domain does not belong to zone");

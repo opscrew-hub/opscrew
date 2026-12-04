@@ -57,6 +57,16 @@ import {
 } from "./openlitespeed";
 
 export {
+  BASIC_AUTH_ENTRY_ERE,
+  BASIC_AUTH_FILE,
+  type BasicAuthSite,
+  basicAuthContainerPath,
+  basicAuthShellCheck,
+  basicAuthShellRender,
+  basicAuthSiteFor,
+  basicAuthSnippet,
+} from "./basic-auth";
+export {
   type LocalhostSite,
   localhostHostname,
   localhostTlsUpload,
@@ -99,7 +109,7 @@ export function appDir(plan: DeployPlan): string {
  * A deploy replaces the server's edge only with a larger one, or with the other proxy. Change it
  * with every change of the edge's Compose file; a test fails until it is changed.
  */
-export const EDGE_VERSION = 2026110401;
+export const EDGE_VERSION = 2026120401;
 
 /** The key of {@link EDGE_VERSION} in the edge's Compose file (a Compose extension field). */
 export const EDGE_VERSION_KEY = "x-opscrew-edge-version";

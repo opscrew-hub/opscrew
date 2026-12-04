@@ -262,6 +262,10 @@ async function desiredFingerprints(
     if (token !== undefined) deps.redactor.addLiteral(token, "tunnel_token");
     values[PORTAINER_STACK_VARIABLES.tunnelToken] = token;
   }
+  if (plan.security.basicAuth !== undefined && generated?.basicAuth !== undefined) {
+    deps.redactor.addLiteral(generated.basicAuth, "basic-auth");
+    values[PORTAINER_STACK_VARIABLES.basicAuth] = generated.basicAuth;
+  }
   const remoteApp = asRemote(key, stackOf("app")?.envFingerprints, envKeys);
   const app: Record<string, string> = {};
   for (const name of envKeys) {

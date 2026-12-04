@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose syntax, not JavaScript templates.
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
+import type { BasicAuthSite } from "../edge/basic-auth";
 import { httpsPortSuffix, LOCALHOST_TLS } from "../edge/localhost";
 import type { SharedOriginHeader } from "../edge/origin-token";
 import { IMAGES } from "../pins";
@@ -154,6 +155,11 @@ export interface CaddySite {
         healthPath: string;
       }
     | undefined;
+  /**
+   * Opt-in HTTP Basic Auth (055): bcrypt hash checked on every path except `healthPath`
+   * (and `PORTAINER_VERSION_PATH` when `versionDir` is set).
+   */
+  basicAuth?: BasicAuthSite | undefined;
   /**
    * Assign a random `kamal-rollout` cookie when the visitor has none, so `kamal-proxy` canary
    * percentage splits apply to real traffic with per-visitor stickiness (058).
@@ -407,6 +413,7 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       ? []
       : ["\t\tlb_try_duration 30s", "\t\tlb_try_interval 250ms"]),
   ];
+  const basicAuthLines = site.basicAuth === undefined ? [] : [`\timport ${site.basicAuth.file}`];
   const rolloutSecure = hsts || site.local !== undefined ? "; Secure" : "";
   const rolloutCookie =
     site.rolloutCookie === true
@@ -417,6 +424,7 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       : [];
   lines.push(
     ...(sharedHeader === undefined ? [] : [`\timport ${sharedHeader.file}`]),
+    ...basicAuthLines,
     ...(site.versionDir === undefined
       ? []
       : [
@@ -432,7 +440,8 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       : [`\treverse_proxy ${targets} {`, ...proxy, "\t}"]),
     ...header,
     ...rolloutCookie,
-    // The same headers on the responses Caddy writes itself, such as a 502 while the app is down.
+    // The same headers on the responses Caddy writes itself, such as a 502 while the app is down
+    // or a 401 challenge from `basic_auth` (Caddy keeps `WWW-Authenticate` on the error response).
     "\thandle_errors {",
     ...header.map((line) => `\t${line}`),
     '\t\trespond "{err.status_code} {err.status_text}" {err.status_code}',

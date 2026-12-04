@@ -154,6 +154,22 @@ export async function provisionCloudflareWorkers(
     push,
   });
 
+  const sharedInput = { app: plan.app.name, command, phase: "provision" as const };
+  const needsAccessFirst = shared.main?.desired.access !== undefined;
+  let preShared: Awaited<ReturnType<typeof applySharedCloudflare>> | undefined;
+  if (needsAccessFirst) {
+    // Cloudflare Access needs the account's Zero Trust organization and one-time PIN IdP before
+    // rendering and planning the infrastructure root module.
+    preShared = await applySharedCloudflare(deps, shared, {
+      ...sharedInput,
+      planOnly: options.planOnly === true,
+    });
+    if (options.planOnly && preShared.infrastructureWaits) {
+      await writePlanIfChanged(deps, plan);
+      return { ...preShared.fields, applied: false, outputs: {} };
+    }
+  }
+
   // 2. The generated files. Applying a saved plan keeps the infrastructure code the --plan-only
   // run wrote, which that plan was made from.
   const ctx = {
@@ -164,6 +180,9 @@ export async function provisionCloudflareWorkers(
       // A Worker has no SSH deploy: its files never use the deploy key.
       deployPublicKey: "",
       cloudflare,
+      ...(preShared?.oneTimePinId !== undefined
+        ? { own: { oneTimePinIdentityProviderId: preShared.oneTimePinId } }
+        : {}),
     })),
     ...(await builder(deps.paths, plan)),
   };
@@ -194,11 +213,11 @@ export async function provisionCloudflareWorkers(
     ...(approvePlanHash !== undefined ? { approvePlanHash } : {}),
     ...(options.planOnly ? { planOnly: true } : {}),
   });
-  const sharedInput = { app: plan.app.name, command, phase: "provision" as const };
   if (!commits) {
     // The Cloudflare plan is shown with its hash too; it is approved next to the IaC plan's. So is
     // the uptime Worker's.
-    const shown = await applySharedCloudflare(deps, shared, { ...sharedInput, planOnly: true });
+    const shown =
+      preShared ?? (await applySharedCloudflare(deps, shared, { ...sharedInput, planOnly: true }));
     const uptimePlanHash = await provisionUptime(deps, input.uptime, {
       command,
       phase: "provision",
@@ -213,19 +232,23 @@ export async function provisionCloudflareWorkers(
       outputs: {},
     };
   }
-  const approvals: PlanApproval[] = iac.approval ? [approvalEntry(iac.approval)] : [];
+  const approvals: PlanApproval[] = [
+    ...(preShared?.approvals.map(approvalEntry) ?? []),
+    ...(iac.approval ? [approvalEntry(iac.approval)] : []),
+  ];
   const record = deploymentRecord(deps, {
     plan,
     url: `https://${plan.dns.domain}`,
     iac,
     approvals,
   });
-  plan = record(false);
+  plan = record(preShared?.applied === true);
   await writePlanIfChanged(deps, plan);
 
   // 4. The Cloudflare plans: the zone the app leaves, then the shared rules and the minimum TLS.
-  const applied = await applySharedCloudflare(deps, shared, { ...sharedInput, planOnly: false });
-  if (applied.approvals.length > 0) {
+  const applied =
+    preShared ?? (await applySharedCloudflare(deps, shared, { ...sharedInput, planOnly: false }));
+  if (preShared === undefined && applied.approvals.length > 0) {
     approvals.push(...applied.approvals.map(approvalEntry));
     plan = record(applied.applied);
     await writePlanIfChanged(deps, plan);

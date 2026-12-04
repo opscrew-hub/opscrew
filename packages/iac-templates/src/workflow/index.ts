@@ -19,6 +19,10 @@ import { enabledServices, initStepsFor, standbyStart } from "../catalog";
 import {
   additionsPath,
   appDir,
+  BASIC_AUTH_FILE,
+  basicAuthShellCheck,
+  basicAuthShellRender,
+  basicAuthSiteFor,
   EDGE_DIR,
   edgeProxy,
   type LocalhostSite,
@@ -625,6 +629,32 @@ function originTokenUpload(plan: DeployPlan, dir: string, on: On): string[] {
     `    if [ "$origin_count" -lt 1 ] || [ "$origin_count" -gt 2 ]; then echo "${missing}"; exit 1; fi`,
     `    ${render} | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/${file}.new`)}`,
     "    unset _tok origin_pattern origin_count",
+  ];
+}
+
+/** Shown when the HTTP Basic Auth deploy secret is missing or malformed. */
+function basicAuthMissing(plan: DeployPlan): string {
+  return `::error::The deploy secret ${deploySecretName(plan, DEPLOY_SECRETS.basicAuth)} must hold <username>:<bcrypt-hash> for HTTP Basic Auth. Run \\\`${provisionCommand(plan)}\\\` again to set it, then deploy again.`;
+}
+
+/**
+ * The upload's lines for opt-in HTTP Basic Auth (`security.basicAuth`, feature 055): validates
+ * `<username>:<bcrypt-hash>` from {@link DEPLOY_SECRETS}' `basicAuth` without printing any value,
+ * renders the proxy-specific snippet (`basic-auth.caddy` or `basic-auth.htpasswd`), and pipes it
+ * on stdin into `dir` (`/srv/edge/tls/<app>`, 0700, file 0600) as `basic-auth.<ext>.new`.
+ */
+function basicAuthUpload(plan: DeployPlan, dir: string, on: On): string[] {
+  const proxy = edgeProxy(plan);
+  const site = basicAuthSiteFor(plan, proxy);
+  if (site === undefined) return [];
+  const file = BASIC_AUTH_FILE[proxy];
+  const missing = basicAuthMissing(plan);
+  const render = basicAuthShellRender(proxy, site);
+  return [
+    `    IFS=: read -r _ba_user _ba_hash <<< "\${${DEPLOY_SECRETS.basicAuth}:-}"`,
+    `    ${basicAuthShellCheck(`echo "${missing}"; exit 1`)}`,
+    `    ${render} | ${on(`umask 077 && mkdir -p ${dir} && chmod 700 ${dir} && cat > ${dir}/${file}.new`)}`,
+    "    unset _ba_user _ba_hash",
   ];
 }
 
@@ -1302,6 +1332,9 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...(upload.edgeFiles.originToken === true
       ? originTokenUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
       : []),
+    ...(upload.edgeFiles.basicAuth === true
+      ? basicAuthUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
+      : []),
     ...snapshotUpload(plan, APP_SERVER, dir, OVER_SSH),
   ];
   return {
@@ -1948,9 +1981,14 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), '"$dir"', HERE).map(
       (line) => `    ${line}`,
     ),
-    ...(upload.edgeFiles.originTls || upload.edgeFiles.originToken === true ? [tls] : []),
+    ...(upload.edgeFiles.originTls ||
+    upload.edgeFiles.originToken === true ||
+    upload.edgeFiles.basicAuth === true
+      ? [tls]
+      : []),
     ...(upload.edgeFiles.originTls ? originTlsUpload(plan, '"$tls"', HERE) : []),
     ...(upload.edgeFiles.originToken === true ? originTokenUpload(plan, '"$tls"', HERE) : []),
+    ...(upload.edgeFiles.basicAuth === true ? basicAuthUpload(plan, '"$tls"', HERE) : []),
     ...snapshotUpload(plan, APP_SERVER, '"$dir"', HERE),
   ];
   return {
@@ -2076,6 +2114,7 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
     ...(snapshotOffsiteOf(plan) !== undefined ? [OFFSITE_ENV_SECRET] : []),
     ...(tunnel ? [] : [DEPLOY_SECRETS.originTls]),
     ...(usesSharedOriginHeader(plan) && !tunnel ? [DEPLOY_SECRETS.edgeOriginToken] : []),
+    ...(plan.security.basicAuth !== undefined ? [DEPLOY_SECRETS.basicAuth] : []),
     ...build,
   ];
 }
@@ -2192,6 +2231,7 @@ function renderVpsFiles(
     originTls: ctx.originTls !== undefined && !tunnelMode(plan),
     ...(usesSharedOriginHeader(plan) && !tunnelMode(plan) ? { originToken: true } : {}),
     additions: ctx.additions === true,
+    ...(plan.security.basicAuth !== undefined ? { basicAuth: true } : {}),
     certbot: hosts.length > 0 ? { hosts, email: ctx.acmeEmail } : undefined,
     localhost: ctx.localhost,
   };
@@ -2216,6 +2256,9 @@ function renderVpsFiles(
       ...(ctx.serverAgent === "on" ? agentUploadEnv(plan) : []),
       ...(edgeFiles.originToken === true
         ? [`    ${DEPLOY_SECRETS.edgeOriginToken}: ${secret(plan, DEPLOY_SECRETS.edgeOriginToken)}`]
+        : []),
+      ...(edgeFiles.basicAuth === true
+        ? [`    ${DEPLOY_SECRETS.basicAuth}: ${secret(plan, DEPLOY_SECRETS.basicAuth)}`]
         : []),
     ],
     envFiles,

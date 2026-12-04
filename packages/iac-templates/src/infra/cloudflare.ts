@@ -127,6 +127,7 @@ export function dnsModule(
   ipv6: string | undefined,
   ipv6Record?: string,
   ipv4Record?: string,
+  options: { dependsOnAccess?: boolean } = {},
 ): string[] {
   const previews = use === "previews";
   const optional = (name: string, value: string | undefined) =>
@@ -151,6 +152,15 @@ export function dnsModule(
       ["www", previews ? "false" : "var.www"],
       ["caa_issuers", previews ? "[]" : "var.caa_issuers"],
     ],
+    ...(options.dependsOnAccess === true
+      ? {
+          body: [
+            "  # Create Cloudflare Access before the DNS records, and remove it only after them,",
+            "  # so the site is never publicly reachable before Access is in front of it.",
+            "  depends_on = [module.access]",
+          ],
+        }
+      : {}),
   });
 }
 

@@ -4,8 +4,9 @@ import type { CloudflareWorkersDeployTarget, DeployPlan } from "@opscrew/plan-sc
 import { wrongTarget } from "../providers";
 import type { RenderContext, RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
-import { accountId, WWW_VARIABLE, zoneTfvars, zoneVariables } from "./cloudflare";
+import { accessArguments, accountId, WWW_VARIABLE, zoneTfvars, zoneVariables } from "./cloudflare";
 import {
+  APP_NAME_VARIABLE,
   besideInfraDir,
   CLOUDFLARE_PROVIDER,
   CLOUDFLARE_PROVIDER_BLOCK,
@@ -17,6 +18,7 @@ import {
   variablesTf,
   versionsTf,
 } from "./hcl";
+import { ACCESS_HOLD_VARIABLES } from "./tunnel";
 
 const GITHUB_OWNER_VARIABLE: VariableSpec = {
   name: "github_owner",
@@ -52,6 +54,7 @@ function workerHost(
   target: CloudflareWorkersDeployTarget,
   ctx: RenderContext,
   shell: boolean,
+  withAccess = false,
 ): SiteHost {
   return {
     name: "worker",
@@ -79,6 +82,15 @@ function workerHost(
         ["preview_urls", "var.preview_urls"],
         ["custom_domains", shell ? "false" : "var.custom_domains"],
       ],
+      ...(withAccess
+        ? {
+            body: [
+              "  # Create Access before the Worker's custom domains, and remove it only after them,",
+              "  # so the site is never reachable without Cloudflare Access in front of it.",
+              "  depends_on = [module.access]",
+            ],
+          }
+        : {}),
     }),
     variables: [
       {
@@ -241,6 +253,79 @@ function movingWorker(plan: DeployPlan): CloudflareWorkersDeployTarget {
  *
  * `undefined` for a plan on another target.
  */
+/**
+ * `module "access"` (`cloudflare-access`) for a Cloudflare-hosted Worker with
+ * `security.cloudflareAccess` (feature 055): puts a one-time PIN Access policy and self-hosted
+ * application in front of the Worker's custom domains (`domain`, and `www.<domain>` when on).
+ */
+function workerAccessHost(plan: DeployPlan, ctx: RenderContext): SiteHost {
+  const access = plan.security.cloudflareAccess;
+  const pin = ctx.cloudflare?.oneTimePinIdentityProviderId;
+  if (pin === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Cloudflare Access for this environment needs the account's one-time PIN login method, and OpsCrew does not know its id yet.",
+      {
+        hint: "Run `opscrew provision` again: it sets up the Cloudflare Zero Trust organization and one-time PIN login before rendering the infrastructure.",
+      },
+    );
+  }
+  const healthPath =
+    plan.app.healthPath.startsWith("/") && plan.app.healthPath !== "/"
+      ? plan.app.healthPath
+      : undefined;
+  return {
+    name: "access",
+    source: "cloudflare-access",
+    module: moduleBlock({
+      comment: [
+        "# Cloudflare Access in front of the Worker's custom domains (security.cloudflareAccess).",
+      ],
+      name: "access",
+      source: "cloudflare-access",
+      args: accessArguments([
+        ["app_hostnames", 'var.www ? [var.domain, "www.${var.domain}"] : [var.domain]'],
+        ["app_allowed_emails", "var.app_allowed_emails"],
+        ...(healthPath === undefined
+          ? []
+          : ([["app_health_path", "var.app_health_path"]] as [string, string][])),
+        ["one_time_pin_identity_provider_id", "var.one_time_pin_identity_provider_id"],
+      ]),
+    }),
+    variables: [
+      APP_NAME_VARIABLE,
+      {
+        name: "app_allowed_emails",
+        type: "list(string)",
+        description: "Email addresses Cloudflare Access lets through to the site.",
+      },
+      ...(healthPath === undefined
+        ? []
+        : [
+            {
+              name: "app_health_path",
+              type: "string",
+              description:
+                "Exact health-check path bypassed in Cloudflare Access for uptime checks.",
+            },
+          ]),
+      {
+        name: "one_time_pin_identity_provider_id",
+        type: "string",
+        description: "Id of the account's one-time PIN login method for Cloudflare Access.",
+      },
+      ACCESS_HOLD_VARIABLES[0] as VariableSpec,
+    ],
+    tfvars: {
+      app_name: plan.app.name,
+      app_allowed_emails: access?.allowedEmails ?? [],
+      ...(healthPath === undefined ? {} : { app_health_path: healthPath }),
+      one_time_pin_identity_provider_id: pin,
+      access_applications: true,
+    },
+  };
+}
+
 export function siteRootModule(plan: DeployPlan, ctx: RenderContext): RootFiles | undefined {
   const { target } = plan;
   if (ctx.siteMove === true) {
@@ -251,8 +336,10 @@ export function siteRootModule(plan: DeployPlan, ctx: RenderContext): RootFiles 
     ]);
   }
   if (target.provider === "cloudflare-workers") {
-    const worker = workerHost(target, ctx, false);
-    return siteRoot(plan, ctx, [worker], worker);
+    const withAccess = plan.security.cloudflareAccess !== undefined;
+    const worker = workerHost(target, ctx, false, withAccess);
+    const hosts = withAccess ? [worker, workerAccessHost(plan, ctx)] : [worker];
+    return siteRoot(plan, ctx, hosts, worker);
   }
   if (target.provider === "github-pages") {
     const records = pagesHost(plan, ctx, false);

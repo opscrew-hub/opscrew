@@ -105,6 +105,47 @@ export const ScalingSchema = z.strictObject({
 });
 export type Scaling = z.output<typeof ScalingSchema>;
 
+/** Safe HTTP Basic Auth username: 1–64 letters, digits, `.`, `_` or `-` (no colon/whitespace). */
+export const BASIC_AUTH_USERNAME_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+
+/** Safe HTTP Basic Auth realm text: printable ASCII without quotes, backslashes or newlines. */
+export const BASIC_AUTH_REALM_PATTERN = /^[A-Za-z0-9 ._()-]{1,64}$/;
+
+/**
+ * Opt-in HTTP Basic Auth (`security.basicAuth`, feature 055): rendered across Caddy, nginx and
+ * OpenLiteSpeed with the app's health check route left open so deploy and uptime probes pass.
+ * Only `username` and `realm` are stored in `plan.yaml`; the bcrypt password hash lives solely
+ * in OpsCrew's deploy secret (`OPSCREW_BASIC_AUTH`) / Portainer stack env var and is never
+ * committed to git (Constitution IV).
+ */
+export const BasicAuthSchema = z.strictObject({
+  /** Login username (1–64 letters, digits, `.`, `_` or `-`). */
+  username: z.string().regex(BASIC_AUTH_USERNAME_PATTERN, {
+    message: 'must be 1–64 letters, digits, ".", "_" or "-"',
+  }),
+  /** Realm prompt shown by browsers (default `"Restricted"`). */
+  realm: z
+    .string()
+    .regex(BASIC_AUTH_REALM_PATTERN, {
+      message: 'must be 1–64 letters, digits, spaces, ".", "_", "(", ")" or "-"',
+    })
+    .default("Restricted"),
+});
+export type BasicAuthSettings = z.output<typeof BasicAuthSchema>;
+
+/**
+ * Opt-in Cloudflare Access (`security.cloudflareAccess`, feature 055): protects a Cloudflare-hosted
+ * site (Workers) or a Cloudflare-proxied environment behind Cloudflare Zero Trust one-time PIN
+ * login for the listed email addresses.
+ */
+export const CloudflareAccessSchema = z.strictObject({
+  /** Email addresses Cloudflare Access lets through after a one-time PIN login. */
+  allowedEmails: z
+    .array(z.email())
+    .min(1, { message: "must list at least one email address for Cloudflare Access" }),
+});
+export type CloudflareAccessSettings = z.output<typeof CloudflareAccessSchema>;
+
 /** True when `plan` opts into canary percentage rollouts (`scaling.canary.enabled: true`, 058). */
 export function canaryEnabled(plan: { readonly scaling?: Scaling | undefined }): boolean {
   return plan.scaling?.canary?.enabled === true;
@@ -2671,6 +2712,10 @@ const DeployPlanFieldsSchema = z.strictObject({
         .optional(),
       wafCustomRules: z.boolean().default(true),
       imageScan: z.boolean().default(true),
+      /** Opt-in HTTP Basic Auth rendered on OpsCrew's reverse proxy (055). */
+      basicAuth: BasicAuthSchema.optional(),
+      /** Opt-in Cloudflare Access (one-time PIN) in front of the environment (055). */
+      cloudflareAccess: CloudflareAccessSchema.optional(),
     })
     .prefault({}),
   /** The private network of the app's servers and the user's devices; absent until one is added. */
@@ -2916,7 +2961,130 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkCicd(plan, ctx);
   checkDatabaseRollback(plan, ctx);
   checkSnapshots(plan, ctx);
+  checkEnvironmentProtection(plan, ctx);
 });
+
+const SAFE_PROTECTION_HEALTH_PATH = /^\/[A-Za-z0-9._~/-]*$/;
+
+/**
+ * Environment protection rules (`security.basicAuth` and `security.cloudflareAccess`, feature 055):
+ * - HTTP Basic Auth runs on OpsCrew's reverse proxy (Caddy, nginx or OpenLiteSpeed), so it is
+ *   refused on targets without one (Cloudflare hosting, GitHub Pages, shared hosting, managed clouds).
+ * - Cloudflare Access sits at Cloudflare's edge, so it requires a Cloudflare-hosted site (Workers)
+ *   or a domain served through Cloudflare's proxy or tunnel; on proxied servers it refuses
+ *   `security.httpAllowedFrom: "any"` (direct origin bypass), and on Workers it refuses
+ *   `workersDev: true` or `previewUrls: true` (unprotected workers.dev bypass).
+ * - When either protection is enabled, `app.healthPath` must match `^/[A-Za-z0-9._~/-]*$` so no
+ *   wildcard, query string, or config metacharacter can widen the health-route exemption.
+ */
+function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const { target, dns, security } = plan;
+  const hasOpscrewEdge =
+    isCloudTarget(target) ||
+    target.provider === "own" ||
+    target.provider === "localhost" ||
+    target.provider === "portainer";
+  if (
+    (security.basicAuth !== undefined || security.cloudflareAccess !== undefined) &&
+    !SAFE_PROTECTION_HEALTH_PATH.test(plan.app.healthPath)
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["app", "healthPath"],
+      message:
+        "must match ^/[A-Za-z0-9._~/-]*$ when HTTP Basic Auth or Cloudflare Access is enabled (no wildcards, query strings, semicolons, or braces that could widen or inject into the health-route exemption)",
+    });
+  }
+  if (security.basicAuth !== undefined && !hasOpscrewEdge) {
+    const instead =
+      target.provider === "cloudflare-workers"
+        ? "use security.cloudflareAccess instead to protect a Cloudflare-hosted site"
+        : "remove security.basicAuth or deploy on a server target";
+    ctx.addIssue({
+      code: "custom",
+      path: ["security", "basicAuth"],
+      message: `is supported only on targets behind OpsCrew's reverse proxy (Caddy, nginx or OpenLiteSpeed), not "${target.provider}"; ${instead}`,
+    });
+  }
+  if (security.cloudflareAccess !== undefined) {
+    if (target.provider === "github-pages") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message:
+          'is refused with GitHub Pages: GitHub Pages is DNS-only, so Cloudflare\'s proxy never sees its traffic; use Cloudflare hosting ("cloudflare-workers") for Cloudflare Access, or remove security.cloudflareAccess',
+      });
+      return;
+    }
+    if (target.provider === "portainer") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message:
+          "is not supported on Portainer targets (OpsCrew does not provision Cloudflare Access for Portainer app hostnames); use security.basicAuth instead or remove security.cloudflareAccess",
+      });
+      return;
+    }
+    if (isHostingTarget(target)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message:
+          "is not supported on shared hosting targets (OpsCrew does not provision Cloudflare Access for shared hosting app hostnames); remove security.cloudflareAccess",
+      });
+      return;
+    }
+    if (isManagedCloudTarget(target)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message: `is not supported on "${target.provider}" managed cloud targets (OpsCrew does not provision Cloudflare Access for managed cloud app hostnames); remove security.cloudflareAccess`,
+      });
+      return;
+    }
+    if (target.provider === "cloudflare-workers") {
+      if (target.workersDev) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["target", "workersDev"],
+          message:
+            "must be false when security.cloudflareAccess is enabled: the workers.dev URL bypasses Cloudflare Access on your custom domain",
+        });
+      }
+      if (target.previewUrls) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["target", "previewUrls"],
+          message:
+            "must be false when security.cloudflareAccess is enabled: version preview URLs bypass Cloudflare Access on your custom domain",
+        });
+      }
+      return;
+    }
+    const usesServerTunnel = target.provider === "own" && target.access === "tunnel";
+    const proxiedOnCloudflare =
+      dns.provider === "cloudflare" &&
+      dns.edge === undefined &&
+      (dns.proxied || usesServerTunnel || plan.environment?.previews !== undefined);
+    if (!proxiedOnCloudflare) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "cloudflareAccess"],
+        message:
+          'requires a Cloudflare-hosted site ("cloudflare-workers") or a domain served through Cloudflare\'s proxy or tunnel (dns.provider "cloudflare" with dns.proxied true); enable Cloudflare proxying or use security.basicAuth instead',
+      });
+      return;
+    }
+    if (!usesServerTunnel && hasOpscrewEdge && security.httpAllowedFrom === "any") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security", "httpAllowedFrom"],
+        message:
+          'must be "edge" (or use a Cloudflare Tunnel) when security.cloudflareAccess is enabled on a server target: "any" allows direct requests to the server IP that bypass Cloudflare Access',
+      });
+    }
+  }
+}
 
 const DEFAULT_CICD_REGISTRY = {
   "github-actions": "ghcr",
@@ -3564,6 +3732,10 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
         plan.security.httpAllowedFrom ?? (plan.dns.proxied ? ("edge" as const) : ("any" as const)),
       wafCustomRules: plan.security.wafCustomRules,
       imageScan: plan.security.imageScan,
+      ...(plan.security.basicAuth === undefined ? {} : { basicAuth: plan.security.basicAuth }),
+      ...(plan.security.cloudflareAccess === undefined
+        ? {}
+        : { cloudflareAccess: plan.security.cloudflareAccess }),
     },
   };
 });

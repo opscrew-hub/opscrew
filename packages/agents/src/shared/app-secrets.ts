@@ -1,5 +1,11 @@
 import { isAbsolute, join } from "node:path";
-import { OpsCrewError, type Redactor, readTextIfExists, writeFileAtomic } from "@opscrew/core";
+import {
+  isBcryptHash,
+  OpsCrewError,
+  type Redactor,
+  readTextIfExists,
+  writeFileAtomic,
+} from "@opscrew/core";
 import { PREVIOUS_VALUES } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -74,6 +80,8 @@ export const GeneratedValuesSchema = z.object({
   postgresDataGenerations: z.record(z.string(), PostgresDataGenerationSchema).optional(),
   /** Shared origin-verification header token(s) for `shared-header` edges (Bunny.net, Gcore). */
   edgeOriginToken: EdgeOriginTokenSchema.optional().catch(undefined),
+  /** Opt-in HTTP Basic Auth htpasswd entry (`<username>:<bcrypt-hash>`, feature 055); never in git. */
+  basicAuth: z.string().min(1).optional(),
 });
 
 /**
@@ -142,6 +150,9 @@ export async function registerAppSecrets(
   const { current: edgeCurrent, previous: edgePrevious } = generated.edgeOriginToken ?? {};
   for (const token of [edgeCurrent, edgePrevious]) {
     if (token !== undefined) deps.redactor.addLiteral(token, "edge-origin-token");
+  }
+  if (generated.basicAuth !== undefined) {
+    deps.redactor.addLiteral(generated.basicAuth, "basic-auth");
   }
 }
 
@@ -256,4 +267,36 @@ export async function recordGeneratedEntries(
     for (const [name, value] of Object.entries(next)) if (value === undefined) delete next[name];
     return { ...values, [field]: next };
   });
+}
+
+/**
+ * Reads the locally stored HTTP Basic Auth htpasswd entry (`<username>:<bcrypt-hash>`) from
+ * `generated_values.json` when `plan.security.basicAuth` is enabled, verifies the username matches
+ * `plan.security.basicAuth.username` and the hash is valid bcrypt, and registers it with the
+ * redactor. Fails closed if the entry is missing or mismatched.
+ */
+export async function requireBasicAuthSecret(
+  deps: Pick<PhaseDeps, "paths" | "redactor">,
+  plan: Pick<DeployPlan, "security" | "environment" | "app">,
+): Promise<string | undefined> {
+  const auth = plan.security.basicAuth;
+  if (auth === undefined) return undefined;
+  const generated = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  const entry = generated?.basicAuth?.trim();
+  const colon = entry === undefined ? -1 : entry.indexOf(":");
+  const user = colon > 0 ? entry?.slice(0, colon) : undefined;
+  const hash = colon > 0 ? entry?.slice(colon + 1) : undefined;
+  const envName = plan.environment?.name ?? "prod";
+  if (entry === undefined || user !== auth.username || hash === undefined || !isBcryptHash(hash)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This environment enables HTTP Basic Auth for "${auth.username}", but its bcrypt hash is missing or does not match "${auth.username}" in OpsCrew's local secrets on this computer. Nothing was deployed without it.`,
+      {
+        hint: `Run \`opscrew env set ${envName} --basic-auth ${auth.username}\` to set the password on this computer (or restore OpsCrew's local secrets with \`opscrew secrets restore\`), then run \`opscrew provision\` again.`,
+      },
+    );
+  }
+  deps.redactor.addLiteral(hash, "basic-auth-hash");
+  deps.redactor.addLiteral(entry, "basic-auth");
+  return entry;
 }

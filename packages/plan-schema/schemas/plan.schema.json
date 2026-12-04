@@ -3048,6 +3048,38 @@
         "imageScan": {
           "default": true,
           "type": "boolean"
+        },
+        "basicAuth": {
+          "type": "object",
+          "properties": {
+            "username": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            },
+            "realm": {
+              "default": "Restricted",
+              "type": "string",
+              "pattern": "^[A-Za-z0-9 ._()-]{1,64}$"
+            }
+          },
+          "required": ["username"],
+          "additionalProperties": false
+        },
+        "cloudflareAccess": {
+          "type": "object",
+          "properties": {
+            "allowedEmails": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "email",
+                "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+              }
+            }
+          },
+          "required": ["allowedEmails"],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

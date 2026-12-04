@@ -374,7 +374,7 @@ exports[`snapshots > the OpenLiteSpeed edge 1`] = `
 # in /srv/edge only when its x-opscrew-edge-version is larger than the server's, or when its
 # x-opscrew-edge-proxy differs (the switch, while the server holds one OpsCrew app).
 name: opscrew-edge
-x-opscrew-edge-version: 2026110401
+x-opscrew-edge-version: 2026120401
 x-opscrew-edge-proxy: openlitespeed
 services:
   kamal-proxy:
@@ -426,8 +426,14 @@ services:
           cp /etc/opscrew/httpd_config.conf /usr/local/lsws/conf/httpd_config.conf
           cp /etc/opscrew/catchall.conf /usr/local/lsws/conf/catchall.conf
           cat /etc/opscrew/error.html > /var/www/opscrew/opscrew-error.html
-          rm -rf /usr/local/lsws/conf/sites
+          rm -rf /usr/local/lsws/conf/sites /usr/local/lsws/conf/auth
           cp -R /etc/opscrew/sites /usr/local/lsws/conf/sites
+          install -d -m 0750 -o root -g nogroup /usr/local/lsws/conf/auth
+          for _ba_src in /etc/opscrew/tls/*/basic-auth.htpasswd; do
+            [ -f "$$_ba_src" ] || continue
+            _ba_app="$$(basename "$$(dirname "$$_ba_src")")"
+            install -m 0640 -o root -g nogroup "$$_ba_src" "/usr/local/lsws/conf/auth/$$_ba_app.htpasswd"
+          done
           if [ ! -s /usr/local/lsws/conf/default.invalid.key ]; then
             openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=default.invalid -keyout /usr/local/lsws/conf/default.invalid.key -out /usr/local/lsws/conf/default.invalid.pem 2> /dev/null
           fi
@@ -437,6 +443,14 @@ services:
           done
           if [ -n "$$missing" ]; then
             echo "OpenLiteSpeed refused the configuration: these certificate files are missing or empty:$$missing" >&2
+            return 2
+          fi
+          missing_auth=''
+          for f in $$(awk '$$1 == "location" && $$2 ~ /^\\/usr\\/local\\/lsws\\/conf\\/auth\\// { print $$2 }' /usr/local/lsws/conf/sites/*.vhconf 2> /dev/null); do
+            if [ ! -s "$$f" ]; then missing_auth="$$missing_auth $$f"; fi
+          done
+          if [ -n "$$missing_auth" ]; then
+            echo "OpenLiteSpeed refused the configuration: these Basic Auth files are missing or empty:$$missing_auth" >&2
             return 2
           fi
           out="$$(/usr/local/lsws/bin/openlitespeed -t 2>&1)"
@@ -484,7 +498,7 @@ services:
       start_period: 30s
       start_interval: 1s
     labels:
-      dev.opscrew.openlitespeed-conf-sha256: 6b2ee45014a394f071d7f9667633e1dc8c4e49c97810a1d1e14b35801f374fbb
+      dev.opscrew.openlitespeed-conf-sha256: 773bc2053fe4c710a728bb3e336a586fb7e0f4ae945fc0d1cdf5e52d4ec010f4
     depends_on:
       - kamal-proxy
     security_opt: *a1
@@ -683,8 +697,14 @@ configs:
         cp /etc/opscrew/httpd_config.conf /usr/local/lsws/conf/httpd_config.conf
         cp /etc/opscrew/catchall.conf /usr/local/lsws/conf/catchall.conf
         cat /etc/opscrew/error.html > /var/www/opscrew/opscrew-error.html
-        rm -rf /usr/local/lsws/conf/sites
+        rm -rf /usr/local/lsws/conf/sites /usr/local/lsws/conf/auth
         cp -R /etc/opscrew/sites /usr/local/lsws/conf/sites
+        install -d -m 0750 -o root -g nogroup /usr/local/lsws/conf/auth
+        for _ba_src in /etc/opscrew/tls/*/basic-auth.htpasswd; do
+          [ -f "$$_ba_src" ] || continue
+          _ba_app="$$(basename "$$(dirname "$$_ba_src")")"
+          install -m 0640 -o root -g nogroup "$$_ba_src" "/usr/local/lsws/conf/auth/$$_ba_app.htpasswd"
+        done
         if [ ! -s /usr/local/lsws/conf/default.invalid.key ]; then
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=default.invalid -keyout /usr/local/lsws/conf/default.invalid.key -out /usr/local/lsws/conf/default.invalid.pem 2> /dev/null
         fi
@@ -694,6 +714,14 @@ configs:
         done
         if [ -n "$$missing" ]; then
           echo "OpenLiteSpeed refused the configuration: these certificate files are missing or empty:$$missing" >&2
+          return 2
+        fi
+        missing_auth=''
+        for f in $$(awk '$$1 == "location" && $$2 ~ /^\\/usr\\/local\\/lsws\\/conf\\/auth\\// { print $$2 }' /usr/local/lsws/conf/sites/*.vhconf 2> /dev/null); do
+          if [ ! -s "$$f" ]; then missing_auth="$$missing_auth $$f"; fi
+        done
+        if [ -n "$$missing_auth" ]; then
+          echo "OpenLiteSpeed refused the configuration: these Basic Auth files are missing or empty:$$missing_auth" >&2
           return 2
         fi
         out="$$(/usr/local/lsws/bin/openlitespeed -t 2>&1)"
@@ -720,8 +748,14 @@ configs:
         cp /etc/opscrew/httpd_config.conf /usr/local/lsws/conf/httpd_config.conf
         cp /etc/opscrew/catchall.conf /usr/local/lsws/conf/catchall.conf
         cat /etc/opscrew/error.html > /var/www/opscrew/opscrew-error.html
-        rm -rf /usr/local/lsws/conf/sites
+        rm -rf /usr/local/lsws/conf/sites /usr/local/lsws/conf/auth
         cp -R /etc/opscrew/sites /usr/local/lsws/conf/sites
+        install -d -m 0750 -o root -g nogroup /usr/local/lsws/conf/auth
+        for _ba_src in /etc/opscrew/tls/*/basic-auth.htpasswd; do
+          [ -f "$$_ba_src" ] || continue
+          _ba_app="$$(basename "$$(dirname "$$_ba_src")")"
+          install -m 0640 -o root -g nogroup "$$_ba_src" "/usr/local/lsws/conf/auth/$$_ba_app.htpasswd"
+        done
         if [ ! -s /usr/local/lsws/conf/default.invalid.key ]; then
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=default.invalid -keyout /usr/local/lsws/conf/default.invalid.key -out /usr/local/lsws/conf/default.invalid.pem 2> /dev/null
         fi
@@ -731,6 +765,14 @@ configs:
         done
         if [ -n "$$missing" ]; then
           echo "OpenLiteSpeed refused the configuration: these certificate files are missing or empty:$$missing" >&2
+          return 2
+        fi
+        missing_auth=''
+        for f in $$(awk '$$1 == "location" && $$2 ~ /^\\/usr\\/local\\/lsws\\/conf\\/auth\\// { print $$2 }' /usr/local/lsws/conf/sites/*.vhconf 2> /dev/null); do
+          if [ ! -s "$$f" ]; then missing_auth="$$missing_auth $$f"; fi
+        done
+        if [ -n "$$missing_auth" ]; then
+          echo "OpenLiteSpeed refused the configuration: these Basic Auth files are missing or empty:$$missing_auth" >&2
           return 2
         fi
         out="$$(/usr/local/lsws/bin/openlitespeed -t 2>&1)"

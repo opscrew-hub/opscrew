@@ -1,11 +1,18 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { findExecutable, NodeCommandRunner, OpsCrewError } from "@opscrew/core";
+import {
+  findExecutable,
+  formatHtpasswdLine,
+  hashBasicAuthPassword,
+  NodeCommandRunner,
+  OpsCrewError,
+} from "@opscrew/core";
 import { DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FakeComputer, localPlan } from "../localhost/__fixtures__/computer";
 import { runProvision } from "../provision";
+import { changeGenerated } from "../shared/app-secrets";
 import {
   createProject,
   createTestPhaseDeps,
@@ -104,5 +111,23 @@ describe.skipIf(!findExecutable("git"))("provision with the local runner", () =>
     expect((error as OpsCrewError).message).toContain("image: local-build");
     expect(s.handler.requests).toEqual([]);
     expect(s.computer.scripts).toEqual([]);
+  });
+
+  it("stores OPSCREW_BASIC_AUTH when security.basicAuth is enabled on the local runner (055)", async () => {
+    const base = onLocalRunner();
+    const withAuth = DeployPlanSchema.parse({
+      ...base,
+      security: { ...base.security, basicAuth: { username: "reviewer", realm: "Local" } },
+    });
+    const s = await project(withAuth);
+    const entry = formatHtpasswdLine(
+      "reviewer",
+      hashBasicAuthPassword("local-review-pass"),
+    ).trimEnd();
+    await changeGenerated(s.deps, (cur) => ({ ...cur, basicAuth: entry }));
+
+    const result = await s.run();
+    expect(result.localApplied).toBe(true);
+    expect(s.github.secrets.get("OPSCREW_BASIC_AUTH")).toBe(entry);
   });
 });
