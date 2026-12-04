@@ -293,7 +293,7 @@ export interface NginxSite {
    */
   upstream?: string | undefined;
   /**
-   * Opt-in HTTP Basic Auth (055): enforced at server level with `/etc/nginx/sites/<app>.htpasswd`,
+   * Opt-in HTTP Basic Auth (055): enforced at server level with `tls/<app>/basic-auth.htpasswd`,
    * leaving exact `location = <healthPath>` (and ACME challenges) unauthenticated.
    */
   basicAuth?: BasicAuthSite | undefined;

@@ -78,7 +78,8 @@ export async function setEnvironment(
       const entry = formatHtpasswdLine(username, passwordHash).trimEnd();
       deps.redactor.addLiteral(entry, "basic-auth");
       basicAuthEntry = entry;
-      nextBasic = { username, ...(realm === undefined ? {} : { realm }) };
+      const nextRealm = realm ?? prevBasic?.realm;
+      nextBasic = { username, ...(nextRealm === undefined ? {} : { realm: nextRealm }) };
     }
     const nextAccess =
       settings.cloudflareAccess === undefined ? prevAccess : settings.cloudflareAccess;
