@@ -52,6 +52,7 @@ import { AbsolutePathSchema } from "./facts";
 import { GameServerSchema, gameServerAgentOf } from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
+import { checkHealthCheck, HealthCheckSchema } from "./health-check";
 import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
@@ -2572,14 +2573,19 @@ const DeployPlanFieldsSchema = z.strictObject({
     key: AppKeySchema.optional(),
     /**
      * Container port. Design sets it from what analyze detects; a later design keeps yours and
-     * names what analyze found.
+     * names what analyze found. Omitted for an app without a web process (`app.healthCheck`).
      */
-    port: PortSchema,
+    port: PortSchema.optional(),
     /**
-     * The health route. Design sets it from what analyze detects; a later design keeps yours and
-     * names what analyze found.
+     * The health route (defaults to `/health` when `port` is set). Design sets it from what
+     * analyze detects; a later design keeps yours and names what analyze found.
      */
-    healthPath: UrlPathSchema.default("/health"),
+    healthPath: UrlPathSchema.optional(),
+    /**
+     * Health check for an app without a web process (`process` or `command`, 068); mutually
+     * exclusive with `port` and `healthPath`.
+     */
+    healthCheck: HealthCheckSchema.optional(),
     buildContext: RepoPathSchema.default("."),
     dockerfile: RepoPathSchema.default("Dockerfile"),
     /**
@@ -3024,6 +3030,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   if (isServerlessTarget(plan.target)) checkServerlessTarget(plan.target, plan, ctx);
   if (isHostingTarget(plan.target)) checkHostingTarget(plan, ctx);
   checkHome(plan, ctx);
+  checkHealthCheck(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {
     checkPreviews(environment, environment.previews, plan, ctx);
@@ -3817,8 +3824,20 @@ export const DeployPlanSchema = DeployPlanObjectSchema.transform((plan) => {
   const { provider, workflowPath, registry, ...cicd } = plan.cicd;
   const key = plan.app.key;
   const environment = plan.environment?.name;
+  const app = (() => {
+    if (plan.app.port === undefined || plan.app.healthPath !== undefined) return plan.app;
+    const { name, key: appKey, port, healthPath: _hp, ...rest } = plan.app;
+    return {
+      name,
+      ...(appKey === undefined ? {} : { key: appKey }),
+      port,
+      healthPath: "/health",
+      ...rest,
+    };
+  })();
   return {
     ...plan,
+    app,
     target: withTargetDefaults(plan.target),
     ...(plan.servers === undefined
       ? {}

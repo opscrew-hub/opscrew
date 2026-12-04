@@ -24,6 +24,40 @@
           "type": "string",
           "pattern": "^\\/\\S*$"
         },
+        "healthCheck": {
+          "description": "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "process",
+                  "description": "Checks that the app container keeps running without restarting."
+                }
+              },
+              "required": ["kind"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "command",
+                  "description": "Runs a command inside the app container to decide whether it is healthy."
+                },
+                "command": {
+                  "type": "string",
+                  "pattern": "^[^\\r\\n\\0]*\\S[^\\r\\n\\0]*$",
+                  "description": "One-line command run inside the app container (exit 0 is healthy); never put a secret in it."
+                }
+              },
+              "required": ["kind", "command"],
+              "additionalProperties": false
+            }
+          ]
+        },
         "buildContext": {
           "description": "The folder the image is built from, relative to the repository.",
           "type": "string",
