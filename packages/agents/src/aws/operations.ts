@@ -247,6 +247,7 @@ export async function runAwsDrift(
     workers: awsWorkers(plan),
     ...(options.endpointUrl === undefined ? {} : { endpointUrl: options.endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
+    ...(target.compute === "ec2-compose" ? { sshAllowedCidrs: plan.security.sshAllowedCidrs } : {}),
   });
 
   const driftedFiles: string[] = [];

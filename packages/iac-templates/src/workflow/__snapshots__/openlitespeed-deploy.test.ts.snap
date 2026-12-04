@@ -231,8 +231,14 @@ exports[`the deploy on the OpenLiteSpeed edge > matches the snapshots of the fir
   fi
   cp edge/tls/pull.pem "$EDGE_DIR"/tls/shop/pull.pem.new
   for f in origin.pem origin.key pull.pem; do
-    if [ -f "$EDGE_DIR"/tls/shop/$f ]; then mv -f "$EDGE_DIR"/tls/shop/$f "$EDGE_DIR"/tls/shop/$f.previous; else rm -f "$EDGE_DIR"/tls/shop/$f.previous; fi
-    mv -f "$EDGE_DIR"/tls/shop/$f.new "$EDGE_DIR"/tls/shop/$f
+    if [ -f "$EDGE_DIR"/tls/shop/$f.new ]; then
+      if [ -f "$EDGE_DIR"/tls/shop/$f ]; then mv -f "$EDGE_DIR"/tls/shop/$f "$EDGE_DIR"/tls/shop/$f.previous; else rm -f "$EDGE_DIR"/tls/shop/$f.previous; fi
+      mv -f "$EDGE_DIR"/tls/shop/$f.new "$EDGE_DIR"/tls/shop/$f
+    elif [ -f "$EDGE_DIR"/tls/shop/$f ]; then
+      (umask 077; cp "$EDGE_DIR"/tls/shop/$f "$EDGE_DIR"/tls/shop/$f.previous)
+    else
+      rm -f "$EDGE_DIR"/tls/shop/$f.previous
+    fi
   done
   edge run --rm --no-deps -T --user 0:0 --cap-add CHOWN --entrypoint chown certbot "$(id -u):$(id -g)" /etc/letsencrypt /var/www/acme /var/www/reload < /dev/null
   rm -f .site.previous .additions.previous

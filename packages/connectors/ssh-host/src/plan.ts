@@ -69,6 +69,7 @@ import {
   UFW_WEB_COMMENT,
   WEB_RULES,
 } from "./constants";
+import { buildCopyControlStep, copyControlInstalledFor } from "./copy-control";
 import { dnsUpdaterStep, dnsUpdaterTeardownStep, dnsUpdaterUndoStep } from "./dns-updater";
 import {
   type AppRecord,
@@ -1994,6 +1995,17 @@ function allBlocked(desired: DesiredHost): HostStep[] {
           ),
         ]
       : []),
+    ...(desired.copyControl !== undefined
+      ? [
+          step(
+            "copy-control",
+            `Install copy-control command and forced key for "${desired.app}"`,
+            "blocked",
+            {},
+            reason,
+          ),
+        ]
+      : []),
   ];
   if (desired.runner !== undefined) {
     steps.push(step("github-runner", "Install the GitHub Actions runner", "blocked", {}, reason));
@@ -2148,6 +2160,8 @@ export function planHost(
     const users = webPortUsers(f, projects);
     if (users.length > 0) found.push(findings.portsInUse(users));
   }
+  const copyControl = buildCopyControlStep(d.app, d.copyControl, ctx.facts);
+  found.push(...copyControl.findings);
   const steps = [
     packageRepairStep(f),
     dockerStep(ctx),
@@ -2167,6 +2181,7 @@ export function planHost(
     updaterStep(ctx, command),
     drillsStep(ctx),
     buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
+    copyControl.step,
     ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
     tunnelStep(ctx),
     portainerStep(ctx),
@@ -2295,6 +2310,17 @@ function secondAppBlocked(desired: DesiredHost): HostStep[] {
           ),
         ]
       : []),
+    ...(desired.copyControl !== undefined
+      ? [
+          step(
+            "copy-control",
+            `Install copy-control command and forced key for "${desired.app}"`,
+            "blocked",
+            {},
+            reason,
+          ),
+        ]
+      : []),
     ...(desired.runner !== undefined
       ? [step("github-runner", "Install the GitHub Actions runner", "blocked", {}, reason)]
       : []),
@@ -2416,6 +2442,8 @@ function secondAppPlan(
   const keys = [d.deploy.publicKey, ...(previous === undefined ? [] : [previous])];
   const recorded = recordedKeys(own);
   const runner = runnerStep(f, d.app, d.runner, "login");
+  const copyControl = buildCopyControlStep(d.app, d.copyControl, f, [first.app]);
+  found.push(...copyControl.findings);
   const steps = [
     secondAppKeyStep(f, d.app, first.app, keys, [...keys, ...recorded]),
     runAsLogin(appDirsStep(ctx)),
@@ -2425,6 +2453,7 @@ function secondAppPlan(
       previousDeployKey: previous,
     }),
     drillsFor(f.drills, d.app, d.drills, { image }),
+    copyControl.step,
     runner === undefined ? undefined : ownedRunner(ctx, runner, d.repositoryUrl),
   ].filter((item): item is HostStep => item !== undefined);
   return setup(steps, found);
@@ -2659,6 +2688,17 @@ export function planTeardown(
   // The app's address updater, and its script and units with the last instance.
   const updater = dnsUpdaterTeardownStep(f, app);
   if (updater !== undefined) steps.push(updater);
+  // The app's copy-control key, and its shared script when no other copy-control key remains.
+  const copyCtrl = copyControlInstalledFor(f, app);
+  if (copyCtrl.hasKeyForApp || (last && copyCtrl.hasScript)) {
+    steps.push(
+      step("copy-control", `Remove copy-control command and key for "${app}"`, "change", {
+        app,
+        remove: true,
+        removeScript: !copyCtrl.hasOtherAppKey,
+      }),
+    );
+  }
   // The app's uptime reports, and their script and units with the last one.
   const report = uptimeReportTeardownStep(f, app);
   if (report !== undefined) steps.push(report);

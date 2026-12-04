@@ -91,6 +91,7 @@ import {
   UFW_WEB_COMMENT,
   WEB_RULES,
 } from "./constants";
+import { COPY_CONTROL_KEY_LINE_RE, copyControlStepScripts } from "./copy-control";
 import {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_PRIVATE_STATE_DIR,
@@ -552,7 +553,7 @@ function deployKeyScripts(step: HostStep): StepScripts {
       USER_NAME: p.user,
       KEYS_B64: base64(keys),
       KEYS_SHA256: sha256Hex(keys),
-      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}`,
+      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}`,
     },
     helpers: `user_home() { getent passwd "$USER_NAME" | cut -d: -f6; }`,
     verify: `  getent passwd "$USER_NAME" >/dev/null 2>&1 || return 1
@@ -641,7 +642,7 @@ function appKeyScripts(step: HostStep): StepScripts {
       COUNT: keys.length,
       DROP: p.drop,
       OTHERS_SHA256: p.others,
-      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}`,
+      KEEP_RE: `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}`,
     },
     helpers: APP_KEY_HELPERS,
     verify: `  k=$(keys_file)
@@ -5191,6 +5192,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return giteaStepScripts(step);
     case "game-agent":
       return gameAgentStepScripts(step);
+    case "copy-control":
+      return copyControlStepScripts(step);
     case "canary-rollout":
       return canaryRolloutStepScripts(step);
   }

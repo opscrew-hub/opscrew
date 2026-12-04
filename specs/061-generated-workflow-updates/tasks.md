@@ -69,7 +69,7 @@
 
 ## Wave 3
 
-- [ ] T6105 The write path classifies, stamps and records
+- [x] T6105 The write path classifies, stamps and records
   - **Owns:** `packages/agents/src/shared/files.ts`, a new `packages/agents/src/shared/line-diff.ts`,
     `packages/agents/src/provision/publish.ts`, `packages/agents/src/git-platform` publish code
     where it writes the commit audit entry, `packages/agents/src/drift/run.ts` and their tests.
@@ -82,7 +82,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents`.
   - **Effort:** xhigh.
 
-- [ ] T6106 The managed-cloud workflows join the write path
+- [x] T6106 The managed-cloud workflows join the write path
   - **Owns:** `packages/agents/src/{aws,azure,gcp}/provision.ts`,
     `packages/providers/{aws,azure,gcp}/src/**` (their workflow renderers, definitions and tests), a
     new `packages/agents/src/providers/pins.test.ts`.
@@ -96,7 +96,7 @@
 
 ## Wave 4
 
-- [ ] T6107 Verify and drift check what runs
+- [x] T6107 Verify and drift check what runs
   - **Owns:** `packages/agents/src/shared/workflow-digest.ts` (moved from
     `provision/postgres-rebuild-workflow.ts`, whose callers it updates), `packages/agents/src/verify/**`,
     `packages/agents/src/drift/**` and their tests.
@@ -106,7 +106,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents`.
   - **Effort:** high.
 
-- [ ] T6108 `opscrew workflows check`
+- [x] T6108 `opscrew workflows check`
   - **Owns:** `packages/agents/src/workflows/**`, `packages/cli/src/commands/workflows.ts`, its
     registration, `packages/iac-templates/src/markers/affected.ts` and their tests.
   - **Depends:** T6105.
@@ -118,7 +118,7 @@
 
 ## Wave 5
 
-- [ ] T6109 (lead) Docs and release steps
+- [x] T6109 (lead) Docs and release steps
   - **Owns:** `docs/guide/workflow-updates.md`, `docs/guide/index.md`, `docs/releasing.md`,
     `docs/e2e-coverage.md`.
   - **Accept:** FR-6109: the marker, the states, the check, the repair; when to bump a revision;

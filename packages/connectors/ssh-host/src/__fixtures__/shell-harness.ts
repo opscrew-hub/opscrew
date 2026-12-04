@@ -45,6 +45,7 @@ const MOVED = [
   "/usr/local/sbin/opscrew-dns-updater",
   "/var/lib/opscrew-uptime-report",
   "/usr/local/lib/opscrew",
+  "/usr/local/sbin/opscrew-copy-control",
 ];
 
 const SCRIPT_PATH = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";

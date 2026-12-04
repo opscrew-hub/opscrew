@@ -336,6 +336,7 @@ describe("the deploy job", () => {
       HOST: "${{ secrets.OPSCREW_EU_STAGING_HOST }}",
       OPSCREW_APP_ENV: "${{ secrets.OPSCREW_EU_STAGING_APP_ENV }}",
       OPSCREW_SERVICE_DB_ENV: "${{ secrets.OPSCREW_EU_STAGING_SERVICE_DB_ENV }}",
+      MODE: "${{ inputs.rollback && 'rollback' || 'deploy' }}",
     });
     // The script reads the step's variables, whose names stay today's.
     expect(upload.run).toContain('"${OPSCREW_APP_ENV:-}"');
@@ -937,9 +938,11 @@ describe("the deploy job on a self-hosted runner", { timeout: 180_000 }, () => {
 
   it("pipes the same switch and rollback scripts to the local sh, with the same arguments", () => {
     const github = staged("github");
-    expect(runOf(server, "start")).toContain(`sh -s -- "$IMAGE" "$MODE" <<'REMOTE'`);
+    expect(runOf(server, "start")).toContain(
+      `sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"`,
+    );
     expect(runOf(github, "start")).toContain(
-      `"deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" <<'REMOTE'`,
+      `"deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"`,
     );
     expect(heredoc(runOf(server, "start"))).toBe(heredoc(runOf(github, "start")));
     expect(heredoc(runOf(server, ROLLBACK))).toBe(heredoc(runOf(github, ROLLBACK)));
@@ -965,11 +968,13 @@ describe("the deploy job on a self-hosted runner", { timeout: 180_000 }, () => {
       .filter((line) => /OPSCREW_(APPS|EDGE)_DIR/.test(line))
       .map((line) => line.trim());
     expect(named).toEqual([...roots, ...roots, ...roots]);
-    // The local runner's scripts start with them, and take its folders from its environment.
-    for (const step of ["start", ROLLBACK]) {
-      const lines = heredoc(runOf(local, step)).split("\n");
-      expect(lines.slice(0, 2).map((line) => line.trim())).toEqual(roots);
-    }
+    // The local runner's scripts start with them (after #!/bin/sh on the kept start script), and
+    // take its folders from its environment.
+    const startLines = heredoc(runOf(local, "start")).split("\n");
+    expect(startLines[0]?.trim()).toBe("#!/bin/sh");
+    expect(startLines.slice(1, 3).map((line) => line.trim())).toEqual(roots);
+    const rollbackLines = heredoc(runOf(local, ROLLBACK)).split("\n");
+    expect(rollbackLines.slice(0, 2).map((line) => line.trim())).toEqual(roots);
     expect(runOf(local, UPLOAD)).toContain('\ndir="$OPSCREW_APPS_DIR/shop-dev"\n');
     expect(stepOf(deploy(local), "health").env?.URL).toBe("https://shop.localhost:8443/api/health");
     expect(stepOf(deploy(server), "health").env?.URL).toBe(

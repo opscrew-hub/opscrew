@@ -8,6 +8,28 @@ which pin the same version. Follow these steps in order for every release.
 - `main` is green: `pnpm check` and `node plugin/validate.mjs` pass, and the last CI runs on `main`
   succeeded.
 - `node scripts/provider-fixture-smoke.mjs` passes: a provider package alone still adds a provider.
+- Core's template action pins match any merged Dependabot updates to
+  `.github/workflows/opscrew-template-pins.yml`: run
+  `node packages/iac-templates/scripts/update-pins.mjs --from-workflow` to copy newer pins (with
+  their version comments) into `packages/iac-templates/src/pins.ts`, keep any matching pins in
+  `packages/providers/{aws,azure,gcp}` in sync, and verify `pnpm turbo run test --filter=@opscrew/iac-templates --filter=@opscrew/agents`
+  passes (`pins-workflow.test.ts` and `providers/pins.test.ts`).
+- If any workflow, deploy-step, or check template changed since the last release (other than a pin
+  refresh), bump its integer revision in `TEMPLATE_REVISIONS`
+  (`packages/iac-templates/src/markers/index.ts`, or `workflowTemplate.revision` in a managed-cloud
+  provider package) and record the updated digest table with:
+
+  ```bash
+  pnpm --filter @opscrew/iac-templates exec vitest run src/markers/revisions.test.ts -u
+  ```
+
+  (or the provider package's `workflow-revision.test.ts -u` for AWS, Azure, or GCP). The guard test
+  fails whenever a template's pin-normalized `contentDigest` changes without a revision bump.
+- If the release fixes a security issue in a generated workflow template, add an entry to
+  `AFFECTED_REVISIONS` (`packages/iac-templates/src/markers/affected.ts`) with `{ id, template,
+  revisions, fixedIn, summary }` so `npx opscrew workflows check` flags affected copies offline, and
+  name the affected `template@revisions` range and fixed OpsCrew release in the GitHub repository
+  security advisory.
 - The provider catalogue matches the hosted dashboard. Compare `opscrew providers --json` from
   this build with the last release's (`npx -y opscrew@<last version> providers --json`). A new or
   removed `cloud-server` id, or a change in any provider's `capabilities`, ships only together

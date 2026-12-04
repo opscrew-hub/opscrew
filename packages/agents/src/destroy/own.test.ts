@@ -12,7 +12,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
-import { renderWorkflow, TOOLS } from "@opscrew/iac-templates";
+import { renderWorkflowFiles, TOOLS } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, withUptimeAccount } from "../check/uptime.fakes";
@@ -225,14 +225,16 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
       ...ownPlan(),
       snapshots: { schedule: { every: "daily", keep: 7 } },
     });
-    const workflow = renderWorkflow(plan, {
+    const workflowContent = renderWorkflowFiles(plan, {
       opscrewVersion: "0.0.0-test",
       github: { owner: "acme", repo: "shop" },
       deploySshPublicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly opscrew-test",
-    });
+    })
+      .map((file) => file.content)
+      .join("\n");
     // The deploy drops an earlier line of the app with the same end-anchored pattern.
     const anchored = `grep -v '${snapshotScheduleTag("shop")}$'`;
-    expect(workflow.content).toContain(anchored);
+    expect(workflowContent).toContain(anchored);
   });
 
   it("keeps the app's snapshots without --delete-data and says where they stay", async () => {

@@ -461,8 +461,42 @@ function checkStorageAndSecrets(
   return out;
 }
 
-/** Checks AWS security groups for publicly exposed DB/cache/SSH ports (`0.0.0.0/0` or `::/0`). */
-function checkSecurityGroups(resources: readonly PlannedResourceJson[]): PolicyResult[] {
+/**
+ * Whether an ingress rule open to the internet is the SSH the plan allows (#87): on an
+ * `ec2-compose` target only (deployed over SSH, as OpsCrew's servers are), TCP port 22 alone, and
+ * every open range it admits listed in the plan's `security.sshAllowedCidrs`.
+ */
+function sshOpenAsPlanned(
+  deployPlan: DeployPlan,
+  rule: { protocol: unknown; fromPort: unknown; toPort: unknown; openCidrs: readonly string[] },
+): boolean {
+  const { target } = deployPlan;
+  if (target.provider !== "aws" || target.compute !== "ec2-compose") return false;
+  if (rule.protocol !== "tcp" || rule.fromPort !== 22 || rule.toPort !== 22) return false;
+  const allowed = deployPlan.security?.sshAllowedCidrs ?? [];
+  return rule.openCidrs.every((cidr) => allowed.includes(cidr));
+}
+
+/** The passing result for SSH open as the plan allows, worded as servers' `ssh-not-public`. */
+function sshAsPlannedResult(address: string, openCidrs: readonly string[]): PolicyResult {
+  return policy(
+    "ssh-not-public",
+    "SSH is open only as planned",
+    "high",
+    true,
+    `${address}: SSH (port 22) is open to the internet as the plan allows; only key logins are accepted (${openCidrs.join(", ")}).`,
+    address,
+  );
+}
+
+/**
+ * Checks AWS security groups for publicly exposed DB/cache/SSH ports (`0.0.0.0/0` or `::/0`),
+ * except ec2-compose's SSH where the plan allows it ({@link sshOpenAsPlanned}).
+ */
+function checkSecurityGroups(
+  resources: readonly PlannedResourceJson[],
+  deployPlan: DeployPlan,
+): PolicyResult[] {
   const out: PolicyResult[] = [];
   const portHitsSensitive = (fromPort: number, toPort: number): number | undefined => {
     for (const p of SENSITIVE_DB_AND_SSH_PORTS) {
@@ -480,7 +514,16 @@ function checkSecurityGroups(resources: readonly PlannedResourceJson[]): PolicyR
         const fromPort = typeof rule.from_port === "number" ? rule.from_port : 0;
         const toPort = typeof rule.to_port === "number" ? rule.to_port : 65535;
         const exposed = rule.protocol === "-1" ? 5432 : portHitsSensitive(fromPort, toPort);
-        if (exposed !== undefined) {
+        const openCidrs = cidrs.filter((c) => OPEN_CIDRS.has(c));
+        const ssh = {
+          protocol: rule.protocol,
+          fromPort: rule.from_port,
+          toPort: rule.to_port,
+          openCidrs,
+        };
+        if (exposed !== undefined && sshOpenAsPlanned(deployPlan, ssh)) {
+          out.push(sshAsPlannedResult(r.address, openCidrs));
+        } else if (exposed !== undefined) {
           out.push(
             policy(
               "aws-sg-no-open-sensitive-ports",
@@ -509,7 +552,16 @@ function checkSecurityGroups(resources: readonly PlannedResourceJson[]): PolicyR
       const toPort = typeof r.values.to_port === "number" ? r.values.to_port : 65535;
       const proto = r.values.protocol ?? r.values.ip_protocol;
       const exposed = proto === "-1" ? 5432 : portHitsSensitive(fromPort, toPort);
-      if (exposed !== undefined) {
+      const openCidrs = cidrs.filter((c) => OPEN_CIDRS.has(c));
+      const ssh = {
+        protocol: proto,
+        fromPort: r.values.from_port,
+        toPort: r.values.to_port,
+        openCidrs,
+      };
+      if (exposed !== undefined && sshOpenAsPlanned(deployPlan, ssh)) {
+        out.push(sshAsPlannedResult(r.address, openCidrs));
+      } else if (exposed !== undefined) {
         out.push(
           policy(
             "aws-sg-no-open-sensitive-ports",
@@ -735,7 +787,7 @@ export function evaluateAwsPlanPolicies(planJson: unknown, deployPlan: DeployPla
     ...checkOidcTrust(resources),
     ...checkDatabases(resources, deployPlan),
     ...checkStorageAndSecrets(resources, configExprs, deployPlan),
-    ...checkSecurityGroups(resources),
+    ...checkSecurityGroups(resources, deployPlan),
     ...checkEcsAutoscale(resources, deployPlan),
   ];
 }
