@@ -9,7 +9,7 @@ import {
   removeEnvironment,
   setEnvironment,
 } from "@opscrew/agents";
-import { listText, OpsCrewError } from "@opscrew/core";
+import { hashBasicAuthPassword, listText, OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, DeployProviderSchema, readArtifact } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { type Command, Option } from "commander";
@@ -20,6 +20,7 @@ import { ON_HOSTING_INSTEAD, requireServer } from "../ui/hosting";
 import { chooseOption } from "../ui/options";
 import { printNextSteps, textTable } from "../ui/output";
 import { portainerInterviewOptions } from "../ui/portainer";
+import { cancelled } from "../ui/prompts";
 import { askQuestions } from "../ui/questions";
 import { confirmRemoval } from "../ui/removal";
 import { addHostKeyOption } from "./provision";
@@ -248,16 +249,50 @@ function settingLine(
   return `The ${name} environment is built and deployed on each push to ${plan.cicd.branch}.`;
 }
 
+/** Warning printed whenever HTTP Basic Auth or Cloudflare Access is turned on. */
+const PROTECTION_CALLBACK_WARNING =
+  "Warning: environment protection blocks unauthenticated automated callers (webhooks, OAuth callbacks, API and mobile clients) unless exempted or disabled.";
+
+/** Collects repeatable/comma-separated `--access-email` values. */
+function collectEmails(value: string, previous: string[]): string[] {
+  const parts = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return [...previous, ...parts];
+}
+
+/** Reads a single password line from `process.stdin` for `--basic-auth-stdin`. */
+async function readStdinPassword(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : (chunk as Buffer));
+  }
+  return Buffer.concat(chunks)
+    .toString("utf8")
+    .replace(/\r?\n$/, "");
+}
+
 /** The flags of `env set`. */
 interface SetFlags extends RunnerFlags {
   from?: string;
   branch?: string;
+  /** `--basic-auth <username>` to turn on HTTP Basic Auth, or `false` from `--no-basic-auth`. */
+  basicAuth?: string | false;
+  basicAuthStdin?: boolean;
+  realm?: string;
+  /** Repeatable `--access-email <email>` to turn on Cloudflare Access. */
+  accessEmail?: string[];
+  /** `false` from `--no-access` to remove Cloudflare Access. */
+  access?: boolean;
 }
 
 /**
  * `opscrew env set <name>`: how the environment gets new versions (`--from`, and `--branch`, the
- * branch it follows from main), and where its deploy job runs (`--runner`, with `--runner-host`
- * and `--build`), each written to its plan; its next provision shows and applies the change.
+ * branch it follows from main), where its deploy job runs (`--runner`, with `--runner-host` and
+ * `--build`), and opt-in environment password protection (`--basic-auth`, `--no-basic-auth`,
+ * `--access-email`, `--no-access`), each written to its plan; its next provision shows and applies
+ * the change.
  */
 async function set(ctx: CliContext, name: string, flags: SetFlags) {
   const given = flags.app === undefined ? "" : ` --app ${flags.app.trim()}`;
@@ -266,12 +301,38 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       hint: `For example \`opscrew env set ${name}${given} --runner host --runner-host <machine> --build runner\`.`,
     });
   }
-  if (flags.from === undefined && flags.branch === undefined && flags.runner === undefined) {
+  const hasBasicAuthUser = typeof flags.basicAuth === "string";
+  const clearsBasicAuth = flags.basicAuth === false;
+  const hasAccessEmails = (flags.accessEmail?.length ?? 0) > 0;
+  const clearsAccess = flags.access === false;
+  if (!hasBasicAuthUser && (flags.basicAuthStdin === true || flags.realm !== undefined)) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "Say what to change with --from, --branch or --runner.",
+      "--basic-auth-stdin and --realm go with --basic-auth.",
       {
-        hint: `For example \`opscrew env set ${name}${given} --from main\`, \`opscrew env set ${name}${given} --branch develop\` or \`opscrew env set ${name}${given} --runner github\`.`,
+        hint: `For example \`opscrew env set ${name}${given} --basic-auth preview\`.`,
+      },
+    );
+  }
+  if (hasAccessEmails && clearsAccess) {
+    throw new OpsCrewError("INVALID_INPUT", "--access-email and --no-access don't go together.", {
+      hint: `Use \`--access-email <email>\` to turn Cloudflare Access on, or \`--no-access\` to turn it off.`,
+    });
+  }
+  const hasAny =
+    flags.from !== undefined ||
+    flags.branch !== undefined ||
+    flags.runner !== undefined ||
+    hasBasicAuthUser ||
+    clearsBasicAuth ||
+    hasAccessEmails ||
+    clearsAccess;
+  if (!hasAny) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Say what to change with --from, --branch, --runner, --basic-auth, --no-basic-auth, --access-email or --no-access.",
+      {
+        hint: `For example \`opscrew env set ${name}${given} --from main\`, \`opscrew env set ${name}${given} --basic-auth preview\` or \`opscrew env set ${name}${given} --access-email alice@example.com\`.`,
       },
     );
   }
@@ -288,6 +349,63 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       );
     }
   }
+  let basicAuthSetting:
+    | { username: string; passwordHash: string; realm?: string }
+    | null
+    | undefined;
+  if (clearsBasicAuth) {
+    basicAuthSetting = null;
+  } else if (hasBasicAuthUser) {
+    const username = (flags.basicAuth as string).trim();
+    let password: string;
+    if (flags.basicAuthStdin === true) {
+      password = await readStdinPassword();
+    } else if (ctx.isInteractive) {
+      const prompts = promptsOf(ctx);
+      const rerun = `opscrew env set ${name}${given} --basic-auth ${username}`;
+      const answer = await prompts.password({
+        message: `HTTP Basic Auth password for ${username} on ${name} (min 12 chars; hashed locally with bcrypt, never committed)`,
+      });
+      if (prompts.isCancel(answer)) {
+        throw cancelled(`setting HTTP Basic Auth on ${name}`, rerun);
+      }
+      const confirm = await prompts.password({
+        message: `Confirm HTTP Basic Auth password for ${username} on ${name}`,
+      });
+      if (prompts.isCancel(confirm)) {
+        throw cancelled(`setting HTTP Basic Auth on ${name}`, rerun);
+      }
+      if (answer !== confirm) {
+        throw new OpsCrewError(
+          "INVALID_INPUT",
+          "The two HTTP Basic Auth passwords did not match. Nothing was changed.",
+          { hint: `Run \`${rerun}\` again.` },
+        );
+      }
+      password = answer;
+    } else {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        "Refusing to prompt for a password in a non-interactive shell; pass the password on stdin with --basic-auth-stdin (never as a command-line flag).",
+        {
+          hint: `For example: printf '%s\\n' "$PREVIEW_PASSWORD" | opscrew env set ${name}${given} --basic-auth ${username} --basic-auth-stdin`,
+        },
+      );
+    }
+    if (password.length > 0) deps.redactor.addLiteral(password, "basic-auth-password");
+    const passwordHash = hashBasicAuthPassword(password);
+    deps.redactor.addLiteral(passwordHash, "basic-auth-hash");
+    basicAuthSetting = {
+      username,
+      passwordHash,
+      ...(flags.realm === undefined ? {} : { realm: flags.realm.trim() }),
+    };
+  }
+  const cloudflareAccessSetting = clearsAccess
+    ? null
+    : hasAccessEmails
+      ? { allowedEmails: [...new Set(flags.accessEmail)] }
+      : undefined;
   const plan = await setEnvironment(deps, {
     ...(flags.from === undefined ? {} : { from: flags.from.trim() }),
     ...(flags.branch === undefined ? {} : { branch: flags.branch }),
@@ -300,6 +418,8 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
             ...(flags.build === undefined ? {} : { build: flags.build }),
           },
         }),
+    ...(basicAuthSetting === undefined ? {} : { basicAuth: basicAuthSetting }),
+    ...(cloudflareAccessSetting === undefined ? {} : { cloudflareAccess: cloudflareAccessSetting }),
   });
   const lines = [
     ...(flags.runner === undefined ? [] : [settingLine(name, plan, "runner", app.flag)]),
@@ -308,10 +428,28 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
       ? []
       : [settingLine(name, plan, "branch", app.flag)]),
     ...(flags.from === undefined ? [] : [settingLine(name, plan, "from", app.flag)]),
+    ...(hasBasicAuthUser
+      ? [
+          `HTTP Basic Auth is enabled on ${name} for "${plan.security.basicAuth?.username}" (username and realm stored in plan.yaml; bcrypt hash saved in OpsCrew's private secrets for OPSCREW_BASIC_AUTH, never committed to git; ${plan.app.healthPath} stays open for health probes).`,
+          PROTECTION_CALLBACK_WARNING,
+        ]
+      : []),
+    ...(clearsBasicAuth ? [`HTTP Basic Auth is removed from ${name}.`] : []),
+    ...(hasAccessEmails
+      ? [
+          `Cloudflare Access is enabled on ${name} for ${listText(plan.security.cloudflareAccess?.allowedEmails ?? [])} (one-time PIN login).`,
+          PROTECTION_CALLBACK_WARNING,
+        ]
+      : []),
+    ...(clearsAccess ? [`Cloudflare Access is removed from ${name}.`] : []),
   ];
   ctx.stdout(`${lines.join("\n")}\n`);
+  const nextScope =
+    hasBasicAuthUser || clearsBasicAuth || hasAccessEmails || clearsAccess
+      ? "its reverse proxy or Cloudflare Access configuration"
+      : "its deploy workflow";
   printNextSteps(ctx, [
-    `run \`opscrew provision${app.flag} --env ${name}\` to apply the change to its deploy workflow (it shows the change first).`,
+    `run \`opscrew provision${app.flag} --env ${name}\` to apply the change to ${nextScope} (it shows the change first).`,
   ]);
 }
 
@@ -413,7 +551,7 @@ export function register(program: Command, ctx: CliContext): void {
   const setting = env
     .command("set")
     .description(
-      "Change how an environment gets new versions, the branch it follows or where its deploy job runs; its next `opscrew provision --env <name>` applies the change",
+      "Change how an environment gets new versions, its branch, runner, or password protection (HTTP Basic Auth / Cloudflare Access); its next `opscrew provision --env <name>` applies the change",
     )
     .argument("<name>", "The environment")
     .option(
@@ -423,7 +561,24 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--branch <name>",
       "The branch whose pushes build and deploy it from main; one the repository has and no other environment follows",
-    );
+    )
+    .option(
+      "--basic-auth <username>",
+      "Protect the environment with HTTP Basic Auth (prompts for password and stores only a local bcrypt hash; health route stays open)",
+    )
+    .option(
+      "--basic-auth-stdin",
+      "With --basic-auth: read the password from stdin instead of prompting interactively",
+    )
+    .option("--realm <text>", 'With --basic-auth: browser realm label (default "Restricted")')
+    .option("--no-basic-auth", "Remove HTTP Basic Auth protection from this environment")
+    .option(
+      "--access-email <email>",
+      "Protect the environment with Cloudflare Access (one-time PIN) for these email addresses (repeatable or comma-separated)",
+      collectEmails,
+      [],
+    )
+    .option("--no-access", "Remove Cloudflare Access protection from this environment");
   addRunnerOptions(addAppOption(setting)).action((name: string, flags: SetFlags) =>
     set(ctx, name, flags),
   );

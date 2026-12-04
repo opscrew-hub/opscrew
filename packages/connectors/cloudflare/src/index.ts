@@ -1,4 +1,5 @@
 export {
+  type AccessApplicationInput,
   type AccountPermissionNeed,
   type CertificatePack,
   type CertificatePackQuota,

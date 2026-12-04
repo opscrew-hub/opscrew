@@ -65,7 +65,11 @@ import { engineErrorBlocks } from "../shared/tunnel-connections";
 import { neededScopes } from "./credentials";
 import { maskSensitivePlanJson, plannedImports } from "./plan-json";
 import type { SavedPlan } from "./types";
-import { tunnelTokenPermissions } from "./zero-trust";
+import {
+  accessTokenPermissions,
+  CLOUDFLARE_ACCESS_PERMISSIONS,
+  tunnelTokenPermissions,
+} from "./zero-trust";
 
 export interface PlanAndApplyOptions {
   engine: IacEngine;
@@ -352,7 +356,13 @@ function applyFailureHint(
     case "portainer":
       return cloudflareFailureHint(log, tunnelTokenPermissions(), command, tokenVar);
     case "cloudflare-workers": {
-      const permissions = [...CLOUDFLARE_TOKEN_PERMISSIONS, ...CLOUDFLARE_HOSTING_PERMISSIONS];
+      const permissions = [
+        ...CLOUDFLARE_TOKEN_PERMISSIONS,
+        ...CLOUDFLARE_HOSTING_PERMISSIONS,
+        ...(deployPlan.security.cloudflareAccess !== undefined
+          ? CLOUDFLARE_ACCESS_PERMISSIONS
+          : []),
+      ];
       return cloudflareFailureHint(log, permissions.join(", "), command, tokenVar);
     }
     case "github-pages":
@@ -372,7 +382,11 @@ function applyFailureHint(
   );
   if (refused.has("cloudflare") && !refused.has("provider")) {
     return cloudflareRefusedHint(
-      usesTunnel(deployPlan) ? tunnelTokenPermissions() : CLOUDFLARE_TOKEN_PERMISSIONS.join(", "),
+      usesTunnel(deployPlan)
+        ? tunnelTokenPermissions()
+        : deployPlan.security.cloudflareAccess !== undefined
+          ? accessTokenPermissions()
+          : CLOUDFLARE_TOKEN_PERMISSIONS.join(", "),
       command,
       tokenVar,
     );

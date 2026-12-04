@@ -235,6 +235,49 @@ applies safe private-range configuration automatically for these frameworks:
   loopback and RFC 1918/ULA private ranges by default; Next.js reads forwarded headers directly, so
   neither requires an automatic edit.
 
+## Environment password protection (HTTP Basic Auth)
+
+You can opt in to HTTP Basic Auth per environment on all three reverse proxies (**Caddy**,
+**nginx**, and **OpenLiteSpeed**), including preview environments and Portainer stacks:
+
+```bash
+npx opscrew env set staging --basic-auth reviewer
+npx opscrew provision --env staging
+```
+
+In scripts, pipe the password over stdin (`--basic-auth-stdin`) instead of passing it as a flag.
+OpsCrew generates a `$2b$` bcrypt hash locally on your computer and writes only the username and
+optional `realm` to `security.basicAuth` in the environment's `plan.yaml`. Neither the plaintext
+password nor the bcrypt hash enters git, logs, or audit entries — the `<username>:<bcrypt-hash>`
+entry stays in OpsCrew's private local secrets and is uploaded as the deploy secret
+`OPSCREW_BASIC_AUTH` (or set as the Portainer stack variable `OPSCREW_BASIC_AUTH`).
+
+How each proxy enforces it:
+
+- **Caddy:** imports a `0600` snippet at `/etc/caddy/tls/<app>/basic-auth.caddy` (written on the
+  server from `OPSCREW_BASIC_AUTH`, or into Caddy's tmpfs on Portainer) containing a `basic_auth`
+  directive with a named `not path` matcher that leaves `app.healthPath` (and
+  `/.well-known/opscrew-version` on Portainer) open.
+- **nginx:** writes a `0600` htpasswd file at `/srv/edge/tls/<app>/basic-auth.htpasswd` from
+  `OPSCREW_BASIC_AUTH`, enables `auth_basic` and `auth_basic_user_file` at the `server` block level
+  (so your `additions.nginx` locations inherit it too), and turns `auth_basic off` only for exact
+  `location = <healthPath>` and certbot's `/.well-known/acme-challenge/`.
+- **OpenLiteSpeed:** writes a `0600` htpasswd file at `/srv/edge/tls/<app>/basic-auth.htpasswd` from
+  `OPSCREW_BASIC_AUTH`; OpenLiteSpeed's root `check()` copies it into container-only
+  `/usr/local/lsws/conf/auth/<app>.htpasswd` (`0750`/`0640 root:nogroup`) so its `nobody` workers
+  can read it without exposing it world-readable, binds a `realm` and `userDB` to `context /`, and
+  adds an unauthenticated exact-match regex context for `app.healthPath`.
+
+HTTP Basic Auth's health-check exemption matches only the exact `app.healthPath`. (By contrast, if
+you use Cloudflare Access instead, its bypass application covers `app.healthPath` and every path
+under that prefix — see [Previews](previews.md#password-or-cloudflare-access-protection).)
+
+> **Webhooks and OAuth callbacks:** HTTP Basic Auth intercepts every unauthenticated request except
+> the health check route, which breaks payment/GitHub webhooks, OAuth callbacks, and unauthenticated
+> API or mobile clients. Keep it for preview, staging, or private environments, and remove it with
+> `npx opscrew env set <env> --no-basic-auth` followed by `npx opscrew provision --env <env>` when
+> automated callers need access.
+
 ## Known limits
 
 - **Portainer:** the stack's Caddy does not use your additions yet; provision warns when you have

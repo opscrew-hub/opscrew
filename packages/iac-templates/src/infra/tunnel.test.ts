@@ -116,6 +116,7 @@ describe("Access applications and their hostnames' records, held back on a pendi
       ["ssh", "service"],
       ["portainer", "portainer"],
       ["beszel", "beszel"],
+      ["app", "app"],
     ] as const) {
       expect(main).toContain(
         `resource "cloudflare_zero_trust_access_application" "${name}" {\n  count                     = local.${local} && var.applications ? 1 : 0\n`,
@@ -125,9 +126,15 @@ describe("Access applications and their hostnames' records, held back on a pendi
       );
     }
     expect(main).toContain(
+      'resource "cloudflare_zero_trust_access_application" "app_health" {\n  count                = local.app_health && var.applications ? 1 : 0\n',
+    );
+    expect(main).toContain(
+      'resource "cloudflare_zero_trust_access_policy" "app_health" {\n  count      = local.app_health ? 1 : 0\n',
+    );
+    expect(main).toContain(
       'resource "cloudflare_zero_trust_access_service_token" "ssh" {\n  count      = local.service ? 1 : 0\n',
     );
-    expect(main.match(/var\.applications/g)).toHaveLength(3);
+    expect(main.match(/var\.applications/g)).toHaveLength(5);
     expect(MODULE_FILES["cloudflare-access/variables.tf"]).toMatch(
       /variable "applications" \{\n {2}description = "[^"]+"\n {2}type {8}= bool\n {2}default {5}= true\n\}/,
     );

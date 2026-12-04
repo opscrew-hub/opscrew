@@ -18,6 +18,11 @@ export {
   generateAgeIdentity,
   isAgeRecipient,
 } from "./crypto/age";
+export {
+  formatHtpasswdLine,
+  hashBasicAuthPassword,
+  isBcryptHash,
+} from "./crypto/bcrypt";
 export * from "./crypto/x509";
 export * from "./env";
 export * from "./errors";

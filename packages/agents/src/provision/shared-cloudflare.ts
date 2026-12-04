@@ -144,7 +144,7 @@ export function previewZoneNames(plan: DeployPlan): string[] {
  * subdomain. A site on Cloudflare's hosting has rules of its own ({@link siteRulesDesired}).
  */
 export function sharedDesired(plan: DeployPlan, zone: string): SharedDesired {
-  if (plan.target.provider === "cloudflare-workers") return siteRulesDesired(plan);
+  if (plan.target.provider === "cloudflare-workers") return siteRulesDesired(plan, zone);
   const domain = plan.dns.domain;
   const hosts =
     plan.environment?.previews !== undefined
@@ -157,7 +157,8 @@ export function sharedDesired(plan: DeployPlan, zone: string): SharedDesired {
   const portainer = portainerCloudflare(plan);
   const block = plan.security.wafCustomRules && (portainer === undefined || portainer.appTunnel);
   const tls = !tunnelMode(plan) && portainer === undefined;
-  const access = usesTunnel(plan) || portainer?.webhook === true;
+  const appAccess = plan.security.cloudflareAccess !== undefined;
+  const access = usesTunnel(plan) || portainer?.webhook === true || appAccess;
   return {
     hostnames: {
       "opscrew-block-probes": block ? hosts : [],
@@ -167,7 +168,10 @@ export function sharedDesired(plan: DeployPlan, zone: string): SharedDesired {
       ? {
           access: {
             authDomain: zeroTrustAuthDomain(zone),
-            oneTimePin: portainerHostname(plan) !== undefined || beszelHostname(plan) !== undefined,
+            oneTimePin:
+              portainerHostname(plan) !== undefined ||
+              beszelHostname(plan) !== undefined ||
+              appAccess,
           },
         }
       : {}),

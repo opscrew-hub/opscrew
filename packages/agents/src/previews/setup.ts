@@ -23,6 +23,8 @@ import {
 } from "@opscrew/core";
 import {
   appDir,
+  basicAuthSiteFor,
+  basicAuthSnippet,
   DEPLOY_SECRETS,
   type PreviewEnvTemplates,
   previewRecipeDir,
@@ -48,6 +50,7 @@ import { serverForNetwork } from "../provision/servers";
 import type { ProvisionPhase } from "../provision/steps";
 import type { ProvisionServices } from "../provision/types";
 import { assembleAppEnv, dotenvLine } from "../shared/app-env";
+import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
 import { approveAndApplyHostPlan, type HostPlanOutcome } from "../shared/host-plan";
 import { appMemoryLimits } from "../shared/memory";
@@ -385,7 +388,15 @@ export async function applyPreviewsHostPlan(
   );
   // The certificate the Cloudflare plan of this run made or kept; a renewed one is a change too.
   const tls = await readOriginTlsValues(deps);
-  const digest = sha256Hex(`${input.env.values}${tls.ORIGIN_TLS_CERT ?? ""}`);
+  const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
+  const basicAuthSite = basicAuthSiteFor(plan, "caddy", plan.app.name);
+  const previewBasicAuth =
+    basicAuthEntry !== undefined && basicAuthSite !== undefined
+      ? basicAuthSnippet("caddy", basicAuthSite, basicAuthEntry)
+      : undefined;
+  const digest = sha256Hex(
+    `${input.env.values}${tls.ORIGIN_TLS_CERT ?? ""}${previewBasicAuth ?? ""}`,
+  );
   const kept = await readValidJson(valuesDigestFile(deps), ValuesDigestSchema);
   const { shared } = input;
   // The host's login on a shared server: as root on the user's own, as deploy on one OpsCrew made.
@@ -395,7 +406,12 @@ export async function applyPreviewsHostPlan(
     runAs: own ? "root" : "login",
     facts: server.facts,
     repository,
-    enable: { files, publicKey: input.key.publicKeyOpenSsh, valueNames: input.env.valueNames },
+    enable: {
+      files,
+      publicKey: input.key.publicKeyOpenSsh,
+      valueNames: input.env.valueNames,
+      ...(previewBasicAuth === undefined ? {} : { basicAuth: true }),
+    },
     secretsChanged: kept?.sha256 !== digest,
     ...(shared === undefined ? {} : { shares: shared.app }),
   });
@@ -433,6 +449,7 @@ export async function applyPreviewsHostPlan(
     secrets: async () => ({
       previewValues: input.env.values,
       previewTls: previewTlsOf(tls, input.command),
+      ...(previewBasicAuth === undefined ? {} : { previewBasicAuth }),
     }),
     applying: `Installing the previews' recipe on ${words}`,
   });

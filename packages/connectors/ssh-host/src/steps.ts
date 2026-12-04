@@ -4453,11 +4453,13 @@ rm -rf "$DIR" "$TLS_DIR"`,
     z.object({
       publicKey: BareKeySchema,
       valueNames: words(EnvNameSchema),
+      basicAuth: z.boolean().optional(),
       ...RewriteParams.shape,
     }),
   );
   const files = addonFiles(step, RECIPE_FILE_RULES);
   const paths = files.map(([path]) => path);
+  const hasBasicAuth = q.basicAuth === true;
   return scripts({
     name: "previews",
     params: {
@@ -4479,7 +4481,11 @@ rm -rf "$DIR" "$TLS_DIR"`,
   [ -d "$TLS_DIR" ] && [ ! -L "$TLS_DIR" ] || return 1
   [ -s "$TLS_DIR/origin.pem" ] && [ ! -L "$TLS_DIR/origin.pem" ] || return 1
   c="$TLS_DIR/origin.key"
-  [ -s "$c" ] && [ ! -L "$c" ] && [ "$(stat -c %a "$c")" = 600 ] || return 1
+  [ -s "$c" ] && [ ! -L "$c" ] && [ "$(stat -c %a "$c")" = 600 ] || return 1${
+    hasBasicAuth
+      ? `\n  ba="$TLS_DIR/basic-auth.caddy"\n  [ -s "$ba" ] && [ ! -L "$ba" ] && [ "$(stat -c %a "$ba")" = 600 ] || return 1`
+      : ""
+  }
   k=$(keys_file)
   [ -f "$k" ] && [ ! -L "$k" ] || return 1
   [ "$(grep -cE "$KEY_RE" "$k")" = 1 ] || return 1
@@ -4513,7 +4519,11 @@ esac
 case "$(printf '%s' "$key" | base64 -d 2>/dev/null)" in
   "-----BEGIN "*"PRIVATE KEY-----"*) ;;
   *) values=''; key=''; fail "The previews' certificate key did not arrive on standard input, so OpsCrew changed nothing." ;;
-esac
+esac${
+      hasBasicAuth
+        ? `\nba=''\nIFS= read -r ba || true\n[ -n "$ba" ] || { values=''; key=''; fail "The previews' HTTP Basic Auth snippet did not arrive on standard input, so OpsCrew changed nothing."; }`
+        : ""
+    }
 # The recipe's files, one line of base64 each in the order of $PATHS, none of them secret.
 if [ -L "$DIR" ]; then fail "$DIR is a symbolic link; OpsCrew does not follow it."; fi
 install -d -m 0750 "$DIR"
@@ -4540,7 +4550,11 @@ if [ -L "$TLS_DIR" ]; then fail "$TLS_DIR is a symbolic link; OpsCrew does not f
 install -d -m 0700 "$TLS_DIR"
 printf '%s' "$cert" | base64 -d | put "$TLS_DIR/origin.pem" 0644
 printf '%s' "$key" | base64 -d | put "$TLS_DIR/origin.key" 0600
-key=''
+key=''${
+      hasBasicAuth
+        ? `\nprintf '%s' "$ba" | base64 -d | put "$TLS_DIR/basic-auth.caddy" 0600\nba=''`
+        : `\nrm -f "$TLS_DIR/basic-auth.caddy"`
+    }
 # The preview key, which can run only the preview command; a line with its comment is replaced.
 if [ -L "$h/.ssh" ]; then fail "$h/.ssh is a symbolic link; OpsCrew does not follow it."; fi
 install -d -m 0700 "$h/.ssh"
@@ -4563,7 +4577,14 @@ fi`,
     failed:
       "The preview recipe, its certificate, its key or its cleanup is not on the server as planned.",
     rewrite: q.rewrite === true,
-    secrets: { names: ["previewValues", "previewTls"], required: true },
+    secrets: {
+      names: [
+        "previewValues",
+        "previewTls",
+        ...(hasBasicAuth ? (["previewBasicAuth"] as const) : []),
+      ],
+      required: true,
+    },
     payload: files.map(([, content]) => `${base64(content)}\n`).join(""),
     asDeploy: true,
     ...(p.runAs === "root" ? { preApply: applyScript("previews.cron", {}, "", CRON_INSTALL) } : {}),

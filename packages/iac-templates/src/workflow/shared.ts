@@ -53,6 +53,11 @@ export const DEPLOY_SECRETS = {
    * (current, and previous during rotation) written to `/srv/edge/tls/<app>/origin-token.<ext>`.
    */
   edgeOriginToken: "OPSCREW_EDGE_ORIGIN_TOKEN",
+  /**
+   * With opt-in HTTP Basic Auth (`security.basicAuth`, feature 055): `<username>:<bcrypt-hash>`
+   * written to `/srv/edge/tls/<app>/basic-auth.<ext>` (mode 0600, never committed to git).
+   */
+  basicAuth: "OPSCREW_BASIC_AUTH",
 } as const;
 
 /**

@@ -475,7 +475,11 @@ function mainTf(
   }
   if (zone !== undefined) {
     const { ipv4, ipv6 } = addressesOf(shape.live);
-    lines.push(...dnsModule(zone, ipv4, ipv6, ipv6Record(plan, shape.live)));
+    lines.push(
+      ...dnsModule(zone, ipv4, ipv6, ipv6Record(plan, shape.live), undefined, {
+        dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined,
+      }),
+    );
     lines.push(...adoptingImports(shape, ctx));
   }
   for (const entry of edgeRoots) {

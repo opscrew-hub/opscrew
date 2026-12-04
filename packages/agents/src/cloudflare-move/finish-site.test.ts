@@ -218,4 +218,97 @@ describe.skipIf(!findExecutable("git"))("adoptSite", () => {
     expect(secrets(w).OPSCREW_TUNNEL_SERVICE_TOKEN_ID).toBeUndefined();
     expect(w.leaks()).toBe(false);
   });
+
+  it("imports only the Access application (not a non-existent tunnel route) for a proxied server with kind app and a Portainer subdomain", async () => {
+    const w = await finishWorld("cloud", { step: "prepared" });
+    w.environment.plan = {
+      ...w.environment.plan,
+      dns: { ...w.environment.plan.dns, zone: ZONE, proxied: true, www: true },
+      portainer: {
+        enabled: true,
+        version: "2.27.3",
+        access: "subdomain",
+        hostname: `portainer.${ZONE}`,
+        allowedEmails: ["ops@example.com"],
+      },
+      security: {
+        ...w.environment.plan.security,
+        httpAllowedFrom: "edge",
+        cloudflareAccess: { allowedEmails: ["dev@example.com"] },
+      },
+    };
+    await w.seedShadow("main", ["module.server.hcloud_server.app"], OUTPUTS);
+    const domain = w.environment.plan.dns.domain as string;
+    w.engine.scenario.planJson = {
+      planned_values: {
+        root_module: {
+          child_modules: [
+            {
+              address: "module.access",
+              resources: [
+                {
+                  address: "module.access.cloudflare_zero_trust_access_policy.app[0]",
+                  mode: "managed",
+                  type: "cloudflare_zero_trust_access_policy",
+                  name: "app",
+                  values: { decision: "allow" },
+                },
+                {
+                  address: "module.access.cloudflare_zero_trust_access_application.app[0]",
+                  mode: "managed",
+                  type: "cloudflare_zero_trust_access_application",
+                  name: "app",
+                  values: {
+                    type: "self_hosted",
+                    domain,
+                    destinations: [
+                      { type: "public", uri: domain },
+                      { type: "public", uri: `www.${domain}` },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    w.fresh.accessApps.push(
+      { id: "b-app-access", name: "OpsCrew app (shop)", domain },
+      {
+        id: "b-app-health-access",
+        name: "OpsCrew app health (shop)",
+        domain: `${domain}${w.environment.plan.app.healthPath}`,
+      },
+      { id: "b-portainer-access", name: "OpsCrew Portainer (shop)", domain: `portainer.${ZONE}` },
+    );
+    const portainerRec = w.cloudflare.addRecord(w.bZone, {
+      type: "CNAME",
+      name: `portainer.${ZONE}`,
+      content: `${B_TUNNEL}.cfargotunnel.com`,
+      proxied: true,
+    });
+    // Even if a CNAME existed or not, `app` is NOT in tunnelMode (only Portainer uses a tunnel),
+    // so finish-site must import app[0] and app_health[0] WITHOUT importing module.tunnel.cloudflare_dns_record.route for domain/www!
+    expect(await adoptSite(w.session, w.environment)).toBeUndefined();
+    const imported = w.engine.imports.map(({ address, id }) => [address, id]);
+    expect(imported).toEqual([
+      [
+        "module.access.cloudflare_zero_trust_access_application.portainer[0]",
+        `accounts/${w.fresh.id}/b-portainer-access`,
+      ],
+      [
+        `module.tunnel.cloudflare_dns_record.route["portainer.${ZONE}"]`,
+        `${w.bZone.id}/${portainerRec.id}`,
+      ],
+      [
+        "module.access.cloudflare_zero_trust_access_application.app[0]",
+        `accounts/${w.fresh.id}/b-app-access`,
+      ],
+      [
+        "module.access.cloudflare_zero_trust_access_application.app_health[0]",
+        `accounts/${w.fresh.id}/b-app-health-access`,
+      ],
+    ]);
+  });
 });

@@ -74,6 +74,7 @@ import {
   stringOutput,
   writePlanIfChanged,
 } from "../shared";
+import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { gitClient } from "../shared/github";
 import { connectorFirst, tunnelChange } from "../shared/tunnel-connections";
 import { portainerAdditionsNote } from "./additions";
@@ -454,12 +455,14 @@ export function preparePortainerStacks(
     });
     const out: Record<string, string> = {};
     for (const key of stackKeys.app) out[key] = env.values.app[key] ?? "";
+    const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
     const opscrew: Record<string, string | undefined> = {
       [PORTAINER_STACK_VARIABLES.dbUser]: env.values.db?.user,
       [PORTAINER_STACK_VARIABLES.dbName]: env.values.db?.name,
       [PORTAINER_STACK_VARIABLES.tunnelToken]:
         target.web.mode === "tunnel" ? requiredOutput(deps, outputs, "tunnel_token") : undefined,
       [PORTAINER_STACK_VARIABLES.originTls]: origin.bundle,
+      [PORTAINER_STACK_VARIABLES.basicAuth]: basicAuthEntry,
     };
     // Each service's generated secrets (Postgres's password among them), as the stack's variables.
     for (const { service, secret, variable } of portainerSecretVariables(plan)) {

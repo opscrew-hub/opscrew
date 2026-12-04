@@ -123,6 +123,8 @@ function mainTf(
         "var.server_ipv6",
         // Behind OpsCrew's web filter the site is published on IPv4 only: no AAAA record.
         webFilterMode(plan) ? "false" : "var.server_ipv6 != null",
+        undefined,
+        { dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined },
       ),
     );
   }

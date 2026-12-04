@@ -134,4 +134,9 @@ export type {
   ProvisionServices,
   SavedPlan,
 } from "./types";
-export { CLOUDFLARE_TUNNEL_PERMISSIONS, tunnelTokenPermissions } from "./zero-trust";
+export {
+  accessTokenPermissions,
+  CLOUDFLARE_ACCESS_PERMISSIONS,
+  CLOUDFLARE_TUNNEL_PERMISSIONS,
+  tunnelTokenPermissions,
+} from "./zero-trust";

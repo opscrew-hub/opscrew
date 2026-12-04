@@ -429,8 +429,10 @@ export interface AccessItem {
 /** A self-hosted Access application to create in front of a public hostname. */
 export interface AccessApplicationInput {
   name: string;
-  /** The hostname it protects (`domain`, and its one public destination). */
+  /** The primary hostname it protects (`domain`, and default public destination). */
   domain: string;
+  /** Optional list of public destination hostnames (defaults to `[domain]` when omitted). */
+  destinations?: string[];
   /** Shown in the App Launcher. */
   appLauncherVisible: boolean;
   /** How long a login lasts, for example `24h`. */
@@ -2236,7 +2238,10 @@ export class CloudflareClient {
           name: app.name,
           type: "self_hosted",
           domain: app.domain,
-          destinations: [{ type: "public", uri: app.domain }],
+          destinations: (app.destinations !== undefined && app.destinations.length > 0
+            ? app.destinations
+            : [app.domain]
+          ).map((uri) => ({ type: "public", uri })),
           app_launcher_visible: app.appLauncherVisible,
           session_duration: app.sessionDuration,
           policies: app.policies,
