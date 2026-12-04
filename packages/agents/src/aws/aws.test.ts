@@ -539,10 +539,14 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       "CNAME _abc.shop.example.com _xyz.acm-validations.aws",
       "CNAME shop.example.com opscrew-shop-api-prod-123.eu-central-1.elb.amazonaws.com",
     ]);
-    // The infrastructure plan, then the Cloudflare records plan, each approved by its own hash.
-    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply", "cloudflare-apply"]);
-    expect(request.mock.calls[1]?.[0].planHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(request.mock.calls[1]?.[0].planHash).not.toBe(PLAN_HASH);
+    // The deploy workflow write, the infrastructure plan, then the Cloudflare records plan.
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual([
+      "repo-write",
+      "iac-apply",
+      "cloudflare-apply",
+    ]);
+    expect(request.mock.calls[2]?.[0].planHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(request.mock.calls[2]?.[0].planHash).not.toBe(PLAN_HASH);
 
     // Ensure secret value NEVER appears in audit log or rendered HCL!
     const allAudit = JSON.stringify(audit.entries);
@@ -643,7 +647,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
 
     expect(result.applied).toBe(false);
     expect(engine.applyCalls).toBe(0);
-    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["cloudflare-apply"]);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write", "cloudflare-apply"]);
     expect(cloudflare.records()).toEqual([
       "CNAME _abc.shop.example.com _xyz.acm-validations.aws",
       "CNAME shop.example.com lb-1.eu-central-1.elb.amazonaws.com",
@@ -670,7 +674,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
       secrets: [{ name: "APP_SECRET", value: "changed-aws" }],
     });
 
-    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write", "iac-apply"]);
     expect(engine.applyCalls).toBe(1);
     expect(result.writtenSecretNames).toEqual(["/opscrew/shop-api/prod/APP_SECRET"]);
     expect(connector.writeSecrets).toHaveBeenCalled();
@@ -909,7 +913,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
 
     expect(result.dnsPlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(result.dnsPlanHash).not.toBe(PLAN_HASH);
-    expect(request).not.toHaveBeenCalled();
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write"]);
     expect(engine.applyCalls).toBe(0);
     expect(cloudflare.writes()).toEqual([]);
   });
@@ -1336,7 +1340,9 @@ describe("AWS apply result ok=false fails closed (issue #87)", () => {
     );
     expect(connector.writeSecrets).not.toHaveBeenCalled();
     expect(cloudflare.writes()).toEqual([]);
-    expect(deps.reporter.success).not.toHaveBeenCalled();
+    expect(deps.reporter.success).not.toHaveBeenCalledWith(
+      expect.stringMatching(/Applied AWS plan/),
+    );
     expect(audit.entries.some((e) => e.kind === "secret-set")).toBe(false);
     expect((error as OpsCrewError).message).toMatch(/failed part-way/);
     expect(

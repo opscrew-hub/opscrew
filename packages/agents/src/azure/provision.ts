@@ -22,10 +22,12 @@ import type {
   PolicyResult,
 } from "@opscrew/contracts";
 import { normalizeHostName, OpsCrewError } from "@opscrew/core";
+import type { RenderedFile } from "@opscrew/iac-templates";
 import { type AzureTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
+import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   appRecord,
@@ -228,13 +230,34 @@ export async function runAzureProvision(
       (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
   const renderedFiles = new Set<string>();
-  await mkdir(infraDir, { recursive: true });
   const writeRendered = async (baseDir: string, file: ManagedCloudRenderedFile): Promise<void> => {
     const dest = safeRepoPath(baseDir, file.path);
     await mkdir(path.dirname(dest), { recursive: true });
     await writeFile(dest, file.content, "utf8");
     renderedFiles.add(path.relative(deps.paths.root, dest).replace(/\\/g, "/"));
   };
+
+  // Render and approve the deploy workflow ONCE before any infra write or removal, and before
+  // `round()` runs (since `round()` can run twice when binding a custom domain, a declined
+  // hand-edited workflow must not be asked about a second time).
+  const workflowFile = plugin.renderWorkflow({
+    appName: plan.app.name,
+    environment: deps.paths.environment,
+    target,
+    branch: plan.cicd.branch,
+    imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
+  });
+  safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
+  const workflowRendered: RenderedFile = {
+    path: plan.cicd.workflowPath,
+    content: workflowFile.content,
+    kind: "workflow",
+    ...(plugin.workflowTemplate !== undefined ? { template: plugin.workflowTemplate } : {}),
+  };
+  await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
+    what: "the deploy workflow",
+  });
+  renderedFiles.add(plan.cicd.workflowPath);
 
   /** `binding` marks the round that follows the records, after this run already applied once. */
   const round = async (bind: boolean, binding = false): Promise<Round> => {
@@ -249,13 +272,8 @@ export async function runAzureProvision(
       branch: plan.cicd.branch,
       containerPort: plan.app.port,
     });
-    const workflowFile = plugin.renderWorkflow({
-      appName: plan.app.name,
-      environment: deps.paths.environment,
-      target: rendered,
-      branch: plan.cicd.branch,
-      imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
-    });
+    for (const file of hclFiles) safeRepoPath(infraDir, file.path);
+    await mkdir(infraDir, { recursive: true });
     for (const file of hclFiles) await writeRendered(infraDir, file);
     // A file rendered before and not now (a binding whose domain went) leaves the plan with it.
     const removed = await removeUnrendered(
@@ -264,7 +282,6 @@ export async function runAzureProvision(
       hclFiles.map((file) => file.path),
     );
     if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
-    await writeRendered(deps.paths.root, { ...workflowFile, path: plan.cicd.workflowPath });
 
     deps.reporter.step("Running OpenTofu init and plan for Azure");
     await options.engine.init(infraDir, { env: deps.env });

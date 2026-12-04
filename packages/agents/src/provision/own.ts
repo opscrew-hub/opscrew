@@ -1416,6 +1416,33 @@ function switchesToWebFilter(
 }
 
 /**
+ * The host and `known_hosts` line an own server's deploy reaches (its home address, its
+ * Cloudflare Tunnel SSH hostname, or its public IPv4 with its SSH port), without tunnel secrets.
+ * `undefined` when the address or tunnel hostname is not known yet.
+ */
+export function ownDeployHostTarget(
+  run: Pick<OwnServerRun, "session" | "address" | "target" | "sshPort">,
+  plan: DeployPlan,
+): { host: string; knownHosts: string } | undefined {
+  const key = run.session.hostKey;
+  if (run.target.access === "public" && run.target.home !== undefined) {
+    const { host } = run.session.connection;
+    return { host, knownHosts: `${knownHostsName(host, run.sshPort)} ${key.type} ${key.key}\n` };
+  }
+  if (run.target.access === "tunnel") {
+    const host = sshHostname(plan);
+    return host === undefined
+      ? undefined
+      : { host, knownHosts: `${host} ${key.type} ${key.key}\n` };
+  }
+  if (run.address === undefined) return undefined;
+  // The deploy workflow connects to the login's port (`run.sshPort`, `-o Port=<port>` when it is
+  // not 22), so ssh looks the key up as `[ip]:port` there.
+  const name = knownHostsName(run.address.ipv4, run.sshPort);
+  return { host: run.address.ipv4, knownHosts: `${name} ${key.type} ${key.key}\n` };
+}
+
+/**
  * What the deploy secrets hold for the user's own server: the host GitHub Actions connects to
  * (the public address, or the tunnel's SSH hostname) and the pinned host key under that name, and
  * in tunnel mode the Access service token from the infrastructure outputs. A server at home is
@@ -1433,13 +1460,8 @@ export function ownDeployTarget(
   knownHosts: string;
   tunnel?: { serviceTokenId: string; serviceTokenSecret: string };
 } {
-  const key = run.session.hostKey;
-  if (run.target.access === "public" && run.target.home !== undefined) {
-    const { host } = run.session.connection;
-    return { host, knownHosts: `${knownHostsName(host, run.sshPort)} ${key.type} ${key.key}\n` };
-  }
+  const base = ownDeployHostTarget(run, input.plan) as { host: string; knownHosts: string };
   if (run.target.access === "tunnel") {
-    const host = sshHostname(input.plan) as string;
     const serviceTokenId = stringOutput(input.outputs, "deploy_service_token_client_id");
     const serviceTokenSecret = stringOutput(input.outputs, "deploy_service_token_client_secret");
     if (serviceTokenId !== undefined) deps.redactor.addLiteral(serviceTokenId, "service-token-id");
@@ -1454,17 +1476,9 @@ export function ownDeployTarget(
       );
     }
     // The workflow connects to the SSH hostname through cloudflared, so ssh looks the key up there.
-    return {
-      host,
-      knownHosts: `${host} ${key.type} ${key.key}\n`,
-      tunnel: { serviceTokenId, serviceTokenSecret },
-    };
+    return { ...base, tunnel: { serviceTokenId, serviceTokenSecret } };
   }
-  const address = run.address as ServerAddress;
-  // The deploy workflow connects to the login's port (`run.sshPort`, `-o Port=<port>` when it is
-  // not 22), so ssh looks the key up as `[ip]:port` there.
-  const name = knownHostsName(address.ipv4, run.sshPort);
-  return { host: address.ipv4, knownHosts: `${name} ${key.type} ${key.key}\n` };
+  return base;
 }
 
 /**

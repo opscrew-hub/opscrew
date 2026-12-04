@@ -59,6 +59,8 @@ import {
   githubClientFromToken,
   pagesVerificationStateFile,
   pollUntil,
+  prepareRenderedFile,
+  sameRenderedCopy,
   trackedFiles,
   writeRenderedFiles,
 } from "../shared";
@@ -77,7 +79,7 @@ import {
   siteContext,
   useSiteRoot,
 } from "./site-session";
-import { appliesNow, deploymentBranchFiles, normalised, pendingStop } from "./steps";
+import { appliesNow, deploymentBranchFiles, pendingStop } from "./steps";
 import { ABORT_COMMAND, FINISH_COMMAND, RUN_COMMAND } from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 
@@ -203,7 +205,7 @@ async function preparePages(
   // GitHub's verification record: a root and state of its own, as provision keeps it.
   const { plan: zoned, ctx } = await siteContext(session, plan);
   const files = renderPagesVerification(zoned, ctx, verification);
-  await writeRenderedFiles(deps.paths.root, files);
+  await writeRenderedFiles(deps.paths.root, files, { version: deps.version });
   const named =
     session.approve === undefined
       ? undefined
@@ -349,7 +351,8 @@ export async function proposeSiteSetup(
   let merged = true;
   for (const file of files) {
     const committed = await read(file.path);
-    if (committed === undefined || normalised(committed) !== normalised(file.content)) {
+    const prepared = prepareRenderedFile(file, committed, deps.version);
+    if (committed === undefined || !sameRenderedCopy(committed, prepared)) {
       merged = false;
       break;
     }
@@ -360,7 +363,7 @@ export async function proposeSiteSetup(
   }
   if (merged) return { kind: "merged" };
   deps.reporter.step(`Proposing the deploy setup for ${hostWords(newSite(plan))} on GitHub`);
-  await writeRenderedFiles(deps.paths.root, files);
+  await writeRenderedFiles(deps.paths.root, files, { version: deps.version });
   for (const path of removed) await rm(join(deps.paths.root, path), { force: true });
   const tracked = new Set(await trackedFiles(deps, removed));
   try {

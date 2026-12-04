@@ -214,7 +214,7 @@ async function renderChange(
   const files = deploymentFiles(plan, ctx);
   if (!input.write) {
     // Applying a saved plan: the files its --plan-only run wrote must be what these options render.
-    const diff = await diffRenderedFiles(root, files);
+    const diff = await diffRenderedFiles(root, files, { version: deps.version });
     if (diff.created.length + diff.changed.length > 0) throw optionsDiffer();
     return { plan, files, written: [] };
   }

@@ -221,10 +221,10 @@ export async function useSiteRoot(
   const files = (await renderSiteFiles(session, session.plan, siteMove)).filter(
     (file) => file.kind === "infra",
   );
-  const diff = await diffRenderedFiles(deps.paths.root, files);
+  const diff = await diffRenderedFiles(deps.paths.root, files, { version: deps.version });
   const toWrite = [...diff.created, ...diff.changed];
   if (toWrite.length > 0) {
-    await writeRenderedFiles(deps.paths.root, toWrite);
+    await writeRenderedFiles(deps.paths.root, toWrite, { version: deps.version });
     deps.reporter.info(
       `Updated the move's transitional infrastructure files in ${session.plan.infra.dir}; the final files are published when the move is finished.`,
     );

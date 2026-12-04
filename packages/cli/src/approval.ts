@@ -221,6 +221,9 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
     ) {
       return undefined;
     }
+    if (request.kind === "repo-write" && request.confirmPhrase !== undefined) {
+      return `"${request.title}" replaces a modified or unrecognized repository file, which needs a typed confirmation (--yes keeps your copy). Run the command in an interactive terminal to review the diff and approve it.`;
+    }
     if (
       !APPROVE_BY_HASH_KINDS.includes(request.kind) &&
       !isPostgresRehearsalRequest(request) &&

@@ -11,6 +11,14 @@ import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { GcpTarget } from "@opscrew/plan-schema";
 import { gcpServiceName } from "./connector";
 
+/** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
+export const GCP_WORKFLOW_ACTIONS = {
+  checkout: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+  auth: "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0",
+  setupGcloud:
+    "google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1",
+} as const;
+
 export interface RenderGcpWorkflowInput {
   readonly appName: string;
   readonly environment: string;
@@ -74,16 +82,16 @@ jobs:
     environment: ${yamlString(input.environment)}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: ${GCP_WORKFLOW_ACTIONS.checkout}
 
       - name: Authenticate to Google Cloud via Workload Identity Federation (keyless)
-        uses: google-github-actions/auth@v2
+        uses: ${GCP_WORKFLOW_ACTIONS.auth}
         with:
           workload_identity_provider: \${{ vars.GCP_WIF_PROVIDER }}
           service_account: \${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
 
       - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
+        uses: ${GCP_WORKFLOW_ACTIONS.setupGcloud}
 
       - name: Configure Docker for Google Artifact Registry
         env:

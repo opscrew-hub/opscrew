@@ -7,6 +7,7 @@ import {
   exists,
   isUserFacingError,
   OpsCrewError,
+  officialPluginSpec,
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -25,7 +26,13 @@ import {
   runnerLabel,
   runtimeDir,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, isHostingTarget, isServerlessProvider } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isHostingTarget,
+  isManagedCloudTarget,
+  isServerlessProvider,
+  type ManagedCloudProvider,
+} from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { OWN_SERVER_BACKUPS_NOTE } from "../design/own";
@@ -43,6 +50,7 @@ import {
   SOPS_CONFIG_PATH,
 } from "../secrets";
 import { appBranchNames, numberedBranches } from "../shared/app-branches";
+import { consumeApprovedArtifacts } from "../shared/files";
 import {
   checkWorkflowFiles,
   deployReviewLines,
@@ -199,6 +207,9 @@ export function deploySetupPullRequestBody(
     return sitePullRequestBody(plan, version, options);
   }
   if (isHostingTarget(plan.target)) return hostingPullRequestBody(plan, version, options);
+  if (isManagedCloudTarget(plan.target)) {
+    return managedCloudPullRequestBody(plan, plan.target.provider, version, options);
+  }
   const profile = providerProfile(planProvider(plan));
   const own = plan.target.provider === "own";
   const tunnel = plan.target.provider === "own" && plan.target.access === "tunnel";
@@ -244,6 +255,74 @@ export function deploySetupPullRequestBody(
       own
         ? "The host changes OpsCrew showed before applying them (Docker, the deploy user, SSH settings, the ufw firewall) match what you expect."
         : "The firewall rules in the infrastructure code match what you expect.",
+    ),
+    "",
+    `Opened by OpsCrew ${version}.`,
+  ].join("\n");
+}
+
+/**
+ * GitHub Actions repository variables each managed-cloud deploy workflow reads for OIDC sign-in,
+ * and where each value comes from. OpsCrew does not write them to GitHub automatically yet, so
+ * managed-cloud pull requests tell the user to add them before merging.
+ */
+const MANAGED_CLOUD_VARIABLES: Record<
+  ManagedCloudProvider,
+  readonly { readonly name: string; readonly source: string }[]
+> = {
+  aws: [{ name: "OPSCREW_AWS_DEPLOY_ROLE_ARN", source: "infrastructure output `deploy_role_arn`" }],
+  azure: [
+    { name: "AZURE_CLIENT_ID", source: "infrastructure output `deploy_client_id`" },
+    { name: "AZURE_TENANT_ID", source: "your Azure tenant ID" },
+    { name: "AZURE_SUBSCRIPTION_ID", source: "your Azure subscription ID" },
+  ],
+  gcp: [
+    { name: "GCP_WIF_PROVIDER", source: "infrastructure output `wif_provider`" },
+    {
+      name: "GCP_DEPLOY_SERVICE_ACCOUNT",
+      source: "infrastructure output `deploy_service_account`",
+    },
+    { name: "GCP_PROJECT_ID", source: "your Google Cloud project ID" },
+  ],
+};
+
+function managedCloudVariableLines(provider: ManagedCloudProvider): string[] {
+  return [
+    "**Before merging, add these GitHub Actions repository variables** (Settings → Secrets and variables → Actions → Variables) so the deploy workflow can sign in with OIDC:",
+    ...MANAGED_CLOUD_VARIABLES[provider].map((v) => `- \`${v.name}\`: from ${v.source}.`),
+  ];
+}
+
+/**
+ * The pull request body for a managed cloud (AWS, Azure, Google Cloud): the infrastructure code,
+ * the keyless OIDC deploy workflow, the plan, and the repository variables required before the
+ * first deploy can authenticate. Never includes secrets or private endpoints.
+ */
+function managedCloudPullRequestBody(
+  plan: DeployPlan,
+  provider: ManagedCloudProvider,
+  version: string,
+  options: DeploySetupBodyOptions,
+): string {
+  const providerName = officialPluginSpec(provider).displayName;
+  const file = planFile(plan);
+  const flag = options.flag ?? "";
+  return [
+    `This pull request adds the deployment setup that OpsCrew generated from \`${file}\` for **${plan.app.name}** on ${providerName}:`,
+    "",
+    `- \`${plan.infra.dir}/\`: infrastructure code for ${providerName} (works with OpenTofu and Terraform).`,
+    `- \`${plan.cicd.workflowPath}\`: builds the container image and deploys on every push to \`${plan.cicd.branch}\` using keyless GitHub Actions OIDC (no long-lived cloud keys stored in GitHub Secrets).`,
+    `- \`${file}\`: the deployment plan.`,
+    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    "",
+    `The ${providerName} infrastructure is set up.`,
+    "",
+    ...managedCloudVariableLines(provider),
+    "",
+    `Once those repository variables are set, merging this pull request deploys the app on every push to \`${plan.cicd.branch}\`. After the first deploy finishes, run \`opscrew verify${flag}\`.`,
+    ...deployReviewLines(
+      options.checks,
+      `The ${providerName} infrastructure resources and OIDC trust conditions match what you expect.`,
     ),
     "",
     `Opened by OpsCrew ${version}.`,
@@ -1077,9 +1156,11 @@ function deploymentUpdate(
     "",
     ...router,
     ...(options.agentNote !== undefined ? [options.agentNote, ""] : []),
-    options.secretsStored
-      ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
-      : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
+    isManagedCloudTarget(plan.target)
+      ? `Before merging, confirm that the GitHub Actions OIDC repository variables (${MANAGED_CLOUD_VARIABLES[plan.target.provider].map((v) => `\`${v.name}\``).join(", ")}) are set in this repository (Settings → Secrets and variables → Actions → Variables).`
+      : options.secretsStored
+        ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."
+        : `OpsCrew has no record of storing the deploy secrets in GitHub Actions, so a deploy would fail. **Before merging, run \`opscrew provision${options.flag}\` in a terminal in the project directory.**`,
     ...(workflowChanged ? reviewListLines(workflowItems(options.checks?.workflow), "label") : []),
     "",
     `Opened by OpsCrew ${version}.`,
@@ -1370,14 +1451,34 @@ export async function commitAndPropose(
   if (staged) {
     if ("describe" in input) committed = await changesOf(deps, ["--cached"], paths);
     commit = await git.commit(textFor(committed).commitMessage, paths);
-    await deps.audit.append({
-      kind: "git",
-      actor: "opscrew",
-      action: "commit",
-      ...phase,
-      target: branch,
-      detail: commit,
-    });
+    const recorded = await consumeApprovedArtifacts(
+      deps.approvals,
+      deps.paths.root,
+      committed.length > 0 ? committed.map((change) => change.path) : paths,
+    );
+    if (recorded.length === 0) {
+      await deps.audit.append({
+        kind: "git",
+        actor: "opscrew",
+        action: "commit",
+        ...phase,
+        target: branch,
+        detail: commit,
+      });
+    } else {
+      for (const group of recorded) {
+        await deps.audit.append({
+          kind: "git",
+          actor: "opscrew",
+          action: "commit",
+          ...phase,
+          target: branch,
+          detail: commit,
+          artifacts: group.artifacts,
+          approvalId: group.approvalId,
+        });
+      }
+    }
     deps.reporter.success(`Committed ${input.what} on branch ${branch}.`);
   }
   const result: PublishResult = {
