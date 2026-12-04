@@ -75,6 +75,12 @@ export interface AzureProvisionResult {
   readonly dnsPlanHash?: string;
   /** The domain is bound to the app (its binding rendered in this run's last plan). */
   readonly domainBound: boolean;
+  /**
+   * The saved hash of the domain's binding plan when it was not approved in this run (a script's
+   * `--approve` can't name a plan made after the records were written): a later
+   * `opscrew provision --approve <hash>` applies that very plan.
+   */
+  readonly bindingPlanHash?: string;
 }
 
 function safeRepoPath(root: string, rel: string): string {
@@ -149,6 +155,8 @@ interface Round {
   policyResults: readonly PolicyResult[];
   applyResult?: IacApplyResult;
   outputs: Record<string, unknown>;
+  /** The domain's binding round was not approved: its plan is saved for a later `--approve`. */
+  unapproved?: true;
 }
 
 /**
@@ -228,7 +236,8 @@ export async function runAzureProvision(
     renderedFiles.add(path.relative(deps.paths.root, dest).replace(/\\/g, "/"));
   };
 
-  const round = async (bind: boolean): Promise<Round> => {
+  /** `binding` marks the round that follows the records, after this run already applied once. */
+  const round = async (bind: boolean, binding = false): Promise<Round> => {
     const rendered = bind ? withBinding(target, apex) : target;
     const hclFiles = plugin.renderHcl({
       appName: plan.app.name,
@@ -316,6 +325,11 @@ export async function runAzureProvision(
       policy: policyResults,
       ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
     });
+    // The run already applied its first plan and wrote the records: the binding waits for its own
+    // approval, by the saved plan's hash, instead of failing as if nothing had changed.
+    if (!decision.approved && binding) {
+      return { planSummary, policyResults, outputs: {}, unapproved: true };
+    }
     if (!decision.approved) {
       throw new OpsCrewError(
         "PLAN_NOT_APPROVED",
@@ -352,6 +366,7 @@ export async function runAzureProvision(
   };
 
   let last = await round(bound);
+  let bindingPlanHash: string | undefined;
   let applyResult = last.applyResult;
 
   let writtenSecretNames: readonly string[] = [];
@@ -415,9 +430,17 @@ export async function runAzureProvision(
     deps.reporter.step(
       `Binding ${domain} to the Azure app with its managed certificate, now that its records are in DNS (a second infrastructure plan)`,
     );
-    last = await round(true);
-    applyResult = last.applyResult ?? applyResult;
-    bound = true;
+    const bindingRound = await round(true, true);
+    if (bindingRound.unapproved === true) {
+      bindingPlanHash = bindingRound.planSummary.planHash;
+      deps.reporter.info(
+        `The domain's binding is not applied yet: its plan is saved (hash ${bindingPlanHash}). The rest of the Azure plan was applied and the records are in DNS. To bind ${domain}, run \`opscrew provision --approve ${bindingPlanHash}\`.`,
+      );
+    } else {
+      last = bindingRound;
+      applyResult = last.applyResult ?? applyResult;
+      bound = true;
+    }
   }
 
   return {
@@ -431,5 +454,6 @@ export async function runAzureProvision(
     dnsRecords: dns.records,
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     domainBound: bound,
+    ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),
   };
 }
