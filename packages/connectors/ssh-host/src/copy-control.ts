@@ -1,0 +1,1231 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell scripts for remote host execution.
+/**
+ * ADR 0042 Follow-up PR 5: Copy control for multi-server scaling controllers.
+ *
+ * - {@link renderCopyControlScript}: POSIX `sh` forced-command script installed at
+ *   `/usr/local/sbin/opscrew-copy-control` (`root:root`, `0755`) on each copy server in
+ *   `app.servers` (outside `app`). Bound via `restrict,command="/usr/local/sbin/opscrew-copy-control <app>"`
+ *   in the deploy user's `authorized_keys`, parsing `SSH_ORIGINAL_COMMAND` with zero `eval` and a
+ *   strict allowlist (`status`, `stats`, `start`, `stop`, `rollback <digest>`).
+ * - {@link buildCopyControlStep} / {@link planCopyControl} / {@link copyControlStepScripts}:
+ *   hash-approved `copy-control` host step that installs, updates, and removes the script and its
+ *   forced-command `authorized_keys` line while enforcing ADR 0042 D4 isolation (`otherApps` empty
+ *   and public key never placed outside this app's copies or without its forced command).
+ * - {@link renderSerialCopyRollbackScript}: POSIX `sh` multi-copy crash-loop rollback coordinator
+ *   (ADR 0042 D7 steps 1–2): removes crashing copies from `app`'s front upstreams first, rolls
+ *   `app` locally with `OPSCREW_CONTROLLER_ROLLBACK=1`, then rolls each copy in `app.servers`
+ *   serially over SSH with the copy-control key, stopping and recording failure on any error.
+ */
+import { OpsCrewError, sha256Hex } from "@opscrew/core";
+import { z } from "zod";
+import { appDirs } from "./constants";
+import { type HostFacts, otherActiveApps } from "./facts";
+import { APT_FUNCTIONS, buildScript } from "./shell";
+import type { StepScripts } from "./steps";
+import {
+  AppNameSchema,
+  HOST_PLAN_SCHEMA_VERSION,
+  type HostFinding,
+  type HostPlan,
+  type HostStep,
+  PublicKeyLineSchema,
+  Sha256Schema,
+} from "./types";
+
+/** Current version of the `opscrew-copy-control` script (line 2 comment). */
+export const COPY_CONTROL_VERSION = 1;
+
+/** Root-owned forced-command script installed on each copy server (`root:root`, mode `0755`). */
+export const COPY_CONTROL_SCRIPT = "/usr/local/sbin/opscrew-copy-control";
+
+/** Relative path of the copy-control private key on `app` (mode `0600`, deploy user; never in repo/plan/logs). */
+export const COPY_CONTROL_PRIVATE_KEY_REL = ".controllers/copy-control.key";
+
+/** Relative path of the pinned `known_hosts` file for copy servers on `app`. */
+export const COPY_CONTROL_KNOWN_HOSTS_REL = ".controllers/copy-control.known_hosts";
+
+/** Absolute path of the copy-control private key on `app`: `/srv/apps/<app>/.controllers/copy-control.key`. */
+export function copyControlPrivateKeyPath(app: string): string {
+  AppNameSchema.parse(app);
+  return `${appDirs(app).app}/${COPY_CONTROL_PRIVATE_KEY_REL}`;
+}
+
+/** Comment prefix marking a copy-control key in the deploy user's `authorized_keys`. */
+export const COPY_CONTROL_KEY_COMMENT = "opscrew-copy-control:";
+
+/** Comment marking `app`'s copy-control key in `authorized_keys`: `opscrew-copy-control:<app>`. */
+export function copyControlKeyComment(app: string): string {
+  AppNameSchema.parse(app);
+  return `${COPY_CONTROL_KEY_COMMENT}${app}`;
+}
+
+/** A public key without its comment: `<type> <base64>`. */
+const BarePublicKeySchema = z.string().regex(/^[a-z0-9@.-]+ [A-Za-z0-9+/]+={0,3}$/, {
+  message: "must be one OpenSSH public key (<type> <base64>)",
+});
+
+/** Extracts `<type> <base64>` from a single OpenSSH public key line, rejecting private keys. */
+export function normalizeCopyControlPublicKey(publicKey: string): string {
+  const trimmed = publicKey.trim();
+  if (/PRIVATE KEY/i.test(trimmed)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The copy-control host step accepts a public key only, never a private key.",
+    );
+  }
+  const checked = PublicKeyLineSchema.safeParse(trimmed);
+  if (!checked.success) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The copy-control public key must be a single OpenSSH public key line.",
+    );
+  }
+  const parts = trimmed.split(/\s+/);
+  const bare = `${parts[0] ?? ""} ${parts[1] ?? ""}`;
+  return BarePublicKeySchema.parse(bare);
+}
+
+/** SHA-256 of the normalized bare copy-control public key (`<type> <base64>`). */
+export function copyControlPublicKeySha256(publicKey: string): string {
+  return sha256Hex(normalizeCopyControlPublicKey(publicKey));
+}
+
+/** Extracts the base64 key blob from an `authorized_keys` line (with or without leading options). */
+function authorizedKeyBlob(line: string): string | undefined {
+  const trimmed = line.trim();
+  if (trimmed === "" || trimmed.startsWith("#")) return undefined;
+  const match =
+    /(?:^|\s)(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)\s+([A-Za-z0-9+/]+={0,3})(?:\s|$)/.exec(
+      trimmed,
+    );
+  return match?.[1];
+}
+
+/**
+ * The copy-control key line in the copy server's deploy user `authorized_keys`:
+ * `restrict,command="/usr/local/sbin/opscrew-copy-control <app>" <type> <base64> opscrew-copy-control:<app>`.
+ */
+export function copyControlKeyLine(publicKey: string, app: string): string {
+  AppNameSchema.parse(app);
+  const bare = normalizeCopyControlPublicKey(publicKey);
+  return `restrict,command="${COPY_CONTROL_SCRIPT} ${app}" ${bare} ${copyControlKeyComment(app)}`;
+}
+
+/**
+ * ERE (and JavaScript RegExp) matching a copy-control key line in OpsCrew's exact forced-command
+ * form for any app: preserved by `deploy-key` and parsed into `deployUser.copyControlKeys`.
+ */
+export const COPY_CONTROL_KEY_LINE_RE = `^restrict,command="${COPY_CONTROL_SCRIPT} [a-z0-9][a-z0-9-]*" [^ ]+ [^ ]+ ${COPY_CONTROL_KEY_COMMENT}[a-z0-9][a-z0-9-]*$`;
+
+/** Parsed JSON output of `opscrew-copy-control <app>` for `status`. */
+export const CopyControlStatusSchema = z.strictObject({
+  app: AppNameSchema,
+  running: z.boolean(),
+  status: z.enum([
+    "running",
+    "exited",
+    "restarting",
+    "created",
+    "paused",
+    "dead",
+    "removing",
+    "missing",
+    "unknown",
+  ]),
+  restarts: z.number().int().nonnegative(),
+});
+export type CopyControlStatus = z.infer<typeof CopyControlStatusSchema>;
+
+/** Parsed JSON output of `opscrew-copy-control <app>` for `stats`. */
+export const CopyControlStatsSchema = z.strictObject({
+  app: AppNameSchema,
+  running: z.boolean(),
+  cpuPercent: z.number().nonnegative().nullable(),
+  memoryPercent: z.number().nonnegative().nullable(),
+});
+export type CopyControlStats = z.infer<typeof CopyControlStatsSchema>;
+
+/** Parsed JSON result emitted by {@link renderSerialCopyRollbackScript}. */
+export const SerialCopyRollbackResultSchema = z.strictObject({
+  ok: z.boolean(),
+  app: AppNameSchema,
+  digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+  removedCrashing: z.array(z.string()),
+  rolledCopies: z.array(z.string()),
+  failedCopy: z.string().nullable(),
+  failedExitCode: z.number().int().nonnegative(),
+  skippedCopies: z.array(z.string()),
+});
+export type SerialCopyRollbackResult = z.infer<typeof SerialCopyRollbackResultSchema>;
+
+/**
+ * Renders `/usr/local/sbin/opscrew-copy-control` (POSIX `sh`, zero `eval`, `set -euf`).
+ *
+ * Accepts ONLY `SSH_ORIGINAL_COMMAND` matching:
+ * - `status`
+ * - `stats`
+ * - `start`
+ * - `stop`
+ * - `rollback <digest>` (`sha256:<64hex>` or `<image>@sha256:<64hex>` matching `.env.previous`)
+ */
+export function renderCopyControlScript(): string {
+  return `#!/bin/sh
+# opscrew-copy-control version ${COPY_CONTROL_VERSION}
+# Managed by OpsCrew (ADR 0042 D4/D6): forced SSH command on copy servers.
+# Bound per app via authorized_keys: restrict,command="${COPY_CONTROL_SCRIPT} <app>".
+# Accepts only: status, stats, start, stop, rollback <digest>.
+# Never touches volumes, databases, or any other app.
+set -euf
+umask 022
+LC_ALL=C
+export LC_ALL
+trap "" PIPE
+
+refuse() {
+  printf 'opscrew-copy-control: refused %s\\n' "$1" >&2
+  exit "\${2:-2}"
+}
+
+if [ "$#" -ne 1 ]; then
+  refuse args 2
+fi
+
+APP="$1"
+case "$APP" in
+  "" | -* | *[!a-z0-9-]*) refuse app 2 ;;
+esac
+if [ "\${#APP}" -gt 41 ]; then
+  refuse app 2
+fi
+
+APPS_DIR="/srv/apps"
+APP_DIR="$APPS_DIR/$APP"
+if [ -L "$APPS_DIR" ] || [ -L "$APP_DIR" ] || [ ! -d "$APP_DIR" ]; then
+  refuse app-dir 2
+fi
+
+COMPOSE_FILE="$APP_DIR/compose.yaml"
+if [ -L "$COMPOSE_FILE" ] || [ ! -f "$COMPOSE_FILE" ]; then
+  refuse compose-missing 2
+fi
+
+if [ -z "\${SSH_ORIGINAL_COMMAND+set}" ] || [ -z "$SSH_ORIGINAL_COMMAND" ]; then
+  refuse request 2
+fi
+
+request="$SSH_ORIGINAL_COMMAND"
+# Strict single-line allowlist of safe characters; reject leading/trailing/double spaces and '..'.
+case "$request" in
+  "" | " "* | *" " | *"  "* | *..* | *[!a-z0-9._/@:' '-]*)
+    refuse request 2
+    ;;
+esac
+
+old_ifs=$IFS
+IFS=' '
+set -- $request
+IFS=$old_ifs
+
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  refuse request 2
+fi
+
+cmd="$1"
+case "$cmd $#" in
+  "status 1" | "stats 1" | "start 1" | "stop 1" | "rollback 2") ;;
+  "status "* | "stats "* | "start "* | "stop "* | "rollback "*) refuse args 2 ;;
+  *) refuse command 2 ;;
+esac
+
+valid_hex64() {
+  case "$1" in
+    "" | *[!0-9a-f]*) return 1 ;;
+  esac
+  [ "\${#1}" -eq 64 ]
+}
+
+valid_image_ref() {
+  case "$1" in
+    *@sha256:*)
+      _repo="\${1%@sha256:*}"
+      _hex="\${1##*@sha256:}"
+      ;;
+    *) return 1 ;;
+  esac
+  case "$_repo" in
+    "" | /* | */ | :* | *: | *//* | *..* | *[!a-z0-9._/:-]*) return 1 ;;
+  esac
+  valid_hex64 "$_hex"
+}
+
+valid_num() {
+  case "$1" in
+    "" | . | *. | *.*.* | *[!0-9.]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+compose() {
+  docker compose -p "$APP" -f "$COMPOSE_FILE" "$@"
+}
+
+cd "$APP_DIR"
+
+case "$cmd" in
+  status)
+    cids=$(compose ps -aq app 2>/dev/null || true)
+    running=false
+    cstatus=missing
+    restarts=0
+    for cid in $cids; do
+      case "$cid" in "" | *[!a-zA-Z0-9_-]*) continue ;; esac
+      info=$(docker inspect --format '{{.State.Running}} {{.State.Status}} {{.RestartCount}}' "$cid" 2>/dev/null || echo 'false unknown 0')
+      old_ifs=$IFS
+      IFS=' '
+      set -- $info
+      IFS=$old_ifs
+      c_run="\${1:-false}"
+      c_st="\${2:-unknown}"
+      c_rst="\${3:-0}"
+      case "$c_rst" in "" | *[!0-9]*) c_rst=0 ;; esac
+      restarts=$((restarts + c_rst))
+      if [ "$c_run" = "true" ]; then
+        running=true
+        cstatus=running
+      elif [ "$running" != "true" ]; then
+        case "$c_st" in
+          running | exited | restarting | created | paused | dead | removing) cstatus="$c_st" ;;
+          *) cstatus=unknown ;;
+        esac
+      fi
+    done
+    printf '{"app":"%s","running":%s,"status":"%s","restarts":%s}\\n' "$APP" "$running" "$cstatus" "$restarts"
+    ;;
+
+  stats)
+    cid=$(compose ps -q app 2>/dev/null | head -n 1 || true)
+    if [ -z "$cid" ]; then
+      printf '{"app":"%s","running":false,"cpuPercent":null,"memoryPercent":null}\\n' "$APP"
+      exit 0
+    fi
+    case "$cid" in *[!a-zA-Z0-9_-]*) refuse container 3 ;; esac
+    raw=$(docker stats --no-stream --format '{{.CPUPerc}} {{.MemPerc}}' "$cid" 2>/dev/null | head -n 1 || true)
+    old_ifs=$IFS
+    IFS=' '
+    set -- $raw
+    IFS=$old_ifs
+    cpu="\${1:-}"
+    mem="\${2:-}"
+    cpu="\${cpu%\\%}"
+    mem="\${mem%\\%}"
+    if ! valid_num "$cpu"; then cpu=null; fi
+    if ! valid_num "$mem"; then mem=null; fi
+    printf '{"app":"%s","running":true,"cpuPercent":%s,"memoryPercent":%s}\\n' "$APP" "$cpu" "$mem"
+    ;;
+
+  start)
+    if [ -L "$APP_DIR/.env" ] || [ ! -f "$APP_DIR/.env" ]; then
+      refuse env-missing 3
+    fi
+    env_image=$(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" | head -n 1)
+    if ! valid_image_ref "$env_image"; then
+      refuse env-invalid 3
+    fi
+    if ! docker image inspect "$env_image" >/dev/null 2>&1; then
+      refuse image-missing 3
+    fi
+    APP_IMAGE="$env_image" compose up -d --no-deps app >/dev/null
+    printf '{"app":"%s","action":"start","image":"%s"}\\n' "$APP" "$env_image"
+    ;;
+
+  stop)
+    compose stop app >/dev/null
+    printf '{"app":"%s","action":"stop"}\\n' "$APP"
+    ;;
+
+  rollback)
+    req="$2"
+    req_full=""
+    req_digest=""
+    case "$req" in
+      sha256:*)
+        hex="\${req#sha256:}"
+        if ! valid_hex64 "$hex"; then refuse digest 2; fi
+        req_digest="sha256:$hex"
+        ;;
+      *@sha256:*)
+        if ! valid_image_ref "$req"; then refuse digest 2; fi
+        req_full="$req"
+        req_digest="sha256:\${req##*@sha256:}"
+        ;;
+      *)
+        refuse digest 2
+        ;;
+    esac
+    if [ -L "$APP_DIR/.env.previous" ] || [ ! -f "$APP_DIR/.env.previous" ]; then
+      refuse no-previous 2
+    fi
+    prev_image=$(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env.previous" | head -n 1)
+    if ! valid_image_ref "$prev_image"; then
+      refuse invalid-previous 2
+    fi
+    prev_digest="sha256:\${prev_image##*@sha256:}"
+    if [ "$req_digest" != "$prev_digest" ]; then
+      refuse digest-mismatch 2
+    fi
+    if [ -n "$req_full" ] && [ "$req_full" != "$prev_image" ]; then
+      refuse digest-mismatch 2
+    fi
+    if ! docker image inspect "$prev_image" >/dev/null 2>&1; then
+      refuse image-missing 3
+    fi
+    start_script="$APP_DIR/.controllers/start.sh"
+    if [ -L "$APP_DIR/.controllers" ] || [ -L "$start_script" ] || [ ! -f "$start_script" ]; then
+      refuse start-script-missing 3
+    fi
+    OPSCREW_CONTROLLER_ROLLBACK=1 sh "$start_script" "$prev_image" rollback >&2
+    printf '{"app":"%s","action":"rollback","image":"%s","digest":"%s"}\\n' "$APP" "$prev_image" "$prev_digest"
+    ;;
+esac
+`;
+}
+
+/** SHA-256 of the rendered {@link renderCopyControlScript} output. */
+export function copyControlScriptSha256(): string {
+  return sha256Hex(renderCopyControlScript());
+}
+
+/** Desired copy-control input for `planHost` (`DesiredHost.copyControl`) and {@link planCopyControl}. */
+export interface DesiredCopyControlInput {
+  /** Public half of the copy-control SSH key (never the private key). */
+  publicKey: string;
+  /** Optional script version override (defaults to {@link COPY_CONTROL_VERSION}). */
+  scriptVersion?: number | undefined;
+  /** Optional script SHA-256 override (defaults to {@link copyControlScriptSha256}()). */
+  scriptSha256?: string | undefined;
+}
+
+/** Validated `copy-control` install step parameters (all bound into `hostPlanHash`). */
+const CopyControlInstallParamsSchema = z
+  .strictObject({
+    app: AppNameSchema,
+    scriptVersion: z.number().int().positive(),
+    scriptSha256: Sha256Schema,
+    publicKey: BarePublicKeySchema,
+    publicKeySha256: Sha256Schema,
+  })
+  .refine((p) => sha256Hex(p.publicKey) === p.publicKeySha256, {
+    path: ["publicKeySha256"],
+    message: "publicKeySha256 must match SHA-256 of publicKey",
+  });
+
+/** Validated `copy-control` removal step parameters. */
+const CopyControlRemoveParamsSchema = z.strictObject({
+  app: AppNameSchema,
+  remove: z.literal(true),
+  removeScript: z.boolean(),
+});
+
+/** Server inspection view used by {@link copyControlKeyIsolationIssues} (ADR 0042 D4). */
+export interface CopyControlIsolationServer {
+  name: string;
+  role: "app" | "copy" | "other";
+  facts: Pick<HostFacts, "apps" | "deployUser" | "previews" | "runners">;
+}
+
+/**
+ * Checks ADR 0042 D4 isolation across inspected servers:
+ * 1. Each copy server must host no other active app (`otherApps` empty), no previews, and no
+ *    other app's runner.
+ * 2. The copy-control public key must NOT appear on any server other than this app's copies, and
+ *    on each copy it must appear ONLY with this app's forced command (`opscrew-copy-control <app>`).
+ *
+ * Returns plain-English refusal messages (empty when isolated).
+ */
+export function copyControlKeyIsolationIssues(options: {
+  app: string;
+  publicKey: string;
+  servers: readonly CopyControlIsolationServer[];
+}): string[] {
+  AppNameSchema.parse(options.app);
+  const bare = normalizeCopyControlPublicKey(options.publicKey);
+  const blob = bare.split(" ")[1] ?? "";
+  const expectedLine = copyControlKeyLine(bare, options.app);
+  const issues: string[] = [];
+
+  for (const server of options.servers) {
+    const others = otherActiveApps(server.facts.apps, options.app).map((record) => record.app);
+    const otherRunners = server.facts.runners
+      .map((runner) => runner.app)
+      .filter((runnerApp) => runnerApp !== options.app);
+    const plainKeys = server.facts.deployUser?.keys ?? [];
+    const copyKeys = server.facts.deployUser?.copyControlKeys ?? [];
+    const previewKeys = server.facts.deployUser?.previewKeys ?? [];
+
+    const hasInPlain = plainKeys.some((line) => authorizedKeyBlob(line) === blob);
+    const hasInPreviews = previewKeys.some((line) => authorizedKeyBlob(line) === blob);
+    const foreignCopyLine = copyKeys.some(
+      (line) => authorizedKeyBlob(line) === blob && line !== expectedLine,
+    );
+    const matchingCopyLine = copyKeys.some((line) => line === expectedLine);
+
+    if (server.role === "copy") {
+      if (others.length > 0) {
+        issues.push(
+          `Copy server "${server.name}" hosts other app(s) (${others.join(", ")}): ADR 0042 D4 forbids copy-control on a shared server.`,
+        );
+      }
+      if (server.facts.previews.length > 0) {
+        issues.push(
+          `Copy server "${server.name}" hosts pull-request previews: ADR 0042 D4 forbids copy-control on a server shared with previews.`,
+        );
+      }
+      if (otherRunners.length > 0) {
+        issues.push(
+          `Copy server "${server.name}" runs another app's runner (${otherRunners.join(", ")}): ADR 0042 D4 forbids copy-control on a shared server.`,
+        );
+      }
+      if (hasInPlain || hasInPreviews) {
+        issues.push(
+          `Copy server "${server.name}" has the copy-control public key installed without its forced command.`,
+        );
+      }
+      if (foreignCopyLine) {
+        issues.push(
+          `Copy server "${server.name}" has the copy-control public key bound to another app's forced command.`,
+        );
+      }
+    } else if (hasInPlain || hasInPreviews || foreignCopyLine || matchingCopyLine) {
+      issues.push(
+        `Server "${server.name}" (${server.role}) holds the copy-control public key: ADR 0042 D4 allows it only on this app's copy servers with its forced command.`,
+      );
+    }
+  }
+  return issues;
+}
+
+/** Single-host D4 isolation check for a copy server before installing `copy-control`. */
+function singleCopyIsolationFindings(
+  app: string,
+  barePublicKey: string,
+  facts: Pick<HostFacts, "apps" | "deployUser" | "previews" | "runners"> | undefined,
+  extraOtherApps: readonly string[] = [],
+): HostFinding[] {
+  const findings: HostFinding[] = [];
+  const inspectedOthers =
+    facts === undefined ? [] : otherActiveApps(facts.apps, app).map((r) => r.app);
+  const allOthers = [
+    ...new Set([...inspectedOthers, ...extraOtherApps.filter((n) => n !== app)]),
+  ].sort();
+  if (allOthers.length > 0) {
+    findings.push({
+      code: "copy-control-shared-server",
+      message: `Cannot install copy-control for "${app}" on a server shared with other app(s) (${allOthers.join(", ")}).`,
+      hint: "ADR 0042 D4 requires each copy server to host only this app. Use a dedicated copy server or remove the other apps first.",
+    });
+  }
+  if (facts !== undefined) {
+    if (facts.previews.length > 0) {
+      findings.push({
+        code: "copy-control-shared-previews",
+        message: `Cannot install copy-control for "${app}" on a server hosting pull-request previews.`,
+        hint: "ADR 0042 D4 forbids controllers on servers shared with previews.",
+      });
+    }
+    const otherRunners = facts.runners.map((r) => r.app).filter((name) => name !== app);
+    if (otherRunners.length > 0) {
+      findings.push({
+        code: "copy-control-other-runner",
+        message: `Cannot install copy-control for "${app}" on a server running another app's runner (${otherRunners.join(", ")}).`,
+        hint: "Move the other app's runner off this server before installing copy-control.",
+      });
+    }
+    const blob = barePublicKey.split(" ")[1] ?? "";
+    const expectedLine = copyControlKeyLine(barePublicKey, app);
+    const plainKeys = facts.deployUser?.keys ?? [];
+    const copyKeys = facts.deployUser?.copyControlKeys ?? [];
+    const previewKeys = facts.deployUser?.previewKeys ?? [];
+    const misplaced =
+      plainKeys.some((line) => authorizedKeyBlob(line) === blob) ||
+      previewKeys.some((line) => authorizedKeyBlob(line) === blob) ||
+      copyKeys.some((line) => authorizedKeyBlob(line) === blob && line !== expectedLine);
+    if (misplaced) {
+      findings.push({
+        code: "copy-control-key-misplaced",
+        message: `The copy-control public key for "${app}" already appears in deploy's authorized_keys without this app's forced command.`,
+        hint: "Remove the unrestricted or foreign key line from the deploy user's authorized_keys, or generate a dedicated copy-control key.",
+      });
+    }
+  }
+  return findings;
+}
+
+/** True when `facts` show copy-control installed for `app` (its key line or the script when last). */
+export function copyControlInstalledFor(
+  facts: Pick<HostFacts, "deployUser" | "copyControl">,
+  app: string,
+): { hasKeyForApp: boolean; hasOtherAppKey: boolean; hasScript: boolean } {
+  const suffix = ` ${copyControlKeyComment(app)}`;
+  const copyKeys = facts.deployUser?.copyControlKeys ?? [];
+  const hasKeyForApp = copyKeys.some((line) => line.endsWith(suffix));
+  const hasOtherAppKey = copyKeys.some((line) => !line.endsWith(suffix));
+  const hasScript = facts.copyControl?.script != null;
+  return { hasKeyForApp, hasOtherAppKey, hasScript };
+}
+
+/**
+ * Builds the `copy-control` {@link HostStep} (and any D4 isolation findings) for {@link planHost}
+ * or {@link planCopyControl}.
+ */
+export function buildCopyControlStep(
+  app: string,
+  desired: DesiredCopyControlInput | undefined,
+  facts:
+    | Pick<HostFacts, "apps" | "deployUser" | "copyControl" | "previews" | "runners">
+    | undefined,
+  extraOtherApps: readonly string[] = [],
+): { step: HostStep | undefined; findings: HostFinding[] } {
+  AppNameSchema.parse(app);
+  const installed =
+    facts === undefined
+      ? { hasKeyForApp: false, hasOtherAppKey: false, hasScript: false }
+      : copyControlInstalledFor(facts, app);
+
+  if (desired === undefined) {
+    if (!installed.hasKeyForApp && !(installed.hasScript && !installed.hasOtherAppKey)) {
+      return { step: undefined, findings: [] };
+    }
+    return {
+      step: {
+        id: "copy-control",
+        title: `Remove copy-control command and key for "${app}"`,
+        state: "change",
+        scope: "app",
+        params: {
+          app,
+          remove: true,
+          removeScript: !installed.hasOtherAppKey,
+        },
+      },
+      findings: [],
+    };
+  }
+
+  const bare = normalizeCopyControlPublicKey(desired.publicKey);
+  const scriptVersion = desired.scriptVersion ?? COPY_CONTROL_VERSION;
+  const scriptSha256 = desired.scriptSha256 ?? copyControlScriptSha256();
+  const publicKeySha256 = sha256Hex(bare);
+
+  const parsed = CopyControlInstallParamsSchema.safeParse({
+    app,
+    scriptVersion,
+    scriptSha256,
+    publicKey: bare,
+    publicKeySha256,
+  });
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Invalid copy-control host step parameters (${issue?.path.join(".") || "copyControl"}: ${issue?.message ?? "invalid"}).`,
+    );
+  }
+
+  const findings = singleCopyIsolationFindings(app, bare, facts, extraOtherApps);
+  if (findings.length > 0) {
+    return {
+      step: {
+        id: "copy-control",
+        title: `Install copy-control command and forced key for "${app}"`,
+        state: "blocked",
+        scope: "app",
+        reason: findings[0]?.message,
+        params: parsed.data,
+      },
+      findings,
+    };
+  }
+
+  const expectedLine = copyControlKeyLine(bare, app);
+  const suffix = ` ${copyControlKeyComment(app)}`;
+  const appLines = (facts?.deployUser?.copyControlKeys ?? []).filter((line) =>
+    line.endsWith(suffix),
+  );
+  const keyInPlace = appLines.length === 1 && appLines[0] === expectedLine;
+  const scriptFact = facts?.copyControl?.script ?? null;
+  const scriptInPlace =
+    scriptFact !== null &&
+    scriptFact.sha256 === parsed.data.scriptSha256 &&
+    scriptFact.mode === "755" &&
+    scriptFact.owner === "root" &&
+    facts?.copyControl?.version === parsed.data.scriptVersion;
+  const inPlace = keyInPlace && scriptInPlace;
+
+  return {
+    step: {
+      id: "copy-control",
+      title: inPlace
+        ? `Keep copy-control command (v${parsed.data.scriptVersion}) and forced key for "${app}"`
+        : `Install copy-control command (v${parsed.data.scriptVersion}) and forced key for "${app}"`,
+      state: inPlace ? "in-place" : "change",
+      scope: "app",
+      params: parsed.data,
+    },
+    findings: [],
+  };
+}
+
+export type PlanCopyControlOptions =
+  | {
+      app: string;
+      enabled: true;
+      publicKey: string;
+      scriptVersion?: number | undefined;
+      scriptSha256?: string | undefined;
+      facts?:
+        | Pick<HostFacts, "apps" | "deployUser" | "copyControl" | "previews" | "runners">
+        | undefined;
+      /** Explicit other apps on this copy server (refused if non-empty per ADR 0042 D4). */
+      otherApps?: readonly string[] | undefined;
+    }
+  | {
+      app: string;
+      enabled: false;
+      facts?:
+        | Pick<HostFacts, "apps" | "deployUser" | "copyControl" | "previews" | "runners">
+        | undefined;
+      /** False when inspection confirmed copy-control is already absent. */
+      currentPresent?: boolean | undefined;
+      /** Whether to remove `/usr/local/sbin/opscrew-copy-control` too (default true). */
+      removeScript?: boolean | undefined;
+    };
+
+/**
+ * Builds a standalone deterministic, hash-bindable {@link HostPlan} to install, update, or remove
+ * the `copy-control` forced command and `authorized_keys` line on a copy server (ADR 0042 D10).
+ */
+export function planCopyControl(options: PlanCopyControlOptions): HostPlan {
+  AppNameSchema.parse(options.app);
+  if (!options.enabled) {
+    const installed =
+      options.facts === undefined ? undefined : copyControlInstalledFor(options.facts, options.app);
+    const present =
+      options.currentPresent ??
+      (installed === undefined ? true : installed.hasKeyForApp || installed.hasScript);
+    const removeScript =
+      options.removeScript ?? (installed === undefined ? true : !installed.hasOtherAppKey);
+    const step: HostStep = {
+      id: "copy-control",
+      title: `Remove copy-control command and key for "${options.app}"`,
+      state: present ? "change" : "in-place",
+      scope: "app",
+      params: { app: options.app, remove: true, removeScript },
+    };
+    return {
+      schemaVersion: HOST_PLAN_SCHEMA_VERSION,
+      purpose: "setup",
+      app: options.app,
+      findings: [],
+      steps: [step],
+    };
+  }
+
+  const { step, findings } = buildCopyControlStep(
+    options.app,
+    {
+      publicKey: options.publicKey,
+      scriptVersion: options.scriptVersion,
+      scriptSha256: options.scriptSha256,
+    },
+    options.facts,
+    options.otherApps ?? [],
+  );
+  if (step === undefined) {
+    throw new OpsCrewError("INTERNAL", "Failed to build copy-control host step.");
+  }
+  return {
+    schemaVersion: HOST_PLAN_SCHEMA_VERSION,
+    purpose: "setup",
+    app: options.app,
+    findings,
+    steps: [step],
+  };
+}
+
+/** ERE matching any `authorized_keys` line whose trailing comment is `comment`. */
+function commentRe(comment: string): string {
+  return `[[:space:]]${comment.replaceAll(".", "\\.")}$`;
+}
+
+/**
+ * Fixed check, apply, and verify root shell scripts for the `copy-control` host step.
+ * Always runs as `root` so `/usr/local/sbin/opscrew-copy-control` is `root:root 0755` (immutable
+ * to the `deploy` user) and `/home/deploy/.ssh/authorized_keys` is updated atomically (`0600`).
+ */
+export function copyControlStepScripts(step: HostStep): StepScripts {
+  if (step.params.remove === true) {
+    const parsed = CopyControlRemoveParamsSchema.safeParse(step.params);
+    if (!parsed.success) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        'The host plan\'s "copy-control" removal step is invalid.',
+      );
+    }
+    const scriptParams = {
+      USER_NAME: "deploy",
+      SCRIPT_PATH: COPY_CONTROL_SCRIPT,
+      KEY_RE: commentRe(copyControlKeyComment(parsed.data.app)),
+      REMOVE_SCRIPT: parsed.data.removeScript ? "yes" : "no",
+    };
+    const helpers = `${APT_FUNCTIONS}
+keys_file() { printf '%s/.ssh/authorized_keys' "$(getent passwd "$USER_NAME" | cut -d: -f6)"; }
+read_others() {
+  others=''
+  if [ -f "$1" ]; then
+    others=$(grep -vE "$KEY_RE" "$1") || [ $? -eq 1 ] || fail "OpsCrew could not read $1, so it changed nothing."
+  fi
+}`;
+    return {
+      check: buildScript(
+        "copy-control.remove.check",
+        scriptParams,
+        `${helpers}
+k=$(keys_file)
+key_gone=yes
+if [ -f "$k" ] && grep -qE "$KEY_RE" "$k"; then key_gone=no; fi
+script_gone=yes
+if [ "$REMOVE_SCRIPT" = yes ] && [ -e "$SCRIPT_PATH" ]; then script_gone=no; fi
+if [ "$key_gone" = yes ] && [ "$script_gone" = yes ]; then
+  echo state=in-place
+  exit 0
+fi
+echo state=change`,
+      ),
+      apply: buildScript(
+        "copy-control.remove.apply",
+        scriptParams,
+        `${helpers}
+if getent passwd "$USER_NAME" >/dev/null 2>&1; then
+  k=$(keys_file)
+  if [ -L "$k" ]; then fail "$k is a symbolic link; OpsCrew does not follow it."; fi
+  if [ -f "$k" ] && grep -qE "$KEY_RE" "$k"; then
+    read_others "$k"
+    if [ -n "$others" ]; then printf '%s\\n' "$others"; fi | write_file "$k" 0600 "$USER_NAME:$USER_NAME"
+  fi
+fi
+if [ "$REMOVE_SCRIPT" = yes ]; then
+  rm -f "$SCRIPT_PATH"
+fi`,
+      ),
+      verify: buildScript(
+        "copy-control.remove.verify",
+        scriptParams,
+        `${helpers}
+if getent passwd "$USER_NAME" >/dev/null 2>&1; then
+  k=$(keys_file)
+  if [ -f "$k" ] && grep -qE "$KEY_RE" "$k"; then
+    fail "The copy-control key is still in the deploy user's authorized_keys." 5
+  fi
+fi
+if [ "$REMOVE_SCRIPT" = yes ] && [ -e "$SCRIPT_PATH" ]; then
+  fail "The copy-control script $SCRIPT_PATH still exists." 5
+fi`,
+      ),
+      doing: `removing copy-control command and key for ${parsed.data.app}`,
+      timeoutMs: 60_000,
+    };
+  }
+
+  const parsed = CopyControlInstallParamsSchema.safeParse(step.params);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The host plan's "copy-control" step has invalid parameters (${issue?.path.join(".") || "params"}: ${issue?.message ?? "invalid"}).`,
+    );
+  }
+  const scriptBody = renderCopyControlScript();
+  const renderedSha = sha256Hex(scriptBody);
+  if (
+    parsed.data.scriptSha256 !== renderedSha ||
+    parsed.data.scriptVersion !== COPY_CONTROL_VERSION
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The host plan's copy-control script hash or version does not match this OpsCrew release.",
+    );
+  }
+  const keyLine = copyControlKeyLine(parsed.data.publicKey, parsed.data.app);
+  const scriptParams = {
+    USER_NAME: "deploy",
+    SCRIPT_DIR: "/usr/local/sbin",
+    SCRIPT_PATH: COPY_CONTROL_SCRIPT,
+    SCRIPT_B64: Buffer.from(scriptBody, "utf8").toString("base64"),
+    SCRIPT_SHA256: parsed.data.scriptSha256,
+    KEY_RE: commentRe(copyControlKeyComment(parsed.data.app)),
+    LINE: keyLine,
+  };
+  const helpers = `${APT_FUNCTIONS}
+keys_file() { printf '%s/.ssh/authorized_keys' "$(getent passwd "$USER_NAME" | cut -d: -f6)"; }
+read_others() {
+  others=''
+  if [ -f "$1" ]; then
+    others=$(grep -vE "$KEY_RE" "$1") || [ $? -eq 1 ] || fail "OpsCrew could not read $1, so it changed nothing."
+  fi
+}`;
+  return {
+    check: buildScript(
+      "copy-control.install.check",
+      scriptParams,
+      `${helpers}
+script_ok=no
+if [ -f "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ]; then
+  actual=$(sha256sum "$SCRIPT_PATH" | cut -d ' ' -f 1)
+  owner=$(stat -c '%u:%g:%a' "$SCRIPT_PATH" 2>/dev/null || echo '')
+  echo "prev.scriptSha256=$actual"
+  if [ "$actual" = "$SCRIPT_SHA256" ] && [ "$owner" = "0:0:755" ]; then
+    script_ok=yes
+  fi
+fi
+key_ok=no
+if getent passwd "$USER_NAME" >/dev/null 2>&1; then
+  k=$(keys_file)
+  if [ -f "$k" ] && [ ! -L "$k" ] && [ "$(grep -cE "$KEY_RE" "$k" 2>/dev/null || echo 0)" = 1 ] && grep -qxF -- "$LINE" "$k"; then
+    key_ok=yes
+  fi
+fi
+if [ "$script_ok" = yes ] && [ "$key_ok" = yes ]; then
+  echo state=in-place
+  exit 0
+fi
+echo state=change`,
+    ),
+    apply: buildScript(
+      "copy-control.install.apply",
+      scriptParams,
+      `${helpers}
+getent passwd "$USER_NAME" >/dev/null 2>&1 || fail "The $USER_NAME user is missing; OpsCrew creates it first."
+h=$(getent passwd "$USER_NAME" | cut -d: -f6)
+if [ -z "$h" ] || [ "$h" = / ]; then fail "The $USER_NAME user has no home directory."; fi
+if [ -L "$h/.ssh" ]; then fail "$h/.ssh is a symbolic link; OpsCrew does not follow it."; fi
+if [ -L "$SCRIPT_DIR" ] || [ -L "$SCRIPT_PATH" ]; then fail "$SCRIPT_PATH must not be a symbolic link."; fi
+install -d -m 0755 -o root -g root "$SCRIPT_DIR"
+tmp="$SCRIPT_DIR/.opscrew-copy-control.tmp.$$"
+rm -f "$tmp"
+printf '%s' "$SCRIPT_B64" | base64 -d > "$tmp"
+chown root:root "$tmp"
+chmod 0755 "$tmp"
+actual=$(sha256sum "$tmp" | cut -d ' ' -f 1)
+if [ "$actual" != "$SCRIPT_SHA256" ]; then
+  rm -f "$tmp"
+  fail "Decoded copy-control script SHA-256 ($actual) did not match approved hash ($SCRIPT_SHA256)."
+fi
+mv -f "$tmp" "$SCRIPT_PATH"
+install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$h/.ssh"
+k="$h/.ssh/authorized_keys"
+if [ -L "$k" ]; then fail "$k is a symbolic link; OpsCrew does not follow it."; fi
+read_others "$k"
+{
+  if [ -n "$others" ]; then printf '%s\\n' "$others"; fi
+  printf '%s\\n' "$LINE"
+} | write_file "$k" 0600 "$USER_NAME:$USER_NAME"`,
+    ),
+    verify: buildScript(
+      "copy-control.install.verify",
+      scriptParams,
+      `${helpers}
+[ -f "$SCRIPT_PATH" ] && [ ! -L "$SCRIPT_PATH" ] || fail "Copy-control script $SCRIPT_PATH is missing." 5
+owner=$(stat -c '%u:%g:%a' "$SCRIPT_PATH" 2>/dev/null || echo '')
+[ "$owner" = "0:0:755" ] || fail "Copy-control script $SCRIPT_PATH must be root:root 0755 (got $owner)." 5
+actual=$(sha256sum "$SCRIPT_PATH" | cut -d ' ' -f 1)
+[ "$actual" = "$SCRIPT_SHA256" ] || fail "Copy-control script SHA-256 mismatch after install ($actual != $SCRIPT_SHA256)." 5
+k=$(keys_file)
+[ -f "$k" ] && [ ! -L "$k" ] || fail "$k is missing after copy-control install." 5
+[ "$(grep -cE "$KEY_RE" "$k" 2>/dev/null || echo 0)" = 1 ] || fail "Expected exactly one copy-control key line for ${parsed.data.app}." 5
+grep -qxF -- "$LINE" "$k" || fail "The copy-control key line in $k does not match the approved plan." 5`,
+    ),
+    doing: `installing copy-control command and forced key for ${parsed.data.app}`,
+    timeoutMs: 60_000,
+  };
+}
+
+/**
+ * Renders the POSIX `sh` serial crash-loop rollback coordinator helper for multi-copy apps
+ * (ADR 0042 D7 steps 1–2).
+ *
+ * Invocation:
+ *   `sh <helper> <app> <digest-or-image> [restart-threshold]`
+ *
+ * Expects on `app` under `/srv/apps/<app>`:
+ * - `.env.previous` with `APP_IMAGE=<image>@sha256:<64hex>`
+ * - `.controllers/start.sh` (supports `upstreams` and `<image> rollback`)
+ * - `.controllers/copies.tsv` (optional; lines of `<copy_name> <ssh_host> <ssh_port>` in `app.servers` order)
+ * - `.controllers/active-copies` (optional; one active copy name per line)
+ * - `.controllers/copy-control.key` (mode `0600`, deploy user) & `.controllers/copy-control.known_hosts`
+ *
+ * Behaviour:
+ * 1. Checks each copy's restart count over SSH (`status`) — plus optional `CRASHING_COPIES` — and
+ *    removes any crashing copy (`restarts >= threshold`) from `.controllers/active-copies`, then
+ *    runs `.controllers/start.sh upstreams` FIRST so healthy copies keep serving.
+ * 2. Runs local rollback on `app`: `OPSCREW_CONTROLLER_ROLLBACK=1 sh .controllers/start.sh <image> rollback`.
+ * 3. Rolls each copy in `copies.tsv` SERIALLY, one at a time, over SSH with the copy-control key
+ *    (`rollback <image>`), stopping immediately and recording failure to
+ *    `.controllers/last-copy-rollback.json` if any copy fails or is unreachable.
+ * 4. If all copies succeed and any crashing copy was removed in step 1, restores those copies into
+ *    `.controllers/active-copies` and runs `.controllers/start.sh upstreams`.
+ */
+export function renderSerialCopyRollbackScript(): string {
+  return `#!/bin/sh
+# opscrew-serial-copy-rollback version ${COPY_CONTROL_VERSION}
+# Managed by OpsCrew (ADR 0042 D7): serial crash-loop rollback across app and its copies.
+set -euf
+umask 022
+LC_ALL=C
+export LC_ALL
+trap "" PIPE
+
+fail_msg() {
+  printf 'opscrew-copy-rollback: %s\\n' "$1" >&2
+  exit "\${2:-2}"
+}
+
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+  fail_msg "usage: <app> <digest-or-image> [restart-threshold]" 2
+fi
+
+APP="$1"
+TARGET_ARG="$2"
+THRESHOLD="\${3:-3}"
+
+case "$APP" in
+  "" | -* | *[!a-z0-9-]*) fail_msg "invalid app name" 2 ;;
+esac
+if [ "\${#APP}" -gt 41 ]; then fail_msg "invalid app name" 2; fi
+
+case "$THRESHOLD" in
+  "" | 0 | *[!0-9]*) fail_msg "invalid restart threshold" 2 ;;
+esac
+
+valid_hex64() {
+  case "$1" in
+    "" | *[!0-9a-f]*) return 1 ;;
+  esac
+  [ "\${#1}" -eq 64 ]
+}
+
+valid_image_ref() {
+  case "$1" in
+    *@sha256:*)
+      _repo="\${1%@sha256:*}"
+      _hex="\${1##*@sha256:}"
+      ;;
+    *) return 1 ;;
+  esac
+  case "$_repo" in
+    "" | /* | */ | :* | *: | *//* | *..* | *[!a-z0-9._/:-]*) return 1 ;;
+  esac
+  valid_hex64 "$_hex"
+}
+
+req_full=""
+req_digest=""
+case "$TARGET_ARG" in
+  sha256:*)
+    hex="\${TARGET_ARG#sha256:}"
+    if ! valid_hex64 "$hex"; then fail_msg "invalid target digest" 2; fi
+    req_digest="sha256:$hex"
+    ;;
+  *@sha256:*)
+    if ! valid_image_ref "$TARGET_ARG"; then fail_msg "invalid target image" 2; fi
+    req_full="$TARGET_ARG"
+    req_digest="sha256:\${TARGET_ARG##*@sha256:}"
+    ;;
+  *)
+    fail_msg "invalid target digest" 2
+    ;;
+esac
+
+APPS_DIR="/srv/apps"
+APP_DIR="$APPS_DIR/$APP"
+CTRL_DIR="$APP_DIR/.controllers"
+START_SCRIPT="$CTRL_DIR/start.sh"
+COPIES_FILE="$CTRL_DIR/copies.tsv"
+ACTIVE_FILE="$CTRL_DIR/active-copies"
+KEY_FILE="$CTRL_DIR/copy-control.key"
+KNOWN_HOSTS="$CTRL_DIR/copy-control.known_hosts"
+RESULT_FILE="$CTRL_DIR/last-copy-rollback.json"
+
+if [ -L "$APP_DIR" ] || [ ! -d "$APP_DIR" ]; then fail_msg "missing app folder" 2; fi
+if [ -L "$CTRL_DIR" ] || [ ! -d "$CTRL_DIR" ]; then fail_msg "missing .controllers folder" 2; fi
+if [ -L "$START_SCRIPT" ] || [ ! -f "$START_SCRIPT" ]; then fail_msg "missing .controllers/start.sh" 3; fi
+if [ -L "$APP_DIR/.env.previous" ] || [ ! -f "$APP_DIR/.env.previous" ]; then fail_msg "missing .env.previous" 2; fi
+
+prev_image=$(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env.previous" | head -n 1)
+if ! valid_image_ref "$prev_image"; then fail_msg "invalid .env.previous APP_IMAGE" 2; fi
+prev_digest="sha256:\${prev_image##*@sha256:}"
+if [ "$req_digest" != "$prev_digest" ]; then fail_msg "digest does not match .env.previous" 2; fi
+if [ -n "$req_full" ] && [ "$req_full" != "$prev_image" ]; then fail_msg "image does not match .env.previous" 2; fi
+
+if ! docker image inspect "$prev_image" >/dev/null 2>&1; then
+  fail_msg "previous image is not present locally on app" 3
+fi
+
+json_array() {
+  _out=""
+  for _item in $1; do
+    if [ -n "$_out" ]; then _out="$_out,"; fi
+    _out="$_out\\"$_item\\""
+  done
+  printf '[%s]' "$_out"
+}
+
+emit_result() {
+  _ok="$1"
+  _failed_copy="$2"
+  _failed_code="$3"
+  _removed_json=$(json_array "$removed_crashing")
+  _rolled_json=$(json_array "$rolled_copies")
+  _skipped_json=$(json_array "$skipped_copies")
+  if [ "$_failed_copy" = "null" ]; then
+    _fc="null"
+  else
+    _fc="\\"$_failed_copy\\""
+  fi
+  _payload=$(printf '{"ok":%s,"app":"%s","digest":"%s","removedCrashing":%s,"rolledCopies":%s,"failedCopy":%s,"failedExitCode":%s,"skippedCopies":%s}' \\
+    "$_ok" "$APP" "$prev_digest" "$_removed_json" "$_rolled_json" "$_fc" "$_failed_code" "$_skipped_json")
+  _tmp="$RESULT_FILE.tmp.$$"
+  printf '%s\\n' "$_payload" > "$_tmp"
+  mv -f "$_tmp" "$RESULT_FILE"
+  printf '%s\\n' "$_payload"
+}
+
+# Parse and validate copies.tsv (if present; space- or tab-separated: <name> <host> <port>).
+copy_names=""
+if [ -f "$COPIES_FILE" ] && [ ! -L "$COPIES_FILE" ]; then
+  while read -r c_name c_host c_port _extra || [ -n "$c_name" ]; do
+    case "$c_name" in "" | \\#*) continue ;; esac
+    case "$c_name" in *[!a-z0-9-]* | -* | [0-9]*) fail_msg "invalid copy name in copies.tsv" 2 ;; esac
+    case "$c_host" in "" | -* | *[!a-zA-Z0-9._:-]*) fail_msg "invalid copy host in copies.tsv" 2 ;; esac
+    case "$c_port" in "" | 0* | *[!0-9]*) fail_msg "invalid copy port in copies.tsv" 2 ;; esac
+    if [ "$c_port" -lt 1 ] || [ "$c_port" -gt 65535 ]; then fail_msg "invalid copy port in copies.tsv" 2; fi
+    copy_names="\${copy_names:+$copy_names }$c_name"
+  done < "$COPIES_FILE"
+fi
+
+if [ -n "$copy_names" ]; then
+  if [ -L "$KEY_FILE" ] || [ ! -f "$KEY_FILE" ]; then fail_msg "missing copy-control private key" 3; fi
+  if [ -L "$KNOWN_HOSTS" ] || [ ! -f "$KNOWN_HOSTS" ]; then fail_msg "missing copy-control known_hosts" 3; fi
+fi
+
+copy_ssh() {
+  _host="$1"
+  _port="$2"
+  _cmd="$3"
+  ssh -n -i "$KEY_FILE" \\
+    -o BatchMode=yes \\
+    -o IdentitiesOnly=yes \\
+    -o StrictHostKeyChecking=yes \\
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \\
+    -o ConnectTimeout=10 \\
+    -p "$_port" \\
+    "deploy@$_host" \\
+    "$_cmd" < /dev/null
+}
+
+in_list() {
+  case " $2 " in
+    *" $1 "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+removed_crashing=""
+rolled_copies=""
+skipped_copies=""
+
+# Step 1 (ADR 0042 D7): remove any crashing copy whose container crossed the threshold from
+# app's front upstreams FIRST so healthy copies keep serving.
+if [ -n "$copy_names" ]; then
+  while read -r c_name c_host c_port _extra || [ -n "$c_name" ]; do
+    case "$c_name" in "" | \\#*) continue ;; esac
+    is_crashing=no
+    if [ -n "\${CRASHING_COPIES:-}" ] && in_list "$c_name" "$CRASHING_COPIES"; then
+      is_crashing=yes
+    else
+      st_out=$(copy_ssh "$c_host" "$c_port" "status" 2>/dev/null) || st_out=""
+      rst=$(printf '%s' "$st_out" | sed -n 's/.*"restarts":\\([0-9][0-9]*\\).*/\\1/p' | head -n 1)
+      if [ -n "$rst" ] && [ "$rst" -ge "$THRESHOLD" ]; then
+        is_crashing=yes
+      fi
+    fi
+    if [ "$is_crashing" = yes ]; then
+      removed_crashing="\${removed_crashing:+$removed_crashing }$c_name"
+    fi
+  done < "$COPIES_FILE"
+
+  if [ -n "$removed_crashing" ] && [ -f "$ACTIVE_FILE" ] && [ ! -L "$ACTIVE_FILE" ]; then
+    tmp_active="$ACTIVE_FILE.tmp.$$"
+    : > "$tmp_active"
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -n "$line" ] || continue
+      if ! in_list "$line" "$removed_crashing"; then
+        printf '%s\\n' "$line" >> "$tmp_active"
+      fi
+    done < "$ACTIVE_FILE"
+    mv -f "$tmp_active" "$ACTIVE_FILE"
+    (cd "$APP_DIR" && sh "$START_SCRIPT" upstreams) >&2
+  fi
+fi
+
+# Step 2 (ADR 0042 D7): run local rollback on app with OPSCREW_CONTROLLER_ROLLBACK=1.
+local_rc=0
+(cd "$APP_DIR" && OPSCREW_CONTROLLER_ROLLBACK=1 sh "$START_SCRIPT" "$prev_image" rollback) >&2 || local_rc=$?
+if [ "$local_rc" -ne 0 ]; then
+  skipped_copies="$copy_names"
+  emit_result false "app" "$local_rc"
+  exit 4
+fi
+
+# Step 3 (ADR 0042 D7): roll each copy in app.servers serially, one at a time, stopping and
+# recording failure if any copy fails or is unreachable.
+if [ -n "$copy_names" ]; then
+  failed_copy=""
+  failed_code=0
+  while read -r c_name c_host c_port _extra || [ -n "$c_name" ]; do
+    case "$c_name" in "" | \\#*) continue ;; esac
+    if [ -n "$failed_copy" ]; then
+      skipped_copies="\${skipped_copies:+$skipped_copies }$c_name"
+      continue
+    fi
+    rc=0
+    copy_ssh "$c_host" "$c_port" "rollback $prev_image" >&2 || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      failed_copy="$c_name"
+      failed_code="$rc"
+    else
+      rolled_copies="\${rolled_copies:+$rolled_copies }$c_name"
+    fi
+  done < "$COPIES_FILE"
+
+  if [ -n "$failed_copy" ]; then
+    emit_result false "$failed_copy" "$failed_code"
+    exit 4
+  fi
+
+  # All copies rolled back cleanly: put any temporarily drained crashing copies back in upstreams.
+  if [ -n "$removed_crashing" ] && [ -f "$ACTIVE_FILE" ] && [ ! -L "$ACTIVE_FILE" ]; then
+    tmp_active="$ACTIVE_FILE.tmp.$$"
+    cp "$ACTIVE_FILE" "$tmp_active"
+    for c_name in $removed_crashing; do
+      if ! grep -qxF -- "$c_name" "$tmp_active" 2>/dev/null; then
+        printf '%s\\n' "$c_name" >> "$tmp_active"
+      fi
+    done
+    mv -f "$tmp_active" "$ACTIVE_FILE"
+    (cd "$APP_DIR" && sh "$START_SCRIPT" upstreams) >&2
+  fi
+fi
+
+emit_result true null 0
+`;
+}

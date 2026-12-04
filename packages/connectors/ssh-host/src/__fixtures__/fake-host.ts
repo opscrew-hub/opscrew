@@ -42,6 +42,7 @@ import {
   SYSCTL_FILE,
   TUNNELS_DIR,
 } from "../constants";
+import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "../copy-control";
 import {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_SCRIPT,
@@ -93,7 +94,7 @@ const JUMPS = [fakeJump("tcp", 80), fakeJump("tcp", 443), fakeJump("udp", 443)];
 
 /** The scheduled check's and the preview keys' lines in OpsCrew's form (the deploy-key step keeps them). */
 const CHECK_LINE = new RegExp(
-  `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}`,
+  `${CHECK_KEY_LINE_RE}|${OLD_CHECK_KEY_LINE_RE}|${PREVIEW_KEY_LINE_RE}|${COPY_CONTROL_KEY_LINE_RE}`,
 );
 
 export const OS_PRESETS = {
@@ -1182,7 +1183,23 @@ export class FakeHost implements RemoteExec {
     add("dns-updater-files", this.dnsUpdaterFileLines());
     add("uptime-report", this.uptimeReportLines(root));
     add("game-agent-bounds", this.gameAgentBoundsLines());
+    add("copy-control", this.copyControlLines());
     return sectionsOutput(sections);
+  }
+
+  /** Copy-control forced command script as `COPY_CONTROL_SNIPPET` prints it. */
+  private copyControlLines(): string {
+    const content = this.files.get(COPY_CONTROL_SCRIPT);
+    if (content === undefined) return "";
+    const modeSpec = this.fileModes.get(COPY_CONTROL_SCRIPT) ?? "0:0:755";
+    const parts = modeSpec.split(":");
+    const mode = parts[2] ?? "755";
+    const owner = parts[0] === "0" ? "root" : (parts[0] ?? "root");
+    const lines = [`script ${mode} ${owner} ${sha256(content)}`];
+    const line2 = content.split("\n")[1] ?? "";
+    const match = /^# opscrew-copy-control version (\d+)$/.exec(line2);
+    if (match?.[1] !== undefined) lines.push(`version ${match[1]}`);
+    return lines.join("\n");
   }
 
   /** Root-owned game-server bounds manifests as `GAME_AGENT_BOUNDS_SNIPPET` prints them. */
@@ -1969,6 +1986,57 @@ export class FakeHost implements RemoteExec {
             this.files.delete(k);
             this.fileModes.delete(k);
           }
+        }
+        return result();
+      }
+      case "copy-control.install.check":
+      case "copy-control.install.verify": {
+        const content = this.files.get(p.SCRIPT_PATH ?? "");
+        const mode = this.fileModes.get(p.SCRIPT_PATH ?? "") ?? "0:0:755";
+        const scriptOk =
+          content !== undefined && sha256(content) === p.SCRIPT_SHA256 && mode === "0:0:755";
+        const deploy = this.users.get("deploy");
+        const comment = new RegExp((p.KEY_RE ?? "").replace("[[:space:]]", "\\s"));
+        const ours = (key: string) => comment.test(key);
+        const keyOk =
+          deploy !== undefined &&
+          deploy.keys.filter(ours).length === 1 &&
+          deploy.keys.includes(p.LINE ?? "");
+        const ok = scriptOk && keyOk;
+        return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
+      }
+      case "copy-control.install.apply": {
+        const deploy = this.users.get("deploy");
+        if (deploy === undefined) return fail("The deploy user is missing; OpsCrew creates it first.");
+        const decoded = Buffer.from(p.SCRIPT_B64 ?? "", "base64").toString("utf8");
+        if (sha256(decoded) !== p.SCRIPT_SHA256) {
+          return fail("Decoded copy-control script SHA-256 did not match approved hash.");
+        }
+        this.files.set(p.SCRIPT_PATH ?? COPY_CONTROL_SCRIPT, decoded);
+        this.fileModes.set(p.SCRIPT_PATH ?? COPY_CONTROL_SCRIPT, "0:0:755");
+        const comment = new RegExp((p.KEY_RE ?? "").replace("[[:space:]]", "\\s"));
+        deploy.keys = [...deploy.keys.filter((key) => !comment.test(key)), p.LINE ?? ""];
+        return result();
+      }
+      case "copy-control.remove.check":
+      case "copy-control.remove.verify": {
+        const deploy = this.users.get("deploy");
+        const comment = new RegExp((p.KEY_RE ?? "").replace("[[:space:]]", "\\s"));
+        const keyGone = deploy === undefined || !deploy.keys.some((key) => comment.test(key));
+        const scriptGone =
+          p.REMOVE_SCRIPT !== "yes" || !this.files.has(p.SCRIPT_PATH ?? COPY_CONTROL_SCRIPT);
+        const ok = keyGone && scriptGone;
+        return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
+      }
+      case "copy-control.remove.apply": {
+        const deploy = this.users.get("deploy");
+        const comment = new RegExp((p.KEY_RE ?? "").replace("[[:space:]]", "\\s"));
+        if (deploy !== undefined) {
+          deploy.keys = deploy.keys.filter((key) => !comment.test(key));
+        }
+        if (p.REMOVE_SCRIPT === "yes") {
+          this.files.delete(p.SCRIPT_PATH ?? COPY_CONTROL_SCRIPT);
+          this.fileModes.delete(p.SCRIPT_PATH ?? COPY_CONTROL_SCRIPT);
         }
         return result();
       }
