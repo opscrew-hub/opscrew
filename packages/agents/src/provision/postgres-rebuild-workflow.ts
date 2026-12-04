@@ -1,14 +1,9 @@
 import { join } from "node:path";
-import {
-  canonicalJson,
-  OpsCrewError,
-  readTextIfExists,
-  sha256Hex,
-  writeFileAtomic,
-} from "@opscrew/core";
-import { renderWorkflowFiles, workflowStepPaths } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { OpsCrewError, readTextIfExists, sha256Hex, writeFileAtomic } from "@opscrew/core";
+import { renderWorkflowFiles } from "@opscrew/iac-templates";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { workflowDigestAt } from "../shared";
 import type { RebuildInput } from "./postgres-rebuild";
 import { postgresSnapshotScripts } from "./postgres-rebuild-release";
 import { deploymentPreviewContext } from "./render";
@@ -21,22 +16,6 @@ interface ChangedFile {
   target: string;
 }
 const stop = (message: string) => new OpsCrewError("PHASE_PRECONDITION", message);
-
-/** Hash the YAML, every executed generated helper, and its checkout line-ending rules at one revision. */
-export async function workflowDigestAt(plan: DeployPlan, read: Read, workflow?: string) {
-  const yaml = workflow ?? (await read(plan.cicd.workflowPath));
-  if (!yaml) return undefined;
-  const entries = await Promise.all(
-    workflowStepPaths(plan, yaml)
-      .sort()
-      .map(async (path) => {
-        const body = await read(path);
-        return body === undefined ? undefined : [path, sha256Hex(body)];
-      }),
-  );
-  if (entries.some((entry) => entry === undefined)) return undefined;
-  return sha256Hex(canonicalJson({ yaml: sha256Hex(yaml), helpers: entries }));
-}
 
 /** Use the same renderer as normal provision. A released workflow must include the new database's restore commands. */
 export async function prepareWorkflow(
