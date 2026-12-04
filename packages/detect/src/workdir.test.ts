@@ -224,4 +224,50 @@ describe("dockerfileStorage (#143)", () => {
       await removeTree(root);
     }
   });
+
+  it("refuses folders that contain WORKDIR, skips *_URL env vars, and makes folders inside WORKDIR relative", async () => {
+    const text = [
+      "FROM python:3.12-slim",
+      "WORKDIR /var/www/app",
+      "ENV PARENT_DATA_DIR=/var \\",
+      "    GRANDPARENT_SQLITE_DIR=/var/www \\",
+      "    MEDIA_URL=/media/ \\",
+      "    ASSETS_URL=/assets/ \\",
+      "    STORAGE_URL=/storage/ \\",
+      "    MEDIA_ROOT=/var/lib/app/media \\",
+      "    APP_SQLITE_DIR=/var/www/app/data/db \\",
+      "    APP_UPLOAD_DIR=/var/www/app/uploads",
+      "VOLUME /var /var/www /var/www/app /var/www/app/cache /var/www/app-extra",
+    ].join("\n");
+
+    expect(dockerfileStorage(text)).toEqual({
+      sqliteDirs: ["data/db"],
+      filesDirs: ["/var/lib/app/media", "uploads", "cache", "/var/www/app-extra"],
+    });
+
+    // End-to-end: absolute Dockerfile folders inside WORKDIR become relative in ProjectFacts.
+    const root = await makeTree(
+      {
+        "requirements.txt": "fastapi==0.115.0\n",
+        "main.py": "import os, sqlite3\nsqlite3.connect(os.environ['APP_SQLITE_DIR'])\n",
+        Dockerfile: [
+          "FROM python:3.12-slim",
+          "WORKDIR /var/www/app",
+          "ENV APP_SQLITE_DIR=/var/www/app/data \\",
+          "    MEDIA_URL=/media/ \\",
+          "    APP_ASSETS_DIR=/var/www/app/assets",
+          "VOLUME /var",
+          "",
+        ].join("\n"),
+      },
+      "dockerfile-relative-inside-workdir",
+    );
+    try {
+      const facts = await detectProject(root);
+      expect(facts.sqlite).toEqual({ paths: [], dir: "data" });
+      expect(facts.files).toEqual({ dir: "assets" });
+    } finally {
+      await removeTree(root);
+    }
+  });
 });

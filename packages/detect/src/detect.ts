@@ -818,8 +818,12 @@ export async function detectProjectDetails(
   const dockerStorage = dockerText === undefined ? undefined : dockerfileStorage(dockerText);
   const resolveDir = (dir: string) =>
     dir.startsWith("/") ? dir : workdir === undefined ? undefined : posix.join(workdir, dir);
-  const sameAs = (candidate: string, chosen: string) =>
-    candidate === chosen || resolveDir(candidate) === resolveDir(chosen);
+  const sameAs = (candidate: string, chosen: string) => {
+    if (candidate === chosen) return true;
+    const rc = resolveDir(candidate);
+    const rh = resolveDir(chosen);
+    return rc !== undefined && rc === rh;
+  };
   const overlapsDir = (a: string, b: string) => {
     const ra = resolveDir(a);
     const rb = resolveDir(b);

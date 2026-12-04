@@ -20,6 +20,7 @@ import {
   splitDatabaseSettings,
 } from "@opscrew/iac-templates";
 import {
+  cleanStorageDir,
   type DeployPlan,
   type HostListKind,
   hostListKind,
@@ -546,16 +547,17 @@ const MOVED_SQLITE: Readonly<Record<string, (path: string) => string>> = {
 
 /**
  * The value of the variable that points the app at its SQLite database in a folder of its own,
- * in the image (`<appRoot>/<dir>/<file>`, see `appRoot`): `/app/storage/database/database.sqlite`
- * for Laravel's `DB_DATABASE`, `file:/app/data/app.db` for Prisma's `DATABASE_URL`. Undefined for
- * any other variable, without SQLite, or when the image's layout is unknown.
+ * in the image (`<appRoot>/<dir>/<file>`, or `<dir>/<file>` when `dir` is absolute; see
+ * `appRoot`): `/app/storage/database/database.sqlite` for Laravel's `DB_DATABASE`,
+ * `file:/app/data/app.db` for Prisma's `DATABASE_URL`. Undefined for any other variable, without
+ * SQLite, or when the image's layout is unknown.
  */
 export function sqliteVariableValue(name: string, plan: DeployPlan): string | undefined {
   const dir = plan.storage?.sqlite?.dir;
   const root = appRoot(plan);
   const value = MOVED_SQLITE[name];
   if (dir === undefined || root === undefined || value === undefined) return undefined;
-  return value(`${root}/${dir}`);
+  return value(dir.startsWith("/") ? cleanStorageDir(dir) : `${root}/${dir}`);
 }
 
 /**

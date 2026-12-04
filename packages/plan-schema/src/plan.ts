@@ -1456,7 +1456,7 @@ function checkHostingTarget(plan: DeployPlanFields, ctx: z.RefinementCtx): void 
   }
   for (const kind of ["sqlite", "files"] as const) {
     const dir = plan.storage?.[kind]?.dir;
-    if (dir !== undefined && dir.startsWith("/")) {
+    if (dir?.startsWith("/")) {
       ctx.addIssue({
         code: "custom",
         path: ["storage", kind, "dir"],
@@ -3386,17 +3386,14 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       return;
     }
     const clean = cleanStorageDir(raw);
-    if (clean === "/") {
+    if (workdir !== undefined && (clean === workdir || workdir.startsWith(`${clean}/`))) {
       ctx.addIssue({
         code: "custom",
         path: ["storage", kind, "dir"],
-        message: "must be a folder of its own, not the filesystem root `/`",
-      });
-    } else if (workdir !== undefined && clean === workdir) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["storage", kind, "dir"],
-        message: `must not be the app's own folder (${workdir}): a persistent volume there would hide the app's code from its image`,
+        message:
+          clean === workdir
+            ? `must not be the app's own folder (${workdir}): a persistent volume there would hide the app's code from its image`
+            : `must not contain the app's own folder (${workdir}): a persistent volume on ${clean} would hide the app's code from its image`,
       });
     }
   };

@@ -1,6 +1,5 @@
 import { z } from "zod";
 import {
-  AbsoluteStorageDirSchema,
   AppKindSchema,
   CommandLineSchema,
   EnvVarNameSchema,
@@ -328,15 +327,10 @@ export const ProjectFactsSchema = z.strictObject({
    */
   sqlite: z
     .strictObject({
-      paths: z.array(z.union([RepoPathSchema, AbsoluteStorageDirSchema])),
+      paths: z.array(RepoPathSchema),
       dir: StorageDirSchema,
       /** Additional SQLite folders named in the Dockerfile's ENV lines that OpsCrew does not keep. */
       extraDirs: z.array(StorageDirSchema).min(1).optional(),
-    })
-    .refine((sqlite) => sqlite.paths.length > 0 || sqlite.dir.startsWith("/"), {
-      path: ["paths"],
-      message:
-        "must list at least one database file path unless dir is an absolute Dockerfile folder",
     })
     .optional(),
   /**

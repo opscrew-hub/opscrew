@@ -27,8 +27,9 @@ export function keptEdits(
   fresh: DeployPlan,
   previous: DeployPlan | undefined,
   shared: DeployPlan | undefined,
-): { plan: DeployPlan; lines: string[] } {
+): { plan: DeployPlan; lines: string[]; warnings: string[] } {
   const lines: string[] = [];
+  const warnings: string[] = [];
   const kept = (field: string, value: string | number, found: string | number, file: string) =>
     lines.push(
       `Kept ${field} ${value} from ${file}; analyze found ${found}. To use it, set ${field} to ${found} in ${file}.`,
@@ -114,11 +115,15 @@ export function keptEdits(
         if (kind === "sqlite" && deploy.strategy !== "recreate") {
           deploy = { ...deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE };
         }
-        lines.push(
-          foundDir === undefined
-            ? `Kept storage.${kind}.dir ${beforeDir} from ${file}; analyze found none. To remove it, remove storage.${kind} in ${file}.`
-            : `Kept storage.${kind}.dir ${beforeDir} from ${file}; analyze found ${foundDir}. To use it, set storage.${kind}.dir to ${foundDir} in ${file}.`,
-        );
+        if (foundDir === undefined) {
+          lines.push(
+            `Kept storage.${kind}.dir ${beforeDir} from ${file}; analyze found none. To remove it, remove storage.${kind} in ${file}.`,
+          );
+        } else {
+          warnings.push(
+            `Kept storage.${kind}.dir ${beforeDir} from ${file}, but analyze now found ${foundDir}: if the app writes to ${foundDir} instead of ${beforeDir}, new deploys will not keep that data. To use ${foundDir}, set storage.${kind}.dir to ${foundDir} in ${file} (and move any existing data into it).`,
+          );
+        }
       } else if (beforeDir === undefined && foundDir !== undefined) {
         lines.push(
           `Set storage.${kind}.dir to ${foundDir}, which analyze found; ${file} had none.`,
@@ -134,7 +139,7 @@ export function keptEdits(
     ...(storage === undefined ? {} : { storage }),
   });
 
-  if (previous === undefined) return { plan: withStorage(fresh), lines };
+  if (previous === undefined) return { plan: withStorage(fresh), lines, warnings };
   if (shared !== undefined && servers && shared !== previous) {
     // The environment's own copy of what it shares follows the plan that holds it.
     for (const field of ["port", "healthPath", "releaseCommand"] as const) {
@@ -206,7 +211,7 @@ export function keptEdits(
     }
     target = { ...target, site };
   }
-  return { plan: { ...withStorage(fresh), target }, lines };
+  return { plan: { ...withStorage(fresh), target }, lines, warnings };
 }
 
 /** True when both are absent or name the same tool and commands. */

@@ -106,15 +106,41 @@ describe("keptEdits: storage.sqlite and storage.files (#143)", () => {
       files: "/var/lib/app/assets",
       strategy: "recreate",
     });
-    const { plan: kept, lines } = keptEdits(fresh, prev, prev);
+    const { plan: kept, lines, warnings } = keptEdits(fresh, prev, prev);
     expect(kept.storage).toEqual({
       sqlite: { dir: "/var/lib/app/sqlite" },
       files: { dir: "/var/lib/app/assets" },
     });
     expect(kept.deploy.strategy).toBe("recreate");
+    expect(warnings).toEqual([]);
     expect(lines).toEqual([
       "Kept storage.sqlite.dir /var/lib/app/sqlite from opscrew/plan.yaml; analyze found none. To remove it, remove storage.sqlite in opscrew/plan.yaml.",
       "Kept storage.files.dir /var/lib/app/assets from opscrew/plan.yaml; analyze found none. To remove it, remove storage.files in opscrew/plan.yaml.",
+    ]);
+  });
+
+  it("emits a warning when a kept storage folder differs from what analyze/Dockerfile now says", () => {
+    const fresh = planWithStorage({
+      builder: "own-dockerfile",
+      sqlite: "/var/lib/app/sqlite-v2",
+      files: "/var/lib/app/assets-v2",
+      strategy: "recreate",
+    });
+    const prev = planWithStorage({
+      builder: "own-dockerfile",
+      sqlite: "/var/lib/app/sqlite",
+      files: "/var/lib/app/assets",
+      strategy: "recreate",
+    });
+    const { plan: kept, lines, warnings } = keptEdits(fresh, prev, prev);
+    expect(kept.storage).toEqual({
+      sqlite: { dir: "/var/lib/app/sqlite" },
+      files: { dir: "/var/lib/app/assets" },
+    });
+    expect(lines).toEqual([]);
+    expect(warnings).toEqual([
+      "Kept storage.sqlite.dir /var/lib/app/sqlite from opscrew/plan.yaml, but analyze now found /var/lib/app/sqlite-v2: if the app writes to /var/lib/app/sqlite-v2 instead of /var/lib/app/sqlite, new deploys will not keep that data. To use /var/lib/app/sqlite-v2, set storage.sqlite.dir to /var/lib/app/sqlite-v2 in opscrew/plan.yaml (and move any existing data into it).",
+      "Kept storage.files.dir /var/lib/app/assets from opscrew/plan.yaml, but analyze now found /var/lib/app/assets-v2: if the app writes to /var/lib/app/assets-v2 instead of /var/lib/app/assets, new deploys will not keep that data. To use /var/lib/app/assets-v2, set storage.files.dir to /var/lib/app/assets-v2 in opscrew/plan.yaml (and move any existing data into it).",
     ]);
   });
 

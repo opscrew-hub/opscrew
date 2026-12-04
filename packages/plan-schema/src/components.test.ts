@@ -592,16 +592,34 @@ describe("ProjectFacts components", () => {
     expect(
       paths({ hostedServices: [{ kind: "mongodb", variable: "a=b", provider: "Atlas" }] }),
     ).toEqual(["hostedServices.0.variable"]);
-    expect(paths({ sqlite: { paths: [], dir: "storage" } })).toEqual(["sqlite.paths"]);
+    expect(
+      ProjectFactsSchema.parse({ ...f, sqlite: { paths: [], dir: "storage" } }).sqlite,
+    ).toEqual({ paths: [], dir: "storage" });
     expect(
       ProjectFactsSchema.parse({ ...f, sqlite: { paths: [], dir: "/var/lib/app/sqlite" } }).sqlite,
     ).toEqual({ paths: [], dir: "/var/lib/app/sqlite" });
+    expect(paths({ sqlite: { paths: ["/var/lib/app/app.db"], dir: "/var/lib/app" } })).toEqual([
+      "sqlite.paths.0",
+    ]);
     expect(paths({ objectStorage: { ...found.objectStorage, variables: ["S3 KEY"] } })).toEqual([
       "objectStorage.variables.0",
     ]);
   });
 
-  it("allows absolute storage folders only with own-dockerfile, refusing /, workdir, nesting, and other targets (#143)", async () => {
+  it("reports specific error messages from StorageDirSchema instead of generic union errors", async () => {
+    const f = await facts();
+    const msg = (dir: string) => {
+      const res = ProjectFactsSchema.safeParse({ ...f, files: { dir } });
+      expect(res.success, dir).toBe(false);
+      return res.error?.issues.map((i) => i.message) ?? [];
+    };
+    expect(msg("../data")[0]).toContain("repo-relative path");
+    expect(msg("/")[0]).toContain("not `/`");
+    expect(msg("/var/../etc")[0]).toContain("without `.` or `..`");
+    expect(msg("/my data")[0]).toContain("absolute folder in the image");
+  });
+
+  it("allows absolute storage folders only with own-dockerfile, refusing /, workdir, ancestors of workdir, nesting, and other targets (#143)", async () => {
     const plan = await validPlan();
     const ownBuild = {
       builder: "own-dockerfile" as const,
@@ -609,7 +627,7 @@ describe("ProjectFacts components", () => {
       reason: "Dockerfile found",
       runtime: { language: "python" as const, version: "3.12" },
       probe: "python" as const,
-      workdir: "/app",
+      workdir: "/var/www/app",
     };
     const ownPlan = {
       ...plan,
@@ -631,7 +649,7 @@ describe("ProjectFacts components", () => {
       expect(pathsOf(res), builder).toEqual(["storage.sqlite.dir", "storage.files.dir"]);
     }
 
-    // Refuses /, workdir, .., spaces, and nesting (both absolute-absolute and relative-absolute).
+    // Refuses /, workdir, ancestors containing workdir (/var, /var/www), .., spaces, and nesting.
     expect(
       pathsOf(
         DeployPlanSchema.safeParse({
@@ -644,10 +662,33 @@ describe("ProjectFacts components", () => {
       pathsOf(
         DeployPlanSchema.safeParse({
           ...ownPlan,
-          storage: { sqlite: { dir: "/app" } },
+          storage: { sqlite: { dir: "/var/www/app" } },
         }),
       ),
     ).toEqual(["storage.sqlite.dir"]);
+    const ancestorFiles = DeployPlanSchema.safeParse({
+      ...ownPlan,
+      storage: { files: { dir: "/var" } },
+    });
+    expect(pathsOf(ancestorFiles)).toEqual(["storage.files.dir"]);
+    expect(ancestorFiles.error?.issues[0]?.message).toContain(
+      "must not contain the app's own folder (/var/www/app)",
+    );
+    const ancestorSqlite = DeployPlanSchema.safeParse({
+      ...ownPlan,
+      storage: { sqlite: { dir: "/var/www" } },
+    });
+    expect(pathsOf(ancestorSqlite)).toEqual(["storage.sqlite.dir"]);
+    expect(ancestorSqlite.error?.issues[0]?.message).toContain(
+      "must not contain the app's own folder (/var/www/app)",
+    );
+    // Sibling prefix (/var/www/app-data) is NOT an ancestor and is allowed.
+    expect(
+      DeployPlanSchema.parse({
+        ...ownPlan,
+        storage: { files: { dir: "/var/www/app-data" } },
+      }).storage,
+    ).toEqual({ files: { dir: "/var/www/app-data" } });
     expect(
       pathsOf(
         DeployPlanSchema.safeParse({
@@ -673,7 +714,7 @@ describe("ProjectFacts components", () => {
           ...ownPlan,
           storage: {
             sqlite: { dir: "data" },
-            files: { dir: "/app/data/uploads" },
+            files: { dir: "/var/www/app/data/uploads" },
           },
         }),
       ),

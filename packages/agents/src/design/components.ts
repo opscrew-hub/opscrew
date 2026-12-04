@@ -17,6 +17,8 @@ import {
 import {
   ComponentNameSchema,
   type DeployPlan,
+  type ImageBuilder,
+  isHostingProvider,
   isServerlessProvider,
   type Money,
   type PlanService,
@@ -80,6 +82,48 @@ export interface DesignedComponents {
    * variables it keeps in plan.yaml to it.
    */
   keptChanges: string[];
+  /** `"Left out ..."` lines for absolute Dockerfile storage folders unsupported on the target/builder. */
+  droppedStorageLines?: string[];
+}
+
+/**
+ * Drops absolute image folders (`storage.sqlite.dir`, `storage.files.dir`) when the target or
+ * builder cannot mount them, returning the remaining storage, which kinds were dropped, and one
+ * `"Left out ... because ..."` line per dropped folder.
+ */
+export function dropUnsupportedAbsoluteStorage(
+  storage: Components["storage"],
+  reason: "hosting" | "builder",
+): {
+  storage: Components["storage"];
+  dropped: ("sqlite" | "files")[];
+  lines: string[];
+} {
+  if (storage === undefined) return { storage: undefined, dropped: [], lines: [] };
+  const next: NonNullable<Components["storage"]> = {
+    ...(storage.objectStorage === undefined ? {} : { objectStorage: storage.objectStorage }),
+  };
+  const dropped: ("sqlite" | "files")[] = [];
+  const lines: string[] = [];
+  const why =
+    reason === "hosting"
+      ? "a hosting account has no container image or volumes, so an absolute folder does not apply"
+      : 'an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile")';
+  for (const kind of ["sqlite", "files"] as const) {
+    const entry = storage[kind];
+    if (entry === undefined) continue;
+    if (entry.dir.startsWith("/")) {
+      dropped.push(kind);
+      lines.push(`Left out storage.${kind}.dir ${entry.dir} because ${why}.`);
+    } else {
+      next[kind] = entry;
+    }
+  }
+  return {
+    storage: Object.keys(next).length > 0 ? next : undefined,
+    dropped,
+    lines,
+  };
 }
 
 /** The line that lists the user's edits of opscrew/plan.yaml that design kept. */
@@ -1101,6 +1145,8 @@ export function designComponents(input: {
   vcpus?: number | undefined;
   /** Optional merge applied to the designed components before component lines are generated. */
   merge?: ((components: Components) => Components) | undefined;
+  /** The chosen image builder, when known: builders other than `own-dockerfile` drop absolute image folders. */
+  builder?: ImageBuilder | undefined;
 }): DesignedComponents {
   const { facts, requirements, previous } = input;
   const lines: string[] = [];
@@ -1209,9 +1255,24 @@ export function designComponents(input: {
     ...(Object.keys(keptStorage).length > 0 ? { storage: keptStorage } : {}),
     externalServices,
   };
-  const components = input.merge === undefined ? plannedComponents : input.merge(plannedComponents);
+  const merged = input.merge === undefined ? plannedComponents : input.merge(plannedComponents);
+  const dropReason = isHostingProvider(requirements.provider)
+    ? "hosting"
+    : input.builder !== undefined && input.builder !== "own-dockerfile"
+      ? "builder"
+      : undefined;
+  const filtered =
+    dropReason === undefined
+      ? { storage: merged.storage, dropped: [] as ("sqlite" | "files")[], lines: [] as string[] }
+      : dropUnsupportedAbsoluteStorage(merged.storage, dropReason);
+  const { storage: _oldStorage, ...mergedWithoutStorage } = merged;
+  const components: Components = {
+    ...mergedWithoutStorage,
+    ...(filtered.storage === undefined ? {} : { storage: filtered.storage }),
+  };
 
   lines.push(...componentLines(components, facts));
+  lines.push(...filtered.lines);
   lines.push(...externalLines(facts, externalServices, settingProblem));
   const bucketLine =
     facts.objectStorage === undefined
@@ -1240,6 +1301,7 @@ export function designComponents(input: {
     warnings,
     ...(bucketLine === undefined ? {} : { bucketLine }),
     keptChanges: notes.kept,
+    ...(filtered.lines.length > 0 ? { droppedStorageLines: filtered.lines } : {}),
   };
 }
 
@@ -1293,11 +1355,11 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
           : ` The database moves there from ${move.from}/, which also holds the app's own files, and ${move.variable} points ${move.reader} at it.`
       }`,
     );
-  }
-  if (facts.sqlite?.extraDirs !== undefined && facts.sqlite.extraDirs.length > 0) {
-    lines.push(
-      `Your Dockerfile also names ${listText(facts.sqlite.extraDirs)} for SQLite, which is not kept: OpsCrew keeps one SQLite folder per app.`,
-    );
+    if (facts.sqlite?.extraDirs !== undefined && facts.sqlite.extraDirs.length > 0) {
+      lines.push(
+        `Your Dockerfile also names ${listText(facts.sqlite.extraDirs)} for SQLite, which is not kept: OpsCrew keeps one SQLite folder per app.`,
+      );
+    }
   }
   const files = components.storage?.files;
   if (files !== undefined) {
@@ -1305,11 +1367,11 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
     lines.push(
       `The app keeps the files it writes in ${dirLabel} on a persistent volume: every deploy keeps them, and \`opscrew snapshot\` copies them.`,
     );
-  }
-  if (facts.files?.extraDirs !== undefined && facts.files.extraDirs.length > 0) {
-    lines.push(
-      `Your Dockerfile also names ${listText(facts.files.extraDirs)} as a data folder, which is not kept: OpsCrew keeps one data folder per app.`,
-    );
+    if (facts.files?.extraDirs !== undefined && facts.files.extraDirs.length > 0) {
+      lines.push(
+        `Your Dockerfile also names ${listText(facts.files.extraDirs)} as a data folder, which is not kept: OpsCrew keeps one data folder per app.`,
+      );
+    }
   }
   // With two SQL databases, the one whose settings an app reading DB_HOST gets, and why.
   const database = splitDatabase(components);

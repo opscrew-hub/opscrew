@@ -358,19 +358,15 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   const plannedStorage = (() => {
     const raw = components.storage;
     if (raw === undefined) return undefined;
-    const sqlite =
-      raw.sqlite !== undefined && (canUseAbsoluteStorage || !raw.sqlite.dir.startsWith("/"))
-        ? raw.sqlite
-        : undefined;
-    const files =
-      raw.files !== undefined && (canUseAbsoluteStorage || !raw.files.dir.startsWith("/"))
-        ? raw.files
-        : undefined;
-    const next = {
-      ...(sqlite === undefined ? {} : { sqlite }),
-      ...(files === undefined ? {} : { files }),
+    const next: NonNullable<DeployPlan["storage"]> = {
       ...(raw.objectStorage === undefined ? {} : { objectStorage: raw.objectStorage }),
     };
+    for (const kind of ["sqlite", "files"] as const) {
+      const entry = raw[kind];
+      if (entry !== undefined && (canUseAbsoluteStorage || !entry.dir.startsWith("/"))) {
+        next[kind] = entry;
+      }
+    }
     return Object.keys(next).length > 0 ? next : undefined;
   })();
 
@@ -430,25 +426,27 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     },
   });
   for (const variable of storageEnv(facts, plan)) env.set(variable.name, variable);
-  // Relative SQLite and kept folders' volumes are mounted in the folder the app runs in, which
-  // OpsCrew must know (the user's own Dockerfile needs a literal WORKDIR); absolute folders name
-  // their own mount point in the image; a hosting account keeps relative folders beside its
-  // releases, with no image.
+  // SQLite and kept folders' volumes need the folder the app runs in (the user's own Dockerfile
+  // needs a literal WORKDIR): the seal returns to it after creating the volume folders, and
+  // OpsCrew checks that a volume never hides the app's code. A hosting account keeps relative
+  // folders beside its releases, with no image.
   const sqlite = plannedStorage?.sqlite;
   const files = plannedStorage?.files;
   const move = sqlite === undefined ? undefined : sqliteMove(facts);
-  const needsAppRoot =
-    (sqlite !== undefined && !sqlite.dir.startsWith("/")) ||
-    (files !== undefined && !files.dir.startsWith("/"));
-  if (hosting === undefined && needsAppRoot && appRoot(plan) === undefined) {
+  const formatDir = (dir: string) => (dir.startsWith("/") ? dir : `${dir}/`);
+  if (
+    hosting === undefined &&
+    (sqlite !== undefined || files !== undefined) &&
+    appRoot(plan) === undefined
+  ) {
     const unknown = `OpsCrew does not know the folder the app runs in, because the last stage of your Dockerfile (${plan.app.dockerfile}) has no WORKDIR with an absolute path. plan.yaml was not changed.`;
     throw new OpsCrewError(
       "INVALID_INPUT",
       sqlite === undefined
-        ? `The app keeps the folder ${files?.dir}/ on a persistent volume, but ${unknown}`
+        ? `The app keeps the folder ${formatDir((files as NonNullable<typeof files>).dir)} on a persistent volume, but ${unknown}`
         : move === undefined
-          ? `The app keeps its SQLite database in ${sqlite.dir}/ on a persistent volume, but ${unknown}`
-          : `The app keeps its SQLite database in ${move.from}/, which also holds the app's own files, so OpsCrew would move it to ${sqlite.dir}/ and point ${move.variable} there. It cannot: ${unknown}`,
+          ? `The app keeps its SQLite database in ${formatDir(sqlite.dir)} on a persistent volume, but ${unknown}`
+          : `The app keeps its SQLite database in ${move.from}/, which also holds the app's own files, so OpsCrew would move it to ${formatDir(sqlite.dir)} and point ${move.variable} there. It cannot: ${unknown}`,
       {
         hint: `Add a WORKDIR with an absolute path to the last stage of ${plan.app.dockerfile} (for example WORKDIR /app), then run \`opscrew analyze\` and \`opscrew design\` again.`,
       },

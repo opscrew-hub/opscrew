@@ -781,7 +781,7 @@
       "type": "object",
       "properties": {
         "sqlite": {
-          "description": "SQLite's database folder, relative to the app.",
+          "description": "SQLite's database folder, relative to the app or (with own-dockerfile) an absolute folder in the image.",
           "type": "object",
           "properties": {
             "dir": {
@@ -792,7 +792,7 @@
                 },
                 {
                   "type": "string",
-                  "pattern": "^\\/[A-Za-z0-9._/-]+$"
+                  "pattern": "^\\/[A-Za-z0-9._/-]*$"
                 }
               ]
             }
@@ -801,7 +801,7 @@
           "additionalProperties": false
         },
         "files": {
-          "description": "A folder of the app kept across deploys, relative to the app.",
+          "description": "A folder kept across deploys, relative to the app or (with own-dockerfile) an absolute folder in the image.",
           "type": "object",
           "properties": {
             "dir": {
@@ -812,7 +812,7 @@
                 },
                 {
                   "type": "string",
-                  "pattern": "^\\/[A-Za-z0-9._/-]+$"
+                  "pattern": "^\\/[A-Za-z0-9._/-]*$"
                 }
               ]
             }

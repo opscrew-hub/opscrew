@@ -270,7 +270,7 @@ export const RepoPathSchema = z
  */
 export const AbsoluteStorageDirSchema = z
   .string()
-  .regex(/^\/[A-Za-z0-9._/-]+$/, {
+  .regex(/^\/[A-Za-z0-9._/-]*$/, {
     message:
       'must be an absolute folder in the image such as `/var/lib/app/data`, using only letters, digits, ".", "_", "-" and "/"',
   })
@@ -285,9 +285,17 @@ export const AbsoluteStorageDirSchema = z
 /**
  * A persistent storage folder (`storage.sqlite.dir`, `storage.files.dir`): either a repo-relative
  * folder (`data`, `storage/app`) or, with the user's own Dockerfile, an absolute folder in the
- * image (`/var/lib/app/sqlite`).
+ * image (`/var/lib/app/sqlite`). A folder that fails both says the message of the schema its leading
+ * `/` picks, not the union's generic "Invalid input"; the union keeps both patterns in the JSON
+ * Schema.
  */
-export const StorageDirSchema = z.union([RepoPathSchema, AbsoluteStorageDirSchema]);
+export const StorageDirSchema = z.union([RepoPathSchema, AbsoluteStorageDirSchema], {
+  error: (issue) => {
+    if (issue.code !== "invalid_union") return undefined;
+    const branch = typeof issue.input === "string" && issue.input.startsWith("/") ? 1 : 0;
+    return issue.errors[branch]?.[0]?.message;
+  },
+});
 
 /** True when a storage folder is an absolute POSIX path in the container image. */
 export function isAbsoluteStorageDir(dir: string): boolean {

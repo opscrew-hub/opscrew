@@ -984,9 +984,12 @@ describe("the kept folder (storage.files)", () => {
     expect(doc.volumes).toEqual({ "kamal-proxy-config": {} });
   });
 
-  it("mounts absolute storage.sqlite.dir and storage.files.dir with own-dockerfile even without WORKDIR (#143)", () => {
+  it("mounts absolute storage.sqlite.dir and storage.files.dir with own-dockerfile when WORKDIR is known (#143)", () => {
     const own = withFiles(
-      withSqlite(withBuild(app, "own-dockerfile"), { dir: "/var/lib/app/sqlite" }),
+      withSqlite(withBuild(app, "own-dockerfile"), {
+        dir: "/var/lib/app/sqlite",
+        workdir: "/var/www/app",
+      }),
       { dir: "/var/lib/app/assets" },
     );
     const doc = parse(renderCompose(own).content);
@@ -999,5 +1002,33 @@ describe("the kept folder (storage.files)", () => {
       sqlite: {},
       files: {},
     });
+  });
+
+  it("refuses absolute storage folders when own-dockerfile has no known WORKDIR or folder contains WORKDIR", () => {
+    const noWorkdirSqlite = withSqlite(withBuild(app, "own-dockerfile"), {
+      dir: "/var/lib/app/sqlite",
+    });
+    expect(() => renderCompose(noWorkdirSqlite)).toThrow(
+      "The app keeps its SQLite database in /var/lib/app/sqlite on a persistent volume, but OpsCrew does not know the folder the app runs in: the last stage of your Dockerfile (Dockerfile) has no WORKDIR with an absolute path.",
+    );
+    const noWorkdirFiles = withFiles(withBuild(app, "own-dockerfile"), {
+      dir: "/var/lib/app/assets",
+    });
+    expect(() => renderCompose(noWorkdirFiles)).toThrow(
+      "The app keeps the folder /var/lib/app/assets on a persistent volume, but OpsCrew does not know the folder the app runs in: the last stage of your Dockerfile (Dockerfile) has no WORKDIR with an absolute path.",
+    );
+    // Defense-in-depth even if an unvalidated plan reaches renderCompose with an ancestor folder.
+    const baseOwn = withSqlite(withBuild(app, "own-dockerfile"), {
+      dir: "/var/lib/app/sqlite",
+      workdir: "/var/www/app",
+    });
+    const ancestorSqlite = { ...baseOwn, storage: { sqlite: { dir: "/var/www" } } };
+    expect(() => renderCompose(ancestorSqlite)).toThrow(
+      "storage.sqlite.dir in opscrew/plan.yaml (/var/www) contains the app's own folder (/var/www/app), so the SQLite volume would hide the app's code from its image.",
+    );
+    const ancestorFiles = { ...baseOwn, storage: { files: { dir: "/var" } } };
+    expect(() => renderCompose(ancestorFiles)).toThrow(
+      "storage.files.dir in opscrew/plan.yaml (/var) contains the app's own folder (/var/www/app), so the kept-files volume would hide the app's code from its image.",
+    );
   });
 });

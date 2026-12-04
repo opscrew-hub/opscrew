@@ -274,9 +274,11 @@ export const DeclaredAppSchema = z.strictObject({
     .describe("Backing services OpsCrew runs, merged by name with the ones detection finds."),
   storage: z
     .strictObject({
-      sqlite: StorageSchema.shape.sqlite.describe("SQLite's database folder, relative to the app."),
+      sqlite: StorageSchema.shape.sqlite.describe(
+        "SQLite's database folder, relative to the app or (with own-dockerfile) an absolute folder in the image.",
+      ),
       files: StorageSchema.shape.files.describe(
-        "A folder of the app kept across deploys, relative to the app.",
+        "A folder kept across deploys, relative to the app or (with own-dockerfile) an absolute folder in the image.",
       ),
       ...byDesign("objectStorage"),
     })

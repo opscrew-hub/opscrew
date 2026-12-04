@@ -37,9 +37,14 @@ export function dockerfileWorkdir(text: string): string | undefined {
 const IMAGE_STORAGE_DIR = /^\/[A-Za-z0-9._/-]+$/;
 const SQLITE_ENV_NAME = /SQLITE|(?:^|_)DB_DIR(?:_|$)|(?:^|_)DATABASE_DIR(?:_|$)/i;
 const FILES_ENV_NAME = /DATA_DIR|UPLOAD|ASSETS|MEDIA|STORAGE/i;
+const URL_ENV_NAME = /_URL$/i;
 const SQLITE_FILE_EXT = /\.(?:sqlite3?|db)$/i;
 
-/** Normalizes and validates an absolute image folder, rejecting `/`, `workdir`, `$`, `.` and `..`. */
+/**
+ * Normalizes and validates a Dockerfile storage folder, rejecting `/`, `workdir`, any ancestor
+ * containing `workdir`, `$`, `.` and `..`. Folders inside `workdir` are returned relative to
+ * `workdir` (`posix.relative`) so repo-file checks apply.
+ */
 function normalizeImageFolder(raw: string, workdir: string | undefined): string | undefined {
   const trimmed = raw.trim().replace(/^(["'])(.*)\1$/, "$2");
   if (trimmed === "" || trimmed.includes("$") || /\s/.test(trimmed)) return undefined;
@@ -48,10 +53,18 @@ function normalizeImageFolder(raw: string, workdir: string | undefined): string 
   else if (workdir !== undefined) resolved = posix.join(workdir, trimmed);
   else return undefined;
   const clean = posix.normalize(resolved).replace(/\/+$/, "") || "/";
-  if (clean === "/" || (workdir !== undefined && clean === workdir)) return undefined;
+  if (
+    clean === "/" ||
+    (workdir !== undefined && (clean === workdir || workdir.startsWith(`${clean}/`)))
+  ) {
+    return undefined;
+  }
   if (!IMAGE_STORAGE_DIR.test(clean)) return undefined;
   const parts = clean.split("/").filter(Boolean);
   if (parts.length === 0 || parts.some((part) => part === "." || part === "..")) return undefined;
+  if (workdir !== undefined && clean.startsWith(`${workdir}/`)) {
+    return posix.relative(workdir, clean);
+  }
   return clean;
 }
 
@@ -122,6 +135,7 @@ export function dockerfileStorage(text: string): DockerfileStorage {
     const env = /^ENV\s+(.+)$/i.exec(line);
     if (!env) continue;
     for (const [key, rawValue] of parseDockerfileEnv((env[1] as string).trim())) {
+      if (URL_ENV_NAME.test(key)) continue;
       const unquoted = rawValue.trim().replace(/^(["'])(.*)\1$/, "$2");
       if (!unquoted.startsWith("/")) continue;
       if (SQLITE_ENV_NAME.test(key)) {
