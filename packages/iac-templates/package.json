@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "@opscrew/contracts": "workspace:*",
-    "@opscrew/controllers": "workspace:*",
     "@opscrew/core": "workspace:*",
     "@opscrew/edge-providers": "workspace:*",
     "@opscrew/plan-schema": "workspace:*",

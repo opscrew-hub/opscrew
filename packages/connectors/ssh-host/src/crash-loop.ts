@@ -43,7 +43,7 @@ export const CRASH_LOOP_SCRIPT_VERSION = 1;
 export const CRASH_LOOP_DEFAULT_TIMER_INTERVAL_SEC = 30;
 
 /** Lease duration in milliseconds written under `.start.lock` before invoking the decision container (ADR 0042 D6). */
-export const CRASH_LOOP_LEASE_TTL_MS = 120_000;
+export const CRASH_LOOP_LEASE_TTL_MS = 900_000;
 
 /** Shared root-owned POSIX controller script. */
 export const CRASH_LOOP_SCRIPT = "/usr/local/lib/opscrew/crash-loop.sh";
@@ -137,7 +137,7 @@ Environment=OPSCREW_APP=%i
 Environment=OPSCREW_APPS_DIR=${APPS_DIR}
 Environment=OPSCREW_DECISION_BUNDLE=${CONTROLLER_DECISION_BUNDLE}
 ExecStart=${CRASH_LOOP_SCRIPT}
-TimeoutStartSec=120
+TimeoutStartSec=900
 NoNewPrivileges=yes
 `;
 
@@ -231,6 +231,7 @@ APP_DIR="$APPS_DIR/$APP"
 CTRL_DIR="$APP_DIR/.controllers"
 RECIPE_FILE="$CTRL_DIR/crash-loop.json"
 STATE_FILE="$CTRL_DIR/crash-loop.state.json"
+ALERTED_FILE="$CTRL_DIR/crash-loop.alerted"
 PAUSED_FILE="$CTRL_DIR/paused"
 ACTIONS_LOG="$CTRL_DIR/actions.log"
 START_SCRIPT="$CTRL_DIR/start.sh"
@@ -303,6 +304,42 @@ append_action() {
       chmod 0640 "$ACTIONS_LOG" 2>/dev/null || true
     )
   fi
+}
+
+# append_action_once <dedupeKey> <action> <reason> <alertOwner:true|false> [fromDigest] [toDigest]
+append_action_once() {
+  _aao_key=$1
+  shift
+  if [ -f "$ALERTED_FILE" ] && [ ! -L "$ALERTED_FILE" ]; then
+    _aao_prev=$(cat "$ALERTED_FILE" 2>/dev/null || true)
+    if [ "$_aao_prev" = "$_aao_key" ]; then
+      return 0
+    fi
+  fi
+  append_action "$@"
+  if [ -d "$CTRL_DIR" ] && [ ! -L "$CTRL_DIR" ]; then
+    (
+      umask 027
+      _aao_tmp=$(mktemp "$CTRL_DIR/.alerted.XXXXXX")
+      printf '%s\\n' "$_aao_key" > "$_aao_tmp"
+      chmod 0640 "$_aao_tmp" 2>/dev/null || true
+      mv -f "$_aao_tmp" "$ALERTED_FILE"
+    )
+  fi
+}
+
+# write_paused <fromDigest> <toDigest> <reason>
+write_paused() {
+  _wp_from=$(json_clean "$1")
+  _wp_to=$(json_clean "$2")
+  _wp_rsn=$(json_clean "$3")
+  (
+    umask 022
+    _p_tmp=$(mktemp "$CTRL_DIR/.paused.XXXXXX")
+    printf '{"fromDigest":"%s","toDigest":"%s","pausedAt":"%s","reason":"%s"}\\n' \\
+      "$_wp_from" "$_wp_to" "$NOW_ISO" "$_wp_rsn" > "$_p_tmp"
+    mv -f "$_p_tmp" "$PAUSED_FILE"
+  )
 }
 
 # json_str <key> <file_or_stdin>: extracts string value for "<key>":"<value>" (POSIX awk).
@@ -388,7 +425,7 @@ write_state() {
   _ws_body="$_ws_body}"
   (
     umask 027
-    _ws_tmp="$STATE_FILE.tmp.$$"
+    _ws_tmp=$(mktemp "$CTRL_DIR/.state.XXXXXX")
     printf '%s\\n' "$_ws_body" > "$_ws_tmp"
     mv -f "$_ws_tmp" "$STATE_FILE"
   )
@@ -397,13 +434,13 @@ write_state() {
 # 1. Verify recipe and decision bundle SHA-256 against the root-owned unit hashes (ADR 0042 D6).
 ACTUAL_RECIPE_SHA=$(file_sha256 "$RECIPE_FILE" || true)
 if [ "$ACTUAL_RECIPE_SHA" != "$EXPECTED_RECIPE_SHA" ]; then
-  append_action "recipe-changed" "Recipe file SHA-256 differs from the approved unit hash; refusing to run." true
+  append_action_once "recipe-changed:\${ACTUAL_RECIPE_SHA:-missing}" "recipe-changed" "Recipe file SHA-256 differs from the approved unit hash; refusing to run." true
   echo "crash-loop: recipe hash mismatch for $APP" >&2
   exit 2
 fi
 ACTUAL_BUNDLE_SHA=$(file_sha256 "$BUNDLE_FILE" || true)
 if [ "$ACTUAL_BUNDLE_SHA" != "$EXPECTED_BUNDLE_SHA" ]; then
-  append_action "recipe-changed" "Decision bundle SHA-256 differs from the approved unit hash; refusing to run." true
+  append_action_once "bundle-changed:\${ACTUAL_BUNDLE_SHA:-missing}" "recipe-changed" "Decision bundle SHA-256 differs from the approved unit hash; refusing to run." true
   echo "crash-loop: decision bundle hash mismatch for $APP" >&2
   exit 2
 fi
@@ -415,7 +452,7 @@ R_THRESHOLD=$(json_num_of restartThreshold "$RECIPE_TEXT")
 R_WINDOW=$(json_num_of observationWindowSeconds "$RECIPE_TEXT")
 R_SOURCE=$(json_str_of previousReleaseSource "$RECIPE_TEXT")
 if [ "$R_APP" != "$APP" ] || [ -z "$R_ENV" ] || ! digits "$R_THRESHOLD" || ! digits "$R_WINDOW" || [ "$R_SOURCE" != "recorded-digest" ]; then
-  append_action "recipe-changed" "Recipe file contents failed validation; refusing to run." true
+  append_action_once "recipe-invalid:$ACTUAL_RECIPE_SHA" "recipe-changed" "Recipe file contents failed validation; refusing to run." true
   echo "crash-loop: invalid recipe contents for $APP" >&2
   exit 2
 fi
@@ -487,11 +524,16 @@ if [ -n "$EXISTING_LEASE_HOLDER" ] && digits "$EXISTING_LEASE_EXPIRES_MS" && [ "
   exit 0
 fi
 
-# 5. Gather live RestartCount sum, .release.previous migration record, and verified .env.previous image.
+# 5. Gather live RestartCount sum (only for web containers running this release's digest),
+#    .release.previous migration record, and verified .env.previous image.
 RESTART_COUNT=0
 WEB_CIDS=$(docker ps -a --filter "label=com.docker.compose.project=$APP" --filter "label=com.docker.compose.service=app" -q 2>/dev/null || true)
 for cid in $WEB_CIDS; do
-  _rc=$(docker inspect --format '{{.RestartCount}}' "$cid" 2>/dev/null || echo 0)
+  _info=$(docker inspect --format '{{.Config.Image}} {{.RestartCount}}' "$cid" 2>/dev/null || true)
+  case "$_info" in *' '*) ;; *) continue ;; esac
+  _img=\${_info% *}
+  _rc=\${_info#* }
+  [ "$_img" = "$REL_DIGEST" ] || continue
   if digits "$_rc"; then
     RESTART_COUNT=$((RESTART_COUNT + _rc))
   fi
@@ -550,10 +592,11 @@ if [ -n "$VERIFIED_PREV_IMAGE" ]; then
   SOURCES_JSON="{\\"recordedDigestImage\\":\\"$VERIFIED_PREV_IMAGE\\"}"
 fi
 
+# Step 3 already verified REL_OUTCOME=finished, which deploy writes only after the initial health check passes.
 INPUT_JSON="{\\"controller\\":\\"crash-loop\\",\\"policy\\":{\\"app\\":\\"$R_APP\\",\\"environment\\":\\"$R_ENV\\",\\"restartThreshold\\":$R_THRESHOLD,\\"observationWindowSeconds\\":$R_WINDOW,\\"previousReleaseSource\\":\\"$R_SOURCE\\"},\\"state\\":$STATE_IN_JSON,\\"observation\\":{\\"releaseDigest\\":\\"$REL_DIGEST\\",\\"initialHealthCheckPassed\\":true,\\"deployedAtMs\\":$REL_FINISHED_MS,\\"restartCount\\":$RESTART_COUNT,\\"releaseMarkers\\":$MARKERS_JSON},\\"sources\\":$SOURCES_JSON,\\"nowMs\\":$NOW_MS}"
 
-# 7. Run bundled decision program in isolated pinned Node container (no Docker socket, no network, read-only).
-DECISION_JSON=$(printf '%s\\n' "$INPUT_JSON" | docker run --rm -i --network none --read-only -v "$BUNDLE_FILE:/controller/decision.mjs:ro" "$NODE_IMAGE" node /controller/decision.mjs 2>/dev/null) || DECISION_JSON=''
+# 7. Run bundled decision program in isolated pinned Node container (no Docker socket, no network, read-only, dropped caps, non-root, bounded pids/mem).
+DECISION_JSON=$(printf '%s\\n' "$INPUT_JSON" | docker run --rm -i --pull=never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 64 --memory 128m -v "$BUNDLE_FILE:/controller/decision.mjs:ro" "$NODE_IMAGE" node /controller/decision.mjs 2>/dev/null) || DECISION_JSON=''
 
 DEC_ACTION=$(json_str_of action "$DECISION_JSON")
 DEC_REASON=$(json_str_of reason "$DECISION_JSON")
@@ -576,45 +619,45 @@ case "$DEC_ACTION" in
        [ "$DEC_TO" = "$DEC_FROM" ] || [ "$DEC_DB_STEP" != "keep" ] || \\
        [ "$DEC_KEEP_SERVERS" != "true" ] || [ "$DEC_KEEP_VOLUMES" != "true" ] || [ "$DEC_DISARM" != "true" ]; then
       write_state "$DISARMED" "$DISARMED_REASON" "$ROLLED_BACK_JSON" '' '' "$LAST_ROLLBACK_AT"
-      append_action "refused-decision" "Decision container returned an invalid or out-of-bounds rollback decision; refusing to act." true "$REL_DIGEST" "$DEC_TO"
+      append_action_once "refused-decision:$REL_DIGEST:$DEC_TO" "refused-decision" "Decision container returned an invalid or out-of-bounds rollback decision; refusing to act." true "$REL_DIGEST" "$DEC_TO"
       exit 3
     fi
     if [ ! -f "$START_SCRIPT" ] || [ -L "$START_SCRIPT" ] || [ ! -x "$START_SCRIPT" ]; then
       write_state "$DISARMED" "$DISARMED_REASON" "$ROLLED_BACK_JSON" '' '' "$LAST_ROLLBACK_AT"
-      append_action "refused-decision" "Kept deploy start script (.controllers/start.sh) is missing or not executable; refusing to roll back." true "$DEC_FROM" "$DEC_TO"
+      append_action_once "missing-start:$DEC_FROM" "refused-decision" "Kept deploy start script (.controllers/start.sh) is missing or not executable; refusing to roll back." true "$DEC_FROM" "$DEC_TO"
       exit 3
     fi
-    # Execute feature 019 rollback switch with OPSCREW_CONTROLLER_ROLLBACK=1 (never touches DB, servers, or volumes).
-    if ! (cd "$APP_DIR" && OPSCREW_CONTROLLER_ROLLBACK=1 "$START_SCRIPT" "$DEC_TO" rollback); then
-      # Keep the lease until expiry (ADR 0042 D6) so retries wait out the lease window.
-      append_action "rollback-failed" "The rollback switch failed; keeping lease until expiry." true "$DEC_FROM" "$DEC_TO"
-      exit 1
-    fi
-    # Write .controllers/paused (PR #181 canonical JSON format) and disarmed nextState.
-    (
-      umask 022
-      _p_tmp="$PAUSED_FILE.tmp.$$"
-      printf '{"fromDigest":"%s","toDigest":"%s","pausedAt":"%s","reason":"crash-loop-rollback"}\\n' \\
-        "$DEC_FROM" "$DEC_TO" "$NOW_ISO" > "$_p_tmp"
-      mv -f "$_p_tmp" "$PAUSED_FILE"
-    )
     if [ "$ROLLED_BACK_JSON" = "[]" ]; then
       NEXT_ROLLED_JSON="[\\"$DEC_FROM\\"]"
     else
       NEXT_ROLLED_JSON="\${ROLLED_BACK_JSON%]},\\"$DEC_FROM\\"]"
     fi
+    # Persist disarmed state and active lease BEFORE calling start.sh so a failed or killed
+    # rollback never retries automatically (ADR 0042 D6 step 3, D7 "once").
+    write_state true "rolled back $DEC_FROM to $DEC_TO" "$NEXT_ROLLED_JSON" "$HOLDER" "$LEASE_EXPIRES_MS" "$NOW_ISO"
+    # Execute feature 019 rollback switch with OPSCREW_CONTROLLER_ROLLBACK=1 (never touches DB, servers, or volumes).
+    if ! (cd "$APP_DIR" && OPSCREW_CONTROLLER_ROLLBACK=1 "$START_SCRIPT" "$DEC_TO" rollback); then
+      write_paused "$DEC_FROM" "$DEC_TO" "crash-loop-rollback-failed"
+      write_state true "rollback failed from $DEC_FROM to $DEC_TO" "$NEXT_ROLLED_JSON" "$HOLDER" "$LEASE_EXPIRES_MS" "$NOW_ISO"
+      rm -f "$ALERTED_FILE" 2>/dev/null || true
+      append_action "rollback-failed" "The rollback switch failed; controller disarmed and deploys paused until manual intervention." true "$DEC_FROM" "$DEC_TO"
+      exit 1
+    fi
+    # Write .controllers/paused (PR #181 canonical JSON format) and clear the lease while keeping disarmed state.
+    write_paused "$DEC_FROM" "$DEC_TO" "crash-loop-rollback"
     write_state true "rolled back $DEC_FROM to $DEC_TO" "$NEXT_ROLLED_JSON" '' '' "$NOW_ISO"
+    rm -f "$ALERTED_FILE" 2>/dev/null || true
     append_action "rollback-once" "\${DEC_REASON:-Rolled back once on crash loop}" true "$DEC_FROM" "$DEC_TO"
     exit 0
     ;;
   stop-schema-unknown | stop-invalid-target | disarmed | already-rolled-back)
     write_state "$DISARMED" "$DISARMED_REASON" "$ROLLED_BACK_JSON" '' '' "$LAST_ROLLBACK_AT"
-    append_action "$DEC_ACTION" "\${DEC_REASON:-Stopped without rolling back}" true "$REL_DIGEST" "$VERIFIED_PREV_IMAGE"
+    append_action_once "$DEC_ACTION:$REL_DIGEST:$VERIFIED_PREV_IMAGE" "$DEC_ACTION" "\${DEC_REASON:-Stopped without rolling back}" true "$REL_DIGEST" "$VERIFIED_PREV_IMAGE"
     exit 0
     ;;
   *)
     write_state "$DISARMED" "$DISARMED_REASON" "$ROLLED_BACK_JSON" '' '' "$LAST_ROLLBACK_AT"
-    append_action "refused-decision" "Decision container returned an unexpected action or failed; refusing to act." true "$REL_DIGEST" ""
+    append_action_once "unexpected-decision:$REL_DIGEST:\${DEC_ACTION:-empty}" "refused-decision" "Decision container returned an unexpected action or failed; refusing to act." true "$REL_DIGEST" ""
     exit 3
     ;;
 esac
@@ -797,6 +840,8 @@ export const CrashLoopInstallParamsSchema = z.strictObject({
   scriptSha256: Sha256Schema,
   bundleVersion: z.literal(CONTROLLER_DECISION_VERSION),
   bundleSha256: Sha256Schema,
+  serviceSha256: Sha256Schema,
+  timerSha256: Sha256Schema,
   recipeSha256: Sha256Schema,
   nodeImage: z.string().regex(PINNED_IMAGE_RE, {
     message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
@@ -822,12 +867,6 @@ function rootOwned(file: { mode: string; owner: string } | null | undefined, mod
 
 function sharedInPlace(facts: CrashLoopFacts | undefined): boolean {
   if (facts === undefined || facts.version === null) return false;
-  const all =
-    facts.script !== null &&
-    facts.bundle !== null &&
-    facts.service !== null &&
-    facts.timer !== null;
-  if (facts.version > CRASH_LOOP_SCRIPT_VERSION) return all;
   const hashes = crashLoopFileHashes();
   return (
     facts.version === CRASH_LOOP_SCRIPT_VERSION &&
@@ -863,7 +902,7 @@ function removalStep(apps: readonly string[], shared: boolean, scope: HostStep["
     title: `Remove ${whose}${shared ? " and the controller's shared script, bundle and units" : ""}`,
     state: "change",
     scope,
-    reason: `${sorted.length > 0 ? `Stops and disables ${sorted.map(crashLoopTimer).join(", ")} and removes ${sorted.length === 1 ? "its" : "each one's"} drop-in, recipe, state and pause marker (keeping actions.log). ` : ""}${shared ? `No other app's crash-loop controller is left, so ${CRASH_LOOP_SCRIPT}, ${CONTROLLER_DECISION_BUNDLE} and its template units go too.` : "Other apps' crash-loop controllers stay."}`,
+    reason: `${sorted.length > 0 ? `Stops and disables ${sorted.map(crashLoopTimer).join(", ")} and removes ${sorted.length === 1 ? "its" : "each one's"} drop-in, recipe, and state (keeping actions.log and any deploy pause marker). ` : ""}${shared ? `No other app's crash-loop controller is left, so ${CRASH_LOOP_SCRIPT}, ${CONTROLLER_DECISION_BUNDLE} and its template units go too.` : "Other apps' crash-loop controllers stay."}`,
     params: { remove: true, apps: sorted.join(" "), shared },
   };
 }
@@ -929,11 +968,23 @@ export function crashLoopStep(
     scriptSha256: hashes.script,
     bundleVersion: CONTROLLER_DECISION_VERSION,
     bundleSha256: hashes.bundle,
+    serviceSha256: hashes.service,
+    timerSha256: hashes.timer,
     recipeSha256,
     nodeImage: d.nodeImage,
   };
 
   const title = `Crash-loop auto-rollback controller for "${app}" (${d.environment}, ${d.restartThreshold} restarts within ${d.observationWindowSeconds}s, every ${d.timerIntervalSec}s)`;
+  if (facts !== undefined && facts.version !== null && facts.version > CRASH_LOOP_SCRIPT_VERSION) {
+    return {
+      id: "crash-loop",
+      title,
+      state: "blocked",
+      scope: "app",
+      reason: `The server already runs crash-loop controller v${facts.version}, which is newer than this OpsCrew CLI (v${CRASH_LOOP_SCRIPT_VERSION}). Upgrade OpsCrew before updating the controller so the unit hashes match the installed bundle.`,
+      params,
+    };
+  }
   const inPlace =
     sharedInPlace(facts) &&
     own !== undefined &&
@@ -1059,6 +1110,8 @@ export function planCrashLoopRearm(options: {
   };
 }
 
+const FAIL_FN = 'fail() { echo "$1" >&2; exit "${2:-1}"; }\n';
+
 /** Fixed check, apply, and verify root shell scripts for the `crash-loop` host step. */
 export function crashLoopStepScripts(step: HostStep): StepScripts {
   // 1. Re-arm mode (`opscrew rollback --resume`, ADR 0042 D7).
@@ -1074,9 +1127,11 @@ export function crashLoopStepScripts(step: HostStep): StepScripts {
     const ctrlDir = crashLoopControllersDir(app);
     const scriptParams = {
       APP: app,
+      APP_DIR: `${APPS_DIR}/${app}`,
       CTRL_DIR: ctrlDir,
       PAUSED_FILE: `${ctrlDir}/paused`,
       STATE_FILE: `${ctrlDir}/crash-loop.state.json`,
+      ALERTED_FILE: `${ctrlDir}/crash-loop.alerted`,
       ACTIONS_LOG: `${ctrlDir}/actions.log`,
     };
     return {
@@ -1093,12 +1148,17 @@ if [ "$needs" = no ]; then echo state=in-place; else echo state=change; fi`,
       apply: buildScript(
         "crash-loop.rearm.apply",
         scriptParams,
-        `[ ! -L "$CTRL_DIR" ] || fail "$CTRL_DIR must not be a symlink."
-rm -f "$PAUSED_FILE"
+        `${FAIL_FN}[ ! -L "$APP_DIR" ] || fail "$APP_DIR must not be a symlink."
+[ ! -L "$CTRL_DIR" ] || fail "$CTRL_DIR must not be a symlink."
+if [ -d "$APP_DIR" ]; then
+  exec 9>"$APP_DIR/.start.lock"
+  flock -w 60 9 || fail "Could not acquire $APP_DIR/.start.lock to re-arm crash-loop controller."
+fi
+rm -f "$PAUSED_FILE" "$ALERTED_FILE"
 if [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
   rolled=$(awk '{ buf = buf " " $0 } END { if (match(buf, /"rolledBackReleases"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\[[^\\]]*\\]/)) { m = substr(buf, RSTART, RLENGTH); sub(/^"rolledBackReleases"[ \\t\\r\\n]*:[ \\t\\r\\n]*/, "", m); gsub(/[ \\t\\r\\n]/, "", m); print m } }' "$STATE_FILE")
   [ -n "$rolled" ] || rolled='[]'
-  tmp="$STATE_FILE.tmp.$$"
+  tmp=$(mktemp "$CTRL_DIR/.state.XXXXXX")
   printf '{"armed":true,"disarmed":false,"rolledBackReleases":%s}\\n' "$rolled" > "$tmp"
   chown ${CRASH_LOOP_USER}:${CRASH_LOOP_USER} "$tmp" 2>/dev/null || true
   chmod 0640 "$tmp"
@@ -1108,7 +1168,7 @@ fi`,
       verify: buildScript(
         "crash-loop.rearm.verify",
         scriptParams,
-        `[ ! -e "$PAUSED_FILE" ] && [ ! -L "$PAUSED_FILE" ] || fail "Pause marker $PAUSED_FILE still exists." 5
+        `${FAIL_FN}[ ! -e "$PAUSED_FILE" ] && [ ! -L "$PAUSED_FILE" ] || fail "Pause marker $PAUSED_FILE still exists." 5
 if [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
   if grep -qE '"disarmed"[[:space:]]*:[[:space:]]*true|"armed"[[:space:]]*:[[:space:]]*false' "$STATE_FILE" 2>/dev/null; then
     fail "Crash-loop controller state $STATE_FILE is still disarmed." 5
@@ -1116,11 +1176,11 @@ if [ -f "$STATE_FILE" ] && [ ! -L "$STATE_FILE" ]; then
 fi`,
       ),
       doing: `re-arming crash-loop controller for ${app}`,
-      timeoutMs: 60_000,
+      timeoutMs: 90_000,
     };
   }
 
-  // 2. Removal mode (keeps `actions.log` per ADR 0042 D10).
+  // 2. Removal mode (keeps `actions.log` and any `.controllers/paused` deploy pause per ADR 0042 D10).
   if (step.params.remove === true) {
     const parsed = CrashLoopRemoveParamsSchema.safeParse(step.params);
     if (!parsed.success) {
@@ -1146,7 +1206,7 @@ fi`,
         scriptParams,
         `left=no
 for a in $APPS; do
-  if [ -d "/etc/systemd/system/opscrew-crash-loop@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-crash-loop@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/paused" ]; then left=yes; fi
+  if [ -d "/etc/systemd/system/opscrew-crash-loop@$a.service.d" ] || [ -d "/etc/systemd/system/opscrew-crash-loop@$a.timer.d" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.state.json" ] || [ -e "$APPS_DIR/$a/.controllers/crash-loop.alerted" ]; then left=yes; fi
   if systemctl is-enabled --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null || systemctl is-active --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null; then left=yes; fi
 done
 if [ "$SHARED" = yes ]; then
@@ -1163,7 +1223,9 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
   systemctl disable --now --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null || true
   systemctl stop "opscrew-crash-loop@$a.service" 2>/dev/null || true
   rm -rf "/etc/systemd/system/opscrew-crash-loop@$a.service.d" "/etc/systemd/system/opscrew-crash-loop@$a.timer.d"
-  rm -f "$APPS_DIR/$a/.controllers/crash-loop.json" "$APPS_DIR/$a/.controllers/crash-loop.state.json" "$APPS_DIR/$a/.controllers/paused"
+  if [ -d "$APPS_DIR/$a/.controllers" ] && [ ! -L "$APPS_DIR/$a/.controllers" ]; then
+    rm -f "$APPS_DIR/$a/.controllers/crash-loop.json" "$APPS_DIR/$a/.controllers/crash-loop.state.json" "$APPS_DIR/$a/.controllers/crash-loop.alerted"
+  fi
 done
 if [ "$SHARED" = yes ]; then
   rm -f "$SCRIPT" "$BUNDLE" "$SERVICE_UNIT" "$TIMER_UNIT"
@@ -1173,7 +1235,7 @@ systemctl daemon-reload 2>/dev/null || true`,
       verify: buildScript(
         "crash-loop.remove.verify",
         scriptParams,
-        `for a in $APPS; do
+        `${FAIL_FN}for a in $APPS; do
   [ ! -e "/etc/systemd/system/opscrew-crash-loop@$a.service.d" ] || fail "Crash-loop drop-in for $a still exists." 5
   [ ! -e "$APPS_DIR/$a/.controllers/crash-loop.json" ] || fail "Crash-loop recipe for $a still exists." 5
   if systemctl is-active --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null; then
@@ -1203,10 +1265,15 @@ fi`,
   const p = parsed.data;
   const scriptText = renderCrashLoopScript();
   const hashes = crashLoopFileHashes();
-  if (p.scriptSha256 !== hashes.script || p.bundleSha256 !== hashes.bundle) {
+  if (
+    p.scriptSha256 !== hashes.script ||
+    p.bundleSha256 !== hashes.bundle ||
+    p.serviceSha256 !== hashes.service ||
+    p.timerSha256 !== hashes.timer
+  ) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      "The host plan's crash-loop script or bundle SHA-256 does not match this OpsCrew version; re-plan before applying.",
+      "The host plan's crash-loop script, bundle, or unit SHA-256 does not match this OpsCrew version; re-plan before applying.",
     );
   }
   const recipeText = crashLoopRecipeText(p.app, {
@@ -1249,6 +1316,7 @@ fi`,
     CTRL_DIR: crashLoopControllersDir(p.app),
     RECIPE_FILE: crashLoopRecipePath(p.app),
     TIMER_NAME: crashLoopTimer(p.app),
+    NODE_IMAGE: p.nodeImage,
     VERSION: CRASH_LOOP_SCRIPT_VERSION,
     SCRIPT_SHA: hashes.script,
     BUNDLE_SHA: hashes.bundle,
@@ -1275,22 +1343,19 @@ fi`,
     check: buildScript(
       "crash-loop.install.check",
       scriptParams,
-      `match_file() {
+      `${FAIL_FN}match_file() {
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
   [ "$(stat -c '%a %U' "$1" 2>/dev/null)" = "$2 root" ] || return 1
   [ "$(sha256sum "$1" | cut -d ' ' -f 1)" = "$3" ]
 }
-shared_ok=no
 cur_ver=''
 if [ -f "$SCRIPT" ] && [ ! -L "$SCRIPT" ]; then
   cur_ver=$(sed -n '2s/^# opscrew-crash-loop version \\([0-9][0-9]*\\)$/\\1/p' "$SCRIPT")
 fi
 if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
-  if [ -f "$SCRIPT" ] && [ -f "$BUNDLE" ] && [ -f "$SERVICE_UNIT" ] && [ -f "$TIMER_UNIT" ]; then shared_ok=yes; fi
-elif match_file "$SCRIPT" 755 "$SCRIPT_SHA" && match_file "$BUNDLE" 644 "$BUNDLE_SHA" && match_file "$SERVICE_UNIT" 644 "$SERVICE_SHA" && match_file "$TIMER_UNIT" 644 "$TIMER_SHA"; then
-  shared_ok=yes
+  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$VERSION); upgrade OpsCrew first."
 fi
-if [ "$shared_ok" = yes ] && match_file "$DROPIN_FILE" 644 "$DROPIN_SHA" && match_file "$TIMER_DROPIN_FILE" 644 "$TIMER_DROPIN_SHA" && match_file "$RECIPE_FILE" 644 "$RECIPE_SHA" && systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then
+if match_file "$SCRIPT" 755 "$SCRIPT_SHA" && match_file "$BUNDLE" 644 "$BUNDLE_SHA" && match_file "$SERVICE_UNIT" 644 "$SERVICE_SHA" && match_file "$TIMER_UNIT" 644 "$TIMER_SHA" && match_file "$DROPIN_FILE" 644 "$DROPIN_SHA" && match_file "$TIMER_DROPIN_FILE" 644 "$TIMER_DROPIN_SHA" && match_file "$RECIPE_FILE" 644 "$RECIPE_SHA" && docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 && systemctl is-enabled --quiet "$TIMER_NAME" 2>/dev/null && systemctl is-active --quiet "$TIMER_NAME" 2>/dev/null; then
   echo state=in-place
   exit 0
 fi
@@ -1299,7 +1364,7 @@ echo state=change`,
     apply: buildScript(
       "crash-loop.install.apply",
       scriptParams,
-      `IFS= read -r SCRIPT_B64
+      `${FAIL_FN}IFS= read -r SCRIPT_B64
 IFS= read -r BUNDLE_B64
 IFS= read -r SERVICE_B64
 IFS= read -r TIMER_B64
@@ -1309,8 +1374,7 @@ IFS= read -r RECIPE_B64
 write_b64() {
   _wb_path=$1 _wb_mode=$2 _wb_sha=$3 _wb_b64=$4
   [ ! -L "$_wb_path" ] || fail "$_wb_path must not be a symlink."
-  _wb_tmp="$_wb_path.tmp.$$"
-  rm -f "$_wb_tmp"
+  _wb_tmp=$(mktemp "$(dirname "$_wb_path")/.opscrew.XXXXXX")
   printf '%s' "$_wb_b64" | base64 -d > "$_wb_tmp"
   chown root:root "$_wb_tmp"
   chmod "$_wb_mode" "$_wb_tmp"
@@ -1324,28 +1388,30 @@ write_b64() {
 [ ! -L "$LIB_DIR" ] || fail "$LIB_DIR must not be a symlink."
 [ ! -L "$APP_DIR" ] || fail "$APP_DIR must not be a symlink."
 [ ! -L "$CTRL_DIR" ] || fail "$CTRL_DIR must not be a symlink."
-install -d -m 0755 -o root -g root "$LIB_DIR" "$DROPIN_DIR" "$TIMER_DROPIN_DIR"
-install -d -m 0750 -o ${CRASH_LOOP_USER} -g ${CRASH_LOOP_USER} "$APP_DIR" "$CTRL_DIR"
 cur_ver=''
 if [ -f "$SCRIPT" ] && [ ! -L "$SCRIPT" ]; then
   cur_ver=$(sed -n '2s/^# opscrew-crash-loop version \\([0-9][0-9]*\\)$/\\1/p' "$SCRIPT")
 fi
-if [ -z "$cur_ver" ] || [ "$cur_ver" -le "$VERSION" ]; then
-  write_b64 "$SCRIPT" 0755 "$SCRIPT_SHA" "$SCRIPT_B64"
-  write_b64 "$BUNDLE" 0644 "$BUNDLE_SHA" "$BUNDLE_B64"
-  write_b64 "$SERVICE_UNIT" 0644 "$SERVICE_SHA" "$SERVICE_B64"
-  write_b64 "$TIMER_UNIT" 0644 "$TIMER_SHA" "$TIMER_B64"
+if [ -n "$cur_ver" ] && [ "$cur_ver" -gt "$VERSION" ]; then
+  fail "Server has newer crash-loop controller v$cur_ver than this OpsCrew CLI (v$VERSION); upgrade OpsCrew first."
 fi
+install -d -m 0755 -o root -g root "$LIB_DIR" "$DROPIN_DIR" "$TIMER_DROPIN_DIR"
+install -d -m 0750 -o ${CRASH_LOOP_USER} -g ${CRASH_LOOP_USER} "$APP_DIR" "$CTRL_DIR"
+write_b64 "$SCRIPT" 0755 "$SCRIPT_SHA" "$SCRIPT_B64"
+write_b64 "$BUNDLE" 0644 "$BUNDLE_SHA" "$BUNDLE_B64"
+write_b64 "$SERVICE_UNIT" 0644 "$SERVICE_SHA" "$SERVICE_B64"
+write_b64 "$TIMER_UNIT" 0644 "$TIMER_SHA" "$TIMER_B64"
 write_b64 "$DROPIN_FILE" 0644 "$DROPIN_SHA" "$DROPIN_B64"
 write_b64 "$TIMER_DROPIN_FILE" 0644 "$TIMER_DROPIN_SHA" "$TIMER_DROPIN_B64"
 write_b64 "$RECIPE_FILE" 0644 "$RECIPE_SHA" "$RECIPE_B64"
+docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || docker pull "$NODE_IMAGE"
 systemctl daemon-reload
 systemctl enable --now --quiet "$TIMER_NAME"`,
     ),
     verify: buildScript(
       "crash-loop.install.verify",
       scriptParams,
-      `verify_file() {
+      `${FAIL_FN}verify_file() {
   [ -f "$1" ] && [ ! -L "$1" ] || fail "Expected file $1 is missing." 5
   [ "$(stat -c '%a %U' "$1" 2>/dev/null)" = "$2 root" ] || fail "File $1 must be mode $2 owned by root." 5
   [ "$(sha256sum "$1" | cut -d ' ' -f 1)" = "$3" ] || fail "File $1 SHA-256 mismatch." 5
@@ -1353,10 +1419,11 @@ systemctl enable --now --quiet "$TIMER_NAME"`,
 verify_file "$DROPIN_FILE" 644 "$DROPIN_SHA"
 verify_file "$TIMER_DROPIN_FILE" 644 "$TIMER_DROPIN_SHA"
 verify_file "$RECIPE_FILE" 644 "$RECIPE_SHA"
+docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || fail "Pinned Node image $NODE_IMAGE is not present locally." 5
 systemctl is-enabled --quiet "$TIMER_NAME" || fail "$TIMER_NAME is not enabled." 5
 systemctl is-active --quiet "$TIMER_NAME" || fail "$TIMER_NAME is not active." 5`,
     ),
     doing: `installing crash-loop rollback controller for ${p.app}`,
-    timeoutMs: 120_000,
+    timeoutMs: 300_000,
   };
 }

@@ -136,4 +136,46 @@ describe("opscrew rollback --resume crash-loop controller re-arming (ADR 0042 D7
     expect(requests[0]?.confirmPhrase).toBeUndefined();
     expect(requests[0]?.allowDestroy).toBeUndefined();
   });
+
+  it("still clears .controllers/paused via probe even after scaling.crashLoopRollback is removed from plan.yaml", async () => {
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, name: "shop" },
+    });
+    const project = await createProject(plan);
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew-removed") },
+      runner: gitRemote(),
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+
+    const appliedSteps: string[] = [];
+    const result = await rollback(deps, {
+      resume: true,
+      services: {
+        github: fakeGitHub(),
+        remote: (host) => ({
+          host,
+          run: async () => ({ exitCode: 0, stdout: "paused:yes disarmed:no\n", stderr: "" }),
+        }),
+        crashLoopHost: {
+          apply: async (_r, p) => {
+            appliedSteps.push(p.steps[0]?.id ?? "");
+            return { applied: ["crash-loop"], skipped: [] };
+          },
+        },
+      },
+    });
+    expect(result).toEqual({
+      kind: "resumed",
+      wasPaused: true,
+      rearmedController: true,
+    });
+    expect(appliedSteps).toEqual(["crash-loop"]);
+  });
 });

@@ -1,4 +1,6 @@
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
   type CrashLoopFacts,
@@ -6,6 +8,8 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import { tempDir } from "@opscrew/core/testing";
+import { KEPT_START_SCRIPT, RELEASE_RECORD } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ensureDeployKey, PlanRefusedError, recordServerAddress } from "../shared";
@@ -18,10 +22,13 @@ import {
 } from "../testing";
 import {
   applyCloudCrashLoop,
+  buildCloudIsolationProbeCommand,
   type CloudCrashLoopContext,
   cloudCrashLoopPlan,
   crashLoopApprovalDetails,
   crashLoopConfirmPhrase,
+  parseCloudIsolationProbe,
+  requireDeployWorkflowSupportsCrashLoop,
   requireValidCrashLoopInstall,
 } from "./crash-loop";
 
@@ -147,11 +154,91 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
         hasAlertPath: true,
       }),
     ).toThrow(OpsCrewError);
+
+    // 9. Multi-server app (extra web copies in app.servers) -> refused for single-server PR 3 controller
+    const multiServerPlan = {
+      ...plan,
+      app: { ...plan.app, servers: ["web-2"] },
+    } as unknown as DeployPlan;
+    expect(() =>
+      requireValidCrashLoopInstall(multiServerPlan, {
+        crashLoop: policy,
+        otherApps: [],
+        sharedWithPreviews: false,
+        otherAppRunner: false,
+        copyKeyMisplaced: false,
+        hasAlertPath: true,
+      }),
+    ).toThrow(/extra web copies.*web-2/i);
+  });
+
+  it("refuses install when the deploy workflow does not write .release and .controllers/start.sh yet", async () => {
+    const plan = crashLoopCloudPlan();
+    const project = await createProject(plan);
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(wfFile, "name: deploy\njobs:\n  deploy:\n    steps: []\n", "utf8");
+
+    await expect(requireDeployWorkflowSupportsCrashLoop(project.root, plan)).rejects.toThrow(
+      /does not write \.release records and \.controllers\/start\.sh yet/i,
+    );
+
+    writeFileSync(
+      wfFile,
+      `name: deploy\n# writes ${RELEASE_RECORD} and ${KEPT_START_SCRIPT}\n`,
+      "utf8",
+    );
+    await expect(
+      requireDeployWorkflowSupportsCrashLoop(project.root, plan),
+    ).resolves.toBeUndefined();
+  });
+
+  it("executes buildCloudIsolationProbeCommand through real sh and detects otherApps, previews, otherAppRunner, and alert path", async () => {
+    const shCheck = spawnSync("sh", ["-c", "echo ok"], { encoding: "utf8" });
+    if (shCheck.status !== 0) return;
+
+    const root = await tempDir("opscrew-cloud-probe-");
+    const appsDir = join(root, "apps");
+    const runnersDir = join(root, "runners");
+    const akPath = join(root, "authorized_keys");
+    mkdirSync(join(appsDir, "shop"), { recursive: true });
+    mkdirSync(join(appsDir, "billing", "bin"), { recursive: true });
+    writeFileSync(join(appsDir, "billing", "bin", "opscrew-preview"), "#!/bin/sh\n", "utf8");
+    mkdirSync(join(runnersDir, "shop"), { recursive: true });
+    mkdirSync(join(runnersDir, "other-app"), { recursive: true });
+    writeFileSync(akPath, "ssh-ed25519 AAAA opscrew-check-shop\n", "utf8");
+
+    const toPosix = (p: string) => {
+      const n = p.replaceAll("\\", "/");
+      return /^[A-Za-z]:\//.test(n) ? `/${n[0]?.toLowerCase()}${n.slice(2)}` : n;
+    };
+
+    const cmd = buildCloudIsolationProbeCommand("shop", {
+      appsDir: toPosix(appsDir),
+      runnersDir: toPosix(runnersDir),
+      authorizedKeysPath: toPosix(akPath),
+    });
+    const run = spawnSync("sh", ["-c", cmd], { encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    expect(parseCloudIsolationProbe(run.stdout)).toEqual({
+      otherApps: ["billing"],
+      sharedWithPreviews: true,
+      otherAppRunner: true,
+      copyKeyMisplaced: false,
+      hasAlertPath: true,
+    });
   });
 
   it("requests host-apply approval with confirmPhrase=<app>-<env>, NO allowDestroy, D4 disclosure, and every bound; refuses blanket approval without phrase and accepts exact hash + phrase", async () => {
     const plan = crashLoopCloudPlan();
     const project = await createProject(plan);
+    const wfFile = join(project.root, plan.cicd.workflowPath);
+    mkdirSync(dirname(wfFile), { recursive: true });
+    writeFileSync(
+      wfFile,
+      `name: deploy\n# writes ${RELEASE_RECORD} and ${KEPT_START_SCRIPT}\n`,
+      "utf8",
+    );
     const expectedPhrase = crashLoopConfirmPhrase(plan);
     expect(expectedPhrase).toBe(`${plan.app.name}-prod`);
 
@@ -241,5 +328,62 @@ describe("crash-loop controller provision approval and install checks (ADR 0042 
     expect(outcome?.hash).toBe(expectedHash);
     expect(appliedHashes).toEqual([expectedHash]);
     expect(crashLoopApprovalDetails(plan).join("\n")).toContain(CRASH_LOOP_CREDENTIAL_DISCLOSURE);
+  });
+
+  it("removes an installed cloud crash-loop controller when scaling.crashLoopRollback is removed from plan.yaml", async () => {
+    const plain = testPlan();
+    const project = await createProject(plain);
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew-rm") },
+      approvalHandler: new ScriptedApprovalHandler((r) => ({
+        approved: true,
+        confirmation: r.confirmPhrase,
+      })),
+    });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+
+    const installedFacts: CrashLoopFacts = {
+      version: 1,
+      script: null,
+      bundle: null,
+      service: null,
+      timer: null,
+      instances: [
+        {
+          app: plain.app.name,
+          dropIn: { mode: "644", owner: "root", sha256: "a".repeat(64) },
+          timerDropIn: null,
+          recipe: { mode: "644", owner: "root", sha256: "b".repeat(64) },
+          timer: { enabled: true, active: true },
+          paused: false,
+          disarmed: false,
+        },
+      ],
+    };
+
+    const appliedParams: Array<Record<string, unknown>> = [];
+    const outcome = await applyCloudCrashLoop(deps, {
+      plan: plain,
+      hadCrashLoop: true,
+      services: {
+        remote: (host) => ({
+          host,
+          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+      },
+      phase: "provision",
+      command: "opscrew provision",
+      host: {
+        inspectContext: async () => cleanContext({ crashLoopFacts: installedFacts }),
+        apply: async (_r, p) => {
+          appliedParams.push(p.steps[0]?.params ?? {});
+          return { applied: ["crash-loop"], skipped: [] };
+        },
+      },
+    });
+    expect(outcome?.applied).toBe(true);
+    expect(appliedParams).toEqual([{ remove: true, apps: plain.app.name, shared: true }]);
   });
 });

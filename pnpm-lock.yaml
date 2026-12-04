@@ -662,9 +662,6 @@ importers:
       '@opscrew/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@opscrew/controllers':
-        specifier: workspace:*
-        version: link:../controllers
       '@opscrew/core':
         specifier: workspace:*
         version: link:../core

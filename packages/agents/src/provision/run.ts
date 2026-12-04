@@ -188,7 +188,7 @@ import {
   showCancelDates,
   shutDownCancelled,
 } from "./cancel";
-import { applyCloudCrashLoop } from "./crash-loop";
+import { applyCloudCrashLoop, committedHasCrashLoop } from "./crash-loop";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
@@ -1330,6 +1330,11 @@ async function provisionFlow(
     plan.gameServer?.agent?.enabled !== true &&
     (plan.gameServer?.agent?.enabled === false ||
       (await committedHasGameAgent(deps.paths.root, plan, deps.runner)));
+  // Capture once before step 4 so removing `scaling.crashLoopRollback` from `plan.yaml` still
+  // removes the controller from a cloud server on the next provision run.
+  const hadCrashLoop =
+    plan.scaling?.crashLoopRollback === undefined &&
+    (await committedHasCrashLoop(deps.paths.root, deps.paths.files.plan, deps.runner));
   const ctx = {
     ...(await deploymentRenderContext(deps, {
       plan,
@@ -2025,6 +2030,7 @@ async function provisionFlow(
       services,
       phase,
       command,
+      hadCrashLoop,
     });
     if (crashLoopHost?.approval) {
       approvals.push(approvalEntry(crashLoopHost.approval));

@@ -12,7 +12,12 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE, IMAGES } from "@opscrew/iac-templates";
+import {
+  checkEnvironmentKey,
+  DEPLOY_PAUSED_VARIABLE,
+  IMAGES,
+  shellQuote,
+} from "@opscrew/iac-templates";
 import { isCloudTarget, onOneServer } from "@opscrew/plan-schema";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { approveAndApplyHostPlan, PlanRefusedError } from "../shared";
@@ -32,6 +37,25 @@ import { type RollbackRun, rollbackRepository } from "./run";
 import { commitWords, messageOf } from "./versions";
 
 /**
+ * Lightweight read-only probe as the deploy user checking whether `.controllers/paused` exists or
+ * `.controllers/crash-loop.state.json` is disarmed, so `rollback --resume` still clears a pause
+ * marker even after `scaling.crashLoopRollback` was removed from `plan.yaml`.
+ */
+async function probeServerPauseOrDisarm(
+  remote: RemoteExec,
+  app: string,
+): Promise<{ paused: boolean; disarmed: boolean } | undefined> {
+  const appDir = shellQuote(`/srv/apps/${app}`);
+  const cmd = `d=${appDir}; p=no; dis=no; [ -f "$d/.controllers/paused" ] && [ ! -L "$d/.controllers/paused" ] && p=yes; if [ -f "$d/.controllers/crash-loop.state.json" ] && [ ! -L "$d/.controllers/crash-loop.state.json" ] && grep -qE '"disarmed"[[:space:]]*:[[:space:]]*true|"armed"[[:space:]]*:[[:space:]]*false' "$d/.controllers/crash-loop.state.json" 2>/dev/null; then dis=yes; fi; echo "paused:$p disarmed:$dis"`;
+  const res = await remote.run(cmd, { timeoutMs: 15_000 });
+  if (res.exitCode !== 0) return undefined;
+  return {
+    paused: /\bpaused:yes\b/.test(res.stdout),
+    disarmed: /\bdisarmed:yes\b/.test(res.stdout),
+  };
+}
+
+/**
  * Checks whether the server holds `.controllers/paused` or a disarmed crash-loop controller and,
  * if so, clears `.controllers/paused` and re-arms the controller via a hash-approved host plan
  * (NO typed phrase and NO `allowDestroy` per ADR 0042 D7).
@@ -39,11 +63,11 @@ import { commitWords, messageOf } from "./versions";
 async function rearmServerCrashLoop(run: RollbackRun): Promise<boolean> {
   const { deps, plan, command, services } = run;
   if (!onOneServer(plan.target.provider)) return false;
-  if (plan.scaling?.crashLoopRollback === undefined && services.crashLoopHost === undefined) {
-    return false;
-  }
+  const configured =
+    plan.scaling?.crashLoopRollback !== undefined || services.crashLoopHost !== undefined;
   const remote = await deployShell(deps, plan, services);
   if (remote === undefined) {
+    if (!configured) return false;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `OpsCrew could not connect to the server over SSH to clear \`.controllers/paused\` and re-arm the crash-loop controller. ${NOTHING_CHANGED}`,
@@ -52,13 +76,25 @@ async function rearmServerCrashLoop(run: RollbackRun): Promise<boolean> {
   }
   const rootImage = IMAGES.caddy.ref;
   const privilege = isCloudTarget(plan.target) ? "docker" : "sudo";
-  const inspect =
-    services.crashLoopHost?.inspect ??
-    ((r: RemoteExec) => inspectCrashLoop(r, privilege, rootImage));
-  const facts: CrashLoopFacts = await inspect(remote, plan.app.name);
-  const instance = facts.instances.find((item) => item.app === plan.app.name);
-  if (instance === undefined || (!instance.paused && !instance.disarmed)) {
-    return false;
+  let facts: CrashLoopFacts | undefined;
+  if (services.crashLoopHost?.inspect !== undefined) {
+    facts = await services.crashLoopHost.inspect(remote, plan.app.name);
+    const instance = facts.instances.find((item) => item.app === plan.app.name);
+    if (instance === undefined || (!instance.paused && !instance.disarmed)) {
+      return false;
+    }
+  } else {
+    const probed = await probeServerPauseOrDisarm(remote, plan.app.name);
+    if (probed === undefined) {
+      if (!configured) return false;
+      facts = await inspectCrashLoop(remote, privilege, rootImage);
+      const instance = facts.instances.find((item) => item.app === plan.app.name);
+      if (instance === undefined || (!instance.paused && !instance.disarmed)) {
+        return false;
+      }
+    } else if (!probed.paused && !probed.disarmed) {
+      return false;
+    }
   }
   const rearmPlan = planCrashLoopRearm({ app: plan.app.name, facts });
   const baseApply = services.crashLoopHost?.apply ?? applyHostPlan;

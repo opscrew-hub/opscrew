@@ -119,6 +119,7 @@ import {
   crashLoopConfirmPhrase,
   crashLoopInstallFactsFromHost,
   desiredCrashLoopOf,
+  requireDeployWorkflowSupportsCrashLoop,
   requireValidCrashLoopInstall,
 } from "./crash-loop";
 import { type CloudflareSetup, cloudflareTokenMissing } from "./credentials";
@@ -1332,6 +1333,7 @@ export async function applyOwnHostPlan(
     );
   }
   if (input.plan.scaling?.crashLoopRollback !== undefined) {
+    await requireDeployWorkflowSupportsCrashLoop(deps.paths.root, input.plan, deps.runner);
     requireValidCrashLoopInstall(
       input.plan,
       crashLoopInstallFactsFromHost(run.facts, input.plan.scaling.crashLoopRollback),
@@ -1378,11 +1380,16 @@ export async function applyOwnHostPlan(
     ...(intro.length === 0 ? {} : { intro }),
     command: input.command,
     phase: input.phase,
-    ...(drills
-      ? { allowDestroy: true, confirmPhrase: drillName(input.plan.app.name) }
-      : crashLoopChange
-        ? { confirmPhrase: crashLoopConfirmPhrase(input.plan) }
-        : {}),
+    ...(drills && crashLoopChange
+      ? {
+          allowDestroy: true,
+          confirmPhrase: `${drillName(input.plan.app.name)} ${crashLoopConfirmPhrase(input.plan)}`,
+        }
+      : drills
+        ? { allowDestroy: true, confirmPhrase: drillName(input.plan.app.name) }
+        : crashLoopChange
+          ? { confirmPhrase: crashLoopConfirmPhrase(input.plan) }
+          : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
     secrets: async (steps) => {
       const portainerStep = steps.find((step) => step.id === "portainer");

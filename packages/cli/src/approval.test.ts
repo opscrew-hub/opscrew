@@ -612,6 +612,69 @@ describe("FlagConfirmation for a deletion bound to no plan (a moved service's ol
   });
 });
 
+describe("FlagConfirmation for non-destructive hash-bound standing approval (crash-loop controller)", () => {
+  const standing: ApprovalRequest = {
+    kind: "host-apply",
+    title: "Install crash-loop rollback controller on shop (production)",
+    details: `Host plan hash: ${HASH}\nStanding approval disclosure...`,
+    planHash: HASH,
+    confirmPhrase: "shop-production",
+  };
+  const make = (names: string[], hashes: string[], assumeYes = false) => {
+    const printed: string[] = [];
+    const inner = new NonInteractiveApprovalHandler({
+      approvePlanHashes: hashes,
+      ...(assumeYes ? { assumeYes: true } : {}),
+      approver: assumeYes ? "--yes flag" : "--approve flag",
+      clock,
+    });
+    return {
+      printed,
+      handler: new FlagConfirmation(inner, {
+        kinds: ["host-apply"],
+        what: "a plan that deletes or replaces resources",
+        names,
+        hashes,
+        interactive: false,
+        print: (text) => printed.push(text),
+        clock,
+        showInScript: true,
+      }),
+    };
+  };
+
+  it("approves with matching --approve <hash> and --confirm <app>-<env> without allowDestroy", async () => {
+    const { handler, printed } = make(["shop-production"], [HASH]);
+    const decision = await handler.request(standing);
+    expect(decision).toMatchObject({ approved: true, confirmation: "shop-production" });
+    expect(printed.join("")).toContain("Standing approval disclosure...");
+    expect(printed.join("")).toContain("--confirm shop-production");
+  });
+
+  it("refuses --yes, missing --confirm, wrong --confirm, or wrong/missing --approve", async () => {
+    const yesOnly = await make([], [], true).handler.request(standing);
+    expect(yesOnly.approved).toBe(false);
+    expect(yesOnly.reason).toContain("--confirm shop-production");
+    expect(yesOnly.reason).not.toContain("deletes or replaces resources");
+
+    const hashOnly = await make([], [HASH]).handler.request(standing);
+    expect(hashOnly.approved).toBe(false);
+    expect(hashOnly.reason).toContain("--confirm shop-production");
+
+    const wrongConfirm = await make(["shop"], [HASH]).handler.request(standing);
+    expect(wrongConfirm.approved).toBe(false);
+    expect(wrongConfirm.reason).toContain("--confirm shop-production");
+
+    const wrongHash = await make(["shop-production"], [OTHER]).handler.request(standing);
+    expect(wrongHash.approved).toBe(false);
+    expect(wrongHash.reason).toContain(`--approve and that plan's hash ${HASH}`);
+
+    const noHash = await make(["shop-production"], []).handler.request(standing);
+    expect(noHash.approved).toBe(false);
+    expect(noHash.reason).toContain("--approve");
+  });
+});
+
 describe("MaintenanceWindowApproval (--allow-downtime)", () => {
   const window: ApprovalRequest = {
     kind: "remote-exec",

@@ -8,6 +8,7 @@
  * requires `ApprovalGate` `kind: "host-apply"` with `planHash` and `confirmPhrase: "<app>-<env>"`
  * (NO `allowDestroy` per ADR 0042 D10).
  */
+import { join, relative } from "node:path";
 import {
   applyHostPlan,
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
@@ -26,9 +27,15 @@ import {
   type CrashLoopRollbackPolicy,
   controllerInstallIssues,
 } from "@opscrew/controllers";
-import { OpsCrewError } from "@opscrew/core";
-import { IMAGES } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
+import { OpsCrewError, readTextIfExists } from "@opscrew/core";
+import { IMAGES, KEPT_START_SCRIPT, RELEASE_RECORD, shellQuote } from "@opscrew/iac-templates";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  isCloudTarget,
+  webServers,
+  workflowPathFor,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
 import { deployShell } from "../status/certificates";
@@ -116,7 +123,8 @@ export function crashLoopInstallFactsFromHost(
 }
 
 /**
- * Enforces {@link controllerInstallIssues} before any crash-loop host plan is shown or applied.
+ * Enforces {@link controllerInstallIssues} and the PR-3 single-server gate before any crash-loop
+ * host plan is shown or applied.
  * @throws OpsCrewError `PHASE_PRECONDITION` listing every plain-English refusal when any check fails.
  */
 export function requireValidCrashLoopInstall(
@@ -135,12 +143,148 @@ export function requireValidCrashLoopInstall(
   facts: ControllerInstallFacts,
 ): void {
   const issues = controllerInstallIssues(plan, facts);
+  const extraWebCopies = webServers(plan).filter((server) => server !== APP_SERVER);
+  if (extraWebCopies.length > 0) {
+    issues.push(
+      `Single-server crash-loop rollback cannot be installed while the app runs extra web copies (${extraWebCopies.join(", ")}): rolling back only the app server would leave those copies on the failing release.`,
+    );
+  }
   if (issues.length === 0) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     `Cannot install the crash-loop rollback controller: ${issues.join(" ")} Nothing was changed.`,
     { hint: "Fix the isolation or alert-path precondition(s) above, then run provision again." },
   );
+}
+
+/**
+ * True when the committed plan file (`HEAD:<planRelPath>`, falling back to the on-disk file only
+ * when not inside a git checkout with `HEAD`) declares `crashLoopRollback:`. Mirrors
+ * {@link committedHasGameAgent} so removing `scaling.crashLoopRollback` from `opscrew/plan.yaml`
+ * still removes the controller from a cloud server.
+ */
+export async function committedHasCrashLoop(
+  root: string,
+  planPath: string,
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<boolean> {
+  const relPath = relative(root, planPath).replaceAll("\\", "/");
+  if (runner !== undefined && relPath.length > 0 && !relPath.startsWith("..")) {
+    try {
+      const res = await runner.run("git", ["show", `HEAD:${relPath}`], { cwd: root });
+      if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+        return /\bcrashLoopRollback\s*:/.test(res.stdout);
+      }
+    } catch {
+      // Fall back to on-disk plan file when not inside a git checkout with HEAD.
+    }
+  }
+  const onDisk = await readTextIfExists(planPath);
+  return onDisk !== undefined && /\bcrashLoopRollback\s*:/.test(onDisk);
+}
+
+/**
+ * Verifies that the environment's deploy workflow writes `.release` records and keeps
+ * `.controllers/start.sh` before installing the crash-loop controller (ADR 0042 Consequences).
+ * Checks `HEAD:<workflowPath>` first when present in git (so an unmerged workflow PR cannot be
+ * bypassed), falling back to the working-tree workflow for a brand-new environment.
+ */
+export async function requireDeployWorkflowSupportsCrashLoop(
+  root: string,
+  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<void> {
+  const wfPath =
+    plan.cicd.workflowPath ||
+    workflowPathFor(plan.app.key, plan.environment?.name, plan.cicd.provider);
+  let workflowText: string | undefined;
+  let fromCommitted = false;
+  if (runner !== undefined) {
+    try {
+      const res = await runner.run("git", ["show", `HEAD:${wfPath}`], { cwd: root });
+      if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+        workflowText = res.stdout;
+        fromCommitted = true;
+      }
+    } catch {
+      // Fall back to on-disk workflow when not inside a git checkout with HEAD.
+    }
+  }
+  if (workflowText === undefined) {
+    workflowText = await readTextIfExists(join(root, wfPath));
+  }
+  const hasRecords =
+    workflowText?.includes(RELEASE_RECORD) === true && workflowText.includes(KEPT_START_SCRIPT);
+  if (hasRecords) return;
+  const where = fromCommitted
+    ? `The committed deploy workflow (${wfPath})`
+    : `The deploy workflow (${wfPath})`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Cannot install the crash-loop rollback controller: ${where} does not write ${RELEASE_RECORD} records and ${KEPT_START_SCRIPT} yet. Nothing was changed.`,
+    {
+      hint: "Run `opscrew provision` and merge its pull request so the deploy workflow writes `.release` and `.controllers/start.sh`, then install the crash-loop controller.",
+    },
+  );
+}
+
+/**
+ * Builds the single-quoted POSIX `sh -c '...'` command for reading server isolation and alert-path
+ * facts as the deploy user. Exported so real-shell tests can execute the exact probe command.
+ */
+export function buildCloudIsolationProbeCommand(
+  app: string,
+  options: { appsDir?: string; runnersDir?: string; authorizedKeysPath?: string } = {},
+): string {
+  const appsDir = options.appsDir ?? "/srv/apps";
+  const runnersDir = options.runnersDir ?? "/srv/runners";
+  const akLine =
+    options.authorizedKeysPath !== undefined
+      ? `ak=${shellQuote(options.authorizedKeysPath)}`
+      : `ak="$(getent passwd deploy 2>/dev/null | cut -d: -f6)/.ssh/authorized_keys"`;
+  const body = [
+    `APP=${shellQuote(app)}`,
+    `APPS_DIR=${shellQuote(appsDir)}`,
+    `RUNNERS_DIR=${shellQuote(runnersDir)}`,
+    `other_apps=''`,
+    `if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ]; then for d in "$APPS_DIR"/*; do [ -d "$d" ] || continue; a=\${d##*/}; [ "$a" = "$APP" ] && continue; other_apps="$other_apps $a"; done; fi`,
+    `echo "other_apps:$other_apps"`,
+    `previews=no`,
+    `if [ -d "$APPS_DIR" ] && [ ! -L "$APPS_DIR" ]; then for p in "$APPS_DIR"/*/bin/opscrew-preview; do [ -f "$p" ] && previews=yes; done; fi`,
+    akLine,
+    `if [ -f "$ak" ] && grep -q 'opscrew-preview' "$ak" 2>/dev/null; then previews=yes; fi`,
+    `echo "previews:$previews"`,
+    `other_runner=no`,
+    `if [ -d "$RUNNERS_DIR" ] && [ ! -L "$RUNNERS_DIR" ]; then for d in "$RUNNERS_DIR"/*; do [ -d "$d" ] || continue; a=\${d##*/}; [ "$a" = "$APP" ] && continue; other_runner=yes; done; fi`,
+    `echo "other_runner:$other_runner"`,
+    `alert=no`,
+    `if [ -f "$ak" ] && grep -q 'opscrew-check' "$ak" 2>/dev/null; then alert=yes; fi`,
+    `if systemctl list-units --type=timer --state=active --no-legend 'opscrew-uptime-report@*.timer' 2>/dev/null | grep -q 'opscrew-uptime-report@'; then alert=yes; fi`,
+    `echo "alert:$alert"`,
+  ].join("\n");
+  return `sh -c ${shellQuote(body)}`;
+}
+
+/** Parses stdout from {@link buildCloudIsolationProbeCommand}. */
+export function parseCloudIsolationProbe(
+  stdout: string,
+): Omit<CloudCrashLoopContext, "crashLoopFacts"> {
+  const lines = new Map<string, string>();
+  for (const line of stdout.split("\n")) {
+    const idx = line.indexOf(":");
+    if (idx > 0) lines.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+  }
+  const otherApps = (lines.get("other_apps") ?? "")
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return {
+    otherApps,
+    sharedWithPreviews: lines.get("previews") === "yes",
+    otherAppRunner: lines.get("other_runner") === "yes",
+    copyKeyMisplaced: false,
+    hasAlertPath: lines.get("alert") === "yes",
+  };
 }
 
 /**
@@ -153,42 +297,17 @@ async function defaultInspectCloudCrashLoopContext(
   rootImage: string,
 ): Promise<CloudCrashLoopContext> {
   const crashLoopFacts = await inspectCrashLoop(remote, "docker", rootImage);
-  // Read-only probe as deploy (all inspected paths are readable by deploy without root).
-  const probe = [
-    `APP='${app}'`,
-    `other_apps=''`,
-    `if [ -d /srv/apps ] && [ ! -L /srv/apps ]; then for d in /srv/apps/*; do [ -d "$d" ] || continue; a=\${d##*/}; [ "$a" = "$APP" ] && continue; other_apps="$other_apps $a"; done; fi`,
-    `echo "other_apps:$other_apps"`,
-    `previews=no`,
-    `if [ -d /srv/apps ] && [ ! -L /srv/apps ]; then for p in /srv/apps/*/bin/opscrew-preview; do [ -f "$p" ] && previews=yes; done; fi`,
-    `ak=$(getent passwd deploy 2>/dev/null | cut -d: -f6)/.ssh/authorized_keys`,
-    `if [ -f "$ak" ] && grep -q 'opscrew-preview' "$ak" 2>/dev/null; then previews=yes; fi`,
-    `echo "previews:$previews"`,
-    `other_runner=no`,
-    `if [ -d /srv/runners ] && [ ! -L /srv/runners ]; then for d in /srv/runners/*; do [ -d "$d" ] || continue; a=\${d##*/}; [ "$a" = "$APP" ] && continue; other_runner=yes; done; fi`,
-    `echo "other_runner:$other_runner"`,
-    `alert=no`,
-    `if [ -f "$ak" ] && grep -q 'opscrew-check' "$ak" 2>/dev/null; then alert=yes; fi`,
-    `if systemctl list-units --type=timer --state=active --no-legend 'opscrew-uptime-report@*.timer' 2>/dev/null | grep -q 'opscrew-uptime-report@'; then alert=yes; fi`,
-    `echo "alert:$alert"`,
-  ].join("\n");
-  const res = await remote.run(`sh -c ${JSON.stringify(probe)}`, { timeoutMs: 30_000 });
-  const lines = new Map<string, string>();
-  for (const line of res.stdout.split("\n")) {
-    const idx = line.indexOf(":");
-    if (idx > 0) lines.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+  const res = await remote.run(buildCloudIsolationProbeCommand(app), { timeoutMs: 30_000 });
+  if (res.exitCode !== 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew could not inspect the server's isolation and alert-path state (exit ${res.exitCode}). Nothing was changed.`,
+      { hint: "Verify SSH access as the deploy user and run provision again." },
+    );
   }
-  const otherApps = (lines.get("other_apps") ?? "")
-    .split(/\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
   return {
     crashLoopFacts,
-    otherApps,
-    sharedWithPreviews: lines.get("previews") === "yes",
-    otherAppRunner: lines.get("other_runner") === "yes",
-    copyKeyMisplaced: false,
-    hasAlertPath: lines.get("alert") === "yes",
+    ...parseCloudIsolationProbe(res.stdout),
   };
 }
 
@@ -252,7 +371,15 @@ export async function applyCloudCrashLoop(
   const { plan } = input;
   if (!isCloudTarget(plan.target)) return undefined;
   const enabled = plan.scaling?.crashLoopRollback !== undefined;
-  if (!enabled && input.hadCrashLoop !== true) return undefined;
+  const hadCrashLoop =
+    enabled ||
+    input.host?.inspectContext !== undefined ||
+    (input.hadCrashLoop ??
+      (await committedHasCrashLoop(deps.paths.root, deps.paths.files.plan, deps.runner)));
+  if (!enabled && !hadCrashLoop) return undefined;
+  if (enabled) {
+    await requireDeployWorkflowSupportsCrashLoop(deps.paths.root, plan, deps.runner);
+  }
 
   const remote = await deployShell(deps, plan, input.services);
   if (remote === undefined) {

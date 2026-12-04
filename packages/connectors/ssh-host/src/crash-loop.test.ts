@@ -9,6 +9,7 @@ import { desiredFor, ownServer, SH_AVAILABLE, shSyntax } from "./__fixtures__/he
 import {
   CONTROLLER_DECISION_BUNDLE,
   CRASH_LOOP_CREDENTIAL_DISCLOSURE,
+  CRASH_LOOP_LEASE_TTL_MS,
   CRASH_LOOP_SCRIPT,
   CRASH_LOOP_SCRIPT_VERSION,
   CRASH_LOOP_SERVICE_TEXT,
@@ -105,6 +106,7 @@ interface FixtureRunOptions {
   envPrevious?: string | null;
   state?: Record<string, unknown> | null;
   restartCount?: number;
+  containers?: Array<{ id: string; image: string; restarts: number }>;
   imagePresent?: boolean;
   lockHeld?: boolean;
   canaryRunning?: boolean;
@@ -121,6 +123,7 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
   const appsDir = join(root, "apps");
   const appDir = join(appsDir, "shop");
   const ctrlDir = join(appDir, ".controllers");
+  const lockDir = join(root, "lock-state");
   const bundlePath = join(root, "controller-decision.mjs");
   const scriptPath = join(root, "crash-loop.sh");
   const dockerLog = join(root, "docker.log");
@@ -128,6 +131,7 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
 
   mkdirSync(binDir, { recursive: true });
   mkdirSync(ctrlDir, { recursive: true });
+  mkdirSync(lockDir, { recursive: true });
 
   const scriptText = renderCrashLoopScript();
   const recipeText = crashLoopRecipeText("shop", BASE_DESIRED);
@@ -190,11 +194,18 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
     );
   }
 
-  // Kept .controllers/start.sh fake
+  // Kept .controllers/start.sh fake: models PR #181's startLock rule (only skips flock when
+  // OPSCREW_CONTROLLER_ROLLBACK=1 and mode=rollback; otherwise tries flock and catches deadlock).
   const startExit = opts.startExitCode ?? 0;
   writeFileSync(
     join(ctrlDir, "start.sh"),
-    `#!/bin/sh\nprintf 'OPSCREW_CONTROLLER_ROLLBACK=%s args=%s %s\\n' "\${OPSCREW_CONTROLLER_ROLLBACK:-}" "\${1:-}" "\${2:-}" >> '${toPosixPath(startLog)}'\nexit ${startExit}\n`,
+    `#!/bin/sh
+if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-}" != rollback ]; then
+  flock -n 7 || { echo "deadlock: .start.lock already held" >&2; exit 99; }
+fi
+printf 'OPSCREW_CONTROLLER_ROLLBACK=%s args=%s %s\\n' "\${OPSCREW_CONTROLLER_ROLLBACK:-}" "\${1:-}" "\${2:-}" >> '${toPosixPath(startLog)}'
+exit ${startExit}
+`,
     "utf8",
   );
   chmodSync(join(ctrlDir, "start.sh"), 0o700);
@@ -206,11 +217,17 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
     `if [ "$*" = "-u +%Y-%m-%dT%H:%M:%SZ %s" ]; then echo '${nowIso} ${nowSec}'; exit 0; fi\nexec /usr/bin/date "$@"`,
   );
 
-  // Fake flock
-  writeShim(binDir, "flock", opts.lockHeld ? "exit 1" : "exit 0");
+  // Conflict-modeling flock fake: acquires an exclusive directory lock so re-acquiring on a
+  // second fd (like start.sh without OPSCREW_CONTROLLER_ROLLBACK=1) fails immediately.
+  if (opts.lockHeld) {
+    mkdirSync(join(lockDir, "held"), { recursive: true });
+  }
+  writeShim(binDir, "flock", `mkdir '${toPosixPath(lockDir)}/held' 2>/dev/null || exit 1\nexit 0`);
 
   // Fake docker (logs invocations and executes real Node on the mounted decision bundle!)
-  const restartCount = opts.restartCount ?? 3;
+  const containers = opts.containers ?? [
+    { id: "web-cid-1", image: CURRENT_DIGEST, restarts: opts.restartCount ?? 3 },
+  ];
   const imagePresent = opts.imagePresent !== false;
   const canaryRunning = opts.canaryRunning === true;
   const nodeBin = toPosixPath(process.execPath);
@@ -219,6 +236,11 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
     opts.overrideDecisionJson !== undefined
       ? `printf '%s\\n' '${opts.overrideDecisionJson.replaceAll("'", "'\\''")}'\n  exit 0`
       : `exec '${nodeBin}' '${nodeBundleArg}'`;
+
+  const containerIdsOut = containers.map((c) => `echo '${c.id}'`).join("\n        ");
+  const inspectCases = containers
+    .map((c) => `      ${c.id}) echo '${c.image} ${c.restarts}' ;;`)
+    .join("\n");
 
   writeShim(
     binDir,
@@ -233,12 +255,17 @@ case "$1" in
       *com.docker.compose.service=app-proxy*)
         exit 0 ;;
       *com.docker.compose.service=app*)
-        echo web-cid-1
+        ${containerIdsOut}
         exit 0 ;;
     esac
     exit 0 ;;
   inspect)
-    echo '${restartCount}'
+    cid=''
+    for arg in "$@"; do cid=$arg; done
+    case "$cid" in
+${inspectCases}
+      *) echo '' ;;
+    esac
     exit 0 ;;
   image)
     ${imagePresent ? "exit 0" : "exit 1"} ;;
@@ -249,48 +276,59 @@ exit 0`,
   );
 
   const envPath = `${toPosixPath(binDir)}:${process.env.PATH ?? "/usr/bin:/bin"}`;
-  const run = spawnSync("sh", [toPosixPath(scriptPath)], {
-    env: {
-      ...process.env,
-      PATH: envPath,
-      LC_ALL: "C",
-      OPSCREW_APP: "shop",
-      OPSCREW_APPS_DIR: toPosixPath(appsDir),
-      OPSCREW_DECISION_BUNDLE: toPosixPath(bundlePath),
-      OPSCREW_RECIPE_SHA256: expectedRecipeSha,
-      OPSCREW_BUNDLE_SHA256: expectedBundleSha,
-      OPSCREW_NODE_IMAGE: NODE_IMAGE,
-      INVOCATION_ID: opts.holder ?? "inv-test-1",
-    },
-    encoding: "utf8",
-    timeout: 20_000,
-  });
-
-  const readOpt = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : undefined);
-  const actionsRaw = readOpt(join(ctrlDir, "actions.log"));
-  const actions = actionsRaw
-    ? actionsRaw
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as Record<string, unknown>)
-    : [];
-  const stateRaw = readOpt(join(ctrlDir, "crash-loop.state.json"));
-  const pausedRaw = readOpt(join(ctrlDir, "paused"));
-  return {
-    root,
-    appDir,
-    ctrlDir,
-    status: run.status,
-    stdout: run.stdout,
-    stderr: run.stderr,
-    dockerCalls: (readOpt(dockerLog) ?? "").trim().split("\n").filter(Boolean),
-    startCalls: (readOpt(startLog) ?? "").trim().split("\n").filter(Boolean),
-    actions,
-    actionsRaw,
-    state: stateRaw ? (JSON.parse(stateRaw) as Record<string, unknown>) : undefined,
-    paused: pausedRaw ? (JSON.parse(pausedRaw) as Record<string, unknown>) : undefined,
+  const runOnce = () => {
+    if (!opts.lockHeld && existsSync(join(lockDir, "held"))) {
+      // Simulate kernel releasing flock when the previous invocation process exited.
+      spawnSync("sh", ["-c", `rmdir '${toPosixPath(lockDir)}/held' 2>/dev/null || true`]);
+    }
+    return spawnSync("sh", [toPosixPath(scriptPath)], {
+      env: {
+        ...process.env,
+        PATH: envPath,
+        LC_ALL: "C",
+        OPSCREW_APP: "shop",
+        OPSCREW_APPS_DIR: toPosixPath(appsDir),
+        OPSCREW_DECISION_BUNDLE: toPosixPath(bundlePath),
+        OPSCREW_RECIPE_SHA256: expectedRecipeSha,
+        OPSCREW_BUNDLE_SHA256: expectedBundleSha,
+        OPSCREW_NODE_IMAGE: NODE_IMAGE,
+        INVOCATION_ID: opts.holder ?? "inv-test-1",
+      },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
   };
+
+  const snapshot = (run: ReturnType<typeof runOnce>) => {
+    const readOpt = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : undefined);
+    const actionsRaw = readOpt(join(ctrlDir, "actions.log"));
+    const actions = actionsRaw
+      ? actionsRaw
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Record<string, unknown>)
+      : [];
+    const stateRaw = readOpt(join(ctrlDir, "crash-loop.state.json"));
+    const pausedRaw = readOpt(join(ctrlDir, "paused"));
+    return {
+      root,
+      appDir,
+      ctrlDir,
+      status: run.status,
+      stdout: run.stdout,
+      stderr: run.stderr,
+      dockerCalls: (readOpt(dockerLog) ?? "").trim().split("\n").filter(Boolean),
+      startCalls: (readOpt(startLog) ?? "").trim().split("\n").filter(Boolean),
+      actions,
+      actionsRaw,
+      state: stateRaw ? (JSON.parse(stateRaw) as Record<string, unknown>) : undefined,
+      paused: pausedRaw ? (JSON.parse(pausedRaw) as Record<string, unknown>) : undefined,
+      runAgain: () => snapshot(runOnce()),
+    };
+  };
+
+  return snapshot(runOnce());
 }
 
 describe("crash-loop controller files, hashes, and planning (ADR 0042 Follow-up PR 3)", () => {
@@ -302,6 +340,8 @@ describe("crash-loop controller files, hashes, and planning (ADR 0042 Follow-up 
     ]);
     expect(CRASH_LOOP_SERVICE_TEXT).toContain("User=deploy");
     expect(CRASH_LOOP_SERVICE_TEXT).toContain(`ExecStart=${CRASH_LOOP_SCRIPT}`);
+    expect(CRASH_LOOP_SERVICE_TEXT).toContain("TimeoutStartSec=900");
+    expect(CRASH_LOOP_LEASE_TTL_MS).toBe(900_000);
     expect(CRASH_LOOP_TIMER_TEXT).toContain("OnUnitActiveSec=30s");
     expect(CRASH_LOOP_CREDENTIAL_DISCLOSURE).toContain("no cloud, GitHub or registry credential");
     if (SH_AVAILABLE) {
@@ -312,6 +352,7 @@ describe("crash-loop controller files, hashes, and planning (ADR 0042 Follow-up 
       expect(shSyntax(installScripts.check)).toEqual({ ok: true, stderr: "" });
       expect(shSyntax(installScripts.apply)).toEqual({ ok: true, stderr: "" });
       expect(shSyntax(installScripts.verify)).toEqual({ ok: true, stderr: "" });
+      expect(installScripts.apply).toContain('docker pull "$NODE_IMAGE"');
       expect(installScripts.payload).toBeDefined();
 
       const removeStep = planCrashLoop({ app: "shop", remove: true }).steps[0];
@@ -320,6 +361,9 @@ describe("crash-loop controller files, hashes, and planning (ADR 0042 Follow-up 
       expect(shSyntax(removeScripts.check)).toEqual({ ok: true, stderr: "" });
       expect(shSyntax(removeScripts.apply)).toEqual({ ok: true, stderr: "" });
       expect(shSyntax(removeScripts.verify)).toEqual({ ok: true, stderr: "" });
+      // Removal keeps .controllers/paused and actions.log so removing the controller never lifts a deploy pause.
+      expect(removeScripts.apply).not.toContain("/.controllers/paused");
+      expect(removeScripts.apply).not.toContain("actions.log");
 
       const rearmStep = planCrashLoopRearm({ app: "shop" }).steps[0];
       if (rearmStep === undefined) throw new Error("expected rearm step");
@@ -327,7 +371,18 @@ describe("crash-loop controller files, hashes, and planning (ADR 0042 Follow-up 
       expect(shSyntax(rearmScripts.check)).toEqual({ ok: true, stderr: "" });
       expect(shSyntax(rearmScripts.apply)).toEqual({ ok: true, stderr: "" });
       expect(shSyntax(rearmScripts.verify)).toEqual({ ok: true, stderr: "" });
+      expect(rearmScripts.apply).toContain("flock -w 60 9");
     }
+  });
+
+  it("blocks installing when the server already runs a newer crash-loop controller version", () => {
+    const newer = {
+      ...installedFacts("shop", BASE_DESIRED),
+      version: CRASH_LOOP_SCRIPT_VERSION + 1,
+    };
+    const plan = planCrashLoop({ app: "shop", desired: BASE_DESIRED, facts: newer });
+    expect(plan.steps[0]?.state).toBe("blocked");
+    expect(plan.steps[0]?.reason).toMatch(/newer than this OpsCrew CLI/i);
   });
 
   it("changes hostPlanHash whenever ANY bound, interval, server name, or image changes", () => {
@@ -480,13 +535,20 @@ describe.runIf(SH_AVAILABLE)(
       const res = await runCrashLoopFixture({ restartCount: 3 });
       expect(res.status, res.stderr).toBe(0);
 
-      // Isolated decision container call: --rm -i --network none --read-only, pinned Node image, NO Docker socket
+      // Isolated & hardened decision container call: --rm -i --pull=never --network none --read-only
+      // --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 64 --memory 128m
       const runCall = res.dockerCalls.find((c) => c.startsWith("run "));
       expect(runCall).toBeDefined();
       expect(runCall).toContain("--rm");
       expect(runCall).toContain("-i");
+      expect(runCall).toContain("--pull=never");
       expect(runCall).toContain("--network none");
       expect(runCall).toContain("--read-only");
+      expect(runCall).toContain("--cap-drop ALL");
+      expect(runCall).toContain("--security-opt no-new-privileges");
+      expect(runCall).toContain("--user 65534:65534");
+      expect(runCall).toContain("--pids-limit 64");
+      expect(runCall).toContain("--memory 128m");
       expect(runCall).toContain(NODE_IMAGE);
       expect(runCall).not.toContain("docker.sock");
 
@@ -664,31 +726,100 @@ describe.runIf(SH_AVAILABLE)(
       expect(canary.actions).toEqual([]);
     });
 
-    it("preserves lease after crashed rollback and recovers once the lease expires", async () => {
+    it("ignores restarts from stopped containers belonging to an older release image", async () => {
+      const res = await runCrashLoopFixture({
+        containers: [
+          { id: "old-web-cid", image: PREVIOUS_DIGEST, restarts: 12 },
+          { id: "cur-web-cid", image: CURRENT_DIGEST, restarts: 2 },
+        ],
+      });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.startCalls).toEqual([]);
+      expect(res.paused).toBeUndefined();
+      expect(res.actions).toEqual([]);
+    });
+
+    it("deduplicates repeated alert lines across consecutive 30s ticks", async () => {
+      const first = await runCrashLoopFixture({
+        restartCount: 4,
+        prevRelease: {
+          digest: PREVIOUS_DIGEST,
+          finishedAt: "2026-10-12T09:00:00Z",
+          finishedAtMs: 1_759_996_400_000,
+          outcome: "finished",
+          releaseCommandRan: true,
+          migrationRecord: MIG_B,
+        },
+      });
+      expect(first.status).toBe(0);
+      expect(first.actions).toHaveLength(1);
+      const second = first.runAgain();
+      expect(second.status).toBe(0);
+      expect(second.actions).toHaveLength(1);
+    });
+
+    it("disarms and pauses even when start.sh fails (enforcing 'once'), while pre-action leases recover after expiry", async () => {
       const nowSec = 1_760_000_120;
-      // 1. Mid-action failure (start.sh exits 1) -> keeps unexpired lease in state file
-      const crashed = await runCrashLoopFixture({
+      // 1. Mid-action failure (start.sh exits 1) -> disarms BEFORE start.sh, writes paused marker,
+      //    and keeps unexpired lease so a failed rollback is NEVER retried automatically.
+      const failed = await runCrashLoopFixture({
         nowSec,
         restartCount: 4,
         startExitCode: 1,
-        holder: "inv-crashed",
+        holder: "inv-failed",
       });
-      expect(crashed.status).toBe(1);
-      expect(crashed.paused).toBeUndefined();
-      expect(crashed.state).toMatchObject({
-        disarmed: false,
-        lease: { holder: "inv-crashed", expiresAtMs: nowSec * 1000 + 120_000 },
+      expect(failed.status).toBe(1);
+      expect(failed.paused).toEqual({
+        fromDigest: CURRENT_DIGEST,
+        toDigest: PREVIOUS_DIGEST,
+        pausedAt: "2026-10-12T10:02:00Z",
+        reason: "crash-loop-rollback-failed",
       });
-      expect(crashed.actions[0]).toMatchObject({
+      expect(failed.state).toMatchObject({
+        armed: false,
+        disarmed: true,
+        rolledBackReleases: [CURRENT_DIGEST],
+        lease: { holder: "inv-failed", expiresAtMs: nowSec * 1000 + CRASH_LOOP_LEASE_TTL_MS },
+      });
+      expect(failed.actions[0]).toMatchObject({
         action: "rollback-failed",
         alertOwner: true,
       });
 
-      // 2. Concurrent / retry run BEFORE lease expiry -> skips silently
+      // 2. Even AFTER the failed rollback's lease expires, it stays disarmed and does NOT retry start.sh.
+      const afterFailedExpiry = await runCrashLoopFixture({
+        nowSec: nowSec + 950,
+        release: {
+          digest: CURRENT_DIGEST,
+          finishedAt: "2026-10-12T10:01:00Z",
+          finishedAtMs: (nowSec + 950 - 60) * 1000,
+          outcome: "finished",
+          releaseCommandRan: false,
+          migrationRecord: MIG_A,
+        },
+        restartCount: 4,
+        state: failed.state,
+        holder: "inv-after-fail",
+      });
+      expect(afterFailedExpiry.status).toBe(0);
+      expect(afterFailedExpiry.startCalls).toEqual([]);
+      expect(afterFailedExpiry.actions[0]).toMatchObject({
+        action: "disarmed",
+        alertOwner: true,
+      });
+
+      // 3. Pre-action lease left by a process killed BEFORE start.sh (still armed):
+      //    skipped while lease is unexpired, then recovered once the 900s lease expires.
+      const preActionState = {
+        armed: true,
+        disarmed: false,
+        rolledBackReleases: [],
+        lease: { holder: "inv-killed", expiresAtMs: nowSec * 1000 + CRASH_LOOP_LEASE_TTL_MS },
+      };
       const whileLeased = await runCrashLoopFixture({
         nowSec: nowSec + 30,
         restartCount: 4,
-        state: crashed.state,
+        state: preActionState,
         holder: "inv-retry-early",
       });
       expect(whileLeased.status).toBe(0);
@@ -696,38 +827,42 @@ describe.runIf(SH_AVAILABLE)(
       expect(whileLeased.startCalls).toEqual([]);
       expect(whileLeased.actions).toEqual([]);
 
-      // 3. Run AFTER lease expiry -> recovers lease and executes rollback-once
-      const afterExpiry = await runCrashLoopFixture({
-        nowSec: nowSec + 130,
+      const afterPreActionExpiry = await runCrashLoopFixture({
+        nowSec: nowSec + 910,
         release: {
           digest: CURRENT_DIGEST,
           finishedAt: "2026-10-12T10:01:00Z",
-          finishedAtMs: (nowSec - 60) * 1000,
+          finishedAtMs: (nowSec + 910 - 60) * 1000,
           outcome: "finished",
           releaseCommandRan: false,
           migrationRecord: MIG_A,
         },
         restartCount: 4,
-        state: crashed.state,
+        state: preActionState,
         holder: "inv-recovered",
       });
-      expect(afterExpiry.status).toBe(0);
-      expect(afterExpiry.startCalls).toHaveLength(1);
-      expect(afterExpiry.state).toMatchObject({ disarmed: true });
-      expect(afterExpiry.actions[0]).toMatchObject({
+      expect(afterPreActionExpiry.status).toBe(0);
+      expect(afterPreActionExpiry.startCalls).toHaveLength(1);
+      expect(afterPreActionExpiry.state).toMatchObject({ disarmed: true });
+      expect(afterPreActionExpiry.actions[0]).toMatchObject({
         action: "rollback-once",
         holder: "inv-recovered",
       });
     });
 
-    it("rearm script removes paused marker and clears disarmed while preserving rolledBackReleases and actions.log", async () => {
+    it("rearm script acquires .start.lock, removes paused/alerted markers, and clears disarmed while preserving rolledBackReleases and actions.log", async () => {
       const root = await tempDir("opscrew-crash-loop-rearm-");
+      const binDir = join(root, "bin");
+      const flockLog = join(root, "flock.log");
       const ctrlDir = join(root, "srv", "apps", "shop", ".controllers");
+      mkdirSync(binDir, { recursive: true });
       mkdirSync(ctrlDir, { recursive: true });
+      writeShim(binDir, "flock", `printf '%s\\n' "$*" >> '${toPosixPath(flockLog)}'\nexit 0`);
       writeFileSync(
         join(ctrlDir, "paused"),
         `${JSON.stringify({ fromDigest: CURRENT_DIGEST, toDigest: PREVIOUS_DIGEST, pausedAt: "2026-10-12T10:02:00Z" })}\n`,
       );
+      writeFileSync(join(ctrlDir, "crash-loop.alerted"), "disarmed:abc\n");
       writeFileSync(
         join(ctrlDir, "crash-loop.state.json"),
         `${JSON.stringify({ disarmed: true, disarmedReason: "rolled back", rolledBackReleases: [CURRENT_DIGEST] })}\n`,
@@ -737,12 +872,19 @@ describe.runIf(SH_AVAILABLE)(
       const rearmStep = planCrashLoopRearm({ app: "shop" }).steps[0];
       if (rearmStep === undefined) throw new Error("expected rearm step");
       const scripts = crashLoopStepScripts(rearmStep);
-      const rewrite = (s: string) => s.replaceAll("/srv/apps", `${toPosixPath(root)}/srv/apps`);
+      const rewrite = (s: string) =>
+        s
+          .replace(
+            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            `PATH=${toPosixPath(binDir)}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+          )
+          .replaceAll("/srv/apps", `${toPosixPath(root)}/srv/apps`);
       const checkBefore = spawnSync("sh", ["-c", rewrite(scripts.check)], { encoding: "utf8" });
       expect(checkBefore.stdout.trim()).toBe("state=change");
 
       const applied = spawnSync("sh", ["-c", rewrite(scripts.apply)], { encoding: "utf8" });
       expect(applied.status, applied.stderr).toBe(0);
+      expect(readFileSync(flockLog, "utf8").trim()).toBe("-w 60 9");
 
       const verified = spawnSync("sh", ["-c", rewrite(scripts.verify)], { encoding: "utf8" });
       expect(verified.status, verified.stderr).toBe(0);
@@ -751,6 +893,7 @@ describe.runIf(SH_AVAILABLE)(
       expect(checkAfter.stdout.trim()).toBe("state=in-place");
 
       expect(existsSync(join(ctrlDir, "paused"))).toBe(false);
+      expect(existsSync(join(ctrlDir, "crash-loop.alerted"))).toBe(false);
       expect(JSON.parse(readFileSync(join(ctrlDir, "crash-loop.state.json"), "utf8"))).toEqual({
         armed: true,
         disarmed: false,

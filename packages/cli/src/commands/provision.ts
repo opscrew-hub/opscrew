@@ -438,24 +438,31 @@ export async function runInfraCommand(
         if (plan?.target.provider === "localhost") throw localhostHasNoDns(environment);
       }
       // `--confirm` exists on `provision` only; without a plan the phase explains what to run.
-      const app =
+      const planInfo =
         command === "provision"
           ? await readArtifact("plan", planFile)
-              .then((plan) => plan.app.name)
+              .then((plan) => ({ app: plan.app.name, env: plan.environment?.name ?? "prod" }))
               .catch((error: unknown) => {
                 if (confirms.length > 0) throw error;
                 return undefined;
               })
           : undefined;
-      if (app !== undefined) {
-        // The app's name, or the name at the provider of an extra server the plan deletes.
-        const wrong = confirms.find((value) => value !== app && !extraServerName(app, value));
+      const app = planInfo?.app;
+      if (planInfo !== undefined) {
+        const controllerPhrase = `${planInfo.app}-${planInfo.env}`;
+        // The app's name, an extra server name (`<app>-<server>`), or the controller standing-approval phrase (`<app>-<env>`).
+        const wrong = confirms.find(
+          (value) =>
+            value !== planInfo.app &&
+            value !== controllerPhrase &&
+            !extraServerName(planInfo.app, value),
+        );
         wrongName = wrong !== undefined;
         checkConfirmName(
           wrong,
-          app,
+          planInfo.app,
           "the app's name",
-          `To apply a plan that deletes or replaces resources in a script, run \`opscrew ${command}${flag} --approve <hash> … --confirm ${app}\`, with \`--confirm ${app}-<server>\` for each extra server it deletes, as the --plan-only run prints.`,
+          `To apply a plan that needs typed confirmation in a script, run \`opscrew ${command}${flag} --approve <hash> … --confirm ${planInfo.app}\` (or \`--confirm ${controllerPhrase}\` for a controller standing approval, or \`--confirm ${planInfo.app}-<server>\` for each extra server it deletes), as the --plan-only run prints.`,
         );
       }
       const deps = createPhaseDeps(ctx, {
