@@ -73,6 +73,19 @@ governs every specification, plan, task and line of code in this repository.
   log, and require a newly approved plan for any change to the bounds. The plan, design
   summary and guide MUST state where each controller's credential is held, what it can
   reach, and who could use that credential to exceed the recipe's limits.
+- A project owner MAY approve a standing game-server action agent for one app and environment by
+  the hash of the plan that installs it (ADR 0043). The agent runs on the server with no inbound
+  listening port and MAY execute only the day-to-day actions declared in the installing plan
+  (`start`, `stop`, `restart`, `status`, `console-stream`, `console-command`, allowlisted relative
+  `config-edit` keys, `game-update`, and `world-backup`). The installing plan MUST name every
+  bound, including allowlisted relative config paths and non-secret key names, backup limits, and
+  update limits; the agent MUST enforce those bounds on the target itself regardless of what the
+  caller sends, record every action redacted in the audit log, and take a world backup plus record
+  the game build before and after any update. Servers, sizes, firewall ports, DNS, installing or
+  removing the agent, changing any bound, restoring over or wiping world data, and modifying
+  secrets stay outside this approval and require a hash-approved plan. The plan, design summary
+  and guide MUST state plainly who on the server (root, the deploy user, or a deploy runner in
+  the `docker` group) can exceed those bounds.
 - Purchases (for example registering a domain) cost money and cannot be undone: they need an
   approval of their own kind with the price shown and a typed confirmation of the item, are never
   granted by a blanket flag, and in non-interactive mode need the exact item and a price bound.
@@ -227,4 +240,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.13.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-11-30
+**Version**: 1.14.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-04

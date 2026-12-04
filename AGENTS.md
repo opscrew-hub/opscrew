@@ -116,7 +116,9 @@ killed leaves them there for the next run to sweep, not in the system temp folde
   (ADR 0033); a scheduled restore drill restores only the latest snapshot into a throwaway copy
   with no outside network and removes it (ADR 0034).
   For feature 058, Principle I also permits a bounded scaling recipe and a one-time crash-loop
-  rollback per release. Use its limits when implementing either controller.
+  rollback per release. Use its limits when implementing either controller. For #162 (ADR 0043),
+  Principle I also permits a bounded game-server action agent installed by a hash-approved plan
+  with target-enforced bounds, redacted auditing, and a pre-update world backup.
 - Secrets never go into prompts, logs, audit entries, reports, generated files or fixtures.
 - Mutations go through typed adapters or the IaC engine, never ad-hoc shell commands.
 
