@@ -174,6 +174,11 @@ export interface ProviderOffering {
   unavailable: RegExp;
   /** Provider error text meaning the account reached its server limit. */
   serverLimit: RegExp;
+  /**
+   * Optional managed load balancer published pricing (Feature 058 Wave A), sourced from
+   * `static-prices.ts` (single copy of prices; absent when the provider has no managed LB).
+   */
+  loadBalancer?: ProviderLoadBalancerPricing;
 }
 
 /** What the root module, the vendored server module and SecOps need. */
@@ -226,6 +231,12 @@ export interface ProviderTerraform {
    * without `cloud-init.yaml.tftpl`, which OpsCrew adds to every server module.
    */
   module: { name: string; files: Readonly<Record<string, string>> };
+  /**
+   * Optional vendored managed load balancer module (Feature 058 Wave A): its folder name, HCL
+   * files, and root-module wiring hook, shipped beside the server module when `declaration.json`
+   * declares `loadBalancer`.
+   */
+  loadBalancerModule?: ProviderLoadBalancerModuleSpec;
   /** The comment above the provider block, for example `Token from the HCLOUD_TOKEN …`. */
   credentialsComment: string;
   /** Whether the server module has a `delete_protection` switch. */
@@ -448,6 +459,93 @@ export interface RegExpJson {
   flags: string;
 }
 
+/** Inputs passed to a provider's managed load balancer module call in the root module. */
+export interface ProviderLoadBalancerCall {
+  /** Every web server (`"app"` first, then each copy in `plan.app.servers`) and its Terraform module name. */
+  webServerModules: readonly { name: string; module: string }[];
+  policy: "round_robin" | "least_conn" | "ip_hash";
+  /** Validated LB size slug from `plan.scaling.loadBalancer.size ?? defaultSize`. */
+  size: string;
+  /** Health check path (`plan.app.healthPath`). */
+  healthPath: string;
+  /** Health check interval in seconds. */
+  healthIntervalSeconds: number;
+  /** App hostnames served by the load balancer (`[domain]` or `[domain, "www." + domain]`). */
+  domains: readonly string[];
+  /**
+   * Deterministic name of the pre-uploaded Cloudflare Origin CA certificate looked up via a
+   * Terraform `data` source so no private key ever enters HCL or state.
+   */
+  certificateName: string;
+  /**
+   * Stable provider-private IPv4 per web server name (Hetzner `10.10.1.10+`), preserved across
+   * scale-in/copy removal so removing a middle copy never renumbers remaining servers.
+   */
+  serverPrivateIps?: Readonly<Record<string, string>>;
+  /** Private HTTP port on each web server's `app-proxy` (18090). */
+  targetPort: number;
+  /**
+   * True during `"prepare"` on source-filtering load balancers when `httpAllowedFrom` is `"edge"`:
+   * the root module declares `var.lb_probe_cidrs` (supplied only via `TF_VAR_lb_probe_cidrs`,
+   * never committed to git) so Run 2's direct HTTPS origin probe succeeds before `"active"` drops it.
+   */
+  includeProbeCidrs?: boolean;
+}
+
+/** Vendored managed load balancer module and root wiring metadata for a cloud provider. */
+export interface ProviderLoadBalancerModuleSpec {
+  name: string;
+  files: Readonly<Record<string, string>>;
+  /** True when the LB module exports `load_balancer_ipv6` for AAAA records. */
+  hasIpv6Output?: boolean;
+  /**
+   * Deterministic provider-private IP addressing for web servers behind the LB (e.g. Hetzner's
+   * `hcloud_network` `10.10.1.0/24` where the LB is `10.10.1.2` and web server `i` is
+   * `10.10.1.<10 + i>`). Absent when the provider assigns VPC IPs dynamically (DigitalOcean).
+   */
+  privateNetwork?: {
+    loadBalancerIp: string;
+    serverIp(index: number): string;
+  };
+  /**
+   * Optional HCL argument passed to each web server module so the server's cloud firewall admits
+   * HTTP traffic on `targetPort` ONLY from the managed load balancer (e.g. DigitalOcean's `load_balancer_uids`).
+   */
+  serverFirewallArg?: readonly [name: string, hclExpr: string];
+  /** Renders the `module "load_balancer"` HCL arguments for this provider. */
+  arguments(call: ProviderLoadBalancerCall): readonly (readonly [string, string])[];
+}
+
+/** Published monthly pricing for a provider's managed load balancer, sourced once in `static-prices.ts`. */
+export interface ProviderLoadBalancerPricing {
+  /** ISO 8601 date the static published prices were read from official provider docs. */
+  pricesAsOf: string;
+  /** Official provider pricing URL. */
+  pricingSource: string;
+  /** Monthly net price per declared size slug, in the provider's currency. */
+  monthly: Readonly<Record<string, number>>;
+}
+
+/** Optional managed cloud load balancer capability declared in `declaration.json` (Feature 058). */
+export interface ProviderLoadBalancerDeclaration {
+  /** Default managed load balancer size or tier (must be listed in {@link sizes}). */
+  defaultSize: string;
+  /** Allowed size slugs (prices live once in each provider's `static-prices.ts`). */
+  sizes: readonly string[];
+  /** Stable price key used by `design` and provider pricing lookups. */
+  priceKey: string;
+  currency: Currency;
+  /** Minimum allowed health check interval in seconds. */
+  minHealthIntervalSeconds: number;
+  /**
+   * Whether the provider's managed load balancer can filter public inbound source CIDRs (for
+   * example DigitalOcean's `firewall { allow }`). When `false` (Hetzner), the load balancer's
+   * public address accepts any IP around Cloudflare, so OpsCrew refuses `kind: "provider"` unless
+   * `security.httpAllowedFrom: "any"` is set explicitly.
+   */
+  sourceFiltering: boolean;
+}
+
 /**
  * The facts about a cloud server provider that the layers below the registry need (ADR 0041 D1,
  * D13): plain data in `declaration.json` at the package's root, which OpsCrew reads and never
@@ -480,6 +578,8 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
     commands: readonly string[];
     configDirs: readonly string[];
   };
+  /** Optional managed cloud load balancer capability (Feature 058 Wave A); absent if unsupported. */
+  loadBalancer?: ProviderLoadBalancerDeclaration;
 }
 
 /**

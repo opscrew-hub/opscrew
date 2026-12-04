@@ -1,8 +1,19 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import declaration from "../declaration.json";
 import { StaticDigitalOceanCatalog } from "./catalog";
 import { definition } from "./definition";
+import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
+import {
+  STATIC_LB_PRICES_AS_OF,
+  STATIC_LB_PRICES_USD,
+  STATIC_LB_PRICING_SOURCE,
+} from "./static-prices";
+
+const PACKAGE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("DigitalOcean's declaration", () => {
   it("declares its order, image, prefixes, redaction and agent policy", () => {
@@ -24,7 +35,30 @@ describe("DigitalOcean's declaration", () => {
         ],
       },
       agentPolicy: { commands: ["doctl"], configDirs: ["doctl"] },
+      loadBalancer: {
+        defaultSize: "1",
+        sizes: ["1", "2", "3", "4", "5", "6"],
+        priceKey: "digitalocean-lb",
+        currency: "USD",
+        minHealthIntervalSeconds: 3,
+        sourceFiltering: true,
+      },
     });
+    expect(definition.offering.loadBalancer).toEqual({
+      pricesAsOf: STATIC_LB_PRICES_AS_OF,
+      pricingSource: STATIC_LB_PRICING_SOURCE,
+      monthly: STATIC_LB_PRICES_USD,
+    });
+  });
+
+  it("keeps generated load-balancer-module.ts in sync with load-balancer/", () => {
+    const dir = join(PACKAGE_DIR, "load-balancer");
+    const onDisk = Object.fromEntries(
+      readdirSync(dir)
+        .sort()
+        .map((file) => [file, readFileSync(join(dir, file), "utf8").replace(/\r\n/g, "\n")]),
+    );
+    expect(LOAD_BALANCER_MODULE_FILES).toEqual(onDisk);
   });
 
   it("is what the definition is built from", () => {

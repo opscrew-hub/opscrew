@@ -72,3 +72,21 @@ export const STATIC_SIZES: readonly StaticSize[] = [
   { slug: "s-2vcpu-4gb", vcpus: 2, memoryGb: 4, diskGb: 80, monthly: 24, hourly: 0.03571 },
   { slug: "s-4vcpu-8gb", vcpus: 4, memoryGb: 8, diskGb: 160, monthly: 48, hourly: 0.07143 },
 ];
+
+/**
+ * Dated static fallback for DigitalOcean Load Balancer prices (USD per month, excl. tax).
+ *
+ * Source: https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/
+ * read 2026-12-03 ($12/month per node, 1 to 6 nodes).
+ */
+export const STATIC_LB_PRICES_AS_OF = "2026-12-03T00:00:00.000Z";
+export const STATIC_LB_PRICING_SOURCE =
+  "https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/";
+export const STATIC_LB_PRICES_USD: Readonly<Record<string, number>> = {
+  "1": 12,
+  "2": 24,
+  "3": 36,
+  "4": 48,
+  "5": 60,
+  "6": 72,
+};

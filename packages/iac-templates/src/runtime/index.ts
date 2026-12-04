@@ -38,6 +38,7 @@ import {
   openlitespeedAdditionsFile,
   openlitespeedSite,
 } from "../edge/openlitespeed";
+import { loadBalancerPrivateBind, managedLoadBalancerActive } from "../load-balancer";
 import { IMAGES } from "../pins";
 import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
@@ -146,6 +147,7 @@ export type SiteContext = Pick<
   | "cloudflareRanges"
   | "edgeRanges"
   | "preview"
+  | "loadBalancerStage"
 >;
 
 /** A Portainer target's stack holds both files: reaching these renderers with one is a bug. */
@@ -213,7 +215,9 @@ function canaryServiceOf(
 
 export function renderCompose(
   plan: DeployPlan,
-  o: { seed?: string } & Partial<Pick<RenderContext, "serverAgent" | "opscrewVersion">> = {},
+  o: { seed?: string } & Partial<
+    Pick<RenderContext, "serverAgent" | "opscrewVersion" | "loadBalancerStage">
+  > = {},
 ): RenderedFile {
   checkServerAgent(plan, o.serverAgent);
   if (plan.target.provider === "portainer") throw notForPortainer();
@@ -256,9 +260,11 @@ export function renderCompose(
     ...hardened({ noCapabilities: true, internal: true }),
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
   };
+  const lbBind = loadBalancerPrivateBind(plan, APP_SERVER, o.loadBalancerStage);
   const kamalProxy: Record<string, unknown> = {
     image: IMAGES.kamalProxy.ref,
     restart: "unless-stopped",
+    ...(lbBind === undefined ? {} : { ports: [`${lbBind.bindAddress}:${lbBind.port}:80`] }),
     volumes: ["kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy"],
     ...memoryLimit(KAMAL_PROXY_MEMORY_MB),
     ...hardened({ noCapabilities: true }),
@@ -356,7 +362,11 @@ export function serverComposePath(plan: DeployPlan, name: string): string {
  * @throws Error when the plan has no extra server `name`.
  * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned.
  */
-export function renderServerCompose(plan: DeployPlan, name: string): RenderedFile {
+export function renderServerCompose(
+  plan: DeployPlan,
+  name: string,
+  o: Partial<Pick<RenderContext, "loadBalancerStage">> = {},
+): RenderedFile {
   // Refuses a name that isn't one of the plan's extra servers, such as `app`.
   extraServer(plan, name);
   const wgIp = publishablePrivateAddress(plan, name);
@@ -391,10 +401,15 @@ export function renderServerCompose(plan: DeployPlan, name: string): RenderedFil
     if (canaryEnabled(plan)) {
       services.canary = canaryServiceOf(services.app as Record<string, unknown>, canaryImage);
     }
+    const lbBind = loadBalancerPrivateBind(plan, name, o.loadBalancerStage);
+    const proxyPorts = [
+      ...(wgIp !== undefined ? [`${wgIp}:${APP_COPY_PROXY_PORT}:80`] : []),
+      ...(lbBind === undefined ? [] : [`${lbBind.bindAddress}:${lbBind.port}:80`]),
+    ];
     services[APP_KAMAL_PROXY_SERVICE] = {
       image: IMAGES.kamalProxy.ref,
       restart: "unless-stopped",
-      ...(wgIp !== undefined ? { ports: [`${wgIp}:${APP_COPY_PROXY_PORT}:80`] } : {}),
+      ...(proxyPorts.length > 0 ? { ports: proxyPorts } : {}),
       volumes: ["kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy"],
       ...memoryLimit(KAMAL_PROXY_MEMORY_MB),
       ...hardened({ noCapabilities: true, internal: true }),
@@ -541,7 +556,9 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
     ? { file: caddyAdditionsFile(app), source: additionsPath(plan, "caddy") }
     : undefined;
   const upstream = appProxyUpstream(app);
-  const remoteUpstreams = copyProxyUpstreams(plan);
+  const remoteUpstreams = managedLoadBalancerActive(plan, ctx.loadBalancerStage)
+    ? []
+    : copyProxyUpstreams(plan);
   const loadBalance =
     remoteUpstreams.length > 0
       ? {
@@ -612,7 +629,9 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
     ? { file: nginxAdditionsFile(app), source: additionsPath(plan, "nginx") }
     : undefined;
   const activeEdge = activeEdgeProvider(plan);
-  const remoteUpstreams = copyProxyUpstreams(plan);
+  const remoteUpstreams = managedLoadBalancerActive(plan, ctx.loadBalancerStage)
+    ? []
+    : copyProxyUpstreams(plan);
   const loadBalance =
     remoteUpstreams.length > 0
       ? { upstreams: remoteUpstreams, policy: loadBalancerPolicy(plan) }
@@ -678,7 +697,9 @@ function openlitespeedSiteFiles(
   const additions = ctx.additions
     ? { file: openlitespeedAdditionsFile(app), source: additionsPath(plan, "openlitespeed") }
     : undefined;
-  const remoteUpstreams = copyProxyUpstreams(plan);
+  const remoteUpstreams = managedLoadBalancerActive(plan, ctx.loadBalancerStage)
+    ? []
+    : copyProxyUpstreams(plan);
   const loadBalance = remoteUpstreams.length > 0 ? { upstreams: remoteUpstreams } : undefined;
   const basicAuth = basicAuthSiteFor(plan, "openlitespeed");
   const site: OpenLiteSpeedSite =

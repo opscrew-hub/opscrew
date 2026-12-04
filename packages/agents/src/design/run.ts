@@ -206,6 +206,7 @@ import {
 } from "./previews";
 import { releaseCommandNote } from "./release";
 import { resolveRuntime } from "./runtime-version";
+import { withLoadBalancerCost } from "./scaling";
 import { applied, appServerChange, deployedAppServer } from "./server-changes";
 import {
   buildServerlessOption,
@@ -1487,9 +1488,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ? atHome
       : sharedPlan(atHome, shares.first, previous !== undefined && "edge" in previous.target);
   // The cost's times (031 US4): what is still planned keeps its start, what no longer is ends now.
+  const costWithLb = withLoadBalancerCost(shaped, shaped.cost);
   const designed: DeployPlan = {
     ...shaped,
-    cost: keepCostTimes(shaped.cost, previous?.cost, now.toISOString()),
+    cost: keepCostTimes(costWithLb, previous?.cost, now.toISOString()),
   };
   const plan =
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;

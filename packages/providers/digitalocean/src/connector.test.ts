@@ -1,5 +1,6 @@
+import { X509Certificate } from "node:crypto";
 import type { ServerSnapshotApi, VpsConnector } from "@opscrew/contracts";
-import { OpsCrewError, Redactor } from "@opscrew/core";
+import { generateP256, OpsCrewError, Redactor, selfSignedClientCertificate } from "@opscrew/core";
 import { type FakeReply, fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
@@ -753,5 +754,68 @@ describe("digitaloceanConnector.catalog", () => {
     expect(offers.map((o) => o.id)).toContain("s-1vcpu-1gb");
     expect(offers.every((o) => o.source === "static")).toBe(true);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("digitaloceanConnector.loadBalancers", () => {
+  it("verifies sha1_fingerprint before reusing an existing DigitalOcean certificate", async () => {
+    const key1 = generateP256();
+    const cert1 = selfSignedClientCertificate({
+      key: key1.privateKey,
+      commonName: "shop.example.com",
+      days: 30,
+      now: new Date("2026-12-04T00:00:00Z"),
+      keyCertSign: false,
+    });
+    const key2 = generateP256();
+    const cert2 = selfSignedClientCertificate({
+      key: key2.privateKey,
+      commonName: "shop.example.com",
+      days: 30,
+      now: new Date("2026-12-04T00:00:00Z"),
+      keyCertSign: false,
+    });
+    const sha1Of = (pem: string) =>
+      new X509Certificate(pem).fingerprint.replace(/:/g, "").toLowerCase();
+
+    // Matching sha1_fingerprint is reused without POSTing.
+    const reuse = connector({
+      "/v2/certificates": {
+        body: {
+          certificates: [
+            { id: "cert-uuid-1", name: "shop-lb-origin", sha1_fingerprint: sha1Of(cert1) },
+          ],
+        },
+      },
+    });
+    await expect(
+      reuse.connector.loadBalancers?.uploadCertificate?.({
+        name: "shop-lb-origin",
+        certificate: cert1,
+        privateKey: key1.privateKey,
+      }),
+    ).resolves.toEqual({ id: "cert-uuid-1", name: "shop-lb-origin" });
+    expect(reuse.calls.filter((c) => c.method === "POST")).toHaveLength(0);
+
+    // Mismatched sha1_fingerprint is refused instead of silently reused.
+    const mismatch = connector({
+      "/v2/certificates": {
+        body: {
+          certificates: [
+            { id: "cert-uuid-1", name: "shop-lb-origin", sha1_fingerprint: sha1Of(cert2) },
+          ],
+        },
+      },
+    });
+    const err = await mismatch.connector.loadBalancers
+      ?.uploadCertificate?.({
+        name: "shop-lb-origin",
+        certificate: cert1,
+        privateKey: key1.privateKey,
+      })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OpsCrewError);
+    expect((err as OpsCrewError).code).toBe("PROVIDER_ERROR");
+    expect((err as OpsCrewError).message).toContain("SHA-1 fingerprint does not match");
   });
 });

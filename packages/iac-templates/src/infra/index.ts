@@ -14,6 +14,7 @@ import {
   type PortainerDeployTarget,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { type ManagedLoadBalancerRoot, managedLoadBalancerRoot } from "../load-balancer";
 import { thirdPartyEdgeId, usesCompactEdgeCidrs, webOnlyFromCloudflare } from "../predicates";
 import { cloudTarget, wrongTarget } from "../providers";
 import type { InfraLayout, LayoutSide, RenderContext, RenderedFile, ServerModule } from "../types";
@@ -425,6 +426,7 @@ function mainTf(
   pieces: TunnelPieces | undefined,
   checkKey: boolean,
   edgeRoots: readonly ThirdPartyEdgeEntry[],
+  lbRoot: ManagedLoadBalancerRoot | undefined,
 ): string {
   const lines = [rootHeader(plan), ""];
   if (shape.moving) lines.push(moveNote(shape.addresses.length > 0 ? "server" : "provider"), "");
@@ -438,6 +440,8 @@ function mainTf(
     // The old app server: `server_previous`, or `server` again while an abort renames it back.
     const old = previous || shape.moved?.to === "server";
     const shared = previous ? undefined : borrowed;
+    const lbFirewallArg =
+      !previous && lbRoot?.serverFirewallArg !== undefined ? [lbRoot.serverFirewallArg] : [];
     lines.push(
       ...moduleBlock({
         comment: previous
@@ -452,6 +456,7 @@ function mainTf(
             prefix: server.prefix,
             ...(shared?.appTag === undefined ? {} : { appTag: shared.appTag }),
           }),
+          ...lbFirewallArg,
           ...(old ? previousWireguardArgument(plan) : wireguardArgument(plan, APP_SERVER)),
           ...meshSshArgument(plan, server.provider),
           ...(shared === undefined ? [] : [["ssh_key_id", shared.sshKeyId] as const]),
@@ -460,8 +465,21 @@ function mainTf(
       }),
     );
   }
-  lines.push(...extraServerModules(plan, shape.extras, shape.shared, checkKey));
+  lines.push(
+    ...extraServerModules(
+      plan,
+      shape.extras,
+      shape.shared,
+      checkKey,
+      lbRoot?.serverFirewallArg === undefined
+        ? undefined
+        : { serverFirewallArg: lbRoot.serverFirewallArg },
+    ),
+  );
   lines.push(...sharedMoves(shape.extras, shape.shared));
+  if (lbRoot !== undefined) {
+    lines.push(...lbRoot.main);
+  }
   if (shape.moved) {
     const { from, to } = shape.moved;
     lines.push(
@@ -474,9 +492,12 @@ function mainTf(
     );
   }
   if (zone !== undefined) {
-    const { ipv4, ipv6 } = addressesOf(shape.live);
+    const liveAddr = addressesOf(shape.live);
+    const ipv4 = lbRoot?.dnsIpv4 ?? liveAddr.ipv4;
+    const ipv6 = lbRoot?.dnsIpv6 ?? liveAddr.ipv6;
+    const ipv6Rec = lbRoot?.dnsIpv6Record ?? ipv6Record(plan, shape.live);
     lines.push(
-      ...dnsModule(zone, ipv4, ipv6, ipv6Record(plan, shape.live), undefined, {
+      ...dnsModule(zone, ipv4, ipv6, ipv6Rec, undefined, {
         dependsOnAccess: plan.security.cloudflareAccess !== undefined && pieces !== undefined,
       }),
     );
@@ -499,6 +520,7 @@ function variables(
   pieces: TunnelPieces | undefined,
   checkKey: boolean,
   edgeRoots: readonly ThirdPartyEdgeEntry[],
+  lbRoot: ManagedLoadBalancerRoot | undefined,
 ): VariableSpec[] {
   const base: VariableSpec[] = [
     APP_NAME_VARIABLE,
@@ -527,6 +549,7 @@ function variables(
     ...(zone !== undefined ? zoneVariables(zone) : []),
     ...edgeRoots.flatMap((entry) => entry.contribution.variables),
     ...(pieces?.variables ?? []),
+    ...(lbRoot?.variables ?? []),
   ];
 }
 
@@ -618,6 +641,7 @@ function outputsTf(
   shape: RootShape,
   pieces: TunnelPieces | undefined,
   edgeRoots: readonly ThirdPartyEdgeEntry[],
+  lbRoot: ManagedLoadBalancerRoot | undefined,
 ): string {
   const { live } = shape;
   const { ipv4, ipv6 } = addressesOf(live);
@@ -646,6 +670,7 @@ function outputsTf(
     ...extraServersOutput(shape.extras),
     ...wantedFirewallsOutput(shape),
     ...wantedBackupsOutput(shape),
+    ...(lbRoot?.outputs ?? []),
     ...(previewsCertificatePack(plan)?.outputs ?? []),
     ...(pieces?.outputs ?? []),
   ].join("\n");
@@ -658,6 +683,7 @@ function outputsTf(
 function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   const shape = rootShape(plan, ctx);
   const pieces = tunnelPieces(plan, ctx);
+  const lbRoot = managedLoadBalancerRoot(plan, ctx);
   const values: Record<string, unknown> = { app_name: plan.app.name };
   for (const { prefix, target } of [...shape.servers, ...shape.extras]) {
     Object.assign(values, serverTfvars(prefix, target));
@@ -680,19 +706,21 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
       ...(zone !== undefined ? [CLOUDFLARE_PROVIDER] : []),
       ...edgeRoots.map((entry) => entry.def.terraform.provider),
     ]),
-    main: mainTf(plan, shape, ctx, pieces, checkKey, edgeRoots),
-    variables: variablesTf(plan, variables(plan, shape, pieces, checkKey, edgeRoots)),
-    outputs: outputsTf(plan, shape, pieces, edgeRoots),
+    main: mainTf(plan, shape, ctx, pieces, checkKey, edgeRoots, lbRoot),
+    variables: variablesTf(plan, variables(plan, shape, pieces, checkKey, edgeRoots, lbRoot)),
+    outputs: outputsTf(plan, shape, pieces, edgeRoots, lbRoot),
     tfvars: {
       ...values,
       ...(zone !== undefined ? zoneTfvars(plan, ctx, zone) : {}),
       ...edgeTfvars,
       ...(pieces?.tfvars ?? {}),
+      ...(lbRoot?.tfvars ?? {}),
     },
     modules: [
       ...shape.providers.map((provider) => provider.terraform.module.name),
       ...(zone !== undefined ? ["cloudflare-dns"] : []),
       ...edgeModuleNames,
+      ...(lbRoot !== undefined ? [lbRoot.moduleName] : []),
       ...(pieces?.modules ?? []),
     ],
   };

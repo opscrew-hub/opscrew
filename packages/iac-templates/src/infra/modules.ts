@@ -42,9 +42,14 @@ export const MODULE_FILES: Readonly<Record<string, string>> = Object.fromEntries
           ([path, content]) => [`${module.name}/${path}`, content] as const,
         ),
   ),
-  ...CLOUD_PROVIDERS.flatMap(({ terraform, texts }) =>
-    Object.entries(serverModuleFiles(terraform, texts.secops.firewallCheck)).map(
+  ...CLOUD_PROVIDERS.flatMap(({ terraform, texts }) => [
+    ...Object.entries(serverModuleFiles(terraform, texts.secops.firewallCheck)).map(
       ([path, content]) => [`${terraform.module.name}/${path}`, content] as const,
     ),
-  ),
+    ...(terraform.loadBalancerModule === undefined
+      ? []
+      : Object.entries(terraform.loadBalancerModule.files).map(
+          ([path, content]) => [`${terraform.loadBalancerModule?.name}/${path}`, content] as const,
+        )),
+  ]),
 ]);

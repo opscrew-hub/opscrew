@@ -110,6 +110,7 @@ import {
 } from "./network";
 import { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";
 import {
+  LB_PRIVATE_INTERFACE,
   type NetworkFilterParams,
   NetworkFilterParamsSchema,
   networkFilterChain,
@@ -3563,6 +3564,59 @@ export function planMeshNetworkFilter(
     found.push(findings.networkFilterBackend(backend));
   }
   return networkPlan(input.app, [networkFilterStep(f, filter, found[0])], found);
+}
+
+/**
+ * The host plan that installs (or updates) OpsCrew's fail-closed `DOCKER-USER` filter for a
+ * managed cloud load balancer's private subnet (Feature 058 Wave A, e.g. Hetzner `10.10.1.0/24`):
+ * admits only the load balancer's private IP to the web proxy port on this server's private IP
+ * and drops every other new connection to that private IP.
+ */
+export function planLoadBalancerPrivateFilter(
+  facts: HostFacts,
+  input: { app: string; address: string; loadBalancerIp: string; port?: number },
+  command: string,
+): HostPlan {
+  const { f, findings, found } = networkPlanStart(facts, input.app, command);
+  const filter = parseInput(
+    NetworkFilterParamsSchema,
+    {
+      interface: LB_PRIVATE_INTERFACE,
+      address: input.address,
+      rules: [{ port: input.port ?? 18090, sources: [input.loadBalancerIp] }],
+    },
+    "The load balancer private-network filter for this server is not valid",
+    "Run opscrew provision again to refresh the load balancer private-network filter.",
+  );
+  if (found.length === 0) found.push(...platformFindings(f, findings));
+  const backend = f.webFilter.backend;
+  if (found.length === 0 && backend !== "iptables") {
+    found.push(findings.networkFilterBackend(backend));
+  }
+  return networkPlan(input.app, [networkFilterStep(f, filter, found[0])], found);
+}
+
+/**
+ * The host plan that removes OpsCrew's `DOCKER-USER` filter for a managed cloud load balancer's
+ * private subnet (`lb-private`) when rolling off a managed load balancer.
+ */
+export function planLoadBalancerPrivateFilterRemoval(
+  facts: HostFacts,
+  input: { app: string },
+  command: string,
+): HostPlan {
+  const { found } = networkPlanStart(facts, input.app, command);
+  const base: HostStep = {
+    id: "network-filter",
+    title: `Remove OpsCrew's load balancer private-network filter (${LB_PRIVATE_INTERFACE})`,
+    state: "change",
+    scope: "app",
+    params: { interface: LB_PRIVATE_INTERFACE, remove: true },
+    reason: `Removes OpsCrew's DOCKER-USER chain ${networkFilterChain(LB_PRIVATE_INTERFACE)}, its script, its systemd unit instance, and Docker's drop-in for it.`,
+  };
+  const step: HostStep =
+    found[0] !== undefined ? { ...base, state: "blocked", reason: found[0].message } : base;
+  return networkPlan(input.app, [step], found);
 }
 
 /**

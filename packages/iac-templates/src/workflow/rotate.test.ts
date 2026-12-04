@@ -674,6 +674,33 @@ describe.skipIf(!shWorks())("rotate.sh", { timeout: 180_000 }, () => {
     expect(after.stdout).toBe("c-db");
   });
 
+  it("keeps OPSCREW_PRIVATE_IPV4 in .env alongside deploy ids through an undo and a rotation so plain docker compose ps works", () => {
+    const envWithPrivateIp = `APP_IMAGE=${IMAGE}\nOPSCREW_DEPLOY_UID=4242\nOPSCREW_DEPLOY_GID=4343\nOPSCREW_PRIVATE_IPV4=10.114.0.5\n`;
+    write(at(".env"), envWithPrivateIp);
+    approve();
+    expect(run([HASH], { REQUIRE_IDS: "1", HEALTH_FAIL: "1" }).status).toBe(1);
+    approve("undo");
+    const undone = run(["--undo", HASH], { REQUIRE_IDS: "1" });
+    expect(undone.status, undone.output).toBe(0);
+    expect(read(at(".env"))).toBe(envWithPrivateIp);
+    approve();
+    const rotated = run([HASH], { REQUIRE_IDS: "1" });
+    expect(rotated.status, rotated.output).toBe(0);
+    expect(read(at(".env"))).toBe(envWithPrivateIp);
+    const after = runSh(
+      [
+        `cd ${appDir()}`,
+        "unset OPSCREW_PRIVATE_IPV4",
+        'grep -qxF "OPSCREW_PRIVATE_IPV4=10.114.0.5" .env',
+        "docker compose ps -q db",
+      ],
+      [],
+      { WORK: work, REQUIRE_IDS: "1" },
+    );
+    expect(after.status, after.output).toBe(0);
+    expect(after.stdout).toBe("c-db");
+  });
+
   describe("refuses before any change", () => {
     it.each([
       {

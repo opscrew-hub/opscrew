@@ -17,6 +17,7 @@ import { inspectHost } from "./inspect";
 import type { NetworkStepParams } from "./network";
 import { networkFileHashes, networkFilterFileHashes, networkUfwRules } from "./network-files";
 import {
+  LB_PRIVATE_INTERFACE,
   NETWORK_FILTER_UNIT,
   NETWORK_FILTER_UNIT_TEXT,
   type NetworkFilterParams,
@@ -30,7 +31,12 @@ import {
   readNetworkFilterScript,
 } from "./network-filter";
 import { parseNetworkFilterRules } from "./parse";
-import { planNetwork, planTeardown } from "./plan";
+import {
+  planLoadBalancerPrivateFilter,
+  planLoadBalancerPrivateFilterRemoval,
+  planNetwork,
+  planTeardown,
+} from "./plan";
 import { dockerRootCommand } from "./privilege";
 import { asRoot, pipedScript } from "./shell";
 import { stepScripts } from "./steps";
@@ -765,5 +771,51 @@ describe("readNetworkFilter", () => {
       { port: 5432, sources: ["10.200.4.1", "10.200.4.100"] },
       { port: 6379, sources: ["10.200.4.1"] },
     ]);
+  });
+});
+
+describe("planLoadBalancerPrivateFilter", () => {
+  it("plans a fail-closed DOCKER-USER filter admitting :18090 only from the LB private IP and removes it cleanly", async () => {
+    const fake = cloudServer();
+    fake.dockerAccess = true;
+    const facts = await inspectHost(fake, { rootImage: IMAGE });
+    const plan = planLoadBalancerPrivateFilter(
+      facts,
+      { app: "shop", address: "10.10.1.10", loadBalancerIp: "10.10.1.2" },
+      COMMAND,
+    );
+    expect(plan.findings).toEqual([]);
+    expect(plan.steps).toHaveLength(1);
+    expect(plan.steps[0]).toMatchObject({
+      id: "network-filter",
+      state: "change",
+      params: {
+        interface: LB_PRIVATE_INTERFACE,
+        address: "10.10.1.10",
+        rules: "18090=10.10.1.2",
+      },
+    });
+    const script = networkFilterScript({
+      interface: LB_PRIVATE_INTERFACE,
+      address: "10.10.1.10",
+      rules: [{ port: 18090, sources: ["10.10.1.2"] }],
+    });
+    expect(script).toContain("CHAIN='OPSCREW-lb-private'");
+    expect(script).toContain(
+      "-s 10.10.1.2/32 -p tcp -m conntrack --ctstate NEW --ctorigdst 10.10.1.10 --ctorigdstport 18090 --ctdir ORIGINAL -j ACCEPT",
+    );
+    expect(script).toContain(
+      "-m conntrack --ctstate NEW --ctorigdst 10.10.1.10 --ctdir ORIGINAL -j DROP",
+    );
+    const removal = planLoadBalancerPrivateFilterRemoval(facts, { app: "shop" }, COMMAND);
+    expect(removal.findings).toEqual([]);
+    expect(removal.steps[0]).toMatchObject({
+      id: "network-filter",
+      state: "change",
+      params: { interface: LB_PRIVATE_INTERFACE, remove: true },
+    });
+    const removeScripts = stepScripts(removal, removal.steps[0]!);
+    expect(removeScripts.apply).toContain("OPSCREW-lb-private");
+    expect(removeScripts.apply).toContain('"$SCRIPT_PREFIX"lb-private');
   });
 });

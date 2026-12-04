@@ -1,11 +1,15 @@
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
-import { KAMAL_PROXY_MEMORY_MB } from "@opscrew/iac-templates";
+import { KAMAL_PROXY_MEMORY_MB, managedLoadBalancerCost } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   appCopyServers,
+  type CostEstimate,
+  CostEstimateSchema,
   type DeployPlan,
   type ExtraServer,
   hasRemoteAppCopies,
+  isCloudProvider,
   isCloudTarget,
   type PlanService,
   type ProjectFacts,
@@ -14,6 +18,7 @@ import {
 } from "@opscrew/plan-schema";
 import { providerProfile } from "../providers";
 import type { MemoryLimit } from "../shared/memory";
+import { convertedNote, convertMoney, roundCents } from "./cost";
 import { estimateHop, type ServerPlace } from "./delay";
 import { loginsVersion } from "./postgres-logins";
 
@@ -205,4 +210,81 @@ export function copyLatencyWarnings(
     }
   }
   return warnings;
+}
+
+/** True when a cost breakdown line represents a managed cloud load balancer added by {@link withLoadBalancerCost}. */
+function isLoadBalancerCostLine(item: string): boolean {
+  return / load balancer \(.+\)$/.test(item);
+}
+
+/**
+ * Adds (or updates idempotently) the managed load balancer line on `cost` when
+ * `plan.scaling.loadBalancer.kind` is `"provider"` (Feature 058 Wave A), converting currency when
+ * needed and attributing the dated published rate on the load balancer line itself without
+ * changing the whole estimate's `source` or `asOf`. Removes any prior managed load balancer line
+ * when `kind` is `"edge"` or absent.
+ */
+export function withLoadBalancerCost(plan: DeployPlan, cost: CostEstimate): CostEstimate {
+  const lb = managedLoadBalancerCost(plan);
+  const existing = cost.breakdown.filter((line) => !isLoadBalancerCostLine(line.item));
+  if (lb === undefined) {
+    if (existing.length === cost.breakdown.length) return cost;
+    const amount = roundCents(existing.reduce((sum, line) => sum + line.monthly.amount, 0));
+    return CostEstimateSchema.parse({
+      ...cost,
+      monthly: { amount, currency: cost.monthly.currency },
+      breakdown: existing,
+    });
+  }
+  const currency = cost.monthly.currency;
+  const nativeMoney = { amount: lb.monthlyAmount, currency: lb.currency };
+  const monthly = convertMoney(nativeMoney, currency);
+  const date = lb.pricesAsOf.slice(0, 10);
+  const priceSource =
+    lb.currency === currency
+      ? `${lb.providerName} published rate as of ${date}`
+      : `${convertedNote(nativeMoney)}; ${lb.providerName} published rate as of ${date}`;
+  const item = `${lb.providerName} load balancer (${lb.size})`;
+  const breakdown = [
+    ...existing,
+    {
+      item,
+      provider: plan.target.provider,
+      monthly,
+      priceSource,
+    },
+  ];
+  const amount = roundCents(breakdown.reduce((sum, line) => sum + line.monthly.amount, 0));
+  return CostEstimateSchema.parse({
+    ...cost,
+    monthly: { amount, currency },
+    breakdown,
+  });
+}
+
+/**
+ * Plain-English design summary disclosures for a managed cloud load balancer (`kind: "provider"`):
+ * - On providers whose load balancer cannot filter public source IPs (Hetzner), states plainly that
+ *   the load balancer's public address can be reached directly around Cloudflare (bypassing
+ *   Cloudflare's proxy and WAF).
+ * - Notes that requests go straight from the load balancer to each web server's `app-proxy:18090`,
+ *   skipping the front server's reverse proxy (so canary rollouts, proxy additions, and front-server
+ *   www redirects do not run on the request path).
+ */
+export function loadBalancerDesignLines(plan: Pick<DeployPlan, "target" | "scaling">): string[] {
+  if (plan.scaling?.loadBalancer?.kind !== "provider") return [];
+  if (!isCloudProvider(plan.target.provider)) return [];
+  const cap = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider)?.loadBalancer;
+  if (cap === undefined) return [];
+  const name = providerProfile(plan.target.provider).displayName;
+  const lines: string[] = [];
+  if (cap.sourceFiltering === false) {
+    lines.push(
+      `Managed load balancer security note (${name}): ${name}'s load balancer cannot filter public source IP addresses, so its public address can be reached directly around Cloudflare (bypassing Cloudflare's proxy and WAF). This plan explicitly sets \`security.httpAllowedFrom: any\` to accept direct access alongside Cloudflare.`,
+    );
+  }
+  lines.push(
+    `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`scaling.canary.enabled\`, \`security.basicAuth\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
+  );
+  return lines;
 }

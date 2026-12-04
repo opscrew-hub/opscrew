@@ -108,6 +108,40 @@ const pricingSchema = z.looseObject({
 });
 export type HetznerPricing = z.infer<typeof pricingSchema>;
 
+const certificateSchema = z.looseObject({
+  id: z.union([z.number(), z.string()]).transform((v) => String(v)),
+  name: z.string(),
+  certificate: z.string().nullable().optional(),
+  fingerprint: z.string().nullable().optional(),
+});
+export type HetznerCertificate = z.infer<typeof certificateSchema>;
+
+const loadBalancerSchema = z.looseObject({
+  id: z.union([z.number(), z.string()]).transform((v) => String(v)),
+  name: z.string(),
+  targets: z
+    .array(
+      z.looseObject({
+        type: z.string(),
+        server: z
+          .looseObject({
+            id: z.union([z.number(), z.string()]).transform((v) => String(v)),
+          })
+          .optional(),
+        health_status: z
+          .array(
+            z.looseObject({
+              listen_port: z.number().optional(),
+              status: z.string(),
+            }),
+          )
+          .optional(),
+      }),
+    )
+    .default([]),
+});
+export type HetznerLoadBalancer = z.infer<typeof loadBalancerSchema>;
+
 const serverSchema = z.looseObject({
   id: z.number(),
   name: z.string(),
@@ -477,6 +511,56 @@ export class HetznerClient {
       page = body.meta?.pagination?.next_page;
     }
     return out;
+  }
+
+  /** Reads one Hetzner Cloud Load Balancer and its per-target health status. */
+  async getLoadBalancer(id: string): Promise<HetznerLoadBalancer> {
+    if (!/^\d+$/.test(id)) {
+      throw new OpsCrewError("INVALID_INPUT", `Not a Hetzner load balancer id: ${id}.`);
+    }
+    const body = await this.#request(
+      `/load_balancers/${id}`,
+      z.looseObject({ load_balancer: loadBalancerSchema }),
+    );
+    return body.load_balancer;
+  }
+
+  /** Lists Hetzner Cloud certificates matching `name`. */
+  listCertificatesByName(name: string): Promise<HetznerCertificate[]> {
+    return this.#listAll("/certificates", "certificates", certificateSchema, { name });
+  }
+
+  /** Uploads a custom TLS certificate + private key directly to Hetzner Cloud (never Terraform state). */
+  async createUploadedCertificate(input: {
+    name: string;
+    certificate: string;
+    privateKey: string;
+    labels?: Record<string, string>;
+  }): Promise<HetznerCertificate> {
+    const body = await this.#request(
+      "/certificates",
+      z.looseObject({ certificate: certificateSchema }),
+      {},
+      {
+        method: "POST",
+        body: {
+          name: input.name,
+          type: "uploaded",
+          certificate: input.certificate,
+          private_key: input.privateKey,
+          ...(input.labels !== undefined ? { labels: input.labels } : {}),
+        },
+      },
+    );
+    return body.certificate;
+  }
+
+  /** Deletes an uploaded Hetzner Cloud certificate by numeric id. */
+  async deleteCertificate(id: string): Promise<void> {
+    if (!/^\d+$/.test(id)) {
+      throw new OpsCrewError("INVALID_INPUT", `Not a Hetzner certificate id: ${id}.`);
+    }
+    await this.#request(`/certificates/${id}`, z.undefined(), {}, { method: "DELETE" });
   }
 
   #request<S extends z.ZodType>(

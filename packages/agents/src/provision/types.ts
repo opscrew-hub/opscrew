@@ -16,6 +16,7 @@ import type {
   FetchLike,
   GitPlatformClient,
   IacEngine,
+  LoadBalancerApi,
   ObjectStorageApi,
   PolicyResult,
   RemoteExec,
@@ -41,6 +42,7 @@ import type {
 import type { FirewallApis } from "../shared/firewalls";
 import type { ProviderBackupsApis } from "../shared/provider-backups";
 import type { OtherAppsServices } from "../shares/guard";
+import type { LoadBalancerHttpsProbeInput } from "./load-balancer";
 import type { LoginsSnapshot } from "./postgres-logins";
 import type { PostgresRebuildSummary } from "./postgres-rebuild";
 import type { StorageKeyQuestion } from "./storage";
@@ -125,6 +127,8 @@ export interface ProviderCheck {
    * earlier apply lost; without it none is looked up.
    */
   servers?: ServerSnapshotApi;
+  /** Read-only managed load balancer health API, when the provider supports managed LBs. */
+  loadBalancers?: LoadBalancerApi;
 }
 
 export interface ProvisionServices {
@@ -147,6 +151,27 @@ export interface ProvisionServices {
    * by provider (default: each provider connector's `backups`).
    */
   providerBackups?: ProviderBackupsApis;
+  /**
+   * Read-only managed load balancer health API override (tests; production uses the plan's cloud
+   * provider connector's `loadBalancers`).
+   */
+  loadBalancers?: LoadBalancerApi;
+  /** Direct HTTPS origin probe override for managed load balancer cutover tests. */
+  probeLoadBalancerHttps?: (input: LoadBalancerHttpsProbeInput) => Promise<void>;
+  /**
+   * Public IPv4 detection override for managed LB `"prepare"` on source-filtering providers
+   * (`httpAllowedFrom: "edge"`), temporarily allowing Run 2's direct HTTPS probe before `"active"`
+   * drops the `/32`. Defaults to `OPSCREW_LB_PROBE_IPV4` or querying public IP endpoints.
+   */
+  detectPublicIpv4?: () => Promise<string | undefined>;
+  /** Port-18090 binding check override for managed load balancer removal tests. */
+  checkLoadBalancerPortBound?: (server: string, ip: string, port: number) => Promise<boolean>;
+  /** Minimum wait (ms) after `rollback` before `edge` destroys the idle LB (default 300s). */
+  loadBalancerMinRollbackWaitMs?: number;
+  /** Bounded timeout (ms) waiting for LB health / HTTPS convergence before cutover (default 120s). */
+  loadBalancerHealthTimeoutMs?: number;
+  /** Poll interval (ms) while waiting for LB health / HTTPS convergence (default 5s). */
+  loadBalancerHealthPollMs?: number;
   /** Cloudflare API (default: client from `CLOUDFLARE_API_TOKEN`); `null` means no token. */
   cloudflare?: CloudflareApi | null;
   /** HTTP fetch override for non-Cloudflare edge/DNS providers (tests). */

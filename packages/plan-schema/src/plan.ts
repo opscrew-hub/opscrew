@@ -59,6 +59,14 @@ import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "
 const POSTGRES_PROVIDERS = new Set(["postgres", "supabase"]);
 
 /**
+ * Load-balancer kind for multi-copy web servers (`scaling.loadBalancer.kind`, 033 & 058):
+ * - `"edge"`: $0 front-server reverse proxy over the private network (works across any mix of providers/own servers).
+ * - `"provider"`: the servers' own cloud provider's managed load balancer (capability declared per provider in `declaration.json`).
+ */
+export const LoadBalancerKindSchema = z.enum(["edge", "provider"]);
+export type LoadBalancerKind = z.output<typeof LoadBalancerKindSchema>;
+
+/**
  * Load-balancing policy for multi-copy web servers (`scaling.loadBalancer.policy`, 033).
  */
 export const LoadBalancerPolicySchema = z.enum(["round_robin", "least_conn", "ip_hash"]);
@@ -67,7 +75,8 @@ export type LoadBalancerPolicy = z.output<typeof LoadBalancerPolicySchema>;
 /**
  * Multi-server scaling and progressive delivery settings (`plan.scaling`, 033 & 058).
  * - `loadBalancer.kind: "edge"` balances requests across `app` and `app.servers` from the front
- *   server's reverse proxy over the WireGuard private network.
+ *   server's reverse proxy over the WireGuard private network; `"provider"` uses the cloud server
+ *   provider's managed load balancer.
  * - `canary.enabled: true` opts the app into canary percentage rollouts (`opscrew canary`): edge
  *   proxies assign a `kamal-rollout` cookie only when enabled, Compose adds the `canary` profile
  *   service, and the deploy workflow supports `mode: canary` and guards active rollouts.
@@ -75,8 +84,17 @@ export type LoadBalancerPolicy = z.output<typeof LoadBalancerPolicySchema>;
 export const ScalingSchema = z.strictObject({
   loadBalancer: z
     .strictObject({
-      kind: z.literal("edge"),
+      kind: LoadBalancerKindSchema,
       policy: LoadBalancerPolicySchema.default("round_robin"),
+      /** Optional provider-specific load balancer size/tier (for example `lb11` on Hetzner or `2` on DigitalOcean). */
+      size: z
+        .string()
+        .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, {
+          message: "must be a lower-case size or tier name such as lb11 or 2",
+        })
+        .optional(),
+      /** Optional health-check probe interval in seconds (5–300). */
+      healthCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
     })
     .optional(),
   canary: z
@@ -2768,6 +2786,32 @@ const DeployPlanFieldsSchema = z.strictObject({
       firstDeployAt: IsoDateTimeSchema.optional(),
       /** When `opscrew destroy` removed the infrastructure. */
       destroyedAt: IsoDateTimeSchema.optional(),
+      /**
+       * Managed cloud load balancer cutover state (058 Wave A), recorded by `opscrew provision`:
+       * - `"prepare"`: load balancer created alongside while DNS stays on the front server.
+       * - `"active"`: every target passed provider health checks and DNS points at the load balancer.
+       * - `"rollback"`: DNS moved back to the front server while the load balancer stays alive before removal.
+       */
+      loadBalancer: z
+        .strictObject({
+          /** Provider load balancer id once created in OpenTofu (absent while only the origin certificate has been uploaded). */
+          id: z.string().min(1).optional(),
+          stage: z.enum(["prepare", "active", "rollback"]),
+          size: z.string().min(1).optional(),
+          policy: LoadBalancerPolicySchema.optional(),
+          healthCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
+          /** Provider certificate id for the uploaded Cloudflare Origin CA certificate (never the key). */
+          certificateId: z.string().min(1).optional(),
+          /** Provider certificate name referenced by Terraform data sources. */
+          certificateName: z.string().min(1).optional(),
+          /** Non-secret SHA-256 hex fingerprint of the uploaded Cloudflare Origin CA certificate. */
+          certificateSha256: z.string().min(1).optional(),
+          /** Stable provider-private IPv4 assigned to each web server (e.g. Hetzner `10.10.1.10+`). */
+          serverPrivateIps: z.record(z.string(), z.ipv4()).optional(),
+          /** ISO 8601 time when `rollback` moved DNS back to the front server (step 2 waits >= 1 DNS TTL). */
+          rollbackAt: IsoDateTimeSchema.optional(),
+        })
+        .optional(),
       /**
        * Where each service ran after the last successful deploy: service name → `app` or an extra
        * server's name. Design compares it with `services[].server` to find a move.

@@ -344,17 +344,26 @@ export function extraServerModules(
   calls: readonly ExtraServerCall[],
   layout: SharedLayout,
   checkKey: boolean,
+  loadBalancer?: {
+    serverFirewallArg?: readonly [string, string];
+  },
 ): string[] {
   const roots = new Set(
     calls
       .filter((call) => sharedSource(layout, call.target.provider) === "root")
       .map((call) => call.provider),
   );
+  const webCopies = new Set(plan.app.servers ?? []);
   return [
     ...[...roots].flatMap((provider) => provider.terraform.extraShared.resources),
     ...calls.flatMap((call) => {
       const source = sharedSource(layout, call.target.provider);
       const shared = source === "root" ? call.provider.terraform.extraShared : moduleShared(source);
+      const isWebCopy = webCopies.has(call.name);
+      const lbFirewallArg =
+        isWebCopy && loadBalancer?.serverFirewallArg !== undefined
+          ? [loadBalancer.serverFirewallArg]
+          : [];
       return moduleBlock({
         comment: [
           `# The ${call.name} ${call.provider.serverNoun}: no web traffic, only its services on the private network.`,
@@ -368,6 +377,7 @@ export function extraServerModules(
             ...(shared.appTag === undefined ? {} : { appTag: shared.appTag }),
           }),
           ["web", "false"],
+          ...lbFirewallArg,
           ...wireguardArgument(plan, call.name),
           ...meshSshArgument(plan, call.provider),
           ["ssh_key_id", shared.sshKeyId],

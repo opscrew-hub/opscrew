@@ -28,6 +28,7 @@ export {
 export {
   copyLatencyWarnings,
   copyServerLimits,
+  loadBalancerDesignLines,
   type PgBouncerScalingResult,
   pgBouncerScaling,
   statelessReadinessWarnings,

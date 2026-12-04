@@ -24,18 +24,22 @@ import { OpsCrewError, TAILSCALE_INTERFACE } from "@opscrew/core";
 import { z } from "zod";
 import { Ipv4AddressSchema, NetworkInterfaceSchema } from "./network";
 
-/** An interface that OpsCrew's `network-filter` protects: a WireGuard interface or `tailscale0`. */
+/** Dedicated `network-filter` interface tag for a managed load balancer's private subnet (e.g. Hetzner `10.10.1.0/24`). */
+export const LB_PRIVATE_INTERFACE = "lb-private";
+
+/** An interface that OpsCrew's `network-filter` protects: a WireGuard interface, `tailscale0`, or `lb-private`. */
 export const FilterInterfaceSchema = z.union([
   NetworkInterfaceSchema,
   z.literal(TAILSCALE_INTERFACE),
+  z.literal(LB_PRIVATE_INTERFACE),
 ]);
 
-/** Throws INVALID_INPUT unless `iface` is an OpsCrew WireGuard interface or `tailscale0`. */
+/** Throws INVALID_INPUT unless `iface` is an OpsCrew WireGuard interface, `tailscale0`, or `lb-private`. */
 export function requireFilterInterface(iface: string): void {
   if (!FilterInterfaceSchema.safeParse(iface).success) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `That is not one of OpsCrew's WireGuard interfaces (wg-opscrew followed by a number) or ${TAILSCALE_INTERFACE}.`,
+      `That is not one of OpsCrew's WireGuard interfaces (wg-opscrew followed by a number), ${TAILSCALE_INTERFACE}, or ${LB_PRIVATE_INTERFACE}.`,
     );
   }
 }

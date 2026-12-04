@@ -57,6 +57,7 @@ export * from "./gitea";
 export * from "./hosting";
 export * from "./infra";
 export { CAA_ISSUERS, DNS_STATE_RENAMES } from "./infra/cloudflare";
+export * from "./load-balancer";
 export * from "./markers";
 export * from "./mesh";
 export * from "./monitoring";

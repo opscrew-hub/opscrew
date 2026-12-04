@@ -36,6 +36,14 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["hcloud"],
       configDirs: ["hcloud"],
     },
+    loadBalancer: {
+      defaultSize: "lb11",
+      sizes: ["lb11", "lb21", "lb31"],
+      priceKey: "hetzner-lb",
+      currency: "EUR",
+      minHealthIntervalSeconds: 3,
+      sourceFiltering: false,
+    },
   },
   {
     contractVersion: 1,
@@ -55,6 +63,14 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     agentPolicy: {
       commands: ["doctl"],
       configDirs: ["doctl"],
+    },
+    loadBalancer: {
+      defaultSize: "1",
+      sizes: ["1", "2", "3", "4", "5", "6"],
+      priceKey: "digitalocean-lb",
+      currency: "USD",
+      minHealthIntervalSeconds: 3,
+      sourceFiltering: true,
     },
   },
   {

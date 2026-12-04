@@ -185,6 +185,120 @@ sustained web process memory pressure, or hitting the largest single-server tier
 - If `storage.sqlite`, `storage.files`, or framework `statelessIssues` from `opscrew/architecture.json`
   are present, advise lists each concrete blocker and its fix before suggesting horizontal copies.
 
+## Managed cloud load balancers (optional HA)
+
+Phase 1's default `kind: edge` load balancer costs nothing extra and works across any mix of
+providers and own servers. When you want to remove the front server as a single point of failure,
+set `scaling.loadBalancer.kind: provider` in `opscrew/plan.yaml` (a paid add-on on your cloud
+account; `opscrew design`, `opscrew_placement_estimate`, and re-pricing include its dated monthly
+price line in `plan.cost` before you approve any plan):
+
+- **Supported cloud providers right now:**
+  - **Hetzner Cloud:** `lb11` €7.49/mo, `lb21` €21.49/mo, `lb31` €42.99/mo (published net rates as
+    of 2026-12-03, excl. VAT, from https://www.hetzner.com/cloud/load-balancer).
+  - **DigitalOcean:** `$12/mo` per node for sizes `"1"` through `"6"` (`$12`–`$72/mo`, published
+    rates as of 2026-12-03, excl. tax, from
+    https://docs.digitalocean.com/products/networking/load-balancers/details/pricing/).
+- **Refused clearly elsewhere:** All web copies must be on the same provider, `dns.provider` must
+  be `cloudflare` with `dns.domain` set and `dns.proxied: true` (so Cloudflare terminates public
+  TLS and OpsCrew uploads a Cloudflare Origin CA certificate to the load balancer), the server must
+  not be shared with another OpsCrew app, and `scaling.canary.enabled` must be off (see below).
+  Providers without a managed load balancer module in OpsCrew (such as Contabo), unproxied DNS, and
+  unknown sizes are refused with a plain-English message.
+- **Public source filtering and Cloudflare bypass:**
+  - **DigitalOcean (filtered to Cloudflare IPv4):** When `security.httpAllowedFrom` is `"edge"` (the
+    default for proxied Cloudflare plans), OpsCrew attaches a `firewall { allow }` block to the
+    DigitalOcean load balancer admitting public port 443 **strictly from Cloudflare's IPv4 ranges**
+    (DigitalOcean load balancers are IPv4-only and reject IPv6 CIDRs in `firewall.allow`), so
+    visitors cannot bypass Cloudflare's proxy and WAF directly to the load balancer. During Run 1
+    (`prepare`), OpsCrew temporarily adds your computer's public IPv4 `/32` via
+    `TF_VAR_lb_probe_cidrs` (disclosed in the prepare approval note and never committed to git;
+    override with `OPSCREW_LB_PROBE_IPV4`) so Run 2's direct HTTPS origin probe succeeds, and Run 2
+    (`active`) drops that `/32` automatically when DNS cuts over.
+  - **Hetzner Cloud (no public LB source filtering — requires `security.httpAllowedFrom: any`):**
+    Hetzner Cloud load balancers cannot filter public inbound source IP addresses (Hetzner Cloud
+    Firewalls attach only to servers, not load balancers). That means **Hetzner's load balancer
+    public address can be reached directly around Cloudflare**, bypassing Cloudflare's proxy and
+    WAF. OpsCrew refuses `scaling.loadBalancer.kind: provider` on Hetzner unless you explicitly set
+    `security.httpAllowedFrom: any` in `opscrew/plan.yaml` to accept this; use DigitalOcean if you
+    require Cloudflare-only source filtering on a managed load balancer, or keep `kind: edge`.
+- **Front-server reverse proxy is skipped (no canary rollouts or HTTP Basic Auth):** Behind a
+  managed load balancer, requests flow directly from the load balancer to each web server's
+  `app-proxy:18090` over the private network and never pass through the front server's Caddy,
+  nginx, or OpenLiteSpeed proxy. Because of this, both `scaling.canary.enabled: true` (the front
+  proxy is what sets the sticky `kamal-rollout` cookie) and `security.basicAuth` (the front proxy
+  is what enforces HTTP Basic Auth) are refused together with `scaling.loadBalancer.kind: provider`
+  — use `security.cloudflareAccess` instead when protecting an environment behind a managed load
+  balancer — and custom proxy additions (`opscrew/proxy/additions.*`) and front-server `www`
+  redirects are not on the request path.
+
+**How traffic, TLS and cutover work:**
+
+- **TLS ends at the load balancer with your Cloudflare Origin CA certificate:** During `prepare`,
+  OpsCrew uploads the app's Cloudflare Origin CA certificate directly through your cloud provider's
+  API (its private key stays only in your local `generated_values.json` and is never written to
+  Terraform files, Terraform state, logs or approvals; if a certificate with the same name already
+  exists on the provider with a different fingerprint, OpsCrew refuses to reuse it). Terraform
+  references the uploaded certificate read-only (`data "hcloud_certificate"` on Hetzner,
+  `certificate_name` directly on DigitalOcean), and HTTPS runs end-to-end from Cloudflare's edge to
+  the load balancer without opening a public port-80 redirect loop. The load balancer's public IPv4
+  stays in OpenTofu outputs and is never committed to `opscrew/plan.yaml`.
+- **Plain HTTP over the provider's private network to every web server's `app-proxy:18090`:** The
+  front server (`app`) and every web copy in `app.servers` publish their per-app `app-proxy`
+  (`kamal-proxy`) on port `18090` bound to their provider-private address — never on public ports
+  80 or 443 on copies:
+  - **Hetzner:** creates a private `hcloud_network` (`10.10.0.0/16`, subnet `10.10.1.0/24`) with
+    `use_private_ip = true` (`10.10.1.2` for the load balancer, stable `10.10.1.10+` addresses
+    persisted per web server in `deployment.loadBalancer.serverPrivateIps` so removing a middle
+    copy never renumbers surviving servers), installs OpsCrew's fail-closed `DOCKER-USER` filter
+    (`OPSCREW-lb-private`) on every web server admitting TCP `18090` strictly from `10.10.1.2`, and
+    runs HTTP health checks on `app.healthPath` over port `18090`.
+  - **DigitalOcean:** routes over the region's VPC to each Droplet's private IP
+    (`OPSCREW_PRIVATE_IPV4`, discovered from DigitalOcean's metadata service during deploy and
+    preserved in `.env` across deploys, rotations, and moves so plain `docker compose ps` works on
+    the server) on port `18090`, with the cloud firewall admitting TCP `18090` strictly from
+    `source_load_balancer_uids` and HTTP health checks on `app.healthPath`.
+- **Two-run, reversible cutover in `opscrew provision`:** Each `opscrew provision` executes at most
+  one cutover stage, and `opscrew status` shows the current stage (`prepare`, `active`, or
+  `rollback`):
+  1. **Moving to `kind: provider` (Run 1 `prepare` → deploy → Run 2 `active`):**
+     - **Run 1 (`prepare`):** uploads the Cloudflare Origin CA certificate via the provider API
+       (hash-approved and recorded immediately; `--plan-only` prints the certificate plan and hash
+       and stops before `tofu plan` until the certificate is uploaded), creates the load balancer
+       and private-network/firewall attachments while DNS and front-server edge balancing stay on
+       `app`, installs Hetzner's `lb-private` `DOCKER-USER` filter on every web server, and pushes
+       Compose files publishing port `18090`.
+     - **Wait for your deploy workflow** to finish binding `app-proxy` on port `18090` on every web
+       server.
+     - **Run 2 (`active`):** reads `load_balancer_ipv4` from OpenTofu outputs, polls provider
+       target health through startup `"unknown"` states AND verifies 3 consecutive `2xx` HTTPS
+       responses directly from the load balancer's IPv4 (with `Host` + TLS SNI pinned against the
+       Cloudflare Origin CA certificate) before moving DNS to the load balancer and retiring the
+       front server's edge upstream pool.
+  2. **Moving back to `kind: edge` (Run 1 `rollback` → deploy + DNS TTL → Run 2 `edge`):**
+     - **Run 1 (`rollback`):** whether leaving from `active` or abandoning from `prepare`, restores
+       front-server edge balancing and points DNS back to `app` while keeping the load balancer
+       alive during DNS propagation, and pushes Compose files without port `18090` so the next
+       deploy unbinds it cleanly.
+     - **Wait for your deploy workflow** to finish unbinding port `18090` and for at least one DNS
+       TTL (5 minutes) to elapse.
+     - **Run 2 (`edge`):** verifies the 5-minute drain window has elapsed and port `18090` is no
+       longer bound on any web server, destroys the idle load balancer (with destroy confirmation),
+       removes Hetzner's `lb-private` filter, and deletes the uploaded origin certificate from your
+       provider.
+
+```yaml
+security:
+  httpAllowedFrom: any  # required on Hetzner (Hetzner LBs cannot filter public sources);
+                        # DigitalOcean supports default "edge" (Cloudflare-only LB firewall)
+
+scaling:
+  loadBalancer:
+    kind: provider    # "edge" ($0 default) or "provider" (Hetzner, DigitalOcean)
+    size: lb11        # optional provider size (refused for "edge")
+    policy: least_conn
+```
+
 ## Canary and percentage rollouts (`opscrew canary`)
 
 On provisioned cloud servers and servers you own, you can send a controlled slice of live traffic

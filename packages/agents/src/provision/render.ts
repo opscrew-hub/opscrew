@@ -145,6 +145,8 @@ export async function deploymentRenderContext(
     dashboardsOnNetwork?: boolean;
     /** OpsCrew's agent for the dashboard (`serverAgentOf`); absent: off. */
     serverAgent?: RuntimeContext["serverAgent"];
+    /** Ordered cutover stage for managed provider load balancers (058 Wave A). */
+    loadBalancerStage?: RuntimeContext["loadBalancerStage"];
   },
 ): Promise<RuntimeContext> {
   const { requirements, cloudflare, own, edge } = input;
@@ -168,6 +170,9 @@ export async function deploymentRenderContext(
     ...(Object.keys(serverSshPorts).length > 0 ? { serverSshPorts } : {}),
     ...(input.dashboardsOnNetwork === true ? { dashboardsOnNetwork: true } : {}),
     ...(input.serverAgent !== undefined ? { serverAgent: input.serverAgent } : {}),
+    ...(input.loadBalancerStage !== undefined
+      ? { loadBalancerStage: input.loadBalancerStage }
+      : {}),
     ...(input.thirdPartyEdge?.dnsZoneId !== undefined ||
     input.thirdPartyEdge?.dnsZoneName !== undefined
       ? {
@@ -269,7 +274,9 @@ export function deploymentFiles(
   }
   const files = [
     ...renderDeployment(plan, ctx),
-    ...(plan.servers ?? []).map((server) => renderServerCompose(plan, server.name)),
+    ...(plan.servers ?? []).map((server) =>
+      renderServerCompose(plan, server.name, { loadBalancerStage: ctx.loadBalancerStage }),
+    ),
     ...renderStorage(plan, ctx),
     ...renderBackups(plan, ctx),
   ];
