@@ -100,12 +100,16 @@ export async function previewLocalStack(
     plan,
     await localRenderContext(deps, plan, await localSite(deps.paths, plan)),
   );
-  const diff = await diffRenderedFiles(deps.paths.root, files);
+  const diff = await diffRenderedFiles(deps.paths.root, files, { version: deps.version });
+  const edited = diff.changed
+    .filter((file) => diff.states?.[file.path] === "edited")
+    .map((file) => file.path);
   return {
     plan,
     files: files.map((file) => ({ path: file.path, kind: file.kind })),
     created: diff.created.map((file) => file.path),
     changed: diff.changed.map((file) => file.path),
+    ...(edited.length > 0 ? { edited } : {}),
     unchanged: diff.unchanged.map((file) => file.path),
   };
 }

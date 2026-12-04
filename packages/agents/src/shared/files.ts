@@ -1,17 +1,108 @@
 import { join } from "node:path";
-import { OpsCrewError, plural, readTextIfExists, writeFileAtomic } from "@opscrew/core";
-import { keepNewerPins, type RenderedFile } from "@opscrew/iac-templates";
+import type { ApprovedArtifact } from "@opscrew/contracts";
+import {
+  type ApprovalGate,
+  OpsCrewError,
+  plural,
+  readTextIfExists,
+  writeFileAtomic,
+} from "@opscrew/core";
+import {
+  type CopyState,
+  classifyCopy,
+  contentDigest,
+  keepNewerPins,
+  parseMarker,
+  type RenderedFile,
+  stampMarker,
+} from "@opscrew/iac-templates";
 import type { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { unifiedDiff } from "./line-diff";
 import { recordGeneratedBy } from "./plan-file";
 
 export interface RenderedFileDiff {
   created: RenderedFile[];
   changed: RenderedFile[];
   unchanged: RenderedFile[];
+  /**
+   * Classification of each existing templated file in `changed` (`recognized`, `edited`, `unknown`
+   * or `newer`), keyed by path. Omitted when no changed file has a template.
+   */
+  states?: Record<string, CopyState>;
+}
+
+/**
+ * Approved artifacts written during a run through `approveAndWriteRenderedFiles`, linked to the
+ * `repo-write` approval id that covered each path, so the `git` commit audit entry can carry them
+ * (feature 061, plan design 5).
+ */
+export interface ApprovedWriteRecord {
+  approvalId: string;
+  artifacts: ApprovedArtifact[];
 }
 
 const normalise = (text: string) => text.replace(/\r\n/g, "\n");
+
+/** Per-gate record of approved written artifacts, keyed by repository path. */
+const APPROVED_WRITES = new WeakMap<
+  ApprovalGate,
+  Map<string, { approvalId: string; artifact: ApprovedArtifact }>
+>();
+
+/**
+ * Records `artifacts` written under `approvalId` for `approvals`, so the commit that carries those
+ * paths can link back to the `repo-write` approval in the audit log.
+ */
+function rememberApprovedWrites(
+  approvals: ApprovalGate,
+  approvalId: string,
+  artifacts: readonly ApprovedArtifact[],
+): void {
+  let byPath = APPROVED_WRITES.get(approvals);
+  if (byPath === undefined) {
+    byPath = new Map();
+    APPROVED_WRITES.set(approvals, byPath);
+  }
+  for (const artifact of artifacts) {
+    byPath.set(artifact.path, { approvalId, artifact });
+  }
+}
+
+/**
+ * The approved `repo-write` artifacts from this run whose paths are in `paths`, with the
+ * `repo-write` approval id that covered them; `undefined` when none of `paths` came from an
+ * approved write in this run.
+ */
+export function approvedArtifactsFor(
+  approvals: ApprovalGate,
+  paths: readonly string[],
+): ApprovedWriteRecord | undefined {
+  const byPath = APPROVED_WRITES.get(approvals);
+  if (byPath === undefined || byPath.size === 0) return undefined;
+  const wanted = new Set(paths);
+  const matched: { approvalId: string; artifact: ApprovedArtifact }[] = [];
+  for (const entry of byPath.values()) {
+    if (wanted.has(entry.artifact.path)) matched.push(entry);
+  }
+  const first = matched[0];
+  if (first === undefined) return undefined;
+  return {
+    approvalId: first.approvalId,
+    artifacts: matched.map((entry) => ({ ...entry.artifact })),
+  };
+}
+
+/** The `ApprovedArtifact` entry for each file in `files`. */
+export function artifactsOf(files: readonly RenderedFile[]): ApprovedArtifact[] {
+  return files.map((file) => ({
+    path: file.path,
+    digest: contentDigest(file.content),
+    ...(file.template !== undefined
+      ? { template: file.template.id, revision: file.template.revision }
+      : {}),
+  }));
+}
 
 /**
  * The JSON file's content when it is valid for `schema`; `undefined` when the file is missing, is
@@ -34,10 +125,19 @@ export async function readValidJson<T>(file: string, schema: z.ZodType<T>): Prom
 /**
  * What OpsCrew writes for `file` over `current`, the copy on disk: the rendered content with the
  * copy's newer image and action pins kept (FR-1222), so a pin the user or Dependabot updated is
- * never reverted.
+ * never reverted, and stamped with its marker when `file` names a template and `version` is given.
  */
-function withCommittedPins(file: RenderedFile, current: string | undefined): RenderedFile {
-  return current === undefined ? file : { ...file, content: keepNewerPins(current, file.content) };
+function prepareRenderedFile(
+  file: RenderedFile,
+  current: string | undefined,
+  version?: string,
+): RenderedFile {
+  const pinned =
+    current === undefined ? file : { ...file, content: keepNewerPins(current, file.content) };
+  if (version !== undefined && pinned.template !== undefined) {
+    return stampMarker({ ...pinned, template: pinned.template }, version);
+  }
+  return pinned;
 }
 
 /**
@@ -53,35 +153,57 @@ export async function committedText(root: string, paths: readonly string[]): Pro
 /**
  * Compares rendered files with what is on disk under `root` (line endings ignored). A file on disk
  * is compared with, and `changed` and `unchanged` hold, the rendered content with its newer pins
- * kept.
+ * kept (and stamped with `options.version` when given and the file names a template). Existing
+ * templated files that differ are classified into `states` (`recognized`, `edited`, `unknown`,
+ * `newer`).
  */
 export async function diffRenderedFiles(
   root: string,
   files: readonly RenderedFile[],
+  options: { version?: string } = {},
 ): Promise<RenderedFileDiff> {
   const diff: RenderedFileDiff = { created: [], changed: [], unchanged: [] };
+  const states: Record<string, CopyState> = {};
   for (const rendered of files) {
     const current = await readTextIfExists(join(root, rendered.path));
-    const file = withCommittedPins(rendered, current);
-    if (current === undefined) diff.created.push(file);
-    else if (normalise(current) === normalise(file.content)) diff.unchanged.push(file);
-    else diff.changed.push(file);
+    const file = prepareRenderedFile(rendered, current, options.version);
+    if (current === undefined) {
+      diff.created.push(file);
+    } else if (normalise(current) === normalise(file.content)) {
+      diff.unchanged.push(file);
+    } else {
+      diff.changed.push(file);
+      if (file.template !== undefined) {
+        states[file.path] = classifyCopy(current, file.content);
+      }
+    }
   }
+  if (Object.keys(states).length > 0) diff.states = states;
   return diff;
 }
 
 /**
  * Writes rendered files under `root` atomically with LF line endings, keeping the newer pins of a
- * file already there.
+ * file already there (and stamping templated files when `options.version` is given).
  */
 export async function writeRenderedFiles(
   root: string,
   files: readonly RenderedFile[],
+  options: { version?: string } = {},
 ): Promise<void> {
   for (const rendered of files) {
     const target = join(root, rendered.path);
-    const file = withCommittedPins(rendered, await readTextIfExists(target));
+    const file = prepareRenderedFile(rendered, await readTextIfExists(target), options.version);
     await writeFileAtomic(target, normalise(file.content), {
+      ...(file.mode !== undefined ? { mode: file.mode } : {}),
+    });
+  }
+}
+
+/** Writes already-prepared rendered files under `root` atomically with LF line endings. */
+async function writePreparedFiles(root: string, files: readonly RenderedFile[]): Promise<void> {
+  for (const file of files) {
+    await writeFileAtomic(join(root, file.path), normalise(file.content), {
       ...(file.mode !== undefined ? { mode: file.mode } : {}),
     });
   }
@@ -96,12 +218,27 @@ export function describeDiff(diff: RenderedFileDiff): string {
   return parts.join(", ");
 }
 
+/** Plain-English description of a guarded copy state (`edited`, `unknown`, `newer`). */
+function describeCopyState(state: Exclude<CopyState, "recognized">, current: string): string {
+  if (state === "edited") return "edited by hand";
+  if (state === "unknown") return "unknown (no OpsCrew marker)";
+  const generator = parseMarker(current)?.generator;
+  return generator !== undefined
+    ? `written by a newer OpsCrew (${generator})`
+    : "written by a newer OpsCrew";
+}
+
 /**
- * Writes the rendered files that are new or changed under `root`, after a `repo-write` approval
- * that lists them, and returns them (none when everything is already as rendered). A refusal
- * stops with `APPROVAL_REFUSED` before anything is written. `what` names the files in the title
- * and `refused` is the refusal's message. Once they are written, the plan records OpsCrew's version
- * that wrote them ({@link recordGeneratedBy}).
+ * Stamps every templated file with `deps.version`, keeps newer pins, classifies existing copies
+ * and writes the approved files under `root`:
+ * - Created files and unchanged/recognized copies share one `repo-write` approval; refusing it
+ *   stops with `APPROVAL_REFUSED` before anything is written.
+ * - Each `edited`, `unknown` or `newer` file gets its own `repo-write` approval whose details
+ *   carry its state and unified diff; declining keeps the file byte for byte and the run goes on.
+ * - Every `repo-write` approval carries `artifacts` for the files it covers, and the written
+ *   artifacts are remembered on `deps.approvals` so the commit audit entry carries them with the
+ *   approval id.
+ * Once anything is written, the plan records OpsCrew's version ({@link recordGeneratedBy}).
  */
 export async function approveAndWriteRenderedFiles(
   deps: Pick<PhaseDeps, "approvals" | "reporter" | "paths" | "clock" | "version">,
@@ -109,25 +246,77 @@ export async function approveAndWriteRenderedFiles(
   files: readonly RenderedFile[],
   wording: { what?: string; refused?: string } = {},
 ): Promise<RenderedFile[]> {
-  const diff = await diffRenderedFiles(root, files);
-  const toWrite = [...diff.created, ...diff.changed];
-  if (toWrite.length === 0) return [];
-  const approval = await deps.approvals.request({
-    kind: "repo-write",
-    title: `Write ${wording.what ?? "the deployment files"} to the repository (${describeDiff(diff)})`,
-    details: [
-      ...diff.created.map((f) => `  new      ${f.path}`),
-      ...diff.changed.map((f) => `  changed  ${f.path}`),
-    ].join("\n"),
-  });
-  if (!approval.approved) {
-    throw new OpsCrewError(
-      "APPROVAL_REFUSED",
-      wording.refused ?? "Nothing was written and nothing was created.",
+  const diff = await diffRenderedFiles(root, files, { version: deps.version });
+  const recognizedChanged: RenderedFile[] = [];
+  const guardedChanged: { file: RenderedFile; state: Exclude<CopyState, "recognized"> }[] = [];
+  for (const file of diff.changed) {
+    const state = diff.states?.[file.path];
+    if (state === undefined || state === "recognized") {
+      recognizedChanged.push(file);
+    } else {
+      guardedChanged.push({ file, state });
+    }
+  }
+  const normal = [...diff.created, ...recognizedChanged];
+  if (normal.length === 0 && guardedChanged.length === 0) return [];
+
+  const writtenCreated: RenderedFile[] = [];
+  const writtenChanged: RenderedFile[] = [];
+
+  if (normal.length > 0) {
+    const normalDiff: RenderedFileDiff = {
+      created: diff.created,
+      changed: recognizedChanged,
+      unchanged: [],
+    };
+    const artifacts = artifactsOf(normal);
+    const approval = await deps.approvals.request({
+      kind: "repo-write",
+      title: `Write ${wording.what ?? "the deployment files"} to the repository (${describeDiff(normalDiff)})`,
+      details: [
+        ...diff.created.map((f) => `  new      ${f.path}`),
+        ...recognizedChanged.map((f) => `  changed  ${f.path}`),
+      ].join("\n"),
+      artifacts,
+    });
+    if (!approval.approved) {
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        wording.refused ?? "Nothing was written and nothing was created.",
+      );
+    }
+    await writePreparedFiles(root, normal);
+    rememberApprovedWrites(deps.approvals, approval.id, artifacts);
+    writtenCreated.push(...diff.created);
+    writtenChanged.push(...recognizedChanged);
+  }
+
+  for (const { file, state } of guardedChanged) {
+    const current = (await readTextIfExists(join(root, file.path))) ?? "";
+    const stateText = describeCopyState(state, current);
+    const patch = unifiedDiff(file.path, current, file.content);
+    const artifacts = artifactsOf([file]);
+    const approval = await deps.approvals.request({
+      kind: "repo-write",
+      title: `Replace ${file.path} (${stateText})`,
+      details: [`State: ${stateText}`, "", patch].join("\n"),
+      artifacts,
+    });
+    if (approval.approved) {
+      await writePreparedFiles(root, [file]);
+      rememberApprovedWrites(deps.approvals, approval.id, artifacts);
+      writtenChanged.push(file);
+    } else {
+      deps.reporter.info(`Kept your copy of ${file.path} (${stateText}).`);
+    }
+  }
+
+  const written = [...writtenCreated, ...writtenChanged];
+  if (written.length > 0) {
+    await recordGeneratedBy(deps);
+    deps.reporter.success(
+      `Wrote ${describeDiff({ created: writtenCreated, changed: writtenChanged, unchanged: [] })}.`,
     );
   }
-  await writeRenderedFiles(root, toWrite);
-  await recordGeneratedBy(deps);
-  deps.reporter.success(`Wrote ${describeDiff(diff)}.`);
-  return toWrite;
+  return written;
 }

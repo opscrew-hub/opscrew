@@ -89,9 +89,11 @@ export interface DriftReport {
   pending: ResourceChange[];
   /**
    * Repository files that differ from what OpsCrew renders from `opscrew/plan.yaml`: `changed`
-   * were edited, `created` are missing (OpsCrew would add them). Sorted repo-relative paths.
+   * differ on disk, `created` are missing (OpsCrew would add them), and `edited` (when non-empty)
+   * names the subset of `changed` whose OpsCrew marker digest no longer matches (edited by hand).
+   * Sorted repo-relative paths.
    */
-  files: { changed: string[]; created: string[] };
+  files: { changed: string[]; created: string[]; edited?: string[] };
   /**
    * The plan the environment's generated files cite (`opscrew/plan.yaml`, another environment's
    * in its folder), when git tracks some of them (the deploy workflow, the runtime or the

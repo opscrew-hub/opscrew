@@ -2107,7 +2107,7 @@ async function provisionFlow(
       ...ctx,
       pinnedTarget: { host: secretsTarget.host, knownHosts: secretsTarget.knownHosts },
     });
-    await writeFileAtomic(join(deps.paths.root, pinnedWorkflow.path), pinnedWorkflow.content);
+    await writeRenderedFiles(deps.paths.root, [pinnedWorkflow], { version: deps.version });
   }
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy
