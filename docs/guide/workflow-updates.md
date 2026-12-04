@@ -78,6 +78,8 @@ Path                                  State       Template      Generator
 .github/workflows/opscrew-check.yml   edited      gha-check@1   0.2.14
 ```
 
+- It can be run from any subfolder inside your repository (it walks up to the enclosing project
+  root), and prints a note if a plan file (`opscrew/plan.yaml`) cannot be read.
 - If any file is at an affected template revision (including a file that was edited by hand past
   an affected revision), the command flags it with the advisory id, summary, and exact repair step
   (`run \`npx opscrew provision\` with OpsCrew <fixedIn> or later`) and exits with code **1**.
@@ -104,14 +106,20 @@ diff-backed write approvals, and deploy-setup pull request flow.
 
 ## Checking what actually runs on GitHub
 
-After the pull request is merged, both `npx opscrew verify` and `npx opscrew drift` read each marked
-workflow (and its marked helper scripts) at the tip of the deploy branch on GitHub and compare its
-pin-normalized digest with the marker:
+Both `npx opscrew verify` and `npx opscrew drift` read each marked workflow (and its marked helper
+scripts) at the tip of the deploy branch on GitHub (for cloud servers, hosting accounts, and
+managed-cloud targets) and compare its pin-normalized digest with the marker:
 
 - **Match (including Dependabot pin bumps):** passes cleanly.
-- **Mismatch (edited, missing, stripped, or forged on GitHub):** reported as a finding (*"The
-  running workflow differs from the approved one"*) naming the file.
+- **Pending (open deploy-setup pull request or behind checkout):** if a marked file is not on the
+  deploy branch yet, or the branch carries a different valid OpsCrew marker than your local
+  checkout, `opscrew verify` shows a warning (*"Merge OpsCrew's pull request into `<branch>`, or
+  pull"*) without failing verification, and `opscrew drift` shows a note without reporting drift.
+- **Mismatch (marker stripped, or file edited or forged on GitHub):** if the copy on GitHub has no
+  OpsCrew marker or its content differs from its own marker digest, it is reported as a finding
+  (*"The running workflow differs from the approved one"*) naming the file.
 - **Fetch failure or missing GitHub token:** reported as *"not checked"* with the reason.
 - **Other Git platforms (GitLab, Forgejo, Gitea, Azure DevOps, Bitbucket):** the marker, local
-  classification, diff approvals, and `opscrew workflows check` work identically; the post-merge
-  remote check reports *"not checked"* there.
+  classification, diff approvals, and offline `opscrew workflows check` still check every file
+  identically; `opscrew verify` and `opscrew drift` always print *"not checked"* for the remote
+  check on non-GitHub platforms (even when no workflow file is marked yet).
