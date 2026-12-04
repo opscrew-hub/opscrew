@@ -2154,6 +2154,8 @@ async function provisionFlow(
       ) {
         await approveAndWriteRenderedFiles(deps, deps.paths.root, [pinnedWorkflow], {
           what: "the deploy workflow",
+          refused:
+            "Stopped without updating the Bitbucket deploy pipeline to the new server address and host key. Infrastructure changes already applied remain in place.",
         });
       }
     }
