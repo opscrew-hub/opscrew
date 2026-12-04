@@ -9,11 +9,13 @@ import {
 import { detectProject, detectProjectDetails, normalizeAppDir } from "@opscrew/detect";
 import {
   isServerlessProvider,
+  onOneServer,
   type ProjectFacts,
   type Question,
   type Requirements,
   RequirementsSchema,
   readArtifact,
+  readOptionalArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { appDetectOptions, runAnalyze } from "../analyze";
@@ -21,11 +23,12 @@ import { appFlag } from "../apps/choice";
 import { recordedAppDir } from "../apps/record";
 import type { PhaseDeps } from "../context";
 import { readDeclared, withDeclaredFacts } from "../declared";
+import { noWebCheckOf } from "../design/plan";
 import { serverlessTargetsFor } from "../design/serverless";
 import { defaultBranchOf, remoteEnvironmentBranches } from "../environments/branches";
 import { setupNote } from "../environments/setup";
 import { HOSTING_TOKEN_VAR, hostingReach, SFTP_KEY_VAR } from "../hosting/panels";
-import { PORTAINER_TOKEN_VAR, providerFromTokens } from "../providers";
+import { DEFAULT_CLOUD_PROVIDER, PORTAINER_TOKEN_VAR, providerFromTokens } from "../providers";
 import {
   gitClient,
   hidePortainerAddress,
@@ -83,6 +86,7 @@ import {
   buildQuestions,
   describesRoot,
   type InterviewAnswers,
+  type InterviewContext,
   signingPublicLog,
 } from "./questions";
 
@@ -391,26 +395,30 @@ export async function runInterview(
     await ensureStateDir(paths);
     reporter.step("Collecting your deployment requirements");
     const recorded = await recordedAppDir(paths);
-    const facts = withDeclaredFacts(
-      await loadFacts(deps, recorded),
-      await readDeclared(paths.files),
+    const rawFacts = await loadFacts(deps, recorded);
+    const declared = await readDeclared(paths.files);
+    const facts = withDeclaredFacts(rawFacts, declared);
+    const previousPlan = await readOptionalArtifact("plan", paths.files.plan).catch(
+      () => undefined,
     );
+    const noWeb = noWebCheckOf({ declared, previous: previousPlan, facts: rawFacts }) !== undefined;
+    const explicitWeb =
+      !noWeb && (declared?.app?.port !== undefined || declared?.app?.healthPath !== undefined);
     const previous = await loadPrevious(deps);
     const appCandidates = await appCandidatesFor(deps, facts);
     const inferredProvider = providerFromTokens(deps.env);
     // Offered where they fit the app, as design will check them.
-    const serverless = await serverlessTargetsFor(
-      paths.root,
-      facts,
-      previous?.keepExternalServices ?? {},
-    );
-    const context = {
+    const serverless = noWeb
+      ? []
+      : await serverlessTargetsFor(paths.root, facts, previous?.keepExternalServices ?? {}, noWeb);
+    const context: InterviewContext = {
       ...(inferredProvider !== undefined ? { inferredProvider } : {}),
-      ...(hostingReach(deps.env) !== undefined ? { hosting: true } : {}),
+      ...(!noWeb && hostingReach(deps.env) !== undefined ? { hosting: true } : {}),
       ...(options.repositoryPrivate !== undefined
         ? { repositoryPrivate: options.repositoryPrivate }
         : {}),
       ...(serverless.length > 0 ? { serverless } : {}),
+      ...(noWeb ? { noWeb: true } : explicitWeb ? { noWeb: false } : {}),
     };
     const questions = buildQuestions(facts, previous, appCandidates, context);
     if (previous !== undefined) reporter.info("Your previous answers are pre-filled.");
@@ -431,6 +439,19 @@ export async function runInterview(
     const hostingSplit = splitFollowUps(portainerSplit.rest, "hosting", HOSTING_FIELDS);
     let componentSplit = splitComponentAnswers(hostingSplit.rest, facts);
     const answered = componentSplit.rest;
+    const previousForParse: Requirements | undefined =
+      previous !== undefined && noWeb
+        ? (() => {
+            const { domain: _domain, ...rest } = previous;
+            return {
+              ...rest,
+              dnsProvider: "none" as const,
+              ...(onOneServer(previous.provider)
+                ? {}
+                : { provider: inferredProvider ?? DEFAULT_CLOUD_PROVIDER }),
+            };
+          })()
+        : previous;
     const parse = (more: InterviewAnswers, noBudget: boolean): Requirements => {
       const parsed = answersToRequirements(
         { ...answered, ...more },
@@ -439,7 +460,7 @@ export async function runInterview(
           facts,
           appCandidates,
           ...context,
-          ...(previous !== undefined ? { previous } : {}),
+          ...(previousForParse !== undefined ? { previous: previousForParse } : {}),
           noBudget,
         },
       );
@@ -492,9 +513,10 @@ export async function runInterview(
           : {}),
         // Without a domain on Cloudflare the site can only be served with DNS only.
         cloudflareDomain:
-          requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined,
+          !noWeb && requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined,
         // Served through the tunnel or the proxy it must fit Cloudflare's free certificate.
-        ...(requirements.domain !== undefined ? { domain: requirements.domain } : {}),
+        ...(!noWeb && requirements.domain !== undefined ? { domain: requirements.domain } : {}),
+        ...(noWeb ? { noWeb: true } : {}),
         root: paths.root,
         env: deps.env,
       };

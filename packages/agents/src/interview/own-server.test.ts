@@ -934,4 +934,22 @@ describe("a server at home", () => {
       serve: "proxy",
     });
   });
+
+  it("omits server.serve for an app without a web process and defaults serve to dns-only (068 T6807)", () => {
+    const questions = buildServerQuestions({ noWeb: true });
+    expect(questions.map((q) => q.id)).not.toContain("server.serve");
+    expect(questions.map((q) => q.id)).toEqual([
+      "server.host",
+      "server.home",
+      "server.port",
+      "server.user",
+      "server.key",
+      "server.reachable",
+    ]);
+    const answered = answersToOwnServer(
+      split({ host: IPV4, user: "root", key: "agent", home: "no", reachable: "yes" }),
+      { noWeb: true },
+    );
+    expect(answered).toMatchObject({ host: IPV4, reachable: true, serve: "dns-only" });
+  });
 });

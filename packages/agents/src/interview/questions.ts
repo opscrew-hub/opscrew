@@ -3,6 +3,7 @@ import { listText } from "@opscrew/core";
 import {
   type DeployProvider,
   isServerlessProvider,
+  onOneServer,
   type ProjectFacts,
   type Question,
   type QuestionId,
@@ -14,6 +15,7 @@ import {
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { frameworkName } from "../analyze/summary";
 import { hostedKinds } from "../design/components";
+import { NO_WEB_TARGET_REASON } from "../design/plan";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
 import { withDefault } from "./follow-ups";
 
@@ -62,6 +64,12 @@ export interface InterviewContext {
    * offered by the provider question.
    */
   managedProviders?: readonly ManagedCloudProviderId[];
+  /**
+   * True when the app has no web process (`opscrew/declared.yaml` sets `app.healthCheck`, or
+   * detection says `appKind: "worker"`): skips `domain` and `dnsProvider`, restricts targets to
+   * FR-6803's supported servers, and notes why the other targets don't fit.
+   */
+  noWeb?: boolean;
 }
 
 /** The provider question's hints for the server-less targets. */
@@ -91,9 +99,12 @@ export function defaultProvider(
   context: InterviewContext = {},
 ): DeployProvider {
   const before = previous?.provider;
-  const offered = isServerlessProvider(before)
-    ? (context.serverless ?? []).includes(before)
-    : before !== "hosting" || context.hosting === true;
+  const offered =
+    context.noWeb === true
+      ? before !== undefined && onOneServer(before)
+      : isServerlessProvider(before)
+        ? (context.serverless ?? []).includes(before)
+        : before !== "hosting" || context.hosting === true;
   return (offered ? before : undefined) ?? context.inferredProvider ?? DEFAULT_CLOUD_PROVIDER;
 }
 
@@ -151,6 +162,8 @@ export function buildQuestions(
   appCandidates: readonly string[] = [],
   context: InterviewContext = {},
 ): Question[] {
+  const noWeb = context.noWeb ?? facts.appKind === "worker";
+  const providerContext: InterviewContext = noWeb ? { ...context, noWeb: true } : context;
   const questions: Question[] = [];
   if (describesRoot(facts) && appCandidates.length > 1) {
     const previousApp = previous?.appDir;
@@ -196,6 +209,11 @@ export function buildQuestions(
     {
       id: "provider",
       prompt: "Where should OpsCrew run your app?",
+      ...(noWeb
+        ? {
+            help: `Other targets (Portainer, this computer, hosting accounts, server-less and managed clouds) are not offered: ${NO_WEB_TARGET_REASON}.`,
+          }
+        : {}),
       kind: "single-select",
       options: [
         ...CLOUD_PROVIDERS.map(({ id, texts }) => ({
@@ -203,7 +221,7 @@ export function buildQuestions(
           label: texts.interview.label,
           hint: texts.interview.hint,
         })),
-        ...(context.managedProviders?.includes("aws") === true
+        ...(!noWeb && context.managedProviders?.includes("aws") === true
           ? [
               {
                 value: "aws",
@@ -212,7 +230,7 @@ export function buildQuestions(
               },
             ]
           : []),
-        ...(context.managedProviders?.includes("azure") === true
+        ...(!noWeb && context.managedProviders?.includes("azure") === true
           ? [
               {
                 value: "azure",
@@ -221,7 +239,7 @@ export function buildQuestions(
               },
             ]
           : []),
-        ...(context.managedProviders?.includes("gcp") === true
+        ...(!noWeb && context.managedProviders?.includes("gcp") === true
           ? [
               {
                 value: "gcp",
@@ -230,7 +248,7 @@ export function buildQuestions(
               },
             ]
           : []),
-        ...(context.serverless ?? []).map((id) => ({
+        ...(noWeb ? [] : (context.serverless ?? [])).map((id) => ({
           value: id,
           label: providerProfile(id).displayName,
           hint: SERVERLESS_HINTS[id],
@@ -238,29 +256,35 @@ export function buildQuestions(
         {
           value: "own",
           label: "A server you already have",
-          hint: "an Ubuntu or Debian server you reach over SSH with a key, rented anywhere, also a computer at home; you already pay for it",
+          hint: noWeb
+            ? "a public Ubuntu or Debian server you reach over SSH with a key; you already pay for it"
+            : "an Ubuntu or Debian server you reach over SSH with a key, rented anywhere, also a computer at home; you already pay for it",
         },
-        {
-          value: "portainer",
-          label: "My existing Portainer",
-          hint: "a Portainer you already run, for example on a NAS or a home server; OpsCrew deploys the app as a stack through Portainer's API and changes nothing else on the host",
-        },
-        ...(context.hosting === true
-          ? [
+        ...(noWeb
+          ? []
+          : [
               {
-                value: "hosting",
-                label: "A hosting account",
-                hint: "a shared hosting account you already pay for (cPanel, Plesk, DirectAdmin, or a host you reach over SFTP); OpsCrew sets the app up there and deploys each release to it, with no server to run",
+                value: "portainer",
+                label: "My existing Portainer",
+                hint: "a Portainer you already run, for example on a NAS or a home server; OpsCrew deploys the app as a stack through Portainer's API and changes nothing else on the host",
               },
-            ]
-          : []),
-        {
-          value: "localhost",
-          label: "This computer",
-          hint: "the app's production stack in this computer's Docker, at a .localhost address only this computer reaches; no server, domain or price",
-        },
+              ...(context.hosting === true
+                ? [
+                    {
+                      value: "hosting",
+                      label: "A hosting account",
+                      hint: "a shared hosting account you already pay for (cPanel, Plesk, DirectAdmin, or a host you reach over SFTP); OpsCrew sets the app up there and deploys each release to it, with no server to run",
+                    },
+                  ]
+                : []),
+              {
+                value: "localhost",
+                label: "This computer",
+                hint: "the app's production stack in this computer's Docker, at a .localhost address only this computer reaches; no server, domain or price",
+              },
+            ]),
       ],
-      default: defaultProvider(previous, context),
+      default: defaultProvider(previous, providerContext),
       required: true,
     },
     {
@@ -316,29 +340,31 @@ export function buildQuestions(
     });
   }
 
-  questions.push(
-    {
-      id: "domain",
-      prompt: "Which domain should the app use? Leave empty to decide later.",
-      help: "For example app.example.com. You can add one later.",
-      kind: "text",
-      ...withDefault(previous?.domain),
-      required: false,
-    },
-    {
-      id: "dnsProvider",
-      prompt: "Where is the domain's DNS managed?",
-      help: "Ignored when you leave the domain empty. With Cloudflare, OpsCrew can set up DNS for you.",
-      kind: "single-select",
-      options: [
-        { value: "cloudflare", label: "Cloudflare" },
-        { value: "other", label: "Another provider", hint: "you add the DNS record yourself" },
-        { value: "none", label: "No domain yet" },
-      ],
-      default: previous?.dnsProvider ?? "cloudflare",
-      required: false,
-    },
-  );
+  if (!noWeb) {
+    questions.push(
+      {
+        id: "domain",
+        prompt: "Which domain should the app use? Leave empty to decide later.",
+        help: "For example app.example.com. You can add one later.",
+        kind: "text",
+        ...withDefault(previous?.domain),
+        required: false,
+      },
+      {
+        id: "dnsProvider",
+        prompt: "Where is the domain's DNS managed?",
+        help: "Ignored when you leave the domain empty. With Cloudflare, OpsCrew can set up DNS for you.",
+        kind: "single-select",
+        options: [
+          { value: "cloudflare", label: "Cloudflare" },
+          { value: "other", label: "Another provider", hint: "you add the DNS record yourself" },
+          { value: "none", label: "No domain yet" },
+        ],
+        default: previous?.dnsProvider ?? "cloudflare",
+        required: false,
+      },
+    );
+  }
 
   const publicLog = signingPublicLog(context.repositoryPrivate);
   questions.push(
