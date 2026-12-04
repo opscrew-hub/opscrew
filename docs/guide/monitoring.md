@@ -294,9 +294,9 @@ plans of your next `npx opscrew provision`.
 - **Deploys and rollbacks** don't touch the stack or the agents; a deploy only refreshes the masking
   file.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md) can show monitoring's status (each server's last data,
+The [OpsCrew plugin](index.md#using-opscrew) can show monitoring's status (each server's last data,
 the disk and the retention) and turn it on or off, which writes the plan as the terminal does; then
 run `npx opscrew provision` in your terminal to apply it, each change approved by its hash. To open
 Grafana, run `npx opscrew addon open monitoring` in your terminal.

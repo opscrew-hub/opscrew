@@ -255,9 +255,9 @@ When the [scheduled check](alerts.md) is on, `status` also reads its state from 
 - **Logs Cloudflare didn't keep:** on Workers Free, Cloudflare keeps nothing past the allowance
   until the next day.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md) reads the same logs and figures through read-only tools
+The [OpsCrew plugin](index.md#using-opscrew) reads the same logs and figures through read-only tools
 when you ask "why is my app failing?" or "how much memory does it use?". It returns at most 500
 lines, masked as in the terminal, and never follows. For more lines or `--follow`, run
 `npx opscrew logs` in your terminal. It can also read a failed deploy's kept lines, and shows the

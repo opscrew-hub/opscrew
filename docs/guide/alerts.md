@@ -486,7 +486,7 @@ typed confirmation.
 - **Watch memory and CPU:** `npx opscrew status` shows them, and [Beszel](beszel.md) can alert on
   them.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md)'s status answer includes the check's state and its open
+The [OpsCrew plugin](index.md#using-opscrew)'s status answer includes the check's state and its open
 alerts.

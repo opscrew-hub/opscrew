@@ -212,8 +212,8 @@ first step.
 - **The delay is larger than you expected:** compare design's estimate with what `status`
   measures, and move the server to the app's server's location if they are far apart.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md) can show the app's servers and links with their measured
-delay, and what a placement would cost and how slow each query would get, before you change
+The [OpsCrew plugin](index.md#using-opscrew) can show the app's servers and links with their
+measured delay, and what a placement would cost and how slow each query would get, before you change
 anything.

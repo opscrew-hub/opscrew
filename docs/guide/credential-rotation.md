@@ -323,9 +323,9 @@ rotates it. Set another age in the plan with `credentials.maxAgeDays` (30 to 365
 `check.credentials: true` in the plan, the [scheduled check](alerts.md) also opens an issue for
 an old credential. The token-expiry warnings, 30 and 7 days before, stay as they are.
 
-## From Claude Code
+## From your AI app
 
-The `opscrew_credentials` tool of the [plugin](claude-code-plugin.md) lists what
+The `opscrew_credentials` tool of the [OpsCrew plugin](index.md#using-opscrew) lists what
 `npx opscrew rotate` lists and changes nothing. Rotating stays a command you run in your terminal.
 
 ## Known limits

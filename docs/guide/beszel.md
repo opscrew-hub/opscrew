@@ -185,9 +185,9 @@ turn it off, then on with the new one:
 - **Alert you when its own server is down:** use the [scheduled check](alerts.md).
 - **One Beszel per app on a shared server:** one per server, for the app that turned it on.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md) can show Beszel's status and turn it on or off. You
+The [OpsCrew plugin](index.md#using-opscrew) can show Beszel's status and turn it on or off. You
 approve each plan in a dialog. Turning it off there always keeps its history; deleting the history is
 done in a terminal with the typed app name (`npx opscrew addon disable beszel`). To open the dashboard, run `npx opscrew addon open beszel` in your
 terminal.
