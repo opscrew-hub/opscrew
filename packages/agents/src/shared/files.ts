@@ -114,31 +114,6 @@ export async function consumeApprovedArtifacts(
   return [...groups.entries()].map(([approvalId, artifacts]) => ({ approvalId, artifacts }));
 }
 
-/**
- * The approved `repo-write` artifacts from this run whose paths are in `paths`, grouped by the
- * `repo-write` approval id that covered them (in order); empty when none of `paths` came from an
- * approved write in this run.
- */
-export function approvedArtifactsFor(
-  approvals: ApprovalGate,
-  paths: readonly string[],
-): ApprovedWriteRecord[] {
-  const byPath = APPROVED_WRITES.get(approvals);
-  if (byPath === undefined || byPath.size === 0) return [];
-  const wanted = new Set(paths);
-  const groups = new Map<string, ApprovedArtifact[]>();
-  for (const entry of byPath.values()) {
-    if (!wanted.has(entry.artifact.path)) continue;
-    let list = groups.get(entry.approvalId);
-    if (list === undefined) {
-      list = [];
-      groups.set(entry.approvalId, list);
-    }
-    list.push({ ...entry.artifact });
-  }
-  return [...groups.entries()].map(([approvalId, artifacts]) => ({ approvalId, artifacts }));
-}
-
 /** The `ApprovedArtifact` entry for each file in `files`. */
 export function artifactsOf(files: readonly RenderedFile[]): ApprovedArtifact[] {
   return files.map((file) => ({

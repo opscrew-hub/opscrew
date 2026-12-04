@@ -28,7 +28,6 @@ import {
   renderCloudInit,
   renderStorage,
   rootMainFile,
-  sshHostname,
   tunnelMode,
   usesOriginMtls,
   usesSharedOriginHeader,
@@ -131,12 +130,14 @@ import {
   type NewServerRepair,
   networkReach,
   type PlanApproval,
+  prepareRenderedFile,
   readServerAddresses,
   readyNewServer,
   recordOwnServer,
   recordServerAddress,
   requireGitRepo,
   type ServerAddress,
+  sameRenderedCopy,
   serverAddress,
   serverInstallFile,
   serverlessDnsByProvision,
@@ -157,7 +158,7 @@ import { requireGitPlatformRemote } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { appMemoryMb, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
 import { runPhase } from "../shared/phase-status";
-import { serverRemote } from "../shared/server-address";
+import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
 import { keysFor, knownHostsName } from "../shared/wait";
@@ -231,6 +232,7 @@ import {
   homeProvisionLines,
   type OwnServerRun,
   ownConnectorFirst,
+  ownDeployHostTarget,
   ownDeployTarget,
   ownEngineEnv,
   ownTarget,
@@ -2115,25 +2117,40 @@ async function provisionFlow(
 
   // Pin the server's non-secret host and SSH known_hosts directly into bitbucket-pipelines.yml
   // before committing so no run-time pipeline variable can redirect a Bitbucket Cloud deploy.
-  // Only rewrite if this run wrote the workflow (never clobber a declined hand-edited copy) and
-  // the target wasn't already pinned to the same host and known_hosts before rendering.
+  // When the post-apply target differs from the pre-apply target (first run, replaced server, or
+  // rotated host key):
+  // - If this run already approved and wrote the workflow, rewrite it and update its remembered
+  //   approved artifact digest.
+  // - If step 4 saw no change because disk matched OpsCrew's pre-apply render, approve and write
+  //   the newly pinned copy through `approveAndWriteRenderedFiles` so the repin is never skipped.
+  // - Never overwrite a declined hand-edited copy.
   const bitbucketTargetChanged =
     pinnedTarget === undefined ||
     pinnedTarget.host !== secretsTarget.host ||
     pinnedTarget.knownHosts.trim() !== secretsTarget.knownHosts.trim();
-  if (
-    plan.cicd.provider === "bitbucket-pipelines" &&
-    bitbucketTargetChanged &&
-    writtenFiles.some((file) => file.path === plan.cicd.workflowPath)
-  ) {
+  if (plan.cicd.provider === "bitbucket-pipelines" && bitbucketTargetChanged) {
     const pinnedWorkflow = renderBitbucketPipeline(plan, {
       ...ctx,
       pinnedTarget: { host: secretsTarget.host, knownHosts: secretsTarget.knownHosts },
     });
-    const [writtenPinned] = await writeRenderedFiles(deps.paths.root, [pinnedWorkflow], {
-      version: deps.version,
-    });
-    if (writtenPinned !== undefined) updateApprovedArtifact(deps.approvals, writtenPinned);
+    if (writtenFiles.some((file) => file.path === plan.cicd.workflowPath)) {
+      const [writtenPinned] = await writeRenderedFiles(deps.paths.root, [pinnedWorkflow], {
+        version: deps.version,
+      });
+      if (writtenPinned !== undefined) updateApprovedArtifact(deps.approvals, writtenPinned);
+    } else {
+      const preApplyWorkflow = files.find((file) => file.path === plan.cicd.workflowPath);
+      const onDisk = await readTextIfExists(join(deps.paths.root, plan.cicd.workflowPath));
+      if (
+        onDisk !== undefined &&
+        preApplyWorkflow !== undefined &&
+        sameRenderedCopy(onDisk, prepareRenderedFile(preApplyWorkflow, onDisk, deps.version))
+      ) {
+        await approveAndWriteRenderedFiles(deps, deps.paths.root, [pinnedWorkflow], {
+          what: "the deploy workflow",
+        });
+      }
+    }
   }
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy
@@ -2966,37 +2983,18 @@ async function knownBitbucketTarget(
   if (input.sharedRun !== undefined) {
     return { host: input.sharedRun.reach.host, knownHosts: input.sharedRun.reach.knownHosts };
   }
-  if (input.ownRun !== undefined) {
-    const key = input.ownRun.session.hostKey;
-    if (input.ownRun.target.access === "public" && input.ownRun.target.home !== undefined) {
-      const { host } = input.ownRun.session.connection;
-      return {
-        host,
-        knownHosts: `${knownHostsName(host, input.ownRun.sshPort)} ${key.type} ${key.key}\n`,
-      };
-    }
-    if (input.ownRun.target.access === "tunnel") {
-      const host = sshHostname(plan);
-      return host === undefined
-        ? undefined
-        : { host, knownHosts: `${host} ${key.type} ${key.key}\n` };
-    }
-    if (input.ownRun.address !== undefined) {
-      const host = input.ownRun.address.ipv4;
-      return {
-        host,
-        knownHosts: `${knownHostsName(host, input.ownRun.sshPort)} ${key.type} ${key.key}\n`,
-      };
-    }
-    return undefined;
-  }
+  if (input.ownRun !== undefined) return ownDeployHostTarget(input.ownRun, plan);
   if (input.knownServer === undefined) return undefined;
   const knownHostsText = await readTextIfExists(deps.paths.files.knownHosts);
   if (knownHostsText === undefined) return undefined;
-  const host = input.knownServer.ipv4;
-  const keys = keysFor(knownHostsText, host);
+  const reach = await privateReach(deps, plan, APP_SERVER, { port: 22, own: false });
+  const host = reach?.host ?? input.knownServer.ipv4;
+  const name = knownHostsName(host, reach?.port ?? 22);
+  const pinnedForName = keysFor(knownHostsText, name);
+  const keys =
+    pinnedForName.length > 0 ? pinnedForName : keysFor(knownHostsText, input.knownServer.ipv4);
   if (keys.length === 0) return undefined;
-  return { host, knownHosts: `${keys.map((key) => `${host} ${key}`).join("\n")}\n` };
+  return { host, knownHosts: `${keys.map((key) => `${name} ${key}`).join("\n")}\n` };
 }
 
 /** The plans of leaving home a `--plan-only` run names for its approval command. */

@@ -243,7 +243,7 @@ describe("managed-cloud provider workflow pins (feature 061 T6106)", () => {
       const summary: PlanSummary = {
         engine: { name: "tofu", version: "1.9.0", binary: "/fake/tofu" },
         dir: join(project.root, plan.infra.dir),
-        planFile: "aws.tfplan",
+        planFile: join(project.root, plan.infra.dir, "aws.tfplan"),
         planHash,
         createdAt: "2026-12-04T00:00:00.000Z",
         changes: [],

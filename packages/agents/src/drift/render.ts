@@ -340,7 +340,7 @@ export function renderDriftReport(
     lines.push(
       edited.size > 0
         ? `OpsCrew regenerates these files: ${provision} asks per edited file with a diff before replacing it (\`--yes\` keeps hand-edited files), and updates other changed or missing files after approval. To keep an edit across regenerations, make the same change in ${file} instead.`
-        : `OpsCrew regenerates these files: ${provision} updates changed files and adds missing files after approval (and asks per edited file with a diff before replacing hand-edited files, while \`--yes\` keeps them). To keep an edit, make the same change in ${file} instead.`,
+        : `OpsCrew regenerates these files: ${provision} updates changed files and adds missing files after approval. To keep an edit, make the same change in ${file} instead.`,
       "",
     );
   }

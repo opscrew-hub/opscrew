@@ -2000,6 +2000,51 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
       );
       expect(rerunHandler.requests.filter((r) => r.kind === "repo-write")).toEqual([]);
       expect(await readFile(join(project.root, "bitbucket-pipelines.yml"), "utf8")).toBe(workspace);
+
+      // R1: when a subsequent apply replaces the server with a new IPv4 while bitbucket-pipelines.yml
+      // on disk still matches the pre-apply render (step 4 wrote nothing), post-apply repins it to
+      // the new DEPLOY_HOST and commits the updated workflow.
+      const replacedIpv4 = "203.0.113.99";
+      const replaceEngine = new FakeEngine({
+        outputs: {
+          ...engine.outputs,
+          server_ipv4: replacedIpv4,
+          url: `http://${replacedIpv4}`,
+        },
+      });
+      await runProvision(
+        await createTestPhaseDeps({
+          root: project.root,
+          env: {
+            ...process.env,
+            OPSCREW_HOME: join(project.root, ".home-opscrew"),
+            HCLOUD_TOKEN: hcloud,
+            BITBUCKET_TOKEN: bitbucketToken,
+            OPSCREW_APP_ENV_FILE: "production.env",
+          },
+          runner: projectRunner(),
+          approvalHandler: new ScriptedApprovalHandler(() => true),
+        }),
+        {
+          services: {
+            otherApps: { inspect: noOtherApps },
+            engine: async () => replaceEngine,
+            provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+            tcpConnect: async () => true,
+            remote: readyRemote,
+            sleep: async () => undefined,
+            sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+            gitPlatform: client,
+          },
+        },
+      );
+      const repinned = execFileSync(
+        "git",
+        ["-C", project.bare, "show", `${DEPLOY_SETUP_BRANCH}:bitbucket-pipelines.yml`],
+        { encoding: "utf8" },
+      );
+      expect(repinned).toContain(`DEPLOY_HOST='${replacedIpv4}'`);
+      expect(repinned).toContain(`${replacedIpv4} ssh-ed25519 `);
     },
   );
 });

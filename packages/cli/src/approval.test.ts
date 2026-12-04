@@ -116,6 +116,20 @@ describe("NonInteractiveApprovalHandler", () => {
       expect(decision.reason).not.toMatch(/--approve/);
     }
   });
+
+  it("refuses a hand-edited repo-write under --yes with a file-appropriate message", async () => {
+    const yes = new NonInteractiveApprovalHandler({ assumeYes: true, approver: "--yes", clock });
+    const decision = await yes.request({
+      kind: "repo-write",
+      title: "Replace .github/workflows/opscrew-deploy.yml (edited by hand)",
+      details: "diff",
+      confirmPhrase: ".github/workflows/opscrew-deploy.yml",
+    });
+    expect(decision.approved).toBe(false);
+    expect(decision.reason).toContain("modified or unrecognized repository file");
+    expect(decision.reason).toContain("--yes keeps your copy");
+    expect(decision.reason).not.toContain("deletes or replaces resources");
+  });
 });
 
 describe("NonInteractiveApprovalHandler with several --approve hashes (own servers)", () => {
