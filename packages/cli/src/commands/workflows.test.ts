@@ -1,0 +1,228 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { AffectedRevision } from "@opscrew/agents";
+import { testPlan } from "@opscrew/agents/testing";
+import { ACTIONS, stampMarker, TEMPLATE_REVISIONS } from "@opscrew/iac-templates";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it } from "vitest";
+import { withServices } from "../deps";
+import { main } from "../program";
+import { createTestContext } from "../test-context";
+
+const dirs: string[] = [];
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+const WORKFLOW_BODY = `name: Deploy
+on:
+  push:
+    branches: [main]
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ${ACTIONS.checkout}
+      - run: echo deploy
+`;
+
+async function writeProjectFile(root: string, rel: string, content: string) {
+  const full = join(root, rel);
+  await mkdir(dirname(full), { recursive: true });
+  await writeFile(full, content, "utf8");
+}
+
+async function createFixtureRepo() {
+  const cwd = await mkdtemp(join(tmpdir(), "opscrew-cli-workflows-"));
+  dirs.push(cwd);
+  const prod = testPlan({ deployed: true });
+  await writeArtifact("plan", join(cwd, "opscrew", "plan.yaml"), prod);
+  const staging = DeployPlanSchema.parse({
+    ...prod,
+    app: { ...prod.app, name: "shop-staging" },
+    environment: { name: "staging", deploySource: { from: "main" }, runner: "github" },
+    infra: { ...prod.infra, dir: "opscrew/infra/staging" },
+    cicd: { ...prod.cicd, workflowPath: ".github/workflows/opscrew-deploy-staging.yml" },
+  });
+  await writeArtifact(
+    "plan",
+    join(cwd, "opscrew", "environments", "staging", "plan.yaml"),
+    staging,
+  );
+
+  // 1. Recognized prod workflow at revision 1.
+  const prodWf = stampMarker(
+    {
+      path: prod.cicd.workflowPath,
+      content: WORKFLOW_BODY,
+      template: { id: "gha-deploy", revision: TEMPLATE_REVISIONS["gha-deploy"] },
+    },
+    "0.2.14",
+  ).content;
+  await writeProjectFile(cwd, prod.cicd.workflowPath, prodWf);
+
+  // 2. Unknown (legacy unmarked) staging workflow.
+  await writeProjectFile(cwd, staging.cicd.workflowPath, WORKFLOW_BODY);
+
+  // 3. Edited check workflow at revision 1.
+  const checkPath = ".github/workflows/opscrew-check.yml";
+  const checkWf = stampMarker(
+    {
+      path: checkPath,
+      content: "name: Check\non: workflow_dispatch\n",
+      template: { id: "gha-check", revision: TEMPLATE_REVISIONS["gha-check"] },
+    },
+    "0.2.14",
+  ).content;
+  await writeProjectFile(cwd, checkPath, `${checkWf}# hand-edited\n`);
+
+  // 4. Newer preview workflow from future CLI.
+  const previewPath = ".github/workflows/opscrew-preview.yml";
+  const previewWf = stampMarker(
+    {
+      path: previewPath,
+      content: "name: Preview\non: pull_request\n",
+      template: { id: "gha-preview", revision: TEMPLATE_REVISIONS["gha-preview"] },
+    },
+    "9.0.0",
+  ).content;
+  await writeProjectFile(cwd, previewPath, previewWf);
+
+  return { cwd, prod, staging, checkPath, previewPath };
+}
+
+describe("opscrew workflows check (T6108 / FR-6106)", () => {
+  it("prints a table with path, state, template@revision, and generator offline (exit 0)", async () => {
+    const { cwd } = await createFixtureRepo();
+    const ctx = withServices(createTestContext({ cwd, version: "0.2.14" }), {
+      fetch: async () => {
+        throw new Error("workflows check must stay offline");
+      },
+    });
+    const code = await main(["node", "opscrew", "workflows", "check"], ctx);
+    expect(code).toBe(0);
+    expect(ctx.output).toContain("Path");
+    expect(ctx.output).toContain("State");
+    expect(ctx.output).toContain("Template");
+    expect(ctx.output).toContain("Generator");
+    expect(ctx.output).toMatch(
+      /\.github\/workflows\/opscrew-deploy\.yml\s+recognized\s+gha-deploy@1\s+0\.2\.14/,
+    );
+    expect(ctx.output).toMatch(
+      /\.github\/workflows\/opscrew-check\.yml\s+edited\s+gha-check@1\s+0\.2\.14/,
+    );
+    expect(ctx.output).toMatch(
+      /\.github\/workflows\/opscrew-deploy-staging\.yml\s+unknown\s+-\s+-/,
+    );
+    expect(ctx.output).toMatch(
+      /\.github\/workflows\/opscrew-preview\.yml\s+newer\s+gha-preview@1\s+9\.0\.0/,
+    );
+  });
+
+  it("flags affected revisions with fixed release + provision repair, exits 1, supports --json, and passes after re-render", async () => {
+    const { cwd, prod, checkPath } = await createFixtureRepo();
+    const advisories: AffectedRevision[] = [
+      {
+        id: "GHSA-0000-0000-0001",
+        template: "gha-deploy",
+        revisions: [1],
+        fixedIn: "0.2.15",
+        summary: "Deploy workflow needed tighter permissions.",
+      },
+      {
+        id: "GHSA-0000-0000-0002",
+        template: "gha-check",
+        revisions: [1],
+        fixedIn: "0.2.15",
+        summary: "Check workflow needed quoting fix.",
+      },
+    ];
+
+    // 1. Human table output flags both recognized and edited affected files and exits 1.
+    const tableCtx = withServices(createTestContext({ cwd, version: "0.2.15" }), {
+      workflowsAffected: advisories,
+    });
+    expect(await main(["node", "opscrew", "workflows", "check"], tableCtx)).toBe(1);
+    expect(tableCtx.output).toContain("recognized (affected)");
+    expect(tableCtx.output).toContain("edited (affected)");
+    expect(tableCtx.output).toContain("GHSA-0000-0000-0001");
+    expect(tableCtx.output).toContain("GHSA-0000-0000-0002");
+    expect(tableCtx.output).toContain("run `npx opscrew provision` with OpsCrew 0.2.15 or later");
+
+    // 2. --json prints structured JSON and also exits 1 while affected.
+    const jsonCtx = withServices(createTestContext({ cwd, version: "0.2.15" }), {
+      workflowsAffected: advisories,
+    });
+    expect(await main(["node", "opscrew", "workflows", "check", "--json"], jsonCtx)).toBe(1);
+    const parsed = JSON.parse(jsonCtx.output) as {
+      ok: boolean;
+      affectedCount: number;
+      files: { path: string; state: string; affected: boolean }[];
+    };
+    expect(parsed.ok).toBe(false);
+    expect(parsed.affectedCount).toBe(2);
+    expect(parsed.files.find((f) => f.path === prod.cicd.workflowPath)?.affected).toBe(true);
+    expect(parsed.files.find((f) => f.path === checkPath)?.affected).toBe(true);
+
+    // 3. Re-render both affected files at revision 2 (as provision with 0.2.15 does) -> exits 0!
+    await writeProjectFile(
+      cwd,
+      prod.cicd.workflowPath,
+      stampMarker(
+        {
+          path: prod.cicd.workflowPath,
+          content: WORKFLOW_BODY,
+          template: { id: "gha-deploy", revision: 2 },
+        },
+        "0.2.15",
+      ).content,
+    );
+    await writeProjectFile(
+      cwd,
+      checkPath,
+      stampMarker(
+        {
+          path: checkPath,
+          content: "name: Check\non: workflow_dispatch\n",
+          template: { id: "gha-check", revision: 2 },
+        },
+        "0.2.15",
+      ).content,
+    );
+
+    const fixedCtx = withServices(createTestContext({ cwd, version: "0.2.15" }), {
+      workflowsAffected: advisories,
+    });
+    expect(await main(["node", "opscrew", "workflows", "check", "--json"], fixedCtx)).toBe(0);
+    const fixedJson = JSON.parse(fixedCtx.output) as { ok: boolean; affectedCount: number };
+    expect(fixedJson.ok).toBe(true);
+    expect(fixedJson.affectedCount).toBe(0);
+  });
+
+  it("resolves the project root when invoked from a nested subfolder", async () => {
+    const { cwd } = await createFixtureRepo();
+    const nested = join(cwd, "apps", "web", "src");
+    await mkdir(nested, { recursive: true });
+
+    const ctx = createTestContext({ cwd: nested, version: "0.2.14" });
+    const code = await main(["node", "opscrew", "workflows", "check"], ctx);
+    expect(code).toBe(0);
+    expect(ctx.output).toContain(".github/workflows/opscrew-deploy.yml");
+    expect(ctx.output).toContain(".github/workflows/opscrew-check.yml");
+  });
+
+  it("prints a note naming an unreadable plan.yaml instead of silently ignoring it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-cli-wf-broken-"));
+    dirs.push(root);
+    await writeProjectFile(root, "opscrew/plan.yaml", "schemaVersion: invalid\n");
+
+    const ctx = createTestContext({ cwd: root, version: "0.2.15" });
+    const code = await main(["node", "opscrew", "workflows", "check"], ctx);
+    expect(code).toBe(0);
+    expect(ctx.output).toContain("Note:");
+    expect(ctx.output).toContain("opscrew/plan.yaml");
+  });
+});

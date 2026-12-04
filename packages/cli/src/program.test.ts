@@ -70,10 +70,11 @@ describe("opscrew program", () => {
       "providers",
       "bug-report",
       "canary",
+      "workflows",
     ]) {
       expect(ctx.output).toMatch(new RegExp(`^\\s+${name}\\b`, "m"));
     }
-    expect(ALL_COMMANDS).toHaveLength(39);
+    expect(ALL_COMMANDS).toHaveLength(40);
   });
 
   it("exits 2 for an unknown command", async () => {
