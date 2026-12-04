@@ -25,12 +25,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { type AwsTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
-import {
-  type ManagedPlan,
-  managedPlan,
-  markManagedPlanApplied,
-  saveManagedPlan,
-} from "../provision/managed-plan";
+import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type ManagedDnsRecord,
@@ -333,7 +328,7 @@ export async function runAwsProvision(
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
   await options.engine.init(infraDir, { env: deps.env });
-  const planned: ManagedPlan = await managedPlan(deps, {
+  const planned = await managedPlan(deps, {
     cloud: "aws",
     engine: options.engine,
     dir: infraDir,

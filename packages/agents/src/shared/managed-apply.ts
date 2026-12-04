@@ -47,6 +47,16 @@ export async function requireManagedApplySucceeded(
   });
   if (result.ok) return;
 
+  // The engine refuses a saved plan when the state changed after it was made (another apply ran in
+  // between), before it changes anything: a fresh plan is needed, not a check of the console.
+  if (operation === "provision" && /Saved plan is stale/.test(result.log)) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The saved plan is out of date: the infrastructure changed after it was made. Nothing was changed.",
+      { hint: "Run `opscrew provision --plan-only` again and approve the new hash." },
+    );
+  }
+
   const log = lastLines(deps.redactor.redact(result.log));
   if (operation === "destroy") {
     const head = `Destroying the ${provider} deployment ${appName} failed part-way. Some of its resources may already be deleted while others remain and are still billed.`;

@@ -1938,4 +1938,45 @@ describe("a script approves an AWS plan by the hash --plan-only printed (#86)", 
     ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
     expect(terraform.applyCalls).toBe(0);
   });
+
+  it("plans afresh when the hash names another cloud's saved plan", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    // That plan, kept as a Google Cloud run keeps its own.
+    const gcp = first.planSummary.planFile.replace(/\.aws\.tfplan$/, ".gcp.tfplan");
+    await writeFile(gcp, await readFile(first.planSummary.planFile));
+    await writeFile(`${gcp}.json`, await readFile(`${first.planSummary.planFile}.json`));
+    await rm(first.planSummary.planFile);
+    await rm(`${first.planSummary.planFile}.json`);
+
+    const again = await run(deps, plan, engine, {
+      planOnly: true,
+      approveHashes: [first.planSummary.planHash],
+    });
+    expect(engine.plan).toHaveBeenCalledTimes(2);
+    expect(again.planSummary.planFile.endsWith(".aws.tfplan")).toBe(true);
+    expect(again.planSummary.planHash).not.toBe(first.planSummary.planHash);
+  });
+
+  it("says a stale saved plan changed nothing, instead of a failure part-way", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    engine.apply = vi.fn(async () => ({
+      ok: false,
+      outputs: {},
+      log: "╷\n│ Error: Saved plan is stale\n│\n│ The given plan file can no longer be applied because the state was changed by another operation after the plan was created.\n╵",
+    }));
+
+    const error = await run(deps, plan, engine, {
+      approveHashes: [first.planSummary.planHash],
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+      message:
+        "The saved plan is out of date: the infrastructure changed after it was made. Nothing was changed.",
+      hint: "Run `opscrew provision --plan-only` again and approve the new hash.",
+    });
+  });
 });

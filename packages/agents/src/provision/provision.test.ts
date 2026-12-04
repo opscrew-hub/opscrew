@@ -1069,6 +1069,29 @@ describe.skipIf(!findExecutable("git"))("runProvision", () => {
     expect(engine.applied).toEqual([]);
   });
 
+  it("never applies a managed cloud's saved plan in a server's root", async () => {
+    let approved = "";
+    const { deps, engine, services } = await setup({
+      answer: (request) => request.kind !== "iac-apply" || request.planHash === approved,
+    });
+    const planned = await runProvision(deps, { services, planOnly: true });
+    approved = planned.planHash as string;
+    // That plan, kept as an AWS run keeps its own (the target was redesigned since).
+    const saved = await findSavedPlan(deps.paths.files.plansDir, approved);
+    const aws = join(deps.paths.files.plansDir, "2026-11-08T10-00-00-000Z.aws.tfplan");
+    await writeFile(aws, await readFile(saved?.planFile as string));
+    await writeFile(`${aws}.json`, await readFile(`${saved?.planFile}.json`));
+    await rm(saved?.planFile as string);
+    await rm(`${saved?.planFile}.json`);
+
+    const error = await runProvision(deps, { services, approveHashes: [approved] }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(engine.calls.filter((call) => call === "plan")).toHaveLength(2);
+    expect(engine.applied).toEqual([]);
+  });
+
   it("stops before doing anything while a move to another provider is in progress", async () => {
     const { deps, engine, handler, services, github, root } = await setup({ plan: movingPlan() });
     const before = await readFile(join(root, "opscrew", "plan.yaml"), "utf8");

@@ -25,12 +25,7 @@ import { normalizeHostName, OpsCrewError } from "@opscrew/core";
 import { type AzureTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
-import {
-  type ManagedPlan,
-  managedPlan,
-  markManagedPlanApplied,
-  saveManagedPlan,
-} from "../provision/managed-plan";
+import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   appRecord,
@@ -266,7 +261,7 @@ export async function runAzureProvision(
     await options.engine.init(infraDir, { env: deps.env });
     // A plan applied earlier in this run (the round before the domain's binding) is marked
     // applied, so this round plans afresh.
-    const planned: ManagedPlan = await managedPlan(deps, {
+    const planned = await managedPlan(deps, {
       cloud: "azure",
       engine: options.engine,
       dir: infraDir,

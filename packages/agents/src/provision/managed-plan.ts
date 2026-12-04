@@ -20,10 +20,15 @@ import type { SavedPlan } from "./types";
 /** The managed clouds whose plans are saved, by the prefix their plan files carry. */
 export type ManagedPlanCloud = "aws" | "azure" | "gcp";
 
-/** A managed cloud's saved plan files end with this, so its hashes never name another root's plan. */
-export function managedPlanSuffix(cloud: ManagedPlanCloud): string {
-  return `.${cloud}.tfplan`;
-}
+/**
+ * The ending of each managed cloud's saved plan files, so a hash never names another root's plan:
+ * neither another cloud's nor, on a server or serverless target, a managed cloud's.
+ */
+export const MANAGED_PLAN_SUFFIXES: Readonly<Record<ManagedPlanCloud, string>> = {
+  aws: ".aws.tfplan",
+  azure: ".azure.tfplan",
+  gcp: ".gcp.tfplan",
+};
 
 export interface ManagedPlanOptions {
   readonly cloud: ManagedPlanCloud;
@@ -32,8 +37,6 @@ export interface ManagedPlanOptions {
   readonly dir: string;
   /** Every hash given with `--approve`. */
   readonly approveHashes?: readonly string[];
-  /** The command a hint names, for example `opscrew provision`. */
-  readonly command?: string;
 }
 
 /** The plan to approve and apply, and the saved plan it came from when a hash named one. */
@@ -52,8 +55,8 @@ export async function managedPlan(
   deps: PhaseDeps,
   options: ManagedPlanOptions,
 ): Promise<ManagedPlan> {
-  const command = options.command ?? "opscrew provision";
-  const suffix = managedPlanSuffix(options.cloud);
+  const command = "opscrew provision";
+  const suffix = MANAGED_PLAN_SUFFIXES[options.cloud];
   for (const hash of options.approveHashes ?? []) {
     const saved = await findSavedPlan(deps.paths.files.plansDir, hash, {
       hint: `Run \`${command} --plan-only\` again, review the plan and approve the new hash.`,

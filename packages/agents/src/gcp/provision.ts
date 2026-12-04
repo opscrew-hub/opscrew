@@ -20,12 +20,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
-import {
-  type ManagedPlan,
-  managedPlan,
-  markManagedPlanApplied,
-  saveManagedPlan,
-} from "../provision/managed-plan";
+import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type ManagedDnsRecord,
@@ -220,7 +215,7 @@ export async function runGcpProvision(
 
   deps.reporter.step("Running OpenTofu init and plan for Google Cloud");
   await options.engine.init(infraDir, { env: deps.env });
-  const planned: ManagedPlan = await managedPlan(deps, {
+  const planned = await managedPlan(deps, {
     cloud: "gcp",
     engine: options.engine,
     dir: infraDir,
