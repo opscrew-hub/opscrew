@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type {
   ApprovalRequest,
@@ -224,15 +225,10 @@ export interface PinnedHostKey {
  * after explicit confirmation.
  */
 export async function pinHostKey(options: PinHostKeyOptions): Promise<PinnedHostKey> {
-  const scan = await options.runner.run(
-    "ssh-keyscan",
-    ["-T", "10", "-t", "ed25519", options.host],
-    {
-      timeoutMs: 30_000,
-    },
-  );
-  const lines = parseKeyscan(scan.stdout);
+  const scan = await readHostKeys(options.runner, { host: options.host, types: ["ed25519"] });
+  const lines = scan.keys.map(({ type, key }) => `${options.host} ${type} ${key}`);
   if (lines.length === 0) {
+    if (scan.keyExchangeFailed) throw keyExchangeError(options.host);
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `Could not read the SSH host key of ${options.host}.`,
@@ -496,37 +492,46 @@ async function pinInstalledServer(
   return { knownHostsLines, changed: true, created: false };
 }
 
-/** The provider's definition when its servers take the first boot as a startup script (Kamatera). */
-function startupScriptProvider(profile: ReadyProfile) {
-  const provider = isCloudProvider(profile.id) ? cloudProvider(profile.id) : undefined;
-  return provider?.terraform.firstBoot === "script" ? provider : undefined;
+/** The provider's definition, for a cloud provider. */
+function cloudDefinition(profile: ReadyProfile) {
+  return isCloudProvider(profile.id) ? cloudProvider(profile.id) : undefined;
 }
 
 /**
  * True where the server's firewall is its own, set up by its first boot (`firewallCheck`
- * `server`, Kamatera). Such a server that never opens SSH may have powered itself off because that
- * firewall failed, and a restart might bring it up without one, so OpsCrew never restarts it.
+ * `server`: Kamatera's startup script, UpCloud's boothook). Such a server that never opens SSH may
+ * have powered itself off because that firewall failed, and a restart might bring it up without
+ * one, so OpsCrew never restarts it.
  */
 function ownFirewall(profile: ReadyProfile): boolean {
-  return startupScriptProvider(profile)?.texts.secops.firewallCheck === "server";
+  return cloudDefinition(profile)?.texts.secops.firewallCheck === "server";
 }
 
 /**
  * What to check about a new server that doesn't answer, then `again`: the server in the provider's
  * console, or, where the first boot runs as its startup script (`firstBoot` `script`, Kamatera),
- * that script's log there, saying that it powers the server off when it can't set up the server's
- * own firewall (`firewallCheck` `server`).
+ * the first boot's log there. Where the server sets up its own firewall (`firewallCheck` `server`),
+ * it says that the server powers itself off when it can't; with a cloud-init first boot (UpCloud),
+ * whose server has no password to log in to the console with, the log is read over SSH once the
+ * server answers.
  */
 function consoleHint(profile: ReadyProfile, again: string): string {
   const noun = profile.serverNoun;
   const where = providerConsole(profile);
-  const provider = startupScriptProvider(profile);
-  if (provider === undefined) return `Check the ${noun} in the ${where}, then ${again}`;
-  const off =
-    provider.texts.secops.firewallCheck === "server"
-      ? ", which powers it off rather than leave it reachable without its own firewall"
-      : "";
-  return `The ${noun} runs OpsCrew's first boot as its startup script${off}. Read its log, ${FIRST_BOOT_LOG}, from the ${noun}'s console in the ${where}, then ${again}`;
+  const provider = cloudDefinition(profile);
+  const script = provider?.terraform.firstBoot === "script";
+  const own = ownFirewall(profile);
+  if (!script && !own) return `Check the ${noun} in the ${where}, then ${again}`;
+  const runs = script
+    ? "runs OpsCrew's first boot as its startup script"
+    : "sets up its own firewall first at its first boot";
+  const off = own
+    ? ", which powers it off rather than leave it reachable without its own firewall"
+    : "";
+  if (!script) {
+    return `The ${noun} ${runs}${off}. Check in the ${where} whether it is off; once it answers SSH, read that step's log, ${FIRST_BOOT_LOG}, over SSH, then ${again}`;
+  }
+  return `The ${noun} ${runs}${off}. Read its log, ${FIRST_BOOT_LOG}, from the ${noun}'s console in the ${where}, then ${again}`;
 }
 
 /** Why the setup did not finish, with the steps cloud-init named as failed. */
@@ -673,8 +678,9 @@ export async function readyNewServer(
     }
     if (outcome === "unreachable") {
       // Without the deploy user's login nothing shows what the server holds: no install. A first
-      // boot run as a startup script has its log in the console instead.
-      const script = startupScriptProvider(profile) !== undefined;
+      // boot run as a startup script has its log in the console instead; a cloud-init one, own
+      // firewall or not, is read over SSH (its SSH answered, so a firewall step is done).
+      const script = cloudDefinition(profile)?.terraform.firstBoot === "script";
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `${subject} did not let the deploy user in to check its first-boot setup within ${durationText(CLOUD_INIT_WAIT_MS)}.`,
@@ -784,9 +790,21 @@ function keyRank(type: string): number {
   return 3;
 }
 
+/** What {@link scanHostKeys} read. */
+export interface HostKeyScan {
+  /** Ed25519 first; empty when no key could be read. */
+  keys: ScannedHostKey[];
+  /**
+   * The server answered, but this computer's `ssh-keyscan` could not run the key exchange it asked
+   * for, and `ssh` read no key either: the keys are empty although the server is reachable.
+   */
+  keyExchangeFailed: boolean;
+}
+
 /**
  * The host keys the server at `host:port` presents (`ssh-keyscan`), Ed25519 first, each with its
- * SHA-256 fingerprint. Empty when the server did not answer. `ssh-keyscan` alone cannot tell a
+ * SHA-256 fingerprint. No keys when the server did not answer, or when this computer's SSH client
+ * could not agree a key exchange with it (`keyExchangeFailed`). `ssh-keyscan` alone cannot tell a
  * real server from a man in the middle: a caller pins a key only after the user confirmed its
  * fingerprint (or named it with `--host-key`).
  */
@@ -794,22 +812,126 @@ export async function scanHostKeys(options: {
   host: string;
   port?: number;
   runner: CommandRunner;
-}): Promise<ScannedHostKey[]> {
-  const scan = await options.runner.run(
+}): Promise<HostKeyScan> {
+  const scan = await readHostKeys(options.runner, {
+    host: options.host,
+    port: options.port ?? 22,
+    types: ["ed25519", "ecdsa", "rsa"],
+  });
+  const keys = scan.keys.map((key) => ({ ...key, fingerprint: hostKeyFingerprint(key.key) }));
+  return {
+    keys: keys.sort((a, b) => keyRank(a.type) - keyRank(b.type)),
+    keyExchangeFailed: scan.keyExchangeFailed,
+  };
+}
+
+/** A host key type `ssh-keyscan -t` asks for, and the `HostKeyAlgorithms` that ask `ssh` for it. */
+const HOST_KEY_ALGORITHMS = {
+  ed25519: "ssh-ed25519",
+  ecdsa: "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521",
+  rsa: "rsa-sha2-512,rsa-sha2-256,ssh-rsa",
+} as const;
+type HostKeyType = keyof typeof HOST_KEY_ALGORITHMS;
+
+/**
+ * What an `ssh-keyscan` prints when it offers a key exchange it cannot run: Windows' built-in
+ * OpenSSH 9.5 against a server that lists `sntrup761x25519-sha512@openssh.com` first.
+ */
+const UNSUPPORTED_KEX = /unsupported KEX method/i;
+
+/**
+ * The `type key` pairs of the host keys of `types` that the server at `host` presents, each key
+ * once: read with `ssh-keyscan` (on `port` when given) and, when that fails on a key exchange it
+ * cannot run, with `ssh` itself ({@link sshHostKeys}).
+ */
+async function readHostKeys(
+  runner: CommandRunner,
+  input: { host: string; port?: number; types: readonly HostKeyType[] },
+): Promise<{ keys: { type: string; key: string }[]; keyExchangeFailed: boolean }> {
+  const { host, port, types } = input;
+  const scan = await runner.run(
     "ssh-keyscan",
-    ["-T", "10", "-p", String(options.port ?? 22), "-t", "ed25519,ecdsa,rsa", options.host],
+    ["-T", "10", ...(port === undefined ? [] : ["-p", String(port)]), "-t", types.join(","), host],
     { timeoutMs: 30_000 },
   );
-  const seen = new Set<string>();
-  const keys: ScannedHostKey[] = [];
-  for (const line of parseKeyscan(scan.stdout)) {
-    const [, type, key] = line.split(/\s+/);
+  let lines = parseKeyscan(scan.stdout);
+  const unsupportedKex = lines.length === 0 && UNSUPPORTED_KEX.test(scan.stderr);
+  if (unsupportedKex) lines = await sshHostKeys(runner, { host, port: port ?? 22, types });
+  const keys = new Map<string, string>();
+  for (const line of lines) {
+    const [type, key] = keyOf(line).split(" ");
     if (type === undefined || key === undefined || !/^[A-Za-z0-9+/]+={0,3}$/.test(key)) continue;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    keys.push({ type, key, fingerprint: hostKeyFingerprint(key) });
+    if (!keys.has(key)) keys.set(key, type);
   }
-  return keys.sort((a, b) => keyRank(a.type) - keyRank(b.type));
+  return {
+    keys: [...keys].map(([key, type]) => ({ type, key })),
+    keyExchangeFailed: unsupportedKex && keys.size === 0,
+  };
+}
+
+/**
+ * The known_hosts lines `ssh` writes for the server's host keys of `types`, one connection per
+ * type, into a throwaway known_hosts file in a temporary folder that is removed afterwards. No
+ * login is tried (`PreferredAuthentications=none`, no key, no agent), so `ssh` ends refused (exit
+ * status 255) once the key is written; only the written key counts.
+ */
+async function sshHostKeys(
+  runner: CommandRunner,
+  input: { host: string; port: number; types: readonly HostKeyType[] },
+): Promise<string[]> {
+  const dir = await mkdtemp(join(tmpdir(), "opscrew-hostkey-"));
+  try {
+    const found = await Promise.all(
+      input.types.map(async (type) => {
+        const file = join(dir, `known_hosts_${type}`);
+        await runner.run(
+          "ssh",
+          [
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+            "-o",
+            `UserKnownHostsFile="${file}"`,
+            "-o",
+            `GlobalKnownHostsFile="${devNull}"`,
+            "-o",
+            `HostKeyAlgorithms=${HOST_KEY_ALGORITHMS[type]}`,
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "PreferredAuthentications=none",
+            "-p",
+            String(input.port),
+            "-l",
+            "opscrew-hostkey",
+            input.host,
+            "true",
+          ],
+          { timeoutMs: 30_000 },
+        );
+        return parseKeyscan((await readTextIfExists(file)) ?? "");
+      }),
+    );
+    return found.flat();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The stop for a server whose key exchange this computer's SSH client could not run
+ * ({@link HostKeyScan.keyExchangeFailed}): never "could not reach", since the server answered.
+ * `where` names the server; `after` is a sentence added to the message.
+ */
+export function keyExchangeError(where: string, after?: string): OpsCrewError {
+  return new OpsCrewError(
+    "COMMAND_FAILED",
+    `This computer's SSH client could not agree a key exchange with ${where}, so OpsCrew could not read its host key.${after === undefined ? "" : ` ${after}`}`,
+    {
+      hint: "The server answered, but this computer's ssh-keyscan cannot run the key exchange the server asks for (Windows' built-in OpenSSH is one such client), and ssh read no key either. Put Git for Windows' OpenSSH (its usr\\bin folder) or a newer OpenSSH first on PATH, then try again.",
+    },
+  );
 }
 
 /**

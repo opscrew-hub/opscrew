@@ -308,6 +308,11 @@ export interface OpenLiteSpeedSite {
    */
   redirects?: readonly string[] | undefined;
   /**
+   * Assign a host-only `kamal-rollout` cookie when the visitor has none (`scaling.canary.enabled`,
+   * 058). Omitted on apps without canary enabled so cookieless responses stay cacheable.
+   */
+  rolloutCookie?: boolean | undefined;
+  /**
    * `direct` mode on this computer (the localhost target): the hostname is served with the leaf
    * certificate of OpsCrew's local CA from the app's TLS folder, and HTTP redirects to HTTPS on
    * `httpsPort`.
@@ -395,7 +400,10 @@ function serving(site: OpenLiteSpeedSite): Serving {
  * as does HTTPS when it serves plain HTTP only; then the redirects to HTTPS, and `www` to the
  * domain. certbot's challenges are never redirected.
  */
-function rewriteRules(site: OpenLiteSpeedSite, how: Serving): string[] {
+function rewriteRules(
+  site: OpenLiteSpeedSite & { upstream?: { name: string; address: string } | undefined },
+  how: Serving,
+): string[] {
   const acme = how.acme ? ["RewriteCond %{REQUEST_URI} !^/\\.well-known/acme-challenge/"] : [];
   const rules: string[] = [];
   if (site.hosts.length > 0) {
@@ -431,6 +439,16 @@ function rewriteRules(site: OpenLiteSpeedSite, how: Serving): string[] {
   }
   if (site.sharedOriginHeader !== undefined) {
     rules.push(`rewriteFile ${site.sharedOriginHeader.file}`);
+  }
+  if (site.rolloutCookie === true && site.local === undefined && site.upstream === undefined) {
+    // Uses TIME and REMOTE_PORT (both OpenLiteSpeed built-in rewrite vars below REF_DUMMY, no
+    // colons even for IPv6 clients) and omits CO's domain slot so the cookie is host-only (like
+    // Caddy and nginx) with HttpOnly, SameSite=Lax, Path=/, and Secure on HTTPS.
+    const secure = how.hsts ? ";Secure" : "";
+    rules.push(
+      "RewriteCond %{HTTP_COOKIE} !(^|;\\s*)kamal-rollout=",
+      `RewriteRule ^ - [CO=kamal-rollout:%{TIME}-%{REMOTE_PORT};HttpOnly;SameSite=Lax${secure}]`,
+    );
   }
   return rules;
 }

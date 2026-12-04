@@ -8,6 +8,7 @@ import {
   definition as azureDevOps,
   wording as azureDevOpsWording,
 } from "@opscrew/git-azure-devops";
+import { definition as bitbucket } from "@opscrew/git-bitbucket";
 import { forgejoDefinition, giteaDefinition } from "@opscrew/git-forgejo-gitea";
 import { definition as github } from "@opscrew/git-github";
 import { definition as gitlab } from "@opscrew/git-gitlab";
@@ -22,6 +23,7 @@ export const GIT_PLATFORMS: readonly GitPlatformDefinition[] = [
   forgejoDefinition,
   giteaDefinition,
   azureDevOps,
+  bitbucket,
 ].map(validateGitPlatform);
 
 /**
@@ -41,10 +43,21 @@ export interface GitPlatformWording {
     environment: string;
     branch: string;
   }): string;
+  /**
+   * Optional platform-specific security notice shown in the secrets approval prompt (e.g.
+   * Bitbucket Cloud's Free/Standard branch exposure limit and Premium manual restriction steps).
+   */
+  secretsNotice?(input: { environment: string; branch: string }): string;
 }
+
+const bitbucketWording: GitPlatformWording = {
+  secretsNotice: ({ environment, branch }) =>
+    `Bitbucket Cloud security note: on Free and Standard workspaces, anyone who can push a branch can add "deployment: ${environment}" in bitbucket-pipelines.yml and read these deployment secrets. On Bitbucket Cloud Premium, restrict "${environment}" manually in Repository settings > Deployments > ${environment} > Deployment permissions (allow branch "${branch}" and Admins only).`,
+};
 
 const WORDING: Readonly<Record<string, GitPlatformWording>> = {
   [azureDevOps.id]: azureDevOpsWording,
+  [bitbucket.id]: bitbucketWording,
 };
 
 /** The wording `platform` adds beyond its definition's texts; none for most platforms. */

@@ -226,6 +226,8 @@ Each cloud provider's token, by the provider's id:
 | `linode` | `LINODE_TOKEN` |
 | `vultr` | `VULTR_API_KEY` |
 | `scaleway` | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY` and `SCW_DEFAULT_PROJECT_ID`, all three |
+| `upcloud` | `UPCLOUD_TOKEN` |
+| `ionos` | `IONOS_TOKEN` |
 <!-- /opscrew:generated -->
 
 The other tokens:
@@ -321,9 +323,9 @@ rotates it. Set another age in the plan with `credentials.maxAgeDays` (30 to 365
 `check.credentials: true` in the plan, the [scheduled check](alerts.md) also opens an issue for
 an old credential. The token-expiry warnings, 30 and 7 days before, stay as they are.
 
-## From Claude Code
+## From your AI app
 
-The `opscrew_credentials` tool of the [plugin](claude-code-plugin.md) lists what
+The `opscrew_credentials` tool of the [OpsCrew plugin](index.md#using-opscrew) lists what
 `npx opscrew rotate` lists and changes nothing. Rotating stays a command you run in your terminal.
 
 ## Known limits

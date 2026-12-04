@@ -72,6 +72,17 @@ export function serverCommand(version: string): { command: string; args: string[
 }
 
 /**
+ * OpsCrew's entry in Google Antigravity's `mcp_config.json` (and `plugin/mcp_config.json`):
+ * raises the default 180-second per-tool-call timeout to 30 minutes for Terraform applies.
+ */
+export function antigravityEntry(version: string) {
+  return {
+    ...serverCommand(version),
+    timeoutSeconds: 1800,
+  };
+}
+
+/**
  * OpsCrew's table in Codex's `config.toml`, as data; the Codex plugin's manifest holds the same
  * server.
  */

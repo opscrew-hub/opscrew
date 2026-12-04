@@ -54,14 +54,15 @@ export interface AgentProxyScope {
 }
 
 /**
- * The `path_regexp` of OpsCrew's agent's allow-list (ADR 0036): `_ping`, the containers' list, and
- * the inspect, logs and stats of the app's own containers only, `<project>-<service>-<n>` for the
+ * The `path_regexp` of OpsCrew's agent's allow-list (ADR 0036): `_ping`, the containers' list, the
+ * event stream (the agent asks only for its own project's container events, with Docker's
+ * `filters`), and the inspect, logs and stats of the app's own containers only, `<project>-<service>-<n>` for the
  * offered `services` (escaped), with or without an API version prefix. Another app's container on
  * a shared server, or the agent's own, gets 403.
  */
 export function agentPathPattern(project: string, services: readonly string[]): string {
   const names = services.map(escapeRegExp).join("|");
-  return `^(/v1\\.[0-9]+)?/(_ping|containers/json|containers/${escapeRegExp(project)}-(${names})-[0-9]+/(json|logs|stats))$`;
+  return `^(/v1\\.[0-9]+)?/(_ping|containers/json|events|containers/${escapeRegExp(project)}-(${names})-[0-9]+/(json|logs|stats))$`;
 }
 
 /**

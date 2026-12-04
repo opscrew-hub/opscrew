@@ -19,6 +19,7 @@ import { formatMoney, isUserFacingError, OpsCrewError } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
+import { bareAnswerNames } from "./answers";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
 import { dialogHandler, REQUIRES_USER, requireDialogs } from "./elicitation";
 import {
@@ -61,8 +62,8 @@ export function registerEnvironmentTools(
       inputSchema: z.object({ ...projectDirInput, ...appInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ projectDir, app }) =>
-      runTool(deps, "opscrew_env_list", projectDir, async (call) => {
+    ({ projectDir, app }, ctx) =>
+      runTool(deps, ctx, "opscrew_env_list", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const environments = await listEnvironments((await call.phaseDeps({ app: appKey })).paths);
         const lines = environments.map(
@@ -107,12 +108,12 @@ export function registerEnvironmentTools(
         openWorldHint: true,
       },
     },
-    ({ projectDir, app, name, answers, optionId }) =>
-      runTool(deps, "opscrew_env_add", projectDir, async (call) => {
+    ({ projectDir, app, name, answers, optionId }, ctx) =>
+      runTool(deps, ctx, "opscrew_env_add", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const { design } = await addEnvironment(phase, {
-          answers: answers ?? {},
+          answers: bareAnswerNames(answers ?? {}),
           design: {
             ...(optionId === undefined ? {} : { optionId }),
             ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
@@ -174,8 +175,8 @@ export function registerEnvironmentTools(
         openWorldHint: false,
       },
     },
-    ({ projectDir, app, name, from, branch, runner, runnerHost, build }) =>
-      runTool(deps, "opscrew_env_set", projectDir, async (call) => {
+    ({ projectDir, app, name, from, branch, runner, runnerHost, build }, ctx) =>
+      runTool(deps, ctx, "opscrew_env_set", projectDir, async (call) => {
         if (runner === undefined && (runnerHost !== undefined || build !== undefined)) {
           throw new OpsCrewError("INVALID_INPUT", "runnerHost and build go with runner.", {
             hint: 'For example runner "host", runnerHost "home" and build "runner".',
@@ -267,7 +268,7 @@ export function registerEnvironmentTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, app, name }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_env_remove", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_env_remove", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         requireDialogs(
           ctx,
@@ -352,7 +353,7 @@ export function registerEnvironmentTools(
       { projectDir, app, to, digest, version, allowOldSecrets, requireChecks, overrideCheck },
       ctx: CallExtra,
     ) =>
-      runTool(deps, "opscrew_promote", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_promote", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const flag = await appFlag(call.projectDir, appKey);
         const checkFlags = [

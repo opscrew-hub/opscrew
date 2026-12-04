@@ -340,7 +340,9 @@
                 "kamatera",
                 "linode",
                 "vultr",
-                "scaleway"
+                "scaleway",
+                "upcloud",
+                "ionos"
               ]
             },
             "mode": {
@@ -417,7 +419,9 @@
                     "kamatera",
                     "linode",
                     "vultr",
-                    "scaleway"
+                    "scaleway",
+                    "upcloud",
+                    "ionos"
                   ]
                 }
               },
@@ -1526,7 +1530,9 @@
                       "kamatera",
                       "linode",
                       "vultr",
-                      "scaleway"
+                      "scaleway",
+                      "upcloud",
+                      "ionos"
                     ]
                   },
                   "mode": {
@@ -1604,6 +1610,16 @@
             }
           },
           "required": ["kind"],
+          "additionalProperties": false
+        },
+        "canary": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
           "additionalProperties": false
         }
       },
@@ -2091,6 +2107,7 @@
                       "enum": [
                         "vector",
                         "postgis",
+                        "postgis_topology",
                         "postgis_raster",
                         "postgis_sfcgal",
                         "pgcrypto",
@@ -2926,7 +2943,8 @@
             "gitlab-ci",
             "forgejo-actions",
             "gitea-actions",
-            "azure-pipelines"
+            "azure-pipelines",
+            "bitbucket-pipelines"
           ]
         },
         "workflowPath": {
@@ -2941,7 +2959,8 @@
             "forgejo-registry",
             "gitea-registry",
             "acr",
-            "docker-hub"
+            "docker-hub",
+            "bitbucket-packages"
           ]
         },
         "host": {
@@ -4080,7 +4099,9 @@
                         "kamatera",
                         "linode",
                         "vultr",
-                        "scaleway"
+                        "scaleway",
+                        "upcloud",
+                        "ionos"
                       ]
                     },
                     "mode": {
@@ -4157,7 +4178,9 @@
                             "kamatera",
                             "linode",
                             "vultr",
-                            "scaleway"
+                            "scaleway",
+                            "upcloud",
+                            "ionos"
                           ]
                         }
                       },

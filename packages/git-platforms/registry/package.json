@@ -16,6 +16,7 @@
     "@opscrew/contracts": "workspace:*",
     "@opscrew/core": "workspace:*",
     "@opscrew/git-azure-devops": "workspace:*",
+    "@opscrew/git-bitbucket": "workspace:*",
     "@opscrew/git-forgejo-gitea": "workspace:*",
     "@opscrew/git-github": "workspace:*",
     "@opscrew/git-gitlab": "workspace:*",

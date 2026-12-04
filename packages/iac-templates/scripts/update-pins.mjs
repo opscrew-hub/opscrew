@@ -1,5 +1,10 @@
 #!/usr/bin/env node
 // Usage: pnpm --filter @opscrew/iac-templates exec tsx scripts/update-pins.mjs [--offers]
+//        node packages/iac-templates/scripts/update-pins.mjs --from-workflow [--workflow <path>] [--pins <path>]
+//
+// With --from-workflow it copies the GitHub Actions pins from
+// .github/workflows/opscrew-template-pins.yml into the ACTIONS table of src/pins.ts (commit SHA
+// and tag comment), leaving everything else untouched and making no network requests.
 //
 // Without flags it refreshes src/pins.ts: image digests from the registries (the multi-arch
 // index), tool checksums from the GitHub releases (each asset's SHA-256 digest; for a release whose
@@ -23,8 +28,60 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
+import { applyWorkflowActionPins } from "./workflow-pins.ts";
+
+const defaultPinsFile = fileURLToPath(new URL("../src/pins.ts", import.meta.url));
+const defaultWorkflowFile = fileURLToPath(
+  new URL("../../../.github/workflows/opscrew-template-pins.yml", import.meta.url),
+);
+const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+
+function flagValue(args, name) {
+  const index = args.indexOf(name);
+  if (index < 0) return undefined;
+  const value = args[index + 1];
+  if (value === undefined || value.startsWith("--")) {
+    throw new Error(`${name} requires a file path.`);
+  }
+  return value;
+}
+
+function formatWithBiome(filePath) {
+  const rel = relative(repoRoot, filePath);
+  const inRepo = rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  if (!inRepo) return;
+  const biome = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
+  const result = spawnSync(process.execPath, [biome, "format", "--write", filePath], {
+    cwd: repoRoot,
+    stdio: "inherit",
+  });
+  if (result.status !== 0) {
+    console.error("Biome could not format pins.ts; run `pnpm format`.");
+    process.exitCode = 1;
+  }
+}
+
+const args = process.argv.slice(2);
+const pinsFile = flagValue(args, "--pins") ?? defaultPinsFile;
+
+if (args.includes("--from-workflow")) {
+  const workflowFile = flagValue(args, "--workflow") ?? defaultWorkflowFile;
+  const before = readFileSync(pinsFile, "utf8");
+  const workflowYaml = readFileSync(workflowFile, "utf8");
+  const { source, changes } = applyWorkflowActionPins(before, workflowYaml);
+  if (source === before) {
+    console.log("Every pin in pins.ts is current.");
+  } else {
+    writeFileSync(pinsFile, source, "utf8");
+    formatWithBiome(pinsFile);
+    console.log(`Updated pins.ts:\n${changes.join("\n")}`);
+  }
+  process.exit(process.exitCode ?? 0);
+}
+
+const {
   ACTIONS,
   GITHUB_RUNNER_RELEASE,
   HUGO_RELEASE,
@@ -37,9 +94,9 @@ import {
   TOOL_RELEASES,
   TOOLS,
   toolDownloadUrl,
-} from "../src/pins.ts";
-import { imageDigest, registryRequest } from "../src/registry.ts";
-import {
+} = await import("../src/pins.ts");
+const { imageDigest, registryRequest } = await import("../src/registry.ts");
+const {
   assetSha256,
   buildpackTomlUrl,
   buildpackVersion,
@@ -63,16 +120,13 @@ import {
   setToolChecksum,
   setToolVersion,
   verifiedSha256,
-} from "./update-pins-lib.ts";
+} = await import("./update-pins-lib.ts");
 
 /** Each package table of pins.ts, its values and where they are published. */
 const PACKAGE_TABLES = [
   { table: "PYPI_PACKAGES", packages: PYPI_PACKAGES, registry: "pypi" },
   { table: "PACKAGE_MANAGERS", packages: PACKAGE_MANAGERS, registry: "npm" },
 ];
-
-const pinsFile = fileURLToPath(new URL("../src/pins.ts", import.meta.url));
-const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 /** `GET` of `/v2/<name>/<path>` on the image's registry, with the global fetch. */
 const registry = (repo, path) => registryRequest(fetch, repo, path);
@@ -233,7 +287,7 @@ async function updateOffers(source) {
 }
 
 const before = readFileSync(pinsFile, "utf8");
-const offersOnly = process.argv.includes("--offers");
+const offersOnly = args.includes("--offers");
 const {
   source,
   changes,
@@ -245,14 +299,6 @@ if (source === before) {
   console.log("Every pin in pins.ts is current.");
 } else {
   writeFileSync(pinsFile, source, "utf8");
-  const biome = createRequire(import.meta.url).resolve("@biomejs/biome/bin/biome");
-  const result = spawnSync(process.execPath, [biome, "format", "--write", pinsFile], {
-    cwd: repoRoot,
-    stdio: "inherit",
-  });
-  if (result.status !== 0) {
-    console.error("Biome could not format pins.ts; run `pnpm format`.");
-    process.exitCode = 1;
-  }
+  formatWithBiome(pinsFile);
   console.log(`Updated pins.ts:\n${changes.join("\n")}`);
 }

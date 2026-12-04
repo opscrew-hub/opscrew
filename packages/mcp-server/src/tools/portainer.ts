@@ -83,8 +83,8 @@ export function registerPortainerTools(
       inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ projectDir }) =>
-      runTool(deps, "opscrew_portainer_status", projectDir, async (call) => {
+    ({ projectDir }, ctx) =>
+      runTool(deps, ctx, "opscrew_portainer_status", projectDir, async (call) => {
         const phase = await call.phaseDeps();
         await refuseOnHosting(phase.paths.files.plan, "opscrew_portainer_status");
         const status = await portainerStatus({
@@ -132,7 +132,7 @@ export function registerPortainerTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, subdomain, allowEmails, skipOtherAppsCheck }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_portainer_enable", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_portainer_enable", projectDir, async (call) => {
         // The phase deps are built once per call, so they carry the dialog's handler from the start.
         const handler = dialogHandler(deps, ctx);
         const phase = await call.phaseDeps({ approvalHandler: handler });
@@ -183,7 +183,7 @@ export function registerPortainerTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, deleteData }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_portainer_disable", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_portainer_disable", projectDir, async (call) => {
         if (deleteData === true) {
           throw new OpsCrewError(
             "INVALID_INPUT",

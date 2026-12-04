@@ -194,6 +194,21 @@ describe.skipIf(!shWorks())("the setup", () => {
     ]) {
       expect(grants.psqlStdin).toContain(line);
     }
+    expect(grants.psqlStdin).toContain(
+      "IF EXISTS (SELECT FROM pg_extension WHERE extname = 'postgis_topology') THEN",
+    );
+    expect(grants.psqlStdin).toContain("GRANT USAGE ON SCHEMA topology TO app_owner;");
+    expect(grants.psqlStdin).toContain(
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE topology.topology, topology.layer TO app_owner;",
+    );
+    expect(grants.psqlStdin).toContain(
+      "GRANT USAGE, SELECT ON SEQUENCE topology.topology_id_seq TO app_owner;",
+    );
+    expect(grants.psqlStdin).toContain("GRANT USAGE ON SCHEMA topology TO app_runtime;");
+    expect(grants.psqlStdin).toContain(
+      "GRANT SELECT ON TABLE topology.topology, topology.layer TO app_runtime;",
+    );
+    expect(grants.psqlStdin).not.toMatch(/GRANT CREATE ON SCHEMA topology/);
     expect(grants.psqlStdin).not.toMatch(/REVOKE CONNECT/);
     expect(grants.psqlStdin).not.toMatch(/REASSIGN OWNED/);
   });
@@ -256,11 +271,17 @@ describe.skipIf(!shWorks())("the check", () => {
     expect(run(loginsCheck(), { PSQL_PRINTS: "f" }).status).not.toBe(0);
   });
 
-  it("leaves the runtime login's rights on tables and schemas to the app", () => {
+  it("leaves the runtime login's rights on user tables and schemas to the app while checking postgis_topology catalog grants when installed", () => {
     const sql = run(loginsCheck(), { PSQL_PRINTS: "t" }).psqlStdin;
-    expect(sql).not.toMatch(/has_(table|sequence)_privilege/);
-    expect(sql).not.toContain("has_schema_privilege(to_regrole('app_runtime')");
+    const beforeTopology = sql.split("extname = 'postgis_topology'")[0] ?? "";
+    expect(beforeTopology).not.toMatch(/has_(table|sequence)_privilege/);
+    expect(beforeTopology).not.toContain("has_schema_privilege(to_regrole('app_runtime')");
     expect(sql).toContain("pg_default_acl");
+    expect(sql).toContain("extname = 'postgis_topology'");
+    expect(sql).toContain("to_regnamespace('topology')");
+    expect(sql).toContain("to_regclass('topology.topology')");
+    expect(sql).toContain("to_regclass('topology.layer')");
+    expect(sql).toContain("to_regclass('topology.topology_id_seq')");
   });
 
   it("logs in over TCP to the host it is given", () => {
@@ -349,6 +370,9 @@ describe.skipIf(!shWorks())("the load of a dump", () => {
       [TOC[4], TOC[10], TOC[16], TOC[12], TOC[14]],
     ]);
     expect(ran.psqlStdin).toContain(`getenv owner_password ${OWNER_PASSWORD_ENV}`);
+    // Topology grants also run right after OWNERS (before app_owner restores tables referencing
+    // topology.topogeometry or topology.relationtrigger) and again in loginsGrants.
+    expect(ran.psqlStdin.match(/GRANT USAGE ON SCHEMA topology TO app_owner;/g)).toHaveLength(2);
   });
 
   it("refuses a dump with event triggers before anything changes", () => {

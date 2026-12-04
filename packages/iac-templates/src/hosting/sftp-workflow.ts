@@ -419,5 +419,6 @@ export function renderSftpWorkflow(
     ],
     target,
     [deploy],
+    "gha-sftp",
   );
 }

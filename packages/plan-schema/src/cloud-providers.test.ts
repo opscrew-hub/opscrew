@@ -24,7 +24,7 @@ const FIXTURES = new URL("./__fixtures__/", import.meta.url);
 const fixture = (name: string) => readFile(new URL(name, FIXTURES), "utf8");
 
 /** Ids that name no built-in cloud server provider: a made-up one, and one with no package here. */
-const UNKNOWN_IDS = ["nosuchcloud", "upcloud"];
+const UNKNOWN_IDS = ["nosuchcloud", "exoscale"];
 
 describe("the cloud server providers' ids", () => {
   it("come from the declarations, in their order, with own after them", () => {

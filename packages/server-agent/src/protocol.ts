@@ -20,6 +20,16 @@ export const LIMITS = {
   linesPerSecond: 200,
   /** The largest `tail` a `logs` request may ask for. */
   tail: 5000,
+  /** A failed deploy's output the agent sends, masked, in bytes: its tail. */
+  outputBytes: 262144,
+  /** Each `deploy_output` part's `text`, in bytes. */
+  outputPartBytes: 32768,
+  /** A `container_event`'s `stderrTail`, in bytes. */
+  stderrTailBytes: 16384,
+  /** At most one `container_event` per service in this many seconds. */
+  eventSeconds: 60,
+  /** At most this many `container_event` messages an hour, per agent. */
+  eventsPerHour: 30,
 } as const;
 
 /** The codes an `error` message carries. */
@@ -102,6 +112,50 @@ const DeploySchema = z.object({
   at: rfc3339,
 });
 
+const count = z.number().check(z.int(), z.nonnegative());
+
+const DeployTelemetrySchema = z.object({
+  v,
+  type: z.literal("deploy_telemetry"),
+  deploy: z.string(),
+  outcome: z.enum(["done", "failed"]),
+  at: rfc3339,
+  steps: z.array(
+    z.object({
+      name: z.string(),
+      state: z.enum(["done", "failed", "skipped"]),
+      durationMs: count,
+    }),
+  ),
+  service: z.optional(z.string()),
+  exitCode: z.optional(z.number().check(z.int())),
+  oomKilled: z.boolean(),
+  outputBytes: z.number().check(z.int(), z.nonnegative(), z.lte(LIMITS.outputBytes)),
+});
+
+const DeployOutputSchema = z.object({
+  v,
+  type: z.literal("deploy_output"),
+  deploy: z.string(),
+  part: z.number().check(z.int(), z.gte(1)),
+  parts: z.number().check(z.int(), z.gte(1)),
+  text: z.string().check(z.maxLength(LIMITS.outputPartBytes)),
+});
+
+const ContainerEventSchema = z.object({
+  v,
+  type: z.literal("container_event"),
+  service: z.string(),
+  kind: z.enum(["restart", "oom"]),
+  at: rfc3339,
+  exitCode: z.optional(z.number().check(z.int())),
+  restarts: count,
+  image: z.string(),
+  startedAt: z.optional(rfc3339),
+  stderrTail: z.string().check(z.maxLength(LIMITS.stderrTailBytes)),
+  suppressed: count,
+});
+
 const ErrorSchema = z.object({
   v,
   type: z.literal("error"),
@@ -120,6 +174,9 @@ export const AgentMessageSchema = z.discriminatedUnion("type", [
   EndSchema,
   StatusReplySchema,
   DeploySchema,
+  DeployTelemetrySchema,
+  DeployOutputSchema,
+  ContainerEventSchema,
   ErrorSchema,
   PongSchema,
 ]);

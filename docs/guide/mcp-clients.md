@@ -3,7 +3,7 @@
 OpsCrew's MCP server gives an AI app OpsCrew's tools: the security scan, the interview, the design
 with real prices, the code changes and the deploy. One command adds it to the AI apps on your
 computer: [Claude Code](claude-code-plugin.md) (through OpsCrew's plugin), Claude Desktop, Codex,
-Cursor and VS Code.
+Cursor, VS Code and [Google Antigravity](antigravity-plugin.md).
 
 ```bash
 npx opscrew mcp install
@@ -16,8 +16,8 @@ It looks for each app on your computer, shows the file it changes in each and th
 and asks once before it writes anything. Then restart each app it changed.
 
 - `--client <id...>` sets up only the apps you name, even one it didn't find (it creates the app's
-  folder and file): `claude-code`, `claude-desktop`, `codex`, `cursor` or `vscode`. For example
-  `npx opscrew mcp install --client codex cursor`.
+  folder and file): `claude-code`, `claude-desktop`, `codex`, `cursor`, `vscode` or `antigravity`.
+  For example `npx opscrew mcp install --client codex cursor`.
 - `--yes` writes without asking. In a script without `--yes`, the command only shows the changes.
 
 Each app starts OpsCrew's server with `npx -y opscrew@<version> mcp`, at the version of OpsCrew you
@@ -38,15 +38,17 @@ user the terminal command to run.
 | Codex (the CLI, the IDE extension and the desktop app share the file) | `~/.codex/config.toml` (`$CODEX_HOME/config.toml` when that is set) | Yes |
 | Cursor | `~/.cursor/mcp.json` | Yes |
 | VS Code (GitHub Copilot) | `~/.copilot/mcp-config.json` (`$COPILOT_HOME/mcp-config.json` when that is set) | Yes, during an active turn |
+| Google Antigravity (App, CLI, IDE and VS Code extension) | `~/.gemini/config/mcp_config.json` (or install [the Antigravity plugin](antigravity-plugin.md) for skills too; reload VS Code after installing) | Not documented (falls back to terminal when unsupported) |
 
 Claude Desktop from the Microsoft Store keeps its file under
 `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\` (from users' reports; Anthropic's
 documentation doesn't name it). OpsCrew writes there too when that folder exists.
 
 OpsCrew finds Claude Code when `claude --version` runs, Claude Desktop, Codex and Cursor when their
-folder above exists, and VS Code when its Copilot folder above or its user folder exists
+folder above exists, VS Code when its Copilot folder above or its user folder exists
 (`%APPDATA%\Code\User` on Windows, `~/Library/Application Support/Code/User` on macOS,
-`~/.config/Code/User` on Linux).
+`~/.config/Code/User` on Linux), and Google Antigravity when `~/.gemini/config` or
+`~/.gemini/antigravity` exists.
 
 In each file OpsCrew keeps every other server and setting, and before it changes a file it copies it
 to `<file>.opscrew-backup`. A file it can't change without touching the rest stays as it is, and
@@ -157,6 +159,8 @@ env_vars = [
   "SCW_ACCESS_KEY",
   "SCW_SECRET_KEY",
   "SCW_DEFAULT_PROJECT_ID",
+  "UPCLOUD_TOKEN",
+  "IONOS_TOKEN",
   "CLOUDFLARE_API_TOKEN",
   "OPSCREW_CLOUDFLARE_DEPLOY_TOKEN",
   "OPSCREW_NEW_CLOUDFLARE_API_TOKEN",
@@ -191,5 +195,24 @@ env_vars = [
 ]
 ```
 <!-- /opscrew:generated -->
+
+**Google Antigravity**, in `~/.gemini/config/mcp_config.json` (raises Antigravity's default
+180-second per-tool-call timeout to 30 minutes for Terraform applies):
+
+```json
+{
+  "mcpServers": {
+    "opscrew": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "opscrew@<version>",
+        "mcp"
+      ],
+      "timeoutSeconds": 1800
+    }
+  }
+}
+```
 
 **Claude Code:** the two commands on [the plugin's page](claude-code-plugin.md#install).

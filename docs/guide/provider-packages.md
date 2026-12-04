@@ -87,7 +87,11 @@ Besides the package and its guide page, only generated output:
 - `plugin/.claude-plugin/plugin.json` and `plugin/.codex-plugin/plugin.json`;
 - `README.md` and `docs/guide/{index,mcp-clients,credential-rotation,retarget}.md`, inside their
   generated blocks only;
-- `pnpm-lock.yaml`.
+- `pnpm-lock.yaml`;
+- with a token format in `credentials.redaction`, Alloy's masking snapshots in
+  `packages/iac-templates/src/addons/__snapshots__/` (`alloy` and `addons`), which
+  `pnpm --filter @opscrew/iac-templates exec vitest run src/addons/alloy.test.ts src/addons/addons.test.ts -u`
+  writes again.
 
 If the provider needs a change anywhere else, open an issue for the core's lead first: a shared
 file that still needs a provider's edit is a gap in the contract.

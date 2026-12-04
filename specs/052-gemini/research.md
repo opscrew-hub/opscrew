@@ -9,6 +9,10 @@ Google Cloud's Vertex AI docs, and each model server's own docs. Repository fact
 ## R1. A plugin for Gemini CLI and Antigravity
 
 ### Gemini CLI extensions
+
+**Dropped on 2026-12-03:** Google retired Gemini CLI for consumers on 2026-06-18 in favour of Antigravity CLI (Google Developers Blog, 2026-05-19, "An important update: Transitioning Gemini CLI to Antigravity CLI"); it keeps serving only paid API keys and Gemini Code Assist Standard/Enterprise licences. OpsCrew's extension was removed before any release;
+what follows is kept as the record of what was read on 2026-11-28.
+
 - **What an extension bundles:** prompts, MCP servers, custom commands, themes, hooks, sub-agents and
   agent skills.
   [extensions/index.md](https://raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/extensions/index.md), read 2026-11-28.
@@ -339,6 +343,7 @@ Only what official docs state (no benchmarks):
 1. Name of the Chat Completions runtime and its env vars (technical: the lead decides).
 2. Gemini models for the defaults (needs a live run with a real key: costs money, so the founder runs it).
 3. Whether the extension's `settings` can stay empty, and whether a release-archive install runs skills
-   from a subfolder: test once on a real Gemini CLI before the release.
+   from a subfolder: test once on a real Gemini CLI before the release. (Moot: the extension was
+   dropped on 2026-12-03.)
 4. Antigravity: read its "Build plugins" and MCP pages, and test `agy plugin validate` before promising it.
 5. Listing in Antigravity's curated marketplace (a form): a founder decision, outward-facing.

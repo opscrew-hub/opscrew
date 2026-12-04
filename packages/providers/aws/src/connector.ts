@@ -177,6 +177,8 @@ function endpointFor(deps: ManagedCloudConnectorDeps, service: string, region: s
   const custom = deps.env.AWS_ENDPOINT_URL?.trim();
   if (custom) return custom.replace(/\/+$/, "");
   if (service === "sts") return `https://sts.${region}.amazonaws.com`;
+  // ECR's API host (its signing name stays `ecr`).
+  if (service === "ecr") return `https://api.ecr.${region}.amazonaws.com`;
   return `https://${service}.${region}.amazonaws.com`;
 }
 
@@ -426,6 +428,49 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
       }
       deps.redactor.addLiteral(data.SecretString, input.name);
       return data.SecretString;
+    },
+
+    async latestImage(input: {
+      readonly region: string;
+      readonly repository: string;
+    }): Promise<string | undefined> {
+      // The newest tagged image, by when it was pushed; a missing repository has none.
+      let newest: { registryId: string; digest: string; pushedAt: number } | undefined;
+      let nextToken: string | undefined;
+      do {
+        const page = await callJsonApi({
+          service: "ecr",
+          region: input.region,
+          target: "AmazonEC2ContainerRegistry_V20150921.DescribeImages",
+          payload: {
+            repositoryName: input.repository,
+            filter: { tagStatus: "TAGGED" },
+            maxResults: 1000,
+            ...(nextToken === undefined ? {} : { nextToken }),
+          },
+          missing: "RepositoryNotFoundException",
+        });
+        if (page === undefined) return undefined;
+        const details = Array.isArray(page.imageDetails) ? page.imageDetails : [];
+        for (const detail of details) {
+          if (!isPlainObject(detail)) continue;
+          const { registryId, imageDigest, imagePushedAt } = detail;
+          if (
+            typeof registryId !== "string" ||
+            typeof imageDigest !== "string" ||
+            !/^sha256:[0-9a-f]{64}$/.test(imageDigest)
+          ) {
+            continue;
+          }
+          const pushedAt = typeof imagePushedAt === "number" ? imagePushedAt : 0;
+          if (newest === undefined || pushedAt > newest.pushedAt) {
+            newest = { registryId, digest: imageDigest, pushedAt };
+          }
+        }
+        nextToken = typeof page.nextToken === "string" ? page.nextToken : undefined;
+      } while (nextToken !== undefined);
+      if (newest === undefined) return undefined;
+      return `${newest.registryId}.dkr.ecr.${input.region}.amazonaws.com/${input.repository}@${newest.digest}`;
     },
 
     async listSnapshots(input): Promise<readonly ManagedCloudSnapshotEntry[]> {

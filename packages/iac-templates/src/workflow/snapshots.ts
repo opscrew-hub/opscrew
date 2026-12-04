@@ -21,7 +21,7 @@ import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
 import { shellQuote } from "../runtime/services";
-import { planFilePath, printfFormat, serverLogNote } from "./shared";
+import { canaryOnServer, planFilePath, printfFormat, serverLogNote } from "./shared";
 
 /** The snapshots' folder in the app's folder (019 plan.md 12.3, 024 plan.md 1.). */
 export const SNAPSHOTS_DIR = ".snapshots";
@@ -1212,8 +1212,11 @@ function snapshotFailed(plan: DeployPlan): string {
  */
 export function snapshotStep(plan: DeployPlan, folder: string): string[] {
   if (!releaseSnapshotOn(plan)) return [];
+  const modeCond = canaryOnServer(plan)
+    ? '{ [ "$MODE" = deploy ] || [ "$MODE" = canary ]; }'
+    : '[ "$MODE" = deploy ]';
   return [
-    'if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "$running" != "$target" ]; then',
+    `if ${modeCond} && [ -n "$running" ] && [ "$running" != "$target" ]; then`,
     `  ${SNAPSHOT_FUNCTIONS}`,
     "  snap=0",
     "  snapshot_cmd_take release > /dev/null || snap=$?",

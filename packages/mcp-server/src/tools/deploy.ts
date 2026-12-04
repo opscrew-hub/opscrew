@@ -7,6 +7,7 @@ import {
   describeChanges,
   describePlan,
   findSavedPlan,
+  isPostgresExtensionEnableRequest,
   isPostgresRehearsalRequest,
   OFFSITE_KEY_VARS,
   OWN_SERVER_BACKUPS_NOTE,
@@ -476,8 +477,8 @@ export function registerDeployTools(
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment }) =>
-      runTool(deps, "opscrew_render", projectDir, async (call) => {
+    ({ projectDir, app, environment }, ctx) =>
+      runTool(deps, ctx, "opscrew_render", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const preview = await previewDeploymentFiles(phase, servicesOption(options));
@@ -536,18 +537,21 @@ export function registerDeployTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({
-      projectDir,
-      app,
-      environment,
-      engine,
-      passwordLogins,
-      publicImage,
-      replaceTokens,
-      pagesVerification,
-      skipOtherAppsCheck,
-    }) =>
-      runTool(deps, "opscrew_plan", projectDir, async (call) => {
+    (
+      {
+        projectDir,
+        app,
+        environment,
+        engine,
+        passwordLogins,
+        publicImage,
+        replaceTokens,
+        pagesVerification,
+        skipOtherAppsCheck,
+      },
+      ctx,
+    ) =>
+      runTool(deps, ctx, "opscrew_plan", projectDir, async (call) => {
         const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({
           approvalHandler: new PlanToolApprovalHandler(deps.clock),
@@ -880,7 +884,7 @@ export function registerDeployTools(
       },
       ctx: CallExtra,
     ) =>
-      runTool(deps, "opscrew_apply", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_apply", projectDir, async (call) => {
         const runnerHashes = (runnerHostPlanHashes ?? []).map((value) => value.toLowerCase());
         const given = [
           planHash,
@@ -920,7 +924,9 @@ export function registerDeployTools(
             approvalHandler: {
               async request(request) {
                 if (
-                  (request.kind !== "iac-apply" && !isPostgresRehearsalRequest(request)) ||
+                  (request.kind !== "iac-apply" &&
+                    !isPostgresRehearsalRequest(request) &&
+                    !isPostgresExtensionEnableRequest(request)) ||
                   request.planHash?.toLowerCase() !== hash
                 )
                   throw new OpsCrewError(
@@ -1263,8 +1269,8 @@ export function registerDeployTools(
       }),
       annotations: IDEMPOTENT_WRITE,
     },
-    ({ projectDir, app, environment, offline, deep }) =>
-      runTool(deps, "opscrew_secure", projectDir, async (call) => {
+    ({ projectDir, app, environment, offline, deep }, ctx) =>
+      runTool(deps, ctx, "opscrew_secure", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const result = await runSecure(phase, {
@@ -1326,8 +1332,8 @@ export function registerDeployTools(
       }),
       annotations: IDEMPOTENT_WRITE,
     },
-    ({ projectDir, app, environment, url }) =>
-      runTool(deps, "opscrew_verify", projectDir, async (call) => {
+    ({ projectDir, app, environment, url }, ctx) =>
+      runTool(deps, ctx, "opscrew_verify", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const route = url?.trim();

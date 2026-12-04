@@ -8,7 +8,9 @@ import { retentionScript } from "./retention";
 import {
   block,
   builderBranchOf,
+  CANARY_INPUTS,
   CHECK_IMAGE,
+  canaryOnServer,
   DEPLOYS_DIGEST,
   DIGEST_REF_PATTERN,
   deployBranchIf,
@@ -39,6 +41,11 @@ const IMAGE_ENV = "    IMAGE: ${{ needs.build.outputs.image }}";
  */
 const AFTER_BUILT_DEPLOY =
   "${{ !cancelled() && needs.build.result == 'success' && needs.deploy.result == 'success' }}";
+
+function afterBuiltDeploy(plan: DeployPlan): string {
+  if (!canaryOnServer(plan)) return AFTER_BUILT_DEPLOY;
+  return `\${{ !cancelled() && needs.build.result == 'success' && needs.deploy.result == 'success' && inputs.${CANARY_INPUTS.mode} != 'canary' }}`;
+}
 
 /** The pinned cosign, from Sigstore's installer action. */
 const INSTALL_COSIGN = [
@@ -297,11 +304,14 @@ export function deployJob(
  */
 function labelJob(plan: DeployPlan): string[] {
   const label = `opscrew-${environmentName(plan)}`;
+  const condition = canaryOnServer(plan)
+    ? `\${{ !cancelled() && needs.deploy.result == 'success' && inputs.${CANARY_INPUTS.mode} != 'canary' }}`
+    : "${{ !cancelled() && needs.deploy.result == 'success' }}";
   return job({
     id: "label",
     name: "Label the deployed image",
     needs: [...imageJobs(plan), "deploy"],
-    if: "${{ !cancelled() && needs.deploy.result == 'success' }}",
+    if: condition,
     permissions: ["packages: write"],
     steps: [
       ...GHCR_LOGIN,
@@ -344,7 +354,7 @@ function deployTagsJob(plan: DeployPlan): string[] {
     id: "tag",
     name: "Tag the deploy",
     needs: ["build", "deploy"],
-    if: AFTER_BUILT_DEPLOY,
+    if: afterBuiltDeploy(plan),
     permissions: ["contents: write"],
     steps: [
       `- name: Tag the deployed commit${plan.cicd.deployTags.release ? " and create a release" : ""}`,
@@ -376,7 +386,7 @@ function retentionJob(plan: DeployPlan): string[] {
     id: "prune",
     name: "Delete old images",
     needs: ["build", "deploy"],
-    if: AFTER_BUILT_DEPLOY,
+    if: afterBuiltDeploy(plan),
     permissions: ["actions: read", "packages: write"],
     steps: [
       `- name: ${enabled ? `Keep the newest ${keep} images; delete older, intermediate and old pull request images` : "Delete intermediate and old pull request images"}`,

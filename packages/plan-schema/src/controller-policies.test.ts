@@ -1,0 +1,501 @@
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import {
+  APP_SERVER,
+  AutoscalePolicySchema,
+  type ControllerInstallFacts,
+  CrashLoopRollbackPolicySchema,
+  checkAutoscalePolicyForPlan,
+  controllerInstallIssues,
+  DEFAULT_AUTOSCALE_COOLDOWN_SECONDS,
+  DEFAULT_TRIGGER_SUSTAINED_SECONDS,
+  DeployPlanSchema,
+  imageRepositoryOf,
+  PinnedReleaseDigestSchema,
+  parseArtifact,
+} from "./index";
+
+const FIXTURES = new URL("./__fixtures__/", import.meta.url);
+const fixture = (name: string) => readFile(new URL(name, FIXTURES), "utf8");
+const key = () => randomBytes(32).toString("base64");
+
+async function basePlan() {
+  return parseArtifact("plan", await fixture("plan.yaml"), "fixture");
+}
+
+function networkFor(extraServers: readonly string[]) {
+  return {
+    range: "10.200.4.0/24",
+    members: [
+      { name: APP_SERVER, address: "10.200.4.1", port: 51820, publicKey: key() },
+      ...extraServers.map((name, i) => ({
+        name,
+        address: `10.200.4.${i + 2}`,
+        port: 51820,
+        publicKey: key(),
+      })),
+    ],
+  };
+}
+
+const CLEAN_ISOLATION: Omit<
+  ControllerInstallFacts,
+  "autoscale" | "crashLoop" | "fullPoolMonthlyCost"
+> = {
+  otherApps: [],
+  sharedWithPreviews: false,
+  otherAppRunner: false,
+  copyKeyMisplaced: false,
+  hasAlertPath: true,
+};
+
+describe("058 controller policy schemas (plan-schema)", () => {
+  it("does NOT accept unimplemented scaling.autoscale or scaling.crashLoopRollback in DeployPlanSchema", async () => {
+    const plan = await basePlan();
+    const withAutoscale = DeployPlanSchema.safeParse({
+      ...plan,
+      scaling: {
+        autoscale: {
+          minCopies: 1,
+          maxCopies: 2,
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+          triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+        },
+      },
+    });
+    expect(withAutoscale.success).toBe(false);
+
+    const withCrashLoop = DeployPlanSchema.safeParse({
+      ...plan,
+      scaling: { crashLoopRollback: {} },
+    });
+    expect(withCrashLoop.success).toBe(false);
+  });
+
+  it("parses AutoscalePolicySchema with defaults (including billing) and enforces statelessCopies & maxCopies bounds", () => {
+    const parsed = AutoscalePolicySchema.parse({
+      app: "shop",
+      environment: "prod",
+      statelessCopies: ["web-2", "web-3"],
+      minCopies: 1,
+      maxCopies: 3,
+      triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+      monthlyBudgetCap: { amount: 80, currency: "EUR" },
+    });
+    expect(parsed.billing).toBe("per-copy");
+    expect(parsed.cooldownSeconds).toBe(DEFAULT_AUTOSCALE_COOLDOWN_SECONDS);
+    expect(parsed.allowScaleInRemoval).toBe(false);
+    expect(parsed.triggers[0]?.sustainedSeconds).toBe(DEFAULT_TRIGGER_SUSTAINED_SECONDS);
+
+    const kept = AutoscalePolicySchema.parse({
+      app: "shop",
+      environment: "prod",
+      billing: "kept",
+      statelessCopies: ["web-2"],
+      minCopies: 1,
+      maxCopies: 2,
+      triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+      monthlyBudgetCap: { amount: 80, currency: "EUR" },
+    });
+    expect(kept.billing).toBe("kept");
+
+    // Rejects maxCopies > 1 + statelessCopies.length
+    expect(() =>
+      AutoscalePolicySchema.parse({
+        app: "shop",
+        environment: "prod",
+        statelessCopies: ["web-2"],
+        minCopies: 1,
+        maxCopies: 3,
+        triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+        monthlyBudgetCap: { amount: 80, currency: "EUR" },
+      }),
+    ).toThrow(/maxCopies/);
+
+    // Rejects primary "app" in statelessCopies
+    expect(() =>
+      AutoscalePolicySchema.parse({
+        app: "shop",
+        environment: "prod",
+        statelessCopies: ["app", "web-2"],
+        minCopies: 1,
+        maxCopies: 2,
+        triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+        monthlyBudgetCap: { amount: 80, currency: "EUR" },
+      }),
+    ).toThrow(/primary.*app/);
+
+    // Rejects NaN / Infinity / oscillating triggers
+    expect(() =>
+      AutoscalePolicySchema.parse({
+        app: "shop",
+        environment: "prod",
+        statelessCopies: ["web-2"],
+        minCopies: 1,
+        maxCopies: 2,
+        triggers: [{ metric: "cpu_percent", scaleOutAbove: 50, scaleInBelow: 50 }],
+        monthlyBudgetCap: { amount: 80, currency: "EUR" },
+      }),
+    ).toThrow(/scaleInBelow/);
+    expect(() =>
+      AutoscalePolicySchema.parse({
+        app: "shop",
+        environment: "prod",
+        statelessCopies: ["web-2"],
+        minCopies: 1,
+        maxCopies: 2,
+        triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+        monthlyBudgetCap: { amount: Number.NaN, currency: "EUR" },
+      }),
+    ).toThrow();
+  });
+
+  it("checks statelessCopies against app.servers and refuses any server hosting a service", async () => {
+    const base = await basePlan();
+    const db = base.services.find((s) => s.kind === "postgres");
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, servers: ["web-2", "db-node"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "fsn1",
+            serverType: "cx22",
+            backups: false,
+          },
+        },
+        {
+          name: "db-node",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "fsn1",
+            serverType: "cx22",
+            backups: false,
+          },
+        },
+      ],
+      services: db ? [{ ...db, server: "db-node" }] : [],
+      network: networkFor(["web-2", "db-node"]),
+    });
+
+    // Valid: web-2 is in app.servers and hosts no services
+    const valid = checkAutoscalePolicyForPlan(
+      {
+        app: "shop",
+        environment: "prod",
+        statelessCopies: ["web-2"],
+        minCopies: 1,
+        maxCopies: 2,
+        triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+        monthlyBudgetCap: { amount: 80, currency: "EUR" },
+      },
+      plan,
+    );
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.policy.statelessCopies).toEqual(["web-2"]);
+    }
+
+    // Refused: db-node hosts postgres
+    const hostingDb = checkAutoscalePolicyForPlan(
+      {
+        app: "shop",
+        environment: "prod",
+        statelessCopies: ["db-node"],
+        minCopies: 1,
+        maxCopies: 2,
+        triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+        monthlyBudgetCap: { amount: 80, currency: "EUR" },
+      },
+      plan,
+    );
+    expect(hostingDb.ok).toBe(false);
+    if (!hostingDb.ok) {
+      expect(hostingDb.issues.join(" ")).toContain("hosts stateful service");
+    }
+
+    // Refused: "db" is not in app.servers
+    const unknownCopy = checkAutoscalePolicyForPlan(
+      {
+        app: "shop",
+        environment: "prod",
+        statelessCopies: ["db"],
+        minCopies: 1,
+        maxCopies: 2,
+        triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 30 }],
+        monthlyBudgetCap: { amount: 80, currency: "EUR" },
+      },
+      plan,
+    );
+    expect(unknownCopy.ok).toBe(false);
+    if (!unknownCopy.ok) {
+      expect(unknownCopy.issues.join(" ")).toContain("not declared in app.servers");
+    }
+  });
+
+  it("parses CrashLoopRollbackPolicySchema (recorded-digest only) and PinnedReleaseDigestSchema", () => {
+    const policy = CrashLoopRollbackPolicySchema.parse({ app: "shop", environment: "prod" });
+    expect(policy).toEqual({
+      app: "shop",
+      environment: "prod",
+      restartThreshold: 3,
+      observationWindowSeconds: 300,
+      previousReleaseSource: "recorded-digest",
+    });
+    expect(
+      CrashLoopRollbackPolicySchema.safeParse({
+        app: "shop",
+        environment: "prod",
+        previousReleaseSource: "opscrew-previous-tag",
+      }).success,
+    ).toBe(false);
+
+    const digest = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+    expect(PinnedReleaseDigestSchema.parse(digest)).toBe(digest);
+    expect(imageRepositoryOf(digest)).toBe("ghcr.io/acme/shop");
+    expect(PinnedReleaseDigestSchema.safeParse("attacker/image:latest").success).toBe(false);
+    expect(PinnedReleaseDigestSchema.safeParse("ghcr.io/acme/shop@sha256:short").success).toBe(
+      false,
+    );
+  });
+
+  it("checks every ADR 0042 version 1 install refusal in controllerInstallIssues", async () => {
+    const base = await basePlan();
+    const validPlan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, servers: ["web-2"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "fsn1",
+            serverType: "cx22",
+            backups: false,
+          },
+        },
+      ],
+      services: [],
+      scaling: { loadBalancer: { kind: "edge", policy: "least_conn" } },
+      network: networkFor(["web-2"]),
+      observability: { ...base.observability, check: { enabled: true } },
+    });
+    const validAutoscale = {
+      app: validPlan.app.name,
+      environment: "prod",
+      billing: "kept" as const,
+      statelessCopies: ["web-2"],
+      minCopies: 1,
+      maxCopies: 2,
+      triggers: [{ metric: "cpu_percent" as const, scaleOutAbove: 75, scaleInBelow: 30 }],
+      monthlyBudgetCap: { amount: 40, currency: "EUR" as const },
+    };
+    const validCrashLoop = {
+      app: validPlan.app.name,
+      environment: "prod",
+      previousReleaseSource: "recorded-digest" as const,
+    };
+
+    // Valid cloud server install (both controllers) with inspected clean isolation -> zero issues
+    expect(
+      controllerInstallIssues(validPlan, {
+        ...CLEAN_ISOLATION,
+        autoscale: validAutoscale,
+        crashLoop: validCrashLoop,
+        fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
+      }),
+    ).toEqual([]);
+
+    // Missing isolation facts & alert path fail closed even when plan.observability.check.enabled is true
+    const uninspected = controllerInstallIssues(validPlan, {
+      crashLoop: validCrashLoop,
+    } as unknown as ControllerInstallFacts);
+    expect(uninspected.join(" ")).toMatch(/inspect the servers first/i);
+    expect(uninspected.join(" ")).toMatch(/hasAlertPath/);
+
+    // Home server allows crash-loop alone, refuses autoscale
+    const homePlan = DeployPlanSchema.parse({
+      ...base,
+      target: {
+        provider: "own",
+        mode: "vps-compose",
+        arch: "amd64",
+        access: "public",
+        home: { ipv4: true },
+        edge: "caddy",
+      },
+      dns: {
+        provider: "cloudflare",
+        domain: "shop.example.com",
+        zone: "example.com",
+        proxied: true,
+        www: false,
+      },
+      security: { ...base.security, httpAllowedFrom: "edge" },
+      environment: { deploySource: { from: "main" }, runner: "server" },
+      services: [],
+      observability: { ...base.observability, check: { enabled: true } },
+    });
+    expect(
+      controllerInstallIssues(homePlan, { ...CLEAN_ISOLATION, crashLoop: validCrashLoop }),
+    ).toEqual([]);
+    expect(
+      controllerInstallIssues(homePlan, {
+        ...CLEAN_ISOLATION,
+        autoscale: validAutoscale,
+        fullPoolMonthlyCost: { amount: 0, currency: "EUR" },
+      }).join(" "),
+    ).toContain("home server");
+
+    // Table of refusals (ADR 0042 follow-up PR 1)
+    const table: Array<{
+      name: string;
+      plan: typeof validPlan;
+      facts: ControllerInstallFacts;
+      match: RegExp;
+    }> = [
+      {
+        name: "shared server (otherApps)",
+        plan: validPlan,
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop, otherApps: ["blog"] },
+        match: /shared with other app\(s\) \(blog\)/i,
+      },
+      {
+        name: "shared with previews",
+        plan: validPlan,
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop, sharedWithPreviews: true },
+        match: /pull-request previews/i,
+      },
+      {
+        name: "other app runner",
+        plan: validPlan,
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop, otherAppRunner: true },
+        match: /another app's deploy runner/i,
+      },
+      {
+        name: "misplaced copy-control key",
+        plan: validPlan,
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop, copyKeyMisplaced: true },
+        match: /copy-control SSH key/i,
+      },
+      {
+        name: "no verified alert path",
+        plan: validPlan,
+        facts: { ...CLEAN_ISOLATION, hasAlertPath: false, crashLoop: validCrashLoop },
+        match: /alert path/i,
+      },
+      {
+        name: "policy app mismatch",
+        plan: validPlan,
+        facts: { ...CLEAN_ISOLATION, crashLoop: { ...validCrashLoop, app: "other-app" } },
+        match: /crashLoop\.app.*does not match/i,
+      },
+      {
+        name: "policy environment mismatch",
+        plan: validPlan,
+        facts: {
+          ...CLEAN_ISOLATION,
+          autoscale: { ...validAutoscale, environment: "staging" },
+          fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
+        },
+        match: /autoscale\.environment.*does not match/i,
+      },
+      {
+        name: "preview environment",
+        plan: {
+          ...validPlan,
+          environment: {
+            name: "preview",
+            deploySource: { from: "branch" },
+            runner: "github",
+            previews: {
+              domain: "previews.example.com",
+              cap: 3,
+              lifetimeDays: 7,
+              ttlHours: 168,
+            },
+          },
+        } as unknown as typeof validPlan,
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop },
+        match: /preview environment/i,
+      },
+      {
+        name: "non-server target (portainer)",
+        plan: {
+          ...validPlan,
+          target: {
+            provider: "portainer",
+            mode: "portainer-stack",
+            arch: "amd64",
+            environment: "local",
+            web: { mode: "caddy" },
+            redeploy: "api",
+          },
+        } as unknown as typeof validPlan,
+        facts: { ...CLEAN_ISOLATION, crashLoop: validCrashLoop },
+        match: /not portainer/i,
+      },
+      {
+        name: "provider load balancer kind on plan.scaling.loadBalancer",
+        plan: {
+          ...validPlan,
+          scaling: { loadBalancer: { kind: "provider" } },
+        } as unknown as typeof validPlan,
+        facts: {
+          ...CLEAN_ISOLATION,
+          autoscale: validAutoscale,
+          fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
+        },
+        match: /edge load balancer \(not provider\)/i,
+      },
+      {
+        name: "cloudflare load balancer kind on plan.scaling.loadBalancer",
+        plan: {
+          ...validPlan,
+          scaling: { loadBalancer: { kind: "cloudflare" } },
+        } as unknown as typeof validPlan,
+        facts: {
+          ...CLEAN_ISOLATION,
+          autoscale: validAutoscale,
+          fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
+        },
+        match: /edge load balancer \(not cloudflare\)/i,
+      },
+      {
+        name: "unmeasured request_latency_ms metric",
+        plan: validPlan,
+        facts: {
+          ...CLEAN_ISOLATION,
+          autoscale: {
+            ...validAutoscale,
+            triggers: [{ metric: "request_latency_ms", scaleOutAbove: 500, scaleInBelow: 200 }],
+          },
+          fullPoolMonthlyCost: { amount: 30, currency: "EUR" },
+        },
+        match: /request_latency_ms/i,
+      },
+      {
+        name: "full kept pool over monthlyBudgetCap",
+        plan: validPlan,
+        facts: {
+          ...CLEAN_ISOLATION,
+          autoscale: validAutoscale,
+          fullPoolMonthlyCost: { amount: 45, currency: "EUR" },
+        },
+        match: /exceeds monthlyBudgetCap/i,
+      },
+    ];
+
+    for (const row of table) {
+      const issues = controllerInstallIssues(row.plan, row.facts);
+      expect(issues.length, row.name).toBeGreaterThan(0);
+      expect(issues.join(" "), row.name).toMatch(row.match);
+    }
+  });
+});

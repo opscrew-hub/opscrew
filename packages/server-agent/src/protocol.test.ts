@@ -28,6 +28,11 @@ describe("the constants", () => {
       follows: 4,
       linesPerSecond: 200,
       tail: 5000,
+      outputBytes: 262144,
+      outputPartBytes: 32768,
+      stderrTailBytes: 16384,
+      eventSeconds: 60,
+      eventsPerHour: 30,
     });
     expect([...ERROR_CODES]).toEqual([
       "unknown_type",
@@ -89,6 +94,58 @@ describe("AgentMessageSchema", () => {
         state: "running",
         at: "2026-11-26T10:00:00Z",
       },
+      {
+        v: 1,
+        type: "deploy_telemetry",
+        deploy: "123456789",
+        outcome: "failed",
+        at: "2026-11-26T10:02:00Z",
+        steps: [
+          { name: "upload", state: "done", durationMs: 4000 },
+          { name: "release", state: "skipped", durationMs: 0 },
+          { name: "start", state: "failed", durationMs: 61000 },
+          { name: "switch", state: "skipped", durationMs: 0 },
+        ],
+        service: "worker",
+        exitCode: 137,
+        oomKilled: true,
+        outputBytes: 1200,
+      },
+      {
+        v: 1,
+        type: "deploy_telemetry",
+        deploy: "123456790",
+        outcome: "done",
+        at: "2026-11-26T10:02:00Z",
+        steps: [],
+        oomKilled: false,
+        outputBytes: 0,
+      },
+      { v: 1, type: "deploy_output", deploy: "123456789", part: 1, parts: 1, text: "Error: x" },
+      {
+        v: 1,
+        type: "container_event",
+        service: "worker",
+        kind: "oom",
+        at: "2026-11-26T10:05:00.123Z",
+        exitCode: 137,
+        restarts: 2,
+        image: "ghcr.io/example/shop:abc",
+        startedAt: "2026-11-26T09:00:00.123456789Z",
+        stderrTail: "FATAL: out of memory",
+        suppressed: 3,
+      },
+      {
+        v: 1,
+        type: "container_event",
+        service: "app",
+        kind: "restart",
+        at: "2026-11-26T10:05:00Z",
+        restarts: 0,
+        image: "",
+        stderrTail: "",
+        suppressed: 0,
+      },
       { v: 1, type: "error", code: "bad_request", message: "That message is not valid JSON." },
       { v: 1, type: "error", id: "r3", code: "unavailable", message: "Docker didn't answer." },
       { v: 1, type: "pong", id: "r4" },
@@ -115,6 +172,49 @@ describe("AgentMessageSchema", () => {
     expect(
       AgentMessageSchema.safeParse({ v: 1, type: "error", code: "oops", message: "m" }).success,
     ).toBe(false);
+  });
+
+  it("refuses output over its caps, a part 0, a bad outcome and a negative count", () => {
+    const telemetry = {
+      v: 1,
+      type: "deploy_telemetry",
+      deploy: "1",
+      outcome: "failed",
+      at: "2026-11-26T10:02:00Z",
+      steps: [],
+      oomKilled: false,
+      outputBytes: 262144,
+    };
+    expect(AgentMessageSchema.safeParse(telemetry).success).toBe(true);
+    for (const bad of [
+      { ...telemetry, outputBytes: 262145 },
+      { ...telemetry, outcome: "running" },
+      { ...telemetry, steps: [{ name: "start", state: "running", durationMs: 0 }] },
+      { ...telemetry, steps: [{ name: "start", state: "done", durationMs: -1 }] },
+    ]) {
+      expect(AgentMessageSchema.safeParse(bad).success).toBe(false);
+    }
+    const output = { v: 1, type: "deploy_output", deploy: "1", part: 1, parts: 1, text: "" };
+    expect(AgentMessageSchema.safeParse({ ...output, part: 0 }).success).toBe(false);
+    expect(AgentMessageSchema.safeParse({ ...output, text: "x".repeat(32769) }).success).toBe(
+      false,
+    );
+    const event = {
+      v: 1,
+      type: "container_event",
+      service: "app",
+      kind: "restart",
+      at: "2026-11-26T10:05:00Z",
+      restarts: 0,
+      image: "",
+      stderrTail: "",
+      suppressed: 0,
+    };
+    expect(AgentMessageSchema.safeParse({ ...event, kind: "crash" }).success).toBe(false);
+    expect(AgentMessageSchema.safeParse({ ...event, suppressed: -1 }).success).toBe(false);
+    expect(AgentMessageSchema.safeParse({ ...event, stderrTail: "x".repeat(16385) }).success).toBe(
+      false,
+    );
   });
 
   it("drops unknown fields", () => {
@@ -251,7 +351,7 @@ describe("the JSON Schema file", () => {
       $defs: { AgentMessage: { oneOf: unknown[] }; DashboardMessage: { oneOf: unknown[] } };
     };
     expect(Object.keys(schema.$defs)).toEqual(["AgentMessage", "DashboardMessage"]);
-    expect(schema.$defs.AgentMessage.oneOf).toHaveLength(8);
+    expect(schema.$defs.AgentMessage.oneOf).toHaveLength(11);
     expect(schema.$defs.DashboardMessage.oneOf).toHaveLength(4);
   });
 });

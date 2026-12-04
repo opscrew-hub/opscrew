@@ -300,7 +300,7 @@ describe("provision PostgreSQL extensions (045)", () => {
         snapshot: { neverRan: async () => [] },
       }),
     ).rejects.toThrow(
-      /db already has data.*can't add or remove extensions.*keep `extensions` as it was \(none\)/i,
+      /db already has data.*can't make this extension change.*keep `extensions` as it was \(none\)/i,
     );
 
     // 3. Existing database created with ["vector"]: unchanged passes, adding or removing refused
@@ -384,7 +384,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with PostgreSQL extensions
       kept,
     );
     await expect(runProvision(s.deps, { services: s.services })).rejects.toThrow(
-      /db already has data.*can't add or remove extensions/i,
+      /db already has data.*can't make this extension change/i,
     );
 
     expect(await readFile(generatedValuesFile(s.deps), "utf8")).toBe(s.keptText);
@@ -421,7 +421,7 @@ describe.skipIf(!findExecutable("git"))("runProvision with PostgreSQL extensions
 
     await expect(
       runDns(s.deps, { domain: "shop.example.com", services: s.services }),
-    ).rejects.toThrow(/db already has data.*can't add or remove extensions/i);
+    ).rejects.toThrow(/db already has data.*can't make this extension change/i);
 
     expect(await readFile(s.deps.paths.files.plan, "utf8")).toBe(planBefore);
     expect(await readFile(generatedValuesFile(s.deps), "utf8")).toBe(s.keptText);

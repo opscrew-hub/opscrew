@@ -108,7 +108,7 @@ the domain doesn't reach the app yet. If your DNS isn't on Cloudflare, OpsCrew l
 you to create yourself.
 
 In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
-Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. On managed clouds, an infrastructure hash printed by an earlier `--plan-only` run doesn't match the plan the approving run makes yet, so approve the infrastructure plan in a terminal.
+Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. The infrastructure plan is saved too: `--approve` with its hash applies exactly the plan you reviewed, without planning again. A hash whose plan was already applied plans afresh, and that new plan needs its own approval.
 
 On ECS (Fargate or EC2), your web app runs behind an internet-facing Application Load Balancer in
 two Availability Zones. The load balancer takes ports 80 and 443 from the internet; your app's
@@ -158,21 +158,32 @@ it stops, and with more, at least half of them stay in service.
 With `pins.existingVpcId`, OpsCrew uses your VPC's subnets: a subnet is public when its route table
 (its own, or the VPC's main route table when it has none) has a `0.0.0.0/0` route to an internet
 gateway, and private otherwise. It takes one subnet of each kind per Availability Zone, the one
-with the lowest id, since a load balancer takes at most one per zone. If the load balancer would
-get public subnets in fewer than two zones, or the database private subnets in fewer than two, the
-plan stops and says so before anything changes.
+with the lowest id, since a load balancer takes at most one per zone. Only the region's own
+Availability Zones count: subnets in a Local Zone, a Wavelength Zone or on an Outpost are left
+out. The load balancer reaches your app in any of the VPC's CIDR blocks, not only its first. If the
+load balancer would get public subnets in fewer than two zones, or the database private subnets in
+fewer than two, the plan stops and says so before anything changes.
 
 On EC2 + Compose, your app runs on one instance (Ubuntu 24.04; Graviton unless you pick another
 instance type) that starts with the same first-boot setup as OpsCrew's servers: Docker with
 Compose, the `deploy` user and its folders, and the host firewall. Its security group takes ports
 80 and 443 (and HTTP/3 on UDP 443) from the internet and nothing else: there is no SSH from the
-internet. The `app_endpoint` output is the instance's public DNS name (a `CNAME` target), and
-`instance_public_ip` its public IPv4 address (an `A` record target). A later apply never replaces
-the instance for a newer Ubuntu image.
+internet. The instance has an Elastic IP, so its address survives a stop and start. The
+`app_endpoint` output is that address's public DNS name (a `CNAME` target), and
+`instance_public_ip` the address itself (an `A` record target). Its disk is 20 GB, room for your
+images (Ubuntu's own image has 8 GiB); change it with `--set compute.volumeGb=<GB>`, and the price
+follows. A later apply never replaces the instance for a newer Ubuntu image.
 
 On Lightsail Containers, the `app_endpoint` output is the container service's default domain
 (`<service>.<id>.<region>.cs.amazonlightsail.com`); on Lambda, it is the function URL's host
 (`<id>.lambda-url.<region>.on.aws`). Both are bare host names, `CNAME` targets for your domain.
+
+On Lambda, the first setup takes two runs of `npx opscrew provision`. Lambda takes an image only
+from the app's own ECR repository, which is empty at first, so the first run creates the repository
+and the rest without the function, and says so. The first deploy then pushes your image, and its
+workflow notes that the function doesn't exist yet. Run `npx opscrew provision` again: it creates
+the function from that image, with its URL and the domain's record. Each later deploy updates the
+function itself, and a later apply keeps the image it deployed.
 
 On Lightsail Containers, the service pulls your image straight from the app's ECR repository. Each
 deploy opens your app's port (`app.port` in `opscrew/plan.yaml`) and serves it at the service's
@@ -197,6 +208,50 @@ npx opscrew design --set edge.httpsListener=true
 
 The next apply attaches the certificate to the load balancer on port 443 and redirects HTTP to
 HTTPS.
+
+### ECS Application Auto Scaling
+
+On `ecs-fargate` and `ecs-ec2`, you can let AWS Application Auto Scaling adjust the web service's
+task count automatically between `minCopies` and `maxCopies` using target tracking on CPU
+utilization (`ECSServiceAverageCPUUtilization`) and/or ALB requests per task
+(`ALBRequestCountPerTarget`):
+
+```bash
+npx opscrew design --option aws-balanced \
+  --set compute.minCopies=1 \
+  --set compute.maxCopies=4 \
+  --set compute.cpuTargetPercent=70 \
+  --set compute.requestsPerTarget=500 \
+  --set pins.budgetCapUsd=150
+```
+
+- **Monthly budget cap checked at design time:** AWS Application Auto Scaling cannot refuse a
+  scale-out on cost, so OpsCrew prices your fixed components plus all `maxCopies` tasks (or EC2
+  instances on `ecs-ec2`) up front and refuses the design when that worst-case total exceeds
+  `pins.budgetCapUsd`. The cap covers **fixed monthly prices only** — it does not include
+  usage-based charges such as ALB LCUs, data transfer, or CloudWatch logs.
+- **Cooldowns:** `compute.scaleOutCooldownSeconds` defaults to `60` and
+  `compute.scaleInCooldownSeconds` defaults to `300`.
+- **Scale-in off by default (one-way ratchet):** `compute.allowScaleInRemoval` defaults to `false`
+  (`disable_scale_in = true`). With scale-in off, the task count **only rises** as load grows and
+  never scales back down on its own. To bring the task count back down later, either update the
+  service's desired count in ECS directly (for example in the AWS console or with
+  `aws ecs update-service --desired-count <n>`) or enable automatic scale-in with
+  `--set compute.allowScaleInRemoval=true` and apply the new plan. Enabling automatic scale-in lets
+  Application Auto Scaling remove tasks down to `minCopies` without asking again and requires a
+  destructive approval (`allowDestroy` with the typed `<app>-<environment>` confirmation phrase)
+  during `npx opscrew provision`.
+- **Who can exceed the bounds:** OpsCrew holds no runtime AWS credential, and SecOps verifies that
+  the GitHub OIDC deploy role holds no `application-autoscaling:*` or `autoscaling:*` permissions.
+  However, the deploy role does hold `ecs:UpdateService` on the service — which a deploy needs to
+  roll out a new task definition and which AWS IAM cannot narrow to `taskDefinition` alone — so it
+  can also set the desired count past `maxCopies`. That means **anyone who can push to the deploy
+  branch, edit the deploy workflow, or use its GitHub environment** can set the desired count past
+  `maxCopies` and exceed your monthly cap, in addition to anyone in your AWS account who can modify
+  the Application Auto Scaling scalable target (or the EC2 Auto Scaling group on `ecs-ec2`) or call
+  `ecs:UpdateService`. Application Auto Scaling does not automatically pull an elevated desired
+  count back down: it only lowers the count when a scale-in alarm fires, and not at all while
+  scale-in is disabled.
 
 ## 6. Image architecture
 

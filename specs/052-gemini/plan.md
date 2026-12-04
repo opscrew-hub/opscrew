@@ -9,6 +9,9 @@ Move 044's tool executors into `@opscrew/core`, add `@opscrew/runtime-gemini` on
 add a Chat Completions runtime inside `@opscrew/runtime-openai` for open-model servers, wire the
 selection in the CLI, and ship a Gemini CLI extension built from `plugin/` at each release.
 
+**Dropped on 2026-12-03:** the Gemini CLI extension (decision 7, task T5206) was removed before it
+was ever released. Google retired Gemini CLI for consumers on 2026-06-18 in favour of Antigravity CLI (Google Developers Blog, 2026-05-19, "An important update: Transitioning Gemini CLI to Antigravity CLI"); it keeps serving only paid API keys and Gemini Code Assist Standard/Enterprise licences. Antigravity CLI users get OpsCrew's Antigravity plugin (feature 051).
+
 ## Decisions (the lead, 2026-11-28, from research R5)
 
 1. **Executors in core, not copied.** `packages/core/src/agent-tools.ts` holds the executors, the
@@ -31,7 +34,7 @@ selection in the CLI, and ship a Gemini CLI extension built from `plugin/` at ea
 6. **No default open model and no model-name allow list.** The user names the model. `adapt` warns
    once on this runtime (research R4: no official ranking exists). A self-check before `adapt` waits
    until users report bad edits.
-7. **The Gemini CLI extension is a release archive.** Gemini CLI wants the manifest at the root of a
+7. **Dropped on 2026-12-03 (see the Summary).** **The Gemini CLI extension is a release archive.** Gemini CLI wants the manifest at the root of a
    repository or of a release archive, and ours is a monorepo. `scripts/gemini-extension.mjs`
    builds `opscrew-gemini-extension.tar.gz` from `plugin/skills` plus a generated
    `gemini-extension.json` (`name`, `version`, `mcpServers.opscrew` =

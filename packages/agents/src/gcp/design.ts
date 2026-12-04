@@ -2,9 +2,10 @@
  * GCP design phase orchestration (Feature 039, T3906).
  */
 import type { ManagedCloudCostLine } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, toPosixRelative } from "@opscrew/core";
 import {
   type CostEstimate,
+  type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
   type DesignOption,
@@ -18,6 +19,7 @@ import {
   workflowPathFor,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { applyDeclared, declaredForTarget, readDeclared, withDeclaredFacts } from "../declared";
 import { readEnvironmentRequirements } from "../environments/requirements";
 import { writePlan } from "../shared";
 import { type GcpPluginOptions, loadGcpPlugin } from "./loader";
@@ -30,6 +32,7 @@ export interface RunGcpDesignOptions extends GcpPluginOptions {
   readonly setFlags?: readonly string[];
   readonly facts?: ProjectFacts;
   readonly requirements?: Requirements;
+  readonly declared?: DeclaredApp;
   readonly branch?: string;
   readonly appName?: string;
 }
@@ -103,8 +106,17 @@ export async function runGcpDesign(
   deps: PhaseDeps,
   options: RunGcpDesignOptions = {},
 ): Promise<GcpDesignResult> {
-  const facts =
+  const rawFacts =
     options.facts ?? (await readArtifact("architecture", deps.paths.files.architecture)).facts;
+  const rawDeclared =
+    options.declared !== undefined ? options.declared : await readDeclared(deps.paths.files);
+  const { declared, notUsed } = declaredForTarget(
+    rawDeclared,
+    "managed-cloud",
+    "Google Cloud",
+    toPosixRelative(deps.paths.root, deps.paths.files.declared),
+  );
+  const facts = withDeclaredFacts(rawFacts, declared);
   const requirements = options.requirements ?? (await readEnvironmentRequirements(deps.paths));
   const plugin = await loadGcpPlugin(deps, options);
   const nowIso = deps.clock.now().toISOString();
@@ -230,7 +242,7 @@ export async function runGcpDesign(
       : ("none" as const);
 
   const deployTagsMode = requirements.deployTags ?? "off";
-  const plan: DeployPlan = DeployPlanSchema.parse({
+  const basePlan: DeployPlan = DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -270,6 +282,14 @@ export async function runGcpDesign(
       sign: requirements.signImages ?? false,
     },
   });
+
+  const applied = applyDeclared(basePlan, declared, rawFacts);
+  const plan = applied.plan;
+  for (const line of [...applied.lines, ...notUsed]) {
+    const redacted = deps.redactor.redact(line);
+    lines.push(redacted);
+    deps.reporter.info(redacted);
+  }
 
   await writePlan(deps, deps.paths.files.plan, plan);
 

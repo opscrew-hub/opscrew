@@ -120,6 +120,9 @@
     differs from the Claude plugin's; release.yml builds the archive and keeps it as an artifact;
     `docs/releasing.md` step 5 attaches it to the GitHub release.
   - **Verify:** `node plugin/validate.mjs && npx vitest run --root packages/cli src/mcp-clients/gemini-extension.test.ts && node --test scripts/gemini-extension.test.mjs`
+  - **Dropped on 2026-12-03:** built, then removed before any release. Google retired Gemini CLI for consumers on 2026-06-18 in favour of Antigravity CLI (Google Developers Blog, 2026-05-19, "An important update: Transitioning Gemini CLI to Antigravity CLI"); it keeps serving only paid API keys and Gemini Code Assist Standard/Enterprise licences. The
+    script, both tests, `validate.mjs`'s checks, the release step and `docs/releasing.md`'s steps
+    are gone.
 
 - [ ] T5207 [US3] Antigravity: confirm its plugin layout from its official docs, then add it or document the manual setup
   - **Owns:** `plugin/.antigravity-plugin/**` (only if the layout fits), `specs/052-gemini/research.md` (lead appends the finding)
@@ -135,10 +138,13 @@
   - **Effort:** medium
   - **Accept:** spec US4; every variable and command named matches the code.
   - **Verify:** `pnpm lint`
+  - **Dropped on 2026-12-03:** `docs/guide/gemini-cli.md`, its index link and the README's install
+    lines were removed with the extension (T5206); the README points Gemini CLI users to
+    Antigravity CLI and its plugin. The Gemini and open-model parts of `ai-models.md` stay.
 
 ## Live passes (before the release)
 
 - [ ] T5209 Gemini API key: `analyze` and `adapt` on an example app, cost line checked (founder's key); also confirm a bad key's error shape, and that the tool-less retry (a history with `functionCall` parts and no `tools`) is accepted; if not, keep `tools` with `functionCallingConfig.mode: NONE`
 - [ ] T5210 Vertex AI with Application Default Credentials (founder's project, if he has one)
 - [ ] T5211 Ollama on this machine with a tool-calling model: `analyze`, and `adapt` with its warning (free; the lead runs it)
-- [ ] T5212 `gemini extensions install` from the release archive in a clean Gemini CLI, `opscrew` tools listed (lead); also check that a provider token set in the shell (e.g. HCLOUD_TOKEN) reaches the MCP server: Gemini CLI passes only variables an extension declares as `settings`, and ours declares none. If it doesn't, declare the tokens OpsCrew reads as `settings` in the generated manifest
+- [ ] T5212 **Dropped on 2026-12-03 with the extension (T5206); not run.** `gemini extensions install` from the release archive in a clean Gemini CLI, `opscrew` tools listed (lead); also check that a provider token set in the shell (e.g. HCLOUD_TOKEN) reaches the MCP server: Gemini CLI passes only variables an extension declares as `settings`, and ours declares none. If it doesn't, declare the tokens OpsCrew reads as `settings` in the generated manifest

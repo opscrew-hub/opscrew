@@ -30,6 +30,7 @@ import {
   secret,
   workflowStart,
 } from "../workflow/shared";
+import { templateOf } from "../workflow/template";
 
 /**
  * The GitHub Actions secret (before `deploySecretName`) holding the key that signs the
@@ -292,7 +293,7 @@ export function hostingDomain(plan: DeployPlan, where: string): string {
 /**
  * A hosting workflow's file at `cicd.workflowPath`: its start with the `header` comment lines, on
  * each push to the deploy branch and by hand, the `paused` job, the build job
- * ({@link releaseBuildJob}), then `jobs`.
+ * ({@link releaseBuildJob}), then `jobs`; its `template` is the panel's or the SFTP-only host's.
  */
 export function hostingWorkflowFile(
   plan: DeployPlan,
@@ -300,6 +301,7 @@ export function hostingWorkflowFile(
   header: readonly string[],
   target: HostingDeployTarget,
   jobs: readonly (readonly string[])[],
+  template: "gha-hosting" | "gha-sftp",
 ): RenderedFile {
   const lines = [
     ...workflowStart(plan, header, pushPaths(plan, [], ctx), DISPATCH_BY_HAND),
@@ -309,7 +311,12 @@ export function hostingWorkflowFile(
     "",
     ...jobs.flatMap((one) => [...one, ""]),
   ];
-  return { path: plan.cicd.workflowPath, content: lines.join("\n"), kind: "workflow" };
+  return {
+    path: plan.cicd.workflowPath,
+    content: lines.join("\n"),
+    kind: "workflow",
+    template: templateOf(template),
+  };
 }
 
 /**
@@ -462,5 +469,6 @@ export function renderHostingWorkflow(
     ],
     target,
     [publish, wait],
+    "gha-hosting",
   );
 }

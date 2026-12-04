@@ -1086,6 +1086,35 @@ export function ownRunner(
   });
 }
 
+/** What Windows' built-in `ssh-keyscan` prints for a server that lists sntrup761 first. */
+export const UNSUPPORTED_KEX =
+  "choose_kex: unsupported KEX method sntrup761x25519-sha512@openssh.com";
+
+/**
+ * A computer whose `ssh-keyscan` cannot run the server's key exchange (it prints
+ * {@link UNSUPPORTED_KEX} and no key), and whose `ssh` writes those of `keys` that its
+ * `HostKeyAlgorithms` ask for into its `UserKnownHostsFile`, hashed as many systems write them,
+ * then ends refused (255) like a login with no method. Every other command succeeds silently.
+ */
+export function unsupportedKexRunner(
+  keys: readonly { type: string; key: string }[] = [],
+): ScriptedRunner {
+  return new ScriptedRunner(async (command, args) => {
+    if (command === "ssh-keyscan")
+      return { exitCode: 0, stdout: "", stderr: `${UNSUPPORTED_KEX}\n` };
+    if (command !== "ssh") return { exitCode: 0, stdout: "", stderr: "" };
+    const option = (name: string) =>
+      args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+    const file = option("UserKnownHostsFile")?.replace(/^"|"$/g, "");
+    const asked = option("HostKeyAlgorithms")?.split(",") ?? [];
+    const lines = keys
+      .filter((k) => asked.includes(k.type))
+      .map((k) => `|1|c2FsdA==|aGFzaA== ${k.type} ${k.key}`);
+    if (file !== undefined && lines.length > 0) await writeFile(file, `${lines.join("\n")}\n`);
+    return { exitCode: 255, stdout: "", stderr: "opscrew-hostkey@host: Permission denied (none)." };
+  });
+}
+
 /** Writes a placeholder private key file (never a real key) at `~/.ssh/<name>` under `home`. */
 export async function placeholderKey(home: string, name = "id_ed25519"): Promise<string> {
   const file = join(home, ".ssh", name);

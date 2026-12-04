@@ -59,8 +59,8 @@ const PreviousSchema = z.record(z.string(), z.union([z.string(), z.number(), z.b
 
 export const HostRecordEntrySchema = z.object({
   step: HostStepIdSchema,
-  /** `setup` entries hold the value OpsCrew replaced; teardown/undo entries are a trail. */
-  purpose: z.enum(["setup", "teardown", "undo"]),
+  /** `setup` entries hold the value OpsCrew replaced; teardown/undo/canary entries are a trail. */
+  purpose: z.enum(["setup", "teardown", "undo", "canary"]),
   at: z.string(),
   previous: PreviousSchema,
 });

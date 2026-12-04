@@ -109,15 +109,26 @@ export interface ProjectPaths {
   files: ProjectFiles;
 }
 
-export interface ResolveProjectPathsOptions {
+export interface ResolveHomeDirOptions {
   /** Environment used for `OPSCREW_HOME`. Defaults to `process.env`. */
   env?: Record<string, string | undefined>;
   /** User home directory. Defaults to `os.homedir()`. */
   homedir?: string;
+}
+
+export interface ResolveProjectPathsOptions extends ResolveHomeDirOptions {
   /** A further app's key. Absent: the repository's first app, with today's paths. */
   app?: string;
   /** The app's environment. Absent or `prod`: the app's prod paths. */
   environment?: string;
+}
+
+/** Resolves OpsCrew's local per-user directory (`OPSCREW_HOME` or `<homedir>/.opscrew`). */
+export function resolveOpsCrewHomeDir(options: ResolveHomeDirOptions = {}): string {
+  const env = options.env ?? process.env;
+  const override = env.OPSCREW_HOME?.trim();
+  if (override) return path.resolve(override);
+  return path.join(path.resolve(options.homedir ?? osHomedir()), ".opscrew");
 }
 
 /** The start of both name rules' messages, worded to follow a name. */
@@ -188,12 +199,7 @@ export function resolveProjectPaths(
     );
   }
   const absRoot = path.resolve(root);
-  const env = options.env ?? process.env;
-  const override = env.OPSCREW_HOME;
-  const homeDir =
-    override !== undefined && override !== ""
-      ? path.resolve(override)
-      : path.join(path.resolve(options.homedir ?? osHomedir()), ".opscrew");
+  const homeDir = resolveOpsCrewHomeDir(options);
   const projectId = projectIdFor(absRoot);
   const repoArtefactsDir = path.join(absRoot, "opscrew");
   const repoStateDir = path.join(absRoot, ".opscrew");

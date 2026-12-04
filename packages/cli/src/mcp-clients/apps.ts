@@ -1,7 +1,7 @@
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { changeCodex } from "./codex-file";
-import { codexTable, SERVER_NAME, serverCommand } from "./entry";
+import { antigravityEntry, codexTable, SERVER_NAME, serverCommand } from "./entry";
 import { changeJson } from "./json-file";
 import type { ClientId, FileChange, McpSystem } from "./types";
 
@@ -90,6 +90,20 @@ export const FILE_APPS: readonly FileApp[] = [
     },
     "mcpServers",
     (version) => ({ type: "stdio", ...serverCommand(version), tools: ["*"] }),
+  ),
+  jsonApp(
+    {
+      id: "antigravity",
+      name: "Antigravity",
+      locate: async (system) => {
+        const configDir = path.join(system.home, ".gemini", "config");
+        const appDataDir = path.join(system.home, ".gemini", "antigravity");
+        const found = (await isFolder(configDir)) || (await isFolder(appDataDir));
+        return { found, files: [path.join(configDir, "mcp_config.json")] };
+      },
+    },
+    "mcpServers",
+    antigravityEntry,
   ),
 ];
 

@@ -185,6 +185,7 @@ describe("Redactor", () => {
       fakeSecret("tailscale-key", "client").replace("tskey-auth-", "tskey-client-"),
     ],
     ["tailscale-key", fakeSecret("headscale-key")],
+    ["bitbucket-token", fakeSecret("bitbucket-token")],
     ["jwt", fakeSecret("supabase-anon-jwt")],
   ])("labels %s matches", (id, secret) => {
     expect(new Redactor().redact(`value ${secret} end`)).toBe(`value [REDACTED:${id}] end`);
@@ -202,6 +203,27 @@ describe("Redactor", () => {
     );
     const benign = "tskey-auth-short tskey-other-abcdefghijklmnopqrstuvwxyz hskey-auth-short";
     expect(r.redact(benign)).toBe(benign);
+  });
+
+  describe("Bitbucket Cloud access tokens (observed ATCTT prefix)", () => {
+    const token = fakeSecret("bitbucket-token");
+    const masked = "[REDACTED:bitbucket-token]";
+
+    it("redacts standalone and assignment-delimited ATCTT tokens", () => {
+      const r = new Redactor();
+      expect(r.redact(`BITBUCKET_TOKEN=${token}`)).toBe(`BITBUCKET_TOKEN=${masked}`);
+      expect(r.redact(`Authorization: Bearer ${token}`)).toBe(`Authorization: Bearer ${masked}`);
+    });
+
+    it("never matches inside base64 strings preceded by + or /, nor retired/non-ATCTT prefixes", () => {
+      const r = new Redactor();
+      const base64Slash = `YWJjZGVm/${token}`;
+      const base64Plus = `YWJjZGVm+${token}`;
+      const nonAtctt = token.replace(/^ATCTT/, "ATBBT");
+      expect(r.redact(base64Slash)).toBe(base64Slash);
+      expect(r.redact(base64Plus)).toBe(base64Plus);
+      expect(r.redact(nonAtctt)).toBe(nonAtctt);
+    });
   });
 
   describe("Google API keys (AIza and 35 of [0-9A-Za-z_-])", () => {
@@ -323,6 +345,20 @@ describe("Redactor", () => {
     it("never re-masks its own placeholder", () => {
       const r = new Redactor();
       const once = r.redact(`token=${pat}`);
+      expect(once).toBe(`token=${masked}`);
+      expect(r.redact(once)).toBe(once);
+    });
+  });
+
+  describe("Bitbucket API & access tokens (ATBB...)", () => {
+    const token = fakeSecret("bitbucket-token");
+    const masked = "[REDACTED:bitbucket-token]";
+
+    it("masks Bitbucket tokens in env vars and Bearer headers without re-masking", () => {
+      const r = new Redactor();
+      expect(r.redact(`BITBUCKET_TOKEN=${token}\n`)).toBe(`BITBUCKET_TOKEN=${masked}\n`);
+      expect(r.redact(`Authorization: Bearer ${token}`)).toBe(`Authorization: Bearer ${masked}`);
+      const once = r.redact(`token=${token}`);
       expect(once).toBe(`token=${masked}`);
       expect(r.redact(once)).toBe(once);
     });

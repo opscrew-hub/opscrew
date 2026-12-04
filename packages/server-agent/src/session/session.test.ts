@@ -6,6 +6,7 @@ import { dockerApi, type EngineTransport } from "../docker/api";
 import { type FakeEngine, FakeLogFeed, fakeEngine, muxFrame } from "../docker/fake";
 import { type AgentMessage, LIMITS } from "../protocol";
 import type { Incoming } from "../ws/client";
+import { EventLimiter } from "./events";
 import { FakeClock, FakeConnection, filesUnder, type RecordingFiles } from "./fakes";
 import { EnvRedaction } from "./redaction";
 import { DEFAULT_TAIL, REFUSALS } from "./requests";
@@ -92,6 +93,8 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
   const transport: EngineTransport = {
     async request(method, path, signal) {
       calls.push({ method, path });
+      // Docker's events: a stream with none, which the tests here don't look at.
+      if (path.startsWith("/events?")) return { status: 200, body: new FakeLogFeed().read(signal) };
       if (query(path).get("follow") === "1") {
         const feed = new FakeLogFeed();
         streams.push({ path, feed });
@@ -141,6 +144,7 @@ async function harness(options: { progress?: string } = {}): Promise<Harness> {
       redaction,
       files,
       clock,
+      limiter: new EventLimiter(),
     },
     connection,
   );

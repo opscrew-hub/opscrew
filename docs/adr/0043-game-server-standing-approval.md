@@ -1,0 +1,112 @@
+# ADR 0043: Bounded standing approval for day-to-day game server actions
+
+**Status**: Accepted (2026-12-04, issue #162, for 0.2.14). The founder approved the direction on
+2026-12-04, moved it into 0.2.14, and confirmed the constitution 1.14.0 wording. Follows the
+standing-approval pattern of ADR 0026 (preview environments), ADR 0033 (home address updater),
+ADR 0034 (restore drills) and ADR 0042 (scaling controllers), and reuses the outbound-only
+WebSocket transport of ADR 0036 (server agent).
+
+## Context
+
+The hosted dashboard is adding a module that runs dedicated game servers on a user's own server.
+Day-to-day game operations happen many times a day and need sub-second responses:
+
+- starting, stopping, restarting and reading the status of the game process;
+- streaming the live console and sending an in-game console command;
+- editing allowlisted non-secret game configuration keys (for example MOTD, difficulty, max
+  players);
+- running the game's own update;
+- taking a world backup.
+
+Putting each of those through `plan -> policy -> SHA-256 approval -> apply` does not fit
+interactive game administration, yet running arbitrary commands from the dashboard without bounds
+would break Constitution Principle I.
+
+## Decision
+
+### D1. Installed only by a hash-approved plan
+
+- A project owner opts in per app and environment through `opscrew/plan.yaml`
+  (`gameServer.agent`), installed by `opscrew provision` through the server's host plan or Compose
+  plan approved by its SHA-256 hash.
+- When `gameServer.agent` is absent or disabled, nothing is installed and no game-action agent runs.
+- Removing the agent or changing any bound (`allowedActions`, `writableConfigs`, update or backup
+  limits) requires a new plan and a new hash-bound approval.
+
+### D2. Outbound-only, read-mostly agent with target-enforced bounds
+
+- The agent runs beside the game container in the app's Compose project with **no inbound listening
+  port**. It opens one outbound WebSocket (`wss://`) authenticated by a per-environment bearer
+  token, matching ADR 0036's transport, backoff and rate-limiting rules.
+- The installing plan writes an immutable bounds manifest (`game-agent.bounds.json`, mounted
+  read-only `:ro` into the agent container) naming:
+  - `app` and `environment`;
+  - `allowedActions`: a non-empty subset of `start`, `stop`, `restart`, `status`,
+    `console-stream`, `console-command`, `config-edit`, `game-update`, `world-backup`;
+  - `writableConfigs`: relative paths under the game data root and the exact allowlisted key names
+    permitted per file (required when `config-edit` is allowed);
+  - `updateLimits`: `requireBackupFirst: true` (mandatory), `minIntervalSeconds`, and
+    `minFreeDiskMb`;
+  - `backupLimits`: relative `dir`, `maxCount`, and `minFreeDiskMb`.
+- **Target enforcement:** the agent checks every request against its read-only bounds manifest
+  before acting and refuses anything outside those bounds regardless of what the dashboard sends.
+- **No raw Docker socket:** the agent reaches only the single approved game service through a
+  scoped proxy (start/stop/restart/inspect/logs/attach on that service alone) and mounts only the
+  approved game config and backup paths. It never sees `.env`, `agent.env`, SSH keys or another
+  app's containers or volumes.
+
+### D3. Update safety and world-backup guarantees
+
+- A `game-update` MUST take a `world-backup` first, verify enough free disk (`minFreeDiskMb`),
+  abort without updating if the backup fails, and record `backupId`, `buildBefore` and
+  `buildAfter` in the audit log.
+- `world-backup` writes a new archive inside the approved backup folder and refuses to overwrite or
+  wipe live world data. Restoring a backup over live world data or deleting world data stays
+  outside the standing approval (requires a hash-approved plan with `allowDestroy` and typed
+  confirmation).
+
+### D4. Redacted audit log on the target
+
+- Every action (accepted or refused) appends a JSONL entry to `<appDir>/game-agent.audit.jsonl`
+  with timestamp, request id, action, target path/key (never values of secret-named fields),
+  outcome, and for `game-update` the backup id and before/after build identifiers.
+- Every console line, config reply and audit entry passes through the shared redactor loaded with
+  the app's secrets and the agent's token (Constitution IV).
+- `opscrew status` summarizes the agent's state and recent audited actions.
+
+### D5. What stays outside the standing approval
+
+Everything beyond the declared day-to-day actions stays `plan -> policy -> SHA-256 approval ->
+apply`:
+
+- creating, resizing or destroying servers;
+- opening or closing firewall ports (coming in feature 067);
+- DNS records and proxy configuration;
+- installing, upgrading or removing the agent, or changing any bound;
+- wiping world data, restoring a backup over live data, or changing `app.env` secrets.
+
+### D6. SecOps static rules on the bounds
+
+`packages/secops` blocks any plan whose `gameServer.agent` bounds violate:
+
+- any writable config path that is absolute (`/...`), contains `..` traversal, or targets env/key
+  files (`.env`, `*.env`, `*.pem`, `*.key`, `secrets.*`, `opscrew/*`);
+- any allowlisted config key matching secret-shaped names (`PASSWORD`, `PASS`, `SECRET`, `TOKEN`,
+  `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`, `RCON_PASSWORD`, `ADMIN_PASSWORD`, `API_KEY`);
+- `game-update` allowed without `requireBackupFirst: true`;
+- `config-edit` allowed with an empty `writableConfigs` list, or `allowedActions` empty.
+
+### D7. Who can exceed the bounds (Constitution I disclosure)
+
+- The agent's bearer token is scoped to one app and one environment on the dashboard, so a leaked
+  token can trigger only the approved actions within the target's read-only bounds.
+- Anything with root on the server, or access to the deploy user / Docker daemon (including a
+  self-hosted deploy runner running repository code in the `docker` group on that server), can
+  alter the bounds manifest or the game container directly and exceed the bounds.
+- The plan, design summary and guide MUST state this plainly.
+
+## Consequences
+
+- Game server administration answers in under a second without weakening Principle I's hash-bound
+  boundary for infrastructure, ports, secrets or destructive wipes.
+- Public UDP/TCP game ports remain outside this ADR and arrive with feature 067.

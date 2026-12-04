@@ -497,7 +497,11 @@ class Recorder {
     await this.write();
   }
 
-  /** Records the value a step is about to replace (the first setup change of a step only). */
+  /**
+   * Records the value a step is about to replace (the first setup change of a step only).
+   * For `canary` purpose, replaces any previous canary entry for the same step and app so
+   * `/etc/opscrew/host.json` stays bounded at one current-state entry per app.
+   */
   async before(step: HostStepId, previous: Record<string, string | boolean>): Promise<void> {
     const purpose = this.ctx.plan.purpose;
     if (purpose === "setup") {
@@ -506,12 +510,20 @@ class Recorder {
       );
       if (known) return;
     }
+    const existing =
+      purpose === "canary"
+        ? this.record.changes.filter(
+            (entry) =>
+              !(
+                entry.step === step &&
+                entry.purpose === "canary" &&
+                (previous.app === undefined || entry.previous.app === previous.app)
+              ),
+          )
+        : this.record.changes;
     this.record = {
       ...this.record,
-      changes: [
-        ...this.record.changes,
-        { step, purpose, at: this.ctx.now().toISOString(), previous },
-      ],
+      changes: [...existing, { step, purpose, at: this.ctx.now().toISOString(), previous }],
     };
     await this.write();
   }
@@ -793,7 +805,7 @@ function isAddon(id: HostStepId): id is AddonKind {
 
 /** The step removes what it manages (a teardown's or undo's steps, or `remove: true`). */
 function isRemoval(plan: HostPlan, step: HostStep): boolean {
-  return plan.purpose !== "setup" || step.params.remove === true;
+  return plan.purpose === "teardown" || plan.purpose === "undo" || step.params.remove === true;
 }
 
 /**

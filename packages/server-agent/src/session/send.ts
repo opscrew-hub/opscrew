@@ -16,10 +16,12 @@ export const UNSENDABLE =
 const BATCH = 50;
 
 /**
- * The fields FR-4011 names, redacted: a log's line, an error's message, and the status fields a
- * container controls. A line is first held to twice the message limit, so a huge line costs no
- * more than that. Docker's lines come capped there already, without an end the cap could have
- * split a value in (`LineJoiner`, `EnvRedaction.withoutSplitValue`).
+ * The fields FR-4011 names, redacted: a log's line, an error's message, the status fields a
+ * container controls, a deploy's output, and a container event's image and stderr (masked before
+ * they were cut to fit, so masking them again changes nothing). A line is first held to twice the
+ * message limit, so a huge line costs no more than that. Docker's lines come capped there already,
+ * without an end the cap could have split a value in (`LineJoiner`,
+ * `EnvRedaction.withoutSplitValue`).
  */
 function redacted(message: AgentMessage, redact: (text: string) => string): AgentMessage {
   switch (message.type) {
@@ -27,6 +29,14 @@ function redacted(message: AgentMessage, redact: (text: string) => string): Agen
       return { ...message, line: redact(message.line.slice(0, 2 * LIMITS.messageBytes)) };
     case "error":
       return { ...message, message: redact(message.message) };
+    case "deploy_output":
+      return { ...message, text: redact(message.text) };
+    case "container_event":
+      return {
+        ...message,
+        image: redact(message.image),
+        stderrTail: redact(message.stderrTail),
+      };
     case "status":
       return {
         ...message,

@@ -1099,6 +1099,8 @@ export function designComponents(input: {
   previous?: DeployPlan | undefined;
   /** The inspected vCPUs of the user's own server, which decide whether Dragonfly is offered. */
   vcpus?: number | undefined;
+  /** Optional merge applied to the designed components before component lines are generated. */
+  merge?: ((components: Components) => Components) | undefined;
 }): DesignedComponents {
   const { facts, requirements, previous } = input;
   const lines: string[] = [];
@@ -1200,13 +1202,14 @@ export function designComponents(input: {
     ...(facts.files === undefined ? {} : { files: { dir: facts.files.dir } }),
     ...(storage.storage === undefined ? {} : { objectStorage: storage.storage }),
   };
-  const components: Components = {
+  const plannedComponents: Components = {
     app: { memoryMb },
     processes: { workers, cron },
     services,
     ...(Object.keys(keptStorage).length > 0 ? { storage: keptStorage } : {}),
     externalServices,
   };
+  const components = input.merge === undefined ? plannedComponents : input.merge(plannedComponents);
 
   lines.push(...componentLines(components, facts));
   lines.push(...externalLines(facts, externalServices, settingProblem));

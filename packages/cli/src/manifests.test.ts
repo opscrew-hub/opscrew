@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import {
+  antigravityServers,
   BLOCK_NAMES,
   claudeKeywords,
   codexServers,
@@ -149,21 +150,31 @@ describe("the manifests", () => {
     ]);
   });
 
-  it("give Codex the server at the plugin's pinned version", async () => {
+  it("give Codex and Antigravity the server at the plugin's pinned version", async () => {
     const pinned = JSON.parse(await readFile(path.join(ROOT, "plugin/package.json"), "utf8"))
       .dependencies.opscrew as string;
     const servers = codexServers(pinned);
     expect(Object.keys(servers)).toEqual([SERVER_NAME]);
     expect(servers[SERVER_NAME]?.args).toEqual(["-y", `opscrew@${pinned}`, "mcp"]);
+
+    const agy = antigravityServers(pinned);
+    expect(Object.keys(agy)).toEqual([SERVER_NAME]);
+    expect(agy[SERVER_NAME]).toEqual({
+      command: "npx",
+      args: ["-y", `opscrew@${pinned}`, "mcp"],
+      timeoutSeconds: 1800,
+    });
   });
 });
 
 describe("gen:manifests", () => {
-  it("writes both manifests and every Markdown file of the README and the guide", () => {
+  it("writes all plugin manifests and every Markdown file of the README and the guide", () => {
     const paths = generatedTexts(ROOT).map(({ path }) => path);
-    expect(paths.slice(0, 3)).toEqual([
+    expect(paths.slice(0, 5)).toEqual([
       "plugin/.claude-plugin/plugin.json",
       "plugin/.codex-plugin/plugin.json",
+      "plugin/.antigravity-plugin/plugin.json",
+      "plugin/mcp_config.json",
       "README.md",
     ]);
     expect(paths).toContain("docs/guide/index.md");

@@ -9,6 +9,7 @@ import path from "node:path";
 import type { ProviderCredentials } from "@opscrew/contracts";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import {
+  antigravityEntry,
   codexEntry,
   codexTable,
   KEYWORDS_AFTER,
@@ -16,7 +17,7 @@ import {
   SERVER_NAME,
 } from "./mcp-clients/entry";
 
-/** The Claude plugin manifest's `keywords`: OpsCrew's, with the built-in cloud providers' ids. */
+/** The Claude and Antigravity plugin manifests' `keywords`: OpsCrew's, with the built-in cloud providers' ids. */
 export function claudeKeywords(): string[] {
   return [...KEYWORDS_BEFORE, ...CLOUD_PROVIDERS.map(({ id }) => id), ...KEYWORDS_AFTER];
 }
@@ -24,6 +25,13 @@ export function claudeKeywords(): string[] {
 /** The Codex plugin manifest's `mcpServers`: OpsCrew's server at the plugin's pinned `version`. */
 export function codexServers(version: string): Record<string, ReturnType<typeof codexEntry>> {
   return { [SERVER_NAME]: codexEntry(version) };
+}
+
+/** The Antigravity plugin's `mcp_config.json` `mcpServers`: OpsCrew's server at the plugin's pinned `version`. */
+export function antigravityServers(
+  version: string,
+): Record<string, ReturnType<typeof antigravityEntry>> {
+  return { [SERVER_NAME]: antigravityEntry(version) };
 }
 
 /**
@@ -182,7 +190,7 @@ export interface GeneratedText {
 const json = (text: string) => JSON.stringify(JSON.parse(text));
 
 /**
- * Both plugin manifests, the README and every page of the guide, each with its generated text,
+ * Every plugin manifest, the README and every page of the guide, each with its generated text,
  * read from the checkout at `root`.
  */
 export function generatedTexts(root: string): GeneratedText[] {
@@ -192,6 +200,8 @@ export function generatedTexts(root: string): GeneratedText[] {
   const manifests = [
     ["plugin/.claude-plugin/plugin.json", "keywords", claudeKeywords()],
     ["plugin/.codex-plugin/plugin.json", "mcpServers", codexServers(pinned)],
+    ["plugin/.antigravity-plugin/plugin.json", "keywords", claudeKeywords()],
+    ["plugin/mcp_config.json", "mcpServers", antigravityServers(pinned)],
   ] as const;
   const pages = readdirSync(path.join(root, "docs", "guide"))
     .filter((name) => name.endsWith(".md"))

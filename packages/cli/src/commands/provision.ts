@@ -531,7 +531,9 @@ export async function runInfraCommand(
           planned.push({
             label: result.postgresCutover
               ? "PostgreSQL production cutover"
-              : "PostgreSQL upgrade plan",
+              : result.postgresRebuildSummary?.phase === "enable"
+                ? "PostgreSQL extension enablement"
+                : "PostgreSQL upgrade plan",
             hash: result.postgresRebuildPlanHash,
           });
           if (result.postgresCutover && named !== undefined) confirmNames.add(named);

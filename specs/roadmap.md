@@ -68,6 +68,13 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - `057` Database replicas and standby failover (`#83`).
   - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`). Constitution 1.13.0 permits the two Wave B recipes. Live provider boot benchmarks are still needed to choose cooldowns.
   - `059` Azure DevOps git platform adapter (`#85`).
+  - **A bounded standing approval for a game server's day-to-day actions** (the founder,
+    2026-12-04: in 0.2.14). An ADR in the style of 0026, 0033, 0034 and 0042; the constitution's
+    list of standing approvals names it (a MINOR amendment, the founder confirms its wording);
+    plan-schema and iac-templates install the target's agent with its bounds from a hash-approved
+    plan; SecOps rules check the bounds (no secret-named config keys, no absolute paths, no
+    traversal). Game servers' public ports still come with 067.
+    [#162](https://github.com/opscrew-hub/opscrew/issues/162)
 - **After Azure DevOps Git (059):** `062` Bitbucket Git platform adapter. Start with Bitbucket Cloud.
   [#125](https://github.com/opscrew-hub/opscrew/issues/125)
 - **`065` OpsCrew in the AI apps' desktop and editor versions** (the founder, 2026-12-02). The
@@ -82,8 +89,9 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
     one; until then, the MCP entry plus the skills where it reads them.
   - **Antigravity:** the IDE and its CLI both get 051's plugin. Check both.
   - **Each app:** a live check, a guide section, and its row in `docs/e2e-coverage.md`.
-- **`066` A declared app as input to the setup** (the founder, 2026-12-03; first of three, in this
-  order). Today design derives the services, variables and storage from analysing the repository
+- **`066` A declared app as input to the setup** (the founder, 2026-12-03; first of three: `067`
+  and `068` are built side by side after it, `068` first to land since it alone unblocks
+  worker-only apps; lead decision, 2026-12-04). Today design derives the services, variables and storage from analysing the repository
   and keeps only some of the user's edits (port, health route, release command, service options).
   A user or a tool can now hand analyse, interview and design a plan fragment (the app's services,
   variables, storage, builder and health probe). Design takes it as given, and analysis fills only
@@ -1237,9 +1245,9 @@ feature, Gemini and the protocols open models are served through as runtimes for
 use a model (the Analyst and the Code-change agent). Placed after the Bitbucket adapter (062).
 
 **What it builds:**
-- **The plugin,** as 032 did for Codex: one copy of the skills and the deterministic MCP server
-  (`opscrew mcp`), packaged the way Gemini CLI loads extensions (and Antigravity, if it reads the
-  same), pinned to the release like the other plugins and bumped in `docs/releasing.md`'s step 6.
+- **The plugin:** dropped on 2026-12-03. Google retired Gemini CLI for consumers on 2026-06-18 in
+  favour of Antigravity CLI (Google Developers Blog, 2026-05-19), so the Gemini CLI extension was
+  removed before any release; Antigravity's own plugin is 051.
 - **A Gemini runtime** behind the `AgentRuntime` contract, like 044's: the Gemini API with
   `GEMINI_API_KEY`, and Vertex AI with the cloud's own login.
 - **Open models:** a runtime for the OpenAI-compatible Chat Completions API that most model servers
@@ -1250,8 +1258,7 @@ use a model (the Analyst and the Code-change agent). Placed after the Bitbucket 
   redaction, structured output validated with zod, spend in the cost ledger (a local model costs
   nothing, and the ledger says so) and `--max-budget` honoured.
 
-**Research first** (official sources only): how Gemini CLI and Antigravity install extensions,
-skills and MCP servers; the Gemini API's tool calling and structured output, its default model and
+**Research first** (official sources only): the Gemini API's tool calling and structured output, its default model and
 prices; which servers implement Chat Completions' tool calls and JSON output fully; and which
 open models handle OpsCrew's tool loop well enough to recommend, with design refusing or warning
 for a model too weak for the Code-change agent.

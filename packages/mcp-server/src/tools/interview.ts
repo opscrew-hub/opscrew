@@ -19,11 +19,13 @@ import {
   type PortainerInterviewOptions,
   providerFromTokens,
   providerProfile,
+  readDeclared,
   readServerAddresses,
   repositoryPrivate,
   requestedProvider,
   runInterview,
   serverlessTargetsFor,
+  withDeclaredFacts,
   withPlanSettings,
 } from "@opscrew/agents";
 import { isUserFacingError, type ProjectPaths, toPosixRelative } from "@opscrew/core";
@@ -39,6 +41,7 @@ import {
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
+import { bareAnswerNames } from "./answers";
 import { type CallExtra, registerDialogTool } from "./dialog-tool";
 import { andApp, appInput, projectDirInput, runTool, toolApp, withHint } from "./shared";
 
@@ -300,8 +303,8 @@ export function registerInterviewTools(
       inputSchema: z.object({ ...projectDirInput, ...appInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app }) =>
-      runTool(deps, "opscrew_interview_questions", projectDir, async (call) => {
+    ({ projectDir, app }, ctx) =>
+      runTool(deps, ctx, "opscrew_interview_questions", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey });
         const { paths } = phase;
@@ -310,7 +313,8 @@ export function registerInterviewTools(
           appKey === undefined
             ? undefined
             : (await appsOf(paths.root)).find((one) => one.key === appKey)?.dir;
-        const { facts, source } = await loadFacts(paths, appDir);
+        const { facts: detectedFacts, source } = await loadFacts(paths, appDir);
+        const facts = withDeclaredFacts(detectedFacts, await readDeclared(paths.files));
         const previous = await loadPrevious(paths);
         // In a repository with several deployable folders, the first app's first question is
         // which one to deploy; a further app's folder is its record's.
@@ -461,7 +465,7 @@ export function registerInterviewTools(
       },
     },
     ({ projectDir, app, answers }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_save_requirements", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_save_requirements", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, app);
         const phase = await call.phaseDeps({ app: appKey });
         // The certificate is confirmed only by the user in a dialog, never from the tool's input;
@@ -471,10 +475,12 @@ export function registerInterviewTools(
           ...(ctx.supportsForms ? { confirmCertificate: certificateDialog(deps, ctx) } : {}),
         };
         const isPrivate = await repositoryPrivate(phase);
+        // Names a model wrapped in quotes are taken as the names the questions list (#142).
+        const given: Record<string, unknown> = bareAnswerNames(answers);
         let result: Awaited<ReturnType<typeof runInterview>>;
         try {
           result = await runInterview(phase, {
-            answers: answers as Record<string, unknown>,
+            answers: given,
             portainer,
             ...(isPrivate !== undefined ? { repositoryPrivate: isPrivate } : {}),
           });

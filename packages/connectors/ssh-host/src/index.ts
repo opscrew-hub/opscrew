@@ -59,6 +59,24 @@
 export { keyFingerprint } from "./addons";
 export { applyHostPlan, HostApplyError } from "./apply";
 export {
+  CANARY_ACTIONS,
+  type CanaryAction,
+  type CanaryRolloutParams,
+  CanaryRolloutParamsSchema,
+  type CanaryStatus,
+  CanaryStatusSchema,
+  canaryRolloutFields,
+  canaryRolloutStepScripts,
+  KamalProxyListSchema,
+  KamalProxyRolloutSchema,
+  type KamalProxyService,
+  KamalProxyServiceSchema,
+  PinnedImageDigestSchema,
+  parseKamalProxyList,
+  planCanaryRollout,
+  readCanaryStatus,
+} from "./canary";
+export {
   ADDON_PROJECTS,
   type AddonKind,
   ALLOY_DESTINATIONS_FILE,

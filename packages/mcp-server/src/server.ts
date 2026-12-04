@@ -4,6 +4,7 @@ import { CLOUD_IDS } from "./providers";
 import { registerAddonTools } from "./tools/addons";
 import { registerAdviseTool } from "./tools/advise";
 import { registerAppTools } from "./tools/apps";
+import { registerBugReportTool } from "./tools/bug-report";
 import { registerCredentialsTool } from "./tools/credentials";
 import { registerDbTools } from "./tools/db";
 import { registerDeployTools } from "./tools/deploy";
@@ -89,5 +90,6 @@ export function createOpscrewMcpServer(deps: OpscrewMcpDeps): McpServer {
   registerAppTools(server, resolved);
   registerRunnerHostTools(server, resolved);
   registerPluginsTool(server, resolved);
+  registerBugReportTool(server, resolved);
   return server;
 }

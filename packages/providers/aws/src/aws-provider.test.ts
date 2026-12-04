@@ -10,6 +10,10 @@ import {
   renderAwsHcl,
 } from "./index";
 
+/** The app's image in its ECR repository, which `lambda-web` needs before its function is planned. */
+const APP_IMAGE =
+  "123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-prod@sha256:" + "a".repeat(64);
+
 describe("034 @opscrew/provider-aws design, pricing, and overrides (T3404)", () => {
   it("exports a contractVersion 1 ManagedCloudProviderDefinition", () => {
     expect(AWS_MANAGED_PROVIDER.contractVersion).toBe(MANAGED_CLOUD_CONTRACT_VERSION);
@@ -263,7 +267,7 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
     // Medium #8: existingVpcId emits unified locals so compute/database never reference missing aws_vpc.main!
     const vpcTf = byPath.get("infra/vpc.tf") ?? "";
     expect(vpcTf).toContain('data "aws_vpc" "main"');
-    expect(vpcTf).toContain("vpc_id         = data.aws_vpc.main.id");
+    expect(vpcTf).toContain("vpc_id = data.aws_vpc.main.id");
 
     // Medium #9: app SG has egress, DB SG allows app SG ingress, lean/noNat uses public subnets!
     const computeTf = byPath.get("infra/compute.tf") ?? "";
@@ -310,13 +314,14 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
         infraDir: "infra",
         target: lambda,
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
+        appImage: APP_IMAGE,
       }).find((f) => f.path === "infra/compute.tf")?.content ?? "";
     expect(lambdaCompute).toContain('resource "aws_lambda_function" "app"');
     expect(lambdaCompute).toContain('resource "aws_cloudwatch_log_group" "lambda"');
     expect(lambdaCompute).toContain("retention_in_days = 30");
   });
 
-  it("creates the Lambda function from var.app_image but ignores image_uri afterwards, so an apply keeps the deployed image (#87)", () => {
+  it("creates the Lambda function from the app's own image but ignores image_uri afterwards, so an apply keeps the deployed image (#87)", () => {
     const designed = designAwsTarget({
       facts: {
         appKind: "api",
@@ -342,6 +347,7 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
         infraDir: "infra",
         target: designed.target,
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
+        appImage: APP_IMAGE,
       }).find((f) => f.path === "infra/compute.tf")?.content ?? "";
 
     // The function's own resource block only (top-level blocks close with "}" at column 0).
@@ -351,7 +357,7 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
     expect(end).toBeGreaterThan(start);
     const fnBlock = computeTf.slice(start, end + 2);
 
-    expect(fnBlock).toMatch(/^\s*image_uri\s*=\s*var\.app_image\s*$/m);
+    expect(fnBlock).toMatch(/^\s*image_uri\s*=\s*data\.aws_ecr_image\.app\.image_uri\s*$/m);
     expect(fnBlock).toMatch(
       /lifecycle\s*\{[^}]*ignore_changes\s*=\s*\[\s*image_uri\s*,?\s*\][^}]*\}/,
     );

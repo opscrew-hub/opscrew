@@ -30,7 +30,12 @@ import {
   OFFSITE_SFTP_KEY_VAR,
 } from "../provision/storage";
 import { planFile } from "../runners/words";
-import { HOST_KEY_FINGERPRINT, hostKeyFingerprint, scanHostKeys } from "../shared";
+import {
+  HOST_KEY_FINGERPRINT,
+  hostKeyFingerprint,
+  keyExchangeError,
+  scanHostKeys,
+} from "../shared";
 import { readValidJson } from "../shared/files";
 import { type SnapshotRun, snapshotRun } from "./run";
 import {
@@ -248,9 +253,10 @@ async function confirmedHostKey(
       { hint: CHECK_ON_MACHINE },
     );
   }
-  const keys = await scanHostKeys({ host, port, runner: deps.runner });
+  const { keys, keyExchangeFailed } = await scanHostKeys({ host, port, runner: deps.runner });
   const first = keys[0];
   if (first === undefined) {
+    if (keyExchangeFailed) throw keyExchangeError(`the machine at ${where}`, NOTHING_CHANGED);
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `OpsCrew could not reach SSH at ${where}, so it could not read the machine's host key. ${NOTHING_CHANGED}`,

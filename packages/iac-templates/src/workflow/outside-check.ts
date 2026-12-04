@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: bash and GitHub Actions syntax, not JavaScript templates.
 import type { RenderedFile } from "../types";
+import { templateOf } from "./template";
 
 /** The outside check's workflow file name, under `.github/workflows/`. */
 export const OUTSIDE_CHECK_WORKFLOW_FILE = "opscrew-outside-check.yml";
@@ -104,5 +105,6 @@ export function renderOutsideCheckWorkflow(): RenderedFile {
     path: `.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`,
     content: `${lines.join("\n")}\n`,
     kind: "workflow",
+    template: templateOf("gha-outside-check"),
   };
 }

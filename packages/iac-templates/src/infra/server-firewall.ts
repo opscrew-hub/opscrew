@@ -2,10 +2,10 @@ import { SERVER_MODULE_FILES } from "../generated/modules";
 import { templatefile } from "./cloud-init";
 
 /**
- * The file OpsCrew adds to the server module of a provider with no cloud firewall and a
- * startup-script first boot (`ProviderSecOps.firewallCheck` `server`, issue #13): the server's own
- * firewall, which the module renders from its networks and passes to `first-boot.sh.tftpl` as
- * its first step.
+ * The file OpsCrew adds to the server module of a provider whose firewall is the server's own
+ * (`ProviderSecOps.firewallCheck` `server`, issue #13): the server's own firewall, which the
+ * module renders from its networks and runs as the first step of the first boot, in
+ * `first-boot.sh.tftpl` (a startup script, Kamatera) or in a cloud-init boothook (UpCloud, #69).
  */
 export const SERVER_FIREWALL_FILE = "server-firewall.sh.tftpl";
 

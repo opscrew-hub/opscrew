@@ -31,6 +31,7 @@ import {
   selfHosted,
 } from "../workflow/shared";
 import { snapshotParts } from "../workflow/snapshots";
+import { templateOf } from "../workflow/template";
 
 export { CHECK_COMMAND, scheduledFailed, scheduledLog } from "../../check/check.mjs";
 
@@ -210,13 +211,19 @@ export function renderCheck(input: {
       path: `.github/workflows/${CHECK_WORKFLOW_FILE}`,
       content: workflow(config, repo, environments),
       kind: "workflow",
+      template: templateOf("gha-check"),
     },
     {
       path: `${CHECK_DIR}/check.json`,
       content: `${JSON.stringify(config, null, 2)}\n`,
       kind: "workflow",
     },
-    { path: `${CHECK_DIR}/check.mjs`, content: CHECK_SCRIPT, kind: "workflow" },
+    {
+      path: `${CHECK_DIR}/check.mjs`,
+      content: CHECK_SCRIPT,
+      kind: "workflow",
+      template: templateOf("check-script"),
+    },
   ];
 }
 

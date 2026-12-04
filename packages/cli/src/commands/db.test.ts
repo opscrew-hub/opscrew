@@ -29,6 +29,7 @@ vi.mock("@opscrew/agents", async (importOriginal) => {
     ...agents,
     promoteReplica: faked("promoteReplica"),
     rebuildReplica: faked("rebuildReplica"),
+    retirePostgresSource: faked("retirePostgresSource"),
   };
 });
 
@@ -69,6 +70,16 @@ const REBUILD: ApprovalRequest = {
   planHash: HASH,
   allowDestroy: true,
   confirmPhrase: "data",
+};
+
+/** The source retirement, as `retirePostgresSource` asks it: destroy-grade, the db name, its hash. */
+const RETIRE: ApprovalRequest = {
+  kind: "remote-exec",
+  title: "Retire retained PostgreSQL rebuild folders and archives for db",
+  details: `Typing db approves it.\nSource retirement hash: ${HASH}`,
+  planHash: HASH,
+  allowDestroy: true,
+  confirmPhrase: "db",
 };
 
 /**
@@ -113,6 +124,7 @@ describe("opscrew db: the help", () => {
     const line = ctx.output.slice(db).split("\n").slice(0, 3).join(" ").replace(/\s+/g, " ");
     expect(line).toContain("db promote");
     expect(line).toContain("db replica rebuild");
+    expect(line).toContain("db retire-source");
   });
 
   it("lists promote's flags", async () => {
@@ -139,6 +151,15 @@ describe("opscrew db: the help", () => {
     }
     expect(ctx.output).not.toContain("--confirm-off");
   });
+
+  it("lists retire-source's flags", async () => {
+    const ctx = await setup();
+    expect(await run(ctx, "db", "retire-source", "--help")).toBe(0);
+    for (const flag of ["[db]", "--plan-only", "--approve <hash>", "--confirm <db>", "--env"]) {
+      expect(ctx.output).toContain(flag);
+    }
+    expect(ctx.output).not.toContain("--confirm-off");
+  });
 });
 
 describe("opscrew db: the flags, checked before any work", () => {
@@ -154,6 +175,12 @@ describe("opscrew db: the flags, checked before any work", () => {
       "Use either --plan-only or --approve",
     ],
     [["replica", "rebuild", "--confirm-off", "data"], "unknown option '--confirm-off'"],
+    [
+      ["retire-source", "--approve", "abc"],
+      "--approve expects the 64-character SHA-256 source retirement hash",
+    ],
+    [["retire-source", "--plan-only", "--approve", HASH], "Use either --plan-only or --approve"],
+    [["retire-source", "--yes"], "unknown option '--yes'"],
     [["promote", "--yes"], "unknown option '--yes'"],
   ])("refuses %j with exit code 2", async (flags, message) => {
     const ctx = await setup();
@@ -307,5 +334,52 @@ describe("opscrew db replica rebuild", () => {
     expect(decisions[0]).toBe("approved");
     expect(decisions.slice(1).every((decision) => decision !== "approved")).toBe(true);
     expect(decisions[1]).toContain("copying the standby again needs data typed to confirm");
+  });
+});
+
+describe("opscrew db retire-source", () => {
+  it("passes the database when named", async () => {
+    const ctx = await setup();
+    fake.answers.retirePostgresSource = async () => ({});
+    expect(await run(ctx, "db", "retire-source", "db", "--env", "staging"), ctx.errors).toBe(0);
+    expect(lastCall(fake.calls, "retirePostgresSource").args).toEqual([{ db: "db" }]);
+    expect(lastCall(fake.calls, "retirePostgresSource").deps.paths.environment).toBe("staging");
+  });
+
+  it("with --plan-only shows the plan and its hash and changes nothing", async () => {
+    const ctx = await setup();
+    const decisions: (string | undefined)[] = [];
+    fake.answers.retirePostgresSource = asking(
+      RETIRE,
+      decisions,
+      {},
+      "artifacts were not removed.",
+    );
+    const args = ["db", "retire-source", "--plan-only", "--env", "staging"];
+    expect(await run(ctx, ...args), ctx.errors).toBe(0);
+    expect(ctx.output).toContain(`Source retirement hash: ${HASH}`);
+    expect(ctx.output).toContain("Stopped after planning (--plan-only); nothing was changed.");
+    expect(decisions).toEqual(["Stopped before applying (--plan-only)."]);
+  });
+
+  it("retires in a script only with --confirm <db> and --approve <hash>", async () => {
+    const ctx = await setup();
+    const decisions: (string | undefined)[] = [];
+    fake.answers.retirePostgresSource = asking(
+      RETIRE,
+      decisions,
+      {},
+      "artifacts were not removed.",
+    );
+    const base = ["db", "retire-source", "--env", "staging"];
+    expect(await run(ctx, ...base, "--confirm", "db", "--approve", HASH), ctx.errors).toBe(0);
+    expect(ctx.output).toContain(`✓ ${RETIRE.title} (confirmed with --confirm db)`);
+    expect(await run(ctx, ...base, "--approve", HASH)).toBe(1);
+    expect(await run(ctx, ...base, "--confirm", "db", "--approve", OTHER)).toBe(1);
+    expect(decisions[0]).toBe("approved");
+    expect(decisions.slice(1).every((decision) => decision !== "approved")).toBe(true);
+    expect(decisions[1]).toContain(
+      "retiring retained PostgreSQL rebuild artifacts needs db typed to confirm",
+    );
   });
 });

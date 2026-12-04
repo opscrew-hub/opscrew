@@ -8,7 +8,7 @@
 configuration or the lockfile; temp files under `OPSCREW_TEST_TMP=D:/opscrew-test-tmp`; commit with
 the Co-Authored-By trailer.
 
-- [ ] T6001 The skill, the annotation and the validator
+- [x] T6001 The skill, the annotation and the validator
   - **Owns:** `plugin/skills/opscrew-deploy/references/bug-reporting.md`,
     `plugin/skills/opscrew-deploy/SKILL.md`, `plugin/validate.mjs` and its test,
     `packages/mcp-server/src/tools/bug-report.ts` and its test.
@@ -18,7 +18,7 @@ the Co-Authored-By trailer.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/mcp-server && node plugin/validate.mjs`.
   - **Effort:** medium.
 
-- [ ] T6002 (lead) Docs
+- [x] T6002 (lead) Docs
   - **Owns:** `docs/guide/bug-reports.md`, `docs/guide/index.md`, `docs/guide/antigravity-plugin.md`,
     `plugin/README.md`.
   - **Accept:** FR-6005.

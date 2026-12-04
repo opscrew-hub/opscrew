@@ -1720,3 +1720,254 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
     expect(addedPaths).toEqual(["opscrew/plan.yaml"]);
   });
 });
+
+describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
+  function bitbucketPlan(cicd: Record<string, unknown> = {}) {
+    return DeployPlanSchema.parse({
+      ...testPlan(),
+      dns: { provider: "none", proxied: false },
+      cicd: {
+        provider: "bitbucket-pipelines",
+        registry: "bitbucket-packages",
+        branch: "main",
+        workflowPath: undefined,
+        ...cicd,
+      },
+    });
+  }
+
+  it("reads registryLoginSecrets only for external Bitbucket registries, never for bitbucket-packages", async () => {
+    const registryToken = fakeSecret("github-token", "bb-ext-reg");
+    const packagesPlan = bitbucketPlan();
+    expect(registryLoginSecrets(await createTestPhaseDeps({ env: {} }), packagesPlan)).toEqual({});
+
+    const externalPlan = bitbucketPlan({ registry: "ghcr", registryHost: "ghcr.io/acme" });
+    await expect(async () =>
+      registryLoginSecrets(await createTestPhaseDeps({ env: {} }), externalPlan),
+    ).rejects.toMatchObject({
+      code: "CREDENTIALS_MISSING",
+      message: expect.stringContaining(
+        "Bitbucket Pipelines pushes the image to your registry ghcr.io/acme",
+      ),
+    });
+
+    const deps = await createTestPhaseDeps({
+      env: { OPSCREW_REGISTRY_USER: "acme-bot", OPSCREW_REGISTRY_TOKEN: registryToken },
+    });
+    expect(registryLoginSecrets(deps, externalPlan)).toEqual({
+      OPSCREW_REGISTRY_USER: "acme-bot",
+      OPSCREW_REGISTRY_TOKEN: registryToken,
+    });
+    expect(deps.redactor.redact(`tok=${registryToken}`)).not.toContain(registryToken);
+  });
+
+  it("gates Bitbucket Cloud variable upload and pull request creation behind approvals (Constitution I)", async () => {
+    const token = fakeSecret("bitbucket-token", "agents-bb");
+    const { fetch, calls } = fakeFetch(
+      {
+        "GET /repositories/acme/shop/environments": {
+          body: { values: [{ uuid: "{env-prod}", name: "opscrew-production" }] },
+        },
+        "GET /repositories/acme/shop/deployments_config/environments/%7Benv-prod%7D/variables": {
+          body: { values: [] },
+        },
+        "POST /repositories/acme/shop/deployments_config/environments/%7Benv-prod%7D/variables": {
+          status: 201,
+          body: { uuid: "{var-1}", key: "OPSCREW_APP_ENV", secured: true },
+        },
+        "GET /repositories/acme/shop/pullrequests": { body: { values: [] } },
+        "POST /repositories/acme/shop/pullrequests": {
+          status: 201,
+          body: {
+            id: 14,
+            title: "Add OpsCrew deploy",
+            links: { html: { href: "https://bitbucket.org/acme/shop/pull-requests/14" } },
+            source: { branch: { name: "opscrew/deploy-setup" } },
+            destination: { branch: { name: "main" } },
+          },
+        },
+        "GET /repositories/acme/shop": {
+          body: {
+            uuid: "{repo-1}",
+            full_name: "acme/shop",
+            mainbranch: { name: "main" },
+            is_private: true,
+            links: { html: { href: "https://bitbucket.org/acme/shop" } },
+          },
+        },
+      },
+      { base: "https://api.bitbucket.org/2.0" },
+    );
+    const plan = bitbucketPlan();
+
+    // 1. Declining approvals performs zero mutating Bitbucket API calls, and approval states
+    // Bitbucket Cloud's Free/Standard branch exposure limit and Premium manual steps.
+    const deniedHandler = new ScriptedApprovalHandler(() => false);
+    const deniedDeps = await createTestPhaseDeps({
+      env: { BITBUCKET_TOKEN: token },
+      runner: gitRunner("git@bitbucket.org:acme/shop.git"),
+      fetch,
+      approvalHandler: deniedHandler,
+    });
+    const deniedSetup = await setupGitPlatform(deniedDeps, plan);
+    expect(deniedSetup.platform.id).toBe("bitbucket");
+    expect(deniedSetup.defaultBranch).toBe("main");
+    expect(deniedSetup.containerImage).toBe("crg.apkg.io/acme/shop");
+
+    await expect(
+      setPlatformDeploySecrets(deniedDeps, deniedSetup, plan, {
+        environment: "opscrew-production",
+        secrets: { OPSCREW_APP_ENV: "NODE_ENV=production" },
+      }),
+    ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+    expect(deniedHandler.requests[0]?.details).toContain("Free and Standard workspaces");
+    expect(deniedHandler.requests[0]?.details).toContain("Bitbucket Cloud Premium");
+    // Legacy GitLab `production` cleanup must NOT run for Bitbucket (would reject non-opscrew- env).
+    expect(calls.filter((c) => c.path.includes("environments")).length).toBe(0);
+
+    // 2. Approving stores secured deployment variables in `opscrew-production` and opens a PR.
+    const approvedDeps = await createTestPhaseDeps({
+      env: { BITBUCKET_TOKEN: token },
+      runner: gitRunner("git@bitbucket.org:acme/shop.git"),
+      fetch,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const setup = await setupGitPlatform(approvedDeps, plan);
+    const stored = await setPlatformDeploySecrets(approvedDeps, setup, plan, {
+      environment: "opscrew-production",
+      secrets: { OPSCREW_APP_ENV: "NODE_ENV=production" },
+    });
+    expect(stored.created).toEqual(["OPSCREW_APP_ENV"]);
+
+    const pr = await publishPlatformChangeRequest(approvedDeps, setup, {
+      head: "opscrew/deploy-setup",
+      base: "main",
+      title: "Add OpsCrew deploy",
+      body: "Bitbucket Pipelines setup",
+    });
+    expect(pr.approved).toBe(true);
+    expect(pr.changeRequest?.number).toBe(14);
+    expect(
+      calls.some(
+        (c) =>
+          c.method === "POST" &&
+          c.path.includes("/deployments_config/environments/%7Benv-prod%7D/variables") &&
+          (c.body as { secured?: boolean })?.secured === true,
+      ),
+    ).toBe(true);
+    expect(
+      calls.some((c) => c.method === "POST" && c.path === "/repositories/acme/shop/pullrequests"),
+    ).toBe(true);
+  });
+
+  it.skipIf(!findExecutable("git"))(
+    "runs runProvision end-to-end for Bitbucket Pipelines: pins host and known_hosts in committed bitbucket-pipelines.yml and never stores them as variables",
+    async () => {
+      const bitbucketToken = fakeSecret("bitbucket-token", "provision-bb-pin");
+      const hcloud = fakeSecret("hcloud-token", "provision-bb-pin");
+      const stripe = fakeSecret("stripe-live-key", "provision-bb-pin");
+      const plan = bitbucketPlan();
+      const project = await createProject(plan);
+      await writeFile(join(project.root, "production.env"), `STRIPE_SECRET_KEY=${stripe}\n`);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "origin",
+        "git@bitbucket.org:acme/shop.git",
+      ]);
+      execFileSync("git", [
+        "-C",
+        project.root,
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        project.bare,
+      ]);
+      const storedSecrets: Record<string, string> = {};
+      const client = {
+        getRepo: async () => ({
+          fullPath: "acme/shop",
+          defaultBranch: "main",
+          private: true,
+          webUrl: "https://bitbucket.org/acme/shop",
+        }),
+        environmentCapability: async () => ({ available: true, protectedAvailable: false }),
+        ensureEnvironment: async () => {},
+        secretExists: async () => false,
+        setSecret: async (_r: unknown, name: string, value: string) => {
+          storedSecrets[name] = value;
+        },
+        deleteSecret: async () => {},
+        findOpenChangeRequest: async () => undefined,
+        createChangeRequest: async (
+          _r: unknown,
+          input: { title: string; head: string; base: string },
+        ) => ({
+          number: 21,
+          url: "https://bitbucket.org/acme/shop/pull-requests/21",
+          title: input.title,
+          head: input.head,
+          base: input.base,
+        }),
+        updateChangeRequest: async (_r: unknown, number: number, input: { title: string }) => ({
+          number,
+          url: `https://bitbucket.org/acme/shop/pull-requests/${number}`,
+          title: input.title,
+          head: DEPLOY_SETUP_BRANCH,
+          base: "main",
+        }),
+      } as unknown as GitPlatformClient;
+
+      const engine = new FakeEngine();
+      await runProvision(
+        await createTestPhaseDeps({
+          root: project.root,
+          env: {
+            ...process.env,
+            OPSCREW_HOME: join(project.root, ".home-opscrew"),
+            HCLOUD_TOKEN: hcloud,
+            BITBUCKET_TOKEN: bitbucketToken,
+            OPSCREW_APP_ENV_FILE: "production.env",
+          },
+          runner: projectRunner(),
+          approvalHandler: new ScriptedApprovalHandler(() => true),
+        }),
+        {
+          services: {
+            otherApps: { inspect: noOtherApps },
+            engine: async () => engine,
+            provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+            tcpConnect: async () => true,
+            remote: readyRemote,
+            sleep: async () => undefined,
+            sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+            gitPlatform: client,
+          },
+        },
+      );
+
+      // Bitbucket provision MUST filter OPSCREW_HOST and OPSCREW_KNOWN_HOSTS out of stored variables.
+      expect(storedSecrets).not.toHaveProperty("OPSCREW_HOST");
+      expect(storedSecrets).not.toHaveProperty("OPSCREW_KNOWN_HOSTS");
+      expect(storedSecrets).toHaveProperty("OPSCREW_SSH_PRIVATE_KEY");
+      expect(storedSecrets).toHaveProperty("OPSCREW_APP_ENV");
+
+      // Committed bitbucket-pipelines.yml on the pushed branch holds the pinned host and host key.
+      const committed = execFileSync(
+        "git",
+        ["-C", project.bare, "show", `${DEPLOY_SETUP_BRANCH}:bitbucket-pipelines.yml`],
+        { encoding: "utf8" },
+      );
+      const workspace = await readFile(join(project.root, "bitbucket-pipelines.yml"), "utf8");
+      expect(committed).toBe(workspace);
+      expect(committed).toMatch(/DEPLOY_HOST='[0-9.]+'/);
+      expect(committed).toContain("ssh-ed25519 ");
+      expect(committed).not.toContain("$OPSCREW_HOST");
+      expect(committed).not.toContain("$OPSCREW_KNOWN_HOSTS");
+    },
+  );
+});

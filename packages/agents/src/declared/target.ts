@@ -1,0 +1,94 @@
+import type { DeclaredApp } from "@opscrew/plan-schema";
+
+/** Target categories that use only a subset of `opscrew/declared.yaml` (FR-6607, spec Edge Cases). */
+export type DeclaredTargetKind = "serverless" | "serverless-static" | "hosting" | "managed-cloud";
+
+type DeclaredWeb = NonNullable<DeclaredApp["app"]>;
+
+const MANAGED_CLOUD_APP_FIELDS = new Set<keyof DeclaredWeb>(["port", "healthPath", "env"]);
+const SERVERLESS_APP_FIELDS = new Set<keyof DeclaredWeb>([
+  "port",
+  "healthPath",
+  "buildContext",
+  "env",
+]);
+const SERVERLESS_STATIC_APP_FIELDS = new Set<keyof DeclaredWeb>(["buildContext", "env"]);
+const HOSTING_APP_FIELDS = new Set<keyof DeclaredWeb>([
+  "port",
+  "healthPath",
+  "buildContext",
+  "releaseCommand",
+  "env",
+]);
+
+const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
+  "port",
+  "healthPath",
+  "buildContext",
+  "dockerfile",
+  "releaseCommand",
+  "memoryMb",
+  "maxBodyMb",
+  "env",
+  "build",
+];
+
+/**
+ * Strips the parts of `declared` that `kind` cannot use (FR-6607, research Q8) and returns one
+ * plain sentence per stripped part ("<field> from <file> is not used on <targetLabel>.").
+ * - `managed-cloud` (AWS, Azure, Google Cloud): keeps only `app.port`, `app.healthPath` and `app.env`.
+ * - `serverless` (server-rendered Cloudflare hosting): strips `processes`, `services`, `storage`,
+ *   and image/server-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
+ * - `serverless-static` (static Cloudflare hosting, GitHub Pages): also strips `app.port` and `app.healthPath`.
+ * - `hosting` (a hosting account): strips `processes`, `services`, and image-only `app` fields
+ *   (`dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
+ * Undefined `declared` returns `{ declared: undefined, notUsed: [] }`.
+ */
+export function declaredForTarget(
+  declared: DeclaredApp | undefined,
+  kind: DeclaredTargetKind,
+  targetLabel: string,
+  file: string,
+): { declared: DeclaredApp | undefined; notUsed: string[] } {
+  if (declared === undefined) return { declared: undefined, notUsed: [] };
+  const allowedApp =
+    kind === "managed-cloud"
+      ? MANAGED_CLOUD_APP_FIELDS
+      : kind === "serverless-static"
+        ? SERVERLESS_STATIC_APP_FIELDS
+        : kind === "serverless"
+          ? SERVERLESS_APP_FIELDS
+          : HOSTING_APP_FIELDS;
+  const notUsed: string[] = [];
+  const unused = (field: string) =>
+    notUsed.push(`${field} from ${file} is not used on ${targetLabel}.`);
+
+  const keptApp: Record<string, unknown> = {};
+  if (declared.app !== undefined) {
+    for (const key of APP_FIELD_ORDER) {
+      const value = declared.app[key];
+      if (value === undefined) continue;
+      if (allowedApp.has(key)) keptApp[key] = value;
+      else unused(`app.${key}`);
+    }
+  }
+
+  if (declared.processes !== undefined) unused("processes");
+  if (declared.services !== undefined) unused("services");
+  const keepStorage = kind === "hosting";
+  if (!keepStorage && declared.storage !== undefined) unused("storage");
+
+  const hasApp = Object.keys(keptApp).length > 0;
+  const hasStorage = keepStorage && declared.storage !== undefined;
+  if (!hasApp && !hasStorage) {
+    return { declared: undefined, notUsed };
+  }
+  return {
+    declared: {
+      schemaVersion: declared.schemaVersion,
+      ...(hasApp ? { app: keptApp as DeclaredWeb } : {}),
+      ...(hasStorage ? { storage: declared.storage } : {}),
+    },
+    notUsed,
+  };
+}

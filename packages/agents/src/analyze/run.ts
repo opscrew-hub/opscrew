@@ -22,6 +22,7 @@ import {
 import { z } from "zod";
 import { recordedAppDir } from "../apps/record";
 import type { PhaseDeps } from "../context";
+import { readDeclared } from "../declared";
 import { runPhase } from "../shared/phase-status";
 import { appDetectOptions } from "./detect-options";
 import { renderArchitectureMarkdown } from "./markdown";
@@ -139,6 +140,8 @@ export async function runAnalyze(
   return runPhase(deps, "analyze", async () => {
     await ensureStateDir(paths);
     reporter.step("Analysing the project");
+    // Validate an optional opscrew/declared.yaml up front for an early plain refusal (FR-6603).
+    await readDeclared(paths.files);
     // A further app is the one in its record's folder (`opscrew app add`), never another.
     const recorded = await recordedAppDir(paths);
     if (

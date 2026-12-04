@@ -149,6 +149,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   monitoring: "OpsCrew's monitoring stack",
   gitea: "Self-hosted Gitea",
   previews: "The preview recipe, its key and its cleanup",
+  "canary-rollout": "Canary rollout (kamal-proxy traffic split)",
 };
 
 const RUNTIME_FILES_TITLE = "OpsCrew's runtime files of the app";
@@ -906,6 +907,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "monitoring":
     case "gitea":
     case "previews":
+    case "canary-rollout":
       return [];
   }
 }

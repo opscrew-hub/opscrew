@@ -120,3 +120,52 @@ their hash (constitution I); only reading needs to be fast.
   - how the Portainer stack reaches Docker through its own proxy;
   - the exact deploy steps it reports;
   - whether the dashboard's URL is configurable for a self-hosted dashboard.
+
+## Amendments
+
+- **2026-12-04, a deploy's end and the containers' own restarts (the core's lead, for the
+  dashboard).** Three messages from the agent join version 1, with the same `v`, since they only
+  add. The agent still only reads.
+  - **What it reads:**
+    - Docker's event stream (`GET /events`) through the same proxy, which allows it as a read. The
+      agent asks Docker to filter it at the source to the app's Compose project (`type=container`,
+      `event=die`, `oom`, `restart` and `kill`, `label=com.docker.compose.project=<project>`), so
+      another app's events on a shared server never reach it.
+    - A file the start script now keeps: `.deploy-output` in the app's folder, beside
+      `.deploy-progress`, mounted read-only.
+      - **What it holds:** the last 256 KiB of the start script's output (mode 0640), stdout and
+        stderr together, while the workflow's log still gets all of it.
+      - **When it's written:** at the script's end, before the `failed` progress line.
+      - **When it goes:** with the agent's other files.
+  - **Masking:** the agent masks the output and a container's stderr with the same redaction as
+    log lines, before it splits or cuts them. The start of a file the 256 KiB cap cut, up to its
+    first newline, is left out, since the cap could have cut a value there.
+  - **The rate limit:** at most one `container_event` per service in 60 s, and 30 an hour for the
+    whole agent, across its connections.
+  - **Size:** every message stays within 64 KiB. A part whose JSON escapes would pass it holds
+    less, so with escape-heavy text there can be fewer than 256 KiB in all.
+
+**From the agent, added:**
+
+| `type` | Fields | When |
+|---|---|---|
+| `deploy_telemetry` | `deploy` (the `deploy` messages' id), `outcome` (`done` \| `failed`), `at` (RFC 3339, the end's line), `steps`: `[{name, state (done \| failed \| skipped), durationMs}]` (`upload`, `release`, `start`, `switch`, in order; `skipped` for a step with no line), `service?`, `exitCode?`, `oomKilled`, `outputBytes` (0 to 262144; 0 when `done`) | after the `deploy` line that ends a deploy (`switch done`, or any step `failed`), with no request; sent again with the newest deploy's lines on a new connection |
+| `deploy_output` | `deploy`, `part` (from 1), `parts`, `text` (at most 32 KiB, so 8 parts at most; masked) | after `deploy_telemetry`, when `outputBytes` is above 0: the tail of the failed deploy's output, in order |
+| `container_event` | `service`, `kind` (`restart` \| `oom`), `at`, `exitCode?`, `restarts`, `image`, `startedAt?`, `stderrTail` (the last stderr lines, masked, at most 16 KiB), `suppressed` (events of that service held back since the last one sent) | one of the offered services' containers stopped by itself, outside a deploy, within the rate limit |
+
+**How the fields are filled:**
+
+- **`service`, `exitCode` and `oomKilled` of `deploy_telemetry`** describe the last offered
+  container that stopped by itself while the deploy ran:
+  - `exitCode` is Docker's exit code from its `die` event;
+  - `oomKilled` is true after an `oom` event for that container, or when Docker's
+    `State.OOMKilled` says so;
+  - without such a stop, `service` and `exitCode` are absent and `oomKilled` is false (a health
+    check that never passes stops nothing by itself).
+- **`kind`** is `oom` on the same terms, `restart` otherwise.
+- **`restarts` and `startedAt`** are Docker's `RestartCount` and `State.StartedAt` when the
+  container stopped.
+- **Not sent:**
+  - a stop during a deploy, while the newest progress line ends nothing and is under an hour old;
+  - a stop within two minutes of a `kill` event, which a deploy's, a rollback's or the user's own
+    `docker stop`, `restart`, `down` or `rm -f` sends first.

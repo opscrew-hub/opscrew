@@ -1,0 +1,327 @@
+// The guard on TEMPLATE_REVISIONS (feature 061, plan design 2): every template renders a fixed set
+// of fixtures, and each output's contentDigest is recorded with its template's revision in
+// `__snapshots__/revisions.txt`. An output that changes while its revision stays fails here; a pin
+// refresh changes no digest. After bumping a revision, record the table again with `vitest -u`.
+import { existsSync, readFileSync } from "node:fs";
+import { type DeployPlan, DeployPlanSchema, type ProjectFacts } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { homePlan, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
+import { renderCheck } from "../check";
+import { renderDependabot } from "../dependabot";
+import { ACTIONS } from "../pins";
+import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { previewPlan } from "../previews/__fixtures__/plans";
+import { cloudflarePlan, pagesPlan, ssrPlan } from "../serverless/__fixtures__/plans";
+import type { RenderedFile } from "../types";
+import { renderWorkflowFiles } from "../workflow";
+import { localhostPlan, serverPlan, splitPlan } from "../workflow/__fixtures__/plans";
+import { renderOutsideCheckWorkflow } from "../workflow/outside-check";
+import { renderPreviewWorkflow } from "../workflow/preview";
+import { contentDigest, TEMPLATE_REVISIONS, type TemplateId } from "./index";
+
+const TABLE = "./__snapshots__/revisions.txt";
+
+/** `plan` with weekly snapshots and a weekly restore drill (long enough to move deploy steps). */
+const withDrills = (plan: DeployPlan): DeployPlan =>
+  DeployPlanSchema.parse({
+    ...plan,
+    snapshots: { ...plan.snapshots, schedule: {}, drills: { schedule: "weekly" } },
+  });
+
+/** `plan` on another CI provider, with that provider's default workflow path. */
+const onCi = (plan: DeployPlan, cicd: Record<string, unknown>): DeployPlan =>
+  DeployPlanSchema.parse({ ...plan, cicd: { ...plan.cicd, workflowPath: undefined, ...cicd } });
+
+/** A plain PHP app on a hosting account, behind a panel or reached over SFTP only. */
+function hostingPlan(panel: "cpanel" | "sftp"): DeployPlan {
+  const base = serverPlan();
+  return DeployPlanSchema.parse({
+    ...base,
+    target: {
+      provider: "hosting",
+      panel,
+      app: "php",
+      webRoot: "public",
+      php: { version: "8.3", via: panel === "sftp" ? "account" : "handler" },
+    },
+    services: [],
+    externalServices: [],
+    dns: { ...base.dns, proxied: false },
+    security: { ...base.security, httpAllowedFrom: "any" },
+  });
+}
+
+const ctx = () => testContext({ cloudflare: testCloudflare() });
+const withCheck = (plan: DeployPlan): DeployPlan =>
+  DeployPlanSchema.parse({ ...plan, observability: { check: { enabled: true } } });
+
+/** Each fixture's rendered files, and the template each of its pipeline files must name. */
+const FIXTURES: readonly {
+  name: string;
+  files: () => RenderedFile[];
+  /** The template of each file, by path pattern; a file matching none must name none. */
+  templates: readonly [RegExp, TemplateId][];
+}[] = [
+  ...(
+    [
+      ["cloud-server", withDrills(serverPlan())],
+      ["several-servers", withDrills(splitPlan())],
+      ["home-runner-machine", withDrills(homePlan({ runner: "host" }))],
+    ] as const
+  ).map(([name, plan]) => ({
+    name,
+    files: () => renderWorkflowFiles(plan, ctx()),
+    templates: [
+      [/^\.github\/workflows\//, "gha-deploy"],
+      [/\/deploy-steps\//, "deploy-steps"],
+    ] as [RegExp, TemplateId][],
+  })),
+  {
+    name: "localhost",
+    files: () =>
+      renderWorkflowFiles(localhostPlan(), {
+        ...testContext(),
+        localhost: { hostname: "shop.localhost" },
+      }),
+    templates: [
+      [/^\.github\/workflows\//, "gha-deploy"],
+      [/\/deploy-steps\//, "deploy-steps"],
+    ],
+  },
+  {
+    name: "preview",
+    files: () => [renderPreviewWorkflow(previewPlan({ secrets: "environment" }), testContext())],
+    templates: [[/./, "gha-preview"]],
+  },
+  {
+    name: "check",
+    files: () =>
+      renderCheck({
+        plans: [withCheck(testPlan({ domain: "example.com", www: true }))],
+        repo: { owner: "example-org", name: "example-app", public: true },
+      }),
+    templates: [
+      [/\.yml$/, "gha-check"],
+      [/\.mjs$/, "check-script"],
+    ],
+  },
+  {
+    name: "outside-check",
+    files: () => [renderOutsideCheckWorkflow()],
+    templates: [[/./, "gha-outside-check"]],
+  },
+  ...(["updater", "cloudflare"] as const).map((redeploy) => ({
+    name: `portainer-${redeploy}`,
+    files: () =>
+      renderWorkflowFiles(
+        portainerTestPlan({
+          redeploy,
+          web: { mode: redeploy === "updater" ? "tunnel" : "caddy" },
+        }),
+        testContext(),
+      ),
+    templates: [[/./, "gha-portainer"]] as [RegExp, TemplateId][],
+  })),
+  {
+    name: "cloudflare-workers-static",
+    files: () => renderWorkflowFiles(cloudflarePlan(), ctx()),
+    templates: [[/./, "gha-cloudflare-workers"]],
+  },
+  {
+    name: "cloudflare-workers-ssr",
+    files: () => renderWorkflowFiles(ssrPlan(), ctx()),
+    templates: [[/./, "gha-cloudflare-workers"]],
+  },
+  {
+    name: "github-pages",
+    files: () => renderWorkflowFiles(pagesPlan(), testContext()),
+    templates: [[/./, "gha-pages"]],
+  },
+  {
+    name: "hosting-panel",
+    files: () => renderWorkflowFiles(hostingPlan("cpanel"), ctx()),
+    templates: [[/./, "gha-hosting"]],
+  },
+  {
+    name: "hosting-sftp",
+    files: () => renderWorkflowFiles(hostingPlan("sftp"), ctx()),
+    templates: [[/./, "gha-sftp"]],
+  },
+  {
+    name: "gitlab",
+    files: () =>
+      renderWorkflowFiles(
+        onCi(serverPlan(), { provider: "gitlab-ci", registry: "gitlab-registry" }),
+        testContext(),
+      ),
+    templates: [[/./, "gitlab-deploy"]],
+  },
+  ...(
+    [
+      ["forgejo", "forgejo-actions", "forgejo-registry"],
+      ["gitea", "gitea-actions", "gitea-registry"],
+    ] as const
+  ).map(([name, provider, registry]) => ({
+    name,
+    files: () => renderWorkflowFiles(onCi(serverPlan(), { provider, registry }), testContext()),
+    templates: [[/./, "forgejo-gitea-deploy"]] as [RegExp, TemplateId][],
+  })),
+  {
+    name: "azure-pipelines",
+    files: () =>
+      renderWorkflowFiles(
+        onCi(serverPlan(), {
+          provider: "azure-pipelines",
+          registry: "acr",
+          registryHost: "acmeshop.azurecr.io",
+        }),
+        testContext({ github: { owner: "acme/Shop", repo: "Web" } }),
+      ),
+    templates: [[/./, "azure-pipelines-deploy"]],
+  },
+];
+
+/** One recorded line: which fixture and file, its template's revision, and its digest. */
+interface Entry {
+  key: string;
+  id: string;
+  revision: number;
+  digest: string;
+}
+
+/** Every fixture's pipeline files as table entries. */
+function entries(): Entry[] {
+  return FIXTURES.flatMap(({ name, files }) =>
+    files().flatMap((file) =>
+      file.template === undefined
+        ? []
+        : [
+            {
+              key: `${name}:${file.path}`,
+              id: file.template.id,
+              revision: file.template.revision,
+              digest: contentDigest(file.content),
+            },
+          ],
+    ),
+  );
+}
+
+const formatTable = (table: readonly Entry[]) =>
+  table.map((e) => `${e.key} ${e.id}@${e.revision} ${e.digest}\n`).join("");
+
+function parseTable(text: string): Entry[] {
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const [key = "", template = "", digest = ""] = line.split(" ");
+      const [id = "", revision = ""] = template.split("@");
+      return { key, id, revision: Number(revision), digest };
+    });
+}
+
+/** What changed in `current` against `recorded` while its template's revision stayed. */
+function unbumped(recorded: readonly Entry[], current: readonly Entry[]): string[] {
+  const before = new Map(recorded.map((e) => [e.key, e]));
+  return current.flatMap((e) => {
+    const old = before.get(e.key);
+    return old !== undefined && old.revision === e.revision && old.digest !== e.digest
+      ? [`${e.key} changed: bump TEMPLATE_REVISIONS.${e.id}`]
+      : [];
+  });
+}
+
+describe("the renderers' templates", () => {
+  it.each(FIXTURES.map((f) => [f.name, f] as const))(
+    "names its template on each pipeline file, at its revision (%s)",
+    (_, { files, templates }) => {
+      const rendered = files();
+      expect(rendered.length).toBeGreaterThan(0);
+      for (const file of rendered) {
+        const id = templates.find(([pattern]) => pattern.test(file.path))?.[1];
+        expect(file.template, file.path).toEqual(
+          id === undefined ? undefined : { id, revision: TEMPLATE_REVISIONS[id] },
+        );
+      }
+    },
+  );
+
+  it("moves deploy steps into files in at least one fixture", () => {
+    const ids = entries().map((e) => e.id);
+    expect(ids).toContain("deploy-steps");
+    expect(new Set(ids)).toEqual(new Set(Object.keys(TEMPLATE_REVISIONS)));
+  });
+
+  it("leaves the check's configuration and the Dependabot config without one", () => {
+    const check = FIXTURES.find((f) => f.name === "check")?.files() ?? [];
+    expect(check.find((f) => f.path.endsWith("check.json"))?.template).toBeUndefined();
+    const facts: ProjectFacts = {
+      name: "shop",
+      languages: ["javascript"],
+      packageManager: "npm",
+      frameworks: [],
+      appKind: "api",
+      platformExport: { platform: "none", evidence: [] },
+      build: {},
+      runtimeVersions: {},
+      envVars: [],
+      services: [],
+      docker: {},
+      monorepo: false,
+      appDir: ".",
+      git: {},
+    };
+    expect(renderDependabot(facts, serverPlan()).template).toBeUndefined();
+  });
+});
+
+describe("the revision guard", () => {
+  const entry = (digest: string, revision = 1): Entry => ({
+    key: "cloud-server:.github/workflows/opscrew-deploy.yml",
+    id: "gha-deploy",
+    revision,
+    digest,
+  });
+  const a = `sha256:${"a".repeat(64)}`;
+  const b = `sha256:${"b".repeat(64)}`;
+
+  it("asks for a bump when an output changes and its revision stays", () => {
+    expect(unbumped([entry(a)], [entry(b)])).toEqual([
+      "cloud-server:.github/workflows/opscrew-deploy.yml changed: bump TEMPLATE_REVISIONS.gha-deploy",
+    ]);
+  });
+
+  it("passes a bumped revision, an unchanged output and a new fixture", () => {
+    expect(unbumped([entry(a)], [entry(b, 2)])).toEqual([]);
+    expect(unbumped([entry(a)], [entry(a)])).toEqual([]);
+    expect(unbumped([], [entry(a)])).toEqual([]);
+  });
+
+  it("passes a pin refresh", () => {
+    const [workflow] = renderWorkflowFiles(serverPlan(), ctx());
+    const bumped = workflow.content.replaceAll(
+      ACTIONS.checkout,
+      `actions/checkout@${"f".repeat(40)} # v9.9.9`,
+    );
+    expect(bumped).not.toBe(workflow.content);
+    expect(
+      unbumped([entry(contentDigest(workflow.content))], [entry(contentDigest(bumped))]),
+    ).toEqual([]);
+  });
+
+  it("reads back the table it writes", () => {
+    const table = [entry(a), { ...entry(b, 3), key: "check:opscrew/check/check.mjs" }];
+    expect(parseTable(formatTable(table))).toEqual(table);
+  });
+
+  it("finds every template's output where it was recorded, or its revision bumped", async () => {
+    const current = entries();
+    const recorded = existsSync(new URL(TABLE, import.meta.url))
+      ? parseTable(readFileSync(new URL(TABLE, import.meta.url), "utf8"))
+      : [];
+    const stale = unbumped(recorded, current);
+    expect(stale, stale.join("\n")).toEqual([]);
+    await expect(formatTable(current)).toMatchFileSnapshot(TABLE);
+  });
+});

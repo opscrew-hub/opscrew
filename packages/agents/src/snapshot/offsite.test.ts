@@ -14,6 +14,7 @@ import {
   ScriptedRunner,
   type TestPhaseDepsOptions,
   testPlan,
+  unsupportedKexRunner,
 } from "../testing";
 import { stagingPlan } from "./__fixtures__/world";
 import { snapshotOffsiteOff, snapshotOffsiteOn } from "./offsite";
@@ -452,7 +453,7 @@ describe("opscrew snapshot offsite on, to the user's own storage (T2756)", () =>
     const { deps } = await machineWorld(true);
     await snapshotOffsiteOn(deps, SFTP);
     const pinned = await readFile(deps.paths.files.plan, "utf8");
-    const again = (runner?: ReturnType<typeof projectRunner>) =>
+    const again = (runner?: ScriptedRunner) =>
       createTestPhaseDeps({
         root: deps.paths.root,
         env: deps.env,
@@ -478,6 +479,18 @@ describe("opscrew snapshot offsite on, to the user's own storage (T2756)", () =>
       code: "COMMAND_FAILED",
       message:
         "OpsCrew could not reach SSH at other.example.com (port 22), so it could not read the machine's host key. Nothing was changed.",
+    });
+    // A machine that answers in a key exchange this computer's ssh-keyscan can't run.
+    await expect(
+      snapshotOffsiteOn(await again(unsupportedKexRunner()), {
+        ...SFTP,
+        host: "other.example.com",
+      }),
+    ).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message:
+        "This computer's SSH client could not agree a key exchange with the machine at other.example.com (port 22), so OpsCrew could not read its host key. Nothing was changed.",
+      hint: expect.stringContaining("Git for Windows' OpenSSH"),
     });
   });
 

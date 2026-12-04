@@ -8,6 +8,7 @@ export * from "./azure";
 export * from "./check";
 export * from "./cloudflare-move";
 export * from "./context";
+export { readDeclared, withDeclaredFacts } from "./declared";
 export * from "./design";
 export * from "./destroy";
 export * from "./dns";
@@ -155,6 +156,7 @@ export {
   setRunnerHost,
   startLocalRunner,
 } from "./runners";
+export * from "./scaling";
 export * from "./secrets";
 export * from "./secure";
 export * from "./shared";

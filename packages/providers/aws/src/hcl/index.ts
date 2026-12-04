@@ -24,6 +24,12 @@ import {
 import { awsComputeArchitecture } from "../architecture";
 import { AwsProviderError } from "../connector";
 import {
+  type AwsEcsAutoscaleConfig,
+  checkEcsAutoscaleBudget,
+  ecsAutoscaleConfig,
+  ecsAutoscaleInitialDesiredCount,
+} from "../ecs-autoscale";
+import {
   type AwsEcsTaskSettings,
   awsBehindNat,
   checkEcsEc2Fit,
@@ -31,6 +37,7 @@ import {
   ECS_EC2_ROOT_VOLUME_GB,
   type EcsContainerRefs,
   type EcsContainerValue,
+  ec2ComposeVolumeGb,
   ecsAppContainer,
   ecsEc2Capacity,
   ecsTaskSettings,
@@ -141,6 +148,12 @@ export interface RenderAwsHclContext {
   readonly secretNames?: readonly string[];
   /** The app's enabled workers (the plan's `processes.workers`): on ECS, a service each (#87). */
   readonly workers?: readonly ManagedCloudWorker[];
+  /**
+   * The app's newest image in its ECR repository (`repository@sha256:…`). `lambda-web` plans its
+   * function, the function URL and `app_endpoint` only once it is set: Lambda takes an image only
+   * from that repository, which is empty until the first deploy pushes to it (#87).
+   */
+  readonly appImage?: string;
   /** Optional `floci` / custom endpoint URL (e.g., `http://localhost:4566`) for local emulator tests. */
   readonly endpointUrl?: string;
   /**
@@ -179,6 +192,7 @@ function renderProvidersTf(ctx: RenderAwsHclContext): string {
     ec2            = "${ep}"
     ecs            = "${ep}"
     ecr            = "${ep}"
+    appautoscaling = "${ep}"
     elbv2          = "${ep}"
     iam            = "${ep}"
     sts            = "${ep}"
@@ -270,6 +284,50 @@ variable "app_image" {
  */
 const PLACEHOLDER_IMAGE = "public.ecr.aws/docker/library/busybox:1.37";
 
+/**
+ * Where the function would be while the app's ECR repository has no image yet: Lambda takes an
+ * image only from there, so the first deploy pushes one and the next provision creates it (#87).
+ */
+const lambdaWaitsForImage = `
+# The Lambda function comes in a later plan: Lambda takes an image only from the app's ECR
+# repository, which the first deploy fills. Then \`opscrew provision\` plans the function from it.
+`;
+
+/**
+ * The function and its URL, started from the newest image in the app's ECR repository (read when
+ * planning, so this file is the same for every image) and kept at each deploy's image afterwards.
+ */
+function lambdaFunctionBlock(ctx: RenderAwsHclContext, environment: string): string {
+  return `
+data "aws_ecr_image" "app" {
+  repository_name = "opscrew-\${var.app_name}-\${var.environment}"
+  most_recent     = true
+}
+
+resource "aws_lambda_function" "app" {
+  function_name = "opscrew-\${var.app_name}-\${var.environment}"
+  role          = aws_iam_role.lambda_exec.arn
+  package_type  = "Image"
+  image_uri     = data.aws_ecr_image.app.image_uri
+  architectures = ["${awsComputeArchitecture(ctx.target)}"]
+  timeout       = 30
+  memory_size   = 512
+${environment}
+  lifecycle {
+    # The deploy workflow updates each release's image; a later apply keeps it.
+    ignore_changes = [image_uri]
+  }
+
+  depends_on = [aws_cloudwatch_log_group.lambda]
+}
+
+resource "aws_lambda_function_url" "app" {
+  function_name      = aws_lambda_function.app.function_name
+  authorization_type = "NONE"
+}
+`;
+}
+
 /** `value` single-quoted for `sh`. */
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
@@ -329,9 +387,26 @@ data "aws_route_table" "vpc" {
   route_table_id = each.value
 }
 
+# The region's own availability zones. A subnet in a Local Zone, a Wavelength Zone or on an
+# Outpost is left out of both lists: a load balancer, RDS or an ECS service there would fail or
+# leave the region's zones.
+data "aws_availability_zones" "standard" {
+  filter {
+    name   = "zone-type"
+    values = ["availability-zone"]
+  }
+}
+
 locals {
-  vpc_id         = data.aws_vpc.main.id
-  vpc_cidr_block = data.aws_vpc.main.cidr_block
+  vpc_id = data.aws_vpc.main.id
+  # Every CIDR block of the VPC (its first and any added since): a target can be in any of them.
+  vpc_cidr_blocks = distinct(concat([data.aws_vpc.main.cidr_block], [
+    for a in data.aws_vpc.main.cidr_block_associations : a.cidr_block if a.state == "associated"
+  ]))
+  subnet_in_zone = {
+    for id, s in data.aws_subnet.vpc :
+    id => contains(data.aws_availability_zones.standard.names, s.availability_zone) && (s.outpost_arn == null || s.outpost_arn == "")
+  }
 
   main_route_table_id = one([
     for id, rt in data.aws_route_table.vpc : id if anytrue([for a in rt.associations : a.main])
@@ -353,10 +428,10 @@ locals {
   # Availability zone => its subnets. A load balancer takes at most one subnet per zone, so each
   # list keeps one per zone: the lowest subnet id.
   public_subnets_by_az = {
-    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if local.subnet_public[id]
+    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if local.subnet_in_zone[id] && local.subnet_public[id]
   }
   private_subnets_by_az = {
-    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if !local.subnet_public[id]
+    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if local.subnet_in_zone[id] && !local.subnet_public[id]
   }
   public_subnet_ids  = [for az in sort(keys(local.public_subnets_by_az)) : sort(local.public_subnets_by_az[az])[0]]
   private_subnet_ids = [for az in sort(keys(local.private_subnets_by_az)) : sort(local.private_subnets_by_az[az])[0]]
@@ -472,7 +547,7 @@ resource "aws_vpc_endpoint" "s3" {
 
 locals {
   vpc_id             = aws_vpc.main.id
-  vpc_cidr_block     = aws_vpc.main.cidr_block
+  vpc_cidr_blocks    = [aws_vpc.main.cidr_block]
   private_subnet_ids = [aws_subnet.private_a.id, aws_subnet.private_b.id]
   public_subnet_ids  = [aws_subnet.public_a.id, aws_subnet.public_b.id]
 }
@@ -861,7 +936,7 @@ resource "aws_security_group" "alb" {
     from_port   = ${targets.from}
     to_port     = ${targets.to}
     protocol    = "tcp"
-    cidr_blocks = [local.vpc_cidr_block]
+    cidr_blocks = local.vpc_cidr_blocks
   }
 }
 
@@ -909,16 +984,17 @@ ${httpsListener}`;
  * the private ones; either way their security group (`app`) takes only the load balancer.
  */
 function renderEcsEc2Capacity(ctx: RenderAwsHclContext, useNat: boolean): string {
-  const { instanceType, instances } = ecsEc2Capacity(ctx.target);
+  const { instanceType, minInstances, maxInstances } = ecsEc2Capacity(ctx.target);
   const amiPath =
     awsComputeArchitecture(ctx.target) === "arm64"
       ? "/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id"
       : "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id";
   const subnets = useNat ? "private" : "public";
   const subnetCheck = ecsSubnetPrecondition(ctx, useNat, "instances");
-  // One instance: launch its replacement first, so there is never a moment without one. More:
-  // terminate first, at least half kept in service, so the group never runs more than priced.
-  const [minHealthy, maxHealthy] = instances === 1 ? [100, 200] : [50, 100];
+  // One instance (fixed max_size = 1): launch its replacement first, so there is never a moment
+  // without one. More (including any autoscaled group): terminate first, at least half kept in
+  // service (50-100%), so an instance refresh never exceeds max_size or the monthly cap.
+  const [minHealthy, maxHealthy] = maxInstances === 1 ? [100, 200] : [50, 100];
   return `
 # The ECS-optimized Amazon Linux 2023 AMI for the instance type's architecture, from AWS's public
 # parameter, read at each plan. A newer one goes into a new launch template version, and the apply
@@ -995,12 +1071,16 @@ resource "aws_launch_template" "ecs" {
   )
 }
 
-# min = max: the group always runs the priced count. Managed termination protection needs scale-in
+# ${
+    minInstances === maxInstances
+      ? "min = max: the group always runs the priced count."
+      : `Bounds: ${minInstances}..${maxInstances} instances (matches ECS Application Auto Scaling).`
+  } Managed termination protection needs scale-in
 # protection on the instances; force_delete lets a destroy remove the group with them.
 resource "aws_autoscaling_group" "ecs" {
   name_prefix           = "opscrew-\${var.app_name}-\${var.environment}-ecs-"
-  min_size              = ${instances}
-  max_size              = ${instances}
+  min_size              = ${minInstances}
+  max_size              = ${maxInstances}
   vpc_zone_identifier   = local.${subnets}_subnet_ids
   protect_from_scale_in = true
   force_delete          = true
@@ -1012,11 +1092,11 @@ resource "aws_autoscaling_group" "ecs" {
 
   # A new launch template version (a newer AMI) replaces the instances, and ECS's managed draining
   # moves each one's tasks first. ${
-    instances === 1
+    maxInstances === 1
       ? `With one instance its replacement launches first (100-200%), so there is
   # always an instance for the tasks to move to.`
       : `At least half stay in service (50-100%, terminate first, so the group
-  # never runs more than the priced instances), and they hold two copies of each task (OpsCrew's
+  # never exceeds max_size or the priced cap), and they hold two copies of each task (OpsCrew's
   # design checks it).`
   }
   # scale_in_protected_instances = "Refresh": the capacity provider's managed termination
@@ -1183,6 +1263,74 @@ ${ec2 ? "\n  depends_on = [aws_ecs_cluster_capacity_providers.app]\n" : ""}}
 `;
 }
 
+/**
+ * Application Auto Scaling target tracking for an ECS service (Feature 058, ADR 0042 D11).
+ * AWS enforces `min_capacity`..`max_capacity` and cooldowns directly on the service with no
+ * runtime OpsCrew credential. `disable_scale_in` stays `true` unless the approved plan enables
+ * `allowScaleInRemoval`.
+ */
+function renderEcsAutoscale(autoscale: AwsEcsAutoscaleConfig | undefined): string {
+  if (autoscale === undefined) return "";
+  const disableScaleIn = autoscale.allowScaleInRemoval ? "false" : "true";
+  const cpuPolicy =
+    autoscale.cpuTargetPercent === undefined
+      ? ""
+      : `
+resource "aws_appautoscaling_policy" "app_cpu" {
+  name               = "opscrew-\${var.app_name}-\${var.environment}-cpu"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.app.resource_id
+  scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.app.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = ${autoscale.cpuTargetPercent}
+    scale_in_cooldown  = ${autoscale.scaleInCooldownSeconds}
+    scale_out_cooldown = ${autoscale.scaleOutCooldownSeconds}
+    disable_scale_in   = ${disableScaleIn}
+
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}
+`;
+  const albPolicy =
+    autoscale.requestsPerTarget === undefined
+      ? ""
+      : `
+resource "aws_appautoscaling_policy" "app_alb_requests" {
+  name               = "opscrew-\${var.app_name}-\${var.environment}-alb-requests"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.app.resource_id
+  scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.app.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = ${autoscale.requestsPerTarget}
+    scale_in_cooldown  = ${autoscale.scaleInCooldownSeconds}
+    scale_out_cooldown = ${autoscale.scaleOutCooldownSeconds}
+    disable_scale_in   = ${disableScaleIn}
+
+    predefined_metric_specification {
+      predefined_metric_type = "ALBRequestCountPerTarget"
+      resource_label         = "\${aws_lb.app.arn_suffix}/\${aws_lb_target_group.app.arn_suffix}"
+    }
+  }
+}
+`;
+  return `
+# Application Auto Scaling bounds enforced by AWS (feature 058, ADR 0042 D11).
+resource "aws_appautoscaling_target" "app" {
+  max_capacity       = ${autoscale.maxCopies}
+  min_capacity       = ${autoscale.minCopies}
+  resource_id        = "service/\${aws_ecs_cluster.app.name}/\${aws_ecs_service.app.name}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  service_namespace  = "ecs"
+}
+${cpuPolicy}${albPolicy}`;
+}
+
 function renderComputeTf(ctx: RenderAwsHclContext): string {
   const { compute } = ctx.target;
   const cfg = ctx.target.components.compute?.config ?? {};
@@ -1313,6 +1461,7 @@ resource "aws_instance" "app" {
   root_block_device {
     encrypted   = true
     volume_type = "gp3"
+    volume_size = ${ec2ComposeVolumeGb(ctx.target)}
   }
 
   tags = {
@@ -1322,6 +1471,16 @@ resource "aws_instance" "app" {
   lifecycle {
     # A newer Ubuntu image or first-boot file never replaces the host (and its deployed app).
     ignore_changes = [ami, user_data]
+  }
+}
+
+# The host keeps its public address across a stop and start, so the domain's record stays right.
+resource "aws_eip" "app" {
+  domain   = "vpc"
+  instance = aws_instance.app.id
+
+  tags = {
+    Name = "opscrew-\${var.app_name}-\${var.environment}"
   }
 }
 `;
@@ -1403,40 +1562,26 @@ resource "aws_iam_role_policy" "lambda_logs" {
     ]
   })
 }
-${secretsPolicy}
-resource "aws_lambda_function" "app" {
-  function_name = "opscrew-\${var.app_name}-\${var.environment}"
-  role          = aws_iam_role.lambda_exec.arn
-  package_type  = "Image"
-  image_uri     = var.app_image
-  architectures = ["${awsComputeArchitecture(ctx.target)}"]
-  timeout       = 30
-  memory_size   = 512
-${environment}
-  lifecycle {
-    # The deploy workflow updates each release's image; a later apply keeps it.
-    ignore_changes = [image_uri]
-  }
-
-  depends_on = [aws_cloudwatch_log_group.lambda]
-}
-
-resource "aws_lambda_function_url" "app" {
-  function_name      = aws_lambda_function.app.function_name
-  authorization_type = "NONE"
-}
-`;
+${secretsPolicy}${ctx.appImage === undefined ? lambdaWaitsForImage : lambdaFunctionBlock(ctx, environment)}`;
   }
 
   if (compute === "ecs-fargate" || compute === "ecs-ec2") {
     const task = ecsTaskSettings(ctx.target, ctx.containerPort);
     const ec2 = compute === "ecs-ec2";
-    // ECS on EC2 runs as many tasks as the instances the design priced (ecsEc2Capacity).
-    const desiredCount = ec2
-      ? ecsEc2Capacity(ctx.target).instances
-      : typeof cfg.desiredCount === "number"
-        ? cfg.desiredCount
-        : 1;
+    const autoscale = ecsAutoscaleConfig(ctx.target);
+    if (autoscale !== undefined) {
+      checkEcsAutoscaleBudget(ctx.target, autoscale);
+    }
+    // ECS on EC2 runs as many tasks as the instances the design priced (ecsEc2Capacity); with
+    // autoscaling enabled, initial desired_count stays inside [minCopies, maxCopies].
+    const desiredCount =
+      autoscale !== undefined
+        ? ecsAutoscaleInitialDesiredCount(ctx.target, autoscale)
+        : ec2
+          ? ecsEc2Capacity(ctx.target).instances
+          : typeof cfg.desiredCount === "number"
+            ? cfg.desiredCount
+            : 1;
     const { launchType } = task;
     // ADR 0040 D9: lean/noNat tasks use public subnets + assign_public_ip=true + strict SG so ECR/Secrets Manager work without a $36/mo NAT Gateway.
     const subnetsExpr = useNat ? "local.private_subnet_ids" : "local.public_subnet_ids";
@@ -1541,6 +1686,13 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
     const subnetCheck = ec2 ? "" : ecsSubnetPrecondition(ctx, useNat, "tasks");
     const fargateSubnetCheck = subnetCheck === "" ? "" : `\n${subnetCheck}`;
 
+    const ignoreChanges =
+      autoscale !== undefined ? "[task_definition, desired_count]" : "[task_definition]";
+    const ignoreComment =
+      autoscale !== undefined
+        ? "# The deploy workflow registers each release's task definition and Application Auto Scaling owns desired_count."
+        : "# The deploy workflow registers each release's task definition; a later apply keeps it.";
+
     return `resource "aws_ecs_cluster" "app" {
   name = "opscrew-\${var.app_name}-\${var.environment}"
 }
@@ -1574,10 +1726,10 @@ ${web ? `${renderEcsLoadBalancer(ctx, port)}\n` : ""}${renderAppSecurityGroupBlo
 resource "aws_ecs_service" "app" {
 ${serviceAttrs}${placement}${loadBalancer}
   lifecycle {
-    # The deploy workflow registers each release's task definition; a later apply keeps it.
-    ignore_changes = [task_definition]
+    ${ignoreComment}
+    ignore_changes = ${ignoreChanges}
 ${fargateSubnetCheck}  }
-${dependsOn}}
+${dependsOn}}${renderEcsAutoscale(autoscale)}
 ${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2)}`;
   }
 
@@ -1775,7 +1927,7 @@ output "app_endpoint" {
   value       = ${hostOf("aws_lightsail_container_service.app.url")}
 }
 `
-      : ctx.target.compute === "lambda-web"
+      : ctx.target.compute === "lambda-web" && ctx.appImage !== undefined
         ? `
 output "app_endpoint" {
   description = "The function URL's host: the app's address, and the CNAME target for its domain."
@@ -1785,13 +1937,13 @@ output "app_endpoint" {
         : ctx.target.compute === "ec2-compose"
           ? `
 output "app_endpoint" {
-  description = "The host's public DNS name: the app's address, and the CNAME target for its domain."
-  value       = aws_instance.app.public_dns
+  description = "The host's public DNS name (its Elastic IP's): the app's address, and the CNAME target for its domain."
+  value       = aws_eip.app.public_dns
 }
 
 output "instance_public_ip" {
-  description = "The host's public IPv4 address (the A record target for its domain)."
-  value       = aws_instance.app.public_ip
+  description = "The host's Elastic IP address (the A record target for its domain)."
+  value       = aws_eip.app.public_ip
 }
 
 output "instance_id" {

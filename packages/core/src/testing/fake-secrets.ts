@@ -16,6 +16,7 @@ export const FAKE_SECRET_KINDS = [
   "forgejo-token",
   "gitea-token",
   "azure-devops-token",
+  "bitbucket-token",
   "anthropic-key",
   "openai-key",
   "aws-access-key-id",
@@ -103,6 +104,8 @@ export function fakeSecret(kind: FakeSecretKind, seed = "opscrew"): string {
     // 76 characters, the `AZDO` signature, 4 characters (84 in all).
     case "azure-devops-token":
       return `${filler(s, 76)}AZDO${filler(`${s}:tail`, 4)}`;
+    case "bitbucket-token":
+      return `ATCTT${filler(s, 32, BASE64URL)}`;
     case "anthropic-key":
       return `sk-ant-api03-${filler(s, 93, BASE64URL)}AA`;
     case "openai-key":

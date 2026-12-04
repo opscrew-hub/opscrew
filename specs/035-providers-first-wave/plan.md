@@ -1,9 +1,10 @@
-# Implementation Plan: More server providers, first wave (OVHcloud, then Kamatera)
+# Implementation Plan: More server providers, first wave (OVHcloud, Kamatera, IONOS Cloud)
 
-**Branch**: `035-providers-first-wave` for OVHcloud, `035-kamatera` for Kamatera (stacked on it) |
-**Date**: 2026-11-21 for OVHcloud, 2026-11-24 for Kamatera | **Spec**: [spec.md](spec.md)
+**Branch**: `035-providers-first-wave` for OVHcloud, `035-kamatera` for Kamatera (stacked on it),
+`035-ionos` for IONOS Cloud (stacked on Kamatera's) | **Date**: 2026-11-21 for OVHcloud, 2026-11-24
+for Kamatera, 2026-11-27 for IONOS Cloud | **Spec**: [spec.md](spec.md)
 **Input**: [spec.md](spec.md), [research.md](research.md) (R1 OVHcloud's facts, R2 the lead's
-decisions, R3 the live checks, R4 Kamatera's facts).
+decisions, R3 the live checks, R4 Kamatera's facts, R5 IONOS Cloud's).
 
 ## Summary
 
@@ -458,6 +459,99 @@ stay on the user's computer.
 - **The flows:** SC-3508's one flow test in agents on a Kamatera app, and SC-3509's two cases
   (a timed-out create; a `<name>(1)` rename).
 
+### 13. The IONOS Cloud package (`packages/providers/ionos`, `@opscrew/provider-ionos`)
+
+IONOS Cloud is `ionos`, a provider package in ADR 0041's shape (`035-ionos-pkg`, into `main`, after
+UpCloud). It needs **no contract change**:
+its Terraform provider is the vendor's (`ionos-cloud/ionoscloud`, pinned `~> 6.7.42`) and covers
+the data centre, the server, its disk, its NIC and the NIC's firewall rules (R5 §2).
+
+- **`client.ts`**:
+  - **Front:** `https://api.ionos.com/cloudapi/v6` (`IONOS_API_URL` overrides it). Every call
+    carries `Authorization: Bearer` with `IONOS_TOKEN`, registered with the redactor. A user name
+    and password are never read (decision 14).
+  - **Requests:** a create, change or delete answers 202 with the request's address in `Location`;
+    the client polls `GET /requests/{id}/status` with an injected clock and sleep until `DONE`, and
+    fails with the request's `message` on `FAILED`.
+  - **Errors:** the body is `{ httpStatus, messages: [{ errorCode, message }] }` (R5 §10); a 401 says
+    the token is wrong or expired and how to make one; a 403 names the missing privilege; a 422 or
+    a limit names it and says support raises it; a 429 waits on reads only; no `post` is retried.
+- **`static-prices.ts`**: the EUR price list v2026-12-01, the same prices as v2026-10-29 (R5 §7): vCPU 0.012 an hour, RAM 0.002 a GB
+  an hour, Essential disk 0.04 a GB per 30 days, snapshot 0.04 a GB per 30 days, 2 TB (2048 GB) of
+  traffic a month per contract then 0.030 a GB. The sizes (decision 16), each with its hourly price and the
+  730-hour figure, the disk counted at 730/720 of its 30-day price:
+  - `vcpu-1-2` (1 vCPU, 2 GB, 40 GB), `vcpu-2-4` (2, 4 GB, 80 GB), `vcpu-4-8` (4, 8 GB, 160 GB),
+    `vcpu-2-8` (2, 8 GB, 80 GB), `vcpu-4-16` (4, 16 GB, 160 GB).
+- **`catalog.ts`**: the table, every size in every mapped location, `source: "static"` and the date.
+  IONOS has no public price API (R5 §7), so there is no live read. `extras(location)`: the snapshot
+  rate and the traffic allowance.
+- **`servers.ts`** (`ServerSnapshotApi`):
+  - **`findAppServers(app, names?)`:** `GET /datacenters?depth=1`, the data centres named
+    `opscrew-<name>` for each of `names` (or, without them, `opscrew-<app>` and `opscrew-<app>-…`),
+    then each one's servers. An `AppServer`'s id is `<datacenter id>/<server id>`.
+  - **Snapshots:** of the server's boot disk, `POST /datacenters/{dc}/volumes/{vol}/create-snapshot`
+    named `opscrew-<app>-<server>-<time>`, awaited; listed from `GET /snapshots` by that prefix,
+    oldest first; deleted and restored (`restore-snapshot`) the same way.
+  - **Power:** `start`, `stop` and `reboot`, each awaited; `stop` is IONOS's, which frees the cores
+    and memory (an OS shutdown frees nothing, R5 §3).
+  - The data centre's delete is Terraform's, so the connector's `remove` is not used.
+- **`connector.ts`**: `configured`, `catalog()`, `servers`, and `verifyCredentials`, which reads
+  `GET /datacenters?depth=0` and `GET /contracts` and says the data-centre count and the contract's
+  limits it found. No `firewalls`, `backups` or `objectStorage`.
+- **`definition.ts`**:
+  - `currency: "EUR"`, `billing: { model: "hourly", counts: "second", setupFee: false }`;
+  - `providerBackups: false`, `backupPercent: 0`, `backupsOutliveServer: true`;
+  - `snapshots: { kind: "per-gb", … }` at 0.04 a GB, `serverSnapshotsOutliveServer: true`;
+  - `deleteProtection: false`, `resize: false`, `removal: { kind: "delete" }`;
+  - `firewallResourceType: "ionoscloud_firewall"`, with SecOps's `rules` and `attached` reading
+    the planned rules and the NIC's `firewall_active` and `firewall_type`: absent, `INGRESS` or
+    `BIDIRECTIONAL`, since an `EGRESS` firewall leaves every incoming port open (decision 17);
+  - `lifecycleIgnored` with the server's `image_name` and `ssh_keys` and the disk's `user_data`,
+    which IONOS can't change after creation;
+  - `tokenRules: []` (core's built-in `jwt` rule masks the token's shape), `envPrefixes` from the
+    declaration;
+  - the regions of decision 15, with their notes;
+  - `unavailable` and `serverLimit` patterns from IONOS's words, unverified until the live pass;
+  - every text in plain English, and the destroy texts say the data centre goes with everything in
+    it and what may outlive it.
+- **`module/` (`ionos-instance`)**, one per server (decision 13):
+  - `ionoscloud_datacenter` named `opscrew-${var.name}` in `var.location`;
+  - `ionoscloud_lan` with `public = true`, and `ionoscloud_ipblock` (size 1) whose address the NIC
+    takes (decision 21);
+  - `data "ionoscloud_image"` for Ubuntu 24.04 in that location, with cloud-init;
+  - `ionoscloud_server` (`type = "VCPU"`, the size's cores and RAM, a label with the app), its boot
+    volume (Essential, the size's disk, `user_data` = the cloud-config, base64-encoded if the
+    provider doesn't encode it, which the implementer reads in the provider's source), `ssh_keys`
+    with the deploy key, and its NIC on the LAN with `dhcp = true`, `firewall_active = true` and
+    `firewall_type = "INGRESS"`;
+  - one `ionoscloud_firewall` per allowed IPv4 network and port (`for_each`), never an inline list
+    (R5 §2); the server has no IPv6, so IPv6 networks are left out of the rules;
+  - the outputs the other modules have; `server_id` is `<datacenter id>/<server id>`.
+
+### 14. IONOS's id joins the lists, and its variables never reach the agent
+
+No list is edited by hand (ADR 0041). `packages/providers/ionos/declaration.json` gives the id,
+`order` 100 (after UpCloud's 90), the default image, `envPrefixes: ["IONOS"]` and the agent's
+blocked command `ionosctl` and folder `~/.config/ionosctl`. `pnpm install && pnpm gen:providers &&
+pnpm install && pnpm gen:providers` writes the contracts' and registry's generated lists, the plan
+schemas, both plugin manifests, the guide's and README's generated blocks and the lockfile; core
+reads the prefixes from there, so the agent never gets `IONOS_*`. `~/.ionos`, the SDK's and
+Terraform provider's own folder, can't be declared yet; the lead adds `agentPolicy.homeDirs` after
+this merges, and IONOS then declares `.ionos` (#139).
+
+### 15. The guide, the plugin, the live pass, and the tests (IONOS Cloud)
+
+- `docs/guide/ionos.md` on `kamatera.md`'s model: business-only sign-up, the sub-user and token, the
+  locations and the far mappings, EUR or USD, what keeps billing, what isn't offered.
+- The plugin's deploy and snapshot skills, the MCP tools, `docs/e2e.md` and
+  `packages/cli/test/live/ionos.test.ts` on one `vcpu-2-4` (about €0.04 an hour), never run without
+  the founder's go-ahead.
+- **Tests:** the client with `fetch` fakes (the bearer header, a request polled to `DONE` and to
+  `FAILED`, each error status in plain English, no `post` retried, a leak check); the catalogue; the
+  server API; the module (`tofu validate`, the firewall rules per network and port, no IPv6 rule);
+  SecOps on an IONOS plan JSON; the registry over six definitions; every other provider's files
+  byte-identical.
+
 ## Decisions (lead, 2026-11-21)
 
 1. **`rootVariables` is a contract field, not a plan.yaml field.** The project id belongs with the
@@ -519,8 +613,218 @@ stay on the user's computer.
 13. **No shared SSH-key resource:** Kamatera's servers take the deploy key's text, so
     `extraShared` declares nothing, which the registry accepts for that case only (issue #52).
 
+## Decisions for IONOS Cloud (the contributor, 2026-11-27)
+
+13. **One data centre per server**, made and deleted by the server's module (`opscrew-<server>`).
+    A data centre costs nothing by itself (R5 §8), the module stays whole, and a destroy of a server
+    deletes everything it used. A data centre shared by the app's servers would need root-level
+    resources that move the first server when a second is added. Servers of one app reach each
+    other over OpsCrew's WireGuard network, as across providers.
+14. **A token only.** IONOS's Basic sign-in is being retired and needs an account without 2FA, so
+    OpsCrew reads `IONOS_TOKEN` alone. The guide recommends a sub-user in a group with only "Create
+    Data Center", "Create Snapshot" and "Reserve IP" (decision 21), because a token has no scope of
+    its own.
+15. **Every region maps** (the contract's map is complete): `eu-central` to `de/fra/1` (then
+    `de/fra/2`, `de/txl`), `eu-north` to `de/txl` (Berlin, noted as far), `us-east` to `us/ewr`,
+    `us-west` to `us/mci` (Lenexa, noted: Las Vegas has no vCPU servers), and `ap-southeast` to
+    `de/fra/1` (noted: IONOS has no location in Asia or Oceania). The delay estimate shows the
+    distance, so design ranks IONOS low there.
+16. **vCPU servers on an Essential disk only**, five sizes with at least 40 GB, since design sizes
+    every app at 40 GB or more. Cubes can't be resized or snapshotted as block storage, and
+    Dedicated Core is dearer; neither is offered now.
+17. **The NIC firewall, not a security group.** It is documented, its Terraform resource is read,
+    and an active firewall with no rule blocks everything (R5 §4), which fails closed. Security
+    groups' resource names are unverified. Its type is `INGRESS`, and SecOps refuses an `EGRESS`
+    one. **If the live pass finds it stateless** (replies to the server's own outbound traffic
+    blocked, so apt and image pulls hang), the fix is never to open ephemeral ports: switch to a
+    Network Security Group, which IONOS documents as stateful (`security_groups_ids` on the server,
+    in the pinned provider) (the lead on #139, 2026-12-04).
+18. **EUR.** The contract holds one currency per provider; IONOS CLOUD GmbH's list is in EUR. A US
+    contract pays in USD, which design and the guide say; a currency per account is a later
+    contract change if users ask.
+19. **No takeover of a lost server, for now** (known limit, as on Kamatera). A lost create leaves a
+    data centre the state may not know; the takeover's import of a server needs its data centre's
+    id too, which is a follow-up.
+20. **No resize.** IONOS scales cores and memory up live, but down needs a reboot and a disk only
+    grows (R5 §10); the first cut refuses a size change and says a move is the way.
+21. **A reserved IPv4 address per server** (`ionoscloud_ipblock`, size 1, in the server's module),
+    5 EUR per 30 days, in each size's price. IONOS gives a stopped server's dynamic address back to
+    its pool and a start takes a new one (the Cloud API's stop and start pages, found by T3541), so
+    a stop, by OpsCrew or in IONOS's console, would leave the app's DNS on an old address. A
+    reserved address keeps it, with no special case for IONOS anywhere else.
+
 ## Order
 
 `tasks.md` holds the order, the waves and each task's number. OVHcloud is T3501 to T3518, with
-T3515 waiting for the founder. Kamatera is T3519 to T3533, stacked on OVHcloud's branch and
-following it in the review queue.
+T3515 waiting for the founder. Kamatera is T3519 to T3537, stacked on OVHcloud's branch and
+following it in the review queue. IONOS Cloud is T3538 to T3547, a provider package into `main`
+(§13).
+
+### 16. The UpCloud package (`packages/providers/upcloud`, `@opscrew/provider-upcloud`)
+
+UpCloud is `upcloud` (issue #67). It needs **no contract change**: its Terraform provider is the
+vendor's (`UpCloudLtd/upcloud`, pinned `~> 5.49`) and covers the server, its disk, its login key,
+its labels and its Simple Backup (R6 §2). The server's own firewall reuses what Kamatera added
+(`firewallCheck` `server`, issue #13), delivered as a cloud-init boothook rather than Kamatera's
+startup script (decision 23, #69).
+
+**Taken over by the lead on 2026-12-03** from the contributor's branch and ported onto the provider
+packages of ADR 0041 (R6, "Checked again by the lead, and the port onto provider packages"): the
+package is now its folder, its `declaration.json` (order 90) and `samples`, and every provider list
+is generated by `pnpm gen:providers`. The port also brought these shared changes, which the lead
+approved:
+
+- iac-templates' `serverModuleFiles` ships `server-firewall.sh.tftpl` to every
+  `firewallCheck: "server"` module, whatever its first boot (the contributor's 490486845, #69);
+- agents' `shared/wait.ts` keys its never-restart guard and its console hint, also on the
+  unreachable-login path, on `firewallCheck` rather than on `firstBoot`;
+- `server-rebuild.test.ts` accepts the image in a nested block (UpCloud's `template`), and
+  plan-schema's `cloud-providers.test.ts` names another id with no package than `upcloud`;
+- Alloy's masking snapshots gain the `upcloud-token` stage, and the provider smoke test allows and
+  rewrites those snapshots, since a provider's redaction entry changes them.
+
+- **`client.ts`**:
+  - **Front:** `https://api.upcloud.com/1.3`. Every call carries `Authorization: Bearer` with
+    `UPCLOUD_TOKEN`, registered with the redactor. A user name and password are never read
+    (decision 22).
+  - **Waiting:** UpCloud answers a change at once and works on it after; the client polls a
+    server's `state` (`maintenance` to `started` or `stopped`) and a storage's (`backuping`,
+    `maintenance` to `online`) with an injected clock and sleep, and fails plainly on `error` or
+    a timeout.
+  - **Errors:** the body is `{ error: { error_code, error_message } }` (R6 §10); a 401 says the
+    token is wrong or expired and how to make one; a 402 `INSUFFICIENT_CREDITS` says to add
+    credits; a 403 names the missing permission (a sub-account's access); a resource limit names
+    it and says support raises it; a 409 `*_STATE_ILLEGAL` says what state the server or disk is
+    in; a 429 waits on reads only; no `post` is retried.
+- **`static-prices.ts`**: the EUR price list of 2026-10-24 (R6 §7): the five Premium plans of
+  decision 24, each with its cores, memory, MaxIOPS disk, monthly price (the cap), and hourly price
+  (monthly / 672); on-demand backups €0.056 per GB a month; Simple Backup's week plan +20%.
+- **`catalog.ts`**: the table in every mapped zone, `source: "static"` and the date. With a token,
+  `listOffers` also reads `GET /1.3/plan` once and leaves out every offer whose plan UpCloud
+  doesn't list (marked `available: false`), so a guessed plan name never reaches a plan
+  (decision 24). `extras(zone)`: the backup rate per GB, `backupPercent` 20.
+- **`servers.ts`** (`ServerSnapshotApi`):
+  - **`findAppServers(app, names?)`:** `GET /1.3/server`, the servers whose title is one of
+    `names` (or, without them, `<app>` and `<app>-…`) and whose `opscrew-app` label is `app` when
+    the list carries labels; several servers with one title stop with each named (decision 27).
+    An `AppServer`'s id is the server's UUID.
+  - **Snapshots:** on-demand backups of the server's first disk (`GET /1.3/server/{uuid}` for its
+    storage, then `POST /1.3/storage/{uuid}/backup` titled `opscrew-<app>-<server>-<time>`),
+    awaited until the disk is `online`; listed from `GET /1.3/storage/backup` by that title prefix
+    and their origin, oldest first; deleted with `DELETE /1.3/storage/{backup uuid}`; restored with
+    `POST /1.3/storage/{backup uuid}/restore` after a stop, awaited, then started (decision 28).
+  - **Power:** `powerOn` (start), `powerOff` (a soft stop with a timeout, then hard) and `restart`,
+    each awaited.
+  - The server's delete is Terraform's, so the connector's `remove` is not used.
+- **`connector.ts`**: `configured`, `catalog()`, `servers`, and `verifyCredentials`, which reads
+  `GET /1.3/account` and says the account's user name, its credits and its resource limits. No
+  `firewalls`, `backups` or `objectStorage`.
+- **`definition.ts`**:
+  - `currency: "EUR"`, `billing: { model: "hourly", counts: "started-hour", setupFee: false }`;
+  - `providerBackups: true`, `backupPercent: 20`, `backupsOutliveServer: true` (decision 29);
+  - `snapshots: { kind: "per-gb", … }` at €0.056 a GB a month, `serverSnapshotsOutliveServer: true`;
+  - `deleteProtection: false`, `resize: false`, `removal: { kind: "delete" }`;
+  - no `firstBoot` (cloud-init, the default), `secops.firewallCheck: "server"`, `sshKeyAttribute`
+    reading the server's login keys; `firewallResourceType` empty, as Kamatera's, since the module
+    makes no firewall resource (decision 23);
+  - `lifecycleIgnored` with `user_data`, `login` and `template` (a new template or user data would
+    rebuild the server's disk);
+  - the id, the default image, `envPrefixes: ["UPCLOUD"]` and the token rule from
+    `declaration.json`: `ucat_` followed by 26 characters of Crockford base32 (R6 §1), also in the
+    redactor and Alloy's masking; the agent policy denies `upctl` and `~/.config/upctl.yaml`;
+  - `samples` for the shared test fakes: a `PREMIUM-2xCPU-2GB` in `de-fra1` at €16;
+  - the zones of decision 26;
+  - `unavailable` and `serverLimit` patterns from UpCloud's error codes, unverified until the live
+    pass;
+  - every text in plain English, and the destroy texts say what may outlive the server.
+- **`module/` (`upcloud-instance`)**, one per server:
+  - `locals.plans` mapping each plan to its MaxIOPS disk size, checked against the offers by a test;
+  - `upcloud_server` with `hostname` and `title` = `var.name`, `zone`, `plan`, `metadata = true`,
+    `firewall = false`, `labels = { opscrew-app = var.app }`, `template` (`Ubuntu Server 24.04 LTS
+    (Noble Numbat)`, the plan's disk, MaxIOPS), a public IPv4 interface and a utility interface,
+    `login` with the deploy key and no password, `user_data` = a MIME multipart of the server
+    firewall's step as a `text/cloud-boothook` (guarded by `/etc/opscrew/server-firewall.done`,
+    written only once the step succeeded) followed by the shared cloud-config, a dynamic
+    `simple_backup { plan = "dailies" }` when `var.backups`, and `lifecycle.ignore_changes` on what
+    would rebuild the disk;
+  - the variables every own-firewall module takes, `mesh_ssh_port` among them;
+  - the outputs the other modules have.
+
+### 17. UpCloud's id joins the lists, and its variables never reach the agent
+
+`pnpm gen:providers` writes `upcloud` into every list from the package's `declaration.json`
+(ADR 0041): contracts' ids and declarations (so `ProviderId`, `VpsProviderId`, plan-schema's enums
+and `DEFAULT_IMAGES`), the registry's list and dependency, the JSON schemas, the plugin manifests
+(`UPCLOUD_TOKEN`), the generated blocks of the README and the guide, and the lockfile. Core strips
+every `UPCLOUD_*` variable from the agent's environment through the declaration's `envPrefixes`.
+The contributor's hand-made wiring commits are dropped (issue #69's list).
+
+### 18. The guide, the plugin, the live pass, and the tests (UpCloud)
+
+- `docs/guide/upcloud.md` on `kamatera.md`'s model: the sub-account and token, the zones, prepaid
+  EUR credits and the started-hour cap, what keeps billing, the server's own firewall and why,
+  port 25 and the trial's locked firewall, what isn't offered.
+- `docs/e2e.md` and `packages/cli/test/live/upcloud.test.ts` on one `PREMIUM-2xCPU-2GB` (about
+  €0.024 an hour), never run without the founder's go-ahead; the test reaches UpCloud through the
+  registry and a small fetch of its own, since the CLI doesn't depend on the package.
+  `docs/e2e-coverage.md` lists it as not tested live yet. The skills and the plugin README describe
+  capabilities, not providers (ADR 0041 D9), so they need no UpCloud edit.
+- **Tests:** the client with `fetch` fakes (the bearer header, a state polled to its end and to
+  `error`, each error status in plain English, no `post` retried, a leak check); the catalogue
+  (each price from the table, the plan list's filter); the server API; the module (`tofu validate`
+  and a plan with both engines against a local fake, the boothook before the cloud-config, no
+  `upcloud_firewall_rules`, Simple Backup only when asked); SecOps on an UpCloud plan JSON (the
+  server firewall's networks read from `user_data`); the registry's conformance over the
+  definitions; the provider smoke test; every other provider's files byte-identical.
+
+## Decisions for UpCloud (the contributor, 2026-11-28)
+
+22. **A token only.** UpCloud recommends tokens and will retire Basic sign-in, so OpsCrew reads
+    `UPCLOUD_TOKEN` alone, which the Terraform provider reads too. A token can't be limited to some
+    resources, so the guide recommends a sub-account limited to servers and storage, and an expiry
+    of 90 days or less.
+23. **The server's own firewall, not UpCloud's.** UpCloud's Public & Utility firewall is stateless
+    (R6 §4): letting the server's downloads and the app's outgoing calls back in would open every
+    ephemeral port to the internet, which SecOps fails as an open port, and a source-port rule can
+    be spoofed. The stateful nftables firewall Kamatera's first boot installs (issue #13) does what
+    OpsCrew's rules mean, needs no contract change, and is checked by SecOps and `opscrew secure`
+    as on Kamatera. UpCloud's firewall is left off; turning it on with rules that only add to the
+    server's (a drop of everything but the allowed ports and the ephemeral range) is a possible
+    follow-up, which the pull request asks the lead about. This departs from "a server's own
+    firewall only where no cloud firewall exists" because the cloud firewall here can't hold a
+    connection's state. As on Kamatera, the server is reachable for the few seconds between its
+    start and the firewall's step; the guide, design's summary and the plan say so. Approved
+    by the lead on #69 (2026-11-28). **The delivery changed while building the module** (#69,
+    approved the same day): UpCloud's Ubuntu template runs cloud-init with UpCloud's own datasource,
+    so Kamatera's startup script (which seeds cloud-init again) can't run there; the step is a
+    cloud-init boothook before the shared cloud-config instead, and runs again at the next boot
+    until it has succeeded.
+24. **Premium plans only**, five of them at their included MaxIOPS disk: `PREMIUM-2xCPU-2GB` (50 GB,
+    €16), `PREMIUM-2xCPU-4GB` (50 GB, €26), `PREMIUM-2xCPU-8GB` (100 GB, €38), `PREMIUM-4xCPU-8GB`
+    (100 GB, €52) and `PREMIUM-4xCPU-16GB` (150 GB, €92). Design asks for 40 GB of disk at least;
+    Starter plans hold 10 to 50 GB and, where they fit, cost more than `PREMIUM-2xCPU-2GB`.
+    Only two Premium names are confirmed in UpCloud's sources, so with a token the catalogue keeps
+    only the plans UpCloud lists.
+25. **EUR, by the started hour, capped.** The hourly price is the monthly price over 672 hours (28
+    days); the monthly figure for 730 hours is the cap. Payments in other currencies are exchanged
+    to EUR.
+26. **Every region maps** to a zone with Premium plans: `eu-central` to `de-fra1` (then `nl-ams1`,
+    `pl-waw1`), `eu-north` to `fi-hel1` (then `fi-hel2`; Stockholm, Copenhagen and Stavanger lack
+    the newer CPU generations on UpCloud's availability page), `us-east` to `us-nyc1`, `us-west` to
+    `us-sjo1`, `ap-southeast` to `sg-sin1`. No region needs a note.
+27. **Titles and a label.** The server's hostname and title are the plain name (`<app>`,
+    `<app>-<name>`); it carries the label `opscrew-app = <app>`. Labels, not tags, since only the
+    main account can make tags.
+28. **Snapshots are on-demand backups** of the server's disk, through the API (the provider has no
+    snapshot resource), at €0.056 per GB a month; they outlive the server in what OpsCrew says.
+29. **Simple Backup's week plan** (`dailies`: a daily backup kept 7 days, +20% of the plan) when
+    the plan asks for provider backups, like Hetzner's 20%. Whether it outlives the server is
+    unverified, so OpsCrew says it may.
+30. **No resize, no delete protection.** UpCloud resizes a stopped server, but a disk only grows;
+    the first cut refuses a size change and says a move is the way. UpCloud documents no delete
+    protection.
+31. **The takeover uses the default import.** `upcloud_server` imports by its UUID, which is the
+    `AppServer` id, so no `importId` is needed; whether an imported server plans cleanly with the
+    template and login it was created with is checked on the live pass.
+
+UpCloud is T3548 to T3557 in `tasks.md`; the lead took them over on 2026-12-03 (§16).

@@ -22,8 +22,8 @@ export function registerInitCheckTool(server: McpServer, deps: ResolvedMcpDeps):
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, offline }) =>
-      runTool(deps, "opscrew_init_check", projectDir, async (call) => {
+    ({ projectDir, offline }, ctx) =>
+      runTool(deps, ctx, "opscrew_init_check", projectDir, async (call) => {
         const phase = await call.phaseDeps();
         const checks = await runInitChecks(phase, offline === true ? { offline: true } : {});
         const passed = initPassed(checks);

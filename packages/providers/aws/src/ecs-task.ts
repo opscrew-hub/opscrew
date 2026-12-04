@@ -68,23 +68,40 @@ export function ecsTaskSettings(
 /** The EC2 capacity an `ecs-ec2` target runs on. */
 export interface AwsEcsEc2Capacity {
   readonly instanceType: string;
-  /** How many instances (and as many tasks). */
+  /** How many instances (and as many tasks) at baseline. */
   readonly instances: number;
+  /** Auto Scaling group lower bound (`minCopies` when autoscaling is on, else `instances`). */
+  readonly minInstances: number;
+  /** Auto Scaling group upper bound (`maxCopies` when autoscaling is on, else `instances`). */
+  readonly maxInstances: number;
 }
 
 /** Each ECS on EC2 instance's root volume (gp3), the ECS-optimized AMI's own 30 GiB. */
 export const ECS_EC2_ROOT_VOLUME_GB = 30;
 
 /**
+ * The ec2-compose host's root volume (gp3) in GB: the design's `volumeGb`, else 20, room for the
+ * app's images (Ubuntu's AMI alone has 8 GiB). Pricing and the HCL both read it (#87).
+ */
+export function ec2ComposeVolumeGb(target: AwsComputeShape): number {
+  const volumeGb = target.components.compute?.config.volumeGb;
+  return typeof volumeGb === "number" ? volumeGb : 20;
+}
+
+/**
  * The instances an `ecs-ec2` target runs on, from its design config (`instanceType`, default
- * t4g.medium; `desiredCount`, default 2): the one source the price and the HCL's Auto Scaling
- * group are made of, so they never differ (#87).
+ * t4g.medium; `desiredCount`, default 2; or `minCopies`..`maxCopies` when autoscaling is enabled):
+ * the one source the price and the HCL's Auto Scaling group are made of, so they never differ (#87).
  */
 export function ecsEc2Capacity(target: AwsComputeShape): AwsEcsEc2Capacity {
   const cfg = target.components.compute?.config ?? {};
+  const instances = typeof cfg.desiredCount === "number" ? cfg.desiredCount : 2;
+  const hasRange = typeof cfg.minCopies === "number" && typeof cfg.maxCopies === "number";
   return {
     instanceType: typeof cfg.instanceType === "string" ? cfg.instanceType : "t4g.medium",
-    instances: typeof cfg.desiredCount === "number" ? cfg.desiredCount : 2,
+    instances,
+    minInstances: hasRange ? (cfg.minCopies as number) : instances,
+    maxInstances: hasRange ? (cfg.maxCopies as number) : instances,
   };
 }
 
@@ -153,7 +170,7 @@ function ecsAvailableMemoryMib(memoryGib: number): number {
  */
 export function checkEcsEc2Fit(target: AwsComputeShape, workerCopiesMb?: readonly number[]): void {
   if (target.compute !== "ecs-ec2") return;
-  const { instanceType, instances } = ecsEc2Capacity(target);
+  const { instanceType, minInstances: instances } = ecsEc2Capacity(target);
   const size = AWS_EC2_INSTANCE_SIZES[instanceType];
   if (size === undefined || instances < 1) return;
   const cfg = target.components.compute?.config ?? {};

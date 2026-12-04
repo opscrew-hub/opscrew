@@ -40,6 +40,7 @@ import {
   secret,
   workflowStart,
 } from "./shared";
+import { templateOf } from "./template";
 
 /**
  * The GitHub Actions secrets of a Cloudflare hosting target's deploy job (before
@@ -656,5 +657,10 @@ export function renderCloudflareWorkersWorkflow(
     ...deployJob(plan, ctx, files),
     "",
   ];
-  return { path: plan.cicd.workflowPath, content: lines.join("\n"), kind: "workflow" };
+  return {
+    path: plan.cicd.workflowPath,
+    content: lines.join("\n"),
+    kind: "workflow",
+    template: templateOf("gha-cloudflare-workers"),
+  };
 }

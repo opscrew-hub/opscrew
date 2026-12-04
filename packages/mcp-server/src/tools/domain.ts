@@ -91,8 +91,8 @@ export function registerDomainCheckTool(server: McpServer, deps: ResolvedMcpDeps
       }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
-    ({ projectDir, query, account, registrar, compare }) =>
-      runTool(deps, "opscrew_domain_check", projectDir, async (call) => {
+    ({ projectDir, query, account, registrar, compare }, ctx) =>
+      runTool(deps, ctx, "opscrew_domain_check", projectDir, async (call) => {
         if (compare === true && registrar !== undefined) {
           throw new OpsCrewError(
             "INVALID_INPUT",

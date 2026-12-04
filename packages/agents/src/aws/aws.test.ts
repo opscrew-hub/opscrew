@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -31,7 +32,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
 import { runDestroy } from "../destroy";
-import { runProvision } from "../provision";
+import { findSavedPlan, runProvision } from "../provision";
 import { ensureStatePassphrase } from "../shared";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
@@ -1822,5 +1823,335 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
         ),
       );
     }
+  });
+
+  it("058 ECS autoscaling: refuses over-cap designs, records bounds & who-can-exceed in design/approval, and requires allowDestroy + typed phrase when scale-in is enabled (ADR 0042 D11)", async () => {
+    const { deps } = await createTestDeps();
+    await expect(
+      runAwsDesign(deps, {
+        optionId: "aws-balanced",
+        setFlags: [
+          "compute.minCopies=1",
+          "compute.maxCopies=10",
+          "compute.cpuTargetPercent=70",
+          "pins.budgetCapUsd=60",
+        ],
+        allowWorkspaceFallback: true,
+      }),
+    ).rejects.toThrow(/exceeds the monthly budget cap of \$60\.00\/mo/);
+
+    // Scale-in disabled (default): approval names bounds + who can exceed, without allowDestroy.
+    const noScaleIn = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      setFlags: [
+        "compute.minCopies=1",
+        "compute.maxCopies=4",
+        "compute.cpuTargetPercent=70",
+        "compute.requestsPerTarget=500",
+        "pins.budgetCapUsd=200",
+      ],
+      allowWorkspaceFallback: true,
+    });
+    const autoscaleLines = noScaleIn.lines.filter((l) =>
+      l.includes("ECS Application Auto Scaling"),
+    );
+    expect(autoscaleLines).toHaveLength(1);
+    expect(noScaleIn.warnings.some((w) => w.includes("ECS Application Auto Scaling"))).toBe(false);
+    expect(autoscaleLines[0]).toContain("opscrew-shop-api-prod");
+    expect(autoscaleLines[0]).toContain("Who can exceed these bounds");
+    expect(autoscaleLines[0]).toContain("deploy branch");
+    expect(autoscaleLines[0]).toContain("fixed prices only");
+
+    const requestNoScaleIn = vi.spyOn(deps.approvals, "request");
+    await runAwsProvision(deps, {
+      plan: noScaleIn.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const iacReqNoScaleIn = requestNoScaleIn.mock.calls.find(([r]) => r.kind === "iac-apply")?.[0];
+    expect(iacReqNoScaleIn?.details).toContain("opscrew-shop-api-prod");
+    expect(iacReqNoScaleIn?.details).toContain("1-4 tasks");
+    expect(iacReqNoScaleIn?.details).toContain("CPU target 70%");
+    expect(iacReqNoScaleIn?.details).toContain("ALB 500 requests/target");
+    expect(iacReqNoScaleIn?.details).toContain("fixed prices only");
+    expect(iacReqNoScaleIn?.details).toContain("Who can exceed these bounds");
+    expect(iacReqNoScaleIn?.details).toContain(
+      "anyone who can push to the deploy branch, edit the deploy workflow, or use its GitHub environment",
+    );
+    expect(iacReqNoScaleIn?.details).toContain(
+      "only pulls an elevated count back on a scale-in alarm",
+    );
+    expect(iacReqNoScaleIn?.details).not.toMatch(/reconcil/i);
+    expect(iacReqNoScaleIn?.allowDestroy).toBeUndefined();
+    expect(iacReqNoScaleIn?.confirmPhrase).toBeUndefined();
+
+    // Scale-in enabled: requires allowDestroy + typed phrase "<app>-<env>".
+    const wrongPhrase = await createTestDeps({ confirmText: "shop-api" });
+    const withScaleIn = await runAwsDesign(wrongPhrase.deps, {
+      optionId: "aws-balanced",
+      setFlags: [
+        "compute.minCopies=1",
+        "compute.maxCopies=4",
+        "compute.cpuTargetPercent=70",
+        "compute.allowScaleInRemoval=true",
+        "pins.budgetCapUsd=200",
+      ],
+      allowWorkspaceFallback: true,
+    });
+    await expect(
+      runAwsProvision(wrongPhrase.deps, {
+        plan: withScaleIn.plan,
+        engine: fakeEngine(),
+        githubRepo: "acme/shop",
+        connector: fakeConnector(),
+        allowWorkspaceFallback: true,
+        cloudflare: fakeManagedZone().managed,
+      }),
+    ).rejects.toThrow(/was not approved/);
+
+    const rightPhrase = await createTestDeps({ confirmText: "shop-api-prod" });
+    const requestWithScaleIn = vi.spyOn(rightPhrase.deps.approvals, "request");
+    const provisioned = await runAwsProvision(rightPhrase.deps, {
+      plan: withScaleIn.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    expect(provisioned.applied).toBe(true);
+    const iacReqScaleIn = requestWithScaleIn.mock.calls.find(([r]) => r.kind === "iac-apply")?.[0];
+    expect(iacReqScaleIn?.allowDestroy).toBe(true);
+    expect(iacReqScaleIn?.confirmPhrase).toBe("shop-api-prod");
+    expect(iacReqScaleIn?.details).toContain("scale-in enabled");
+  });
+});
+
+describe("a script approves an AWS plan by the hash --plan-only printed (#86)", () => {
+  /** The fake engine, its plans written as real files whose SHA-256 is the plan's hash. */
+  function filedEngine() {
+    const engine = fakeEngine({ outputs: { app_endpoint: "lb-1.eu-central-1.elb.amazonaws.com" } });
+    const plan = engine.plan.bind(engine);
+    let count = 0;
+    engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
+      count += 1;
+      const bytes = `aws plan ${count}`;
+      await mkdir(path.dirname(args[1]), { recursive: true });
+      await writeFile(args[1], bytes);
+      const planHash = createHash("sha256").update(bytes).digest("hex");
+      return { ...(await plan(...args)), planHash };
+    });
+    return engine;
+  }
+
+  async function designed() {
+    const { deps } = await createTestDeps();
+    const { plan } = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    return { deps, plan };
+  }
+
+  const run = (
+    deps: PhaseDeps,
+    plan: DeployPlan,
+    engine: IacEngine,
+    extra: { planOnly?: true; approveHashes?: readonly string[] } = {},
+  ) =>
+    runAwsProvision(deps, {
+      plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+      ...extra,
+    });
+
+  it("--plan-only saves the plan under .opscrew/plans, so its hash names it", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const result = await run(deps, plan, engine, { planOnly: true });
+
+    const saved = await findSavedPlan(deps.paths.files.plansDir, result.planSummary.planHash);
+    expect(saved?.planFile.startsWith(deps.paths.files.plansDir)).toBe(true);
+    expect(saved?.planFile.endsWith(".aws.tfplan")).toBe(true);
+    expect(saved?.counts.create).toBe(1);
+    expect(engine.applyCalls).toBe(0);
+  });
+
+  it("--approve with that hash applies the saved plan, without planning again", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    const hash = first.planSummary.planHash;
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const second = await run(deps, plan, engine, { approveHashes: [hash] });
+
+    expect(engine.plan).toHaveBeenCalledTimes(1);
+    expect(second.applied).toBe(true);
+    expect(second.planSummary.planHash).toBe(hash);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ planHash: hash }));
+    const [, planFile, applyOptions] = vi.mocked(engine.apply).mock.calls[0] ?? [];
+    expect(planFile).toBe(first.planSummary.planFile);
+    expect(applyOptions).toMatchObject({ approvedPlanHash: hash });
+    expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
+  });
+
+  it("plans again when the hash names a plan already applied, or none at all", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    await run(deps, plan, engine, { approveHashes: [first.planSummary.planHash] });
+
+    const again = await run(deps, plan, engine, { approveHashes: [first.planSummary.planHash] });
+    expect(engine.plan).toHaveBeenCalledTimes(2);
+    expect(again.planSummary.planHash).not.toBe(first.planSummary.planHash);
+
+    await run(deps, plan, engine, { approveHashes: ["b".repeat(64)] });
+    expect(engine.plan).toHaveBeenCalledTimes(3);
+  });
+
+  it("refuses a saved plan whose file changed after it was reviewed", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    await writeFile(first.planSummary.planFile, "tampered");
+
+    await expect(
+      run(deps, plan, engine, { approveHashes: [first.planSummary.planHash] }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    expect(engine.applyCalls).toBe(0);
+  });
+
+  it("refuses a saved plan made by the other engine", async () => {
+    const { deps, plan } = await designed();
+    const first = await run(deps, plan, filedEngine(), { planOnly: true });
+    const terraform = filedEngine();
+    Object.assign(terraform, {
+      info: { name: "terraform", version: "1.14.0", binary: "/usr/bin/terraform" },
+    });
+
+    await expect(
+      run(deps, plan, terraform, { approveHashes: [first.planSummary.planHash] }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    expect(terraform.applyCalls).toBe(0);
+  });
+
+  it("plans afresh when the hash names another cloud's saved plan", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    // That plan, kept as a Google Cloud run keeps its own.
+    const gcp = first.planSummary.planFile.replace(/\.aws\.tfplan$/, ".gcp.tfplan");
+    await writeFile(gcp, await readFile(first.planSummary.planFile));
+    await writeFile(`${gcp}.json`, await readFile(`${first.planSummary.planFile}.json`));
+    await rm(first.planSummary.planFile);
+    await rm(`${first.planSummary.planFile}.json`);
+
+    const again = await run(deps, plan, engine, {
+      planOnly: true,
+      approveHashes: [first.planSummary.planHash],
+    });
+    expect(engine.plan).toHaveBeenCalledTimes(2);
+    expect(again.planSummary.planFile.endsWith(".aws.tfplan")).toBe(true);
+    expect(again.planSummary.planHash).not.toBe(first.planSummary.planHash);
+  });
+
+  it("says a stale saved plan changed nothing, instead of a failure part-way", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    engine.apply = vi.fn(async () => ({
+      ok: false,
+      outputs: {},
+      log: "╷\n│ Error: Saved plan is stale\n│\n│ The given plan file can no longer be applied because the state was changed by another operation after the plan was created.\n╵",
+    }));
+
+    const error = await run(deps, plan, engine, {
+      approveHashes: [first.planSummary.planHash],
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+      message:
+        "The saved plan is out of date: the infrastructure changed after it was made. Nothing was changed.",
+      hint: "Run `opscrew provision --plan-only` again and approve the new hash.",
+    });
+  });
+});
+
+describe("AWS lambda-web plans its function once the app's first image exists (#87)", () => {
+  const IMAGE = `123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-api-prod@sha256:${"a".repeat(64)}`;
+
+  async function lambda() {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-lean",
+      setFlags: ["compute.service=lambda-web"],
+      allowWorkspaceFallback: true,
+    });
+    const region = (designed.plan.target as { region: string }).region;
+    return { deps, root, plan: designed.plan, region };
+  }
+
+  const provision = (deps: PhaseDeps, plan: DeployPlan, connector: ManagedCloudConnector) =>
+    runAwsProvision(deps, {
+      plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+
+  it("leaves the function out while the repository has no image, and says what to do next", async () => {
+    const { deps, root, plan, region } = await lambda();
+    const connector = fakeConnector({ latestImage: vi.fn(async () => undefined) });
+
+    await provision(deps, plan, connector);
+
+    expect(connector.latestImage).toHaveBeenCalledWith({
+      region,
+      repository: "opscrew-shop-api-prod",
+    });
+    const compute = await readFile(path.join(root, plan.infra.dir, "compute.tf"), "utf8");
+    expect(compute).not.toContain('resource "aws_lambda_function" "app"');
+    expect(vi.mocked(deps.reporter.info).mock.calls.flat().join("\n")).toContain(
+      "The Lambda function isn't planned yet: Lambda takes an image only from the app's own ECR repository, which is still empty. Push the first deploy's image (merge the deploy setup pull request, or run its workflow), then run `npx opscrew provision` again.",
+    );
+  });
+
+  it("plans the function once the repository holds the app's image", async () => {
+    const { deps, root, plan } = await lambda();
+    const connector = fakeConnector({ latestImage: vi.fn(async () => IMAGE) });
+
+    await provision(deps, plan, connector);
+
+    const compute = await readFile(path.join(root, plan.infra.dir, "compute.tf"), "utf8");
+    expect(compute).toContain('resource "aws_lambda_function" "app"');
+    expect(compute).toContain("image_uri     = data.aws_ecr_image.app.image_uri");
+    expect(vi.mocked(deps.reporter.info).mock.calls.flat().join("\n")).not.toContain(
+      "isn't planned yet",
+    );
+  });
+
+  it("drift renders the function as provision did, so it reports no changed file", async () => {
+    const { deps, plan } = await lambda();
+    const connector = fakeConnector({ latestImage: vi.fn(async () => IMAGE) });
+    await provision(deps, plan, connector);
+
+    const drift = await runAwsDrift(deps, {
+      plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+    });
+    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
   });
 });

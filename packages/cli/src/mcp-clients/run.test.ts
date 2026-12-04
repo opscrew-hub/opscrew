@@ -20,6 +20,7 @@ const VERSION = "1.2.3";
 const ARGS = ["-y", `opscrew@${VERSION}`, "mcp"];
 const JSON_ENTRY = { command: "npx", args: ARGS };
 const VSCODE_ENTRY = { type: "stdio", command: "npx", args: ARGS, tools: ["*"] };
+const ANTIGRAVITY_ENTRY = { command: "npx", args: ARGS, timeoutSeconds: 1800 };
 const TOKEN_NOTE =
   "No token was written: OpsCrew reads your tokens from the environment each app starts in. How to set them: https://docs.opscrew.dev/mcp-clients/";
 
@@ -214,6 +215,7 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
       path.join(home, ".codex"),
       path.join(home, ".cursor"),
       layout.vscodeUser(home),
+      path.join(home, ".gemini", "config"),
     ]) {
       await mkdir(folder, { recursive: true });
     }
@@ -221,6 +223,7 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
     const codex = path.join(home, ".codex", "config.toml");
     const cursor = path.join(home, ".cursor", "mcp.json");
     const vscode = path.join(home, ".copilot", "mcp-config.json");
+    const antigravity = path.join(home, ".gemini", "config", "mcp_config.json");
 
     const installed = await run("install", { layout, runner: claude, yes: true });
     expect(installed.code).toBe(0);
@@ -232,6 +235,7 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
     expect(await readToml(codex)).toEqual({ mcp_servers: { opscrew: codexEntry(VERSION) } });
     expect(await readJson(cursor)).toEqual({ mcpServers: { opscrew: JSON_ENTRY } });
     expect(await readJson(vscode)).toEqual({ mcpServers: { opscrew: VSCODE_ENTRY } });
+    expect(await readJson(antigravity)).toEqual({ mcpServers: { opscrew: ANTIGRAVITY_ENTRY } });
     expect(claude.calls).toEqual([
       "claude --version",
       "claude plugin list --json",
@@ -242,7 +246,15 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
     expect(installed.output).toContain("Claude Code: installs OpsCrew's plugin");
     expect(installed.output).toContain("Claude Code: installed OpsCrew's plugin.\n");
     expect(installed.output).toContain(`Cursor: wrote ${cursor}.\n`);
-    for (const app of ["Claude Code", "Claude Desktop", "Codex", "Cursor", "VS Code"]) {
+    expect(installed.output).toContain(`Antigravity: wrote ${antigravity}.\n`);
+    for (const app of [
+      "Claude Code",
+      "Claude Desktop",
+      "Codex",
+      "Cursor",
+      "VS Code",
+      "Antigravity",
+    ]) {
       expect(installed.output.split(`Restart ${app} to load OpsCrew.\n`)).toHaveLength(2);
     }
     expect(installed.output.endsWith(`${TOKEN_NOTE}\n`)).toBe(true);
@@ -258,6 +270,7 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
     expect(await readFile(`${codex}.opscrew-backup`, "utf8")).toBe(codexTable(VERSION));
     expect(await readJson(cursor)).toEqual({ mcpServers: {} });
     expect(await readJson(vscode)).toEqual({ mcpServers: {} });
+    expect(await readJson(antigravity)).toEqual({ mcpServers: {} });
     expect(claude.calls.slice(4)).toEqual([
       "claude --version",
       "claude plugin list --json",
@@ -308,10 +321,10 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
       const result = await run(action, { layout, runner: claude, yes: true });
       expect(result.code).toBe(0);
       expect(result.output).toContain(
-        "(it looked for Claude Code, Claude Desktop, Codex, Cursor and VS Code), so nothing was changed.",
+        "(it looked for Claude Code, Claude Desktop, Codex, Cursor, VS Code and Antigravity), so nothing was changed.",
       );
       expect(result.output).toContain(
-        `name it: \`opscrew mcp ${action} --client <id>\`, where <id> is claude-code, claude-desktop, codex, cursor or vscode.`,
+        `name it: \`opscrew mcp ${action} --client <id>\`, where <id> is claude-code, claude-desktop, codex, cursor, vscode or antigravity.`,
       );
       expect(claude.calls).toEqual(["claude --version"]);
       expect(await readdir(home)).toEqual([]);
@@ -482,7 +495,7 @@ describe("opscrew mcp install's refusals", () => {
     await expect(result).rejects.toMatchObject({
       code: "INVALID_INPUT",
       message: `OpsCrew doesn't set up "zed".`,
-      hint: "Name one or more of claude-code, claude-desktop, codex, cursor and vscode with --client.",
+      hint: "Name one or more of claude-code, claude-desktop, codex, cursor, vscode and antigravity with --client.",
     });
     expect(await filesUnder(home)).toEqual(new Map());
   });

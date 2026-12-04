@@ -82,7 +82,7 @@ export function registerDriftTool(
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_drift", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_drift", projectDir, async (call) => {
         const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await driftPhaseDeps(deps, call, ctx, appKey, name);
         const report = await runDrift(phase, services);

@@ -42,6 +42,17 @@ const VARIANTS: ReadonlyArray<{
   { name: "ecs-fargate production-ha", preset: "production-ha", sets: [] },
   { name: "ecs-fargate worker", preset: "balanced", sets: [], appKind: "worker" },
   { name: "ecs-ec2", preset: "balanced", sets: ["compute.service=ecs-ec2"] },
+  {
+    name: "ecs-fargate with Application Auto Scaling",
+    preset: "balanced",
+    sets: [
+      "compute.minCopies=1",
+      "compute.maxCopies=4",
+      "compute.cpuTargetPercent=70",
+      "compute.requestsPerTarget=500",
+      "pins.budgetCapUsd=200",
+    ],
+  },
   { name: "ec2-compose", preset: "lean", sets: ["compute.service=ec2-compose"] },
 ];
 

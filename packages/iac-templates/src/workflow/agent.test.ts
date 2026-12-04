@@ -77,6 +77,7 @@ const URL_VALUE = "wss://app.example.com/agent";
 const AGENT_WORDS = [
   "agent.env",
   ".deploy-progress",
+  ".deploy-output",
   "OPSCREW_AGENT",
   "progress_",
   "progress start",
@@ -596,10 +597,57 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
     expect(steps()).toEqual(["upload failed"]);
   });
 
+  it("keeps the start script's last 256 KiB of output in .deploy-output, whole before the failed line", () => {
+    const dir = app("").replace(/\/$/, "");
+    write(app(".deploy-progress"), "");
+    const failed = runSh(
+      [
+        `cd ${dir}`,
+        ...asRun(progressFunctions("true")),
+        "echo to stdout",
+        "echo to stderr >&2",
+        // More than the file keeps, then the last line.
+        "head -c 300000 /dev/zero | tr '\\0' x",
+        "echo",
+        "echo the end",
+        // What the file holds as each progress line is written.
+        `progress_line() { cp .deploy-output "$WORK/at-$2"; printf '%s\\t%s\\t%s\\t%s\\n' "$OPSCREW_RUN_ID" "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> .deploy-progress; }`,
+        "false",
+      ],
+      [],
+      { WORK: work },
+    );
+    expect(failed.status).not.toBe(0);
+    expect(steps()).toEqual(["upload failed"]);
+    const kept = read(app(".deploy-output"));
+    expect(Buffer.byteLength(kept)).toBe(262144);
+    expect(kept.endsWith(`${"x".repeat(1000)}\nthe end\n`)).toBe(true);
+    // The file was whole before the failed line.
+    expect(read(`${work}/at-failed`)).toBe(kept);
+    // The workflow's log still has all of it, stderr too.
+    expect(failed.output).toContain("to stdout\nto stderr\n");
+    expect(failed.output).toContain("the end\n");
+    if (process.platform !== "win32") {
+      expect(statSync(app(".deploy-output")).mode & 0o777).toBe(0o640);
+    }
+
+    write(app(".deploy-progress"), "");
+    const ok = runSh(
+      [`cd ${dir}`, ...asRun(progressFunctions("true")), "echo done here", "progress switch done"],
+      [],
+      { WORK: work },
+    );
+    expect(ok.status, ok.output).toBe(0);
+    // Each run starts the file again.
+    expect(read(app(".deploy-output"))).toBe("done here\n");
+    expect(ok.output).toContain("done here\n");
+  });
+
   it("removes the agent's containers, its files and its folder, a no-op the second time", () => {
     const dir = app("").replace(/\/$/, "");
     write(app("agent.env"), `OPSCREW_AGENT_TOKEN=${TOKEN}\n`);
     write(app(".deploy-progress"), `${RUN_ID}\tswitch\tdone\t2026-11-26T10:00:00Z\n`);
+    write(app(".deploy-output"), "the last deploy's output\n");
     write(app("agent/agent.mjs"), "// OpsCrew's agent\n");
     write(app("agent/Caddyfile"), "http:// {}\n");
     write(app("app.env"), "PORT=3000\n");
@@ -614,6 +662,7 @@ describe.skipIf(!shWorks())("the agent's lines on the server", { timeout: 180_00
       expect(result.status, result.output).toBe(0);
       expect(existsSync(app("agent.env"))).toBe(false);
       expect(existsSync(app(".deploy-progress"))).toBe(false);
+      expect(existsSync(app(".deploy-output"))).toBe(false);
       expect(existsSync(app("agent"))).toBe(false);
       expect(read(app("app.env"))).toBe("PORT=3000\n");
       expect(read(`${work}/containers-shop`)).toBe("c2 shop-app-1\n");

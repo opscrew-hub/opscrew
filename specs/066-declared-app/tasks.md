@@ -29,7 +29,7 @@
 
 ## Wave 2
 
-- [ ] T6602 The merge
+- [x] T6602 The merge
   - **Owns:** `packages/agents/src/declared/**`.
   - **Depends:** T6601.
   - **Accept:** design 3's three functions with unit tests for each field, the list merge, the
@@ -37,7 +37,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents`.
   - **Effort:** xhigh.
 
-- [ ] T6603 The interview and analyse read the fragment
+- [x] T6603 The interview and analyse read the fragment
   - **Owns:** `packages/agents/src/interview/**`, `packages/agents/src/analyze/**` and their tests.
   - **Depends:** T6602.
   - **Accept:** FR-6606; analyse refuses an invalid fragment early; with no fragment, nothing
@@ -47,7 +47,7 @@
 
 ## Wave 3
 
-- [ ] T6604 Design and the managed clouds
+- [x] T6604 Design and the managed clouds
   - **Owns:** `packages/agents/src/design/**`, `packages/agents/src/{aws,azure,gcp}/design.ts` and
     their tests.
   - **Depends:** T6602.
@@ -58,7 +58,7 @@
 
 ## Wave 4
 
-- [ ] T6605 (lead) Docs
+- [x] T6605 (lead) Docs
   - **Owns:** `docs/guide/declared-app.md`, `docs/guide/index.md`.
   - **Accept:** FR-6608.
 

@@ -1,16 +1,19 @@
 /**
- * One connection's session (contract, "Requests" and "Deploy progress"): `hello` first, then the
- * dashboard's requests, the deploy's progress, and nothing once the connection closes.
+ * One connection's session (contract, "Requests" and "Deploy progress"; ADR 0036's amendment of
+ * 2026-12-04): `hello` first, then the dashboard's requests, the deploy's progress and its end's
+ * telemetry, the containers' own restarts, and nothing once the connection closes.
  */
 import type { DockerApi } from "../docker/api";
 import { PROTOCOL_VERSION, parseDashboardMessage } from "../protocol";
 import type { Connection, Incoming, SessionHandlers } from "../ws/client";
 import type { AgentConfig } from "./env";
+import { ContainerWatch, type EventLimiter } from "./events";
 import type { AgentFiles, Clock } from "./io";
 import { ProgressFollower } from "./progress";
 import type { EnvRedaction } from "./redaction";
 import { Requests } from "./requests";
 import { Outbox } from "./send";
+import { deployEnd } from "./telemetry";
 
 /** How often `.deploy-progress` is checked. */
 const PROGRESS_POLL_MS = 1000;
@@ -26,6 +29,8 @@ export interface SessionDeps {
   redaction: Pick<EnvRedaction, "redact" | "refresh" | "withoutSplitValue">;
   files: AgentFiles;
   clock: Clock;
+  /** The `container_event` rate limit, shared by the agent's connections. */
+  limiter: EventLimiter;
 }
 
 /** Starts the session on a new connection: it sends `hello` before anything else. */
@@ -50,12 +55,30 @@ export function startSession(deps: SessionDeps, connection: Connection): Session
     opscrew: config.opscrew,
     services: [...config.services],
   });
+  const refresh = () => deps.redaction.refresh();
+  const watch = new ContainerWatch({
+    docker: deps.docker,
+    clock,
+    outbox,
+    limiter: deps.limiter,
+    deploying: () => progress.deploying(),
+    refresh,
+    redact: deps.redaction.redact,
+    withoutSplitValue: deps.redaction.withoutSplitValue,
+  });
+  const ending = { files: deps.files, refresh, redact: deps.redaction.redact };
   const progress = new ProgressFollower(
     deps.files,
     () => clock.now(),
     (m) => outbox.push(m),
+    (lines) => {
+      void deployEnd(ending, lines, watch.death).then((messages) => {
+        for (const message of messages) outbox.push(message);
+      });
+    },
   );
-  void progress.start();
+  // The events wait for the progress's first read, which tells whether a deploy runs.
+  void progress.start().then(() => watch.start());
   const stopPolling = clock.every(PROGRESS_POLL_MS, () => void progress.poll());
 
   return {
@@ -83,6 +106,7 @@ export function startSession(deps: SessionDeps, connection: Connection): Session
     },
     closed(): void {
       stopPolling();
+      watch.close();
       requests.closeAll();
       outbox.close();
     },

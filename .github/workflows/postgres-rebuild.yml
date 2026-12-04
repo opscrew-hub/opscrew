@@ -48,3 +48,9 @@ jobs:
           src/provision/postgres-rebuild-cutover.docker.test.ts
           src/provision/postgres-rebuild-private.docker.test.ts
           src/snapshot/cold-fence.docker.test.ts
+      - name: Verify PostgreSQL extensions (pgvector, PostGIS, postgis_topology) in Docker
+        env:
+          OPSCREW_DOCKER_TESTS: "1"
+        run: >-
+          pnpm --filter @opscrew/iac-templates exec vitest run
+          src/catalog/postgres-extensions.docker.test.ts

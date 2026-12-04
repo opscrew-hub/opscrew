@@ -32,8 +32,8 @@ export function registerPreviewTools(
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment }) =>
-      runTool(deps, "opscrew_preview_list", projectDir, async (call) => {
+    ({ projectDir, app, environment }, ctx) =>
+      runTool(deps, ctx, "opscrew_preview_list", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const plan = await readArtifact("plan", phase.paths.files.plan);

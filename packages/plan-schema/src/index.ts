@@ -16,6 +16,7 @@ export {
   ProviderCatalogueSchema,
 } from "./catalogue";
 export * from "./components";
+export * from "./controller-policies";
 export * from "./credentials";
 export { DECLARED_BY_DESIGN, type DeclaredApp, DeclaredAppSchema } from "./declared";
 export * from "./design";

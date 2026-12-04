@@ -350,19 +350,35 @@ describe.each(VPS_PROVIDERS)("a new server's first boot on %s", (provider) => {
       message: `The server at ${HOST} did not open SSH within 5 minutes.`,
     });
     expect(locked.result).toMatchObject({ code: "PROVIDER_ERROR" });
-    for (const { result } of [silent, locked]) {
-      const hint = (result as OpsCrewError).hint ?? "";
+    const [silentHint = "", lockedHint = ""] = [silent, locked].map(
+      ({ result }) => (result as OpsCrewError).hint ?? "",
+    );
+    const powersOff =
+      ", which powers it off rather than leave it reachable without its own firewall";
+    // Only a startup script's first boot is read in the console: a server with a cloud-init first
+    // boot (UpCloud's) has no password to log in there with.
+    for (const hint of [silentHint, lockedHint]) {
       expect(hint.includes(`Read its log, ${FIRST_BOOT_LOG}, from the server's console`)).toBe(
         script,
       );
-      expect(hint.includes("powers it off rather than leave it reachable")).toBe(firewall);
-      if (script) {
+    }
+    if (script) {
+      for (const hint of [silentHint, lockedHint]) {
         expect(hint).toBe(
-          `The server runs OpsCrew's first boot as its startup script${firewall ? ", which powers it off rather than leave it reachable without its own firewall" : ""}. Read its log, ${FIRST_BOOT_LOG}, from the server's console in the ${providerConsole(profile)}, then ${AGAIN}`,
+          `The server runs OpsCrew's first boot as its startup script${firewall ? powersOff : ""}. Read its log, ${FIRST_BOOT_LOG}, from the server's console in the ${providerConsole(profile)}, then ${AGAIN}`,
         );
       }
+    } else if (firewall) {
+      // SSH never opened: its own firewall may have powered it off, and its log waits on SSH.
+      expect(silentHint).toBe(
+        `The server sets up its own firewall first at its first boot${powersOff}. Check in the ${providerConsole(profile)} whether it is off; once it answers SSH, read that step's log, ${FIRST_BOOT_LOG}, over SSH, then ${AGAIN}`,
+      );
+      // SSH answered, so the firewall's step is done: what's left is cloud-init's, read over SSH.
+      expect(lockedHint).toContain("cloud-init status --long");
+    } else {
+      expect(silentHint).not.toContain(FIRST_BOOT_LOG);
     }
-    expect((silent.result as OpsCrewError).hint).toContain(providerConsole(profile));
+    expect(silentHint).toContain(providerConsole(profile));
   });
 
   it("without the approval restarts and installs nothing, and prints the command that approves it", async () => {

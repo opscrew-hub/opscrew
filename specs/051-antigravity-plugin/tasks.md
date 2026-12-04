@@ -1,0 +1,11 @@
+# Tasks: Google Antigravity Plugin (051)
+
+- [x] T5101 Research official Antigravity plugin manifest, `mcp_config.json`, timeouts, skill body budget, env inheritance (marked unverified with live check), and CLI validation (`specs/051-antigravity-plugin/research.md`).
+- [x] T5102 Create `plugin/.antigravity-plugin/plugin.json` (concise description), `plugin/assets/logo.png`, and `plugin/mcp_config.json`, and wire `packages/cli/src/manifests.ts` (`gen:manifests`) to generate Antigravity `keywords` and `mcpServers`.
+- [x] T5103 Split `plugin/skills/opscrew-deploy/SKILL.md` under Antigravity's 24,000-byte UTF-8 body limit with bundled `references/*.md` (preserving verbatim safety guidance and scoping `bug-reporting.md` strictly to Google Antigravity).
+- [x] T5104 Extend `plugin/validate.mjs` (exporting `validatePlugin`) to check Antigravity manifest, description length, logo, `mcp_config.json`, 24,000-byte skill body budget, bundled references, and lockstep versions.
+- [x] T5105 Add `antigravity` client support to `opscrew mcp install` / `uninstall` (`types.ts`, `entry.ts`, `apps.ts`, `commands/mcp.ts`).
+- [x] T5106 Implement reusable bug-reporting engine across `@opscrew/core` (form contract, `computeReviewHash`, automatic personal redaction across all `.opscrew/**/server.json` files, shared `resolveOpsCrewHomeDir`, loose `<homeDir>/settings.json` username-only memory), `@opscrew/connector-github` (`gh` probe/search/switch+restore/identity check/publish with `OpsCrewError("COMMAND_FAILED")`/narrowed label fallback), `@opscrew/mcp-server` (`opscrew_bug_report_publish` tool), and `opscrew bug-report status|search|prepare|publish` (interactive terminal gate, `--input -` refused, `[y/N]` prompt, `--approve <reviewHash>`).
+- [x] T5107 Add unit tests (`antigravity-plugin.test.ts` invoking `validatePlugin`, `manifests.test.ts`, `core/bug-report.test.ts`, `connector-github/bug-report.test.ts`, `mcp-server/tools/bug-report.test.ts`, `mcp-server/tool-list-size.test.ts`, `cli/bug-report.test.ts`, `run.test.ts`, `mcp.test.ts`).
+- [x] T5108 Write `docs/guide/antigravity-plugin.md` and update `docs/guide/index.md`, `docs/guide/mcp-clients.md`, `docs/releasing.md`, `plugin/README.md`, and `README.md`.
+- [x] T5109 Verify with `gen:manifests`, `node plugin/validate.mjs`, Biome, Vitest, monorepo typecheck, and CLI build.

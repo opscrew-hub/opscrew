@@ -5,6 +5,8 @@ import * as addon from "./addon";
 import * as advise from "./advise";
 import * as analyze from "./analyze";
 import * as app from "./app";
+import * as bugReport from "./bug-report";
+import * as canary from "./canary";
 import * as cloudflare from "./cloudflare";
 import * as db from "./db";
 import * as design from "./design";
@@ -56,6 +58,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   adapt,
   provision,
   promote,
+  canary,
   rollback,
   snapshot,
   restore,
@@ -82,4 +85,5 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   plugin,
   providers,
   mcp,
+  bugReport,
 ];

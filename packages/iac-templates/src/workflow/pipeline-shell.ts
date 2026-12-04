@@ -46,29 +46,56 @@ export function readVar(varName: string): string {
 }
 
 /**
+ * Non-secret target SSH host and `known_hosts` lines pinned directly into the rendered pipeline
+ * file so a run-time variable (such as `OPSCREW_HOST` on Bitbucket Cloud) can never redirect a
+ * deploy. `"unpinned"` fails closed until `opscrew provision` pins the server's host and key.
+ */
+export type PinnedSshTarget = { host: string; knownHosts: string } | "unpinned";
+
+/**
  * The SSH connection to the server: `before`, then the deploy key and the known hosts (each a
  * value or a file) in `dir` (`~/.ssh`, or a folder of the job's own: a shell word without spaces),
- * `$SSH_OPTS`, and `$DEPLOY_HOST`.
+ * `$SSH_OPTS`, and `$DEPLOY_HOST`. When `pinnedTarget` is set, the host and `known_hosts` are
+ * written directly from the rendered pipeline file and never read from environment variables.
  */
 export function sshPreamble(
   plan: DeployPlan,
   sshPort: number,
-  o: { dir?: string; before?: string[] } = {},
+  o: { dir?: string; before?: string[]; pinnedTarget?: PinnedSshTarget } = {},
 ): string[] {
   const dir = o.dir ?? "~/.ssh";
   const hostVar = deploySecretName(plan, DEPLOY_SECRETS.host);
   const keyVar = deploySecretName(plan, DEPLOY_SECRETS.sshKey);
   const knownVar = deploySecretName(plan, DEPLOY_SECRETS.knownHosts);
+  if (o.pinnedTarget === "unpinned") {
+    return [
+      "set -eu",
+      'echo "Server host and SSH host key are not pinned in this pipeline file yet. Run opscrew provision to pin them before deploying." >&2',
+      "exit 1",
+    ];
+  }
+  const knownHostsLines =
+    o.pinnedTarget !== undefined
+      ? [
+          `cat <<'OPSCREW_PINNED_HOSTS_EOF' > ${dir}/known_hosts\n${o.pinnedTarget.knownHosts.trim()}\nOPSCREW_PINNED_HOSTS_EOF`,
+        ]
+      : [
+          `if [ -f "\${${knownVar}:-}" ]; then cp "\${${knownVar}}" ${dir}/known_hosts; else printf '%s\\n' "\${${knownVar}:-}" > ${dir}/known_hosts; fi`,
+        ];
+  const deployHostLine =
+    o.pinnedTarget !== undefined
+      ? `DEPLOY_HOST=${shellQuote(o.pinnedTarget.host.trim())}`
+      : `DEPLOY_HOST="$(${readVar(hostVar)} | tr -d '\\r\\n')"`;
   return [
     "set -eu",
     ...(o.before ?? []),
     `mkdir -p ${dir} && chmod 700 ${dir}`,
     `if [ -f "\${${keyVar}:-}" ]; then cp "\${${keyVar}}" ${dir}/id_deploy; else printf '%s\\n' "\${${keyVar}:-}" > ${dir}/id_deploy; fi`,
     `chmod 600 ${dir}/id_deploy`,
-    `if [ -f "\${${knownVar}:-}" ]; then cp "\${${knownVar}}" ${dir}/known_hosts; else printf '%s\\n' "\${${knownVar}:-}" > ${dir}/known_hosts; fi`,
+    ...knownHostsLines,
     `chmod 644 ${dir}/known_hosts`,
     `SSH_OPTS="-i ${dir}/id_deploy -p ${sshPort} -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${dir}/known_hosts"`,
-    `DEPLOY_HOST="$(${readVar(hostVar)} | tr -d '\\r\\n')"`,
+    deployHostLine,
   ];
 }
 
@@ -223,6 +250,8 @@ export interface ServerStepsOptions {
   sshDir?: string;
   /** A command the exit's cleanup runs after the registry's logout (removing `sshDir`). */
   onExit?: string;
+  /** Pin target SSH host and `known_hosts` inline so runtime variables cannot redirect deploys. */
+  pinnedTarget?: PinnedSshTarget;
 }
 
 /** The deploy's and the rollback's steps on the server ({@link serverSteps}). */
@@ -327,7 +356,13 @@ export function serverSteps(
   return {
     originTls: edgeFiles.originTls,
     toServer: ({ before = [], guards, checks, pulled, args, report }) => [
-      ...(onServer ? ["set -eu", ...before] : sshPreamble(plan, sshPort, { dir: sshDir, before })),
+      ...(onServer
+        ? ["set -eu", ...before]
+        : sshPreamble(plan, sshPort, {
+            dir: sshDir,
+            before,
+            ...(o.pinnedTarget !== undefined ? { pinnedTarget: o.pinnedTarget } : {}),
+          })),
       ...releaseDbEnvCheckLines(plan),
       ...guards,
       ...checks,

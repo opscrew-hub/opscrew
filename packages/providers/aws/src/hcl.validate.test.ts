@@ -31,8 +31,20 @@ const VARIANTS: ReadonlyArray<{
   sets: string[];
   appKind?: "fullstack" | "worker";
   workers?: boolean;
+  /** The app's image in its ECR repository (lambda-web plans its function only with it). */
+  appImage?: true;
 }> = [
-  { name: "lambda-web", preset: "lean", sets: ["compute.service=lambda-web"] },
+  {
+    name: "lambda-web, before its first image",
+    preset: "lean",
+    sets: ["compute.service=lambda-web"],
+  },
+  {
+    name: "lambda-web",
+    preset: "lean",
+    sets: ["compute.service=lambda-web"],
+    appImage: true,
+  },
   { name: "lightsail-containers", preset: "lean", sets: ["compute.service=lightsail-containers"] },
   { name: "ec2-compose", preset: "lean", sets: ["compute.service=ec2-compose"] },
   { name: "ecs-fargate, no NAT", preset: "lean", sets: ["compute.service=ecs-fargate"] },
@@ -99,6 +111,29 @@ const VARIANTS: ReadonlyArray<{
     preset: "balanced",
     sets: ["compute.service=ecs-ec2", "pins.existingVpcId=vpc-0123456789abcdef0"],
   },
+  {
+    name: "ecs-fargate with Application Auto Scaling (CPU + ALB requests)",
+    preset: "balanced",
+    sets: [
+      "compute.minCopies=1",
+      "compute.maxCopies=4",
+      "compute.cpuTargetPercent=70",
+      "compute.requestsPerTarget=500",
+      "pins.budgetCapUsd=200",
+    ],
+  },
+  {
+    name: "ecs-ec2 with Application Auto Scaling (CPU + scale-in enabled)",
+    preset: "balanced",
+    sets: [
+      "compute.service=ecs-ec2",
+      "compute.minCopies=1",
+      "compute.maxCopies=3",
+      "compute.cpuTargetPercent=75",
+      "compute.allowScaleInRemoval=true",
+      "pins.budgetCapUsd=250",
+    ],
+  },
 ];
 
 describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute (#87)", () => {
@@ -151,6 +186,11 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
         secretNames: ["API_KEY"],
+        ...(variant.appImage === true
+          ? {
+              appImage: `123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-prod@sha256:${"a".repeat(64)}`,
+            }
+          : {}),
         ...(variant.workers === true
           ? {
               workers: [

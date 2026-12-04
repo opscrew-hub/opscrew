@@ -15,6 +15,7 @@ import path from "node:path";
 import type {
   IacApplyResult,
   IacEngine,
+  ManagedCloudConnector,
   ManagedCloudRenderedFile,
   ManagedCloudSecretWrite,
   ManagedCloudWorker,
@@ -25,6 +26,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { type AwsTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type ManagedDnsRecord,
@@ -65,6 +67,11 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
   readonly endpointUrl?: string;
   /** When true, stops after rendering, planning, and policy checks without applying. */
   readonly planOnly?: boolean;
+  /**
+   * Every hash given with `--approve`: one that names this cloud's saved plan (from an earlier
+   * `--plan-only`) is applied instead of planning again.
+   */
+  readonly approveHashes?: readonly string[];
 }
 
 /** One of the app's secret values, by its environment variable name. */
@@ -221,6 +228,23 @@ function syncAwsDns(
 }
 
 /**
+ * The app's newest image in its ECR repository, for `lambda-web` only: Lambda takes an image only
+ * from there, so the function is planned once the first deploy has pushed one (#87). Read-only.
+ */
+export async function awsAppImage(
+  connector: ManagedCloudConnector,
+  plan: DeployPlan,
+  target: { readonly compute: string; readonly region: string },
+  environment: string,
+): Promise<string | undefined> {
+  if (target.compute !== "lambda-web") return undefined;
+  return connector.latestImage?.({
+    region: target.region,
+    repository: `opscrew-${plan.app.name}-${environment}`,
+  });
+}
+
+/**
  * Renders AWS OpenTofu HCL & keyless OIDC workflow, plans, runs `@opscrew/secops` AWS policies,
  * enforces plan-hash-bound approval, applies (a plan without changes is neither asked nor applied),
  * populates secrets out-of-band, then writes the domain's records in its Cloudflare zone through a
@@ -258,6 +282,12 @@ export async function runAwsProvision(
   }
 
   const endpointUrl = options.endpointUrl ?? deps.env.AWS_ENDPOINT_URL;
+  const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
+  if (target.compute === "lambda-web" && appImage === undefined) {
+    deps.reporter.info(
+      "The Lambda function isn't planned yet: Lambda takes an image only from the app's own ECR repository, which is still empty. Push the first deploy's image (merge the deploy setup pull request, or run its workflow), then run `npx opscrew provision` again.",
+    );
+  }
   const hclFiles = plugin.renderHcl({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -273,6 +303,7 @@ export async function runAwsProvision(
     secretNames: awsSecretNames(plan),
     workers: awsWorkers(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
+    ...(appImage === undefined ? {} : { appImage }),
   });
 
   const workflowFile = plugin.renderWorkflow({
@@ -322,9 +353,13 @@ export async function runAwsProvision(
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
   await options.engine.init(infraDir, { env: deps.env });
-  const planFile = path.join(deps.paths.stateDir, `aws-${deps.paths.environment}.tfplan`);
-  await mkdir(path.dirname(planFile), { recursive: true });
-  const planSummary = await options.engine.plan(infraDir, planFile, { env: deps.env });
+  const planned = await managedPlan(deps, {
+    cloud: "aws",
+    engine: options.engine,
+    dir: infraDir,
+    ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+  });
+  const planSummary = planned.summary;
 
   const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
   const failures = blockingPolicyFailures(policyResults);
@@ -347,6 +382,9 @@ export async function runAwsProvision(
       },
     );
   }
+
+  // Saved like a server target's plan, so the hash shown can be approved by a later run.
+  await saveManagedPlan(deps, planned, policyResults);
 
   const dnsInput = { plan, compute: target.compute, zone: options.cloudflare };
   if (options.planOnly === true) {
@@ -388,15 +426,26 @@ export async function runAwsProvision(
     };
   }
 
+  const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
+  const autoscale = plugin.describeAutoscale?.({ target, serviceName });
+  const scaleInRemoval =
+    autoscale?.allowScaleInRemoval === true ||
+    target.components.compute?.config.allowScaleInRemoval === true;
+  const requiresDestroyApproval = planSummary.hasDestroy || scaleInRemoval;
+  const confirmPhrase = scaleInRemoval
+    ? `${plan.app.name}-${deps.paths.environment}`
+    : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
+  const approvalDetails =
+    autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: approvalTitle,
     details: approvalDetails,
     planHash: planSummary.planHash,
     policy: policyResults,
-    ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+    ...(requiresDestroyApproval ? { allowDestroy: true, confirmPhrase } : {}),
   });
   if (!decision.approved) {
     throw new OpsCrewError(
@@ -405,13 +454,13 @@ export async function runAwsProvision(
     );
   }
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
-    allowDestroy: planSummary.hasDestroy,
+    allowDestroy: requiresDestroyApproval,
   });
 
   deps.reporter.step("Applying approved AWS plan");
   const applyResult = await options.engine.apply(
     infraDir,
-    planFile,
+    planSummary.planFile,
     {
       approvedPlanHash: planSummary.planHash,
       ...(planSummary.hasDestroy ? { allowDestroy: true } : {}),
@@ -426,6 +475,7 @@ export async function runAwsProvision(
     planHash: planSummary.planHash,
     result: applyResult,
   });
+  await markManagedPlanApplied(deps, planned, policyResults);
 
   let writtenSecretNames: readonly string[] = [];
   if (secretWrites.length > 0) {

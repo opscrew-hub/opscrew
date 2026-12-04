@@ -42,9 +42,25 @@ applies it after its keep rules, reporting each override. Nothing new is stored 
    - design (`design/`) uses `withDeclaredFacts` and `applyDeclared`, and prints the override
      lines;
    - the AWS, Azure and Google Cloud designs apply `app.port`, `app.healthPath` and `app.env`, and
-     print "not used on <target>" for the rest; the server-less targets do the same for the parts
-     they can't use.
-5. **Docs:** `docs/guide/declared-app.md`, linked from the guide index.
+     print "not used on <target>" for the rest; the server-less targets and hosting accounts do the
+     same for the parts they can't use.
+5. **Decisions recorded in T6604:**
+   - **Declared `storage.sqlite.dir` vs. Laravel/Prisma `sqliteMove`:** when the fragment declares
+     `storage.sqlite.dir`, the declared folder wins for the persistent volume mount (FR-6604), while
+     `sqliteMove` still keeps `DB_DATABASE` (Laravel) or `DATABASE_URL` (Prisma) derived so
+     `sqliteVariableValue` points the framework into the declared folder on the volume rather than
+     leaving it writing inside the image. `checkSqliteFolder` still validates the declared folder
+     against the repository, refusing a folder that holds application files (such as Laravel's
+     `database/`).
+   - **`app.migrations` with a declared `app.releaseCommand`:** `applyDeclared` takes the `app` of
+     the plan whose settings design keeps (the previous plan on prod, or the prod/source plan on
+     another environment). When the fragment declares `app.releaseCommand`, it keeps
+     `previousApp.migrations` if `previousApp.releaseCommand` equals the declared command and
+     `previousApp.migrations` is set (preserving hand-written migrations even when they match what
+     detection would propose); else if the declared command matches detection, it uses
+     `migrationsInImage(...)`; else `app.migrations` is omitted so rollbacks never run a mismatched
+     down-migration command.
+6. **Docs:** `docs/guide/declared-app.md`, linked from the guide index.
 
 ## Waves
 
