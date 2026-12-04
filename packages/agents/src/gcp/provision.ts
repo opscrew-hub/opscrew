@@ -17,10 +17,12 @@ import type {
   PolicyResult,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import type { RenderedFile } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
+import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type ManagedDnsRecord,
@@ -184,8 +186,20 @@ export async function runGcpProvision(
 
   const renderedFiles: string[] = [];
   const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
-  await mkdir(infraDir, { recursive: true });
+  for (const file of hclFiles) safeRepoPath(infraDir, file.path);
 
+  safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
+  const workflowRendered: RenderedFile = {
+    path: plan.cicd.workflowPath,
+    content: workflowFile.content,
+    kind: "workflow",
+    ...(plugin.workflowTemplate !== undefined ? { template: plugin.workflowTemplate } : {}),
+  };
+  await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
+    what: "the deploy workflow",
+  });
+
+  await mkdir(infraDir, { recursive: true });
   const writeRendered = async (
     baseDir: string,
     file: ManagedCloudRenderedFile,
@@ -197,7 +211,6 @@ export async function runGcpProvision(
     renderedFiles.push(rel);
     return rel;
   };
-
   for (const file of hclFiles) {
     await writeRendered(infraDir, file);
   }
@@ -208,10 +221,7 @@ export async function runGcpProvision(
     hclFiles.map((file) => file.path),
   );
   if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
-  await writeRendered(deps.paths.root, {
-    ...workflowFile,
-    path: plan.cicd.workflowPath,
-  });
+  renderedFiles.push(plan.cicd.workflowPath);
 
   deps.reporter.step("Running OpenTofu init and plan for Google Cloud");
   await options.engine.init(infraDir, { env: deps.env });

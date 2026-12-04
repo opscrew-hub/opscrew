@@ -147,6 +147,10 @@ export async function deploymentRenderContext(
     dashboardsOnNetwork?: boolean;
     /** OpsCrew's agent for the dashboard (`serverAgentOf`); absent: off. */
     serverAgent?: RuntimeContext["serverAgent"];
+    /** Pre-computed before file writes when the previous committed compose ran `opscrew-game-agent`. */
+    hadGameAgent?: boolean;
+    /** Ordered cutover stage for managed provider load balancers (058 Wave A). */
+    loadBalancerStage?: RuntimeContext["loadBalancerStage"];
   },
 ): Promise<RuntimeContext> {
   const { requirements, cloudflare, own, edge } = input;
@@ -157,7 +161,8 @@ export async function deploymentRenderContext(
   const gameAgentRemoved =
     gameServerAgentOf(input.plan) === undefined &&
     (input.plan.gameServer?.agent?.enabled === false ||
-      (await committedHasGameAgent(deps.paths.root, input.plan)));
+      (input.hadGameAgent ??
+        (await committedHasGameAgent(deps.paths.root, input.plan, deps.runner))));
   return {
     ...siteContext(edge, cloudflare?.ipRanges),
     opscrewVersion: deps.version,
@@ -175,6 +180,9 @@ export async function deploymentRenderContext(
     ...(input.dashboardsOnNetwork === true ? { dashboardsOnNetwork: true } : {}),
     ...(input.serverAgent !== undefined ? { serverAgent: input.serverAgent } : {}),
     ...(gameAgentRemoved ? { gameAgent: "removed" as const } : {}),
+    ...(input.loadBalancerStage !== undefined
+      ? { loadBalancerStage: input.loadBalancerStage }
+      : {}),
     ...(input.thirdPartyEdge?.dnsZoneId !== undefined ||
     input.thirdPartyEdge?.dnsZoneName !== undefined
       ? {
@@ -276,7 +284,9 @@ export function deploymentFiles(
   }
   const files = [
     ...renderDeployment(plan, ctx),
-    ...(plan.servers ?? []).map((server) => renderServerCompose(plan, server.name)),
+    ...(plan.servers ?? []).map((server) =>
+      renderServerCompose(plan, server.name, { loadBalancerStage: ctx.loadBalancerStage }),
+    ),
     ...renderStorage(plan, ctx),
     ...renderBackups(plan, ctx),
   ];
@@ -373,6 +383,8 @@ export interface DeploymentPreview {
   files: { path: string; kind: RenderedFileKind }[];
   created: string[];
   changed: string[];
+  /** Generated pipeline files whose marker digest no longer matches their content (edited by hand). */
+  edited?: string[];
   unchanged: string[];
   /** OpsCrew's agent as the files were rendered with it (`previewServerAgent`); absent: off. */
   serverAgent?: RuntimeContext["serverAgent"];
@@ -497,13 +509,15 @@ export async function previewDeploymentFiles(
           host: shared?.plan,
         },
   );
-  const diff = await diffRenderedFiles(deps.paths.root, files);
+  const diff = await diffRenderedFiles(deps.paths.root, files, { version: deps.version });
+  const edited = diff.changed.filter((f) => diff.states?.[f.path] === "edited").map((f) => f.path);
   return {
     plan,
     ...(cloudflare?.foreignRecords ? { foreignDnsRecords: cloudflare.foreignRecords } : {}),
     files: files.map((f) => ({ path: f.path, kind: f.kind })),
     created: diff.created.map((f) => f.path),
     changed: diff.changed.map((f) => f.path),
+    ...(edited.length > 0 ? { edited } : {}),
     unchanged: diff.unchanged.map((f) => f.path),
     ...(serverAgent !== undefined ? { serverAgent } : {}),
   };

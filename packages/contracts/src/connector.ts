@@ -310,6 +310,51 @@ export interface ObjectStorageApi {
   key(storageId: string): Promise<ObjectStorageKey>;
 }
 
+/** Health of one backend target behind a managed cloud load balancer. */
+export interface LoadBalancerTargetHealth {
+  /** Provider server or Droplet id as a string. */
+  targetId: string;
+  healthy: boolean;
+  /** Raw provider status (for example `healthy`, `unhealthy`, `active`). */
+  status: string;
+}
+
+/** Live health snapshot of a managed cloud load balancer read from its provider's API. */
+export interface LoadBalancerHealth {
+  id: string;
+  /** Provider load balancer status (for example `active`, `running`). */
+  status: string;
+  /** True when the load balancer is ready and every target is healthy (with at least one target). */
+  allHealthy: boolean;
+  targets: readonly LoadBalancerTargetHealth[];
+}
+
+/** An uploaded TLS certificate stored at a cloud provider for a managed load balancer. */
+export interface LoadBalancerCertificate {
+  /** Provider certificate id as a string. */
+  id: string;
+  /** Unique certificate name referenced by Terraform data sources (never holds the private key). */
+  name: string;
+}
+
+/** Managed load balancer health and TLS certificate API on a cloud provider connector. */
+export interface LoadBalancerApi {
+  health(loadBalancerId: string): Promise<LoadBalancerHealth>;
+  /**
+   * Uploads (or reuses/replaces by name) the Cloudflare Origin CA certificate and private key
+   * directly through the provider API so the private key never enters OpenTofu/Terraform state.
+   * Mutating: called only after explicit user approval.
+   */
+  uploadCertificate?(input: {
+    name: string;
+    certificate: string;
+    privateKey: string;
+    labels?: Record<string, string>;
+  }): Promise<LoadBalancerCertificate>;
+  /** Deletes an uploaded certificate by provider id or name; returns false when already absent. */
+  deleteCertificate?(idOrName: string): Promise<boolean>;
+}
+
 /** A VPS provider connector: credentials, price catalogue and server API. */
 export interface VpsConnector extends Connector {
   /** True when a token is set (it may still be invalid). */
@@ -317,6 +362,11 @@ export interface VpsConnector extends Connector {
   catalog(): ComputeCatalog;
   /** Undefined when no token is set. */
   readonly servers: ServerSnapshotApi | undefined;
+  /**
+   * Read-only managed load balancer health API, for providers that support `scaling.loadBalancer.kind: "provider"`;
+   * undefined when no token is set or the provider does not support managed load balancers.
+   */
+  readonly loadBalancers?: LoadBalancerApi | undefined;
   /**
    * The firewalls, for a provider with `terraform.connectorFirewall` (ADR 0029, D8); undefined
    * when no token is set and for every other provider.

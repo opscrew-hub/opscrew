@@ -272,7 +272,7 @@ async function setup(options: SetupOptions = {}) {
       cloudflare,
     }),
   );
-  await writeRenderedFiles(project.root, files);
+  await writeRenderedFiles(project.root, files, { version: deps.version });
   const statePath = join(deps.paths.files.tfstateDir, "prod.tfstate");
   const content = stateContent(options.state ?? "encrypted");
   if (content !== undefined) {
@@ -974,6 +974,41 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     const text = renderDriftReport(report);
     expect(text).toMatch(/changed\s+opscrew\/infra\/prod\/main\.tf/);
     expect(text).toMatch(/missing\s+opscrew\/runtime\/edge\/sites\/shop\.caddy/);
+  });
+
+  it("names hand-edited generated workflows as 'edited by hand' and ignores pin bumps", async () => {
+    const { deps, services, root } = await setup();
+    const workflow = join(root, ".github", "workflows", "opscrew-deploy.yml");
+    const original = await readFile(workflow, "utf8");
+
+    // A Dependabot-style pin bump keeps the workflow clean.
+    const bumped = original.replaceAll(
+      /actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+/g,
+      `actions/checkout@${"f".repeat(40)} # v99.0.0`,
+    );
+    expect(bumped).not.toBe(original);
+    await writeFile(workflow, bumped);
+    const afterPin = await runDrift(deps, { services });
+    expect(afterPin.clean).toBe(true);
+    expect(afterPin.files).toEqual({ changed: [], created: [] });
+
+    // A hand edit to the workflow marks it as edited by hand while main.tf stays "changed".
+    await writeFile(workflow, `${original}\n# custom step\n`);
+    const mainTf = join(root, "opscrew", "infra", "prod", "main.tf");
+    await writeFile(mainTf, `${await readFile(mainTf, "utf8")}\n# hand edit\n`);
+    const report = await runDrift(deps, { services });
+    expect(report.files).toEqual({
+      changed: [".github/workflows/opscrew-deploy.yml", "opscrew/infra/prod/main.tf"],
+      created: [],
+      edited: [".github/workflows/opscrew-deploy.yml"],
+    });
+    expect(report.clean).toBe(false);
+    const text = renderDriftReport(report);
+    expect(text).toMatch(/edited by hand\s+\.github\/workflows\/opscrew-deploy\.yml/);
+    expect(text).toMatch(/changed\s+opscrew\/infra\/prod\/main\.tf/);
+    expect(text).toContain("asks per edited file with a diff");
+    expect(text).toContain("--yes");
+    expect(text).not.toContain("would overwrite the edits");
   });
 
   it("refuses without the state file and explains where it lives", async () => {

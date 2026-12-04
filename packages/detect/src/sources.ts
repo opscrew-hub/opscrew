@@ -123,6 +123,11 @@ export interface SourceSignals {
    */
   sqliteConnects: string[];
   /**
+   * True when Python runtime code imports `sqlite3` or calls `sqlite3.connect(...)` (including
+   * dynamic paths built from environment variables).
+   */
+  usesSqlite: boolean;
+  /**
    * For Python code, outside comment lines: the files of SQLAlchemy URLs (`sqlite:///data/app.db`
    * → `data/app.db`), which Flask-SQLAlchemy reads relative to the app's `instance/` folder (see
    * `detectSqlite`).
@@ -221,6 +226,8 @@ const APP_FRAMEWORKS: Record<string, PythonAppObject["framework"]> = {
 };
 const SQLITE_FILE = /\bnew\s+(?:\w+\.)?Database\(\s*["'`]([^"'`]+\.(?:db|sqlite3?))["'`]/g;
 const PYTHON_SQLITE_FILE = /\bsqlite3\.connect\(\s*["']([^"'{}]+\.(?:db|sqlite3?))["']/g;
+const PYTHON_SQLITE_USE =
+  /\bsqlite3\.connect\s*\(|(?:^|\n)\s*(?:import\s+sqlite3\b|from\s+sqlite3\s+import\b)/;
 /**
  * A SQLAlchemy URL's database file, `sqlite:///data/app.db` or `sqlite+pysqlite:///app.db`; four
  * slashes give an absolute path (`sqlite:////srv/app.db`), which keeps its leading slash.
@@ -348,6 +355,7 @@ export function scanSource(text: string): SourceSignals {
   const sqliteFiles = [...text.matchAll(SQLITE_FILE)].map((match) => match[1] as string);
   const code = uncommented(text);
   const sqliteConnects = [...code.matchAll(PYTHON_SQLITE_FILE)].map((m) => m[1] as string);
+  const usesSqlite = PYTHON_SQLITE_USE.test(code);
   const sqliteUrls = [...code.matchAll(SQLITE_URL)].map((match) => match[1] as string);
   if (/\bdialect\s*:\s*["'`]sqlite["'`]/.test(text)) {
     const url = DRIZZLE_SQLITE_URL.exec(text)?.[1];
@@ -372,6 +380,7 @@ export function scanSource(text: string): SourceSignals {
     markers,
     sqliteFiles,
     sqliteConnects,
+    usesSqlite,
     sqliteUrls,
     configPrefixes: [...configPrefixes].sort(),
   };

@@ -11,6 +11,7 @@ export * from "./git-platform";
 export * from "./github";
 export * from "./host-plan";
 export * from "./ipv6-probe";
+export * from "./line-diff";
 export * from "./memory";
 export * from "./plan-file";
 export * from "./portainer-stacks";

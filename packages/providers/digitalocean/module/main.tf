@@ -76,13 +76,23 @@ resource "digitalocean_firewall" "this" {
     }
   }
 
-  # Ports 80 and 443, only on a Droplet that serves the web.
+  # Ports 80 and 443, only on a Droplet that serves the web publicly.
   dynamic "inbound_rule" {
     for_each = var.web ? local.web_rules : []
     content {
       protocol         = inbound_rule.value.protocol
       port_range       = inbound_rule.value.port
       source_addresses = var.http_allowed_cidrs
+    }
+  }
+
+  # Managed DigitalOcean Load Balancer HTTP traffic to app-proxy (:18090), restricted strictly by LB UID.
+  dynamic "inbound_rule" {
+    for_each = length(var.load_balancer_uids) > 0 ? ["18090"] : []
+    content {
+      protocol                  = "tcp"
+      port_range                = inbound_rule.value
+      source_load_balancer_uids = var.load_balancer_uids
     }
   }
 

@@ -550,8 +550,11 @@ export async function portainerDrift(
       cloudflare,
     }),
   );
-  const diff = await diffRenderedFiles(deps.paths.root, files);
+  const diff = await diffRenderedFiles(deps.paths.root, files, { version: deps.version });
   const changedFiles = diff.changed.map((file) => file.path);
+  const editedFiles = diff.changed
+    .filter((file) => diff.states?.[file.path] === "edited")
+    .map((file) => file.path);
   // With the committed copy's newer pins kept, as the deploy workflow writes the branch from it.
   const template = [...diff.created, ...diff.changed, ...diff.unchanged].find(
     (file) => file.path === portainerStackTemplatePath(current),
@@ -700,7 +703,11 @@ export async function portainerDrift(
   return finishDriftReport(deps, plan, {
     drift,
     pending,
-    files: { changed: changedFiles, created: diff.created.map((file) => file.path) },
+    files: {
+      changed: changedFiles,
+      created: diff.created.map((file) => file.path),
+      ...(editedFiles.length > 0 ? { edited: editedFiles } : {}),
+    },
     foreignDnsRecords: cloudflare?.foreignRecords ?? [],
     portainer: {
       environment: facts.environment?.name ?? connection.environmentName,

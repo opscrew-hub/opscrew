@@ -16,6 +16,7 @@ import { ensureDeployKey, recordServerAddress } from "../shared";
 import {
   createProject,
   createTestPhaseDeps,
+  projectRunner,
   ScriptedApprovalHandler,
   SERVER_IPV4,
   testPlan,
@@ -155,21 +156,29 @@ describe("cloud game-server standing approval host plan (ADR 0043 D1, N1)", () =
     const project = await createProject(plain);
     const composePath = join(project.root, runtimeDir(plain), "compose.yaml");
     await mkdir(dirname(composePath), { recursive: true });
+    // Commit compose.yaml WITH opscrew-game-agent, then overwrite working copy WITHOUT it
+    // (simulating `--plan-only` or step 4 rewriting compose.yaml before applyCloudGameAgent runs).
     await writeFile(composePath, `services:\n  ${GAME_AGENT_SERVICE}:\n    image: node\n`, "utf8");
-
-    expect(await committedHasGameAgent(project.root, plain)).toBe(true);
+    await project.git(project.root, "add", `${runtimeDir(plain)}/compose.yaml`);
+    await project.git(project.root, "commit", "-m", "add game agent");
+    await writeFile(composePath, "services:\n  app:\n    image: node\n", "utf8");
 
     const deps = await createTestPhaseDeps({
       root: project.root,
       env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew") },
+      runner: projectRunner(),
       approvalHandler: new ScriptedApprovalHandler(() => true),
     });
+    const hadGameAgent = await committedHasGameAgent(project.root, plain, deps.runner);
+    expect(hadGameAgent).toBe(true);
+
     const ctx = await deploymentRenderContext(deps, {
       plan: plain,
       requirements: undefined,
       github: { owner: "acme", repo: "shop" },
       deployPublicKey: "ssh-ed25519 AAAA test",
       cloudflare: undefined,
+      hadGameAgent,
     });
     expect(ctx.gameAgent).toBe("removed");
 
@@ -186,6 +195,7 @@ describe("cloud game-server standing approval host plan (ADR 0043 D1, N1)", () =
       },
       phase: "provision",
       command: "opscrew provision",
+      hadGameAgent,
       host: {
         readBoundsSha256: async () => "a".repeat(64),
         apply: async (_remote, hostPlan, opts) => {

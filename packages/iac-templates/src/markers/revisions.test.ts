@@ -179,6 +179,18 @@ const FIXTURES: readonly {
       ),
     templates: [[/./, "azure-pipelines-deploy"]],
   },
+  {
+    name: "bitbucket",
+    files: () =>
+      renderWorkflowFiles(
+        onCi(serverPlan(), {
+          provider: "bitbucket-pipelines",
+          registry: "bitbucket-packages",
+        }),
+        testContext(),
+      ),
+    templates: [[/./, "bitbucket-deploy"]],
+  },
 ];
 
 /** One recorded line: which fixture and file, its template's revision, and its digest. */

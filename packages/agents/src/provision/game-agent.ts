@@ -40,12 +40,26 @@ export interface CloudGameAgentHost {
 }
 
 /**
- * True when the environment's committed `compose.yaml` currently declares `opscrew-game-agent`
- * (used to clean up `game-agent.env`, containers, and the root-owned host bounds manifest even if
- * the user deletes the entire `gameServer` block rather than setting `enabled: false`).
+ * True when the environment's committed `compose.yaml` (`HEAD:<runtimeDir>/compose.yaml`, falling
+ * back to the working copy only when not in a git checkout with `HEAD`) declares
+ * `opscrew-game-agent`. Reading `HEAD` guarantees removal still runs even after `--plan-only` or
+ * step 4 rewrites the working-tree `compose.yaml` without the agent.
  */
-export async function committedHasGameAgent(root: string, plan: DeployPlan): Promise<boolean> {
-  const compose = await readTextIfExists(join(root, runtimeDir(plan), "compose.yaml"));
+export async function committedHasGameAgent(
+  root: string,
+  plan: DeployPlan,
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<boolean> {
+  const relPath = `${runtimeDir(plan)}/compose.yaml`;
+  if (runner !== undefined) {
+    try {
+      const res = await runner.run("git", ["show", `HEAD:${relPath}`], { cwd: root });
+      if (res.exitCode === 0) return res.stdout.includes(`${GAME_AGENT_SERVICE}:`);
+    } catch {
+      // Fall back to on-disk compose.yaml when not inside a git checkout with HEAD.
+    }
+  }
+  const compose = await readTextIfExists(join(root, relPath));
   return compose?.includes(`${GAME_AGENT_SERVICE}:`) === true;
 }
 
@@ -112,6 +126,8 @@ export async function applyCloudGameAgent(
     phase: PhaseName;
     command: string;
     planOnly?: boolean;
+    /** Pre-computed before file writes so deleting `gameServer` still removes the host manifest. */
+    hadGameAgent?: boolean;
     host?: CloudGameAgentHost;
   },
 ): Promise<HostPlanOutcome | undefined> {
@@ -121,7 +137,7 @@ export async function applyCloudGameAgent(
   const removing =
     !enabled &&
     (plan.gameServer?.agent?.enabled === false ||
-      (await committedHasGameAgent(deps.paths.root, plan)));
+      (input.hadGameAgent ?? (await committedHasGameAgent(deps.paths.root, plan, deps.runner))));
   if (!enabled && !removing) return undefined;
 
   if (enabled) requireValidGameServerPolicies(plan);

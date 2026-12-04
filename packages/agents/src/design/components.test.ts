@@ -1344,4 +1344,124 @@ describe("checkSqliteFolder", () => {
       hint: "Move the app's own files out of web/, or have the app write its files to a folder of their own, then run `opscrew analyze` and `opscrew design` again.",
     });
   });
+
+  it("validates absolute image folders without touching the repo tree and notes extra Dockerfile dirs (#143)", async () => {
+    const root = await repo({ "main.py": "import sqlite3\n", "src/app.py": "print('hi')\n" });
+    await expect(
+      checkSqliteFolder(
+        root,
+        { appDir: ".", build: { workdir: "/var/www/app" } },
+        "/var/lib/app/sqlite",
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      checkKeptFolder(
+        root,
+        { appDir: ".", build: { workdir: "/var/www/app" } },
+        "/var/lib/app/assets",
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      checkSqliteFolder(root, { appDir: ".", build: { workdir: "/var/www/app" } }, "/"),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(
+      checkKeptFolder(root, { appDir: ".", build: { workdir: "/var/www/app" } }, "/var/www/app"),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    // Ancestor folders containing WORKDIR are refused.
+    await expect(
+      checkSqliteFolder(root, { appDir: ".", build: { workdir: "/var/www/app" } }, "/var/www"),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("contains the app's working folder (/var/www/app)"),
+    });
+    await expect(
+      checkKeptFolder(root, { appDir: ".", build: { workdir: "/var/www/app" } }, "/var"),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("contains the app's working folder (/var/www/app)"),
+    });
+    // Absolute folders inside WORKDIR still run repo-file checks.
+    await expect(
+      checkKeptFolder(
+        root,
+        { appDir: ".", build: { workdir: "/var/www/app" } },
+        "/var/www/app/src",
+      ),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("also holds the app's own files (src/app.py)"),
+    });
+
+    const out = designed({
+      services: [service("sqlite", "code:sqlite")],
+      sqlite: {
+        paths: [],
+        dir: "/var/lib/app/sqlite",
+        extraDirs: ["/var/lib/app/sqlite-2"],
+      },
+      files: {
+        dir: "/var/lib/app/assets",
+        extraDirs: ["/var/lib/app/uploads"],
+      },
+    });
+    expect(out.components.storage).toEqual({
+      sqlite: { dir: "/var/lib/app/sqlite" },
+      files: { dir: "/var/lib/app/assets" },
+    });
+    const text = out.lines.join("\n");
+    expect(text).toContain("SQLite database in /var/lib/app/sqlite on a persistent volume");
+    expect(text).toContain(
+      "Your Dockerfile also names /var/lib/app/sqlite-2 for SQLite, which is not kept: OpsCrew keeps one SQLite folder per app.",
+    );
+    expect(text).toContain("files it writes in /var/lib/app/assets on a persistent volume");
+    expect(text).toContain(
+      "Your Dockerfile also names /var/lib/app/uploads as a data folder, which is not kept: OpsCrew keeps one data folder per app.",
+    );
+  });
+
+  it("drops absolute storage folders before building lines on non-own-dockerfile builders and hosting accounts", () => {
+    const facts = makeFacts({
+      services: [service("sqlite", "code:sqlite")],
+      sqlite: {
+        paths: [],
+        dir: "/var/lib/app/sqlite",
+        extraDirs: ["/var/lib/app/sqlite-2"],
+      },
+      files: {
+        dir: "/var/lib/app/assets",
+        extraDirs: ["/var/lib/app/uploads"],
+      },
+    });
+
+    const railpack = designComponents({
+      facts,
+      requirements: makeRequirements(),
+      builder: "railpack",
+    });
+    expect(railpack.components.storage).toBeUndefined();
+    const railpackText = railpack.lines.join("\n");
+    expect(railpackText).not.toContain("on a persistent volume");
+    expect(railpackText).not.toContain("Your Dockerfile also names");
+    expect(railpackText).toContain(
+      'Left out storage.sqlite.dir /var/lib/app/sqlite because an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").',
+    );
+    expect(railpackText).toContain(
+      'Left out storage.files.dir /var/lib/app/assets because an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").',
+    );
+
+    const hosting = designComponents({
+      facts,
+      requirements: makeRequirements({ provider: "hosting" }),
+    });
+    expect(hosting.components.storage).toBeUndefined();
+    const hostingText = hosting.lines.join("\n");
+    expect(hostingText).not.toContain("on a persistent volume");
+    expect(hostingText).not.toContain("Your Dockerfile also names");
+    expect(hostingText).toContain(
+      "Left out storage.sqlite.dir /var/lib/app/sqlite because a hosting account has no container image or volumes, so an absolute folder does not apply.",
+    );
+    expect(hostingText).toContain(
+      "Left out storage.files.dir /var/lib/app/assets because a hosting account has no container image or volumes, so an absolute folder does not apply.",
+    );
+  });
 });

@@ -531,4 +531,61 @@ describe("opscrew status and the server's address", () => {
     expect(await main(argv("status"), plain)).toBe(0);
     expect(plain.output).not.toContain("Server address");
   });
+
+  it("shows the managed load balancer cutover stage in prepare, active, and rollback states", async () => {
+    const paths = resolveProjectPaths(dir, { env: {} });
+    const base = testPlan({ domain: "shop.example.com", deployed: true, userSecret: false });
+    const withCopy = (kind: "provider" | "edge", stage: "prepare" | "active" | "rollback") =>
+      DeployPlanSchema.parse({
+        ...base,
+        dns: { ...base.dns, provider: "cloudflare", proxied: true },
+        security: { ...base.security, httpAllowedFrom: "any" },
+        app: { ...base.app, servers: ["web2"] },
+        servers: [
+          {
+            name: "web2",
+            target: {
+              provider: "hetzner",
+              mode: "vps-compose",
+              location: "nbg1",
+              serverType: "cx23",
+              backups: false,
+            },
+          },
+        ],
+        scaling: {
+          loadBalancer:
+            kind === "provider"
+              ? { kind: "provider", policy: "least_conn", size: "lb11" }
+              : { kind: "edge", policy: "least_conn" },
+        },
+        deployment: {
+          ...base.deployment,
+          loadBalancer: {
+            id: "8801",
+            stage,
+            size: "lb11",
+            policy: "least_conn",
+          },
+        },
+        network: {
+          range: "10.200.4.0/24",
+          members: [
+            { name: "app", address: "10.200.4.1", port: 51820, publicKey: `${"1".repeat(42)}A=` },
+            { name: "web2", address: "10.200.4.2", port: 51820, publicKey: `${"2".repeat(42)}A=` },
+          ],
+        },
+      });
+
+    for (const [kind, stage, expected] of [
+      ["provider", "prepare", "provider load balancer (lb11), prepare: least_conn"],
+      ["provider", "active", "provider load balancer (lb11), active: least_conn"],
+      ["edge", "rollback", "edge load balancer (provider load balancer rollback): least_conn"],
+    ] as const) {
+      await writeArtifact("plan", paths.files.plan, withCopy(kind, stage));
+      const ctx = createTestContext({ cwd: dir });
+      expect(await main(argv("status"), ctx), ctx.errors).toBe(0);
+      expect(ctx.output).toContain(expected);
+    }
+  });
 });

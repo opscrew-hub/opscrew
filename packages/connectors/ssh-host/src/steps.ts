@@ -1796,7 +1796,7 @@ function networkFilterRemoveScripts(iface: string): StepScripts {
     },
     helpers: `# Another interface's filter still uses the templated unit.
 other_filters() {
-  for other in "$SCRIPT_PREFIX"wg-opscrew*; do
+  for other in "$SCRIPT_PREFIX"wg-opscrew* "$SCRIPT_PREFIX"tailscale0 "$SCRIPT_PREFIX"lb-private; do
     if [ -e "$other" ] && [ "$other" != "$SCRIPT" ]; then return 0; fi
   done
   return 1

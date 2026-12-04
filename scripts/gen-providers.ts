@@ -174,6 +174,25 @@ const DeclarationSchema = z.strictObject({
     commands: z.array(z.string()),
     configDirs: z.array(z.string()),
   }),
+  loadBalancer: z
+    .strictObject({
+      defaultSize: z.string().min(1, "must name the default load balancer size"),
+      sizes: z
+        .array(z.string().min(1, "must be a non-empty load balancer size"))
+        .min(1, "must declare at least one load balancer size"),
+      priceKey: z.string().min(1, "must name a price key"),
+      currency: z.enum(["EUR", "USD"]),
+      minHealthIntervalSeconds: z
+        .number()
+        .int("must be a whole number of seconds")
+        .positive("must be at least 1 second"),
+      sourceFiltering: z.boolean(),
+    })
+    .refine((lb) => lb.sizes.includes(lb.defaultSize), {
+      path: ["defaultSize"],
+      message: "must be one of sizes",
+    })
+    .optional(),
 });
 
 /** A path in the declaration as problems name it, for example `credentials.redaction[0]`. */

@@ -36,6 +36,7 @@ import {
   startProcesses,
   switchApp,
   switchCopyApp,
+  writeEnvKeepingExisting,
 } from "./switch";
 
 /**
@@ -250,11 +251,12 @@ function reloadAgent(): string[] {
 }
 
 /**
- * The switch's write of `$APP_IMAGE` to `.env` in a rotation, decided on the server: with the
- * deploy user's ids the server's `.env` has (OpsCrew's agent's Compose service requires them),
- * else the image alone, as the deploy writes it without the agent.
+ * The switch's write of `$APP_IMAGE` to `.env` in a rotation, decided on the server: preserves
+ * every other existing line in `.env` (including the deploy user's ids `OPSCREW_DEPLOY_UID`/
+ * `OPSCREW_DEPLOY_GID` and a dynamic-VPC load balancer's `OPSCREW_PRIVATE_IPV4`) via atomic
+ * delete-and-re-add.
  */
-const WRITE_ENV_KEEPING_IDS = `rot_ids="$(sed -n '/^OPSCREW_DEPLOY_[UG]ID=/p' .env)"; { printf 'APP_IMAGE=%s\\n' "$APP_IMAGE"; if [ -n "$rot_ids" ]; then printf '%s\\n' "$rot_ids"; fi; } > .env`;
+const WRITE_ENV_KEEPING_IDS = writeEnvKeepingExisting();
 
 /**
  * The app's switch to the env files in place (`values`: which they hold) with the image that runs
@@ -295,6 +297,8 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
   return [
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
     "export APP_IMAGE",
+    "OPSCREW_PRIVATE_IPV4=\"${OPSCREW_PRIVATE_IPV4:-$(sed -n 's/^OPSCREW_PRIVATE_IPV4=//p' .env 2> /dev/null | head -n 1)}\"",
+    'if [ -n "$OPSCREW_PRIVATE_IPV4" ]; then export OPSCREW_PRIVATE_IPV4; fi',
     ...webSwitch,
     ...startProcesses(processServices(plan, server), [
       `${said(`The %s container did not keep running after it started with the ${values} values.`)} "$service" >&2`,

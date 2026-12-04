@@ -32,7 +32,11 @@ export function renderDeployment(plan: DeployPlan, ctx: RuntimeContext): Rendere
   if (plan.target.provider === "portainer") return renderPortainerDeployment(plan, ctx);
   return [
     ...renderInfra(plan, ctx),
-    renderCompose(plan, { serverAgent: ctx.serverAgent, opscrewVersion: ctx.opscrewVersion }),
+    renderCompose(plan, {
+      serverAgent: ctx.serverAgent,
+      opscrewVersion: ctx.opscrewVersion,
+      loadBalancerStage: ctx.loadBalancerStage,
+    }),
     ...renderRuntimeFiles(plan, ctx),
     ...renderEdgeSite(plan, ctx),
     // The workflow and the files of its deploy steps too long for a `run:` (issue #96).

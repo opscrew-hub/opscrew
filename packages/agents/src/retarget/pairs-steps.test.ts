@@ -125,7 +125,7 @@ describe.skipIf(!findExecutable("git"))(
       expect(committed.find((f) => f.path === COMPOSE)?.content).toContain(
         PORTAINER_IMAGE_PLACEHOLDER,
       );
-      await writeRenderedFiles(h.root, committed);
+      await writeRenderedFiles(h.root, committed, { version: h.session.deps.version });
       await h.git(h.root, "add", ...committed.map((file) => file.path));
       await h.git(h.root, "commit", "-m", "Portainer's deploy files");
       await h.git(h.root, "push", h.bare, "HEAD:refs/heads/main");
@@ -212,10 +212,14 @@ describe.skipIf(!findExecutable("git"))(
         `          exec bash -e "$GITHUB_WORKSPACE/${helper}"`,
         "",
       ].join("\n");
-      await writeRenderedFiles(h.root, [
-        { path: h.plan.cicd.workflowPath, content: workflow, kind: "workflow" },
-        { path: helper, content: `test ! -e ${MOVE_WAITING} || exit 0\n`, kind: "runtime" },
-      ]);
+      await writeRenderedFiles(
+        h.root,
+        [
+          { path: h.plan.cicd.workflowPath, content: workflow, kind: "workflow" },
+          { path: helper, content: `test ! -e ${MOVE_WAITING} || exit 0\n`, kind: "runtime" },
+        ],
+        { version: h.session.deps.version },
+      );
       await h.git(h.root, "add", h.plan.cicd.workflowPath, helper);
       await h.git(h.root, "commit", "-m", "the move guard runs from the checkout");
       await h.git(h.root, "push", h.bare, "HEAD:refs/heads/main");
@@ -256,7 +260,7 @@ describe.skipIf(!findExecutable("git"))(
               }
             : file,
         );
-        await writeRenderedFiles(h.root, files);
+        await writeRenderedFiles(h.root, files, { version: h.session.deps.version });
         await h.git(h.root, "add", ...files.map((file) => file.path));
         await h.git(h.root, "commit", "-m", "the deploy files on GitHub");
         await h.git(h.root, "push", h.bare, "HEAD:refs/heads/main");

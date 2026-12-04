@@ -12,7 +12,6 @@ import {
   checkServerSecret,
   EDGE_PROXIES,
   edgeProxy,
-  keepNewerPins,
   MOVE_WAITING,
   type RenderedFile,
   ROLLBACK_INPUTS,
@@ -49,9 +48,11 @@ import {
   createsServer,
   knownHostsName,
   type NewServerRepair,
+  prepareRenderedFile,
   readServerAddresses,
   readValidJson,
   readyNewServer,
+  sameRenderedCopy,
   serverOfProvider,
   startBilling,
   withOneTime,
@@ -605,13 +606,13 @@ export async function proposeDeployFiles(
   const differing: RenderedFile[] = [];
   for (const file of deployFiles(await renderFiles(session, undefined, plan, login))) {
     const committed = await read(file.path);
-    const fresh = committed === undefined ? file.content : keepNewerPins(committed, file.content);
-    if (committed === undefined || normalised(fresh) !== normalised(committed)) {
-      differing.push({ ...file, content: fresh });
+    const prepared = prepareRenderedFile(file, committed, deps.version);
+    if (committed === undefined || !sameRenderedCopy(committed, prepared)) {
+      differing.push(prepared);
     }
   }
   if (differing.length === 0) return { kind: "merged" };
-  await writeRenderedFiles(deps.paths.root, differing);
+  await writeRenderedFiles(deps.paths.root, differing, { version: deps.version });
   try {
     const published = await publishDeploySetup(deps, {
       git: session.git,

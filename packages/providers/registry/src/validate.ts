@@ -136,6 +136,16 @@ const offering = z.object({
   ]),
   unavailable: regex,
   serverLimit: regex,
+  loadBalancer: z
+    .object({
+      pricesAsOf: z.string().datetime(),
+      pricingSource: z
+        .string()
+        .url()
+        .refine((u) => u.startsWith("https://"), "must use https://"),
+      monthly: z.record(z.string().min(1), z.number().finite().positive()),
+    })
+    .optional(),
 });
 
 const moduleFiles = z.record(z.string(), z.string()).superRefine((files, ctx) => {
@@ -193,6 +203,28 @@ const terraform = z.object({
   mirroredAttributes: z.record(z.string(), lines),
   lifecycleIgnored: lines,
   module: z.object({ name: z.string(), files: moduleFiles }),
+  loadBalancerModule: z
+    .object({
+      name: z.string().regex(/^[a-z][a-z0-9-]*$/, "must be a lower-case folder name"),
+      files: z
+        .record(z.string().min(1), z.string().min(1))
+        .refine(
+          (f) => ["main.tf", "variables.tf", "outputs.tf", "versions.tf"].every((k) => k in f),
+          {
+            message: "must contain main.tf, variables.tf, outputs.tf, and versions.tf",
+          },
+        ),
+      hasIpv6Output: z.boolean().optional(),
+      privateNetwork: z
+        .object({
+          loadBalancerIp: z.string().min(1),
+          serverIp: fn<(index: number) => string>(),
+        })
+        .optional(),
+      serverFirewallArg: z.tuple([z.string().min(1), z.string().min(1)]).optional(),
+      arguments: fn<NonNullable<Definition["terraform"]["loadBalancerModule"]>["arguments"]>(),
+    })
+    .optional(),
   credentialsComment: z.string(),
   deleteProtectionVariable: z.boolean(),
   firstBoot: z.enum(["cloud-init", "script"]).optional(),
@@ -360,6 +392,48 @@ function checkDeclaration(definition: Definition, ctx: z.RefinementCtx): void {
         path: [...path],
         message: `must be ${JSON.stringify(expected)}, as its declaration says`,
       });
+    }
+  }
+  const hasDeclaredLb = declared.loadBalancer !== undefined;
+  const hasLbModule = definition.terraform.loadBalancerModule !== undefined;
+  const hasLbPricing = definition.offering.loadBalancer !== undefined;
+  if (hasDeclaredLb !== hasLbModule) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["terraform", "loadBalancerModule"],
+      message: hasDeclaredLb
+        ? "is required when declaration.json declares loadBalancer"
+        : "requires declaration.json to declare loadBalancer",
+    });
+  }
+  if (hasDeclaredLb !== hasLbPricing) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["offering", "loadBalancer"],
+      message: hasDeclaredLb
+        ? "is required when declaration.json declares loadBalancer"
+        : "requires declaration.json to declare loadBalancer",
+    });
+  }
+  if (declared.loadBalancer !== undefined && definition.offering.loadBalancer !== undefined) {
+    const monthly = definition.offering.loadBalancer.monthly;
+    for (const size of declared.loadBalancer.sizes) {
+      if (!Object.hasOwn(monthly, size)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["offering", "loadBalancer", "monthly", size],
+          message: `has no monthly price for declared load balancer size "${size}"`,
+        });
+      }
+    }
+    for (const size of Object.keys(monthly)) {
+      if (!declared.loadBalancer.sizes.includes(size)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["offering", "loadBalancer", "monthly", size],
+          message: `prices undeclared load balancer size "${size}"`,
+        });
+      }
     }
   }
 }

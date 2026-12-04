@@ -109,7 +109,7 @@ import {
 import { detectStatelessIssues } from "./stateless";
 import { detectObjectStorage, detectSqlite } from "./storage";
 import { vercelRouting } from "./vercel-routing";
-import { dockerfileWorkdir, fileCapabilityNote } from "./workdir";
+import { dockerfileStorage, dockerfileWorkdir, fileCapabilityNote } from "./workdir";
 
 /** Options for {@link detectProject}. */
 export interface DetectOptions {
@@ -542,7 +542,7 @@ export async function detectProjectDetails(
     for (const scheme of found.urlSchemes) pythonUrlSchemes.add(scheme);
     if (!isRuntimeCodeFile(file)) continue;
     if (found.markers.some((m) => m === "s3-client" || m === "presigned-upload")) pythonS3 = true;
-    if (found.sqliteConnects.length > 0) sqliteConnect = true;
+    if (found.sqliteConnects.length > 0 || found.usesSqlite) sqliteConnect = true;
     if (found.sqliteUrls.length > 0) sqliteUrl = true;
   }
   const brokerScheme = envVars.find(
@@ -813,14 +813,59 @@ export async function detectProjectDetails(
       });
     }
   }
-  // The folder the app writes to and keeps: a plain PHP app's `storage`, Laravel's local disk.
-  const keptFiles = appFrameworkNames.has("laravel")
+  // The folder the app writes to and keeps: a plain PHP app's `storage`, Laravel's local disk,
+  // or a `VOLUME`/`ENV` data folder from the last stage of the app's own Dockerfile.
+  const dockerStorage = dockerText === undefined ? undefined : dockerfileStorage(dockerText);
+  const resolveDir = (dir: string) =>
+    dir.startsWith("/") ? dir : workdir === undefined ? undefined : posix.join(workdir, dir);
+  const sameAs = (candidate: string, chosen: string) => {
+    if (candidate === chosen) return true;
+    const rc = resolveDir(candidate);
+    const rh = resolveDir(chosen);
+    return rc !== undefined && rc === rh;
+  };
+  const overlapsDir = (a: string, b: string) => {
+    const ra = resolveDir(a);
+    const rb = resolveDir(b);
+    if (ra !== undefined && rb !== undefined) {
+      return ra === rb || ra.startsWith(`${rb}/`) || rb.startsWith(`${ra}/`);
+    }
+    return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+  };
+  const codeSqlite = await detectSqlite({ ...sources, envTexts, dbConnection, serverDatabase });
+  const dockerSqliteDirs = services.has("sqlite") ? (dockerStorage?.sqliteDirs ?? []) : [];
+  let sqlite: ProjectFacts["sqlite"];
+  if (codeSqlite !== undefined) {
+    const extraDirs = dockerSqliteDirs.filter((dir) => !sameAs(dir, codeSqlite.dir));
+    sqlite = extraDirs.length > 0 ? { ...codeSqlite, extraDirs } : codeSqlite;
+  } else if (dockerSqliteDirs.length > 0) {
+    const [first, ...rest] = dockerSqliteDirs;
+    sqlite = {
+      paths: [],
+      dir: first as string,
+      ...(rest.length > 0 ? { extraDirs: rest } : {}),
+    };
+  }
+  const codeKeptFiles = appFrameworkNames.has("laravel")
     ? "storage/app"
     : plainPhp && scopedFiles.some((file) => isWithin(joinRel(appDir, "storage"), file))
       ? "storage"
       : undefined;
+  const dockerFilesDirs = (dockerStorage?.filesDirs ?? []).filter(
+    (dir) => sqlite === undefined || !overlapsDir(dir, sqlite.dir),
+  );
+  let filesFact: ProjectFacts["files"];
+  if (codeKeptFiles !== undefined) {
+    const extraDirs = dockerFilesDirs.filter((dir) => !sameAs(dir, codeKeptFiles));
+    filesFact = { dir: codeKeptFiles, ...(extraDirs.length > 0 ? { extraDirs } : {}) };
+  } else if (dockerFilesDirs.length > 0) {
+    const [first, ...rest] = dockerFilesDirs;
+    filesFact = {
+      dir: first as string,
+      ...(rest.length > 0 ? { extraDirs: rest } : {}),
+    };
+  }
   const platformRouting = vercelRouting(vercelText);
-  const sqlite = await detectSqlite({ ...sources, envTexts, dbConnection, serverDatabase });
   const objectStorage = detectObjectStorage(serviceList, runtimeDependencies, signals, envNames);
   const statelessIssues = await detectStatelessIssues({
     appDir,
@@ -1023,7 +1068,7 @@ export async function detectProjectDetails(
     ...(platformRouting ? { platformRouting } : {}),
     ...(hostedServices.length > 0 ? { hostedServices } : {}),
     ...(sqlite ? { sqlite } : {}),
-    ...(keptFiles ? { files: { dir: keptFiles } } : {}),
+    ...(filesFact ? { files: filesFact } : {}),
     ...(objectStorage ? { objectStorage } : {}),
     ...(statelessIssues ? { statelessIssues } : {}),
     docker: {

@@ -12,6 +12,7 @@ import {
   parseDotenv,
   readDotenvLine,
   serviceFilledNames,
+  sqliteVariableValue,
 } from "./app-env";
 
 type Env = DeployPlan["app"]["env"];
@@ -955,5 +956,40 @@ describe("the values OpsCrew keeps between runs (048)", () => {
     expect(result.values.app.DJANGO_SECRET_KEY).toBe("kept-generated");
     expect(result.values.app.DATABASE_URL).not.toBe("stale");
     expect(result.values.app.DJANGO_ALLOWED_HOSTS).toBe(ADDRESS);
+  });
+});
+
+describe("sqliteVariableValue", () => {
+  it("uses absolute storage.sqlite.dir directly without prefixing appRoot", () => {
+    const base = plan([]);
+    const ownPlan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder: "own-dockerfile",
+          chosen: "auto",
+          reason: "Dockerfile found",
+          runtime: { language: "php", version: "8.4" },
+          probe: "php",
+          workdir: "/var/www/html",
+        },
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      storage: { sqlite: { dir: "/var/lib/app/db" } },
+    });
+    expect(sqliteVariableValue("DB_DATABASE", ownPlan)).toBe("/var/lib/app/db/database.sqlite");
+    expect(sqliteVariableValue("DATABASE_URL", ownPlan)).toBe("file:/var/lib/app/db/app.db");
+
+    const relativePlan = DeployPlanSchema.parse({
+      ...ownPlan,
+      storage: { sqlite: { dir: "storage/database" } },
+    });
+    expect(sqliteVariableValue("DB_DATABASE", relativePlan)).toBe(
+      "/var/www/html/storage/database/database.sqlite",
+    );
+    expect(sqliteVariableValue("DATABASE_URL", relativePlan)).toBe(
+      "file:/var/www/html/storage/database/app.db",
+    );
   });
 });

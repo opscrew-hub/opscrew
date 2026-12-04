@@ -29,7 +29,7 @@ async function earlierWorkflowOnGitHub(h: PairHarness): Promise<void> {
           }
         : file,
     );
-  await writeRenderedFiles(h.root, files);
+  await writeRenderedFiles(h.root, files, { version: h.session.deps.version });
   await h.git(h.root, "add", ...files.map((file) => file.path));
   await h.git(h.root, "commit", "-m", "an earlier OpsCrew's deploy files");
   await h.git(h.root, "push", h.bare, "HEAD:refs/heads/main");

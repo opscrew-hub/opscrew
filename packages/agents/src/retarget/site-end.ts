@@ -91,7 +91,7 @@ async function writeHostFiles(
 ): Promise<{ files: RenderedFile[]; removed: string[] }> {
   const { deps } = session;
   const files = await renderSiteFiles(session, plan);
-  await writeRenderedFiles(deps.paths.root, files);
+  await writeRenderedFiles(deps.paths.root, files, { version: deps.version });
   const kept = new Set(files.map((file) => file.path));
   const before = [
     ...(await renderSiteFiles(session, session.plan, true)),

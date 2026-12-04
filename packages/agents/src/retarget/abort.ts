@@ -13,6 +13,7 @@ import {
 import { resumeCheck } from "../check/provision";
 import type { PhaseDeps } from "../context";
 import { costFor } from "../design";
+import { withLoadBalancerCost } from "../design/scaling";
 import { forgetHostKeys } from "../destroy/deletion";
 import type { DestroyPreview } from "../destroy/types";
 import { providerProfile, vpsConnector } from "../providers";
@@ -87,10 +88,11 @@ async function previousCost(
         (o) => o.id === target.serverType && o.location === target.location,
       );
       if (offer === undefined) continue;
-      return costFor(offer, await catalog.extras(target.location), {
+      const baseCost = costFor(offer, await catalog.extras(target.location), {
         backups: target.backups,
         backupPercent: providerProfile(target.provider).backupPercent,
       });
+      return withLoadBalancerCost({ ...session.plan, target }, baseCost);
     } catch {
       // Try the next catalogue.
     }

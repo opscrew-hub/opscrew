@@ -3,6 +3,7 @@
  * the app's servers and the user's devices (`network`), a service's move between servers (`move`),
  * where services run, and the plan's rules across them.
  */
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { MeshControlUrlSchema, MeshTagSchema, orText, TAILSCALE_INTERFACE } from "@opscrew/core";
 import { z } from "zod";
 import { APP_SERVER, ComponentNameSchema, type PlanService } from "./components";
@@ -424,7 +425,11 @@ export function networkSshInterface(
 interface PlacementFields {
   app: { servers?: readonly string[] | undefined };
   target: { provider: string };
-  servers?: readonly { name: string }[];
+  dns?:
+    | { provider: string; domain?: string | undefined; proxied?: boolean | undefined }
+    | undefined;
+  security?: { httpAllowedFrom?: "edge" | "any" | undefined; basicAuth?: unknown } | undefined;
+  servers?: readonly { name: string; target?: { provider: string } | undefined }[];
   services: readonly PlanService[];
   processes?:
     | {
@@ -441,7 +446,18 @@ interface PlacementFields {
         files?: unknown;
       }
     | undefined;
-  scaling?: unknown;
+  scaling?:
+    | {
+        loadBalancer?:
+          | {
+              kind: "edge" | "provider";
+              size?: string | undefined;
+              healthCheckIntervalSeconds?: number | undefined;
+            }
+          | undefined;
+        canary?: { enabled?: boolean | undefined } | undefined;
+      }
+    | undefined;
   environment?: { previews?: unknown } | undefined;
   network?: Network;
   move?: Move;
@@ -622,6 +638,92 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         ["scaling"],
         "is refused in a preview environment: previews run on one server; remove scaling",
       );
+    }
+    const lb = plan.scaling.loadBalancer;
+    const lbKind = lb?.kind;
+    if (!nonVps && !isPreview && lbKind === "edge") {
+      if (lb?.size !== undefined) {
+        issue(
+          ["scaling", "loadBalancer", "size"],
+          'is refused with kind "edge": the front-server edge balancer has no managed size; remove size or choose kind "provider"',
+        );
+      }
+    } else if (!nonVps && !isPreview && lbKind === "provider") {
+      const supported = CLOUD_PROVIDER_DECLARATIONS.filter((d) => d.loadBalancer !== undefined).map(
+        (d) => d.id,
+      );
+      const currentDecl = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider);
+      if (currentDecl?.loadBalancer === undefined) {
+        const list = supported.length > 0 ? orText(supported) : "none";
+        issue(
+          ["scaling", "loadBalancer", "kind"],
+          `is "provider", but "${plan.target.provider}" has no managed cloud load balancer in OpsCrew; providers that support one are ${list}, or use kind "edge" (zero extra cost)`,
+        );
+      } else {
+        const cap = currentDecl.loadBalancer;
+        if (!plan.dns?.domain) {
+          issue(
+            ["scaling", "loadBalancer", "kind"],
+            'is "provider", which terminates TLS with a Cloudflare Origin CA certificate behind Cloudflare\'s proxy and requires dns.domain; set a domain on Cloudflare or use kind "edge"',
+          );
+        } else if (plan.dns.provider !== "cloudflare" || plan.dns.proxied !== true) {
+          issue(
+            ["scaling", "loadBalancer", "kind"],
+            'is "provider", which requires dns.provider "cloudflare" with dns.proxied: true so the load balancer terminates TLS with Cloudflare\'s origin certificate behind Cloudflare\'s proxy; enable Cloudflare proxy or use kind "edge"',
+          );
+        }
+        if (plan.scaling.canary?.enabled === true) {
+          issue(
+            ["scaling", "canary", "enabled"],
+            'is refused with scaling.loadBalancer.kind "provider": a managed cloud load balancer forwards directly to each server\'s app-proxy:18090 and skips the front server\'s reverse proxy that assigns the sticky kamal-rollout cookie; disable scaling.canary.enabled or use scaling.loadBalancer.kind "edge"',
+          );
+        }
+        if (plan.security?.basicAuth !== undefined) {
+          issue(
+            ["security", "basicAuth"],
+            'is refused with scaling.loadBalancer.kind "provider": a managed cloud load balancer forwards directly to each server\'s app-proxy:18090 and skips the front server\'s reverse proxy that enforces HTTP Basic Auth, so basicAuth would be silently bypassed; remove security.basicAuth, use security.cloudflareAccess instead, or use scaling.loadBalancer.kind "edge"',
+          );
+        }
+        if (cap.sourceFiltering === false && plan.security?.httpAllowedFrom !== "any") {
+          const filtering = CLOUD_PROVIDER_DECLARATIONS.filter(
+            (d) => d.loadBalancer?.sourceFiltering === true,
+          ).map((d) => d.id);
+          const filteringHint =
+            filtering.length > 0
+              ? `use a provider whose managed load balancer supports source filtering (${orText(filtering)}), `
+              : "";
+          issue(
+            ["security", "httpAllowedFrom"],
+            `must be "any" with a managed load balancer on "${plan.target.provider}": ${plan.target.provider}'s load balancer cannot filter public source IP addresses, so its public address can be reached directly around Cloudflare (bypassing Cloudflare's proxy and WAF); set security.httpAllowedFrom to "any" explicitly to accept this, ${filteringHint}or use scaling.loadBalancer.kind "edge"`,
+          );
+        }
+        if (lb?.size !== undefined && !cap.sizes.includes(lb.size)) {
+          const valid = cap.sizes.join(", ");
+          issue(
+            ["scaling", "loadBalancer", "size"],
+            `is "${lb.size}", which "${plan.target.provider}" does not offer; valid sizes are ${valid} (default "${cap.defaultSize}")`,
+          );
+        }
+        if (
+          lb?.healthCheckIntervalSeconds !== undefined &&
+          lb.healthCheckIntervalSeconds < cap.minHealthIntervalSeconds
+        ) {
+          issue(
+            ["scaling", "loadBalancer", "healthCheckIntervalSeconds"],
+            `is ${lb.healthCheckIntervalSeconds}, below "${plan.target.provider}"'s minimum of ${cap.minHealthIntervalSeconds} seconds`,
+          );
+        }
+        for (const webCopy of plan.app.servers ?? []) {
+          const entry = servers.find((s) => s.name === webCopy);
+          const copyProvider = entry?.target?.provider;
+          if (copyProvider !== undefined && copyProvider !== plan.target.provider) {
+            issue(
+              ["scaling", "loadBalancer", "kind"],
+              `is "provider", which only balances servers on "${plan.target.provider}", but web copy "${webCopy}" is on "${copyProvider}"; keep all web copies on "${plan.target.provider}" or use kind "edge" for cross-provider load balancing`,
+            );
+          }
+        }
+      }
     }
   }
 

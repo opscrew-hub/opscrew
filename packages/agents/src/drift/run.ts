@@ -249,7 +249,11 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
   return finishDriftReport(deps, plan, {
     drift,
     pending,
-    files: { changed: preview.changed, created: preview.created },
+    files: {
+      changed: preview.changed,
+      created: preview.created,
+      ...(preview.edited !== undefined ? { edited: preview.edited } : {}),
+    },
     foreignDnsRecords: preview.foreignDnsRecords ?? [],
     ...(host !== undefined ? { host } : {}),
     ...(cloudflareRules !== undefined ? { cloudflareRules } : {}),

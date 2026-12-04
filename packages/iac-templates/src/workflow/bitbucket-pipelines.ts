@@ -11,6 +11,7 @@ import { FORGE_REGISTRY_TOKEN_SECRET } from "./forgejo-gitea";
 import { gitlabEnvironmentName } from "./gitlab";
 import { dockerBuildLines, GUARD_FUNCTIONS, labelLines, serverSteps } from "./pipeline-shell";
 import { deploySecretName, environmentName, environmentTag, healthPath } from "./shared";
+import { templateOf } from "./template";
 
 /** Bitbucket Packages native container registry hostname (Standard/Premium monthly plans). */
 const BITBUCKET_PACKAGES_HOST = "crg.apkg.io";
@@ -244,5 +245,6 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     path: plan.cicd.workflowPath,
     kind: "workflow",
     content: `${header}${stringify(doc, { lineWidth: 0 })}`,
+    template: templateOf("bitbucket-deploy"),
   };
 }

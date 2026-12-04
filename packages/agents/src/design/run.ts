@@ -149,6 +149,7 @@ import {
   type Components,
   type DesignedComponents,
   designComponents,
+  dropUnsupportedAbsoluteStorage,
   keptChangesLine,
   memoryText,
   routeJobsOffText,
@@ -207,6 +208,7 @@ import {
 } from "./previews";
 import { releaseCommandNote } from "./release";
 import { resolveRuntime } from "./runtime-version";
+import { withLoadBalancerCost } from "./scaling";
 import { applied, appServerChange, deployedAppServer } from "./server-changes";
 import {
   buildServerlessOption,
@@ -715,6 +717,7 @@ async function componentsFor(
     requirements,
     previous,
     vcpus,
+    ...(declared?.app?.build?.builder === undefined ? {} : { builder: declared.app.build.builder }),
     ...(declared === undefined
       ? {}
       : {
@@ -917,7 +920,7 @@ async function priceHosting(
       processes: { workers: [], cron: [] },
       services: [],
     },
-    lines: choice.lines,
+    lines: [...choice.lines, ...(designed.droppedStorageLines ?? [])],
   };
 }
 
@@ -1349,14 +1352,29 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       placed: edits.placed,
     });
   let planned = components;
+  let droppedAbsolute: { dropped: ("sqlite" | "files")[]; lines: string[] } = {
+    dropped: [],
+    lines: [],
+  };
+  if (build !== undefined && build.builder !== "own-dockerfile" && planned.storage !== undefined) {
+    const filtered = dropUnsupportedAbsoluteStorage(planned.storage, "builder");
+    if (filtered.dropped.length > 0) {
+      const { storage: _oldStorage, ...rest } = planned;
+      planned = {
+        ...rest,
+        ...(filtered.storage === undefined ? {} : { storage: filtered.storage }),
+      };
+      droppedAbsolute = { dropped: filtered.dropped, lines: filtered.lines };
+    }
+  }
   let fresh = planFor(planned);
   // New cron jobs on routes the image cannot call are planned turned off, with what to do.
   const off = uncallableRouteJobs(fresh, previous);
   if (off.length > 0) {
-    const cron = components.processes.cron.map((job) =>
+    const cron = planned.processes.cron.map((job) =>
       off.includes(job.name) ? { ...job, enabled: false } : job,
     );
-    planned = { ...components, processes: { ...components.processes, cron } };
+    planned = { ...planned, processes: { ...planned.processes, cron } };
     fresh = planFor(planned);
   }
   // The parts environments share keep the edits of the plan that holds them: prod's for an
@@ -1389,6 +1407,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     return {
       plan: applied.plan,
       lines: edited.lines,
+      warnings: edited.warnings,
       declaredLines: applied.lines,
       added,
     };
@@ -1396,6 +1415,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const {
     plan: own,
     lines: ownLines,
+    warnings: ownWarnings,
     declaredLines: ownDeclaredLines,
     added: ownAdded,
   } = ownPlan(fresh);
@@ -1418,6 +1438,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       : ownPlan(planFor(sourceComponents(planned, source.plan, keep)), source.plan);
   const shared = fromSource?.plan ?? own;
   const keptLines = fromSource?.lines ?? ownLines;
+  const keptWarnings = fromSource?.warnings ?? ownWarnings;
   const declaredLines = [
     ...inputs.notUsedLines,
     ...(fromSource?.declaredLines ?? ownDeclaredLines),
@@ -1469,9 +1490,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ? atHome
       : sharedPlan(atHome, shares.first, previous !== undefined && "edge" in previous.target);
   // The cost's times (031 US4): what is still planned keeps its start, what no longer is ends now.
+  const costWithLb = withLoadBalancerCost(shaped, shaped.cost);
   const designed: DeployPlan = {
     ...shaped,
-    cost: keepCostTimes(shaped.cost, previous?.cost, now.toISOString()),
+    cost: keepCostTimes(costWithLb, previous?.cost, now.toISOString()),
   };
   const plan =
     whole !== undefined && !answeredLater && samePlan(designed, whole) ? whole : designed;
@@ -1533,6 +1555,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   }
   // A value the user set where design follows analysis is kept, and said with what it found.
   for (const line of keptLines) reporter.info(say(line));
+  for (const warning of keptWarnings) warn(warning);
   // Values taken from opscrew/declared.yaml over analysis, and declared parts not used here.
   for (const line of declaredLines) reporter.info(line);
   // What the previews are, and what a preview environment left out of plan.yaml.
@@ -1639,11 +1662,22 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
             preview.lines.filter(
               (line) =>
                 !off.some((name) => line.startsWith(`Cron job ${name} (`)) &&
-                !(bucketLine !== undefined && line === preview.bucketLine),
+                !(bucketLine !== undefined && line === preview.bucketLine) &&
+                !(
+                  droppedAbsolute.dropped.includes("sqlite") &&
+                  (line.startsWith("The app keeps its SQLite database") ||
+                    /^Your Dockerfile also names .+ for SQLite,/.test(line))
+                ) &&
+                !(
+                  droppedAbsolute.dropped.includes("files") &&
+                  (line.startsWith("The app keeps the files it writes in ") ||
+                    /^Your Dockerfile also names .+ as a data folder,/.test(line))
+                ),
             ),
             preview.keptChanges ?? [],
             added,
           ),
+          ...droppedAbsolute.lines,
           ...(bucketLine !== undefined ? [bucketLine] : []),
           ...(off.length > 0 ? [routeJobsOffText(off, plan)] : []),
         ]),

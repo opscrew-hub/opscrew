@@ -8,8 +8,8 @@ import {
   CurrencySchema,
   EnvVarNameSchema,
   MemoryMbSchema,
-  RepoPathSchema,
   SelfHostedServiceKindSchema,
+  StorageDirSchema,
   UrlPathSchema,
 } from "./enums";
 
@@ -487,9 +487,15 @@ const ObjectStorageSchema = z.strictObject({
  * token.
  */
 export const StorageSchema = z.strictObject({
-  /** SQLite's database folder, relative to the app; a persistent volume. */
-  sqlite: z.strictObject({ dir: RepoPathSchema }).optional(),
-  /** A folder of the app kept across deploys, relative to the app; a persistent volume. */
-  files: z.strictObject({ dir: RepoPathSchema }).optional(),
+  /**
+   * SQLite's database folder, relative to the app or (with `own-dockerfile`) an absolute folder in
+   * the image; a persistent volume.
+   */
+  sqlite: z.strictObject({ dir: StorageDirSchema }).optional(),
+  /**
+   * A folder of the app kept across deploys, relative to the app or (with `own-dockerfile`) an
+   * absolute folder in the image; a persistent volume.
+   */
+  files: z.strictObject({ dir: StorageDirSchema }).optional(),
   objectStorage: ObjectStorageSchema.optional(),
 });

@@ -1,6 +1,6 @@
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { join, posix, relative } from "node:path";
 import { formatMoney, listText, OpsCrewError } from "@opscrew/core";
 import {
   FILES_VOLUME,
@@ -15,6 +15,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
+  cleanStorageDir,
   type DeployPlan,
   type DeployProvider,
   isCloudProvider,
@@ -253,7 +254,7 @@ export function sqliteMove(
   facts: Pick<ProjectFacts, "sqlite" | "frameworks" | "services">,
 ): SqliteMove | undefined {
   const sqlite = facts.sqlite;
-  if (sqlite === undefined) return undefined;
+  if (sqlite === undefined || sqlite.dir.startsWith("/")) return undefined;
   const laravel = facts.frameworks.some((framework) => framework.name === "laravel");
   if (laravel && sqlite.paths.includes("database/database.sqlite")) {
     return {
@@ -310,20 +311,38 @@ async function firstOwnFile(
  */
 export async function checkSqliteFolder(
   root: string,
-  facts: Pick<ProjectFacts, "appDir">,
+  facts: Pick<ProjectFacts, "appDir"> & Partial<Pick<ProjectFacts, "build">>,
   dir: string,
 ): Promise<void> {
   const refuse = (holds: string) =>
     new OpsCrewError(
       "INVALID_INPUT",
-      `The app keeps its SQLite database in ${dir === "." ? "the app's own folder" : `${dir}/`}, which ${holds}. OpsCrew keeps the database's folder on a persistent volume, and that volume would hide those files from the app. plan.yaml was not changed.`,
+      `The app keeps its SQLite database in ${dir === "." ? "the app's own folder" : dir.startsWith("/") ? dir : `${dir}/`}, which ${holds}. OpsCrew keeps the database's folder on a persistent volume, and that volume would hide those files from the app. plan.yaml was not changed.`,
       {
         hint: "Move the database into a folder of its own, for example data/ (data/app.sqlite3), change the app's database path to it, then run `opscrew analyze` and `opscrew design` again.",
       },
     );
   if (dir === ".") throw refuse("holds the app's code");
-  const first = await firstOwnFile(root, facts, dir, DATABASE_FILE);
-  if (first !== undefined) throw refuse(`also holds the app's own files (${dir}/${first})`);
+  let rel = dir;
+  if (dir.startsWith("/")) {
+    const clean = cleanStorageDir(dir);
+    const workdir =
+      facts.build?.workdir === undefined ? undefined : cleanStorageDir(facts.build.workdir);
+    if (
+      clean === "/" ||
+      (workdir !== undefined && (clean === workdir || workdir.startsWith(`${clean}/`)))
+    ) {
+      throw refuse(
+        workdir?.startsWith(`${clean}/`)
+          ? `contains the app's working folder (${workdir})`
+          : "holds the app's code",
+      );
+    }
+    if (workdir === undefined || !clean.startsWith(`${workdir}/`)) return;
+    rel = posix.relative(workdir, clean);
+  }
+  const first = await firstOwnFile(root, facts, rel, DATABASE_FILE);
+  if (first !== undefined) throw refuse(`also holds the app's own files (${rel}/${first})`);
 }
 
 /**
@@ -336,16 +355,40 @@ export async function checkSqliteFolder(
  */
 export async function checkKeptFolder(
   root: string,
-  facts: Pick<ProjectFacts, "appDir">,
+  facts: Pick<ProjectFacts, "appDir"> & Partial<Pick<ProjectFacts, "build">>,
   dir: string,
 ): Promise<void> {
-  const first = await firstOwnFile(root, facts, dir, KEPT_FOLDER_FILE);
+  let rel = dir;
+  if (dir.startsWith("/")) {
+    const clean = cleanStorageDir(dir);
+    const workdir =
+      facts.build?.workdir === undefined ? undefined : cleanStorageDir(facts.build.workdir);
+    if (
+      clean === "/" ||
+      (workdir !== undefined && (clean === workdir || workdir.startsWith(`${clean}/`)))
+    ) {
+      const holds = workdir?.startsWith(`${clean}/`)
+        ? `contains the app's working folder (${workdir})`
+        : "holds the app's own files";
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `The app keeps the files it writes in ${dir}, which ${holds}. OpsCrew keeps that folder on a persistent volume, and the volume would hide new versions of those files from the app. plan.yaml was not changed.`,
+        {
+          hint: "Have the app write its files to a folder of their own outside the app's working folder, then run `opscrew analyze` and `opscrew design` again.",
+        },
+      );
+    }
+    if (workdir === undefined || !clean.startsWith(`${workdir}/`)) return;
+    rel = posix.relative(workdir, clean);
+  }
+  const first = await firstOwnFile(root, facts, rel, KEPT_FOLDER_FILE);
   if (first === undefined) return;
+  const label = dir.startsWith("/") ? dir : `${dir}/`;
   throw new OpsCrewError(
     "INVALID_INPUT",
-    `The app keeps the files it writes in ${dir}/, which also holds the app's own files (${dir}/${first}). OpsCrew keeps that folder on a persistent volume, and the volume would hide new versions of those files from the app. plan.yaml was not changed.`,
+    `The app keeps the files it writes in ${label}, which also holds the app's own files (${rel}/${first}). OpsCrew keeps that folder on a persistent volume, and the volume would hide new versions of those files from the app. plan.yaml was not changed.`,
     {
-      hint: `Move the app's own files out of ${dir}/, or have the app write its files to a folder of their own, then run \`opscrew analyze\` and \`opscrew design\` again.`,
+      hint: `Move the app's own files out of ${label}, or have the app write its files to a folder of their own, then run \`opscrew analyze\` and \`opscrew design\` again.`,
     },
   );
 }

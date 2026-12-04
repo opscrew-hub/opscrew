@@ -77,3 +77,9 @@ variable "ssh_key_id" {
   type        = string
   default     = null
 }
+
+variable "load_balancer_uids" {
+  description = "DigitalOcean Load Balancer UIDs allowed to reach app-proxy on TCP 18090 over the VPC without opening public ports."
+  type        = list(string)
+  default     = []
+}

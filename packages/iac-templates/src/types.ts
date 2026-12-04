@@ -161,6 +161,17 @@ export interface RenderContext {
    * non-game-server snapshots byte-identical.
    */
   gameAgent?: "removed" | undefined;
+  /**
+   * Ordered, reversible cutover stage for managed provider load balancers (`scaling.loadBalancer.kind`
+   * `"provider"`, Feature 058, Constitution I):
+   * - `"prepare"` (default when no LB is recorded as active yet): create the load balancer and
+   *   private-network/firewall attachments while DNS and front-server balancing stay on `app`.
+   * - `"active"`: DNS points at the managed load balancer and the front-server edge balancer retires.
+   * - `"rollback"`: restore DNS and front-server edge balancing back to `app` while keeping the
+   *   load balancer alive until the next approved plan removes it (`"edge"`).
+   * - `"edge"`: omit the managed load balancer module (removing it if previously created).
+   */
+  loadBalancerStage?: "prepare" | "active" | "rollback" | "edge" | undefined;
 }
 
 /**

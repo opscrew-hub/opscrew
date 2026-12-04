@@ -67,8 +67,13 @@ describe("ProjectFacts of a plain PHP app", () => {
       "cronJobs.0.command",
     ]);
     expect(paths({ webRoot: "../public" })).toEqual(["webRoot"]);
-    expect(paths({ files: { dir: "/var/data" } })).toEqual(["files.dir"]);
+    expect(paths({ files: { dir: "../data" } })).toEqual(["files.dir"]);
+    expect(paths({ files: { dir: "/" } })).toEqual(["files.dir"]);
+    expect(paths({ files: { dir: "/var/../data" } })).toEqual(["files.dir"]);
     expect(paths({ files: { dir: "storage", extra: true } })).toEqual(["files"]);
+    expect(ProjectFactsSchema.parse({ ...f, files: { dir: "/var/data" } }).files).toEqual({
+      dir: "/var/data",
+    });
   });
 });
 

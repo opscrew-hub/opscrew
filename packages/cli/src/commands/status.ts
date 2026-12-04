@@ -75,12 +75,21 @@ async function addressLines(deps: PhaseDeps, plan: DeployPlan | undefined): Prom
  * Empty for single-copy plans so single-server status output stays unchanged.
  */
 function scalingStatusLines(plan: DeployPlan): string[] {
-  if (!hasRemoteAppCopies(plan)) return [];
+  const stage = plan.deployment.loadBalancer?.stage;
+  if (!hasRemoteAppCopies(plan) && stage === undefined) return [];
   const webs = webServers(plan);
+  const kind = plan.scaling?.loadBalancer?.kind ?? "edge";
+  const size = plan.scaling?.loadBalancer?.size ?? plan.deployment.loadBalancer?.size;
   const policy = plan.scaling?.loadBalancer?.policy ?? "round_robin";
+  const lbLabel =
+    kind === "provider"
+      ? `provider load balancer${size ? ` (${size})` : ""}${stage ? `, ${stage}` : ""}: ${policy}`
+      : stage !== undefined
+        ? `edge load balancer (provider load balancer ${stage}): ${policy}`
+        : `edge load balancer: ${policy}`;
   const lines = [
-    webs.length > 1
-      ? `Scaling: ${webs.length} web servers (${webs.join(", ")}; edge load balancer: ${policy}).`
+    webs.length > 1 || stage !== undefined
+      ? `Scaling: ${webs.length} ${webs.length === 1 ? "web server" : "web servers"} (${webs.join(", ")}; ${lbLabel}).`
       : `Scaling: 1 web server (${webs.join(", ")}).`,
   ];
   const workers = plan.processes.workers.filter(

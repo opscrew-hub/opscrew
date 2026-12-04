@@ -362,4 +362,11 @@ describe("validateCloudProvider", () => {
       }
     });
   });
+
+  it("requires declaration.json loadBalancer and terraform.loadBalancerModule to appear together", () => {
+    const { loadBalancerModule: _removed, ...withoutLbModule } = terraform;
+    expect(failure({ ...hetzner, terraform: withoutLbModule })).toContain(
+      "terraform.loadBalancerModule: is required when declaration.json declares loadBalancer.",
+    );
+  });
 });

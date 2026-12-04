@@ -468,7 +468,9 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       });
   // The environment's own runbook, beside its plan (prod's `opscrew/RUNBOOK.md`).
   const runbookPath = toPosixRelative(paths.root, paths.files.runbook);
-  await writeRenderedFiles(paths.root, [{ ...runbook, path: runbookPath }]);
+  await writeRenderedFiles(paths.root, [{ ...runbook, path: runbookPath }], {
+    version: deps.version,
+  });
 
   const summary = summarizeChecks(checks);
   if (passed) {

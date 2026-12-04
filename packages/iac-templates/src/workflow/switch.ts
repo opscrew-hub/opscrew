@@ -42,6 +42,7 @@ import {
   RELOAD_DIR,
 } from "../edge/nginx";
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
+import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
 import { hostSettingsServices, siteHosts } from "../runtime";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
@@ -194,8 +195,47 @@ export const MOVE_WAITING_NOTICE =
 export const MOVE_COPIED_NOTICE =
   "::notice::A move to this server copied the app's data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.";
 
-/** Writes the image `$APP_IMAGE` to `.env` in the app's folder, as the version on the server. */
+/**
+ * Rewrites `APP_IMAGE` (and optional deploy UID/GID or `OPSCREW_PRIVATE_IPV4`) in `.env` using
+ * the atomic delete-and-re-add pattern (`agent.ts:93`), preserving every other existing key in
+ * `.env` (including `OPSCREW_DEPLOY_UID`, `OPSCREW_DEPLOY_GID`, and `OPSCREW_PRIVATE_IPV4`).
+ */
+export function writeEnvKeepingExisting(
+  options: { withIds?: boolean; withPrivateIpv4?: boolean } = {},
+): string {
+  const dropPatterns = [
+    "/^APP_IMAGE=/d",
+    ...(options.withIds ? ["/^OPSCREW_DEPLOY_[UG]ID=/d"] : []),
+    ...(options.withPrivateIpv4 ? ["/^OPSCREW_PRIVATE_IPV4=/d"] : []),
+  ].join(";");
+  const emitLines = [
+    options.withIds
+      ? `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)"`
+      : `printf 'APP_IMAGE=%s\\n' "$APP_IMAGE"`,
+    ...(options.withPrivateIpv4
+      ? [
+          `if [ -n "\${OPSCREW_PRIVATE_IPV4:-}" ]; then printf 'OPSCREW_PRIVATE_IPV4=%s\\n' "$OPSCREW_PRIVATE_IPV4"; else sed -n '/^OPSCREW_PRIVATE_IPV4=/p' .env 2> /dev/null || true; fi`,
+        ]
+      : []),
+  ];
+  return `{ ${emitLines.join("; ")}; sed '${dropPatterns}' .env 2> /dev/null || true; } > .env.tmp && mv -f .env.tmp .env`;
+}
+
+/**
+ * Writes the image `$APP_IMAGE` to `.env` in the app's folder, preserving `OPSCREW_PRIVATE_IPV4`
+ * when the server runs behind a dynamic-VPC managed load balancer (DigitalOcean) so plain
+ * `docker compose ps/exec/logs` always have the variable without needing shell exports.
+ */
 const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
+
+function writeEnvFor(plan: DeployPlan, server: string, base: string = WRITE_ENV): string {
+  const bind = loadBalancerPrivateBind(plan, server);
+  if (bind === undefined || bind.deterministic) return base;
+  return writeEnvKeepingExisting({
+    withIds: base === WRITE_ENV_WITH_IDS,
+    withPrivateIpv4: true,
+  });
+}
 
 /**
  * In mode `deploy` while a move's marker holds the app ({@link MOVE_WAITING}): the app's container
@@ -207,12 +247,17 @@ const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
  * says {@link MOVE_COPIED}, the deploy goes on, with {@link MOVE_COPIED_NOTICE}. With OpsCrew's
  * agent (`agent`), `.env` also holds the deploy user's ids, and the current step is `done`.
  */
-function moveWaiting(agent: boolean, beforeExit: readonly string[] = []): string[] {
+function moveWaiting(
+  plan: DeployPlan,
+  agent: boolean,
+  beforeExit: readonly string[] = [],
+): string[] {
+  const writeEnv = writeEnvFor(plan, APP_SERVER, agent ? WRITE_ENV_WITH_IDS : WRITE_ENV);
   return [
     `if [ "$MODE" = deploy ] && ${MOVE_HOLDS}; then`,
     ...beforeExit.map((line) => `  ${line}`),
     "  docker compose up --no-start --no-deps app",
-    `  ${agent ? WRITE_ENV_WITH_IDS : WRITE_ENV}`,
+    `  ${writeEnv}`,
     `  echo "waiting $APP_IMAGE" > ${START_OUTCOME}`,
     `  echo ${shellQuote(MOVE_WAITING_NOTICE)}`,
     ...(agent ? ['  progress "$progress_step" done'] : []),
@@ -494,6 +539,9 @@ export const EDGE_FUNCTION = `edge() { docker compose -p ${EDGE_PROJECT} -f ${ED
  * then gets every request). On this computer, the app's hostname there (`localhost`).
  */
 export function proxyHosts(plan: DeployPlan, localhost: LocalhostSite | undefined): string {
+  // Behind a managed provider load balancer, per-app app-proxy serves apex + www traffic and
+  // provider HTTP health checks (some providers send the server's private IP as Host).
+  if (usesManagedLoadBalancer(plan)) return "";
   const [domain] =
     plan.target.provider === "localhost" ? [localhostSite(localhost).hostname] : siteHosts(plan);
   return domain === undefined ? "" : ` --host ${domain}`;
@@ -517,13 +565,48 @@ function sharedKamalProxy(words: string): string {
 }
 
 /**
+ * Ensures the server's provider-private IPv4 address is present on a host interface BEFORE
+ * recreating `app-proxy` (preventing an existing server whose private network hasn't come up
+ * from losing live traffic). For dynamic VPC providers (DigitalOcean), reads the address from
+ * DigitalOcean's metadata service (`169.254.169.254`) and persists `OPSCREW_PRIVATE_IPV4` into
+ * `.env` so plain `docker compose ps/exec/logs`, backups, and restore drills work cleanly.
+ */
+function ensureLbPrivateIp(plan: DeployPlan, server: string): string[] {
+  const bind = loadBalancerPrivateBind(plan, server);
+  if (bind === undefined) return [];
+  if (bind.deterministic) {
+    return [
+      `if ! ip -4 -o addr show 2> /dev/null | grep -Fq ${shellQuote(` ${bind.bindAddress}/`)}; then`,
+      `  echo ${shellQuote(`::error::The server's private load balancer address (${bind.bindAddress}) is not up on any network interface yet, so OpsCrew stopped before recreating app-proxy.`)}`,
+      "  exit 1",
+      "fi",
+    ];
+  }
+  return [
+    'OPSCREW_PRIVATE_IPV4="${OPSCREW_PRIVATE_IPV4:-$(curl -fsS --max-time 5 http://169.254.169.254/metadata/v1/interfaces/private/0/ipv4/address 2> /dev/null || true)}"',
+    'case "$OPSCREW_PRIVATE_IPV4" in 10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|192.168.*) ;; *) echo "::error::Could not read a valid provider-private IPv4 address from DigitalOcean metadata (169.254.169.254) for the managed load balancer."; exit 1 ;; esac',
+    "export OPSCREW_PRIVATE_IPV4",
+    'if ! ip -4 -o addr show 2> /dev/null | grep -Fq " $OPSCREW_PRIVATE_IPV4/"; then',
+    '  echo "::error::The server\'s private VPC IPv4 address ($OPSCREW_PRIVATE_IPV4) is not up on any network interface yet, so OpsCrew stopped before recreating app-proxy."',
+    "  exit 1",
+    "fi",
+    'if [ -f .env ]; then grep -v "^OPSCREW_PRIVATE_IPV4=" .env > .env.lb.tmp || true; else : > .env.lb.tmp; fi',
+    "printf 'OPSCREW_PRIVATE_IPV4=%s\\n' \"$OPSCREW_PRIVATE_IPV4\" >> .env.lb.tmp",
+    "mv .env.lb.tmp .env",
+  ];
+}
+
+/**
  * Ensures `opscrew-edge` exists and this app's own `kamal-proxy` runs (`--no-deps` so normal app
  * operations never recreate it).
  */
-const ENSURE_APP_PROXY = [
-  `docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
-  `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
-];
+function ensureAppProxy(plan: DeployPlan): string[] {
+  return [
+    ...ensureLbPrivateIp(plan, APP_SERVER),
+    `docker network inspect ${EDGE_PROJECT} > /dev/null 2>&1 || docker network create ${EDGE_PROJECT} > /dev/null`,
+    `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
+  ];
+}
 
 /**
  * The lock in the app's folder (fd 7) that the start script holds for its whole run and the
@@ -894,7 +977,7 @@ function switchLines(
 ): string[] {
   const { strategy, drainSeconds } = plan.deploy;
   const app = plan.app.name;
-  const writeEnv = hooks.writeEnv ?? WRITE_ENV;
+  const writeEnv = hooks.writeEnv ?? writeEnvFor(plan, APP_SERVER);
   const deployArgs = (target: string) =>
     `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
   const kamal = [
@@ -914,7 +997,7 @@ function switchLines(
       : [];
   if (strategy === "recreate") {
     return [
-      ...ENSURE_APP_PROXY,
+      ...ensureAppProxy(plan),
       // When per-app `app-proxy` already holds this app's route (0.2.13+ steady-state), install
       // the edge BEFORE pausing or replacing `app` so a failed edge reload leaves the live
       // container and `.env` untouched. On a first deploy or 0.2.12 -> 0.2.13 upgrade (no route
@@ -942,7 +1025,7 @@ function switchLines(
     ];
   }
   return [
-    ...ENSURE_APP_PROXY,
+    ...ensureAppProxy(plan),
     "old=\"$(docker compose ps -aq app | tr '\\n' ' ')\"",
     'docker compose up -d --no-deps --no-recreate --remove-orphans --scale "app=$(( $(echo $old | wc -w) + 1 ))" app',
     'new=""',
@@ -1848,7 +1931,7 @@ export function switchCommands(
       exitCommands(agent),
       {
         installEdge: true,
-        ...(keepIds ? { writeEnv: WRITE_ENV_WITH_IDS } : {}),
+        ...(keepIds ? { writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS) } : {}),
         ...(agent ? { switched: ["progress switch running"] } : {}),
       },
     );
@@ -1914,9 +1997,9 @@ export function switchCommands(
     // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
     ...(o.preview === true
       ? []
-      : moveWaiting(agent, [
+      : moveWaiting(plan, agent, [
           '_switch_mode=""; old=""; new=""',
-          ...ENSURE_APP_PROXY,
+          ...ensureAppProxy(plan),
           "install_edge",
         ])),
     ...(o.preview === true
@@ -2410,7 +2493,9 @@ export function rollbackCommands(
       proxyHosts(plan, localhost),
       [`echo ${shellQuote("::error::The previous version did not pass its health check either.")}`],
       [],
-      agent || gameServerAgentOf(plan) !== undefined ? { writeEnv: WRITE_ENV_WITH_IDS } : {},
+      agent || gameServerAgentOf(plan) !== undefined
+        ? { writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS) }
+        : {},
     ),
     ...restoreProcesses(processServices(plan)),
   ];
@@ -2529,6 +2614,7 @@ function ensureCopyAppProxy(plan: DeployPlan, server: string): string[] {
   const recreated = `::warning::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} was running without its port ${binding} on the private network (Docker starts it so when the network was not up yet), so OpsCrew recreated it.`;
   const failed = `::error::The ${APP_KAMAL_PROXY_SERVICE} service on the server ${server} is still not published on ${binding} after OpsCrew recreated it, so the deploy stopped. Check that the private network is up on that server (opscrew status), then deploy again.`;
   return [
+    ...ensureLbPrivateIp(plan, server),
     `docker compose up -d --no-deps ${APP_KAMAL_PROXY_SERVICE}`,
     `if [ "$(docker compose port ${APP_KAMAL_PROXY_SERVICE} 80 2> /dev/null)" != ${shellQuote(binding)} ]; then`,
     `  echo ${shellQuote(recreated)}`,
@@ -2573,7 +2659,7 @@ export function switchCopyApp(
       ...ensureCopyAppProxy(plan, server),
       `trap '${trap}' EXIT`,
       pause,
-      WRITE_ENV,
+      writeEnvFor(plan, server),
       "docker compose up -d --no-deps app",
       'new="$(docker compose ps -aq app)"',
       ...kamal,
@@ -2589,7 +2675,7 @@ export function switchCopyApp(
     '  case " $old " in *" $id "*) ;; *) new="$id" ;; esac',
     "done",
     ...kamal,
-    WRITE_ENV,
+    writeEnvFor(plan, server),
     "for id in $old; do",
     '  docker stop "$id" > /dev/null',
     '  docker rm "$id" > /dev/null',
@@ -2691,7 +2777,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           'keep_failed app "$new" health',
           `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan)} on port ${plan.app.port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
         ])
-      : [WRITE_ENV]),
+      : [writeEnvFor(plan, server)]),
     ...copyHealthCheck,
     ...startProcesses(workers, [
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
@@ -2725,7 +2811,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
       ? switchCopyApp(plan, server, hosts, [
           `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
         ])
-      : [WRITE_ENV]),
+      : [writeEnvFor(plan, server)]),
     ...restoreProcesses(workers),
   ];
   return [

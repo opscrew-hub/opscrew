@@ -9,12 +9,12 @@ import {
   OpsCrewError,
   plural,
   readTextIfExists,
-  writeFileAtomic,
 } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
 import {
   additionsPath,
+  allocateLoadBalancerPrivateIps,
   appServerVariables,
   type CloudInitInputs,
   checkEnvironmentKey,
@@ -23,6 +23,7 @@ import {
   edgeProxy,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
+  loadBalancerCertificateName,
   previewRecipeDir,
   renderBackups,
   renderBitbucketPipeline,
@@ -30,6 +31,7 @@ import {
   renderStorage,
   rootMainFile,
   tunnelMode,
+  usesManagedLoadBalancer,
   usesOriginMtls,
   usesSharedOriginHeader,
   usesTunnel,
@@ -131,17 +133,20 @@ import {
   type NewServerRepair,
   networkReach,
   type PlanApproval,
+  prepareRenderedFile,
   readServerAddresses,
   readyNewServer,
   recordOwnServer,
   recordServerAddress,
   requireGitRepo,
   type ServerAddress,
+  sameRenderedCopy,
   serverAddress,
   serverInstallFile,
   serverlessDnsByProvision,
   stringOutput,
   trackedFiles,
+  updateApprovedArtifact,
   writePlanIfChanged,
   writeRenderedFiles,
 } from "../shared";
@@ -160,9 +165,10 @@ import { requireGitPlatformRemote } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { appMemoryMb, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
 import { runPhase } from "../shared/phase-status";
-import { serverRemote } from "../shared/server-address";
+import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
+import { keysFor, knownHostsName } from "../shared/wait";
 import { appWords, otherAppsOnServer, requireNoOtherApps, unreachableHint } from "../shares/guard";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
@@ -192,7 +198,7 @@ import {
   syncEdgeOriginHeader,
 } from "./edge-origin-token";
 import { syncOriginMtls } from "./fastly-origin-mtls";
-import { applyCloudGameAgent } from "./game-agent";
+import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   platformEnvironmentName,
   publishPlatformDeployment,
@@ -202,6 +208,20 @@ import {
 } from "./git-platform";
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
+import {
+  applyLoadBalancerPrivateFilters,
+  deleteLoadBalancerOriginCertificate,
+  detectLoadBalancerProbeCidr,
+  ensureLoadBalancerOriginCertificate,
+  type LoadBalancerCertResult,
+  loadBalancerApprovalNote,
+  loadBalancerNextStepNote,
+  loadBalancerStageForRun,
+  recordedLoadBalancer,
+  verifyLoadBalancerHealthy,
+  verifyReadyToDestroyLoadBalancer,
+  withLoadBalancerRecord,
+} from "./load-balancer";
 import { managedCloudflareZone } from "./managed-dns";
 import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
 import { monitoringHostPlans } from "./monitoring";
@@ -234,6 +254,7 @@ import {
   homeProvisionLines,
   type OwnServerRun,
   ownConnectorFirst,
+  ownDeployHostTarget,
   ownDeployTarget,
   ownEngineEnv,
   ownTarget,
@@ -738,6 +759,17 @@ async function provisionFlow(
         })
       : [];
   for (const line of restarts) deps.reporter.warn(line);
+  // Managed cloud load balancers are not yet supported on servers shared by multiple apps (030):
+  // their private-network CIDRs and :18090 bindings assume dedicated web servers for this app.
+  if (usesManagedLoadBalancer(plan) && sharedHost !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "Managed cloud load balancers are not supported on a server shared with another OpsCrew app.",
+      {
+        hint: "Use dedicated servers for an app with a managed load balancer, or keep `scaling.loadBalancer.kind: edge`.",
+      },
+    );
+  }
   // A server the user owns, or the one a second app shares: connected and inspected (read-only)
   // now, so its memory holds this app beside the other OpsCrew apps there before anything is
   // planned (FR-3024); the preparation below goes on from this inspection.
@@ -1226,33 +1258,99 @@ async function provisionFlow(
   }
   for (const line of replicas.lines) deps.reporter.info(line);
 
+  // 3f. Managed cloud load balancer pre-plan gates & origin certificate upload (Feature 058 Wave A):
+  // Each `opscrew provision` executes AT MOST ONE cutover stage (`prepare` -> deploy -> `active`,
+  // or `rollback` -> deploy + DNS TTL -> `edge`).
+  const previousLb = plan.deployment.loadBalancer;
+  const lbStage = !ownServer && !previews ? loadBalancerStageForRun(plan) : undefined;
+  const lbManaged = lbStage !== undefined && (lbStage !== "edge" || previousLb !== undefined);
+  if (lbStage === "active" && previousLb?.stage === "prepare") {
+    const lbOutputs =
+      (await infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv })) ??
+      (await currentOutputs({ outputs: {} }, engine, dir, engineEnv));
+    const lbIpv4 = stringOutput(lbOutputs, "load_balancer_ipv4");
+    await verifyLoadBalancerHealthy(deps, plan, previousLb, lbIpv4, services, command);
+  }
+  if (lbStage === "edge" && previousLb !== undefined) {
+    await verifyReadyToDestroyLoadBalancer(deps, plan, previousLb, services, command);
+  }
+  let lbCert: LoadBalancerCertResult | undefined;
+  if (lbStage !== undefined && usesManagedLoadBalancer(plan)) {
+    lbCert = await ensureLoadBalancerOriginCertificate(deps, plan, services, {
+      command,
+      phase,
+      planOnly: !commits,
+    });
+    if (lbCert.approval !== undefined) approvals.push(approvalEntry(lbCert.approval));
+    // Record certificateId/certificateName immediately after upload so an abandoned run before
+    // `tofu apply` still cleans up the uploaded certificate on removal (and retries reuse it).
+    if (!lbCert.alreadyUploaded && lbCert.certificateId !== undefined) {
+      plan = withLoadBalancerRecord(
+        plan,
+        recordedLoadBalancer(plan, "prepare", {
+          id: previousLb?.id,
+          certificateId: lbCert.certificateId,
+          certificateName: lbCert.certificateName,
+          certificateSha256: lbCert.certificateSha256,
+        }),
+      );
+      await writePlanIfChanged(deps, persisted(plan));
+    }
+  }
+  const lbProbeCidr =
+    lbStage !== undefined
+      ? await detectLoadBalancerProbeCidr(deps, plan, lbStage, services)
+      : undefined;
+  if (lbProbeCidr !== undefined) {
+    engineEnv.TF_VAR_lb_probe_cidrs = JSON.stringify([lbProbeCidr]);
+  }
+
   // 4. Render
   const keyLine = await renderedCheckKeyLine(deps, plan, repository);
   const knownServer =
     hidesServerAddress(plan) || ownServer
       ? undefined
       : await serverAddress(deps, plan, { engine: async () => engine, engineEnv });
+  // When Bitbucket's host and pinned SSH host key are already known (second and later runs),
+  // include `pinnedTarget` up front so `approveAndWriteRenderedFiles` sees zero changes (SC-6104).
+  const pinnedTarget = await knownBitbucketTarget(deps, plan, {
+    ...(sharedRun !== undefined ? { sharedRun } : {}),
+    ...(ownRun !== undefined ? { ownRun } : {}),
+    ...(knownServer !== undefined ? { knownServer } : {}),
+  });
   // The app's site: origin TLS as Cloudflare now has it (a missing permission keeps today's
   // site), or locally generated origin TLS + mTLS (`pull.pem` + per-app origin CA) for
   // `mtls-client-cert` edges such as Fastly (ensured before step 3), plus the user's additions.
   const site = await recordedEdge(deps, persisted(plan));
-  const ctx = await deploymentRenderContext(deps, {
-    plan,
-    builderBranch: await builderBranch(deps.paths, plan),
-    requirements,
-    github: repoCoords,
-    deployPublicKey: deployKey.publicKeyOpenSsh,
-    cloudflare,
-    ...(thirdPartyEdge !== undefined ? { thirdPartyEdge } : {}),
-    server: knownServer,
-    ...(ownRender !== undefined ? { own: ownRender } : {}),
-    edge: site.edge,
-    // A new cloud server (the app's or an extra one) gets the check's key at its first boot,
-    // inside the infrastructure plan, as drift's preview renders it.
-    ...(keyLine !== undefined ? { checkKeyLine: keyLine } : {}),
-    dashboardsOnNetwork: dashboardsOnNetwork(plan, ownRun?.facts),
-    serverAgent: agent.serverAgent,
-  });
+  const lbContextStage = lbManaged ? lbStage : undefined;
+  // Capture once before step 4 rewrites compose.yaml so deleting the entire `gameServer` block
+  // (even across `--plan-only` followed by apply) still cleans up `game-agent.env` and host bounds.
+  const hadGameAgent =
+    plan.gameServer?.agent?.enabled !== true &&
+    (plan.gameServer?.agent?.enabled === false ||
+      (await committedHasGameAgent(deps.paths.root, plan, deps.runner)));
+  const ctx = {
+    ...(await deploymentRenderContext(deps, {
+      plan,
+      builderBranch: await builderBranch(deps.paths, plan),
+      requirements,
+      github: repoCoords,
+      deployPublicKey: deployKey.publicKeyOpenSsh,
+      cloudflare,
+      ...(thirdPartyEdge !== undefined ? { thirdPartyEdge } : {}),
+      server: knownServer,
+      ...(ownRender !== undefined ? { own: ownRender } : {}),
+      edge: site.edge,
+      // A new cloud server (the app's or an extra one) gets the check's key at its first boot,
+      // inside the infrastructure plan, as drift's preview renders it.
+      ...(keyLine !== undefined ? { checkKeyLine: keyLine } : {}),
+      dashboardsOnNetwork: dashboardsOnNetwork(plan, ownRun?.facts),
+      serverAgent: agent.serverAgent,
+      hadGameAgent,
+      ...(lbContextStage !== undefined ? { loadBalancerStage: lbContextStage } : {}),
+    })),
+    ...(pinnedTarget !== undefined ? { pinnedTarget } : {}),
+  };
   // Dependabot's configuration comes with the workflow and runtime files it watches (FR-1221); a
   // preview environment has no runtime files for it.
   const dependabot =
@@ -1286,7 +1384,7 @@ async function provisionFlow(
       ? [`Cloudflare plan ${zone.plan.hash}, ${plural(zone.plan.changes.length, "change")}`]
       : [],
   );
-  await approveAndWriteRenderedFiles(
+  const writtenFiles = await approveAndWriteRenderedFiles(
     deps,
     root,
     approveHash === undefined ? files : files.filter((f) => f.kind !== "infra"),
@@ -1361,8 +1459,13 @@ async function provisionFlow(
   // The server's proxy switch, said now and in the infrastructure approval; CAA records of the
   // user's next to OpsCrew's, and a client certificate near its end.
   for (const note of edgeNotes) deps.reporter.warn(note);
+  const lbStageNote =
+    lbStage === undefined || !lbManaged
+      ? undefined
+      : loadBalancerApprovalNote(lbStage, lbCert, lbProbeCidr, previousLb, plan.target.provider);
   const approvalNotes = [
     ...(extras.approvalNotes ?? []),
+    ...(lbStageNote === undefined ? [] : [lbStageNote]),
     ...edgeNotes,
     ...restarts,
     ...replicas.lines,
@@ -1482,6 +1585,7 @@ async function provisionFlow(
     await writeRenderedFiles(
       root,
       rendered.filter((file) => file.path === rootMainFile(plan)),
+      { version: deps.version },
     );
   }
   if (applied.approval && !infraApprovalRecorded) approvals.push(approvalEntry(applied.approval));
@@ -1608,8 +1712,28 @@ async function provisionFlow(
     if (learned.zoneLearned || approvals.length > 0) {
       await writePlanIfChanged(deps, persisted(withoutFilledCaps(plan, uncapped)));
     }
+    let lbCertDeletePlanHash: string | undefined;
+    if (lbStage === "prepare") {
+      deps.reporter.info(
+        "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
+      );
+    } else if (lbStage === "rollback") {
+      deps.reporter.info(
+        "Managed load balancer removal run 2 (destroying the idle load balancer) follows on a later `opscrew provision` after this rollback plan is applied, the deploy unbinds port 18090, and DNS TTL (5 minutes) elapses.",
+      );
+    } else if (lbStage === "edge" && previousLb !== undefined && !pending) {
+      const certDelPreview = await deleteLoadBalancerOriginCertificate(
+        deps,
+        plan,
+        previousLb,
+        services,
+        { command, phase, requireApproval: true, planOnly: true },
+      );
+      lbCertDeletePlanHash = certDelPreview.planHash;
+    }
+    const planOnlyHash = applied.planHash ?? lbCertDeletePlanHash;
     return {
-      ...(applied.planHash ? { planHash: applied.planHash } : {}),
+      ...(planOnlyHash ? { planHash: planOnlyHash } : {}),
       ...storageHash,
       ...cloudflareHash,
       ...leavingHashes(leavingHome),
@@ -1621,6 +1745,48 @@ async function provisionFlow(
       applied: false,
       outputs: {},
     };
+  }
+
+  // 5b. Record managed cloud load balancer state for this run's single cutover stage (`prepare`,
+  // `active`, `rollback`, or `edge` removal + deleting the uploaded provider certificate).
+  // Public balancer IPv4 stays in OpenTofu outputs (never persisted in `opscrew/plan.yaml`).
+  let lbServerPrivateIps: Record<string, string> = previousLb?.serverPrivateIps ?? {};
+  if (lbStage !== undefined && lbManaged) {
+    if (lbStage === "edge" && previousLb !== undefined) {
+      const certDel = await deleteLoadBalancerOriginCertificate(deps, plan, previousLb, services, {
+        command,
+        phase,
+        requireApproval: !applied.applied,
+      });
+      if (certDel.approval !== undefined) approvals.push(approvalEntry(certDel.approval));
+      const hadCert =
+        previousLb.certificateId !== undefined || previousLb.certificateName !== undefined;
+      if (applied.applied || certDel.deleted || !hadCert) {
+        plan = withLoadBalancerRecord(plan, undefined);
+        await writePlanIfChanged(deps, persisted(plan));
+      }
+    } else {
+      const stageOutputs = await currentOutputs(applied, engine, dir, engineEnv);
+      const lbId = stringOutput(stageOutputs, "load_balancer_id") ?? previousLb?.id;
+      if (lbStage === "prepare" || lbStage === "active") {
+        lbServerPrivateIps = allocateLoadBalancerPrivateIps(plan) ?? {};
+      }
+      plan = withLoadBalancerRecord(
+        plan,
+        recordedLoadBalancer(plan, lbStage, {
+          id: lbId,
+          certificateId: lbCert?.certificateId ?? previousLb?.certificateId,
+          certificateName:
+            lbCert?.certificateName ??
+            previousLb?.certificateName ??
+            (usesManagedLoadBalancer(plan) ? loadBalancerCertificateName(plan) : undefined),
+          certificateSha256: lbCert?.certificateSha256 ?? previousLb?.certificateSha256,
+          serverPrivateIps: lbServerPrivateIps,
+          rollbackAt: lbStage === "rollback" ? deps.clock.now().toISOString() : undefined,
+        }),
+      );
+      await writePlanIfChanged(deps, persisted(plan));
+    }
   }
 
   // 6. Record the deployment: the server's address in the local state (never in the repository),
@@ -1845,6 +2011,7 @@ async function provisionFlow(
       services,
       phase,
       command,
+      hadGameAgent,
     });
     if (gameAgentHost?.approval) {
       approvals.push(approvalEntry(gameAgentHost.approval));
@@ -1879,6 +2046,20 @@ async function provisionFlow(
     command,
     services,
   });
+  const lbFilterPlans =
+    lbStage === "prepare" || lbStage === "active"
+      ? await applyLoadBalancerPrivateFilters(deps, plan, "install", lbServerPrivateIps, {
+          ...serverPlansInput,
+          plan,
+          planOnly: false,
+        })
+      : lbStage === "edge" && previousLb?.id !== undefined
+        ? await applyLoadBalancerPrivateFilters(deps, plan, "remove", lbServerPrivateIps, {
+            ...serverPlansInput,
+            plan,
+            planOnly: false,
+          })
+        : [];
   const serverPlans = [
     ...(await serverHostPlans(deps, {
       ...serverPlansInput,
@@ -1886,6 +2067,7 @@ async function provisionFlow(
       appPending: false,
       planOnly: false,
     })),
+    ...lbFilterPlans,
     ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: false })),
   ];
   const filteredMeshPlan = markMeshNodesFiltered(plan, serverPlans);
@@ -2121,12 +2303,42 @@ async function provisionFlow(
 
   // Pin the server's non-secret host and SSH known_hosts directly into bitbucket-pipelines.yml
   // before committing so no run-time pipeline variable can redirect a Bitbucket Cloud deploy.
-  if (plan.cicd.provider === "bitbucket-pipelines") {
+  // When the post-apply target differs from the pre-apply target (first run, replaced server, or
+  // rotated host key):
+  // - If this run already approved and wrote the workflow, rewrite it and update its remembered
+  //   approved artifact digest.
+  // - If step 4 saw no change because disk matched OpsCrew's pre-apply render, approve and write
+  //   the newly pinned copy through `approveAndWriteRenderedFiles` so the repin is never skipped.
+  // - Never overwrite a declined hand-edited copy.
+  const bitbucketTargetChanged =
+    pinnedTarget === undefined ||
+    pinnedTarget.host !== secretsTarget.host ||
+    pinnedTarget.knownHosts.trim() !== secretsTarget.knownHosts.trim();
+  if (plan.cicd.provider === "bitbucket-pipelines" && bitbucketTargetChanged) {
     const pinnedWorkflow = renderBitbucketPipeline(plan, {
       ...ctx,
       pinnedTarget: { host: secretsTarget.host, knownHosts: secretsTarget.knownHosts },
     });
-    await writeFileAtomic(join(deps.paths.root, pinnedWorkflow.path), pinnedWorkflow.content);
+    if (writtenFiles.some((file) => file.path === plan.cicd.workflowPath)) {
+      const [writtenPinned] = await writeRenderedFiles(deps.paths.root, [pinnedWorkflow], {
+        version: deps.version,
+      });
+      if (writtenPinned !== undefined) updateApprovedArtifact(deps.approvals, writtenPinned);
+    } else {
+      const preApplyWorkflow = files.find((file) => file.path === plan.cicd.workflowPath);
+      const onDisk = await readTextIfExists(join(deps.paths.root, plan.cicd.workflowPath));
+      if (
+        onDisk !== undefined &&
+        preApplyWorkflow !== undefined &&
+        sameRenderedCopy(onDisk, prepareRenderedFile(preApplyWorkflow, onDisk, deps.version))
+      ) {
+        await approveAndWriteRenderedFiles(deps, deps.paths.root, [pinnedWorkflow], {
+          what: "the deploy workflow",
+          refused:
+            "Stopped without updating the Bitbucket deploy pipeline to the new server address and host key. Infrastructure changes already applied remain in place.",
+        });
+      }
+    }
   }
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy
@@ -2224,6 +2436,10 @@ async function provisionFlow(
       },
       services,
     );
+  }
+  if (lbStage !== undefined && lbManaged) {
+    const nextStep = loadBalancerNextStepNote(lbStage, command);
+    if (nextStep !== undefined) deps.reporter.info(nextStep);
   }
   return {
     ...(applied.planHash ? { planHash: applied.planHash } : {}),
@@ -2331,12 +2547,17 @@ async function appServerChanges(
   const approved = (await savedInfrastructureHashes(deps, options, plan)).apply;
   const saved =
     approved === undefined ? undefined : await findSavedPlan(deps.paths.files.plansDir, approved);
+  const enablingLb = usesManagedLoadBalancer(plan) && plan.deployment.loadBalancer === undefined;
   const tfvars = await committedTfvars(root, plan);
   if (tfvars === undefined) {
-    if (saved?.planJson === undefined) return {};
+    if (saved?.planJson === undefined) {
+      return enablingLb ? { what: "enabling a managed cloud load balancer" } : {};
+    }
     const fromSaved = savedServerChange(saved, resourceType);
     if (fromSaved.replace) return { what: "replacing the server" };
-    return fromSaved.resizeTo !== undefined ? { resizeTo: fromSaved.resizeTo } : {};
+    const resize = fromSaved.resizeTo !== undefined ? { resizeTo: fromSaved.resizeTo } : {};
+    if (enablingLb) return { what: "enabling a managed cloud load balancer", ...resize };
+    return resize;
   }
   let server: { replace: boolean; resizeTo?: string };
   if (saved?.planJson !== undefined) {
@@ -2365,6 +2586,7 @@ async function appServerChanges(
       return { what: "putting the server on a private network", ...resize };
     }
   }
+  if (enablingLb) return { what: "enabling a managed cloud load balancer", ...resize };
   return resize;
 }
 
@@ -2762,6 +2984,54 @@ export async function runProvision(
 }
 
 /**
+ * Commits and opens the deploy-setup pull request for a managed cloud (AWS, Azure, Google Cloud).
+ * When git or GitHub setup fails, warns plainly with the reason and next step rather than
+ * silently skipping the pull request; approval refusals from `publishDeployment` still propagate.
+ */
+export async function publishManagedCloudDeployment(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  renderedFiles: readonly string[],
+  options: Pick<RunProvisionOptions, "push" | "services">,
+): Promise<Partial<Pick<ProvisionResult, "branch" | "base" | "prUrl" | "published" | "pushed">>> {
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  let publishTarget: { git: GitClient; github: GitHubSetup } | undefined;
+  try {
+    const git = await requireGitRepo(deps);
+    const github = await setupGitHub(deps, git, options.services ?? {});
+    publishTarget = { git, github };
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    const reason = deps.redactor.redact(error.message);
+    const rawHint = error instanceof OpsCrewError ? error.hint : undefined;
+    const nextStep =
+      rawHint !== undefined
+        ? `${deps.redactor.redact(rawHint)} You can also commit and push the generated files yourself, or re-run \`opscrew provision${flag}\` once resolved.`
+        : `Commit and push the generated files yourself, or fix the issue above and re-run \`opscrew provision${flag}\`.`;
+    deps.reporter.warn(`The deploy-setup pull request was not opened (${reason}). ${nextStep}`);
+    return {};
+  }
+  const { published } = await publishDeployment(deps, {
+    git: publishTarget.git,
+    github: publishTarget.github,
+    plan,
+    files: renderedFiles,
+    push: options.push !== false,
+    secretsStored: false,
+    phase: "provision",
+    branch: undefined,
+    dependabot: undefined,
+  });
+  return {
+    branch: published.branch,
+    base: published.base,
+    ...(published.prUrl === undefined ? {} : { prUrl: published.prUrl }),
+    published: published.published,
+    pushed: published.pushed,
+  };
+}
+
+/**
  * `opscrew provision` on a managed cloud (AWS, Azure, Google Cloud): the domain's Cloudflare zone
  * found first (a missing token or zone stops before anything changes), then the cloud's own flow,
  * which writes the domain's records through a Cloudflare records plan approved by its hash. With
@@ -2804,11 +3074,16 @@ async function provisionManagedCloud(
       : plan.target.provider === "azure"
         ? await runAzureProvision(deps, common)
         : await runGcpProvision(deps, { ...common, ...gcpSecrets(deps, plan) });
+  const pr =
+    options.planOnly !== true
+      ? await publishManagedCloudDeployment(deps, plan, result.renderedFiles, options)
+      : {};
   return {
     applied: result.applied,
     outputs: result.applyResult?.outputs ?? {},
     planHash: result.planSummary.planHash,
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
+    ...pr,
   };
 }
 
@@ -2885,6 +3160,39 @@ function appServerRepair(
     // only plans: the run that restarts names the infrastructure plan, which changes nothing.
     script: `run \`${input.command} --plan-only\`, then \`${input.command} --approve <the hash it prints> --confirm ${plan.app.name}\``,
   };
+}
+
+/**
+ * Resolves the server's non-secret host and pinned SSH `known_hosts` for Bitbucket Pipelines
+ * before step 4 renders `bitbucket-pipelines.yml`, when they are already known on this machine.
+ * On a rerun after the first provision, rendering the pinned workflow up front keeps the copy on
+ * disk identical so `approveAndWriteRenderedFiles` sees zero changes (SC-6104).
+ */
+async function knownBitbucketTarget(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  input: {
+    sharedRun?: { reach: { host: string; knownHosts: string } };
+    ownRun?: Pick<OwnServerRun, "session" | "address" | "target" | "sshPort">;
+    knownServer?: ServerAddress;
+  },
+): Promise<{ host: string; knownHosts: string } | undefined> {
+  if (plan.cicd.provider !== "bitbucket-pipelines") return undefined;
+  if (input.sharedRun !== undefined) {
+    return { host: input.sharedRun.reach.host, knownHosts: input.sharedRun.reach.knownHosts };
+  }
+  if (input.ownRun !== undefined) return ownDeployHostTarget(input.ownRun, plan);
+  if (input.knownServer === undefined) return undefined;
+  const knownHostsText = await readTextIfExists(deps.paths.files.knownHosts);
+  if (knownHostsText === undefined) return undefined;
+  const reach = await privateReach(deps, plan, APP_SERVER, { port: 22, own: false });
+  const host = reach?.host ?? input.knownServer.ipv4;
+  const name = knownHostsName(host, reach?.port ?? 22);
+  const pinnedForName = keysFor(knownHostsText, name);
+  const keys =
+    pinnedForName.length > 0 ? pinnedForName : keysFor(knownHostsText, input.knownServer.ipv4);
+  if (keys.length === 0) return undefined;
+  return { host, knownHosts: `${keys.map((key) => `${name} ${key}`).join("\n")}\n` };
 }
 
 /** The plans of leaving home a `--plan-only` run names for its approval command. */

@@ -1592,12 +1592,21 @@
           "properties": {
             "kind": {
               "type": "string",
-              "const": "edge"
+              "enum": ["edge", "provider"]
             },
             "policy": {
               "default": "round_robin",
               "type": "string",
               "enum": ["round_robin", "least_conn", "ip_hash"]
+            },
+            "size": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
+            },
+            "healthCheckIntervalSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 300
             }
           },
           "required": ["kind"],
@@ -2483,8 +2492,16 @@
           "type": "object",
           "properties": {
             "dir": {
-              "type": "string",
-              "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\/[A-Za-z0-9._/-]*$"
+                }
+              ]
             }
           },
           "required": ["dir"],
@@ -2494,8 +2511,16 @@
           "type": "object",
           "properties": {
             "dir": {
-              "type": "string",
-              "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\/[A-Za-z0-9._/-]*$"
+                }
+              ]
             }
           },
           "required": ["dir"],
@@ -4095,6 +4120,62 @@
           "type": "string",
           "format": "date-time",
           "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "loadBalancer": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "stage": {
+              "type": "string",
+              "enum": ["prepare", "active", "rollback"]
+            },
+            "size": {
+              "type": "string",
+              "minLength": 1
+            },
+            "policy": {
+              "type": "string",
+              "enum": ["round_robin", "least_conn", "ip_hash"]
+            },
+            "healthCheckIntervalSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 300
+            },
+            "certificateId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "certificateName": {
+              "type": "string",
+              "minLength": 1
+            },
+            "certificateSha256": {
+              "type": "string",
+              "minLength": 1
+            },
+            "serverPrivateIps": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "string",
+                "format": "ipv4",
+                "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
+              }
+            },
+            "rollbackAt": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+            }
+          },
+          "required": ["stage"],
+          "additionalProperties": false
         },
         "placement": {
           "type": "object",

@@ -29,3 +29,4 @@ gitlab:.gitlab-ci.yml gitlab-deploy@1 sha256:abf02fc9e4f13485cfb45f59909c4bb99c1
 forgejo:.forgejo/workflows/opscrew-deploy.yml forgejo-gitea-deploy@1 sha256:8b3a0bda72f8f10f55c73cbb7785d19d94cccc50a31c3179527c99219a658f01
 gitea:.gitea/workflows/opscrew-deploy.yml forgejo-gitea-deploy@1 sha256:e33ee334bad319e6ef4eeccc1bdefcee8c5685059efa331ce13497eef2e354ce
 azure-pipelines:.azure-pipelines/opscrew-deploy.yml azure-pipelines-deploy@1 sha256:ef9f106f6bbe051d7c1d18d4a97e0950fbb3a396c0f148da3a94870318f49087
+bitbucket:bitbucket-pipelines.yml bitbucket-deploy@1 sha256:11e8d495011ef72385121d5e909481fe57545b40c0bcc1fe369e8cf8cafdf262

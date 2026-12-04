@@ -6,7 +6,9 @@ import { findExecutable, sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
   CLOUDFLARE_DEPLOY_SECRETS,
+  contentDigest,
   DEPLOY_SECRETS,
+  parseMarker,
   serviceEnvSecret,
   siteEnvSecret,
 } from "@opscrew/iac-templates";
@@ -261,9 +263,18 @@ describe.skipIf(!findExecutable("git"))("deploy secrets per environment", () => 
     expect(again.reporter.text()).toContain(
       "The deploy secrets of prod move from the GitHub environment production to repository secrets",
     );
-    expect(await readFile(join(root, PROD_WORKFLOW), "utf8")).toBe(
-      prodWorkflow.replace("\n    environment: production", ""),
+    // The body loses its environment line, and the marker is re-stamped with a valid digest.
+    const withoutMarker = (text: string) =>
+      text
+        .replace(/\r\n/g, "\n")
+        .split("\n")
+        .filter((line) => !line.startsWith("# opscrew: "))
+        .join("\n");
+    const repointed = await readFile(join(root, PROD_WORKFLOW), "utf8");
+    expect(withoutMarker(repointed)).toBe(
+      withoutMarker(prodWorkflow).replace("\n    environment: production", ""),
     );
+    expect(parseMarker(repointed)?.digest).toBe(contentDigest(repointed));
     expectNoSecretValue(again, github);
   });
 
