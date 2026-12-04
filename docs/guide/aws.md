@@ -198,8 +198,14 @@ the first deploy, the default domain answers "404 No Such Service".
 
 **The EC2 + Compose deploy isn't finished yet.** OpsCrew is moving it to its server deploy path:
 `npx opscrew provision` already gives the instance its deploy key and SSH, and removes the AWS
-deploy workflow an earlier OpsCrew wrote. The server deploy workflow and its secrets come next, so
-there is no deploy workflow for EC2 + Compose until then.
+deploy workflow an earlier OpsCrew wrote (if you edited it, provision keeps it and warns, since its
+runs will fail: delete it yourself). The server deploy workflow and its secrets come next, so there
+is no deploy workflow for EC2 + Compose until then.
+
+The same provision deletes the ECR repository an earlier OpsCrew made for the instance. AWS refuses
+to delete a repository that still holds images, so the apply fails if the old workflow pushed any.
+Provision warns before you approve: delete the images first, in the ECR console or with
+`aws ecr batch-delete-image`, then approve.
 
 An instance created by an earlier OpsCrew (which reached it through AWS Systems Manager) booted
 without the deploy key, and a later apply never changes its first-boot file. Provision says so; to
