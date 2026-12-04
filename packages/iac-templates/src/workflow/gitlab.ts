@@ -1,6 +1,11 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitLab CI syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, githubEnvironmentFor, isCloudTarget } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  githubEnvironmentFor,
+  isCloudTarget,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { IMAGES } from "../pins";
 import type { RuntimeContext } from "../runtime";
@@ -253,9 +258,11 @@ export function renderGitLabPipeline(plan: DeployPlan, ctx: RuntimeContext): Ren
     needs: [jobId("deploy")],
     rules: deployRules,
     script: [
-      plan.dns.domain
-        ? `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
-        : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
+      webProcessOf(plan) === undefined
+        ? 'echo "The app has no web process: the start step checked it on the server."'
+        : plan.dns.domain
+          ? `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
+          : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
     ],
   };
 

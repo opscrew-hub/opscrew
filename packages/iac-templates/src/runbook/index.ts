@@ -5,6 +5,7 @@ import {
   type DeployPlan,
   ghcrImageFor,
   serviceOf,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { usesCloudflare } from "../predicates";
@@ -90,8 +91,15 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
   const hidden = usesCloudflare(plan) && plan.dns.proxied;
   const ip = hidden ? undefined : ctx.serverIpv4;
   const ipv6 = hidden ? undefined : ctx.serverIpv6;
+  const hasWeb = webProcessOf(plan) !== undefined;
   const hosts = siteHosts(plan);
-  const url = hosts.length > 0 ? `https://${hosts[0]}` : ip ? `http://${ip}` : PENDING;
+  const url = hasWeb
+    ? hosts.length > 0
+      ? `https://${hosts[0]}`
+      : ip
+        ? `http://${ip}`
+        : PENDING
+    : "";
   const { environments } = ctx;
   const folders = runbookFolders(plan, ctx.projectId);
   const projectDir = folders.home;
@@ -115,9 +123,11 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
         : `snapshots with \`${snapshot}\``,
     externalDatabaseCell(plan),
   );
-  const dns = usesCloudflare(plan)
-    ? `Cloudflare, ${plan.dns.proxied ? "proxied (the server IP is hidden behind Cloudflare)" : "DNS only"}`
-    : "No domain yet: the app is served over plain HTTP on the server IP";
+  const dns = !hasWeb
+    ? "None (this app has no web process)"
+    : usesCloudflare(plan)
+      ? `Cloudflare, ${plan.dns.proxied ? "proxied (the server IP is hidden behind Cloudflare)" : "DNS only"}`
+      : "No domain yet: the app is served over plain HTTP on the server IP";
 
   const lines = [
     ...runbookHead(plan, ctx, url),
@@ -130,7 +140,7 @@ export function renderRunbook(plan: DeployPlan, ctx: RunbookContext): RenderedFi
     "",
     ...deploySections(plan, ctx),
     ...componentsSection(plan, environments),
-    ...edgeSection(plan, false, environments),
+    ...(hasWeb ? edgeSection(plan, false, environments) : []),
     ...objectStorageSection(plan, projectDir, environments),
     ...networkSection(plan, environments),
     "## Connect to the server",

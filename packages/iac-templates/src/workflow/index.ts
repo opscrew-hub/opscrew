@@ -15,6 +15,7 @@ import {
   type PlanService,
   servicesOn,
   snapshotOffsiteOf,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { enabledServices, initStepsFor, standbyStart } from "../catalog";
 import {
@@ -2373,18 +2374,26 @@ function renderVpsFiles(
     ...(others.length > 0 ? othersStep(plan, ctx, reach, others) : []),
     ...startStep(plan, ctx, edgeFiles, reach, others),
     ...copySwitchSteps(plan, ctx, copies),
-    "- id: health",
-    "  name: Check that the app is healthy",
-    // A move to the server started only the app's services: the app starts after the copy.
-    "  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
-    "  env:",
-    `    URL: ${healthUrl(plan, local)}`,
-    ...(homeDnsOnly(plan) && onRunnerMachine(plan)
-      ? [`    HOST: ${secret(plan, DEPLOY_SECRETS.host)}`]
-      : []),
-    "  run: |",
-    // With the origin certificate a failed handshake has nothing to do with Let's Encrypt.
-    ...healthScript(plan, edgeServesTls(plan, sshHostname(plan)) && !edgeFiles.originTls, local),
+    ...(webProcessOf(plan) === undefined
+      ? []
+      : [
+          "- id: health",
+          "  name: Check that the app is healthy",
+          // A move to the server started only the app's services: the app starts after the copy.
+          "  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
+          "  env:",
+          `    URL: ${healthUrl(plan, local)}`,
+          ...(homeDnsOnly(plan) && onRunnerMachine(plan)
+            ? [`    HOST: ${secret(plan, DEPLOY_SECRETS.host)}`]
+            : []),
+          "  run: |",
+          // With the origin certificate a failed handshake has nothing to do with Let's Encrypt.
+          ...healthScript(
+            plan,
+            edgeServesTls(plan, sshHostname(plan)) && !edgeFiles.originTls,
+            local,
+          ),
+        ]),
     ...rolledBackStep(plan),
     ...rollbackStep(plan, ctx, reach, edgeFiles.localhost, others, copies),
     ...(others.length > 0 ? forgetHoldStep(reach) : []),

@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Bitbucket Pipelines syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
+import { type DeployPlan, isCloudTarget, webProcessOf } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import { IMAGES } from "../pins";
 import type { RuntimeContext } from "../runtime";
@@ -128,16 +128,21 @@ export function renderBitbucketPipeline(plan: DeployPlan, ctx: RuntimeContext): 
     pinnedTarget: ctx.pinnedTarget ?? "unpinned",
   });
   const labels = labelLines(label);
-  const healthTarget = plan.dns.domain
-    ? `https://${plan.dns.domain}${healthPath(plan)}`
-    : `http://\${DEPLOY_HOST}${healthPath(plan)}`;
-  const healthCheckLines = [
-    'i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "' +
-      healthTarget +
-      '"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for ' +
-      healthTarget +
-      '" >&2; exit 1; }; sleep 5; done',
-  ];
+  const healthCheckLines =
+    webProcessOf(plan) === undefined
+      ? ['echo "The app has no web process: the start step checked it on the server."']
+      : (() => {
+          const healthTarget = plan.dns.domain
+            ? `https://${plan.dns.domain}${healthPath(plan)}`
+            : `http://\${DEPLOY_HOST}${healthPath(plan)}`;
+          return [
+            'i=0; while [ "$i" -lt 10 ]; do if wget -qO /dev/null --timeout=10 "' +
+              healthTarget +
+              '"; then break; fi; i=$((i + 1)); [ "$i" -lt 10 ] || { echo "Health check failed for ' +
+              healthTarget +
+              '" >&2; exit 1; }; sleep 5; done',
+          ];
+        })();
 
   // No `caches: [docker]` (Bitbucket's cache is shared across all branches and could be poisoned).
   const buildStep: Record<string, unknown> = {

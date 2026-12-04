@@ -3,6 +3,7 @@ import {
   ghcrImageFor,
   type OwnDeployTarget,
   serviceOf,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { providerBucket } from "../infra/storage";
 import { usesCloudflare } from "../predicates";
@@ -63,9 +64,13 @@ export function renderOwnRunbook(
   const tunnel = tunnelMode(plan);
   const cloudflare = usesCloudflare(plan);
   const proxied = cloudflare && plan.dns.proxied;
+  const hasWeb = webProcessOf(plan) !== undefined;
   const hosts = siteHosts(plan);
-  const url =
-    hosts.length > 0 ? `https://${hosts[0]}` : "`http://<server>` (your server's address)";
+  const url = hasWeb
+    ? hosts.length > 0
+      ? `https://${hosts[0]}`
+      : "`http://<server>` (your server's address)"
+    : "";
   const { environments } = ctx;
   const folders = runbookFolders(plan, ctx.projectId);
   const projectDir = folders.home;
@@ -95,11 +100,13 @@ export function renderOwnRunbook(
     `snapshots with \`${opscrew(plan, "snapshot", environments)}\` (see Backups)`,
     externalDatabaseCell(plan),
   );
-  const dns = tunnel
-    ? "Cloudflare, through a Cloudflare Tunnel (no DNS record points at the server)"
-    : cloudflare
-      ? `Cloudflare, ${plan.dns.proxied ? "proxied (the server's address is hidden behind Cloudflare)" : "DNS only"}`
-      : "No domain yet: the app is served over plain HTTP on the server's address";
+  const dns = !hasWeb
+    ? "None (this app has no web process)"
+    : tunnel
+      ? "Cloudflare, through a Cloudflare Tunnel (no DNS record points at the server)"
+      : cloudflare
+        ? `Cloudflare, ${plan.dns.proxied ? "proxied (the server's address is hidden behind Cloudflare)" : "DNS only"}`
+        : "No domain yet: the app is served over plain HTTP on the server's address";
 
   const lines = [
     ...runbookHead(plan, ctx, url),
@@ -135,7 +142,7 @@ export function renderOwnRunbook(
             ],
     }),
     ...componentsSection(plan, environments),
-    ...edgeSection(plan, true, environments),
+    ...(hasWeb ? edgeSection(plan, true, environments) : []),
     ...objectStorageSection(plan, projectDir, environments),
     ...networkSection(plan, environments),
     "## Connect to the server",

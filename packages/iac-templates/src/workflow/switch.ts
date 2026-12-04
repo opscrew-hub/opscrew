@@ -10,6 +10,7 @@ import {
   postgresPooler,
   requireWebProcess,
   servicesOn,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { standbyStart } from "../catalog/replica";
 import {
@@ -1088,12 +1089,14 @@ const LOGOUT = "docker logout ghcr.io > /dev/null 2>&1";
  * not have yet (the first deploy) has nothing to hold, and the script goes on.
  */
 export function holdRequests(plan: DeployPlan, onExit: readonly string[]): string[] {
+  if (webProcessOf(plan) === undefined) return [];
   const trap = [resumeRequests(plan), ...onExit].join("; ");
   return [`trap '${trap}' EXIT`, pauseRequests(plan)];
 }
 
 /** kamal-proxy holds the app's requests: the line of {@link holdRequests} without its trap. */
 export function pauseRequests(plan: DeployPlan): string {
+  if (webProcessOf(plan) === undefined) return "";
   const args = `pause ${plan.app.name} --drain-timeout ${plan.deploy.drainSeconds}s --max-pause ${MAX_PAUSE_SECONDS}s`;
   return `${kamalProxy(args)} > /dev/null 2>&1 || true; ${sharedKamalProxy(args)} > /dev/null 2>&1 || true`;
 }
@@ -1103,7 +1106,8 @@ export function pauseRequests(plan: DeployPlan): string {
  * workers and cron stop ({@link stopApp}).
  */
 export function holdApp(plan: DeployPlan): string[] {
-  return [pauseRequests(plan), stopApp(plan)];
+  const pause = pauseRequests(plan);
+  return [...(pause === "" ? [] : [pause]), stopApp(plan)];
 }
 
 /**
@@ -1111,7 +1115,8 @@ export function holdApp(plan: DeployPlan): string[] {
  * and the requests go through ({@link resumeRequests}).
  */
 export function resumeApp(plan: DeployPlan): string[] {
-  return [startApp(plan), resumeRequests(plan)];
+  const resume = resumeRequests(plan);
+  return [startApp(plan), ...(resume === "" ? [] : [resume])];
 }
 
 /**
@@ -1119,6 +1124,7 @@ export function resumeApp(plan: DeployPlan): string[] {
  * that kamal-proxy does not have, changes nothing.
  */
 export function resumeRequests(plan: DeployPlan): string {
+  if (webProcessOf(plan) === undefined) return "";
   const args = `resume ${plan.app.name}`;
   return `${kamalProxy(args)} > /dev/null 2>&1 || true; ${sharedKamalProxy(args)} > /dev/null 2>&1 || true`;
 }
@@ -1155,6 +1161,8 @@ export interface SwitchHooks {
   writeEnv?: string;
   /** The lines once kamal-proxy sends the requests to the new copy. */
   switched?: readonly string[];
+  /** No-web plans only: lines printed when the 30-second stability check fails (defaults to `failed`). */
+  processFailed?: readonly string[];
 }
 
 /**
@@ -1176,7 +1184,7 @@ function takeEdgeLock(plan: DeployPlan): string {
  * OpenLiteSpeed keeps its running configuration. Nothing on Caddy and nginx.
  */
 function afterSwitch(plan: DeployPlan): string[] {
-  if (edgeProxy(plan) !== "openlitespeed") return [];
+  if (webProcessOf(plan) === undefined || edgeProxy(plan) !== "openlitespeed") return [];
   const purge = `edge exec -T openlitespeed sh -c ${shellQuote(openlitespeedCachePurge(plan.app.name))} < /dev/null`;
   return [
     "(",
@@ -1199,6 +1207,48 @@ function switchLines(
   const { strategy, drainSeconds } = plan.deploy;
   const app = plan.app.name;
   const writeEnv = hooks.writeEnv ?? writeEnvFor(plan, APP_SERVER);
+  const healthCheck = plan.app.healthCheck;
+  if (webProcessOf(plan) === undefined && healthCheck !== undefined) {
+    const waitCommand =
+      healthCheck.kind === "command"
+        ? [
+            'id="$(docker compose ps -aq app | head -n 1)"',
+            'start_restarts="$(docker inspect --format \'{{.RestartCount}}\' "$id")"',
+            `_deadline=$(( $(date +%s) + ${DEPLOY_TIMEOUT_SECONDS} ))`,
+            "_healthy=0",
+            'while [ "$(date +%s)" -lt "$_deadline" ]; do',
+            `  _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"`,
+            '  case "$_state" in',
+            '    running:"$start_restarts":healthy) _healthy=1; break ;;',
+            '    running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;',
+            "    *) break ;;",
+            "  esac",
+            "done",
+            'if [ "$_healthy" -ne 1 ]; then',
+            '  keep_failed app "$id" health',
+            ...failed.map((line) => `  ${line}`),
+            '  docker rm -f "$id" > /dev/null 2>&1 || true',
+            "  exit 1",
+            "fi",
+          ]
+        : [];
+    const processLines = hooks.processFailed ?? failed;
+    return [
+      writeEnv,
+      "docker compose up -d --no-deps --remove-orphans app",
+      ...waitCommand,
+      'id="$(docker compose ps -aq app | head -n 1)"',
+      'started="$id=running:$(docker inspect --format \'{{.RestartCount}}\' "$id")"',
+      `sleep ${PROCESS_CHECK_SECONDS}`,
+      'now="$id=$(docker inspect --format \'{{.State.Status}}:{{.RestartCount}}\' "$id")"',
+      'if [ "$now" != "$started" ]; then',
+      '  keep_failed app "$id" process',
+      ...processLines.map((line) => `  ${line}`),
+      "  exit 1",
+      "fi",
+      ...(hooks.switched ?? []),
+    ];
+  }
   const deployArgs = (target: string) =>
     `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
   const kamal = [
@@ -1276,6 +1326,16 @@ function healthFailed(plan: DeployPlan): string {
       : "";
   const { port } = requireWebProcess(plan, "the deploy switch");
   return `::error::The new version did not pass its health check (GET ${path} on port ${port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it.${traffic} Its last lines are kept on the server: \`${failedLogs(plan)}\`. Check that the app listens on port ${port} (app.port in ${planFilePath(plan)}, passed to the app as PORT) and answers ${path}. ${builderHint(plan)}`;
+}
+
+/** Shown when an app without a web process exits or restarts within 30 seconds (FR-6807). */
+function appProcessFailed(plan: DeployPlan): string {
+  return `::error::The app container did not keep running for ${PROCESS_CHECK_SECONDS} seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`${failedLogs(plan)}\`, then fix the app or its command and push again.`;
+}
+
+/** Shown when an app without a web process fails its command health check (FR-6807). */
+function appCommandFailed(plan: DeployPlan, command: string): string {
+  return `::error::The new version did not pass its health check (\`${command}\`, app.healthCheck in ${planFilePath(plan)}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`${failedLogs(plan)}\`. Run the command in the container to see why it fails.`;
 }
 
 /** The app's site as the server had it before this deploy, while the edge takes the new one. */
@@ -1447,6 +1507,39 @@ export interface EdgeFiles {
  * exists (Git for Windows and macOS have none; the local deploy serialises itself there).
  */
 function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
+  if (webProcessOf(plan) === undefined) {
+    const app = plan.app.name;
+    const exts = [
+      ...new Set([
+        ...Object.values(EDGE_PROXIES).map((p) => p.site),
+        ...OPENLITESPEED_SITE_FILES,
+        "additions",
+      ]),
+    ].join(" ");
+    return [
+      `if [ -d ${EDGE}/sites ]; then`,
+      "  (",
+      `    ${takeEdgeLock(plan)}`,
+      "    _had_site=0",
+      `    for _ext in ${exts}; do`,
+      `      if [ -f "${EDGE}/sites/${app}.$_ext" ]; then`,
+      `        rm -f "${EDGE}/sites/${app}.$_ext"`,
+      "        _had_site=1",
+      "      fi",
+      "    done",
+      `    if [ "$_had_site" -eq 1 ] && [ -f ${EDGE}/compose.yaml ]; then`,
+      `      _proxy="$(sed -n 's/^${EDGE_PROXY_KEY}: //p' ${EDGE}/compose.yaml 2> /dev/null || true)"`,
+      '      case "$_proxy" in',
+      `        caddy) ${RELOAD.caddy} || true ;;`,
+      `        nginx) ${RELOAD.nginx} || true ;;`,
+      `        openlitespeed) ${RELOAD.openlitespeed} || true ;;`,
+      "      esac",
+      `      ${sharedKamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`,
+      "    fi",
+      `  ) 9> ${EDGE}/.lock`,
+      "fi",
+    ];
+  }
   const proxy = edgeProxy(plan);
   const { site: ext } = EDGE_PROXIES[proxy];
   const app = plan.app.name;
@@ -2167,10 +2260,23 @@ export function switchCommands(
           ...(data ? migrationRecord(plan) : []).map((line) => `  ${line}`),
           "fi",
         ];
-  const hosts = proxyHosts(plan, edgeFiles.localhost);
+  const hasWeb = webProcessOf(plan) !== undefined;
+  const hosts = hasWeb ? proxyHosts(plan, edgeFiles.localhost) : "";
   /** The switch by `p`'s strategy, which names it when the new copy fails its health check. */
-  const switchBy = (p: DeployPlan) =>
-    switchApp(
+  const switchBy = (p: DeployPlan) => {
+    const noWebCheck = webProcessOf(p) === undefined ? p.app.healthCheck : undefined;
+    if (noWebCheck !== undefined) {
+      const procMsg = `echo ${shellQuote(appProcessFailed(p))}`;
+      const failedLines =
+        noWebCheck.kind === "command"
+          ? [`echo ${shellQuote(appCommandFailed(p, noWebCheck.command))}`]
+          : [procMsg];
+      return switchApp(p, "", failedLines, exitCommands(agent), {
+        processFailed: [procMsg],
+        ...(agent ? { writeEnv: WRITE_ENV_WITH_IDS, switched: ["progress switch running"] } : {}),
+      });
+    }
+    return switchApp(
       p,
       hosts,
       ['keep_failed app "$new" health', `echo ${shellQuote(healthFailed(p))}`],
@@ -2181,6 +2287,7 @@ export function switchCommands(
         ...(agent ? { switched: ["progress switch running"] } : {}),
       },
     );
+  };
   // The database step always recreates: the newer version must not write to a database being replaced.
   const switching =
     !data || plan.deploy.strategy === "recreate"
@@ -2245,19 +2352,28 @@ export function switchCommands(
     ...(canary && preReleaseServices.length > 0
       ? ['if [ "$MODE" != canary ]; then', ...preReleaseServices.map((line) => `  ${line}`), "fi"]
       : preReleaseServices),
-    "install_edge() {",
-    ...edgeCommands(plan, edgeFiles),
-    "}",
-    // A move to the server keeps the app off its empty services until its data is copied;
-    // start per-app kamal-proxy (empty, no routes) before install_edge so OpenLiteSpeed resolves
-    // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
-    ...(o.preview === true
-      ? []
-      : moveWaiting(plan, agent, [
-          '_switch_mode=""; old=""; new=""',
-          ...ensureAppProxy(plan),
-          "install_edge",
-        ])),
+    ...(hasWeb
+      ? [
+          "install_edge() {",
+          ...edgeCommands(plan, edgeFiles),
+          "}",
+          // A move to the server keeps the app off its empty services until its data is copied;
+          // start per-app kamal-proxy (empty, no routes) before install_edge so OpenLiteSpeed resolves
+          // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
+          ...(o.preview === true
+            ? []
+            : moveWaiting(plan, agent, [
+                '_switch_mode=""; old=""; new=""',
+                ...ensureAppProxy(plan),
+                "install_edge",
+              ])),
+        ]
+      : [
+          // FR-6808: if this app previously ran with a web process on the same server, remove its
+          // earlier site files from the shared edge under the edge lock and drop its shared route.
+          ...edgeCommands(plan, edgeFiles),
+          ...(o.preview === true ? [] : moveWaiting(plan, agent, [])),
+        ]),
     ...(o.preview === true
       ? []
       : canary
@@ -2982,7 +3098,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const hosts = proxyHosts(plan, undefined);
   const [primaryHost] = siteHosts(plan);
   const wgIp = privateAddress(plan, server);
-  const copyUrl = `http://${wgIp}:${APP_COPY_PROXY_PORT}${healthPath(plan)}`;
+  const copyUrl = isWebCopy ? `http://${wgIp}:${APP_COPY_PROXY_PORT}${healthPath(plan)}` : "";
   const hostArg = primaryHost === undefined ? "" : ` -H ${shellQuote(`Host: ${primaryHost}`)}`;
   const copyHealthCheck = isWebCopy
     ? [
