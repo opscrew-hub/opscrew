@@ -290,7 +290,7 @@ Running it again continues with what is left. The files in your repository stay,
 deploy token: OpsCrew never deletes tokens, so delete it at
 <https://dash.cloudflare.com/profile/api-tokens> if no other app uses it.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md) offers Cloudflare's hosting in the interview, and every
+The [OpsCrew plugin](index.md#using-opscrew) offers Cloudflare's hosting in the interview, and every
 plan, rollback and promotion waits for your approval in a dialog.

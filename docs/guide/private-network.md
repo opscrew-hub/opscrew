@@ -212,8 +212,8 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
   while extra servers or privately published services still depend on the mesh as their only
   private network.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md) can list the network's devices with their addresses.
+The [OpsCrew plugin](index.md#using-opscrew) can list the network's devices with their addresses.
 Adding a device makes a private key, so it stays a command you run in your terminal: the plugin
 tells you to run `npx opscrew vpn add`, and never handles the key.

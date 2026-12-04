@@ -95,12 +95,14 @@ app's name. In a script, run `npx opscrew portainer disable --delete-data --plan
 the printed `--approve` command with `--confirm <app name>` added; without `--confirm` a script never
 deletes the data.
 
-## From Claude Code
+## From your AI app
 
-The OpsCrew plugin offers the same: [Claude](https://claude.com/) can show Portainer's status and turn it on or off, and
-you approve each plan in a dialog. Turning it off there always keeps Portainer's data; deleting the
-data stays in the terminal (`npx opscrew portainer disable --delete-data`, typing the app's name). Claude never sees the password. Your own server's address never
-appears in the tools' results, in files or in pull requests (the tools say "your server"), but an
-address you type into the chat during the plugin's interview does reach Claude. To keep it out of
-the chat, answer the interview in your terminal with `npx opscrew interview`. To open Portainer, run
-`npx opscrew portainer status` in your terminal: it prints the SSH tunnel command with the address.
+The [OpsCrew plugin](index.md#using-opscrew) offers the same: your AI app can show Portainer's
+status and turn it on or off, and you approve each plan in a dialog. Turning it off there always
+keeps Portainer's data; deleting the data stays in the terminal
+(`npx opscrew portainer disable --delete-data`, typing the app's name). The agent never sees the
+password. Your own server's address never appears in the tools' results, in files or in pull
+requests (the tools say "your server"), but an address you type into the chat during the plugin's
+interview does reach your AI app. To keep it out of the chat, answer the interview in your terminal
+with `npx opscrew interview`. To open Portainer, run `npx opscrew portainer status` in your
+terminal: it prints the SSH tunnel command with the address.

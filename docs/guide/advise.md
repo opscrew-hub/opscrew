@@ -240,11 +240,11 @@ Advise uses the tokens you already gave OpsCrew, and only reads with them:
   no price API, so its dated list is always used.
 - **The Cloudflare token** is only checked for its expiry date.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md) gives [Claude](https://claude.com/) the same proposals through a read-only tool
-when you ask "is it the right size?", "why is it slow?" or "can it cost less?". Applying stays in
-your terminal (see [Applying a proposal](#applying-a-proposal)).
+The [OpsCrew plugin](index.md#using-opscrew) gives your AI app the same proposals through a
+read-only tool when you ask "is it the right size?", "why is it slow?" or "can it cost less?".
+Applying stays in your terminal (see [Applying a proposal](#applying-a-proposal)).
 
 ## What it doesn't do
 
