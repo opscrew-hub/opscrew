@@ -108,6 +108,7 @@ import {
   renderDnsUpdaterScript,
 } from "./dns-updater";
 import type { AppRecord } from "./facts";
+import { gameAgentStepScripts } from "./game-agent";
 import { giteaStepScripts } from "./gitea";
 import { GrantParamsSchema, grantEngine, MONITOR_LOGIN } from "./grant";
 import {
@@ -5188,6 +5189,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return addonScripts(plan, step, id);
     case "gitea":
       return giteaStepScripts(step);
+    case "game-agent":
+      return gameAgentStepScripts(step);
     case "canary-rollout":
       return canaryRolloutStepScripts(step);
   }

@@ -12,6 +12,7 @@ import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import { evaluateAwsPlanPolicies } from "./aws";
 import { evaluateAzurePlanPolicies } from "./azure";
+import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
 
 const OPEN_TO_ALL = new Set(["0.0.0.0/0", "::/0"]);
@@ -819,13 +820,22 @@ export function evaluatePlanPolicies(
   options?: EvaluatePlanPoliciesOptions,
 ): PolicyResult[] {
   if (deployPlan.target.provider === "aws") {
-    return evaluateAwsPlanPolicies(planJson, deployPlan);
+    return [
+      ...evaluateAwsPlanPolicies(planJson, deployPlan),
+      ...evaluateGameServerPolicies(deployPlan),
+    ];
   }
   if (deployPlan.target.provider === "azure") {
-    return evaluateAzurePlanPolicies(planJson, deployPlan);
+    return [
+      ...evaluateAzurePlanPolicies(planJson, deployPlan),
+      ...evaluateGameServerPolicies(deployPlan),
+    ];
   }
   if (deployPlan.target.provider === "gcp") {
-    return evaluateGcpPlanPolicies(planJson, deployPlan);
+    return [
+      ...evaluateGcpPlanPolicies(planJson, deployPlan),
+      ...evaluateGameServerPolicies(deployPlan),
+    ];
   }
   const resources = plannedResources(planJson);
   const activeEdge = activeEdgeProvider(deployPlan);
@@ -877,6 +887,7 @@ export function evaluatePlanPolicies(
       }
     }
   }
+  results.push(...evaluateGameServerPolicies(deployPlan));
   results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));
   return results;
 }

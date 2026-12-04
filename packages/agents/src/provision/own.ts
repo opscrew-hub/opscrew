@@ -17,6 +17,8 @@ import { OpsCrewError, type ProjectPaths, plural, sha256Hex, toPosixRelative } f
 import {
   addressUpdaterName,
   drillName,
+  gameAgentApprovalNote,
+  gameAgentBoundsHash,
   homeIpv4,
   homeIpv6Proxied,
   homeMode,
@@ -25,6 +27,7 @@ import {
   keepNewerPins,
   type OwnAccessMode,
   ownAccessMode,
+  renderGameAgentBounds,
   renderPortainerCompose,
   renderTunnelConnectorCompose,
   siteHosts,
@@ -35,9 +38,11 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
+  gameServerAgentOf,
   type OwnDeployTarget,
   servicesOn,
 } from "@opscrew/plan-schema";
+import { blockingPolicyFailures, evaluateGameServerPolicies } from "@opscrew/secops";
 import type { CheckKey } from "../check/key";
 import type { PhaseDeps } from "../context";
 import { sharedAccessWarning } from "../design/own";
@@ -413,6 +418,9 @@ export async function desiredHost(
   // Kernel settings the services need (vm.max_map_count for the search engines).
   const sysctl = hostSysctl(plan);
   const drills = await desiredDrills(deps, plan);
+  const gameAgentCfg = gameServerAgentOf(plan);
+  const gameBounds = gameAgentCfg === undefined ? undefined : renderGameAgentBounds(plan);
+  const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
   const first =
     run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
   return {
@@ -428,6 +436,15 @@ export async function desiredHost(
     ...(filtered && run.webSources !== undefined ? { webFilter: run.webSources } : {}),
     ...(homeMode(plan) && run.home !== undefined ? homeHost(plan, run.home) : {}),
     ...(drills !== undefined ? { drills } : {}),
+    ...(gameAgentCfg !== undefined && gameBounds !== undefined && gameBoundsHash !== undefined
+      ? {
+          gameAgent: {
+            boundsJson: gameBounds.content,
+            boundsSha256: gameBoundsHash,
+            allowedActions: [...gameAgentCfg.allowedActions],
+          },
+        }
+      : {}),
     ...(first !== undefined ? { shares: { host: hostDescription(first.plan) } } : {}),
   };
 }
@@ -1296,6 +1313,15 @@ export async function applyOwnHostPlan(
     ...(input.passwordLogins !== undefined ? { passwordLogins: input.passwordLogins } : {}),
     ...(input.withoutTunnel === true ? { withoutTunnel: true } : {}),
   });
+  // ADR 0043 D6: enforce game-server standing-approval SecOps policies on own-server host plans too.
+  const gameServerBlocking = blockingPolicyFailures(evaluateGameServerPolicies(input.plan));
+  if (gameServerBlocking.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The plan fails ${gameServerBlocking.length} game-server security ${gameServerBlocking.length === 1 ? "policy" : "policies"}: ${gameServerBlocking.map((p) => p.title).join("; ")}. Nothing was changed.`,
+      { hint: gameServerBlocking.map((p) => p.message).join(" ") },
+    );
+  }
   const plan = planHost(
     run.facts,
     input.adjust === undefined ? desired : input.adjust(desired),
@@ -1306,6 +1332,11 @@ export async function applyOwnHostPlan(
   const app = input.plan.app.name;
   const shares = sharesOf(input.plan);
   const where = serverWords(input.plan);
+  const gameAgentNote = gameAgentApprovalNote(input.plan);
+  const intro = [
+    ...(shares === undefined ? [] : [sharedAccessWarning(shares.app)]),
+    ...(gameAgentNote === undefined ? [] : [gameAgentNote]),
+  ];
   // The scheduled drills delete their copy's data each run (and their removal a kept copy): the
   // plan is approved as a destroy, with the copy's name typed.
   const drills = plan.steps.some((step) => step.id === "drills" && step.state === "change");
@@ -1322,8 +1353,8 @@ export async function applyOwnHostPlan(
       (shares === undefined
         ? "Your server is already prepared; nothing on it changes."
         : `"${app}" is already set up on ${where}; nothing on it changes.`),
-    // Said in the approval of a second app: it shares the deploy user with the first app.
-    ...(shares === undefined ? {} : { intro: [sharedAccessWarning(shares.app)] }),
+    // Said in the approval of a second app (shared deploy user) or enabled game-server agent (ADR 0043 D1 & D7).
+    ...(intro.length === 0 ? {} : { intro }),
     command: input.command,
     phase: input.phase,
     ...(drills ? { allowDestroy: true, confirmPhrase: drillName(input.plan.app.name) } : {}),

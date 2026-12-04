@@ -150,6 +150,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   gitea: "Self-hosted Gitea",
   previews: "The preview recipe, its key and its cleanup",
   "canary-rollout": "Canary rollout (kamal-proxy traffic split)",
+  "game-agent": "Game-server action agent bounds manifest (/etc/opscrew/game-agent)",
 };
 
 const RUNTIME_FILES_TITLE = "OpsCrew's runtime files of the app";
@@ -909,6 +910,10 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "previews":
     case "canary-rollout":
       return [];
+    case "game-agent":
+      return [
+        "The root-owned game-server bounds manifest (/etc/opscrew/game-agent) is missing or its SHA-256 differs from opscrew/plan.yaml.",
+      ];
   }
 }
 

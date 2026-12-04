@@ -48,6 +48,7 @@ import {
   VpsProviderSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
+import { GameServerSchema, gameServerAgentOf } from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { checkHome } from "./home";
@@ -1173,6 +1174,57 @@ function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         );
       }
     }
+  }
+}
+
+/**
+ * Rules for the bounded game-server action agent (`plan.gameServer.agent`, ADR 0043, issue #162):
+ * runs only on a cloud server OpsCrew creates or a Linux server the user already owns (never on
+ * serverless, shared hosting, managed clouds, Portainer, localhost, or preview environments).
+ */
+function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const agent = gameServerAgentOf(plan);
+  if (agent === undefined) return;
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path: ["gameServer", ...path], message });
+  if (!onOneServer(plan.target.provider)) {
+    issue(
+      ["agent"],
+      `is supported only on a cloud server OpsCrew creates or your own Linux server (not "${plan.target.provider}"): the game-server action agent runs beside the game container in Docker Compose; set gameServer.agent.enabled to false, remove gameServer.agent, or choose a cloud VPS or own-server target`,
+    );
+    return;
+  }
+  if (plan.environment?.previews !== undefined) {
+    issue(
+      ["agent"],
+      "cannot be enabled in a preview environment: the game-server action agent runs on a persistent server; set gameServer.agent.enabled to false or remove gameServer.agent",
+    );
+  }
+  // N2: dedicated game servers are single stateful containers; rolling deploys create <project>-app-2
+  // and overlap writes to the live world folder. Mirror the SQLite recreate rule.
+  if (plan.deploy.strategy !== "recreate") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["deploy", "strategy"],
+      message:
+        'must be "recreate" when gameServer.agent.enabled is true: rolling deploys start a second copy (<project>-app-2) that overlaps writes to the world folder and breaks single-container targeting',
+    });
+  }
+  if (plan.scaling !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["scaling"],
+      message:
+        "cannot be used when gameServer.agent.enabled is true: a dedicated game server runs a single stateful container; remove scaling or disable gameServer.agent",
+    });
+  }
+  if ((plan.app.servers?.length ?? 0) > 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["app", "servers"],
+      message:
+        "cannot run extra copies of app when gameServer.agent.enabled is true: a dedicated game server runs a single stateful container; remove app.servers or disable gameServer.agent",
+    });
   }
 }
 
@@ -2753,6 +2805,8 @@ const DeployPlanFieldsSchema = z.strictObject({
   portainer: PortainerSchema.optional(),
   /** Self-hosted Gitea on the server; absent means off (feature 043 follow-up, issue #70). */
   gitea: GiteaSchema.optional(),
+  /** Bounded game-server action agent settings; absent means off (ADR 0043, issue #162). */
+  gameServer: GameServerSchema.optional(),
   /** The scheduled check and the Beszel and Grafana Cloud add-ons; absent (or a part absent) is off. */
   observability: ObservabilitySchema.optional(),
   /**
@@ -2976,6 +3030,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   }
   checkSubdomains(plan, ctx);
   checkGitea(plan, ctx);
+  checkGameServer(plan, ctx);
   checkObservability(plan, ctx);
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);

@@ -56,6 +56,7 @@ export const HOST_STEP_IDS = [
   "beszel",
   "alloy",
   "gitea",
+  "game-agent",
   "grant",
   "canary-rollout",
 ] as const;
@@ -313,7 +314,7 @@ export const DesiredRunnerHostSchema = z
 export type DesiredRunnerHost = z.infer<typeof DesiredRunnerHostSchema>;
 
 /** A SHA-256 in lower-case hex. */
-const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, {
+export const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, {
   message: "must be a SHA-256 in lower-case hex",
 });
 
@@ -584,6 +585,17 @@ export const DesiredHostSchema = z
      * there are removed.
      */
     drills: DesiredDrillsSchema.optional(),
+    /**
+     * Root-owned game-server action agent bounds manifest (`/etc/opscrew/game-agent/<app>/bounds.json`,
+     * ADR 0043 D1), bound into `hostPlanHash` so changing any bound requires a fresh approval.
+     */
+    gameAgent: z
+      .strictObject({
+        boundsJson: z.string().min(2),
+        boundsSha256: Sha256Schema,
+        allowedActions: z.array(z.string().min(1)).min(1),
+      })
+      .optional(),
     /** A server at home (see {@link HomeModeSchema}), kept in the app's record. */
     home: HomeModeSchema.optional(),
     /**

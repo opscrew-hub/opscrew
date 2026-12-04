@@ -21,6 +21,7 @@ import {
   type EdgeProxy,
   edgeMemoryMb,
   edgeProxy,
+  gameServerBoundsDisclosure,
   KAMAL_PROXY_MEMORY_MB,
   serviceSpec,
   webOnlyFromCloudflare,
@@ -37,6 +38,7 @@ import {
   type DesignOption,
   EnvironmentSchema,
   environmentsOf,
+  gameServerAgentOf,
   infraDirFor,
   isCloudProvider,
   isHostingTarget,
@@ -1743,6 +1745,11 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const checkLines = check.lines.map(say);
   for (const line of checkLines) reporter.info(line);
   for (const warning of check.warnings) warn(warning);
+  // Constitution v1.14.0 / ADR 0043 D7: surface who on the server can exceed game-agent bounds
+  // in the design summary whenever gameServer.agent is enabled.
+  const gameAgentLines =
+    gameServerAgentOf(plan) === undefined ? [] : [say(gameServerBoundsDisclosure(plan))];
+  for (const line of gameAgentLines) warn(line);
   const otherEnvironments = (await environmentsOf(paths.root, paths.app)).filter(
     (env) => env !== name,
   );
@@ -1781,6 +1788,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       ...supplyLines,
       ...additionLines,
       ...checkLines,
+      ...gameAgentLines,
     ],
   };
 }
@@ -2405,6 +2413,7 @@ function keepPlanSettings(
     // A move of the app's zone to another Cloudflare account goes on through a design.
     ...(previous.cloudflareMove === undefined ? {} : { cloudflareMove: previous.cloudflareMove }),
     ...(previous.portainer === undefined || serverless ? {} : { portainer: previous.portainer }),
+    ...(previous.gameServer === undefined || serverless ? {} : { gameServer: previous.gameServer }),
     // The scheduled check and the add-ons are the user's; localhost has no check.
     ...(previous.observability === undefined
       ? {}

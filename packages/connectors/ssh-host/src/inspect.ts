@@ -60,6 +60,7 @@ import {
   type WebFilterFacts,
 } from "./facts";
 import { foreignFirewalls } from "./firewall";
+import { GAME_AGENT_HOST_DIR } from "./game-agent";
 import { type GrantParams, GrantParamsSchema } from "./grant";
 import { NETWORK_DROP_IN, WIREGUARD_DIR } from "./network";
 import {
@@ -608,6 +609,27 @@ for f in "${DNS_UPDATER_CONFIG_DIR}"/*.json; do
 done`;
 
 /**
+ * Root-owned game-server bounds manifests (`/etc/opscrew/game-agent/<app>/bounds.json`): prints
+ * `<app> <sha256>` for each regular non-symlink `0:0:644` file so `planHost` settles to `in-place`
+ * when matching and plans removal when disabled (ADR 0043 D1, review-177 M1).
+ */
+export const GAME_AGENT_BOUNDS_SNIPPET = `${APP_NAME_FN}
+if [ -d "${GAME_AGENT_HOST_DIR}" ] && [ ! -L "${GAME_AGENT_HOST_DIR}" ]; then
+  for d in "${GAME_AGENT_HOST_DIR}"/*; do
+    app=\${d##*/}
+    app_name "$app" || continue
+    if [ -L "$d" ] || [ ! -d "$d" ]; then continue; fi
+    f="$d/bounds.json"
+    if [ -f "$f" ] && [ ! -L "$f" ]; then
+      owner=$(stat -c '%u:%g:%a' "$f" 2>/dev/null || echo '')
+      if [ "$owner" = "0:0:644" ]; then
+        echo "$app $(sha256sum "$f" | cut -d ' ' -f 1)"
+      fi
+    fi
+  done
+fi`;
+
+/**
  * The updater's shared files: the script's and the template units' mode, owner and SHA-256, the
  * config folder's mode and owner, and the script's version (its line 2). Never follows a link.
  */
@@ -740,6 +762,7 @@ docker_info && printf '%s\\n' "$docker_info_json" | sed -n 's/.*"FirewallBackend
   ["dns-updaters", DNS_UPDATERS_SNIPPET],
   ["dns-updater-files", DNS_UPDATER_FILES_SNIPPET],
   ["uptime-report", UPTIME_REPORT_SNIPPET],
+  ["game-agent-bounds", GAME_AGENT_BOUNDS_SNIPPET],
   ["tailscale", TAILSCALE_INSPECT_SNIPPET],
 ];
 
@@ -787,7 +810,7 @@ export function inspectRunnersScript(): string {
  * Docker reads them there).
  */
 export function networkInspectScript(options: { apps?: boolean } = {}): string {
-  const rootOnly = new Set(["apps", "uptime-report"]);
+  const rootOnly = new Set(["apps", "uptime-report", "game-agent-bounds"]);
   return sectionsScript("network.inspect", [
     ["network", NETWORK_SNIPPET],
     ...INSPECT_SECTIONS.filter(
@@ -1175,6 +1198,9 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
     dnsUpdaters: parseDnsUpdaters(text("dns-updaters")),
     dnsUpdaterFiles: parseDnsUpdaterFiles(text("dns-updater-files")),
     uptimeReport: parseUptimeReport(text("uptime-report")),
+    ...(Object.keys(parseGameAgentBounds(text("game-agent-bounds"))).length > 0
+      ? { gameAgentBounds: parseGameAgentBounds(text("game-agent-bounds")) }
+      : {}),
     ...(parseTailscaleInspect(text("tailscale")) !== undefined
       ? { tailscale: parseTailscaleInspect(text("tailscale")) }
       : {}),
@@ -1255,7 +1281,32 @@ export async function inspectHost(
   const ufwRules = parseUfwAdded(section(sections, "ufw-added").text);
   const apps = parseAppRecords(section(sections, "apps").text);
   const uptimeReport = parseUptimeReport(section(sections, "uptime-report").text);
-  return { ...facts, network, firewall: { ...facts.firewall, ufwRules }, apps, uptimeReport };
+  const gameAgentBounds = parseGameAgentBounds(section(sections, "game-agent-bounds").text);
+  return {
+    ...facts,
+    network,
+    firewall: { ...facts.firewall, ufwRules },
+    apps,
+    uptimeReport,
+    ...(Object.keys(gameAgentBounds).length > 0 ? { gameAgentBounds } : {}),
+  };
+}
+
+/** Parses `<app> <sha256>` lines from `GAME_AGENT_BOUNDS_SNIPPET`. */
+function parseGameAgentBounds(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of linesOf(text)) {
+    const [app, sha] = line.split(" ");
+    if (
+      app !== undefined &&
+      sha !== undefined &&
+      AppNameSchema.safeParse(app).success &&
+      /^[0-9a-f]{64}$/.test(sha)
+    ) {
+      out[app] = sha;
+    }
+  }
+  return out;
 }
 
 /**

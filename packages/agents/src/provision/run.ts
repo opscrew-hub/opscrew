@@ -198,6 +198,7 @@ import {
   syncEdgeOriginHeader,
 } from "./edge-origin-token";
 import { syncOriginMtls } from "./fastly-origin-mtls";
+import { applyCloudGameAgent, committedHasGameAgent } from "./game-agent";
 import {
   platformEnvironmentName,
   publishPlatformDeployment,
@@ -1322,6 +1323,12 @@ async function provisionFlow(
   // `mtls-client-cert` edges such as Fastly (ensured before step 3), plus the user's additions.
   const site = await recordedEdge(deps, persisted(plan));
   const lbContextStage = lbManaged ? lbStage : undefined;
+  // Capture once before step 4 rewrites compose.yaml so deleting the entire `gameServer` block
+  // (even across `--plan-only` followed by apply) still cleans up `game-agent.env` and host bounds.
+  const hadGameAgent =
+    plan.gameServer?.agent?.enabled !== true &&
+    (plan.gameServer?.agent?.enabled === false ||
+      (await committedHasGameAgent(deps.paths.root, plan, deps.runner)));
   const ctx = {
     ...(await deploymentRenderContext(deps, {
       plan,
@@ -1339,6 +1346,7 @@ async function provisionFlow(
       ...(keyLine !== undefined ? { checkKeyLine: keyLine } : {}),
       dashboardsOnNetwork: dashboardsOnNetwork(plan, ownRun?.facts),
       serverAgent: agent.serverAgent,
+      hadGameAgent,
       ...(lbContextStage !== undefined ? { loadBalancerStage: lbContextStage } : {}),
     })),
     ...(pinnedTarget !== undefined ? { pinnedTarget } : {}),
@@ -1995,6 +2003,19 @@ async function provisionFlow(
     if (host?.approval) {
       approvals.push(approvalEntry(host.approval));
       plan = record(host.applied);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
+    // 7b-2. Game-server standing approval bounds manifest (ADR 0043 D1): root-owned host plan.
+    const gameAgentHost = await applyCloudGameAgent(deps, {
+      plan,
+      services,
+      phase,
+      command,
+      hadGameAgent,
+    });
+    if (gameAgentHost?.approval) {
+      approvals.push(approvalEntry(gameAgentHost.approval));
+      plan = record(gameAgentHost.applied || host?.applied === true);
       await writePlanIfChanged(deps, persisted(plan));
     }
   }

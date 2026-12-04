@@ -150,6 +150,16 @@ export {
   type UptimeReportFacts,
 } from "./facts";
 export {
+  buildGameAgentStep,
+  type DesiredGameAgentInput,
+  GAME_AGENT_HOST_DIR,
+  gameAgentHostBoundsPath,
+  gameAgentStepScripts,
+  type PlanGameAgentOptions,
+  planGameAgent,
+  readGameAgentBoundsSha256,
+} from "./game-agent";
+export {
   GITEA_HOST_PROJECT,
   GITEA_PROXY_PARAM_PREFIX,
   type GiteaDisablePlanInput,

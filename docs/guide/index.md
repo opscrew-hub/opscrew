@@ -89,6 +89,7 @@ catalogue. Its schema is
 
 - [Your app's logs and resource figures](logs-and-status.md)
 - [OpsCrew's agent on the server: live logs for the dashboard](server-agent.md)
+- [Game-server action agent: bounded day-to-day actions](game-server-agent.md)
 - [Advice on size, cost and upkeep](advise.md)
 - [Alerts: the scheduled check](alerts.md)
 - [When a deploy fails, and how to recover](when-a-deploy-fails.md)

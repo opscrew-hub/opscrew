@@ -30,6 +30,7 @@ export {
   resolveEnvironmentPaths,
 } from "./environments";
 export * from "./facts";
+export * from "./game-server";
 export * from "./gcp";
 export {
   GITEA_DEFAULT_SSH_PORT,

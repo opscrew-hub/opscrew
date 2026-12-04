@@ -1,0 +1,407 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: testing Docker Compose interpolation payload rejection.
+import { type DeployPlan, DeployPlanSchema, GAME_SERVER_ACTIONS } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { blockingPolicyFailures, evaluateGameServerPolicies, evaluatePlanPolicies } from "./index";
+
+function validDeployPlan(gameServer?: unknown): DeployPlan {
+  return DeployPlanSchema.parse({
+    schemaVersion: 1,
+    createdAt: "2026-10-11T12:00:00.000Z",
+    updatedAt: "2026-10-11T12:00:00.000Z",
+    app: { name: "mc-server", port: 8080, healthPath: "/health", env: [] },
+    target: {
+      provider: "hetzner",
+      mode: "vps-compose",
+      location: "nbg1",
+      serverType: "cx23",
+      backups: true,
+    },
+    deploy: { strategy: "recreate" },
+    services: [],
+    externalServices: [],
+    cost: {
+      monthly: { amount: 7.09, currency: "EUR" },
+      breakdown: [{ item: "server", monthly: { amount: 7.09, currency: "EUR" } }],
+      pricesIncludeVat: false,
+      source: "static",
+      asOf: "2026-06-15T00:00:00.000Z",
+    },
+    codeChanges: [],
+    infra: {},
+    dns: { provider: "none", proxied: false },
+    cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
+    security: {},
+    ...(gameServer === undefined ? {} : { gameServer }),
+  });
+}
+
+/** Builds a raw plan bypassing DeployPlanSchema so SecOps defense-in-depth is tested directly. */
+function rawPlanWithAgent(
+  agentOverrides: Record<string, unknown>,
+  planOverrides: Record<string, unknown> = {},
+): DeployPlan {
+  const base = validDeployPlan();
+  return {
+    ...base,
+    ...planOverrides,
+    gameServer: {
+      agent: {
+        enabled: true,
+        dataDir: "data",
+        worldDir: "world",
+        allowedActions: [
+          "start",
+          "stop",
+          "restart",
+          "status",
+          "config-edit",
+          "game-update",
+          "world-backup",
+        ],
+        writableConfigs: [
+          { path: "server.properties", allowedKeys: ["motd", "difficulty", "max-players"] },
+        ],
+        updateLimits: { requireBackupFirst: true, minIntervalSeconds: 300, minFreeDiskMb: 1024 },
+        backupLimits: { dir: "backups/worlds", maxCount: 10, minFreeDiskMb: 1024 },
+        ...agentOverrides,
+      },
+    },
+  } as unknown as DeployPlan;
+}
+
+describe("evaluateGameServerPolicies (ADR 0043 D6 & D7)", () => {
+  it("returns no results when gameServer.agent is absent or disabled", () => {
+    expect(evaluateGameServerPolicies(validDeployPlan())).toEqual([]);
+    expect(
+      evaluateGameServerPolicies(
+        validDeployPlan({ agent: { enabled: false, allowedActions: ["status"] } }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("passes all rules and emits the ADR 0043 D7 disclosure for a valid gameServer.agent plan", () => {
+    const plan = validDeployPlan({
+      agent: {
+        enabled: true,
+        worldDir: "world",
+        allowedActions: [...GAME_SERVER_ACTIONS],
+        writableConfigs: [
+          { path: "server.properties", allowedKeys: ["motd", "difficulty", "max-players", "pvp"] },
+        ],
+        updateLimits: { requireBackupFirst: true, minIntervalSeconds: 300, minFreeDiskMb: 1024 },
+        backupLimits: { dir: "backups/worlds", maxCount: 10, minFreeDiskMb: 1024 },
+      },
+    });
+
+    const results = evaluateGameServerPolicies(plan);
+    expect(blockingPolicyFailures(results)).toEqual([]);
+    expect(results.every((r) => r.passed)).toBe(true);
+
+    const disclosure = results.find((r) => r.policyId === "game-server-bounds-disclosure");
+    expect(disclosure).toBeDefined();
+    expect(disclosure?.severity).toBe("info");
+    expect(disclosure?.passed).toBe(true);
+    expect(disclosure?.message).toMatch(/\broot\b/i);
+    expect(disclosure?.message).toMatch(/deploy user/i);
+    expect(disclosure?.message).toMatch(/deploy runner/i);
+    expect(disclosure?.message).toMatch(/`docker` group/i);
+  });
+
+  it("is registered in evaluatePlanPolicies and produces zero extra results for non-game plans", () => {
+    const nonGame = validDeployPlan();
+    const nonGameResults = evaluatePlanPolicies({}, nonGame);
+    expect(nonGameResults.filter((r) => r.policyId.startsWith("game-server-"))).toEqual([]);
+
+    const game = validDeployPlan({
+      agent: {
+        enabled: true,
+        allowedActions: ["status", "restart"],
+      },
+    });
+    const gameResults = evaluatePlanPolicies({}, game);
+    expect(gameResults.some((r) => r.policyId === "game-server-bounds-disclosure")).toBe(true);
+    expect(blockingPolicyFailures(gameResults)).toEqual([]);
+  });
+
+  it.each([
+    "${U:-..}/${U:-.env}",
+    "config:ro",
+    "config,type=bind",
+    "/etc/passwd",
+    "/srv/apps/mc/server.properties",
+    "../app.env",
+    "config/../../.env",
+    "config\\server.properties",
+    ".",
+    "./server.properties",
+    ".env",
+    "sub/.env",
+    ".env.production",
+    "app.env",
+    "agent.env",
+    "tls/cert.pem",
+    "server.key",
+    "keystore.p12",
+    "bundle.pfx",
+    "trust.jks",
+    "secrets.yaml",
+    "config/secrets.json",
+    "secrets/db.toml",
+    "config/secrets/foo.toml",
+    "opscrew/plan.yaml",
+    ".ssh/id_ed25519",
+    "id_rsa",
+    "keys/id_ed25519",
+    "authorized_keys",
+    ".netrc",
+    ".git/config",
+  ])("blocks unsafe writable config path %j even when bypassing schema validation", (badPath) => {
+    const raw = rawPlanWithAgent({
+      writableConfigs: [{ path: badPath, allowedKeys: ["motd"] }],
+    });
+    const results = evaluatePlanPolicies({}, raw);
+    const rule = results.find((r) => r.policyId === "game-server-writable-config-paths-safe");
+    expect(rule?.passed, badPath).toBe(false);
+    expect(rule?.severity, badPath).toBe("critical");
+    expect(blockingPolicyFailures(results).some((r) => r.policyId === rule?.policyId)).toBe(true);
+  });
+
+  it("blocks unsafe or overlapping backupLimits.dir paths even when bypassing schema validation", () => {
+    const traversal = rawPlanWithAgent({
+      backupLimits: { dir: "../escape", maxCount: 5, minFreeDiskMb: 512 },
+    });
+    expect(
+      evaluateGameServerPolicies(traversal).find(
+        (r) => r.policyId === "game-server-writable-config-paths-safe",
+      )?.passed,
+    ).toBe(false);
+
+    // backupLimits.dir overlapping worldDir (equal, ancestor, descendant)
+    for (const dir of ["world", "world/backups"]) {
+      const overlapWorld = rawPlanWithAgent({
+        worldDir: "world",
+        backupLimits: { dir, maxCount: 5, minFreeDiskMb: 512 },
+      });
+      const rule = evaluateGameServerPolicies(overlapWorld).find(
+        (r) => r.policyId === "game-server-writable-config-paths-safe",
+      );
+      expect(rule?.passed, dir).toBe(false);
+      expect(rule?.severity, dir).toBe("critical");
+    }
+
+    // backupLimits.dir overlapping writableConfigs path
+    const overlapConfig = rawPlanWithAgent({
+      writableConfigs: [{ path: "config/server.properties", allowedKeys: ["motd"] }],
+      backupLimits: { dir: "config", maxCount: 5, minFreeDiskMb: 512 },
+    });
+    expect(
+      evaluateGameServerPolicies(overlapConfig).find(
+        (r) => r.policyId === "game-server-writable-config-paths-safe",
+      )?.passed,
+    ).toBe(false);
+  });
+
+  it.each([
+    "PASSWORD",
+    "PASS",
+    "PW",
+    "PWD",
+    "SECRET",
+    "TOKEN",
+    "KEY",
+    "AUTH",
+    "CREDENTIAL",
+    "PRIVATE",
+    "SALT",
+    "WEBHOOK",
+    "DSN",
+    "COOKIE",
+    "SESSION",
+    "CERT",
+    "RCON_PASSWORD",
+    "ADMIN_PASSWORD",
+    "API_KEY",
+    "serverpass",
+    "joinpass",
+    "adminpw",
+    "rconPassword",
+    "admin-pass",
+    "auth_token",
+    "private_key",
+    "db_credentials",
+  ])(
+    "blocks secret-named writable config key %j even when bypassing schema validation",
+    (badKey) => {
+      const raw = rawPlanWithAgent({
+        writableConfigs: [{ path: "server.properties", allowedKeys: ["motd", badKey] }],
+      });
+      const results = evaluatePlanPolicies({}, raw);
+      const rule = results.find(
+        (r) => r.policyId === "game-server-writable-config-keys-non-secret",
+      );
+      expect(rule?.passed, badKey).toBe(false);
+      expect(rule?.severity, badKey).toBe("critical");
+      expect(rule?.message, badKey).toContain(badKey);
+      expect(blockingPolicyFailures(results).some((r) => r.policyId === rule?.policyId)).toBe(true);
+    },
+  );
+
+  it("blocks game-update or world-backup without requireBackupFirst === true, backupLimits, or worldDir", () => {
+    const missingFlag = rawPlanWithAgent({
+      updateLimits: { requireBackupFirst: false, minIntervalSeconds: 300, minFreeDiskMb: 1024 },
+    });
+    const r1 = evaluateGameServerPolicies(missingFlag);
+    expect(r1.find((r) => r.policyId === "game-server-update-requires-backup")?.passed).toBe(false);
+    expect(blockingPolicyFailures(r1).length).toBeGreaterThan(0);
+
+    const missingUpdateLimits = rawPlanWithAgent({ updateLimits: undefined });
+    expect(
+      evaluateGameServerPolicies(missingUpdateLimits).find(
+        (r) => r.policyId === "game-server-update-requires-backup",
+      )?.passed,
+    ).toBe(false);
+
+    const missingBackupLimits = rawPlanWithAgent({ backupLimits: undefined });
+    expect(
+      evaluateGameServerPolicies(missingBackupLimits).find(
+        (r) => r.policyId === "game-server-update-requires-backup",
+      )?.passed,
+    ).toBe(false);
+
+    const missingWorldDir = rawPlanWithAgent({ worldDir: undefined });
+    expect(
+      evaluateGameServerPolicies(missingWorldDir).find(
+        (r) => r.policyId === "game-server-update-requires-backup",
+      )?.passed,
+    ).toBe(false);
+  });
+
+  it("blocks config-edit with empty writableConfigs, empty allowedKeys, or empty allowedActions", () => {
+    const emptyConfigs = rawPlanWithAgent({
+      allowedActions: ["status", "config-edit"],
+      writableConfigs: [],
+    });
+    const r1 = evaluateGameServerPolicies(emptyConfigs);
+    expect(r1.find((r) => r.policyId === "game-server-config-edit-bounds")?.passed).toBe(false);
+    expect(blockingPolicyFailures(r1).length).toBeGreaterThan(0);
+
+    const emptyKeys = rawPlanWithAgent({
+      allowedActions: ["config-edit"],
+      writableConfigs: [{ path: "server.properties", allowedKeys: [] }],
+    });
+    expect(
+      evaluateGameServerPolicies(emptyKeys).find(
+        (r) => r.policyId === "game-server-config-edit-bounds",
+      )?.passed,
+    ).toBe(false);
+
+    const emptyActions = rawPlanWithAgent({ allowedActions: [] });
+    const r3 = evaluateGameServerPolicies(emptyActions);
+    expect(r3.find((r) => r.policyId === "game-server-allowed-actions-non-empty")?.passed).toBe(
+      false,
+    );
+    expect(blockingPolicyFailures(r3).length).toBeGreaterThan(0);
+
+    const unknownAction = rawPlanWithAgent({ allowedActions: ["status", "wipe-world"] });
+    expect(
+      evaluateGameServerPolicies(unknownAction).find(
+        (r) => r.policyId === "game-server-allowed-actions-non-empty",
+      )?.passed,
+    ).toBe(false);
+  });
+
+  it("blocks raw gameServer.agent plans on unsupported targets via evaluatePlanPolicies", () => {
+    const rawAws = rawPlanWithAgent(
+      {},
+      {
+        target: {
+          provider: "aws",
+          mode: "aws-managed",
+          region: "us-east-1",
+          guardrails: {
+            privateDatabase: true,
+            encryptionAtRest: true,
+            automatedBackups: true,
+            s3BlockPublicAccess: true,
+            leastPrivilegeIam: true,
+            logRetention: true,
+            noPrivateCa: true,
+          },
+          observability: { logsRetentionDays: 30, alarms: true },
+          components: {
+            compute: {
+              service: "lightsail-containers",
+              why: "Flat-rate container.",
+              alternatives: [],
+              monthlyCostUsd: 7,
+              config: { power: "nano", scale: 1 },
+            },
+            network: {
+              service: "vpc-public-strict-sg",
+              why: "No NAT Gateway.",
+              alternatives: [],
+              monthlyCostUsd: 0,
+              config: { natGateway: false },
+            },
+          },
+        },
+      },
+    );
+    const awsResults = evaluatePlanPolicies({}, rawAws);
+    const awsRule = awsResults.find((r) => r.policyId === "game-server-supported-target");
+    expect(awsRule?.passed).toBe(false);
+    expect(awsRule?.severity).toBe("critical");
+
+    const rawPortainer = rawPlanWithAgent(
+      {},
+      { target: { provider: "portainer", mode: "portainer-stack" } },
+    );
+    const portainerResults = evaluatePlanPolicies({}, rawPortainer);
+    const portainerRule = portainerResults.find(
+      (r) => r.policyId === "game-server-supported-target",
+    );
+    expect(portainerRule?.passed).toBe(false);
+    expect(portainerRule?.severity).toBe("critical");
+  });
+
+  it("blocks rolling deploy, scaling, extra copies (N2), reserved dataDir (N3), and structured config extensions (S5)", () => {
+    const rolling = rawPlanWithAgent({}, { deploy: { strategy: "rolling", drainSeconds: 30 } });
+    expect(
+      evaluateGameServerPolicies(rolling).find(
+        (r) => r.policyId === "game-server-single-recreate-container",
+      )?.passed,
+    ).toBe(false);
+
+    const scaled = rawPlanWithAgent(
+      {},
+      { scaling: { loadBalancer: { kind: "edge", policy: "round_robin" } } },
+    );
+    expect(
+      evaluateGameServerPolicies(scaled).find(
+        (r) => r.policyId === "game-server-single-recreate-container",
+      )?.passed,
+    ).toBe(false);
+
+    for (const badDataDir of ["game-agent", "agent", "edge", "services", "game-backups"]) {
+      const raw = rawPlanWithAgent({ dataDir: badDataDir });
+      expect(
+        evaluateGameServerPolicies(raw).find(
+          (r) => r.policyId === "game-server-writable-config-paths-safe",
+        )?.passed,
+        badDataDir,
+      ).toBe(false);
+    }
+
+    for (const badCfg of ["config.json", "settings.yaml", "world.toml"]) {
+      const raw = rawPlanWithAgent({
+        writableConfigs: [{ path: badCfg, allowedKeys: ["motd"] }],
+      });
+      expect(
+        evaluateGameServerPolicies(raw).find(
+          (r) => r.policyId === "game-server-writable-config-paths-safe",
+        )?.passed,
+        badCfg,
+      ).toBe(false);
+    }
+  });
+});

@@ -155,6 +155,13 @@ export interface RenderContext {
    */
   serverAgent?: "on" | "removed" | undefined;
   /**
+   * Game-server action agent (ADR 0043): `removed` when the environment had `gameServer.agent`
+   * enabled before and later removed the entire `gameServer` block from `plan.yaml`, so the next
+   * deploy stops and removes the agent containers and `game-agent.env` cleanly; absent keeps
+   * non-game-server snapshots byte-identical.
+   */
+  gameAgent?: "removed" | undefined;
+  /**
    * Ordered, reversible cutover stage for managed provider load balancers (`scaling.loadBalancer.kind`
    * `"provider"`, Feature 058, Constitution I):
    * - `"prepare"` (default when no LB is recorded as active yet): create the load balancer and
