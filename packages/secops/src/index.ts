@@ -57,6 +57,7 @@ export {
   type ExistingOwnFirewallServer,
   evaluateAwsPlanPolicies,
   evaluateAzurePlanPolicies,
+  evaluateGameServerPolicies,
   evaluateGcpPlanPolicies,
   evaluateGiteaPolicies,
   evaluatePlanPolicies,

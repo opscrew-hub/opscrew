@@ -887,6 +887,10 @@
       "description": "Set by design, not declared.",
       "not": {}
     },
+    "gameServer": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
     "observability": {
       "description": "Set by design, not declared.",
       "not": {}

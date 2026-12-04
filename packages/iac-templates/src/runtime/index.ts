@@ -7,6 +7,7 @@ import {
   activeEdgeProvider,
   canaryEnabled,
   type DeployPlan,
+  gameServerAgentOf,
   isServerlessTarget,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
@@ -64,6 +65,7 @@ import {
   SERVER_CRONTAB,
   STACK_CRONTAB,
 } from "./components";
+import { checkGameServerAgent, gameAgentServices, renderGameAgentFiles } from "./game-agent";
 import { appHealthcheck } from "./healthcheck";
 import { publishablePrivateAddress } from "./network";
 
@@ -324,6 +326,13 @@ export function renderCompose(
     Object.assign(networks, agent.networks);
     Object.assign(volumes, agent.volumes);
   }
+  if (gameServerAgentOf(plan) !== undefined) {
+    checkGameServerAgent(plan);
+    const gameAgent = gameAgentServices(plan, o.opscrewVersion);
+    Object.assign(services, gameAgent.services);
+    Object.assign(networks, gameAgent.networks);
+    Object.assign(volumes, gameAgent.volumes);
+  }
   const document = {
     name: local ? localComposeProject(plan) : plan.app.name,
     services,
@@ -468,6 +477,7 @@ export function renderRuntimeFiles(
       : []),
     renderEdgeCompose(plan, ctx.edgeRanges ?? ctx.cloudflareRanges),
     ...(ctx.serverAgent === "on" ? agentFiles(plan) : []),
+    ...(gameServerAgentOf(plan) !== undefined ? renderGameAgentFiles(plan) : []),
   ];
 }
 

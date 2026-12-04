@@ -1,0 +1,225 @@
+import type { PolicyResult, Severity } from "@opscrew/contracts";
+import {
+  type DeployPlan,
+  GAME_SERVER_ACTIONS,
+  gameServerPathIssue,
+  isSecretGameConfigKey,
+  onOneServer,
+} from "@opscrew/plan-schema";
+
+const KNOWN_ACTIONS = new Set<string>(GAME_SERVER_ACTIONS);
+
+function policy(
+  policyId: string,
+  title: string,
+  severity: Severity,
+  passed: boolean,
+  message: string,
+): PolicyResult {
+  return { policyId, title, severity, passed, message, resource: "gameServer.agent" };
+}
+
+/**
+ * Deterministic SecOps policy checks for the bounded game-server action agent (`plan.gameServer.agent`,
+ * ADR 0043 D6 & D7, issue #162).
+ *
+ * Evaluates raw fields defensively so these rules still block unsafe bounds even when a caller
+ * bypasses `@opscrew/plan-schema` validation. Returns `[]` when `gameServer.agent` is absent or
+ * disabled.
+ */
+export function evaluateGameServerPolicies(
+  deployPlan: Pick<DeployPlan, "app" | "environment" | "target" | "gameServer">,
+): PolicyResult[] {
+  const rawAgent = deployPlan.gameServer?.agent as unknown;
+  if (rawAgent === undefined || rawAgent === null || typeof rawAgent !== "object") return [];
+  const agent = rawAgent as Record<string, unknown>;
+  if (agent.enabled !== true) return [];
+
+  const results: PolicyResult[] = [];
+  const appName = deployPlan.app?.name ?? "app";
+  const envName = deployPlan.environment?.name ?? "prod";
+
+  // 0. Target eligibility (defense-in-depth when bypassing schema)
+  const provider = deployPlan.target?.provider ?? "unknown";
+  const isPreview = deployPlan.environment?.previews !== undefined;
+  const targetSupported = onOneServer(provider) && !isPreview;
+  results.push(
+    policy(
+      "game-server-supported-target",
+      "Game-server action agent targets a persistent server",
+      "critical",
+      targetSupported,
+      targetSupported
+        ? `The game-server action agent targets ${provider} (${appName} / ${envName}), where Docker Compose and hash-approved host plans apply.`
+        : `The game-server action agent cannot run on ${provider}${isPreview ? " (preview environment)" : ""}; restrict it to a persistent cloud VPS or own Linux server.`,
+    ),
+  );
+
+  // 1. allowedActions must be a non-empty list of recognised ADR 0043 actions
+  const rawActions = agent.allowedActions;
+  const actions: string[] = Array.isArray(rawActions)
+    ? rawActions.filter((item): item is string => typeof item === "string")
+    : [];
+  const unknownActions = actions.filter((action) => !KNOWN_ACTIONS.has(action));
+  const actionsValid =
+    Array.isArray(rawActions) &&
+    actions.length > 0 &&
+    actions.length === rawActions.length &&
+    unknownActions.length === 0;
+  results.push(
+    policy(
+      "game-server-allowed-actions-non-empty",
+      "Game-server agent declares a non-empty list of valid allowedActions",
+      "critical",
+      actionsValid,
+      actionsValid
+        ? `Game-server standing approval permits only: ${actions.join(", ")}.`
+        : unknownActions.length > 0
+          ? `gameServer.agent.allowedActions contains unsupported action(s): ${unknownActions.join(", ")}.`
+          : "gameServer.agent.allowedActions must be a non-empty list of approved ADR 0043 actions.",
+    ),
+  );
+
+  const actionSet = new Set(actions);
+  const rawWritableConfigs = agent.writableConfigs;
+  const writableConfigs: Array<Record<string, unknown>> = Array.isArray(rawWritableConfigs)
+    ? rawWritableConfigs.filter(
+        (entry): entry is Record<string, unknown> => entry !== null && typeof entry === "object",
+      )
+    : [];
+
+  // 2. config-edit requires non-empty writableConfigs with non-empty allowedKeys
+  const configEditEnabled = actionSet.has("config-edit");
+  const entriesMissingKeys = writableConfigs.filter(
+    (entry) =>
+      !Array.isArray(entry.allowedKeys) ||
+      entry.allowedKeys.filter((k) => typeof k === "string" && k.trim().length > 0).length === 0,
+  );
+  const configEditBoundsOk =
+    !configEditEnabled || (writableConfigs.length > 0 && entriesMissingKeys.length === 0);
+  results.push(
+    policy(
+      "game-server-config-edit-bounds",
+      "Game-server config-edit names explicit writableConfigs and allowedKeys",
+      "critical",
+      configEditBoundsOk,
+      !configEditEnabled
+        ? "config-edit is not in allowedActions, so no game config files are writable by the agent."
+        : configEditBoundsOk
+          ? `config-edit is scoped to ${writableConfigs.length} explicit config file(s) with allowlisted keys.`
+          : writableConfigs.length === 0
+            ? 'config-edit is in allowedActions, but gameServer.agent.writableConfigs is empty; name specific relative config files and non-secret keys, or remove "config-edit".'
+            : "Every entry in gameServer.agent.writableConfigs must specify a non-empty allowedKeys list.",
+    ),
+  );
+
+  // 3. Writable config paths (and backup dir) must be safe relative paths, never env/key/secrets/opscrew
+  const pathViolations: string[] = [];
+  for (const [index, entry] of writableConfigs.entries()) {
+    const rawPath = entry.path;
+    if (typeof rawPath !== "string") {
+      pathViolations.push(`writableConfigs[${index}].path is missing or not a string`);
+      continue;
+    }
+    const issue = gameServerPathIssue(rawPath);
+    if (issue !== undefined) {
+      pathViolations.push(`"${rawPath}" (${issue})`);
+    }
+  }
+  const rawBackupLimits = agent.backupLimits;
+  const backupLimits =
+    rawBackupLimits !== null && typeof rawBackupLimits === "object"
+      ? (rawBackupLimits as Record<string, unknown>)
+      : undefined;
+  if (backupLimits !== undefined) {
+    const rawDir = backupLimits.dir;
+    if (typeof rawDir !== "string") {
+      pathViolations.push("backupLimits.dir is missing or not a string");
+    } else {
+      const dirIssue = gameServerPathIssue(rawDir);
+      if (dirIssue !== undefined) {
+        pathViolations.push(`backupLimits.dir "${rawDir}" (${dirIssue})`);
+      }
+    }
+  }
+  results.push(
+    policy(
+      "game-server-writable-config-paths-safe",
+      "Game-server writable paths are safe relative paths with no env, key, or opscrew targets",
+      "critical",
+      pathViolations.length === 0,
+      pathViolations.length === 0
+        ? "All game-server writable config and backup paths are safe relative paths under the game data root."
+        : `Blocked unsafe game-server path(s): ${pathViolations.join("; ")}.`,
+    ),
+  );
+
+  // 4. Allowlisted config keys must never match secret-shaped names (ADR 0043 D6)
+  const secretKeyViolations: string[] = [];
+  for (const entry of writableConfigs) {
+    if (!Array.isArray(entry.allowedKeys)) continue;
+    const entryPath = typeof entry.path === "string" ? entry.path : "<unknown>";
+    for (const rawKey of entry.allowedKeys) {
+      if (typeof rawKey !== "string" || rawKey.trim().length === 0) {
+        secretKeyViolations.push(`${entryPath}: <invalid key>`);
+        continue;
+      }
+      if (isSecretGameConfigKey(rawKey)) {
+        secretKeyViolations.push(`${entryPath}: ${rawKey}`);
+      }
+    }
+  }
+  results.push(
+    policy(
+      "game-server-writable-config-keys-non-secret",
+      "Game-server writable config keys exclude secret-shaped names",
+      "critical",
+      secretKeyViolations.length === 0,
+      secretKeyViolations.length === 0
+        ? "No secret-shaped configuration keys are allowlisted for the game-server action agent."
+        : `Blocked secret-shaped writable config key(s) (${secretKeyViolations.join(", ")}); secrets stay outside standing approval (ADR 0043 D6).`,
+    ),
+  );
+
+  // 5. game-update requires updateLimits.requireBackupFirst === true and backupLimits
+  const gameUpdateEnabled = actionSet.has("game-update");
+  const rawUpdateLimits = agent.updateLimits;
+  const updateLimits =
+    rawUpdateLimits !== null && typeof rawUpdateLimits === "object"
+      ? (rawUpdateLimits as Record<string, unknown>)
+      : undefined;
+  const hasRequireBackupFirst = updateLimits?.requireBackupFirst === true;
+  const hasBackupDir =
+    backupLimits !== undefined &&
+    typeof backupLimits.dir === "string" &&
+    gameServerPathIssue(backupLimits.dir) === undefined;
+  const updateSafe = !gameUpdateEnabled || (hasRequireBackupFirst && hasBackupDir);
+  results.push(
+    policy(
+      "game-server-update-requires-backup",
+      "Game-server updates require a world backup first",
+      "critical",
+      updateSafe,
+      !gameUpdateEnabled
+        ? "game-update is not in allowedActions."
+        : updateSafe
+          ? "game-update enforces requireBackupFirst: true with a validated world backup folder (ADR 0043 D3)."
+          : !hasRequireBackupFirst
+            ? "game-update is in allowedActions without updateLimits.requireBackupFirst: true; every game update must take a world backup first and abort if the backup fails (ADR 0043 D3)."
+            : "game-update is in allowedActions without a valid backupLimits.dir; configure backupLimits so updates can take a pre-update world backup.",
+    ),
+  );
+
+  // 6. Explicit ADR 0043 D7 / Constitution I disclosure naming who on the server can exceed bounds
+  results.push(
+    policy(
+      "game-server-bounds-disclosure",
+      "Disclosure: who on the server can exceed game-server agent bounds (ADR 0043 D7)",
+      "info",
+      true,
+      `The game-server action agent's bearer token is scoped to ${appName} (${envName}) and enforces game-agent.bounds.json on the target. However, anything with root on the server, access to the deploy user, or access to the Docker daemon (including a self-hosted deploy runner running repository code in the \`docker\` group on that server) can alter the bounds manifest or the game container directly and exceed these bounds.`,
+    ),
+  );
+
+  return results;
+}

@@ -3556,6 +3556,108 @@
       "required": ["version", "hostname", "adminEmail"],
       "additionalProperties": false
     },
+    "gameServer": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "allowedActions": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "stop",
+                  "restart",
+                  "status",
+                  "console-stream",
+                  "console-command",
+                  "config-edit",
+                  "game-update",
+                  "world-backup"
+                ]
+              }
+            },
+            "writableConfigs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "allowedKeys": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^\\S(?:[^\\r\\n\\0]*\\S)?$"
+                    }
+                  }
+                },
+                "required": ["path", "allowedKeys"],
+                "additionalProperties": false
+              }
+            },
+            "updateLimits": {
+              "type": "object",
+              "properties": {
+                "requireBackupFirst": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "minIntervalSeconds": {
+                  "default": 300,
+                  "type": "integer",
+                  "minimum": 60,
+                  "maximum": 9007199254740991
+                },
+                "minFreeDiskMb": {
+                  "default": 1024,
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": ["requireBackupFirst"],
+              "additionalProperties": false
+            },
+            "backupLimits": {
+              "type": "object",
+              "properties": {
+                "dir": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "maxCount": {
+                  "default": 10,
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                "minFreeDiskMb": {
+                  "default": 1024,
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": ["dir"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["enabled", "allowedActions"],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "observability": {
       "type": "object",
       "properties": {

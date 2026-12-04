@@ -48,6 +48,7 @@ import {
   VpsProviderSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
+import { GameServerSchema } from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { checkHome } from "./home";
@@ -1114,6 +1115,31 @@ function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         );
       }
     }
+  }
+}
+
+/**
+ * Rules for the bounded game-server action agent (`plan.gameServer.agent`, ADR 0043, issue #162):
+ * runs only on a cloud server OpsCrew creates or a Linux server the user already owns (never on
+ * serverless, shared hosting, managed clouds, Portainer, localhost, or preview environments).
+ */
+function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const agent = plan.gameServer?.agent;
+  if (agent === undefined) return;
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path: ["gameServer", ...path], message });
+  if (!onOneServer(plan.target.provider)) {
+    issue(
+      ["agent"],
+      `is supported only on a cloud server OpsCrew creates or your own Linux server (not "${plan.target.provider}"): the game-server action agent runs beside the game container in Docker Compose; remove gameServer.agent or choose a cloud VPS or own-server target`,
+    );
+    return;
+  }
+  if (plan.environment?.previews !== undefined) {
+    issue(
+      ["agent"],
+      "cannot be used in a preview environment: the game-server action agent runs on a persistent server; remove gameServer.agent",
+    );
   }
 }
 
@@ -2670,6 +2696,8 @@ const DeployPlanFieldsSchema = z.strictObject({
   portainer: PortainerSchema.optional(),
   /** Self-hosted Gitea on the server; absent means off (feature 043 follow-up, issue #70). */
   gitea: GiteaSchema.optional(),
+  /** Bounded game-server action agent settings; absent means off (ADR 0043, issue #162). */
+  gameServer: GameServerSchema.optional(),
   /** The scheduled check and the Beszel and Grafana Cloud add-ons; absent (or a part absent) is off. */
   observability: ObservabilitySchema.optional(),
   /**
@@ -2867,6 +2895,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   }
   checkSubdomains(plan, ctx);
   checkGitea(plan, ctx);
+  checkGameServer(plan, ctx);
   checkObservability(plan, ctx);
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);

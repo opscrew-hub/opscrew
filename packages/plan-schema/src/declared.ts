@@ -302,6 +302,7 @@ export const DeclaredAppSchema = z.strictObject({
     "supplyChain",
     "portainer",
     "gitea",
+    "gameServer",
     "observability",
     "credentials",
     "approvals",

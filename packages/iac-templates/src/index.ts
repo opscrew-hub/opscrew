@@ -97,6 +97,26 @@ export {
   AGENT_SERVICE,
   agentUnavailable,
 } from "./runtime/agent";
+export {
+  buildGameAgentBounds,
+  checkGameServerAgent,
+  GAME_AGENT_AUDIT_LOG_FILE,
+  GAME_AGENT_BOUNDS_FILE,
+  GAME_AGENT_CONTAINER_AUDIT_LOG_PATH,
+  GAME_AGENT_CONTAINER_BOUNDS_PATH,
+  GAME_AGENT_ENV_FILE,
+  GAME_AGENT_MEMORY_MB,
+  GAME_AGENT_NETWORK,
+  GAME_AGENT_PROXY_MEMORY_MB,
+  GAME_AGENT_PROXY_SERVICE,
+  GAME_AGENT_SERVICE,
+  type GameAgentBoundsManifest,
+  gameAgentAuditLogPath,
+  gameAgentServices,
+  gameServerBoundsDisclosure,
+  renderGameAgentBounds,
+  renderGameAgentFiles,
+} from "./runtime/game-agent";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./tunnel";
