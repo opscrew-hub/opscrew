@@ -10,7 +10,6 @@ import {
   checkEcsAutoscaleBudget,
   ecsAutoscaleConfig,
   ecsAutoscaleInitialDesiredCount,
-  ecsAutoscaleSummary,
 } from "./ecs-autoscale";
 import { checkEcsEc2Fit } from "./ecs-task";
 import {
@@ -231,9 +230,6 @@ export function applyAwsOverrides(
     cfg.scaleOutCooldownSeconds = autoscale.scaleOutCooldownSeconds;
     cfg.scaleInCooldownSeconds = autoscale.scaleInCooldownSeconds;
     cfg.allowScaleInRemoval = autoscale.allowScaleInRemoval;
-    if (parsed.data.pins.budgetCapUsd === undefined) {
-      cfg.monthlyBudgetCapUsd = autoscale.monthlyBudgetCapUsd;
-    }
     if (!desiredCountExplicit) {
       const current = typeof cfg.desiredCount === "number" ? cfg.desiredCount : autoscale.minCopies;
       cfg.desiredCount = Math.min(autoscale.maxCopies, Math.max(autoscale.minCopies, current));
@@ -252,16 +248,12 @@ export function applyAwsOverrides(
     checkEcsAutoscaleBudget(parsed.data, autoscale);
   }
   const after = estimateAwsMonthlyCost(parsed.data);
-  const warnings =
-    autoscale === undefined
-      ? after.warnings
-      : [...after.warnings, ecsAutoscaleSummary(parsed.data, autoscale)];
   return {
     target: parsed.data,
     beforeMonthlyUsd: before.totalMonthlyUsd,
     afterMonthlyUsd: after.totalMonthlyUsd,
     deltaMonthlyUsd: roundUsd(after.totalMonthlyUsd - before.totalMonthlyUsd),
     changes,
-    warnings,
+    warnings: after.warnings,
   };
 }

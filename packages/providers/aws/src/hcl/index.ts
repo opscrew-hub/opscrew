@@ -923,9 +923,10 @@ function renderEcsEc2Capacity(ctx: RenderAwsHclContext, useNat: boolean): string
       : "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id";
   const subnets = useNat ? "private" : "public";
   const subnetCheck = ecsSubnetPrecondition(ctx, useNat, "instances");
-  // One instance: launch its replacement first, so there is never a moment without one. More:
-  // terminate first, at least half kept in service, so the group never runs more than priced.
-  const [minHealthy, maxHealthy] = minInstances === 1 ? [100, 200] : [50, 100];
+  // One instance (fixed max_size = 1): launch its replacement first, so there is never a moment
+  // without one. More (including any autoscaled group): terminate first, at least half kept in
+  // service (50-100%), so an instance refresh never exceeds max_size or the monthly cap.
+  const [minHealthy, maxHealthy] = maxInstances === 1 ? [100, 200] : [50, 100];
   return `
 # The ECS-optimized Amazon Linux 2023 AMI for the instance type's architecture, from AWS's public
 # parameter, read at each plan. A newer one goes into a new launch template version, and the apply
@@ -1023,11 +1024,11 @@ resource "aws_autoscaling_group" "ecs" {
 
   # A new launch template version (a newer AMI) replaces the instances, and ECS's managed draining
   # moves each one's tasks first. ${
-    minInstances === 1
+    maxInstances === 1
       ? `With one instance its replacement launches first (100-200%), so there is
   # always an instance for the tasks to move to.`
       : `At least half stay in service (50-100%, terminate first, so the group
-  # never runs more than the priced instances), and they hold two copies of each task (OpsCrew's
+  # never exceeds max_size or the priced cap), and they hold two copies of each task (OpsCrew's
   # design checks it).`
   }
   # scale_in_protected_instances = "Refresh": the capacity provider's managed termination

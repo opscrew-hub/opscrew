@@ -298,6 +298,19 @@ export interface ManagedCloudProviderDefinition {
    * (feature 061). Bump `revision` whenever `renderWorkflow`'s output changes.
    */
   readonly workflowTemplate?: { readonly id: string; readonly revision: number };
+  /**
+   * Summarizes any managed-cloud autoscaling recipe on `target` for design output and
+   * `iac-apply` approval details (ADR 0042 D11); returns `undefined` when autoscaling is off.
+   */
+  readonly describeAutoscale?: (input: {
+    readonly target: unknown;
+    readonly serviceName: string;
+  }) =>
+    | {
+        readonly summary: string;
+        readonly allowScaleInRemoval: boolean;
+      }
+    | undefined;
 }
 
 /** Provenance policy enforced by core when verifying an official plugin package from npm. */

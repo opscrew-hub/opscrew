@@ -13,13 +13,13 @@ import { ecsWeb } from "./ecs-task";
 import { AWS_UNIT_RATES_USD, awsComputeMonthlyPrice, regionalUsd, roundUsd } from "./pricing";
 
 /** Default seconds after a scale-out before Application Auto Scaling may scale out again. */
-export const DEFAULT_ECS_SCALE_OUT_COOLDOWN_SECONDS = 60;
+const DEFAULT_ECS_SCALE_OUT_COOLDOWN_SECONDS = 60;
 
 /** Default seconds after a scale-in before Application Auto Scaling may scale in again. */
-export const DEFAULT_ECS_SCALE_IN_COOLDOWN_SECONDS = 300;
+const DEFAULT_ECS_SCALE_IN_COOLDOWN_SECONDS = 300;
 
 /** All `compute.config` keys belonging to ECS Application Auto Scaling. */
-export const ECS_AUTOSCALE_CONFIG_KEYS = [
+const ECS_AUTOSCALE_CONFIG_KEYS = [
   "minCopies",
   "maxCopies",
   "cpuTargetPercent",
@@ -27,7 +27,6 @@ export const ECS_AUTOSCALE_CONFIG_KEYS = [
   "scaleOutCooldownSeconds",
   "scaleInCooldownSeconds",
   "allowScaleInRemoval",
-  "monthlyBudgetCapUsd",
 ] as const;
 
 /** Validated ECS Application Auto Scaling recipe read from an `AwsTarget`. */
@@ -45,8 +44,8 @@ export interface AwsEcsAutoscaleConfig {
    * Maps to `disable_scale_in = !allowScaleInRemoval` on every target tracking policy.
    */
   readonly allowScaleInRemoval: boolean;
-  /** Monthly USD budget cap proven to cover fixed costs plus `maxCopies` tasks. */
-  readonly monthlyBudgetCapUsd: number;
+  /** Monthly USD budget cap (`pins.budgetCapUsd`) proven to cover fixed costs plus `maxCopies` tasks. */
+  readonly budgetCapUsd: number;
 }
 
 /** Worst-case monthly cost breakdown at `autoscale.maxCopies` tasks. */
@@ -57,7 +56,7 @@ export interface AwsEcsAutoscaleMaxCost {
 }
 
 /** True when any ECS Application Auto Scaling key is present in `target.components.compute.config`. */
-export function hasEcsAutoscaleConfig(target: Pick<AwsTarget, "components">): boolean {
+function hasEcsAutoscaleConfig(target: Pick<AwsTarget, "components">): boolean {
   const cfg = target.components.compute?.config;
   if (cfg === undefined) return false;
   return ECS_AUTOSCALE_CONFIG_KEYS.some((key) => cfg[key] !== undefined);
@@ -172,27 +171,13 @@ export function ecsAutoscaleConfig(target: AwsTarget): AwsEcsAutoscaleConfig | u
   }
   const allowScaleInRemoval = cfg.allowScaleInRemoval === true;
 
-  const computeCap = cfg.monthlyBudgetCapUsd;
   const pinCap = target.pins.budgetCapUsd;
-  if (
-    computeCap !== undefined &&
-    (typeof computeCap !== "number" || !Number.isFinite(computeCap) || computeCap <= 0)
-  ) {
+  if (typeof pinCap !== "number" || !Number.isFinite(pinCap) || pinCap <= 0) {
     throw new AwsProviderError(
       "INVALID_INPUT",
-      `compute.monthlyBudgetCapUsd must be a positive USD amount (got ${String(computeCap)}).`,
+      "ECS autoscaling requires a positive monthly USD budget cap so OpsCrew can prove maxCopies fits within it. Set --set pins.budgetCapUsd=<usd>.",
     );
   }
-  const caps = [computeCap, pinCap].filter(
-    (c): c is number => typeof c === "number" && Number.isFinite(c) && c > 0,
-  );
-  if (caps.length === 0) {
-    throw new AwsProviderError(
-      "INVALID_INPUT",
-      "ECS autoscaling requires a positive monthly USD budget cap so OpsCrew can prove maxCopies fits within it. Set --set pins.budgetCapUsd=<usd> or --set compute.monthlyBudgetCapUsd=<usd>.",
-    );
-  }
-  const effectiveCap = Math.min(...caps);
 
   return {
     minCopies,
@@ -202,7 +187,7 @@ export function ecsAutoscaleConfig(target: AwsTarget): AwsEcsAutoscaleConfig | u
     scaleOutCooldownSeconds,
     scaleInCooldownSeconds,
     allowScaleInRemoval,
-    monthlyBudgetCapUsd: roundUsd(effectiveCap),
+    budgetCapUsd: roundUsd(pinCap),
   };
 }
 
@@ -263,7 +248,7 @@ export function ecsAutoscaleMaxMonthlyCost(
   if (priced === undefined || priced.unpriced !== undefined) {
     throw new AwsProviderError(
       "INVALID_INPUT",
-      `Cannot prove ECS autoscaling fits your $${autoscale.monthlyBudgetCapUsd}/mo cap because OpsCrew has no price for this compute configuration${priced?.unpriced ? ` (${priced.unpriced})` : ""}. Pick a priced instance or Fargate task size before enabling autoscaling.`,
+      `Cannot prove ECS autoscaling fits your $${autoscale.budgetCapUsd}/mo cap because OpsCrew has no price for this compute configuration${priced?.unpriced ? ` (${priced.unpriced})` : ""}. Pick a priced instance or Fargate task size before enabling autoscaling.`,
     );
   }
 
@@ -293,18 +278,18 @@ export function ecsAutoscaleMaxMonthlyCost(
 
 /**
  * Enforces ADR 0042 D11's budget cap rule: refuses when fixed monthly costs plus `maxCopies`
- * tasks at their price exceed `autoscale.monthlyBudgetCapUsd`, because AWS Application Auto
- * Scaling cannot refuse a scale-out on cost.
+ * tasks at their price exceed `autoscale.budgetCapUsd`, because AWS Application Auto Scaling
+ * cannot refuse a scale-out on cost.
  */
 export function checkEcsAutoscaleBudget(
   target: AwsTarget,
   autoscale: AwsEcsAutoscaleConfig,
 ): AwsEcsAutoscaleMaxCost {
   const cost = ecsAutoscaleMaxMonthlyCost(target, autoscale);
-  if (cost.maxTotalMonthlyUsd > autoscale.monthlyBudgetCapUsd) {
+  if (cost.maxTotalMonthlyUsd > autoscale.budgetCapUsd) {
     throw new AwsProviderError(
       "INVALID_INPUT",
-      `ECS autoscaling refused: at maxCopies=${autoscale.maxCopies}, fixed costs ($${cost.fixedMonthlyUsd.toFixed(2)}/mo) plus compute at max capacity ($${cost.maxComputeMonthlyUsd.toFixed(2)}/mo) total $${cost.maxTotalMonthlyUsd.toFixed(2)}/mo, which exceeds the monthly budget cap of $${autoscale.monthlyBudgetCapUsd.toFixed(2)}/mo. AWS Application Auto Scaling cannot refuse a scale-out on cost. Lower compute.maxCopies, pick a smaller task or instance size, or raise pins.budgetCapUsd / compute.monthlyBudgetCapUsd.`,
+      `ECS autoscaling refused: at maxCopies=${autoscale.maxCopies}, fixed costs ($${cost.fixedMonthlyUsd.toFixed(2)}/mo) plus compute at max capacity ($${cost.maxComputeMonthlyUsd.toFixed(2)}/mo) total $${cost.maxTotalMonthlyUsd.toFixed(2)}/mo, which exceeds the monthly budget cap of $${autoscale.budgetCapUsd.toFixed(2)}/mo. AWS Application Auto Scaling cannot refuse a scale-out on cost. Lower compute.maxCopies, pick a smaller task or instance size, or raise pins.budgetCapUsd.`,
     );
   }
   return cost;
@@ -330,15 +315,17 @@ export function ecsAutoscaleSummary(
   ].join(" and ");
   const scaleIn = autoscale.allowScaleInRemoval
     ? `scale-in enabled (Application Auto Scaling removes tasks down to ${autoscale.minCopies} without asking again)`
-    : "scale-in disabled (disable_scale_in = true)";
+    : "scale-in disabled (disable_scale_in = true; task count only rises until you lower it in ECS or enable scale-in)";
   const svc = serviceName ?? target.compute;
   const ec2Note =
     target.compute === "ecs-ec2" ? " or the EC2 Auto Scaling group (autoscaling:*)" : "";
   return (
     `ECS Application Auto Scaling on ${svc}: ${autoscale.minCopies}-${autoscale.maxCopies} tasks, ` +
     `triggers: ${triggers}, cooldowns: scale-out ${autoscale.scaleOutCooldownSeconds}s / scale-in ${autoscale.scaleInCooldownSeconds}s, ` +
-    `worst-case max cost $${cost.maxTotalMonthlyUsd.toFixed(2)}/mo <= $${autoscale.monthlyBudgetCapUsd.toFixed(2)}/mo cap, ${scaleIn}. ` +
-    `Who can exceed these bounds: anyone in the AWS account who can modify the Application Auto Scaling scalable target (application-autoscaling:*)${ec2Note} or the ECS service's desired count (ecs:UpdateService). ` +
-    "OpsCrew holds no runtime credential and the GitHub OIDC deploy role holds no application-autoscaling:* or autoscaling:* permissions (note: AWS IAM cannot restrict desiredCount separately on ecs:UpdateService, which the deploy workflow never passes)."
+    `worst-case fixed monthly cost $${cost.maxTotalMonthlyUsd.toFixed(2)}/mo <= $${autoscale.budgetCapUsd.toFixed(2)}/mo cap (fixed prices only; excludes usage-based charges such as ALB LCU, data transfer, and logs), ${scaleIn}. ` +
+    `Who can exceed these bounds: anyone in the AWS account who can modify the Application Auto Scaling scalable target (application-autoscaling:*)${ec2Note} or call ecs:UpdateService, ` +
+    "and anyone who can push to the deploy branch, edit the deploy workflow, or use its GitHub environment — " +
+    "the GitHub OIDC deploy role holds no application-autoscaling:* or autoscaling:* permissions, but it holds ecs:UpdateService on the service (which a deploy needs and IAM cannot narrow to the task definition), so it can set desiredCount past maxCopies and the cap. " +
+    "OpsCrew holds no runtime AWS credential, and Application Auto Scaling only pulls an elevated count back on a scale-in alarm (and not at all with scale-in disabled)."
   );
 }

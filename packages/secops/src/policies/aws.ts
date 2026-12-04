@@ -712,10 +712,10 @@ function checkEcsAutoscale(
         out.push(
           policy(
             "aws-autoscale-deploy-role-updateservice-note",
-            "AWS IAM note: ecs:UpdateService cannot separate desiredCount from taskDefinition",
+            "Deploy role holds ecs:UpdateService and can set desiredCount past max",
             "info",
             true,
-            `${r.address} grants ecs:UpdateService for task-definition rollouts (AWS IAM has no condition key for desiredCount); the deploy workflow omits --desired-count and Application Auto Scaling enforces min/max bounds.`,
+            `${r.address} grants ecs:UpdateService on the service (required for task-definition rollouts; AWS IAM cannot narrow it to taskDefinition alone), so anyone who can push to the deploy branch, edit the deploy workflow, or use its GitHub environment can set desiredCount past max_capacity and the monthly cap. Application Auto Scaling only lowers an elevated count on a scale-in alarm, and not at all when scale-in is disabled.`,
             r.address,
           ),
         );

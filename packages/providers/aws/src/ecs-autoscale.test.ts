@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL interpolations, not JS templates.
 import { describe, expect, it } from "vitest";
 import {
+  AWS_MANAGED_PROVIDER,
   applyAwsOverrides,
   checkEcsAutoscaleBudget,
   designAwsTarget,
@@ -77,9 +78,28 @@ describe("058 AWS ECS Application Auto Scaling (ADR 0042 D11)", () => {
       scaleOutCooldownSeconds: 60,
       scaleInCooldownSeconds: 300,
       allowScaleInRemoval: false,
-      monthlyBudgetCapUsd: 120,
+      budgetCapUsd: 120,
     });
-    expect(res.warnings.some((w) => w.includes("Who can exceed these bounds"))).toBe(true);
+    expect(res.target.components.compute?.config.monthlyBudgetCapUsd).toBeUndefined();
+    expect(res.warnings.some((w) => w.includes("ECS Application Auto Scaling"))).toBe(false);
+
+    if (autoscale === undefined) return;
+    const summary = ecsAutoscaleSummary(res.target, autoscale, "opscrew-shop-prod");
+    expect(
+      AWS_MANAGED_PROVIDER.describeAutoscale?.({
+        target: res.target,
+        serviceName: "opscrew-shop-prod",
+      }),
+    ).toEqual({ summary, allowScaleInRemoval: false });
+    expect(summary).toContain("opscrew-shop-prod");
+    expect(summary).toContain("fixed prices only");
+    expect(summary).toContain("ALB LCU, data transfer, and logs");
+    expect(summary).toContain("task count only rises");
+    expect(summary).toContain(
+      "anyone who can push to the deploy branch, edit the deploy workflow, or use its GitHub environment",
+    );
+    expect(summary).toContain("only pulls an elevated count back on a scale-in alarm");
+    expect(summary).not.toMatch(/reconcil/i);
 
     const { compute, iam, providers } = render(res.target, "http://localhost:4566");
     expect(providers).toContain('appautoscaling = "http://localhost:4566"');
@@ -119,9 +139,10 @@ describe("058 AWS ECS Application Auto Scaling (ADR 0042 D11)", () => {
       "compute.scaleOutCooldownSeconds=90",
       "compute.scaleInCooldownSeconds=420",
       "compute.allowScaleInRemoval=true",
-      "compute.monthlyBudgetCapUsd=150",
+      "pins.budgetCapUsd=150",
     ]);
     expect(res.target.components.compute?.config.desiredCount).toBe(2);
+    expect(res.target.components.compute?.config.monthlyBudgetCapUsd).toBeUndefined();
     const { compute } = render(res.target);
     expect(compute).toContain("desired_count                      = 2");
     expect(compute).toContain("scale_out_cooldown = 90");
@@ -130,7 +151,7 @@ describe("058 AWS ECS Application Auto Scaling (ADR 0042 D11)", () => {
     expect(compute).not.toContain("app_alb_requests");
   });
 
-  it("bounds ECS on EC2 Auto Scaling group to minCopies..maxCopies and checks budget at maxCopies instances", () => {
+  it("bounds ECS on EC2 Auto Scaling group to minCopies..maxCopies, keeps instance_refresh within max_size, and checks budget at maxCopies instances", () => {
     const res = ec2Target([
       "compute.minCopies=1",
       "compute.maxCopies=3",
@@ -149,6 +170,10 @@ describe("058 AWS ECS Application Auto Scaling (ADR 0042 D11)", () => {
     const { compute } = render(res.target);
     expect(compute).toContain("min_size              = 1");
     expect(compute).toContain("max_size              = 3");
+    // Keyed on maxInstances === 1, not minInstances === 1, so an AMI refresh at maxCopies
+    // never launches beyond max_size / the monthly budget cap.
+    expect(compute).toContain("min_healthy_percentage       = 50");
+    expect(compute).toContain("max_healthy_percentage       = 100");
     expect(compute).toContain('resource "aws_appautoscaling_target" "app"');
     expect(compute).toContain("ignore_changes = [task_definition, desired_count]");
   });
@@ -174,7 +199,7 @@ describe("058 AWS ECS Application Auto Scaling (ADR 0042 D11)", () => {
     const tampered = structuredClone(ok);
     tampered.pins.budgetCapUsd = 30;
     const parsed = ecsAutoscaleConfig(tampered);
-    expect(parsed?.monthlyBudgetCapUsd).toBe(30);
+    expect(parsed?.budgetCapUsd).toBe(30);
     expect(() => checkEcsAutoscaleBudget(tampered, parsed as NonNullable<typeof parsed>)).toThrow(
       /exceeds the monthly budget cap/,
     );
@@ -217,9 +242,17 @@ describe("058 AWS ECS Application Auto Scaling (ADR 0042 D11)", () => {
       ]),
     ).toThrow(/no price for this compute configuration/);
 
-    // Missing budget cap
+    // Missing budget cap (pins.budgetCapUsd is the single cap field; compute.monthlyBudgetCapUsd is ignored)
     expect(() =>
       fargateTarget(["compute.minCopies=1", "compute.maxCopies=3", "compute.cpuTargetPercent=70"]),
+    ).toThrow(/requires a positive monthly USD budget cap/);
+    expect(() =>
+      fargateTarget([
+        "compute.minCopies=1",
+        "compute.maxCopies=3",
+        "compute.cpuTargetPercent=70",
+        "compute.monthlyBudgetCapUsd=150",
+      ]),
     ).toThrow(/requires a positive monthly USD budget cap/);
 
     // Missing trigger

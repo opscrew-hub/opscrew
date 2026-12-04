@@ -9,6 +9,7 @@ import {
 import { AwsTargetSchema, type ProjectFacts, type Requirements } from "@opscrew/plan-schema";
 import { createAwsConnector } from "./connector";
 import { designAwsTarget } from "./design";
+import { ecsAutoscaleConfig, ecsAutoscaleSummary } from "./ecs-autoscale";
 import { renderAwsHcl } from "./hcl";
 import { applyAwsOverrides, parseAwsSetFlag } from "./overrides";
 import { AWS_REGIONS } from "./pricing";
@@ -31,14 +32,9 @@ export {
   type AwsEcsAutoscaleConfig,
   type AwsEcsAutoscaleMaxCost,
   checkEcsAutoscaleBudget,
-  DEFAULT_ECS_SCALE_IN_COOLDOWN_SECONDS,
-  DEFAULT_ECS_SCALE_OUT_COOLDOWN_SECONDS,
-  ECS_AUTOSCALE_CONFIG_KEYS,
   ecsAutoscaleConfig,
-  ecsAutoscaleInitialDesiredCount,
   ecsAutoscaleMaxMonthlyCost,
   ecsAutoscaleSummary,
-  hasEcsAutoscaleConfig,
 } from "./ecs-autoscale";
 export {
   AWS_PROVIDER_VERSION,
@@ -169,6 +165,15 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.secretNames === undefined ? {} : { secretNames: input.secretNames }),
       ...(input.workers === undefined ? {} : { workers: input.workers }),
     }),
+  describeAutoscale: ({ target, serviceName }) => {
+    const parsedTarget = AwsTargetSchema.parse(target);
+    const autoscale = ecsAutoscaleConfig(parsedTarget);
+    if (autoscale === undefined) return undefined;
+    return {
+      summary: ecsAutoscaleSummary(parsedTarget, autoscale, serviceName),
+      allowScaleInRemoval: autoscale.allowScaleInRemoval,
+    };
+  },
 };
 
 export default AWS_MANAGED_PROVIDER;

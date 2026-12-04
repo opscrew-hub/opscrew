@@ -1852,8 +1852,15 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
       ],
       allowWorkspaceFallback: true,
     });
-    expect(noScaleIn.lines.some((l) => l.includes("ECS Application Auto Scaling"))).toBe(true);
-    expect(noScaleIn.lines.some((l) => l.includes("Who can exceed bounds"))).toBe(true);
+    const autoscaleLines = noScaleIn.lines.filter((l) =>
+      l.includes("ECS Application Auto Scaling"),
+    );
+    expect(autoscaleLines).toHaveLength(1);
+    expect(noScaleIn.warnings.some((w) => w.includes("ECS Application Auto Scaling"))).toBe(false);
+    expect(autoscaleLines[0]).toContain("opscrew-shop-api-prod");
+    expect(autoscaleLines[0]).toContain("Who can exceed these bounds");
+    expect(autoscaleLines[0]).toContain("deploy branch");
+    expect(autoscaleLines[0]).toContain("fixed prices only");
 
     const requestNoScaleIn = vi.spyOn(deps.approvals, "request");
     await runAwsProvision(deps, {
@@ -1868,8 +1875,16 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
     expect(iacReqNoScaleIn?.details).toContain("opscrew-shop-api-prod");
     expect(iacReqNoScaleIn?.details).toContain("1-4 tasks");
     expect(iacReqNoScaleIn?.details).toContain("CPU target 70%");
-    expect(iacReqNoScaleIn?.details).toContain("ALB 500 req/target");
-    expect(iacReqNoScaleIn?.details).toContain("Who can exceed bounds");
+    expect(iacReqNoScaleIn?.details).toContain("ALB 500 requests/target");
+    expect(iacReqNoScaleIn?.details).toContain("fixed prices only");
+    expect(iacReqNoScaleIn?.details).toContain("Who can exceed these bounds");
+    expect(iacReqNoScaleIn?.details).toContain(
+      "anyone who can push to the deploy branch, edit the deploy workflow, or use its GitHub environment",
+    );
+    expect(iacReqNoScaleIn?.details).toContain(
+      "only pulls an elevated count back on a scale-in alarm",
+    );
+    expect(iacReqNoScaleIn?.details).not.toMatch(/reconcil/i);
     expect(iacReqNoScaleIn?.allowDestroy).toBeUndefined();
     expect(iacReqNoScaleIn?.confirmPhrase).toBeUndefined();
 

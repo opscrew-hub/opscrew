@@ -343,14 +343,17 @@ describe("034 AWS SecOps static policies (T3406)", () => {
     expect(
       results.some((r) => r.policyId === "aws-autoscale-deploy-role-isolated" && r.passed),
     ).toBe(true);
-    expect(
-      results.some(
-        (r) =>
-          r.policyId === "aws-autoscale-deploy-role-updateservice-note" &&
-          r.severity === "info" &&
-          r.passed,
-      ),
-    ).toBe(true);
+    const updateServiceNote = results.find(
+      (r) => r.policyId === "aws-autoscale-deploy-role-updateservice-note",
+    );
+    expect(updateServiceNote?.severity).toBe("info");
+    expect(updateServiceNote?.passed).toBe(true);
+    expect(updateServiceNote?.message).toContain("deploy branch");
+    expect(updateServiceNote?.message).toContain("deploy workflow");
+    expect(updateServiceNote?.message).toContain("GitHub environment");
+    expect(updateServiceNote?.message).toContain("max_capacity");
+    expect(updateServiceNote?.message).toContain("scale-in alarm");
+    expect(updateServiceNote?.message).not.toMatch(/reconcil|enforces min\/max/i);
   });
 
   it("blocks ECS Application Auto Scaling when deploy role grants application-autoscaling/autoscaling permissions, bounds are invalid/unknown, or scale-in is enabled without plan authorization", () => {
