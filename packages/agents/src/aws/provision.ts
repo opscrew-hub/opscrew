@@ -24,7 +24,12 @@ import type {
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { contentDigest, parseMarker, type RenderedFile } from "@opscrew/iac-templates";
-import { type AwsTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import {
+  type AwsTarget,
+  type DeployPlan,
+  readArtifact,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
@@ -367,8 +372,8 @@ export async function runAwsProvision(
     ...(options.githubOrgId === undefined ? {} : { githubOrgId: options.githubOrgId }),
     ...(options.githubRepoId === undefined ? {} : { githubRepoId: options.githubRepoId }),
     branch: plan.cicd.branch,
-    containerPort: plan.app.port,
-    healthPath: plan.app.healthPath,
+    containerPort: requireWebProcess(plan, "the AWS render").port,
+    healthPath: requireWebProcess(plan, "the AWS render").healthPath,
     secretNames: awsSecretNames(plan),
     workers: awsWorkers(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
@@ -384,8 +389,8 @@ export async function runAwsProvision(
         environment: deps.paths.environment,
         target,
         branch: plan.cicd.branch,
-        containerPort: plan.app.port,
-        healthPath: plan.app.healthPath,
+        containerPort: requireWebProcess(plan, "the AWS render").port,
+        healthPath: requireWebProcess(plan, "the AWS render").healthPath,
         secretNames: awsSecretNames(plan),
         workers: awsWorkers(plan),
         imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",

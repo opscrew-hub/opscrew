@@ -4,6 +4,7 @@ import {
   isServerlessTarget,
   type Migrations,
   type Site,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { planFile } from "../runners/words";
 import { SQLITE_RECREATE_NOTE } from "./strategy";
@@ -59,13 +60,17 @@ export function keptEdits(
     }
   } else if (shared !== undefined && servers) {
     const file = planFile(shared);
-    if (shared.app.port !== fresh.app.port) {
-      kept("app.port", shared.app.port, fresh.app.port, file);
-      app = { ...app, port: shared.app.port };
-    }
-    if (shared.app.healthPath !== fresh.app.healthPath) {
-      kept("app.healthPath", shared.app.healthPath, fresh.app.healthPath, file);
-      app = { ...app, healthPath: shared.app.healthPath };
+    const sharedWeb = webProcessOf(shared);
+    const freshWeb = webProcessOf(fresh);
+    if (sharedWeb !== undefined && freshWeb !== undefined) {
+      if (sharedWeb.port !== freshWeb.port) {
+        kept("app.port", sharedWeb.port, freshWeb.port, file);
+        app = { ...app, port: sharedWeb.port };
+      }
+      if (sharedWeb.healthPath !== freshWeb.healthPath) {
+        kept("app.healthPath", sharedWeb.healthPath, freshWeb.healthPath, file);
+        app = { ...app, healthPath: sharedWeb.healthPath };
+      }
     }
     const before = shared.app.releaseCommand;
     const found = fresh.app.releaseCommand;

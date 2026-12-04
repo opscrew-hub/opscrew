@@ -18,6 +18,7 @@ import {
   postgresExtensions,
   postgresLogins,
   type Retarget,
+  requireWebProcess,
   serviceOf,
   servicesOn,
 } from "@opscrew/plan-schema";
@@ -1259,7 +1260,7 @@ async function waitHealthy(session: MoveBase, fresh: MoveSide): Promise<void> {
   if (healthy) return;
   throw new OpsCrewError(
     "COMMAND_FAILED",
-    `The app on ${sideWords(session.plan.target, "new")} did not answer on its health route (${session.plan.app.healthPath}) within 5 minutes.`,
+    `The app on ${sideWords(session.plan.target, "new")} did not answer on its health route (${requireWebProcess(session.plan, "the move window").healthPath}) within 5 minutes.`,
     {
       hint: "Look at the app's logs there (as deploy: `docker compose logs --tail 200 app` in the app's folder; in Portainer: the app container's logs).",
     },

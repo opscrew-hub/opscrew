@@ -28,7 +28,12 @@ import {
   siteHosts,
   workflowStepPaths,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  requireWebProcess,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { parse, stringify } from "yaml";
 import type { CliServices } from "../../src/deps";
 import {
@@ -670,7 +675,7 @@ export class LocalEdge {
         target,
         ...(domain === undefined ? [] : ["--host", domain]),
         "--health-check-path",
-        plan.app.healthPath,
+        requireWebProcess(plan, "the edge test").healthPath,
       ],
       `routing ${plan.app.name} on its kamal-proxy`,
     );

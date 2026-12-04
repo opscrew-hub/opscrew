@@ -7,7 +7,7 @@
 import type { CheckResult } from "@opscrew/contracts";
 import { readTextIfExists, toPosixRelative } from "@opscrew/core";
 import { EDGE_PROJECT, renderLocalRunbook } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { checkResult, summarizeChecks, writePlanIfChanged, writeRenderedFiles } from "../shared";
@@ -56,7 +56,7 @@ export async function verifyLocalhost(
       ...(ca !== undefined ? { ca } : {}),
       timeoutMs: 10_000,
     });
-  const health = plan.app.healthPath;
+  const health = requireWebProcess(plan, "localhost verify").healthPath;
   const checks: CheckResult[] = [];
 
   const answer = await https(health);

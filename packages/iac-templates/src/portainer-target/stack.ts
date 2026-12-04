@@ -5,6 +5,7 @@ import {
   type DeployPlan,
   type PlanService,
   type PortainerWeb,
+  requireWebProcess,
   type SelfHostedServiceKind,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
@@ -654,10 +655,11 @@ function stackHeader(plan: DeployPlan): string {
  */
 export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): RenderedFile {
   const { web } = portainerTarget(plan.target);
+  const appWeb = requireWebProcess(plan, "the Portainer stack");
   checkAppEnvNames(plan);
   checkStackServices(plan);
   const environment = () => ({
-    PORT: String(plan.app.port),
+    PORT: String(appWeb.port),
     ...Object.fromEntries(appEnvKeys(plan).map((name) => [name, `\${${name}}`])),
     // Bare: Compose takes the value from the stack's Env, and leaves the variable unset when the
     // Env has none (no rotation kept an old value yet).
@@ -732,7 +734,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     hosts: siteHosts(plan),
     // Portainer restarts the app in place (no start-first), so Caddy reaches it directly (no
     // kamal-proxy) and holds requests while it restarts.
-    upstream: `app:${plan.app.port}`,
+    upstream: `app:${appWeb.port}`,
     acmeEmail: ctx.acmeEmail,
     origin: origin === undefined ? undefined : { hostnames: origin.hostnames, dir: tlsDir },
     versionDir: CADDY_VERSION_DIR,

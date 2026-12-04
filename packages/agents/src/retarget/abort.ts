@@ -9,6 +9,7 @@ import {
   isCloudProvider,
   isServerlessTarget,
   readArtifact,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import { resumeCheck } from "../check/provision";
 import type { PhaseDeps } from "../context";
@@ -285,8 +286,8 @@ export async function reportAborted(
       ? oldAddress !== undefined &&
         (await isAppHealthy(
           remoteFor(deps, session.services, session.deployKey.privateKeyFile, oldAddress.ipv4),
-          plan.app.port,
-          plan.app.healthPath,
+          requireWebProcess(plan, "retarget abort").port,
+          requireWebProcess(plan, "retarget abort").healthPath,
           edgeProxy(plan),
           app,
         ).catch(() => false))

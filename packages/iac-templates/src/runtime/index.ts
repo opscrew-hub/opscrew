@@ -9,6 +9,7 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   isServerlessTarget,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import {
@@ -257,9 +258,10 @@ export function renderCompose(
   const backing = renderServices(plan, { kind: "server" });
   // `files`: the env files a container reads after app.env (the release's own with logins, the
   // workers' own beside a pooler).
+  const web = requireWebProcess(plan, "the app's Compose file");
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
-    environment: { PORT: String(plan.app.port), ...imageEnvironment(plan) },
+    environment: { PORT: String(web.port), ...imageEnvironment(plan) },
   });
   const app: Record<string, unknown> = {
     image,
@@ -402,9 +404,10 @@ export function renderServerCompose(
   const image = "${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}";
   const canaryImage =
     "${CANARY_IMAGE:-${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}}";
+  const web = requireWebProcess(plan, "the app's Compose file");
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
-    environment: { PORT: String(plan.app.port), ...imageEnvironment(plan) },
+    environment: { PORT: String(web.port), ...imageEnvironment(plan) },
   });
   const services: Record<string, unknown> = {};
   const volumes = [...rendered.volumes];
@@ -589,7 +592,7 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
       ? {
           upstreams: remoteUpstreams,
           policy: loadBalancerPolicy(plan),
-          healthPath: plan.app.healthPath,
+          healthPath: requireWebProcess(plan, "the Caddy site").healthPath,
         }
       : undefined;
   const basicAuth = basicAuthSiteFor(plan, "caddy", ctx.preview?.app);

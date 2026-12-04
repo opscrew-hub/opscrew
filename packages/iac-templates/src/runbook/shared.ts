@@ -1,4 +1,4 @@
-import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
+import { type DeployPlan, ghcrImageFor, requireWebProcess } from "@opscrew/plan-schema";
 import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
 import { appFolder, artefactsFolder, runtimeDir } from "../runtime-dir";
@@ -73,7 +73,7 @@ export function runbookHead(
     "| | |",
     "|---|---|",
     `| App | ${cell(url)} |`,
-    `| Health check | \`${plan.app.healthPath}\` |`,
+    `| Health check | \`${requireWebProcess(plan, "the runbook").healthPath}\` |`,
     ...environmentRows(plan, ctx.environments),
   ];
 }
@@ -198,7 +198,7 @@ export function deploySections(
     "   previous version.",
     ...runner,
     ...(notes.start ?? []),
-    `4. It checks \`${plan.app.healthPath}\`. If the app does not answer within three minutes, it restores the previous`,
+    `4. It checks \`${requireWebProcess(plan, "the runbook").healthPath}\`. If the app does not answer within three minutes, it restores the previous`,
     "   version automatically and the run fails.",
     "",
     ...rollbackSection(plan, environments),

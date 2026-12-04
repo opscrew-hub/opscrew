@@ -18,7 +18,7 @@ import type {
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import type { RenderedFile } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
@@ -172,7 +172,7 @@ export async function runGcpProvision(
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
-    containerPort: plan.app.port,
+    containerPort: requireWebProcess(plan, "the Google Cloud render").port,
     ...(declaredSecretNames.length > 0 ? { secretNames: declaredSecretNames } : {}),
   });
 

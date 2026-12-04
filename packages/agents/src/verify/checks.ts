@@ -3,7 +3,7 @@ import { tunnelProject } from "@opscrew/connector-ssh-host";
 import type { CheckResult, FetchLike } from "@opscrew/contracts";
 import { certificateCoversHost, normalizeHostName, upperFirst } from "@opscrew/core";
 import { homeMode, runtimeDir, tunnelMode } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import { CERTIFICATE_WARN_DAYS, daysLeft, type TcpConnect } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { type ProviderProfile, planProvider, providerProfile } from "../providers";
@@ -750,11 +750,12 @@ export async function checkHttpRedirect(
 export async function checkHealth(url: string, ctx: VerifyCheckContext): Promise<CheckResult> {
   const id = "health-endpoint";
   const title = "Health endpoint answers 200";
-  const target = `${url}${ctx.plan.app.healthPath}`;
+  const healthPath = requireWebProcess(ctx.plan, "the HTTP health check").healthPath;
+  const target = `${url}${healthPath}`;
   const remediation =
     portainerWeb(ctx.plan) !== undefined
-      ? `Make sure the app serves ${ctx.plan.app.healthPath} with status 200, then look at ${portainerLogs(ctx.plan)}.`
-      : `Make sure the app serves ${ctx.plan.app.healthPath} with status 200, then look at the app's logs (\`${logsCommand(ctx)}\`).`;
+      ? `Make sure the app serves ${healthPath} with status 200, then look at ${portainerLogs(ctx.plan)}.`
+      : `Make sure the app serves ${healthPath} with status 200, then look at the app's logs (\`${logsCommand(ctx)}\`).`;
   try {
     const response = await get(ctx, target, "follow");
     await discard(response);

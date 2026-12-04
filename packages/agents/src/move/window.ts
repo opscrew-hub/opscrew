@@ -16,7 +16,12 @@ import {
   maskFileScript,
   POSTGRES_OWNER,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, type Move, postgresLogins } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  type Move,
+  postgresLogins,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { type CheckPauseTarget, changeCheckPause } from "../check/pause";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
@@ -298,7 +303,8 @@ async function startOnNewCopy(
   done.appStarted = true;
   await startService(app.remote, "app", ops);
   await audited(deps, "start app", app.name);
-  await waitAppHealthy(app.remote, plan.app.port, plan.app.healthPath, {
+  const web = requireWebProcess(plan, "the service move window");
+  await waitAppHealthy(app.remote, web.port, web.healthPath, {
     ...ops,
     app: plan.app.name,
     edge: edgeProxy(plan),
@@ -420,7 +426,7 @@ async function approveWindow(
           ]
         : []),
       `Where the app's server runs OpsCrew's agent for the dashboard (its compose.yaml there says so), the agent is created again with the new app.env, so it masks its values: docker compose up -d --no-deps --force-recreate ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}`,
-      `On the app's server: docker compose up -d ${processes}, then a health check of http://app:${plan.app.port}${plan.app.healthPath}`,
+      `On the app's server: docker compose up -d ${processes}, then a health check of http://app:${requireWebProcess(plan, "the service move window").port}${requireWebProcess(plan, "the service move window").healthPath}`,
       `On ${serverWords(from.name)}: docker compose stop ${db} (the old copy stays, stopped, until \`${FINISH_COMMAND}\` deletes it)`,
       env.switched
         ? "If the app does not start, OpsCrew stops with the error and keeps the settings: the app's data is on the new copy."

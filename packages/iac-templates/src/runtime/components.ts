@@ -13,6 +13,7 @@ import {
   postgresGenerationFolder,
   postgresPooler,
   replicasOn,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import {
   checkServiceVersion,
@@ -627,10 +628,11 @@ export function crontab(plan: DeployPlan): string {
         },
       );
     }
+    const { port } = requireWebProcess(plan, "a cron route");
     lines.push(
       "",
       `# ${job.name}: GET ${route} with the CRON_SECRET bearer token`,
-      `${job.schedule} ${ROUTE_CALLS[probe](plan.app.port, route)}`,
+      `${job.schedule} ${ROUTE_CALLS[probe](port, route)}`,
     );
   }
   return `${lines.join("\n")}\n`;

@@ -18,6 +18,7 @@ import {
   type ImageBuilder,
   ImageBuilderSchema,
   readArtifact,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import { expect } from "vitest";
 import { type GitHubRepo, ghcrMissingBlobs, minutes } from "./cloud";
@@ -409,7 +410,10 @@ export async function builderChecks(
     const steady = steadyServices(plan);
     const startedAt = () => run.ssh(ipv4, startedAtCommand(steady));
     const startedBefore = await startedAt();
-    const health = new URL(plan.app.healthPath, plan.deployment.url ?? `http://${ipv4}`).toString();
+    const health = new URL(
+      requireWebProcess(plan, "the builder checks").healthPath,
+      plan.deployment.url ?? `http://${ipv4}`,
+    ).toString();
     await writeFile(
       join(run.repo, CHANGE_FILE),
       `Deployed under load (${new Date().toISOString()}).\n`,

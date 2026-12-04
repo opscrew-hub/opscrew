@@ -13,7 +13,7 @@ import {
   toPosixRelative,
 } from "@opscrew/core";
 import { checkEnvironmentKey, edgeProxy, renderWorkflowFiles } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { workflowBranch } from "../environments/branches";
 import { switchTo } from "../localhost/apply";
@@ -301,7 +301,7 @@ export async function rollbackLocal(run: RollbackRun): Promise<RollbackResult> {
           : `OpsCrew could not switch back to ${shortImage(running)}: run \`docker compose ps\` in ${folder}.`;
     const why =
       switched.startFailed === undefined
-        ? `${shortImage(previous)} did not answer at ${address}${plan.app.healthPath}.`
+        ? `${shortImage(previous)} did not answer at ${address}${requireWebProcess(plan, "the localhost rollback").healthPath}.`
         : `The rollback on this computer failed:\n${switched.startFailed}`;
     await audit(
       "local rollback failed",

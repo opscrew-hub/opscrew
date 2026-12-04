@@ -23,6 +23,7 @@ import {
   type DeployPlan,
   type ProjectFacts,
   readArtifact,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
@@ -177,7 +178,7 @@ export async function runAwsVerify(
         : `Alarms firing: ${firingAlarms.map((a) => a.name).join(", ")}`,
   });
 
-  const healthPath = plan.app.healthPath ?? "/";
+  const healthPath = requireWebProcess(plan, "AWS verify").healthPath;
   const address =
     (options.url ?? status.compute.endpoint ?? plan.dns.domain) !== undefined
       ? undefined
@@ -241,8 +242,8 @@ export async function runAwsDrift(
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
-    containerPort: plan.app.port,
-    healthPath: plan.app.healthPath,
+    containerPort: requireWebProcess(plan, "the AWS render").port,
+    healthPath: requireWebProcess(plan, "the AWS render").healthPath,
     secretNames: awsSecretNames(plan),
     workers: awsWorkers(plan),
     ...(options.endpointUrl === undefined ? {} : { endpointUrl: options.endpointUrl }),

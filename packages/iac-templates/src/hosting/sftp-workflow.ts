@@ -171,7 +171,7 @@ function deployScript(
   webRoot: string,
   app: "static" | "php",
 ): string[] {
-  const url = shellQuote(`${host}${healthPath(plan)}`);
+  const url = shellQuote(`${host}${healthPath(plan, "the hosting release")}`);
   const head = [
     "# BEGIN OpsCrew",
     "RewriteEngine On",

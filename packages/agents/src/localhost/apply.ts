@@ -18,7 +18,7 @@ import {
   shellQuote,
   switchCommands,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { readPendingRotation } from "../rotate/values-pending";
@@ -242,7 +242,7 @@ export async function applyLocal(
                     `OpsCrew could not put the previous version back: run \`docker compose ps\` in ${folder}.`);
         const why =
           switched.startFailed === undefined
-            ? `The new version did not answer at ${localPlan.address}${plan.app.healthPath}.`
+            ? `The new version did not answer at ${localPlan.address}${requireWebProcess(plan, "the localhost deploy").healthPath}.`
             : `The deploy on this computer failed:\n${switched.startFailed}`;
         throw new OpsCrewError("COMMAND_FAILED", deps.redactor.redact(`${why}\n${after}`), {
           hint: "Fix the cause shown above, then run `opscrew provision` again.",
@@ -345,7 +345,11 @@ export async function switchTo(
   const port = localTarget(plan).ports.https;
   const healthy =
     start.exitCode === 0 &&
-    (await healthCheck(deps, local, { site, port, path: plan.app.healthPath }));
+    (await healthCheck(deps, local, {
+      site,
+      port,
+      path: requireWebProcess(plan, "the localhost health check").healthPath,
+    }));
   if (healthy) return { healthy: true };
   const back = await exec.run(
     [`set -- ${shellQuote(image)}`, ...rollbackCommands(plan, site)].join("\n"),

@@ -41,7 +41,12 @@ import {
   runnerLabel,
   runtimeDir,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  readArtifact,
+  requireWebProcess,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterAll, describe, expect } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { createPhaseDeps } from "../../src/deps";
@@ -243,8 +248,9 @@ describe.skipIf(MISSING.length > 0)(
     /** Waits until the app's health route answers 200 through the local CA. */
     async function waitForSite(app: LiveRun, appPlan: DeployPlan, environment?: string) {
       const { site, ca } = await siteOf(app, appPlan, environment);
+      const healthPath = requireWebProcess(appPlan, "the PostgreSQL logins test").healthPath;
       await waitFor(`${appPlan.app.name}'s health route answering 200`, minutes(10), async () => {
-        const answer = await localGet(site, appPlan.app.healthPath, ca);
+        const answer = await localGet(site, healthPath, ca);
         if ("status" in answer && answer.status === 200) return true;
         throw new Error(
           `it answered ${"status" in answer ? `HTTP ${answer.status}` : answer.error}`,

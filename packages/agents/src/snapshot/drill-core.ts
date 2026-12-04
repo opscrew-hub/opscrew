@@ -12,7 +12,7 @@ import {
   localBuildImage,
   type SnapshotPart,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, ghcrImageFor } from "@opscrew/plan-schema";
+import { type DeployPlan, ghcrImageFor, requireWebProcess } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { NOTHING_CHANGED } from "../promote/shared";
 import { serviceEnvFiles } from "../provision/secrets";
@@ -187,7 +187,7 @@ export function drillApprovalLines(c: {
   const logins = ownLogins(parts);
   return {
     memory: `  Memory: ${listText(limits.map((limit) => `${limit.name} ${limit.mb} MB`))} (${total} MB in all)`,
-    health: `  Health check: ${c.checked ? `the app's own health check (${plan.app.healthPath}) until healthy, at most ${DRILL_HEALTH_SECONDS / 60} minutes` : `the app has none, so it must still run after ${DRILL_RUNNING_SECONDS} seconds`}${databases.length === 0 ? "" : `; then ${listText(databases.map((part) => part.name))} must answer and hold at least one table`}.`,
+    health: `  Health check: ${c.checked ? `the app's own health check (${requireWebProcess(plan, "the restore drill").healthPath}) until healthy, at most ${DRILL_HEALTH_SECONDS / 60} minutes` : `the app has none, so it must still run after ${DRILL_RUNNING_SECONDS} seconds`}${databases.length === 0 ? "" : `; then ${listText(databases.map((part) => part.name))} must answer and hold at least one table`}.`,
     values: [
       "The copy runs with no internet and without your production `.env`. The app may need some values to start; add them to `.env.preview` with test values.",
       valueNames.length === 0
