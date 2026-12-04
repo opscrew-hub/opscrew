@@ -526,6 +526,7 @@ export const HostFactsSchema = z.object({
       keys: z.array(z.string()),
       checkKeys: z.array(z.string()).optional(),
       previewKeys: z.array(z.string()).optional(),
+      copyControlKeys: z.array(z.string()).optional(),
     })
     .nullable(),
   packages: z.object({
@@ -646,6 +647,13 @@ export const HostFactsSchema = z.object({
   snapshotDirs: z.array(z.string()).default([]),
   /** Root-owned game-server bounds manifest SHA-256 digests already on the server, keyed by app name. */
   gameAgentBounds: z.record(z.string(), z.string()).optional(),
+  /** Copy-control forced command script on a copy server (`/usr/local/sbin/opscrew-copy-control`, ADR 0042). */
+  copyControl: z
+    .object({
+      version: z.number().int().positive().nullable(),
+      script: HashedFileSchema.nullable(),
+    })
+    .optional(),
   /**
    * Each app's scheduled restore drills (the `drills` step), by app, in order: `recipe`, its folder
    * has `.drill-recipe/` (not a link), with the SHA-256 of each file there by path (never

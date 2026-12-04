@@ -57,6 +57,7 @@ export const HOST_STEP_IDS = [
   "alloy",
   "gitea",
   "game-agent",
+  "copy-control",
   "grant",
   "canary-rollout",
 ] as const;
@@ -594,6 +595,17 @@ export const DesiredHostSchema = z
         boundsJson: z.string().min(2),
         boundsSha256: Sha256Schema,
         allowedActions: z.array(z.string().min(1)).min(1),
+      })
+      .optional(),
+    /**
+     * Copy-control forced command (`/usr/local/sbin/opscrew-copy-control`) and its restricted
+     * `authorized_keys` line on a copy server (ADR 0042 D4/D10). Refused on shared servers.
+     */
+    copyControl: z
+      .strictObject({
+        publicKey: PublicKeyLineSchema,
+        scriptVersion: z.number().int().positive().optional(),
+        scriptSha256: Sha256Schema.optional(),
       })
       .optional(),
     /** A server at home (see {@link HomeModeSchema}), kept in the app's record. */

@@ -43,6 +43,7 @@ import {
   TUNNELS_DIR,
   tunnelProject,
 } from "./constants";
+import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "./copy-control";
 import {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_SCRIPT,
@@ -630,6 +631,16 @@ if [ -d "${GAME_AGENT_HOST_DIR}" ] && [ ! -L "${GAME_AGENT_HOST_DIR}" ]; then
 fi`;
 
 /**
+ * Copy-control forced command script (`/usr/local/sbin/opscrew-copy-control`): prints its mode,
+ * owner, SHA-256, and line-2 version comment when present (never follows a symlink).
+ */
+export const COPY_CONTROL_SNIPPET = `if [ -f "${COPY_CONTROL_SCRIPT}" ] && [ ! -L "${COPY_CONTROL_SCRIPT}" ]; then
+  echo "script $(stat -c '%a %U:%G' "${COPY_CONTROL_SCRIPT}") $(sha256sum "${COPY_CONTROL_SCRIPT}" | cut -d ' ' -f 1)"
+  v=$(sed -n '2s/^# opscrew-copy-control version //p' "${COPY_CONTROL_SCRIPT}")
+  if [ -n "$v" ]; then echo "version $v"; fi
+fi`;
+
+/**
  * The updater's shared files: the script's and the template units' mode, owner and SHA-256, the
  * config folder's mode and owner, and the script's version (its line 2). Never follows a link.
  */
@@ -763,6 +774,7 @@ docker_info && printf '%s\\n' "$docker_info_json" | sed -n 's/.*"FirewallBackend
   ["dns-updater-files", DNS_UPDATER_FILES_SNIPPET],
   ["uptime-report", UPTIME_REPORT_SNIPPET],
   ["game-agent-bounds", GAME_AGENT_BOUNDS_SNIPPET],
+  ["copy-control", COPY_CONTROL_SNIPPET],
   ["tailscale", TAILSCALE_INSPECT_SNIPPET],
 ];
 
@@ -1018,6 +1030,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
   const checkLine = new RegExp(CHECK_KEY_LINE_RE);
   const oldCheckLine = new RegExp(OLD_CHECK_KEY_LINE_RE);
   const previewLine = new RegExp(PREVIEW_KEY_LINE_RE);
+  const copyControlLine = new RegExp(COPY_CONTROL_KEY_LINE_RE);
   const addon = (name: string, project: string) => {
     const found = addons.get(name);
     return {
@@ -1114,7 +1127,10 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
             groups: linesOf(deploy.text).flatMap((line) => line.split(/\s+/)),
             keys: deployKeys.filter(
               (line) =>
-                !checkLine.test(line) && !oldCheckLine.test(line) && !previewLine.test(line),
+                !checkLine.test(line) &&
+                !oldCheckLine.test(line) &&
+                !previewLine.test(line) &&
+                !copyControlLine.test(line),
             ),
             checkKeys: deployKeys
               .filter((line) => checkLine.test(line))
@@ -1122,6 +1138,7 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
                 line.slice(line.lastIndexOf(CHECK_KEY_COMMENT) + CHECK_KEY_COMMENT.length),
               ),
             previewKeys: deployKeys.filter((line) => previewLine.test(line)),
+            copyControlKeys: deployKeys.filter((line) => copyControlLine.test(line)),
           }
         : null,
     packages: {
@@ -1200,6 +1217,9 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
     uptimeReport: parseUptimeReport(text("uptime-report")),
     ...(Object.keys(parseGameAgentBounds(text("game-agent-bounds"))).length > 0
       ? { gameAgentBounds: parseGameAgentBounds(text("game-agent-bounds")) }
+      : {}),
+    ...(parseCopyControl(text("copy-control")) !== undefined
+      ? { copyControl: parseCopyControl(text("copy-control")) }
       : {}),
     ...(parseTailscaleInspect(text("tailscale")) !== undefined
       ? { tailscale: parseTailscaleInspect(text("tailscale")) }
@@ -1290,6 +1310,29 @@ export async function inspectHost(
     uptimeReport,
     ...(Object.keys(gameAgentBounds).length > 0 ? { gameAgentBounds } : {}),
   };
+}
+
+/** Parses `COPY_CONTROL_SNIPPET` output into `HostFacts["copyControl"]`, or undefined when absent. */
+function parseCopyControl(text: string): HostFacts["copyControl"] {
+  let script: { mode: string; owner: string; sha256: string } | null = null;
+  let version: number | null = null;
+  for (const line of linesOf(text)) {
+    const parts = line.split(" ");
+    if (parts[0] === "script" && parts.length === 4) {
+      const mode = parts[1] ?? "";
+      const owner = parts[2] ?? "";
+      const sha256 = parts[3] ?? "";
+      if (/^[0-7]{3,4}$/.test(mode) && owner !== "" && /^[0-9a-f]{64}$/.test(sha256)) {
+        script = { mode, owner, sha256 };
+      }
+    } else if (parts[0] === "version" && parts.length === 2) {
+      const parsed = Number.parseInt(parts[1] ?? "", 10);
+      if (Number.isInteger(parsed) && parsed > 0 && String(parsed) === parts[1]) {
+        version = parsed;
+      }
+    }
+  }
+  return script === null && version === null ? undefined : { version, script };
 }
 
 /** Parses `<app> <sha256>` lines from `GAME_AGENT_BOUNDS_SNIPPET`. */

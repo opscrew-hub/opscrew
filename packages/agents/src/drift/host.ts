@@ -151,6 +151,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   previews: "The preview recipe, its key and its cleanup",
   "canary-rollout": "Canary rollout (kamal-proxy traffic split)",
   "game-agent": "Game-server action agent bounds manifest (/etc/opscrew/game-agent)",
+  "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
 };
 
 const RUNTIME_FILES_TITLE = "OpsCrew's runtime files of the app";
@@ -913,6 +914,10 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "game-agent":
       return [
         "The root-owned game-server bounds manifest (/etc/opscrew/game-agent) is missing or its SHA-256 differs from opscrew/plan.yaml.",
+      ];
+    case "copy-control":
+      return [
+        "The copy-control script (/usr/local/sbin/opscrew-copy-control) or its forced-command authorized_keys line is missing or differs from the approved plan.",
       ];
   }
 }
