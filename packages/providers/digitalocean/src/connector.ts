@@ -1,3 +1,4 @@
+import { X509Certificate } from "node:crypto";
 import type {
   AppServer,
   ComputeCatalog,
@@ -280,6 +281,12 @@ function serverApi(
 
 function loadBalancerApi(client: DigitalOceanClient): LoadBalancerApi {
   return {
+    /**
+     * DigitalOcean's `/v2/load_balancers/:id` endpoint reports only the balancer's provisioning
+     * status (`new`, `active`, `errored`), not per-Droplet health-check results. Each target entry
+     * reflects that provisioning status; real end-to-end target health is verified by
+     * `probeLoadBalancerHttps` before DNS cutover.
+     */
     async health(loadBalancerId: string) {
       const lb = await client.getLoadBalancer(loadBalancerId);
       const active = lb.status === "active";
@@ -299,6 +306,15 @@ function loadBalancerApi(client: DigitalOceanClient): LoadBalancerApi {
       const existing = await client.listCertificatesByName(input.name);
       const match = existing.find((c) => c.name === input.name);
       if (match !== undefined) {
+        if (!digitalOceanCertificateMatches(match.sha1_fingerprint, input.certificate)) {
+          throw new OpsCrewError(
+            "PROVIDER_ERROR",
+            `DigitalOcean already has a certificate named "${input.name}" (id ${match.id}), but its SHA-1 fingerprint does not match this app's Cloudflare Origin CA certificate. OpsCrew refused to reuse it.`,
+            {
+              hint: `Delete or rename certificate "${input.name}" in the DigitalOcean control panel (https://cloud.digitalocean.com/account/security) and run \`opscrew provision\` again.`,
+            },
+          );
+        }
         return { id: match.id, name: match.name };
       }
       const created = await client.createCustomCertificate(input);
@@ -318,6 +334,22 @@ function loadBalancerApi(client: DigitalOceanClient): LoadBalancerApi {
       }
     },
   };
+}
+
+/** True only when DigitalOcean's returned `sha1_fingerprint` matches `expectedPem`'s leaf cert. */
+function digitalOceanCertificateMatches(
+  actualSha1: string | null | undefined,
+  expectedPem: string,
+): boolean {
+  if (typeof actualSha1 !== "string" || actualSha1.trim() === "") return false;
+  try {
+    const expectedSha1 = new X509Certificate(expectedPem).fingerprint
+      .replace(/[^0-9a-fA-F]/g, "")
+      .toLowerCase();
+    return actualSha1.replace(/[^0-9a-fA-F]/g, "").toLowerCase() === expectedSha1;
+  } catch {
+    return false;
+  }
 }
 
 /** `value` when it is a numeric DigitalOcean id; anything else is refused before calling the API. */

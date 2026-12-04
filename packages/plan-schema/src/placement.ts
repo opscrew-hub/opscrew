@@ -428,6 +428,7 @@ interface PlacementFields {
   dns?:
     | { provider: string; domain?: string | undefined; proxied?: boolean | undefined }
     | undefined;
+  security?: { httpAllowedFrom?: "edge" | "any" | undefined } | undefined;
   servers?: readonly { name: string; target?: { provider: string } | undefined }[];
   services: readonly PlanService[];
   processes?:
@@ -449,11 +450,12 @@ interface PlacementFields {
     | {
         loadBalancer?:
           | {
-              kind: "edge" | "provider" | "cloudflare";
+              kind: "edge" | "provider";
               size?: string | undefined;
               healthCheckIntervalSeconds?: number | undefined;
             }
           | undefined;
+        canary?: { enabled?: boolean | undefined } | undefined;
       }
     | undefined;
   environment?: { previews?: unknown } | undefined;
@@ -670,6 +672,25 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
             'is "provider", which requires dns.provider "cloudflare" with dns.proxied: true so the load balancer terminates TLS with Cloudflare\'s origin certificate behind Cloudflare\'s proxy; enable Cloudflare proxy or use kind "edge"',
           );
         }
+        if (plan.scaling.canary?.enabled === true) {
+          issue(
+            ["scaling", "canary", "enabled"],
+            'is refused with scaling.loadBalancer.kind "provider": a managed cloud load balancer forwards directly to each server\'s app-proxy:18090 and skips the front server\'s reverse proxy that assigns the sticky kamal-rollout cookie; disable scaling.canary.enabled or use scaling.loadBalancer.kind "edge"',
+          );
+        }
+        if (cap.sourceFiltering === false && plan.security?.httpAllowedFrom !== "any") {
+          const filtering = CLOUD_PROVIDER_DECLARATIONS.filter(
+            (d) => d.loadBalancer?.sourceFiltering === true,
+          ).map((d) => d.id);
+          const filteringHint =
+            filtering.length > 0
+              ? `use a provider whose managed load balancer supports source filtering (${orText(filtering)}), `
+              : "";
+          issue(
+            ["security", "httpAllowedFrom"],
+            `must be "any" with a managed load balancer on "${plan.target.provider}": ${plan.target.provider}'s load balancer cannot filter public source IP addresses, so its public address can be reached directly around Cloudflare (bypassing Cloudflare's proxy and WAF); set security.httpAllowedFrom to "any" explicitly to accept this, ${filteringHint}or use scaling.loadBalancer.kind "edge"`,
+          );
+        }
         if (lb?.size !== undefined && !cap.sizes.includes(lb.size)) {
           const valid = cap.sizes.join(", ");
           issue(
@@ -697,15 +718,6 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
           }
         }
       }
-    } else if (!nonVps && !isPreview && lbKind === "cloudflare") {
-      const supported = CLOUD_PROVIDER_DECLARATIONS.filter((d) => d.loadBalancer !== undefined).map(
-        (d) => d.id,
-      );
-      const list = supported.length > 0 ? orText(supported) : "none";
-      issue(
-        ["scaling", "loadBalancer", "kind"],
-        `is "cloudflare", which is not yet supported in OpsCrew; use kind "provider" (on ${list}) or kind "edge" (zero extra cost)`,
-      );
     }
   }
 

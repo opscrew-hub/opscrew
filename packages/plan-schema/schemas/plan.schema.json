@@ -1592,7 +1592,7 @@
           "properties": {
             "kind": {
               "type": "string",
-              "enum": ["edge", "provider", "cloudflare"]
+              "enum": ["edge", "provider"]
             },
             "policy": {
               "default": "round_robin",
@@ -3982,11 +3982,6 @@
               "minimum": 5,
               "maximum": 300
             },
-            "ipv4": {
-              "type": "string",
-              "format": "ipv4",
-              "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$"
-            },
             "certificateId": {
               "type": "string",
               "minLength": 1
@@ -4012,7 +4007,7 @@
               "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
             }
           },
-          "required": ["id", "stage"],
+          "required": ["stage"],
           "additionalProperties": false
         },
         "placement": {

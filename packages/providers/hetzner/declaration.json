@@ -16,6 +16,7 @@
     "sizes": ["lb11", "lb21", "lb31"],
     "priceKey": "hetzner-lb",
     "currency": "EUR",
-    "minHealthIntervalSeconds": 3
+    "minHealthIntervalSeconds": 3,
+    "sourceFiltering": false
   }
 }

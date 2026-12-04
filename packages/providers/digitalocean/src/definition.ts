@@ -177,6 +177,7 @@ export const definition: CloudProviderDefinition = {
           ["target_port", String(call.targetPort)],
           ["health_path", JSON.stringify(call.healthPath)],
           ["health_interval_seconds", String(call.healthIntervalSeconds)],
+          ["allowed_cidrs", "var.http_allowed_cidrs"],
         ];
       },
     },

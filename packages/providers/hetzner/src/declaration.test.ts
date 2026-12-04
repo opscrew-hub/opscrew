@@ -30,6 +30,7 @@ describe("Hetzner's declaration", () => {
         priceKey: "hetzner-lb",
         currency: "EUR",
         minHealthIntervalSeconds: 3,
+        sourceFiltering: false,
       },
     });
     expect(definition.offering.loadBalancer).toEqual({

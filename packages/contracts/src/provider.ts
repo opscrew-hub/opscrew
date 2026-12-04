@@ -531,6 +531,13 @@ export interface ProviderLoadBalancerDeclaration {
   currency: Currency;
   /** Minimum allowed health check interval in seconds. */
   minHealthIntervalSeconds: number;
+  /**
+   * Whether the provider's managed load balancer can filter public inbound source CIDRs (for
+   * example DigitalOcean's `firewall { allow }`). When `false` (Hetzner), the load balancer's
+   * public address accepts any IP around Cloudflare, so OpsCrew refuses `kind: "provider"` unless
+   * `security.httpAllowedFrom: "any"` is set explicitly.
+   */
+  sourceFiltering: boolean;
 }
 
 /**

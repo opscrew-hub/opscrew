@@ -30,6 +30,7 @@ import { runDesign } from "./run";
 import {
   copyLatencyWarnings,
   copyServerLimits,
+  loadBalancerDesignLines,
   pgBouncerScaling,
   statelessReadinessWarnings,
   withLoadBalancerCost,
@@ -512,9 +513,13 @@ describe("withLoadBalancerCost (058 Wave A)", () => {
     };
     const hetznerLbPlan = multiCopyPlan({
       dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: { ...edgePlan.security, httpAllowedFrom: "any" },
       scaling: { loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" } },
       cost: liveCost,
     });
+    const designLines = loadBalancerDesignLines(hetznerLbPlan);
+    expect(designLines.some((l) => l.includes("around Cloudflare"))).toBe(true);
+    expect(designLines.some((l) => l.includes("app-proxy:18090"))).toBe(true);
     const hetznerCost = withLoadBalancerCost(hetznerLbPlan, hetznerLbPlan.cost);
     expect(hetznerCost.monthly.amount).toBeCloseTo(liveCost.monthly.amount + 21.49, 2);
     expect(hetznerCost.breakdown.at(-1)).toMatchObject({

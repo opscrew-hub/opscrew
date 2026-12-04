@@ -52,3 +52,9 @@ variable "health_interval_seconds" {
   type        = number
   default     = 15
 }
+
+variable "allowed_cidrs" {
+  description = "Public source CIDR ranges allowed to reach the load balancer on port 443 (empty or 0.0.0.0/0 allows all)."
+  type        = list(string)
+  default     = []
+}

@@ -1,4 +1,5 @@
-import { Redactor } from "@opscrew/core";
+import { X509Certificate } from "node:crypto";
+import { generateP256, OpsCrewError, Redactor, selfSignedClientCertificate } from "@opscrew/core";
 import { type FakeReply, fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { fakeSleep, fixture, hetznerFetch, param } from "./__fixtures__/fixtures";
@@ -87,5 +88,57 @@ describe("hetznerConnector", () => {
     expect(check.message).toContain("HTTP 403");
     expect(check.message).not.toContain(token);
     expect(redactor.redact(token)).not.toContain(token);
+  });
+
+  it("verifies certificate fingerprint before reusing an existing Hetzner certificate", async () => {
+    const key1 = generateP256();
+    const cert1 = selfSignedClientCertificate({
+      key: key1.privateKey,
+      commonName: "shop.example.com",
+      days: 30,
+      now: new Date("2026-12-04T00:00:00Z"),
+      keyCertSign: false,
+    });
+    const key2 = generateP256();
+    const cert2 = selfSignedClientCertificate({
+      key: key2.privateKey,
+      commonName: "shop.example.com",
+      days: 30,
+      now: new Date("2026-12-04T00:00:00Z"),
+      keyCertSign: false,
+    });
+    const fp1 = new X509Certificate(cert1).fingerprint256;
+
+    // Matching certificate fingerprint is reused without POSTing.
+    const reuse = connector({
+      "/certificates": {
+        body: { certificates: [{ id: 77, name: "shop-lb-origin", fingerprint: fp1 }] },
+      },
+    });
+    await expect(
+      reuse.connector.loadBalancers?.uploadCertificate?.({
+        name: "shop-lb-origin",
+        certificate: cert1,
+        privateKey: key1.privateKey,
+      }),
+    ).resolves.toEqual({ id: "77", name: "shop-lb-origin" });
+    expect(reuse.calls.filter((c) => c.method === "POST")).toHaveLength(0);
+
+    // Mismatched certificate with the same name is refused instead of silently reused.
+    const mismatch = connector({
+      "/certificates": {
+        body: { certificates: [{ id: 77, name: "shop-lb-origin", certificate: cert2 }] },
+      },
+    });
+    const err = await mismatch.connector.loadBalancers
+      ?.uploadCertificate?.({
+        name: "shop-lb-origin",
+        certificate: cert1,
+        privateKey: key1.privateKey,
+      })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OpsCrewError);
+    expect((err as OpsCrewError).code).toBe("PROVIDER_ERROR");
+    expect((err as OpsCrewError).message).toContain("fingerprint does not match");
   });
 });

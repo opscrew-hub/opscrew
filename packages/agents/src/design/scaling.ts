@@ -1,3 +1,4 @@
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
 import { KAMAL_PROXY_MEMORY_MB, managedLoadBalancerCost } from "@opscrew/iac-templates";
 import {
@@ -8,6 +9,7 @@ import {
   type DeployPlan,
   type ExtraServer,
   hasRemoteAppCopies,
+  isCloudProvider,
   isCloudTarget,
   type PlanService,
   type ProjectFacts,
@@ -258,4 +260,31 @@ export function withLoadBalancerCost(plan: DeployPlan, cost: CostEstimate): Cost
     monthly: { amount, currency },
     breakdown,
   });
+}
+
+/**
+ * Plain-English design summary disclosures for a managed cloud load balancer (`kind: "provider"`):
+ * - On providers whose load balancer cannot filter public source IPs (Hetzner), states plainly that
+ *   the load balancer's public address can be reached directly around Cloudflare (bypassing
+ *   Cloudflare's proxy and WAF).
+ * - Notes that requests go straight from the load balancer to each web server's `app-proxy:18090`,
+ *   skipping the front server's reverse proxy (so canary rollouts, proxy additions, and front-server
+ *   www redirects do not run on the request path).
+ */
+export function loadBalancerDesignLines(plan: Pick<DeployPlan, "target" | "scaling">): string[] {
+  if (plan.scaling?.loadBalancer?.kind !== "provider") return [];
+  if (!isCloudProvider(plan.target.provider)) return [];
+  const cap = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider)?.loadBalancer;
+  if (cap === undefined) return [];
+  const name = providerProfile(plan.target.provider).displayName;
+  const lines: string[] = [];
+  if (cap.sourceFiltering === false) {
+    lines.push(
+      `Managed load balancer security note (${name}): ${name}'s load balancer cannot filter public source IP addresses, so its public address can be reached directly around Cloudflare (bypassing Cloudflare's proxy and WAF). This plan explicitly sets \`security.httpAllowedFrom: any\` to accept direct access alongside Cloudflare.`,
+    );
+  }
+  lines.push(
+    `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`scaling.canary.enabled\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
+  );
+  return lines;
 }

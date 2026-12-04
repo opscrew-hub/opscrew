@@ -41,6 +41,7 @@ describe("DigitalOcean's declaration", () => {
         priceKey: "digitalocean-lb",
         currency: "USD",
         minHealthIntervalSeconds: 3,
+        sourceFiltering: true,
       },
     });
     expect(definition.offering.loadBalancer).toEqual({

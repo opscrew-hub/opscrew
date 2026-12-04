@@ -276,6 +276,7 @@ describe("MCP multi-copy scaling verification (T3313)", () => {
     const managedPlan = DeployPlanSchema.parse({
       ...multiCopy,
       dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: { ...multiCopy.security, httpAllowedFrom: "any" },
       scaling: { loadBalancer: { kind: "provider", policy: "least_conn", size: "lb21" } },
       deployment: {
         ...multiCopy.deployment,

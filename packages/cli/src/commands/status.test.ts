@@ -539,6 +539,7 @@ describe("opscrew status and the server's address", () => {
       DeployPlanSchema.parse({
         ...base,
         dns: { ...base.dns, provider: "cloudflare", proxied: true },
+        security: { ...base.security, httpAllowedFrom: "any" },
         app: { ...base.app, servers: ["web2"] },
         servers: [
           {
@@ -562,7 +563,6 @@ describe("opscrew status and the server's address", () => {
           ...base.deployment,
           loadBalancer: {
             id: "8801",
-            ipv4: "198.51.100.88",
             stage,
             size: "lb11",
             policy: "least_conn",

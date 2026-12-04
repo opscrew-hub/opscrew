@@ -186,6 +186,7 @@ const DeclarationSchema = z.strictObject({
         .number()
         .int("must be a whole number of seconds")
         .positive("must be at least 1 second"),
+      sourceFiltering: z.boolean(),
     })
     .refine((lb) => lb.sizes.includes(lb.defaultSize), {
       path: ["defaultSize"],

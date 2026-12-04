@@ -45,9 +45,8 @@ const WG_KEY = (n: number) => `${String(n).repeat(42)}A=`;
 function lbPlan(options: {
   kind: "provider" | "edge";
   deploymentLb?: {
-    id: string;
+    id?: string;
     stage: "prepare" | "active" | "rollback";
-    ipv4?: string;
     certificateId?: string;
     certificateName?: string;
     serverPrivateIps?: Record<string, string>;
@@ -60,6 +59,10 @@ function lbPlan(options: {
   return DeployPlanSchema.parse({
     ...base,
     dns: { ...base.dns, provider: "cloudflare", proxied: true },
+    security: {
+      ...base.security,
+      httpAllowedFrom: options.kind === "provider" ? "any" : base.security.httpAllowedFrom,
+    },
     app: { ...base.app, servers: ["web2"] },
     servers: [
       {
@@ -97,7 +100,7 @@ function recordingEngine(
   root: string,
   planDir: string,
   runtimeDir: string,
-  options: { destroysLb?: boolean } = {},
+  options: { destroysLb?: boolean; hasAppliedState?: boolean } = {},
 ) {
   const snapshots: Array<{
     mainTf: string;
@@ -107,21 +110,23 @@ function recordingEngine(
     hasDestroy: boolean;
   }> = [];
   let planNumber = 0;
-  const base = new FakeEngine({
-    outputs: {
-      server_ipv4: SERVER_IPV4,
-      server_ipv6: SERVER_IPV6,
-      server_id: "101",
-      server_name: "shop",
-      url: "https://shop.example.com",
-      load_balancer_id: "8801",
-      load_balancer_ipv4: "198.51.100.88",
-      load_balancer_ipv6: "2001:db8:88::1",
-      extra_servers: {
-        web2: { ipv4: "198.51.100.20", ipv6: "2001:db8:20::1", id: "102", name: "shop-web2" },
-      },
+  const outputs = {
+    server_ipv4: SERVER_IPV4,
+    server_ipv6: SERVER_IPV6,
+    server_id: "101",
+    server_name: "shop",
+    url: "https://shop.example.com",
+    load_balancer_id: "8801",
+    load_balancer_ipv4: "198.51.100.88",
+    load_balancer_ipv6: "2001:db8:88::1",
+    extra_servers: {
+      web2: { ipv4: "198.51.100.20", ipv6: "2001:db8:20::1", id: "102", name: "shop-web2" },
     },
-  });
+  };
+  const base = new FakeEngine({ outputs });
+  if (options.hasAppliedState === true) {
+    base.output = async () => outputs;
+  }
   const origPlan = base.plan.bind(base);
   base.plan = async (dir, planFile, opts) => {
     planNumber += 1;
@@ -175,18 +180,19 @@ async function setupLbProvision(
     now?: Date;
     minRollbackWaitMs?: number;
     otherAppRecords?: readonly AppRecord[];
+    approveImpl?: (req: { details: string }) => boolean;
   } = {},
 ) {
   const project = await createProject(plan);
   await writeFile(join(project.root, "production.env"), `STRIPE_SECRET_KEY=${STRIPE}\n`);
-  const { engine, snapshots } = recordingEngine(
-    project.root,
-    plan.infra.dir,
-    "opscrew/runtime",
-    options,
-  );
+  const { engine, snapshots } = recordingEngine(project.root, plan.infra.dir, "opscrew/runtime", {
+    ...options,
+    hasAppliedState: plan.deployment.loadBalancer?.id !== undefined,
+  });
   const github = new FakeGitHub();
-  const handler = new ScriptedApprovalHandler(() => true);
+  const handler = new ScriptedApprovalHandler((req) =>
+    options.approveImpl ? options.approveImpl(req) : true,
+  );
   const zone = new FakeZone();
   const healthCalls: string[] = [];
   const uploadedCerts: Array<{ name: string; certificate: string; privateKey: string }> = [];
@@ -324,6 +330,14 @@ describe.skipIf(!findExecutable("git"))(
       for (const req of ctx.handler.requests) {
         expect(req.details).not.toContain("PRIVATE KEY");
       }
+      // Prepare infrastructure approval includes the Cloudflare Origin CA certificate details.
+      const prepareApproval = ctx.handler.requests.find((r) =>
+        r.details.includes("Managed load balancer cutover run 1 of 2 (prepare)"),
+      );
+      expect(prepareApproval?.details).toContain(
+        'Cloudflare Origin CA certificate: "shop-lb-origin" (id cert-99)',
+      );
+      expect(prepareApproval?.details).toContain("Certificate SHA-256:");
 
       // Hetzner lb-private DOCKER-USER host filter was applied on both app and web2.
       const lbFilterSteps = ctx.serverHost.applies
@@ -336,11 +350,10 @@ describe.skipIf(!findExecutable("git"))(
       ]);
       expect(lbFilterSteps.every((s) => s.params.rules === "18090=10.10.1.2")).toBe(true);
 
-      // plan.yaml persisted stage "prepare", LB IPv4, cert ID/name, and stable private IPs.
+      // plan.yaml persisted stage "prepare", cert ID/name, and stable private IPs — NEVER public ipv4!
       const afterRun1 = await readArtifact("plan", ctx.deps.paths.files.plan);
       expect(afterRun1.deployment.loadBalancer).toEqual({
         id: "8801",
-        ipv4: "198.51.100.88",
         stage: "prepare",
         certificateId: "cert-99",
         certificateName: "shop-lb-origin",
@@ -348,6 +361,7 @@ describe.skipIf(!findExecutable("git"))(
         size: "lb11",
         policy: "least_conn",
       });
+      expect("ipv4" in (afterRun1.deployment.loadBalancer ?? {})).toBe(false);
 
       // Run 2 (after deploy binds :18090): waits through "unknown" -> "healthy", runs HTTPS origin
       // probe pinned to ORIGIN_TLS_CERT, does not re-upload cert, and cuts DNS over to LB.
@@ -384,7 +398,6 @@ describe.skipIf(!findExecutable("git"))(
           kind: "provider",
           deploymentLb: {
             id: "8801",
-            ipv4: "198.51.100.88",
             stage: "prepare",
             certificateId: "cert-99",
             certificateName: "shop-lb-origin",
@@ -419,7 +432,6 @@ describe.skipIf(!findExecutable("git"))(
           kind: "provider",
           deploymentLb: {
             id: "8801",
-            ipv4: "198.51.100.88",
             stage: "prepare",
             certificateId: "cert-99",
             certificateName: "shop-lb-origin",
@@ -452,7 +464,6 @@ describe.skipIf(!findExecutable("git"))(
           kind: "edge",
           deploymentLb: {
             id: "8801",
-            ipv4: "198.51.100.88",
             stage: "active",
             certificateId: "cert-99",
             certificateName: "shop-lb-origin",
@@ -535,7 +546,61 @@ describe.skipIf(!findExecutable("git"))(
       expect(afterEdge.deployment.loadBalancer).toBeUndefined();
     });
 
-    it("refuses enabling a managed load balancer on a server shared with another OpsCrew app and never uploads certs in --plan-only", async () => {
+    it("treats abandoning a prepared LB before active as rollback -> edge across two runs (no Hetzner :18090 deadlock)", async () => {
+      let portBound = true;
+      const ctx = await setupLbProvision(
+        lbPlan({
+          kind: "edge",
+          deploymentLb: {
+            id: "8801",
+            stage: "prepare",
+            certificateId: "cert-99",
+            certificateName: "shop-lb-origin",
+            serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
+            size: "lb11",
+            policy: "least_conn",
+          },
+        }),
+        {
+          destroysLb: true,
+          portBoundImpl: async () => portBound,
+          now: new Date("2026-12-03T12:00:00.000Z"),
+        },
+      );
+
+      // Run 1: leaving from prepare runs rollback (keeps LB/network alive while pushing Compose without :18090).
+      const run1 = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      });
+      expect(run1.applied).toBe(true);
+      expect(ctx.snapshots).toHaveLength(1);
+      expect(ctx.snapshots[0]?.mainTf).toContain('module "load_balancer"');
+      expect(ctx.snapshots[0]?.appCompose).not.toContain(":18090:80");
+      expect(ctx.snapshots[0]?.copyCompose).not.toContain("10.10.1.11:18090:80");
+      expect(ctx.deletedCerts).toEqual([]);
+      const afterRollback = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(afterRollback.deployment.loadBalancer?.stage).toBe("rollback");
+
+      // Run 2: once TTL elapses and deploy unbinds :18090, edge destroys LB/network, removes filter, and deletes cert.
+      ctx.setNow(new Date("2026-12-03T12:06:00.000Z"));
+      portBound = false;
+      const run2 = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      });
+      expect(run2.applied).toBe(true);
+      expect(ctx.snapshots).toHaveLength(2);
+      expect(ctx.snapshots[1]?.mainTf).not.toContain('module "load_balancer"');
+      expect(ctx.snapshots[1]?.hasDestroy).toBe(true);
+      expect(ctx.deletedCerts).toEqual(["cert-99"]);
+      const afterEdge = await readArtifact("plan", ctx.deps.paths.files.plan);
+      expect(afterEdge.deployment.loadBalancer).toBeUndefined();
+    });
+
+    it("stops cleanly in --plan-only before tofu plan when no cert is uploaded, and records an uploaded cert immediately so an aborted prepare cleans it up", async () => {
       const shared = await setupLbProvision(lbPlan({ kind: "provider" }), {
         otherAppRecords: [secondAppRecord({ app: "blog" })],
       });
@@ -549,7 +614,7 @@ describe.skipIf(!findExecutable("git"))(
       expect((err as OpsCrewError).message).toContain("blog");
       expect(shared.uploadedCerts).toEqual([]);
 
-      // --plan-only must never upload the origin certificate via the provider API.
+      // --plan-only with no cert uploaded prints the cert plan & hash and stops with PHASE_PRECONDITION before tofu plan.
       const planOnly = await setupLbProvision(lbPlan({ kind: "provider" }));
       const key = generateP256();
       const cert = selfSignedClientCertificate({
@@ -566,20 +631,66 @@ describe.skipIf(!findExecutable("git"))(
           originTls: { ORIGIN_TLS_CERT: cert, ORIGIN_TLS_KEY: key.privateKey },
         })}\n`,
       );
-      const res = await runProvision(planOnly.deps, {
+      const planOnlyErr = await runProvision(planOnly.deps, {
         services: planOnly.services,
         planOnly: true,
         push: false,
         secrets: false,
-      });
-      expect(res.applied).toBe(false);
+      }).catch((e: unknown) => e);
+      expect(planOnlyErr).toBeInstanceOf(OpsCrewError);
+      expect((planOnlyErr as OpsCrewError).code).toBe("PHASE_PRECONDITION");
+      expect((planOnlyErr as OpsCrewError).message).toContain("certificate plan hash:");
       expect(planOnly.uploadedCerts).toEqual([]);
-      // Sanity check writeArtifact import used for rollback/prepare states if needed.
-      await writeArtifact(
-        "plan",
-        planOnly.deps.paths.files.plan,
-        await readArtifact("plan", planOnly.deps.paths.files.plan),
-      );
+      expect(planOnly.snapshots).toHaveLength(0);
+
+      // If certificate upload is approved but the subsequent infrastructure apply is refused,
+      // certificateId/certificateName are already recorded so switching back to edge deletes it.
+      let refusePrepareApply = true;
+      let refusalArmed = false;
+      const aborted = await setupLbProvision(lbPlan({ kind: "provider" }), {
+        approveImpl: (req) => {
+          if (
+            refusePrepareApply &&
+            req.details.includes("Managed load balancer cutover run 1 of 2")
+          ) {
+            refusalArmed = true;
+            return false;
+          }
+          return true;
+        },
+      });
+      const refusedErr = await runProvision(aborted.deps, {
+        services: aborted.services,
+        push: false,
+        secrets: false,
+      }).catch((e: unknown) => e);
+      expect(refusalArmed).toBe(true);
+      expect(refusedErr).toBeInstanceOf(OpsCrewError);
+      expect((refusedErr as OpsCrewError).code).toBe("APPROVAL_REFUSED");
+      const recordedAfterAbort = await readArtifact("plan", aborted.deps.paths.files.plan);
+      expect(recordedAfterAbort.deployment.loadBalancer).toMatchObject({
+        stage: "prepare",
+        certificateId: "cert-99",
+        certificateName: "shop-lb-origin",
+      });
+      expect(recordedAfterAbort.deployment.loadBalancer?.id).toBeUndefined();
+
+      // Switching back to kind: "edge" cleans up the uploaded cert cleanly without needing rollback.
+      await writeArtifact("plan", aborted.deps.paths.files.plan, {
+        ...recordedAfterAbort,
+        scaling: { loadBalancer: { kind: "edge", policy: "least_conn" } },
+      });
+      refusePrepareApply = false;
+      const cleaned = await runProvision(aborted.deps, {
+        services: aborted.services,
+        push: false,
+        secrets: false,
+      });
+      expect(cleaned.applied).toBe(true);
+      expect(aborted.deletedCerts).toEqual(["cert-99"]);
+      expect(
+        (await readArtifact("plan", aborted.deps.paths.files.plan)).deployment.loadBalancer,
+      ).toBeUndefined();
     });
   },
 );

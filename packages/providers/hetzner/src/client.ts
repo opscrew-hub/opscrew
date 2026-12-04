@@ -111,6 +111,8 @@ export type HetznerPricing = z.infer<typeof pricingSchema>;
 const certificateSchema = z.looseObject({
   id: z.union([z.number(), z.string()]).transform((v) => String(v)),
   name: z.string(),
+  certificate: z.string().nullable().optional(),
+  fingerprint: z.string().nullable().optional(),
 });
 export type HetznerCertificate = z.infer<typeof certificateSchema>;
 

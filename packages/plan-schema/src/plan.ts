@@ -62,9 +62,8 @@ const POSTGRES_PROVIDERS = new Set(["postgres", "supabase"]);
  * Load-balancer kind for multi-copy web servers (`scaling.loadBalancer.kind`, 033 & 058):
  * - `"edge"`: $0 front-server reverse proxy over the private network (works across any mix of providers/own servers).
  * - `"provider"`: the servers' own cloud provider's managed load balancer (capability declared per provider in `declaration.json`).
- * - `"cloudflare"`: Cloudflare Load Balancing across any mix of providers/own servers (via `@opscrew/edge-providers`).
  */
-export const LoadBalancerKindSchema = z.enum(["edge", "provider", "cloudflare"]);
+export const LoadBalancerKindSchema = z.enum(["edge", "provider"]);
 export type LoadBalancerKind = z.output<typeof LoadBalancerKindSchema>;
 
 /**
@@ -87,11 +86,11 @@ export const ScalingSchema = z.strictObject({
     .strictObject({
       kind: LoadBalancerKindSchema,
       policy: LoadBalancerPolicySchema.default("round_robin"),
-      /** Optional provider-specific load balancer size/tier (for example `lb11`, `2`, `small`). */
+      /** Optional provider-specific load balancer size/tier (for example `lb11` on Hetzner or `2` on DigitalOcean). */
       size: z
         .string()
         .regex(/^[a-z0-9][a-z0-9-]{0,31}$/, {
-          message: "must be a lower-case size or tier name such as lb11 or small",
+          message: "must be a lower-case size or tier name such as lb11 or 2",
         })
         .optional(),
       /** Optional health-check probe interval in seconds (5–300). */
@@ -2730,13 +2729,12 @@ const DeployPlanFieldsSchema = z.strictObject({
        */
       loadBalancer: z
         .strictObject({
-          id: z.string().min(1),
+          /** Provider load balancer id once created in OpenTofu (absent while only the origin certificate has been uploaded). */
+          id: z.string().min(1).optional(),
           stage: z.enum(["prepare", "active", "rollback"]),
           size: z.string().min(1).optional(),
           policy: LoadBalancerPolicySchema.optional(),
           healthCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
-          /** Public IPv4 of the load balancer, used for direct HTTPS origin probing before DNS cutover. */
-          ipv4: z.ipv4().optional(),
           /** Provider certificate id for the uploaded Cloudflare Origin CA certificate (never the key). */
           certificateId: z.string().min(1).optional(),
           /** Provider certificate name referenced by Terraform data sources. */

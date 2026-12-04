@@ -42,6 +42,7 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       priceKey: "hetzner-lb",
       currency: "EUR",
       minHealthIntervalSeconds: 3,
+      sourceFiltering: false,
     },
   },
   {
@@ -69,6 +70,7 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       priceKey: "digitalocean-lb",
       currency: "USD",
       minHealthIntervalSeconds: 3,
+      sourceFiltering: true,
     },
   },
   {

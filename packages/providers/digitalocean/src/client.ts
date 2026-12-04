@@ -98,6 +98,7 @@ const linksSchema = z
 const certificateSchema = z.looseObject({
   id: z.string(),
   name: z.string(),
+  sha1_fingerprint: z.string().nullable().optional(),
 });
 export type DigitalOceanCertificate = z.infer<typeof certificateSchema>;
 

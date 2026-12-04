@@ -238,7 +238,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     expect(hasRemoteAppCopies(plan)).toBe(false);
   });
 
-  it("validates scaling.loadBalancer.kind provider and refuses unsupported providers and cloudflare (058 Wave A)", async () => {
+  it("validates scaling.loadBalancer.kind provider, enforces source filtering and canary exclusion, and drops cloudflare (058 Wave A)", async () => {
     const plan = await basePlan();
     const withCopy = {
       ...plan,
@@ -264,10 +264,30 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       network: networkFor(["web-2"]),
     };
 
-    // 1. Supported provider ("hetzner") accepts kind: "provider" with Cloudflare proxied domain, optional size, health interval & deployment.loadBalancer.
+    // 1. Hetzner (sourceFiltering: false) refuses kind: "provider" unless security.httpAllowedFrom: "any" is explicit.
+    const hetznerDefaultEdge = DeployPlanSchema.safeParse({
+      ...withCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: { ...withCopy.security, httpAllowedFrom: "edge" },
+      scaling: { loadBalancer: { kind: "provider", policy: "least_conn", size: "lb11" } },
+    });
+    expect(hetznerDefaultEdge.success).toBe(false);
+    if (!hetznerDefaultEdge.success) {
+      expect(
+        hetznerDefaultEdge.error.issues.some(
+          (i) =>
+            i.path.join(".") === "security.httpAllowedFrom" &&
+            i.message.includes("cannot filter public source IP addresses") &&
+            i.message.includes("around Cloudflare"),
+        ),
+      ).toBe(true);
+    }
+
+    // 1b. Hetzner accepts kind: "provider" with explicit security.httpAllowedFrom: "any" (and deployment.loadBalancer has no ipv4).
     const hetznerLb = DeployPlanSchema.parse({
       ...withCopy,
       dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: { ...withCopy.security, httpAllowedFrom: "any" },
       scaling: {
         loadBalancer: {
           kind: "provider",
@@ -283,7 +303,6 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
           stage: "prepare",
           size: "lb11",
           policy: "least_conn",
-          ipv4: "198.51.100.88",
           certificateId: "9001",
           certificateName: "shop-lb-origin",
           serverPrivateIps: { app: "10.10.1.10", "web-2": "10.10.1.11" },
@@ -301,11 +320,70 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       stage: "prepare",
       size: "lb11",
       policy: "least_conn",
-      ipv4: "198.51.100.88",
       certificateId: "9001",
       certificateName: "shop-lb-origin",
       serverPrivateIps: { app: "10.10.1.10", "web-2": "10.10.1.11" },
     });
+
+    // 1c. deployment.loadBalancer refuses committing ipv4 into plan.yaml (stays in OpenTofu outputs).
+    const withIpv4 = DeployPlanSchema.safeParse({
+      ...hetznerLb,
+      deployment: {
+        ...hetznerLb.deployment,
+        loadBalancer: { ...hetznerLb.deployment.loadBalancer, ipv4: "198.51.100.88" },
+      },
+    });
+    expect(withIpv4.success).toBe(false);
+
+    // 1d. DigitalOcean (sourceFiltering: true) accepts kind: "provider" with default security.httpAllowedFrom: "edge".
+    const doLb = DeployPlanSchema.parse({
+      ...withCopy,
+      target: {
+        provider: "digitalocean",
+        mode: "vps-compose",
+        location: "fra1",
+        serverType: "s-2vcpu-2gb",
+        backups: false,
+        edge: "caddy",
+      },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "digitalocean",
+            mode: "vps-compose",
+            location: "fra1",
+            serverType: "s-2vcpu-2gb",
+            backups: false,
+          },
+        },
+      ],
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: { ...withCopy.security, httpAllowedFrom: "edge" },
+      scaling: { loadBalancer: { kind: "provider", size: "1" } },
+    });
+    expect(doLb.security.httpAllowedFrom).toBe("edge");
+    expect(doLb.scaling?.loadBalancer?.kind).toBe("provider");
+
+    // 1e. scaling.canary.enabled: true is refused together with scaling.loadBalancer.kind: "provider".
+    const canaryWithLb = DeployPlanSchema.safeParse({
+      ...doLb,
+      scaling: {
+        loadBalancer: { kind: "provider", size: "1" },
+        canary: { enabled: true },
+      },
+    });
+    expect(canaryWithLb.success).toBe(false);
+    if (!canaryWithLb.success) {
+      expect(
+        canaryWithLb.error.issues.some(
+          (i) =>
+            i.path.join(".") === "scaling.canary.enabled" &&
+            i.message.includes('scaling.loadBalancer.kind "provider"') &&
+            i.message.includes("kamal-rollout"),
+        ),
+      ).toBe(true);
+    }
 
     // 2. Providers without a working managed LB module ("contabo", "ovhcloud") are refused naming hetzner and digitalocean.
     for (const [provider, location, serverType] of [
@@ -352,6 +430,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     // 3. Cross-provider web copies refuse kind: "provider".
     const mixedProviders = DeployPlanSchema.safeParse({
       ...withCopy,
+      security: { ...withCopy.security, httpAllowedFrom: "any" },
       servers: [
         {
           name: "web-2",
@@ -378,6 +457,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     // 4. kind: "provider" requires dns.provider "cloudflare" with dns.domain and dns.proxied: true.
     const noDomain = DeployPlanSchema.safeParse({
       ...withCopy,
+      security: { ...withCopy.security, httpAllowedFrom: "any" },
       dns: { provider: "none", proxied: false, www: false },
       scaling: { loadBalancer: { kind: "provider" } },
     });
@@ -390,6 +470,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
 
     const unproxied = DeployPlanSchema.safeParse({
       ...withCopy,
+      security: { ...withCopy.security, httpAllowedFrom: "any" },
       dns: { provider: "cloudflare", domain: "shop.example.com", proxied: false, www: false },
       scaling: { loadBalancer: { kind: "provider" } },
     });
@@ -402,7 +483,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       ).toBe(true);
     }
 
-    // 5. kind: "cloudflare" is refused cleanly for now.
+    // 5. kind: "cloudflare" was dropped from LoadBalancerKindSchema (invalid enum value).
     const cfRefused = DeployPlanSchema.safeParse({
       ...withCopy,
       dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
@@ -411,18 +492,14 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     expect(cfRefused.success).toBe(false);
     if (!cfRefused.success) {
       expect(
-        cfRefused.error.issues.some(
-          (i) =>
-            i.message.includes('is "cloudflare", which is not yet supported') &&
-            i.message.includes("hetzner") &&
-            i.message.includes("digitalocean"),
-        ),
+        cfRefused.error.issues.some((i) => i.path.join(".") === "scaling.loadBalancer.kind"),
       ).toBe(true);
     }
 
     // 6. Unknown provider LB size is refused with the supported sizes named.
     const badSize = DeployPlanSchema.safeParse({
       ...withCopy,
+      security: { ...withCopy.security, httpAllowedFrom: "any" },
       scaling: { loadBalancer: { kind: "provider", size: "lb99" } },
     });
     expect(badSize.success).toBe(false);

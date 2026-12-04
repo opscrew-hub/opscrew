@@ -84,6 +84,8 @@ export interface LoadBalancerHttpsProbeInput {
 export interface LoadBalancerCertResult {
   certificateId?: string;
   certificateName: string;
+  hostnames: readonly string[];
+  certificateSha256?: string;
   alreadyUploaded: boolean;
   planHash?: string;
   approval?: ApprovalRecord;
@@ -92,18 +94,28 @@ export interface LoadBalancerCertResult {
 /**
  * The single infrastructure stage `opscrew provision` runs for `plan` (never executes two stages
  * in one run, so the user's deploy always runs between `prepare -> active` and `rollback -> edge`):
- * - `"prepare"` when `kind: "provider"` and no LB is active/prepared yet (or coming out of rollback);
+ * - `"prepare"` when `kind: "provider"` and no LB resource exists yet (or coming out of rollback);
  * - `"active"` when `kind: "provider"` and the LB is already prepared or active;
- * - `"rollback"` when removing an active managed LB (`kind !== "provider"` while `stage === "active"`);
- * - `"edge"` when no managed LB is configured, or on the follow-up run after `"rollback"` / `"prepare"`.
+ * - `"rollback"` when leaving an active OR prepared managed LB (`kind !== "provider"` while
+ *   `recorded.id` is set and `stage` is `"active"` or `"prepare"`), so Compose unbinds `:18090`
+ *   before the follow-up `"edge"` run destroys the LB and private network;
+ * - `"edge"` when no managed LB is configured, only a certificate was uploaded before the LB was
+ *   created, or on the follow-up run after `"rollback"`.
  */
 export function loadBalancerStageForRun(plan: DeployPlan): LoadBalancerStage {
   const recorded = plan.deployment.loadBalancer;
   if (usesManagedLoadBalancer(plan)) {
-    if (recorded?.stage === "prepare" || recorded?.stage === "active") return "active";
+    if (
+      recorded?.id !== undefined &&
+      (recorded.stage === "prepare" || recorded.stage === "active")
+    ) {
+      return "active";
+    }
     return "prepare";
   }
-  if (recorded?.stage === "active") return "rollback";
+  if (recorded?.id !== undefined && (recorded.stage === "active" || recorded.stage === "prepare")) {
+    return "rollback";
+  }
   return "edge";
 }
 
@@ -128,7 +140,6 @@ export function recordedLoadBalancer(
   stage: LoadBalancerStage,
   details: {
     id?: string | undefined;
-    ipv4?: string | undefined;
     certificateId?: string | undefined;
     certificateName?: string | undefined;
     serverPrivateIps?: Record<string, string> | undefined;
@@ -138,26 +149,26 @@ export function recordedLoadBalancer(
   if (stage === "edge") return undefined;
   const prev = plan.deployment.loadBalancer;
   const resolvedId = details.id ?? prev?.id;
-  if (resolvedId === undefined || resolvedId === "") return undefined;
+  const certificateId = details.certificateId ?? prev?.certificateId;
+  const certificateName = details.certificateName ?? prev?.certificateName;
+  const hasId = resolvedId !== undefined && resolvedId !== "";
+  const hasCert = certificateId !== undefined && certificateId !== "";
+  if (!hasId && !(stage === "prepare" && hasCert)) return undefined;
   const lb = plan.scaling?.loadBalancer;
   const size = (lb?.kind === "provider" ? lb.size : undefined) ?? prev?.size;
   const policy = (lb?.kind === "provider" ? lb.policy : undefined) ?? prev?.policy;
   const interval =
     (lb?.kind === "provider" ? lb.healthCheckIntervalSeconds : undefined) ??
     prev?.healthCheckIntervalSeconds;
-  const ipv4 = details.ipv4 ?? prev?.ipv4;
-  const certificateId = details.certificateId ?? prev?.certificateId;
-  const certificateName = details.certificateName ?? prev?.certificateName;
   const serverPrivateIps =
     details.serverPrivateIps !== undefined && Object.keys(details.serverPrivateIps).length > 0
       ? details.serverPrivateIps
       : prev?.serverPrivateIps;
   const rollbackAt = stage === "rollback" ? (details.rollbackAt ?? prev?.rollbackAt) : undefined;
   return {
-    id: resolvedId,
+    ...(hasId ? { id: resolvedId } : {}),
     stage,
-    ...(ipv4 !== undefined && ipv4 !== "" ? { ipv4 } : {}),
-    ...(certificateId !== undefined && certificateId !== "" ? { certificateId } : {}),
+    ...(hasCert ? { certificateId } : {}),
     ...(certificateName !== undefined && certificateName !== "" ? { certificateName } : {}),
     ...(serverPrivateIps !== undefined ? { serverPrivateIps } : {}),
     ...(size !== undefined ? { size } : {}),
@@ -195,11 +206,22 @@ export async function ensureLoadBalancerOriginCertificate(
   options: { command: string; phase: PhaseName; planOnly?: boolean },
 ): Promise<LoadBalancerCertResult> {
   const name = loadBalancerCertificateName(plan);
+  const hostnames = [...siteHosts(plan)].sort();
   const recorded = plan.deployment.loadBalancer;
   if (recorded?.certificateId !== undefined && recorded.certificateName === name) {
+    const existingTls = await readOriginTlsValues(deps).catch(() => ({
+      ORIGIN_TLS_CERT: undefined,
+      ORIGIN_TLS_KEY: undefined,
+    }));
+    const certificateSha256 =
+      existingTls.ORIGIN_TLS_CERT !== undefined
+        ? fingerprintSha256(existingTls.ORIGIN_TLS_CERT)
+        : undefined;
     return {
       certificateId: recorded.certificateId,
       certificateName: name,
+      hostnames,
+      ...(certificateSha256 !== undefined ? { certificateSha256 } : {}),
       alreadyUploaded: true,
     };
   }
@@ -230,7 +252,7 @@ export async function ensureLoadBalancerOriginCertificate(
     kind: "load-balancer-certificate",
     provider: plan.target.provider,
     name,
-    hostnames: [...siteHosts(plan)].sort(),
+    hostnames,
     certificateSha256: certFingerprint,
   };
   const planHash = sha256Hex(canonicalJson(certPlan));
@@ -242,7 +264,13 @@ export async function ensureLoadBalancerOriginCertificate(
   ].join("\n");
   if (options.planOnly === true) {
     deps.reporter.info(details);
-    return { certificateName: name, alreadyUploaded: false, planHash };
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cloudflare Origin CA certificate "${name}" has not been uploaded to ${plan.target.provider} yet (certificate plan hash: ${planHash}), so OpsCrew stopped before running the infrastructure plan.`,
+      {
+        hint: `Run \`${options.command}\` without \`--plan-only\` (or approve the certificate upload hash ${planHash}) so OpsCrew uploads the certificate before planning the load balancer.`,
+      },
+    );
   }
   const decision = await deps.approvals.request({
     kind: "iac-apply",
@@ -279,6 +307,8 @@ export async function ensureLoadBalancerOriginCertificate(
   return {
     certificateId: uploaded.id,
     certificateName: uploaded.name,
+    hostnames,
+    certificateSha256: certFingerprint,
     alreadyUploaded: false,
     planHash,
     approval: decision,
@@ -424,6 +454,7 @@ export async function verifyLoadBalancerHealthy(
   deps: PhaseDeps,
   plan: DeployPlan,
   recorded: RecordedLoadBalancer | undefined,
+  lbIpv4: string | undefined,
   services: ProvisionServices,
   command: string,
 ): Promise<LoadBalancerHealth> {
@@ -483,11 +514,10 @@ export async function verifyLoadBalancerHealthy(
     `Managed load balancer ${loadBalancerId} reports all ${plural(health.targets.length, "target")} healthy.`,
   );
 
-  const lbIpv4 = recorded?.ipv4;
   if (lbIpv4 === undefined || lbIpv4 === "") {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `Managed load balancer ${loadBalancerId} has no recorded IPv4 address for direct HTTPS verification, so DNS was kept on the front server.`,
+      `Managed load balancer ${loadBalancerId} has no load_balancer_ipv4 output in infrastructure state for direct HTTPS verification, so DNS was kept on the front server.`,
       { hint: `Check the infrastructure state and run \`${command}\` again.` },
     );
   }
@@ -567,6 +597,7 @@ export async function verifyReadyToDestroyLoadBalancer(
   services: ProvisionServices,
   command: string,
 ): Promise<void> {
+  if (recorded.id === undefined || recorded.id === "") return;
   if (recorded.stage === "rollback") {
     const minWaitMs = services.loadBalancerMinRollbackWaitMs ?? DEFAULT_LB_ROLLBACK_WAIT_MS;
     if (minWaitMs > 0) {
@@ -692,9 +723,22 @@ export async function applyLoadBalancerPrivateFilters(
 }
 
 /** Human-readable approval note describing the load balancer cutover stage being applied. */
-export function loadBalancerApprovalNote(stage: LoadBalancerStage): string | undefined {
+export function loadBalancerApprovalNote(
+  stage: LoadBalancerStage,
+  cert?: LoadBalancerCertResult,
+): string | undefined {
   if (stage === "prepare") {
-    return "Managed load balancer cutover run 1 of 2 (prepare): creates the load balancer and private-network/firewall attachments while DNS stays on the front server, then pushes Compose files that publish port 18090. Re-run provision after the deploy finishes to verify health and cut over DNS.";
+    const base =
+      "Managed load balancer cutover run 1 of 2 (prepare): creates the load balancer and private-network/firewall attachments while DNS stays on the front server, then pushes Compose files that publish port 18090. Re-run provision after the deploy finishes to verify health and cut over DNS.";
+    if (cert === undefined) return base;
+    const certLines = [
+      `Cloudflare Origin CA certificate: "${cert.certificateName}"${cert.certificateId !== undefined ? ` (id ${cert.certificateId})` : ""}`,
+      ...(cert.hostnames.length > 0 ? [`  Hostnames: ${cert.hostnames.join(", ")}`] : []),
+      ...(cert.certificateSha256 !== undefined
+        ? [`  Certificate SHA-256: ${cert.certificateSha256}`]
+        : []),
+    ];
+    return `${base}\n${certLines.join("\n")}`;
   }
   if (stage === "active") {
     return "Managed load balancer cutover run 2 of 2 (active): moves DNS records to the verified managed load balancer and retires front-server-only balancing.";

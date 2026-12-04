@@ -1,10 +1,15 @@
 # Managed by OpsCrew (Feature 058): DigitalOcean Load Balancer terminating TLS with the app's
-# Cloudflare Origin CA certificate (uploaded via DigitalOcean's API and looked up by data source so
-# no private key ever enters Terraform/OpenTofu state) and forwarding plain HTTP over the VPC to
+# Cloudflare Origin CA certificate (uploaded via DigitalOcean's API and referenced directly by name
+# so no private key ever enters Terraform/OpenTofu state) and forwarding plain HTTP over the VPC to
 # each web server's app-proxy (:18090), restricted strictly by source_load_balancer_uids.
-# Behind Cloudflare's proxy, Cloudflare handles HTTP -> HTTPS redirection (no port 80 rule).
-data "digitalocean_certificate" "app" {
-  name = var.certificate_name
+# Behind Cloudflare's proxy, Cloudflare handles HTTP -> HTTPS redirection (no port 80 rule), and
+# when allowed_cidrs is restricted (security.httpAllowedFrom: "edge"), the load balancer firewall
+# admits port 443 strictly from Cloudflare's IPv4/IPv6 ranges so visitors cannot bypass Cloudflare.
+locals {
+  restricted_cidrs = [
+    for cidr in var.allowed_cidrs : cidr
+    if cidr != "0.0.0.0/0" && cidr != "::/0"
+  ]
 }
 
 resource "digitalocean_loadbalancer" "app" {
@@ -19,7 +24,7 @@ resource "digitalocean_loadbalancer" "app" {
     entry_protocol   = "https"
     target_port      = var.target_port
     target_protocol  = "http"
-    certificate_name = data.digitalocean_certificate.app.name
+    certificate_name = var.certificate_name
   }
 
   healthcheck {
@@ -30,5 +35,12 @@ resource "digitalocean_loadbalancer" "app" {
     response_timeout_seconds = 5
     unhealthy_threshold      = 3
     healthy_threshold        = 2
+  }
+
+  dynamic "firewall" {
+    for_each = length(local.restricted_cidrs) > 0 ? [1] : []
+    content {
+      allow = [for cidr in local.restricted_cidrs : "cidr:${cidr}"]
+    }
   }
 }

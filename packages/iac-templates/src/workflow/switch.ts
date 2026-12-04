@@ -193,6 +193,32 @@ export const MOVE_COPIED_NOTICE =
   "::notice::A move to this server copied the app's data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.";
 
 /**
+ * Rewrites `APP_IMAGE` (and optional deploy UID/GID or `OPSCREW_PRIVATE_IPV4`) in `.env` using
+ * the atomic delete-and-re-add pattern (`agent.ts:93`), preserving every other existing key in
+ * `.env` (including `OPSCREW_DEPLOY_UID`, `OPSCREW_DEPLOY_GID`, and `OPSCREW_PRIVATE_IPV4`).
+ */
+export function writeEnvKeepingExisting(
+  options: { withIds?: boolean; withPrivateIpv4?: boolean } = {},
+): string {
+  const dropPatterns = [
+    "/^APP_IMAGE=/d",
+    ...(options.withIds ? ["/^OPSCREW_DEPLOY_[UG]ID=/d"] : []),
+    ...(options.withPrivateIpv4 ? ["/^OPSCREW_PRIVATE_IPV4=/d"] : []),
+  ].join(";");
+  const emitLines = [
+    options.withIds
+      ? `printf 'APP_IMAGE=%s\\nOPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$APP_IMAGE" "$(id -u)" "$(id -g)"`
+      : `printf 'APP_IMAGE=%s\\n' "$APP_IMAGE"`,
+    ...(options.withPrivateIpv4
+      ? [
+          `if [ -n "\${OPSCREW_PRIVATE_IPV4:-}" ]; then printf 'OPSCREW_PRIVATE_IPV4=%s\\n' "$OPSCREW_PRIVATE_IPV4"; else sed -n '/^OPSCREW_PRIVATE_IPV4=/p' .env 2> /dev/null || true; fi`,
+        ]
+      : []),
+  ];
+  return `{ ${emitLines.join("; ")}; sed '${dropPatterns}' .env 2> /dev/null || true; } > .env.tmp && mv -f .env.tmp .env`;
+}
+
+/**
  * Writes the image `$APP_IMAGE` to `.env` in the app's folder, preserving `OPSCREW_PRIVATE_IPV4`
  * when the server runs behind a dynamic-VPC managed load balancer (DigitalOcean) so plain
  * `docker compose ps/exec/logs` always have the variable without needing shell exports.
@@ -202,7 +228,10 @@ const WRITE_ENV = "printf 'APP_IMAGE=%s\\n' \"$APP_IMAGE\" > .env";
 function writeEnvFor(plan: DeployPlan, server: string, base: string = WRITE_ENV): string {
   const bind = loadBalancerPrivateBind(plan, server);
   if (bind === undefined || bind.deterministic) return base;
-  return `${base} && printf 'OPSCREW_PRIVATE_IPV4=%s\\n' "$OPSCREW_PRIVATE_IPV4" >> .env`;
+  return writeEnvKeepingExisting({
+    withIds: base === WRITE_ENV_WITH_IDS,
+    withPrivateIpv4: true,
+  });
 }
 
 /**
@@ -215,12 +244,17 @@ function writeEnvFor(plan: DeployPlan, server: string, base: string = WRITE_ENV)
  * says {@link MOVE_COPIED}, the deploy goes on, with {@link MOVE_COPIED_NOTICE}. With OpsCrew's
  * agent (`agent`), `.env` also holds the deploy user's ids, and the current step is `done`.
  */
-function moveWaiting(agent: boolean, beforeExit: readonly string[] = []): string[] {
+function moveWaiting(
+  plan: DeployPlan,
+  agent: boolean,
+  beforeExit: readonly string[] = [],
+): string[] {
+  const writeEnv = writeEnvFor(plan, APP_SERVER, agent ? WRITE_ENV_WITH_IDS : WRITE_ENV);
   return [
     `if [ "$MODE" = deploy ] && ${MOVE_HOLDS}; then`,
     ...beforeExit.map((line) => `  ${line}`),
     "  docker compose up --no-start --no-deps app",
-    `  ${agent ? WRITE_ENV_WITH_IDS : WRITE_ENV}`,
+    `  ${writeEnv}`,
     `  echo "waiting $APP_IMAGE" > ${START_OUTCOME}`,
     `  echo ${shellQuote(MOVE_WAITING_NOTICE)}`,
     ...(agent ? ['  progress "$progress_step" done'] : []),
@@ -1928,7 +1962,7 @@ export function switchCommands(
     // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
     ...(o.preview === true
       ? []
-      : moveWaiting(agent, [
+      : moveWaiting(plan, agent, [
           '_switch_mode=""; old=""; new=""',
           ...ensureAppProxy(plan),
           "install_edge",
@@ -2705,7 +2739,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
           'keep_failed app "$new" health',
           `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan)} on port ${plan.app.port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
         ])
-      : [WRITE_ENV]),
+      : [writeEnvFor(plan, server)]),
     ...copyHealthCheck,
     ...startProcesses(workers, [
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
@@ -2739,7 +2773,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
       ? switchCopyApp(plan, server, hosts, [
           `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
         ])
-      : [WRITE_ENV]),
+      : [writeEnvFor(plan, server)]),
     ...restoreProcesses(workers),
   ];
   return [

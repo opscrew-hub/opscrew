@@ -1,3 +1,4 @@
+import { X509Certificate } from "node:crypto";
 import type {
   ComputeCatalog,
   CredentialCheck,
@@ -8,7 +9,7 @@ import type {
   ServerSnapshotApi,
   VpsConnector,
 } from "@opscrew/contracts";
-import { errorText, Redactor } from "@opscrew/core";
+import { errorText, OpsCrewError, Redactor } from "@opscrew/core";
 import { HetznerCatalog, StaticHetznerCatalog } from "./catalog";
 import { HETZNER_TOKEN_HINT, HetznerClient } from "./client";
 import { hetznerServerApi } from "./servers";
@@ -124,6 +125,15 @@ function hetznerLoadBalancerApi(client: HetznerClient): LoadBalancerApi {
       const existing = await client.listCertificatesByName(input.name);
       const match = existing.find((c) => c.name === input.name);
       if (match !== undefined) {
+        if (!hetznerCertificateMatches(match, input.certificate)) {
+          throw new OpsCrewError(
+            "PROVIDER_ERROR",
+            `Hetzner Cloud already has a certificate named "${input.name}" (id ${match.id}), but its fingerprint does not match this app's Cloudflare Origin CA certificate. OpsCrew refused to reuse it.`,
+            {
+              hint: `Delete or rename certificate "${input.name}" in the Hetzner Cloud Console (https://console.hetzner.cloud/) and run \`opscrew provision\` again.`,
+            },
+          );
+        }
         return { id: match.id, name: match.name };
       }
       const created = await client.createUploadedCertificate(input);
@@ -146,4 +156,42 @@ function hetznerLoadBalancerApi(client: HetznerClient): LoadBalancerApi {
       }
     },
   };
+}
+
+/** Normalizes a colon-separated or plain hex certificate fingerprint to lowercase hex. */
+function normalizeFingerprint(value: string): string {
+  return value.replace(/[^0-9a-fA-F]/g, "").toLowerCase();
+}
+
+/**
+ * True only when an existing Hetzner certificate matches `expectedPem`'s X.509 fingerprint (via
+ * the returned PEM certificate or API `fingerprint`). Returns `false` if neither is present or
+ * they differ, so OpsCrew never silently reuses an unrelated certificate with the same name.
+ */
+function hetznerCertificateMatches(
+  existing: { certificate?: string | null | undefined; fingerprint?: string | null | undefined },
+  expectedPem: string,
+): boolean {
+  let expected: X509Certificate;
+  try {
+    expected = new X509Certificate(expectedPem);
+  } catch {
+    return false;
+  }
+  const expectedSha256 = normalizeFingerprint(expected.fingerprint256);
+  const expectedSha1 = normalizeFingerprint(expected.fingerprint);
+  if (typeof existing.certificate === "string" && existing.certificate.trim() !== "") {
+    try {
+      const actual = new X509Certificate(existing.certificate);
+      return normalizeFingerprint(actual.fingerprint256) === expectedSha256;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof existing.fingerprint === "string" && existing.fingerprint.trim() !== "") {
+    const actual = normalizeFingerprint(existing.fingerprint);
+    if (actual.length === 64) return actual === expectedSha256;
+    if (actual.length === 40) return actual === expectedSha1;
+  }
+  return false;
 }

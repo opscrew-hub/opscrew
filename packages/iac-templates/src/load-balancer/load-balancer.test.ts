@@ -1,6 +1,9 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL and shell interpolation snippets in assertions.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { findExecutable, NodeCommandRunner } from "@opscrew/core";
 import { APP_SERVER, type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
@@ -10,7 +13,12 @@ import { APP_COPY_PROXY_PORT, APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { renderInfra } from "../infra";
 import { renderCaddyfile, renderCompose, renderServerCompose } from "../runtime";
 import { fakeBin, runSh, shWorks } from "../workflow/__fixtures__/sh";
-import { copyServerSwitchCommands, proxyHosts, switchCommands } from "../workflow/switch";
+import {
+  copyServerSwitchCommands,
+  proxyHosts,
+  switchCommands,
+  writeEnvKeepingExisting,
+} from "../workflow/switch";
 import {
   allocateLoadBalancerPrivateIps,
   effectiveLoadBalancerStage,
@@ -58,6 +66,11 @@ function scaledPlan(
   return DeployPlanSchema.parse({
     ...base,
     target,
+    security: {
+      ...base.security,
+      httpAllowedFrom:
+        provider === "hetzner" && lb.kind === "provider" ? "any" : base.security.httpAllowedFrom,
+    },
     app: { ...base.app, healthPath: "/api/health", servers: ["web2"] },
     servers: [{ name: "web2", target: copyTarget }],
     scaling: { loadBalancer: lb },
@@ -230,10 +243,12 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
     expect(main).toMatch(/web\s+=\s+false/);
 
     // Stable private IP allocation: removing a middle copy (`web2`) NEVER renumbers `web3`!
+    const copyServer = plan.servers?.[0];
+    if (copyServer === undefined) throw new Error("expected web2 copy server");
     const afterRemoveMiddle = DeployPlanSchema.parse({
       ...plan,
       app: { ...plan.app, servers: ["web3"] },
-      servers: [{ name: "web3", target: plan.servers![0]!.target }],
+      servers: [{ name: "web3", target: copyServer.target }],
       network: {
         range: "10.200.4.0/24",
         members: [
@@ -285,29 +300,38 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
     expect(copySwitch).toContain(`10.200.4.2:${APP_COPY_PROXY_PORT}/api/health`);
   });
 
-  it("terminates TLS at the DigitalOcean LB via origin cert data source (no key, no port-80 redirect) and writes metadata private IP into .env so plain docker compose ps works", () => {
+  it("terminates TLS at the DigitalOcean LB directly by certificate_name (no data source, no port-80 redirect), restricts port 443 to Cloudflare CIDRs via firewall, and preserves OPSCREW_PRIVATE_IPV4 across deploys, moves, and rotations", () => {
+    const cfRanges = ["173.245.48.0/20", "2400:cb00::/32"];
     const plan = scaledPlan("digitalocean", { kind: "provider", policy: "round_robin", size: "1" });
-    const ctx = testContext({ cloudflare: testCloudflare() });
+    const ctx = testContext({ cloudflare: testCloudflare(), cloudflareRanges: cfRanges });
     const infra = renderInfra(plan, ctx);
     const main = infra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const tfvars = JSON.parse(
+      infra.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}",
+    ) as { http_allowed_cidrs?: string[] };
     const lbMain =
       infra.find((f) => f.path.endsWith("/digitalocean-load-balancer/main.tf"))?.content ?? "";
     const dropletMain =
       infra.find((f) => f.path.endsWith("/digitalocean-droplet/main.tf"))?.content ?? "";
 
-    // Rendered roots NEVER hold a private key; DigitalOcean looks up uploaded origin cert by data source and drops redirect_http_to_https.
+    // Rendered roots NEVER hold a private key; DigitalOcean passes certificate_name directly (no data source),
+    // drops redirect_http_to_https, and filters public 443 to Cloudflare IPv4/IPv6 ranges via dynamic firewall.
     for (const file of infra) {
       expect(file.content).not.toMatch(/BEGIN [A-Z ]*PRIVATE KEY|private_key/);
     }
-    expect(lbMain).toContain('data "digitalocean_certificate" "app"');
+    expect(lbMain).not.toContain('data "digitalocean_certificate"');
     expect(lbMain).not.toContain('resource "digitalocean_certificate"');
     expect(lbMain).not.toContain("redirect_http_to_https");
-    expect(lbMain).toContain("certificate_name = data.digitalocean_certificate.app.name");
+    expect(lbMain).toContain("certificate_name = var.certificate_name");
+    expect(lbMain).toContain('dynamic "firewall"');
+    expect(lbMain).toContain('allow = [for cidr in local.restricted_cidrs : "cidr:${cidr}"]');
     expect(lbMain).toContain("target_port      = var.target_port");
     expect(lbMain).toContain('target_protocol  = "http"');
     expect(lbMain).toContain('protocol                 = "http"');
     expect(lbMain).toContain("port                     = var.target_port");
     expect(lbMain).toContain("path                     = var.health_path");
+    expect(main).toMatch(/allowed_cidrs\s+=\s+var\.http_allowed_cidrs/);
+    expect(tfvars.http_allowed_cidrs).toEqual(cfRanges);
 
     // Droplet firewall opens ONLY TCP 18090 to source_load_balancer_uids; copy stays web = false.
     expect(dropletMain).toContain('for_each = length(var.load_balancer_uids) > 0 ? ["18090"] : []');
@@ -383,23 +407,38 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
           [
             "set -eu",
             'cd "$WORK"',
-            'printf "APP_IMAGE=ghcr.io/acme/shop@sha256:0000\\n" > .env',
+            'printf "APP_IMAGE=ghcr.io/acme/shop@sha256:0000\\nOPSCREW_DEPLOY_UID=1000\\nOPSCREW_DEPLOY_GID=1000\\n" > .env',
             ...allLines.slice(startIdx, endIdx + 1),
-            // Unset in shell, then run plain `docker compose ps` — must succeed solely via .env!
+            // Simulate a deploy/moveWaiting/rotate .env rewrite (with OPSCREW_PRIVATE_IPV4 unset in shell):
             "unset OPSCREW_PRIVATE_IPV4",
+            'APP_IMAGE="ghcr.io/acme/shop@sha256:1111"',
+            writeEnvKeepingExisting(),
+            "docker compose ps",
+            'APP_IMAGE="ghcr.io/acme/shop@sha256:2222"',
+            writeEnvKeepingExisting({ withPrivateIpv4: true }),
             "docker compose ps",
           ],
           [],
           { WORK: work },
         );
         expect(res.status, res.output).toBe(0);
-        expect(readFileSync(join(work, ".env"), "utf8")).toContain(
-          "OPSCREW_PRIVATE_IPV4=10.114.0.5",
-        );
+        const envText = readFileSync(join(work, ".env"), "utf8");
+        expect(envText).toContain("APP_IMAGE=ghcr.io/acme/shop@sha256:2222");
+        expect(envText).toContain("OPSCREW_PRIVATE_IPV4=10.114.0.5");
+        expect(envText).toContain("OPSCREW_DEPLOY_UID=1000");
+        expect(envText).toContain("OPSCREW_DEPLOY_GID=1000");
       } finally {
         rmSync(work, { recursive: true, force: true });
       }
     }
+
+    // moveWaiting in switchCommands also preserves OPSCREW_PRIVATE_IPV4 on DigitalOcean managed LB plans.
+    const appSwitch = switchCommands(plan, []).join("\n");
+    const moveStart = appSwitch.indexOf("docker compose up --no-start --no-deps app");
+    const moveEnd = appSwitch.indexOf("waiting $APP_IMAGE", moveStart);
+    expect(moveStart).toBeGreaterThan(-1);
+    expect(moveEnd).toBeGreaterThan(moveStart);
+    expect(appSwitch.slice(moveStart, moveEnd)).toContain("OPSCREW_PRIVATE_IPV4");
 
     // Active DigitalOcean LB disables AAAA (DO LB is IPv4-only).
     const activeMain =
@@ -427,3 +466,78 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
     expect(loadBalancerCutoverPlan("to-edge").map((s) => s.stage)).toEqual(["rollback", "edge"]);
   });
 });
+
+const tofuBin = process.env.OPSCREW_TOFU_BIN ?? findExecutable("tofu");
+const NETWORK_ERROR = /failed to query available provider packages|could not connect|no such host/i;
+
+describe.skipIf(!tofuBin)(
+  "Feature 058 Wave A: tofu validate on rendered Hetzner and DigitalOcean load balancer roots",
+  () => {
+    for (const provider of ["hetzner", "digitalocean"] as const) {
+      for (const stage of ["prepare", "active", "rollback"] as const) {
+        it(`validates ${provider} root at stage "${stage}" with tofu validate & fmt`, {
+          timeout: 120_000,
+        }, async (test) => {
+          const plan = scaledPlan(
+            provider,
+            stage === "rollback"
+              ? { kind: "edge", policy: "least_conn" }
+              : {
+                  kind: "provider",
+                  policy: "least_conn",
+                  size: provider === "hetzner" ? "lb11" : "1",
+                },
+            stage === "prepare"
+              ? undefined
+              : {
+                  id: "8801",
+                  stage: stage === "rollback" ? "active" : stage,
+                  size: provider === "hetzner" ? "lb11" : "1",
+                  policy: "least_conn",
+                },
+          );
+          const ctx = testContext({
+            cloudflare: testCloudflare(),
+            cloudflareRanges: ["173.245.48.0/20", "2400:cb00::/32"],
+            loadBalancerStage: stage,
+          });
+          const files = renderInfra(plan, ctx);
+          const root = await mkdtemp(join(tmpdir(), `opscrew-lb-validate-${provider}-${stage}-`));
+          try {
+            for (const file of files) {
+              const target = join(root, file.path);
+              await mkdir(dirname(target), { recursive: true });
+              await writeFile(target, file.content);
+            }
+            const main = files.find(
+              (f) => f.path.endsWith("/main.tf") && !f.path.includes("/modules/"),
+            );
+            const cwd = join(root, dirname(main?.path ?? ""));
+            const runner = new NodeCommandRunner();
+            const init = await runner.run(
+              tofuBin as string,
+              ["init", "-backend=false", "-input=false", "-no-color"],
+              { cwd },
+            );
+            if (init.exitCode !== 0 && NETWORK_ERROR.test(init.stdout + init.stderr)) {
+              test.skip(`tofu could not download providers: ${init.stderr.split("\n")[0]}`);
+            }
+            expect(init.exitCode, init.stdout + init.stderr).toBe(0);
+            const validate = await runner.run(tofuBin as string, ["validate", "-no-color"], {
+              cwd,
+            });
+            expect(validate.exitCode, validate.stdout + validate.stderr).toBe(0);
+            const fmt = await runner.run(
+              tofuBin as string,
+              ["fmt", "-check", "-recursive", "-no-color", ".."],
+              { cwd },
+            );
+            expect(fmt.exitCode, fmt.stdout + fmt.stderr).toBe(0);
+          } finally {
+            await rm(root, { recursive: true, force: true });
+          }
+        });
+      }
+    }
+  },
+);

@@ -1255,7 +1255,11 @@ async function provisionFlow(
   const lbStage = !ownServer && !previews ? loadBalancerStageForRun(plan) : undefined;
   const lbManaged = lbStage !== undefined && (lbStage !== "edge" || previousLb !== undefined);
   if (lbStage === "active" && previousLb?.stage === "prepare") {
-    await verifyLoadBalancerHealthy(deps, plan, previousLb, services, command);
+    const lbOutputs =
+      (await infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv })) ??
+      (await currentOutputs({ outputs: {} }, engine, dir, engineEnv));
+    const lbIpv4 = stringOutput(lbOutputs, "load_balancer_ipv4");
+    await verifyLoadBalancerHealthy(deps, plan, previousLb, lbIpv4, services, command);
   }
   if (lbStage === "edge" && previousLb !== undefined) {
     await verifyReadyToDestroyLoadBalancer(deps, plan, previousLb, services, command);
@@ -1268,6 +1272,19 @@ async function provisionFlow(
       planOnly: !commits,
     });
     if (lbCert.approval !== undefined) approvals.push(approvalEntry(lbCert.approval));
+    // Record certificateId/certificateName immediately after upload so an abandoned run before
+    // `tofu apply` still cleans up the uploaded certificate on removal (and retries reuse it).
+    if (!lbCert.alreadyUploaded && lbCert.certificateId !== undefined) {
+      plan = withLoadBalancerRecord(
+        plan,
+        recordedLoadBalancer(plan, "prepare", {
+          id: previousLb?.id,
+          certificateId: lbCert.certificateId,
+          certificateName: lbCert.certificateName,
+        }),
+      );
+      await writePlanIfChanged(deps, persisted(plan));
+    }
   }
 
   // 4. Render
@@ -1408,7 +1425,7 @@ async function provisionFlow(
   // user's next to OpsCrew's, and a client certificate near its end.
   for (const note of edgeNotes) deps.reporter.warn(note);
   const lbStageNote =
-    lbStage === undefined || !lbManaged ? undefined : loadBalancerApprovalNote(lbStage);
+    lbStage === undefined || !lbManaged ? undefined : loadBalancerApprovalNote(lbStage, lbCert);
   const approvalNotes = [
     ...(extras.approvalNotes ?? []),
     ...(lbStageNote === undefined ? [] : [lbStageNote]),
@@ -1683,11 +1700,11 @@ async function provisionFlow(
 
   // 5b. Record managed cloud load balancer state for this run's single cutover stage (`prepare`,
   // `active`, `rollback`, or `edge` removal + deleting the uploaded provider certificate).
+  // Public balancer IPv4 stays in OpenTofu outputs (never persisted in `opscrew/plan.yaml`).
   let lbServerPrivateIps: Record<string, string> = previousLb?.serverPrivateIps ?? {};
   if (lbStage !== undefined && lbManaged) {
     const stageOutputs = await currentOutputs(applied, engine, dir, engineEnv);
     const lbId = stringOutput(stageOutputs, "load_balancer_id") ?? previousLb?.id;
-    const lbIpv4 = stringOutput(stageOutputs, "load_balancer_ipv4") ?? previousLb?.ipv4;
     if (lbStage === "prepare" || lbStage === "active") {
       lbServerPrivateIps = allocateLoadBalancerPrivateIps(plan) ?? {};
     }
@@ -1695,7 +1712,6 @@ async function provisionFlow(
       plan,
       recordedLoadBalancer(plan, lbStage, {
         id: lbId,
-        ipv4: lbIpv4,
         certificateId: lbCert?.certificateId ?? previousLb?.certificateId,
         certificateName:
           lbCert?.certificateName ??
@@ -1962,7 +1978,7 @@ async function provisionFlow(
           plan,
           planOnly: false,
         })
-      : lbStage === "edge" && previousLb !== undefined
+      : lbStage === "edge" && previousLb?.id !== undefined
         ? await applyLoadBalancerPrivateFilters(deps, plan, "remove", lbServerPrivateIps, {
             ...serverPlansInput,
             plan,
@@ -2424,15 +2440,17 @@ async function appServerChanges(
   const approved = (await savedInfrastructureHashes(deps, options, plan)).apply;
   const saved =
     approved === undefined ? undefined : await findSavedPlan(deps.paths.files.plansDir, approved);
-  if (usesManagedLoadBalancer(plan) && plan.deployment.loadBalancer === undefined) {
-    return { what: "enabling a managed cloud load balancer" };
-  }
+  const enablingLb = usesManagedLoadBalancer(plan) && plan.deployment.loadBalancer === undefined;
   const tfvars = await committedTfvars(root, plan);
   if (tfvars === undefined) {
-    if (saved?.planJson === undefined) return {};
+    if (saved?.planJson === undefined) {
+      return enablingLb ? { what: "enabling a managed cloud load balancer" } : {};
+    }
     const fromSaved = savedServerChange(saved, resourceType);
     if (fromSaved.replace) return { what: "replacing the server" };
-    return fromSaved.resizeTo !== undefined ? { resizeTo: fromSaved.resizeTo } : {};
+    const resize = fromSaved.resizeTo !== undefined ? { resizeTo: fromSaved.resizeTo } : {};
+    if (enablingLb) return { what: "enabling a managed cloud load balancer", ...resize };
+    return resize;
   }
   let server: { replace: boolean; resizeTo?: string };
   if (saved?.planJson !== undefined) {
@@ -2461,6 +2479,7 @@ async function appServerChanges(
       return { what: "putting the server on a private network", ...resize };
     }
   }
+  if (enablingLb) return { what: "enabling a managed cloud load balancer", ...resize };
   return resize;
 }
 

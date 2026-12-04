@@ -45,6 +45,7 @@ import { withServerThreads } from "./plan";
 import {
   copyLatencyWarnings,
   copyServerLimits,
+  loadBalancerDesignLines,
   pgBouncerScaling,
   statelessReadinessWarnings,
   withLoadBalancerCost,
@@ -295,6 +296,7 @@ export async function designPlacement(
   const lines = [
     ...(servers.length === 0 ? [] : serverLines(plan, input, designed)),
     ...pgbouncer.lines,
+    ...loadBalancerDesignLines(plan),
     ...hopLines(plan, designed, warnings),
     ...replicaLines(plan),
     ...(await moveLines(deps, plan, moved.move)),

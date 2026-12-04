@@ -62,9 +62,9 @@ export function effectiveLoadBalancerStage(
   if (override !== undefined) return override;
   const recorded = plan.deployment.loadBalancer;
   if (usesManagedLoadBalancer(plan)) {
-    return recorded?.stage === "active" ? "active" : "prepare";
+    return recorded?.id !== undefined && recorded.stage === "active" ? "active" : "prepare";
   }
-  if (recorded !== undefined) {
+  if (recorded?.id !== undefined) {
     return recorded.stage === "rollback" ? "edge" : "rollback";
   }
   return "edge";
@@ -275,8 +275,8 @@ export interface ManagedLoadBalancerRoot {
  *
  * The front server (`app`, `module.server`) ALWAYS counts as an origin alongside every web copy
  * server in `plan.app.servers` (`module.server_<name>`). TLS ends at the load balancer with the
- * provider's managed Let's Encrypt certificate, and plain HTTP flows over the provider's private
- * network to each web server's `app-proxy:18090`.
+ * app's Cloudflare Origin CA certificate (uploaded via the provider's API), and plain HTTP flows
+ * over the provider's private network to each web server's `app-proxy:18090`.
  */
 export function managedLoadBalancerRoot(
   plan: DeployPlan,
