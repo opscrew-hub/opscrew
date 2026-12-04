@@ -267,7 +267,7 @@ describe("034 AWS HCL renderer & keyless OIDC workflow (T3405)", () => {
     // Medium #8: existingVpcId emits unified locals so compute/database never reference missing aws_vpc.main!
     const vpcTf = byPath.get("infra/vpc.tf") ?? "";
     expect(vpcTf).toContain('data "aws_vpc" "main"');
-    expect(vpcTf).toContain("vpc_id         = data.aws_vpc.main.id");
+    expect(vpcTf).toContain("vpc_id = data.aws_vpc.main.id");
 
     // Medium #9: app SG has egress, DB SG allows app SG ingress, lean/noNat uses public subnets!
     const computeTf = byPath.get("infra/compute.tf") ?? "";
