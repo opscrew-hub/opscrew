@@ -284,7 +284,7 @@ export function loadBalancerDesignLines(plan: Pick<DeployPlan, "target" | "scali
     );
   }
   lines.push(
-    `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`scaling.canary.enabled\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
+    `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`scaling.canary.enabled\`, \`security.basicAuth\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
   );
   return lines;
 }

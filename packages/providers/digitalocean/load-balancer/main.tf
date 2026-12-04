@@ -4,11 +4,13 @@
 # each web server's app-proxy (:18090), restricted strictly by source_load_balancer_uids.
 # Behind Cloudflare's proxy, Cloudflare handles HTTP -> HTTPS redirection (no port 80 rule), and
 # when allowed_cidrs is restricted (security.httpAllowedFrom: "edge"), the load balancer firewall
-# admits port 443 strictly from Cloudflare's IPv4/IPv6 ranges so visitors cannot bypass Cloudflare.
+# admits port 443 strictly from Cloudflare's IPv4 ranges so visitors cannot bypass Cloudflare
+# (DigitalOcean load balancers are IPv4-only and reject IPv6 CIDR entries in firewall.allow).
 locals {
-  restricted_cidrs = [
+  allow_any = contains(var.allowed_cidrs, "0.0.0.0/0")
+  restricted_cidrs = local.allow_any ? [] : [
     for cidr in var.allowed_cidrs : cidr
-    if cidr != "0.0.0.0/0" && cidr != "::/0"
+    if cidr != "0.0.0.0/0" && cidr != "::/0" && !strcontains(cidr, ":")
   ]
 }
 

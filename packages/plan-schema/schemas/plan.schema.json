@@ -4022,6 +4022,10 @@
               "type": "string",
               "minLength": 1
             },
+            "certificateSha256": {
+              "type": "string",
+              "minLength": 1
+            },
             "serverPrivateIps": {
               "type": "object",
               "propertyNames": {

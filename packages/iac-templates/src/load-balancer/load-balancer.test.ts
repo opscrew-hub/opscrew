@@ -306,16 +306,18 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
     const ctx = testContext({ cloudflare: testCloudflare(), cloudflareRanges: cfRanges });
     const infra = renderInfra(plan, ctx);
     const main = infra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const varsTf = infra.find((f) => f.path.endsWith("/variables.tf"))?.content ?? "";
     const tfvars = JSON.parse(
       infra.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}",
-    ) as { http_allowed_cidrs?: string[] };
+    ) as { http_allowed_cidrs?: string[]; lb_probe_cidrs?: string[] };
     const lbMain =
       infra.find((f) => f.path.endsWith("/digitalocean-load-balancer/main.tf"))?.content ?? "";
     const dropletMain =
       infra.find((f) => f.path.endsWith("/digitalocean-droplet/main.tf"))?.content ?? "";
 
     // Rendered roots NEVER hold a private key; DigitalOcean passes certificate_name directly (no data source),
-    // drops redirect_http_to_https, and filters public 443 to Cloudflare IPv4/IPv6 ranges via dynamic firewall.
+    // drops redirect_http_to_https, filters public 443 to IPv4 CIDRs only (DO rejects IPv6 in firewall.allow),
+    // and in prepare stage includes var.lb_probe_cidrs (TF_VAR_lb_probe_cidrs, default []) so Run 2's probe works.
     for (const file of infra) {
       expect(file.content).not.toMatch(/BEGIN [A-Z ]*PRIVATE KEY|private_key/);
     }
@@ -324,14 +326,20 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
     expect(lbMain).not.toContain("redirect_http_to_https");
     expect(lbMain).toContain("certificate_name = var.certificate_name");
     expect(lbMain).toContain('dynamic "firewall"');
+    expect(lbMain).toContain('!strcontains(cidr, ":")');
+    expect(lbMain).toContain('allow_any = contains(var.allowed_cidrs, "0.0.0.0/0")');
     expect(lbMain).toContain('allow = [for cidr in local.restricted_cidrs : "cidr:${cidr}"]');
     expect(lbMain).toContain("target_port      = var.target_port");
     expect(lbMain).toContain('target_protocol  = "http"');
     expect(lbMain).toContain('protocol                 = "http"');
     expect(lbMain).toContain("port                     = var.target_port");
     expect(lbMain).toContain("path                     = var.health_path");
-    expect(main).toMatch(/allowed_cidrs\s+=\s+var\.http_allowed_cidrs/);
+    expect(main).toMatch(
+      /allowed_cidrs\s+=\s+concat\(var\.http_allowed_cidrs,\s+var\.lb_probe_cidrs\)/,
+    );
+    expect(varsTf).toContain('variable "lb_probe_cidrs"');
     expect(tfvars.http_allowed_cidrs).toEqual(cfRanges);
+    expect(tfvars.lb_probe_cidrs).toBeUndefined();
 
     // Droplet firewall opens ONLY TCP 18090 to source_load_balancer_uids; copy stays web = false.
     expect(dropletMain).toContain('for_each = length(var.load_balancer_uids) > 0 ? ["18090"] : []');
@@ -440,13 +448,15 @@ describe("Feature 058 Wave A: managed cloud load balancers (Hetzner & DigitalOce
     expect(moveEnd).toBeGreaterThan(moveStart);
     expect(appSwitch.slice(moveStart, moveEnd)).toContain("OPSCREW_PRIVATE_IPV4");
 
-    // Active DigitalOcean LB disables AAAA (DO LB is IPv4-only).
-    const activeMain =
-      renderInfra(plan, { ...ctx, loadBalancerStage: "active" }).find((f) =>
-        f.path.endsWith("/main.tf"),
-      )?.content ?? "";
+    // Active DigitalOcean LB disables AAAA (DO LB is IPv4-only) and drops var.lb_probe_cidrs.
+    const activeInfra = renderInfra(plan, { ...ctx, loadBalancerStage: "active" });
+    const activeMain = activeInfra.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const activeVars = activeInfra.find((f) => f.path.endsWith("/variables.tf"))?.content ?? "";
     expect(activeMain).toMatch(/ipv4\s+=\s+module\.load_balancer\.load_balancer_ipv4/);
     expect(activeMain).toMatch(/ipv6_record\s+=\s+false/);
+    expect(activeMain).toMatch(/allowed_cidrs\s+=\s+var\.http_allowed_cidrs/);
+    expect(activeMain).not.toContain("lb_probe_cidrs");
+    expect(activeVars).not.toContain("lb_probe_cidrs");
   });
 
   it("renders vendored LB modules only when a managed LB is present and returns ordered cutover steps", () => {

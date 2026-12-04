@@ -484,6 +484,12 @@ export interface ProviderLoadBalancerCall {
   serverPrivateIps?: Readonly<Record<string, string>>;
   /** Private HTTP port on each web server's `app-proxy` (18090). */
   targetPort: number;
+  /**
+   * True during `"prepare"` on source-filtering load balancers when `httpAllowedFrom` is `"edge"`:
+   * the root module declares `var.lb_probe_cidrs` (supplied only via `TF_VAR_lb_probe_cidrs`,
+   * never committed to git) so Run 2's direct HTTPS origin probe succeeds before `"active"` drops it.
+   */
+  includeProbeCidrs?: boolean;
 }
 
 /** Vendored managed load balancer module and root wiring metadata for a cloud provider. */

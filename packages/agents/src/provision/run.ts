@@ -207,6 +207,7 @@ import { type LeavingHome, switchAccessMode } from "./home-switch";
 import {
   applyLoadBalancerPrivateFilters,
   deleteLoadBalancerOriginCertificate,
+  detectLoadBalancerProbeCidr,
   ensureLoadBalancerOriginCertificate,
   type LoadBalancerCertResult,
   loadBalancerApprovalNote,
@@ -1285,10 +1286,18 @@ async function provisionFlow(
           id: previousLb?.id,
           certificateId: lbCert.certificateId,
           certificateName: lbCert.certificateName,
+          certificateSha256: lbCert.certificateSha256,
         }),
       );
       await writePlanIfChanged(deps, persisted(plan));
     }
+  }
+  const lbProbeCidr =
+    lbStage !== undefined
+      ? await detectLoadBalancerProbeCidr(deps, plan, lbStage, services)
+      : undefined;
+  if (lbProbeCidr !== undefined) {
+    engineEnv.TF_VAR_lb_probe_cidrs = JSON.stringify([lbProbeCidr]);
   }
 
   // 4. Render
@@ -1429,7 +1438,9 @@ async function provisionFlow(
   // user's next to OpsCrew's, and a client certificate near its end.
   for (const note of edgeNotes) deps.reporter.warn(note);
   const lbStageNote =
-    lbStage === undefined || !lbManaged ? undefined : loadBalancerApprovalNote(lbStage, lbCert);
+    lbStage === undefined || !lbManaged
+      ? undefined
+      : loadBalancerApprovalNote(lbStage, lbCert, lbProbeCidr, previousLb, plan.target.provider);
   const approvalNotes = [
     ...(extras.approvalNotes ?? []),
     ...(lbStageNote === undefined ? [] : [lbStageNote]),
@@ -1678,6 +1689,7 @@ async function provisionFlow(
     if (learned.zoneLearned || approvals.length > 0) {
       await writePlanIfChanged(deps, persisted(withoutFilledCaps(plan, uncapped)));
     }
+    let lbCertDeletePlanHash: string | undefined;
     if (lbStage === "prepare") {
       deps.reporter.info(
         "Managed load balancer cutover run 2 (health gate + DNS cutover) follows on a later `opscrew provision` after this prepare plan is applied and the deploy publishes port 18090.",
@@ -1686,9 +1698,19 @@ async function provisionFlow(
       deps.reporter.info(
         "Managed load balancer removal run 2 (destroying the idle load balancer) follows on a later `opscrew provision` after this rollback plan is applied, the deploy unbinds port 18090, and DNS TTL (5 minutes) elapses.",
       );
+    } else if (lbStage === "edge" && previousLb !== undefined && !pending) {
+      const certDelPreview = await deleteLoadBalancerOriginCertificate(
+        deps,
+        plan,
+        previousLb,
+        services,
+        { command, phase, requireApproval: true, planOnly: true },
+      );
+      lbCertDeletePlanHash = certDelPreview.planHash;
     }
+    const planOnlyHash = applied.planHash ?? lbCertDeletePlanHash;
     return {
-      ...(applied.planHash ? { planHash: applied.planHash } : {}),
+      ...(planOnlyHash ? { planHash: planOnlyHash } : {}),
       ...storageHash,
       ...cloudflareHash,
       ...leavingHashes(leavingHome),
@@ -1707,27 +1729,40 @@ async function provisionFlow(
   // Public balancer IPv4 stays in OpenTofu outputs (never persisted in `opscrew/plan.yaml`).
   let lbServerPrivateIps: Record<string, string> = previousLb?.serverPrivateIps ?? {};
   if (lbStage !== undefined && lbManaged) {
-    const stageOutputs = await currentOutputs(applied, engine, dir, engineEnv);
-    const lbId = stringOutput(stageOutputs, "load_balancer_id") ?? previousLb?.id;
-    if (lbStage === "prepare" || lbStage === "active") {
-      lbServerPrivateIps = allocateLoadBalancerPrivateIps(plan) ?? {};
-    }
-    plan = withLoadBalancerRecord(
-      plan,
-      recordedLoadBalancer(plan, lbStage, {
-        id: lbId,
-        certificateId: lbCert?.certificateId ?? previousLb?.certificateId,
-        certificateName:
-          lbCert?.certificateName ??
-          previousLb?.certificateName ??
-          (usesManagedLoadBalancer(plan) ? loadBalancerCertificateName(plan) : undefined),
-        serverPrivateIps: lbServerPrivateIps,
-        rollbackAt: lbStage === "rollback" ? deps.clock.now().toISOString() : undefined,
-      }),
-    );
-    await writePlanIfChanged(deps, persisted(plan));
     if (lbStage === "edge" && previousLb !== undefined) {
-      await deleteLoadBalancerOriginCertificate(deps, plan, previousLb, services);
+      const certDel = await deleteLoadBalancerOriginCertificate(deps, plan, previousLb, services, {
+        command,
+        phase,
+        requireApproval: !applied.applied,
+      });
+      if (certDel.approval !== undefined) approvals.push(approvalEntry(certDel.approval));
+      const hadCert =
+        previousLb.certificateId !== undefined || previousLb.certificateName !== undefined;
+      if (applied.applied || certDel.deleted || !hadCert) {
+        plan = withLoadBalancerRecord(plan, undefined);
+        await writePlanIfChanged(deps, persisted(plan));
+      }
+    } else {
+      const stageOutputs = await currentOutputs(applied, engine, dir, engineEnv);
+      const lbId = stringOutput(stageOutputs, "load_balancer_id") ?? previousLb?.id;
+      if (lbStage === "prepare" || lbStage === "active") {
+        lbServerPrivateIps = allocateLoadBalancerPrivateIps(plan) ?? {};
+      }
+      plan = withLoadBalancerRecord(
+        plan,
+        recordedLoadBalancer(plan, lbStage, {
+          id: lbId,
+          certificateId: lbCert?.certificateId ?? previousLb?.certificateId,
+          certificateName:
+            lbCert?.certificateName ??
+            previousLb?.certificateName ??
+            (usesManagedLoadBalancer(plan) ? loadBalancerCertificateName(plan) : undefined),
+          certificateSha256: lbCert?.certificateSha256 ?? previousLb?.certificateSha256,
+          serverPrivateIps: lbServerPrivateIps,
+          rollbackAt: lbStage === "rollback" ? deps.clock.now().toISOString() : undefined,
+        }),
+      );
+      await writePlanIfChanged(deps, persisted(plan));
     }
   }
 

@@ -54,7 +54,7 @@ variable "health_interval_seconds" {
 }
 
 variable "allowed_cidrs" {
-  description = "Public source CIDR ranges allowed to reach the load balancer on port 443 (empty or 0.0.0.0/0 allows all)."
+  description = "Public source CIDR ranges allowed to reach the load balancer on port 443 (IPv6 entries are ignored because DigitalOcean LB firewalls are IPv4-only; empty or 0.0.0.0/0 allows all)."
   type        = list(string)
   default     = []
 }

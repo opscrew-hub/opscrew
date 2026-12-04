@@ -428,7 +428,7 @@ interface PlacementFields {
   dns?:
     | { provider: string; domain?: string | undefined; proxied?: boolean | undefined }
     | undefined;
-  security?: { httpAllowedFrom?: "edge" | "any" | undefined } | undefined;
+  security?: { httpAllowedFrom?: "edge" | "any" | undefined; basicAuth?: unknown } | undefined;
   servers?: readonly { name: string; target?: { provider: string } | undefined }[];
   services: readonly PlanService[];
   processes?:
@@ -676,6 +676,12 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
           issue(
             ["scaling", "canary", "enabled"],
             'is refused with scaling.loadBalancer.kind "provider": a managed cloud load balancer forwards directly to each server\'s app-proxy:18090 and skips the front server\'s reverse proxy that assigns the sticky kamal-rollout cookie; disable scaling.canary.enabled or use scaling.loadBalancer.kind "edge"',
+          );
+        }
+        if (plan.security?.basicAuth !== undefined) {
+          issue(
+            ["security", "basicAuth"],
+            'is refused with scaling.loadBalancer.kind "provider": a managed cloud load balancer forwards directly to each server\'s app-proxy:18090 and skips the front server\'s reverse proxy that enforces HTTP Basic Auth, so basicAuth would be silently bypassed; remove security.basicAuth, use security.cloudflareAccess instead, or use scaling.loadBalancer.kind "edge"',
           );
         }
         if (cap.sourceFiltering === false && plan.security?.httpAllowedFrom !== "any") {

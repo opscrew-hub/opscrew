@@ -348,6 +348,8 @@ export function managedLoadBalancerRoot(
   const origins = webServerModules.map((s) => s.name);
   const active = stage === "active";
   const hasIpv6 = mod.hasIpv6Output === true;
+  const includeProbeCidrs =
+    stage === "prepare" && cap.sourceFiltering === true && plan.security.httpAllowedFrom !== "any";
 
   return {
     kind: "provider",
@@ -372,9 +374,20 @@ export function managedLoadBalancerRoot(
         certificateName,
         ...(serverPrivateIps !== undefined ? { serverPrivateIps } : {}),
         targetPort: APP_COPY_PROXY_PORT,
+        ...(includeProbeCidrs ? { includeProbeCidrs: true } : {}),
       }),
     }),
-    variables: [],
+    variables: includeProbeCidrs
+      ? [
+          {
+            name: "lb_probe_cidrs",
+            type: "list(string)",
+            description:
+              "Temporary operator IPv4 /32 CIDR admitted during load balancer prepare so Run 2 can verify HTTPS directly before active cutover drops it. OpsCrew passes it as TF_VAR_lb_probe_cidrs; it is never written to a committed file.",
+            default: "[]",
+          },
+        ]
+      : [],
     outputs: [
       ...output("load_balancer_id", "module.load_balancer.load_balancer_id"),
       ...output("load_balancer_ipv4", "module.load_balancer.load_balancer_ipv4"),

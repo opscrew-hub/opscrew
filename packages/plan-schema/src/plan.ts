@@ -2784,6 +2784,8 @@ const DeployPlanFieldsSchema = z.strictObject({
           certificateId: z.string().min(1).optional(),
           /** Provider certificate name referenced by Terraform data sources. */
           certificateName: z.string().min(1).optional(),
+          /** Non-secret SHA-256 hex fingerprint of the uploaded Cloudflare Origin CA certificate. */
+          certificateSha256: z.string().min(1).optional(),
           /** Stable provider-private IPv4 assigned to each web server (e.g. Hetzner `10.10.1.10+`). */
           serverPrivateIps: z.record(z.string(), z.ipv4()).optional(),
           /** ISO 8601 time when `rollback` moved DNS back to the front server (step 2 waits >= 1 DNS TTL). */

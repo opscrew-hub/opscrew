@@ -26,11 +26,12 @@ import {
   planLoadBalancerPrivateFilter,
   planLoadBalancerPrivateFilterRemoval,
 } from "@opscrew/connector-ssh-host";
-import type {
-  ApprovalRecord,
-  LoadBalancerApi,
-  LoadBalancerHealth,
-  PhaseName,
+import {
+  type ApprovalRecord,
+  CLOUD_PROVIDER_DECLARATIONS,
+  type LoadBalancerApi,
+  type LoadBalancerHealth,
+  type PhaseName,
 } from "@opscrew/contracts";
 import {
   canonicalJson,
@@ -142,6 +143,7 @@ export function recordedLoadBalancer(
     id?: string | undefined;
     certificateId?: string | undefined;
     certificateName?: string | undefined;
+    certificateSha256?: string | undefined;
     serverPrivateIps?: Record<string, string> | undefined;
     rollbackAt?: string | undefined;
   } = {},
@@ -151,6 +153,7 @@ export function recordedLoadBalancer(
   const resolvedId = details.id ?? prev?.id;
   const certificateId = details.certificateId ?? prev?.certificateId;
   const certificateName = details.certificateName ?? prev?.certificateName;
+  const certificateSha256 = details.certificateSha256 ?? prev?.certificateSha256;
   const hasId = resolvedId !== undefined && resolvedId !== "";
   const hasCert = certificateId !== undefined && certificateId !== "";
   if (!hasId && !(stage === "prepare" && hasCert)) return undefined;
@@ -170,6 +173,7 @@ export function recordedLoadBalancer(
     stage,
     ...(hasCert ? { certificateId } : {}),
     ...(certificateName !== undefined && certificateName !== "" ? { certificateName } : {}),
+    ...(certificateSha256 !== undefined && certificateSha256 !== "" ? { certificateSha256 } : {}),
     ...(serverPrivateIps !== undefined ? { serverPrivateIps } : {}),
     ...(size !== undefined ? { size } : {}),
     ...(policy !== undefined ? { policy } : {}),
@@ -213,10 +217,24 @@ export async function ensureLoadBalancerOriginCertificate(
       ORIGIN_TLS_CERT: undefined,
       ORIGIN_TLS_KEY: undefined,
     }));
-    const certificateSha256 =
+    const localSha256 =
       existingTls.ORIGIN_TLS_CERT !== undefined
         ? fingerprintSha256(existingTls.ORIGIN_TLS_CERT)
         : undefined;
+    if (
+      recorded.certificateSha256 !== undefined &&
+      localSha256 !== undefined &&
+      recorded.certificateSha256 !== localSha256
+    ) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Local Cloudflare Origin CA certificate (SHA-256 ${localSha256.slice(0, 12)}…) does not match the certificate "${name}" (id ${recorded.certificateId}, SHA-256 ${recorded.certificateSha256.slice(0, 12)}…) recorded on ${plan.target.provider}; refusing to reuse a mismatched certificate.`,
+        {
+          hint: `Roll back or remove the load balancer (\`scaling.loadBalancer.kind: edge\`) to delete the old certificate on ${plan.target.provider}, or restore the matching origin certificate locally before running \`${options.command}\` again.`,
+        },
+      );
+    }
+    const certificateSha256 = localSha256 ?? recorded.certificateSha256;
     return {
       certificateId: recorded.certificateId,
       certificateName: name,
@@ -315,28 +333,179 @@ export async function ensureLoadBalancerOriginCertificate(
   };
 }
 
-/** Deletes the uploaded Cloudflare Origin CA certificate from the provider after the LB is destroyed. */
+export interface LoadBalancerCertDeleteResult {
+  deleted: boolean;
+  planHash?: string;
+  approval?: ApprovalRecord;
+}
+
+/**
+ * Deletes the uploaded Cloudflare Origin CA certificate from the provider after the LB is
+ * destroyed (or when abandoning a cert-only `prepare`).
+ *
+ * Constitution I: when the enclosing `edge` OpenTofu run had zero changes (so no infrastructure
+ * approval covered the deletion), requests a dedicated SHA-256 hash-bound approval before calling
+ * `api.deleteCertificate`.
+ */
 export async function deleteLoadBalancerOriginCertificate(
   deps: PhaseDeps,
   plan: DeployPlan,
   recorded: RecordedLoadBalancer,
   services: ProvisionServices,
-): Promise<void> {
+  options: { command: string; phase: PhaseName; requireApproval: boolean; planOnly?: boolean },
+): Promise<LoadBalancerCertDeleteResult> {
   const target = recorded.certificateId ?? recorded.certificateName;
-  if (target === undefined || target === "") return;
+  if (target === undefined || target === "") return { deleted: false };
   const api = resolveLoadBalancerApi(deps, plan, services);
-  if (api?.deleteCertificate === undefined) return;
+  if (api?.deleteCertificate === undefined) return { deleted: false };
+  const certName = recorded.certificateName ?? target;
+  const certDeletePlan = {
+    kind: "load-balancer-certificate-delete",
+    provider: plan.target.provider,
+    name: certName,
+    id: recorded.certificateId ?? target,
+    ...(recorded.certificateSha256 !== undefined
+      ? { certificateSha256: recorded.certificateSha256 }
+      : {}),
+  };
+  const planHash = sha256Hex(canonicalJson(certDeletePlan));
+  const details = [
+    `Delete uploaded Cloudflare Origin CA certificate "${certName}" (id ${certDeletePlan.id}) from ${plan.target.provider} via its API.`,
+    ...(recorded.certificateSha256 !== undefined
+      ? [`  Certificate SHA-256: ${recorded.certificateSha256}`]
+      : []),
+    `  Certificate delete plan hash: ${planHash}`,
+  ].join("\n");
+  if (options.planOnly === true) {
+    if (options.requireApproval) deps.reporter.info(details);
+    return { deleted: false, ...(options.requireApproval ? { planHash } : {}) };
+  }
+  let approval: ApprovalRecord | undefined;
+  if (options.requireApproval) {
+    const decision = await deps.approvals.request({
+      kind: "iac-apply",
+      title: `Delete Cloudflare Origin CA certificate "${certName}" from ${plan.target.provider}`,
+      details,
+      planHash,
+    });
+    if (!decision.approved) {
+      throw new OpsCrewError(
+        "APPROVAL_REFUSED",
+        `Certificate deletion "${certName}" was not approved. Nothing was changed.`,
+      );
+    }
+    approval = decision;
+  }
   try {
     await api.deleteCertificate(target);
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: "delete load balancer origin certificate",
+      phase: options.phase,
+      target: `${plan.target.provider} certificate ${certName} (${certDeletePlan.id})`,
+      ...(recorded.certificateSha256 !== undefined
+        ? { detail: `sha256 ${recorded.certificateSha256}` }
+        : {}),
+    });
     deps.reporter.success(
-      `Removed uploaded origin certificate "${recorded.certificateName ?? target}" from ${plan.target.provider}.`,
+      `Removed uploaded origin certificate "${certName}" from ${plan.target.provider}.`,
     );
+    return {
+      deleted: true,
+      planHash,
+      ...(approval !== undefined ? { approval } : {}),
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     deps.reporter.warn(
-      `Managed load balancer was removed, but deleting origin certificate "${target}" from ${plan.target.provider} failed: ${message}. Delete it in the provider console if unused.`,
+      `Deleting origin certificate "${target}" from ${plan.target.provider} failed: ${message}. Delete it in the provider console if unused.`,
+    );
+    return {
+      deleted: false,
+      planHash,
+      ...(approval !== undefined ? { approval } : {}),
+    };
+  }
+}
+
+/** True when `value` is a dotted-quad IPv4 address with octets in 0..255. */
+function isValidIpv4(value: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  if (match === null) return false;
+  return match.slice(1).every((part) => {
+    const n = Number(part);
+    return n >= 0 && n <= 255 && String(n) === part;
+  });
+}
+
+/** Reads the operator's public IPv4 address for the temporary DigitalOcean `prepare` probe rule. */
+async function defaultDetectPublicIpv4(deps: PhaseDeps): Promise<string | undefined> {
+  const override = deps.env.OPSCREW_LB_PROBE_IPV4?.trim();
+  if (override !== undefined && override !== "") {
+    if (isValidIpv4(override)) return override;
+    deps.reporter.warn(
+      `Ignoring invalid OPSCREW_LB_PROBE_IPV4 value "${override}" (expected a plain IPv4 address).`,
     );
   }
+  try {
+    const res = await fetch("https://www.cloudflare.com/cdn-cgi/trace", {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) {
+      const text = await res.text();
+      const ipLine = text
+        .split(/\r?\n/)
+        .find((line) => line.startsWith("ip="))
+        ?.slice(3)
+        .trim();
+      if (ipLine !== undefined && isValidIpv4(ipLine)) return ipLine;
+    }
+  } catch {
+    // Fall through to secondary endpoint.
+  }
+  try {
+    const res = await fetch("https://checkip.amazonaws.com", {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.ok) {
+      const ip = (await res.text()).trim();
+      if (isValidIpv4(ip)) return ip;
+    }
+  } catch {
+    // Return undefined so caller warns clearly.
+  }
+  return undefined;
+}
+
+/**
+ * Returns the operator's temporary `/32` IPv4 CIDR to admit on a source-filtering load balancer
+ * (DigitalOcean) during `"prepare"` when `security.httpAllowedFrom` is `"edge"`, so Run 2's
+ * direct HTTPS origin probe succeeds before `"active"` removes the `/32`. Passed only via
+ * `TF_VAR_lb_probe_cidrs` (never written to git).
+ */
+export async function detectLoadBalancerProbeCidr(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  stage: LoadBalancerStage,
+  services: ProvisionServices,
+): Promise<string | undefined> {
+  if (stage !== "prepare") return undefined;
+  if (!isCloudProvider(plan.target.provider)) return undefined;
+  const cap = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider)?.loadBalancer;
+  if (cap?.sourceFiltering !== true) return undefined;
+  if (plan.security.httpAllowedFrom === "any") return undefined;
+  const ip =
+    services.detectPublicIpv4 !== undefined
+      ? await services.detectPublicIpv4()
+      : await defaultDetectPublicIpv4(deps);
+  if (ip !== undefined && isValidIpv4(ip.trim())) {
+    return `${ip.trim()}/32`;
+  }
+  deps.reporter.warn(
+    `Could not detect this machine's public IPv4 address for ${plan.target.provider}'s temporary prepare probe firewall rule. Run 2's direct HTTPS probe may be blocked by Cloudflare-only filtering unless you set OPSCREW_LB_PROBE_IPV4=<your-ipv4> during prepare.`,
+  );
+  return undefined;
 }
 
 /** SHA-256 hex fingerprint of an X.509 PEM certificate's raw DER bytes. */
@@ -726,25 +895,52 @@ export async function applyLoadBalancerPrivateFilters(
 export function loadBalancerApprovalNote(
   stage: LoadBalancerStage,
   cert?: LoadBalancerCertResult,
+  probeCidr?: string,
+  previousLb?: RecordedLoadBalancer,
+  provider?: string,
 ): string | undefined {
   if (stage === "prepare") {
-    const base =
-      "Managed load balancer cutover run 1 of 2 (prepare): creates the load balancer and private-network/firewall attachments while DNS stays on the front server, then pushes Compose files that publish port 18090. Re-run provision after the deploy finishes to verify health and cut over DNS.";
-    if (cert === undefined) return base;
-    const certLines = [
-      `Cloudflare Origin CA certificate: "${cert.certificateName}"${cert.certificateId !== undefined ? ` (id ${cert.certificateId})` : ""}`,
-      ...(cert.hostnames.length > 0 ? [`  Hostnames: ${cert.hostnames.join(", ")}`] : []),
-      ...(cert.certificateSha256 !== undefined
-        ? [`  Certificate SHA-256: ${cert.certificateSha256}`]
-        : []),
+    const lines = [
+      "Managed load balancer cutover run 1 of 2 (prepare): creates the load balancer and private-network/firewall attachments while DNS stays on the front server, then pushes Compose files that publish port 18090. Re-run provision after the deploy finishes to verify health and cut over DNS.",
     ];
-    return `${base}\n${certLines.join("\n")}`;
+    if (cert !== undefined) {
+      lines.push(
+        `Cloudflare Origin CA certificate: "${cert.certificateName}"${cert.certificateId !== undefined ? ` (id ${cert.certificateId})` : ""}`,
+        ...(cert.hostnames.length > 0 ? [`  Hostnames: ${cert.hostnames.join(", ")}`] : []),
+        ...(cert.certificateSha256 !== undefined
+          ? [`  Certificate SHA-256: ${cert.certificateSha256}`]
+          : []),
+      );
+    }
+    if (probeCidr !== undefined) {
+      lines.push(
+        `Temporary prepare probe rule: allows ${probeCidr} (passed only as TF_VAR_lb_probe_cidrs, never committed) on port 443 so Run 2 can verify HTTPS directly; Run 2 (active) drops it automatically when DNS cuts over.`,
+      );
+    }
+    return lines.join("\n");
   }
   if (stage === "active") {
-    return "Managed load balancer cutover run 2 of 2 (active): moves DNS records to the verified managed load balancer and retires front-server-only balancing.";
+    return "Managed load balancer cutover run 2 of 2 (active): moves DNS records to the verified managed load balancer, retires front-server-only balancing, and removes any temporary prepare probe CIDR.";
   }
   if (stage === "rollback") {
     return "Managed load balancer removal run 1 of 2 (rollback): restores DNS and front-server edge balancing while keeping the load balancer alive during DNS propagation, and pushes Compose without port 18090. Re-run provision after the deploy finishes and 5 minutes elapse to destroy the idle load balancer.";
+  }
+  if (
+    stage === "edge" &&
+    previousLb !== undefined &&
+    (previousLb.certificateId !== undefined || previousLb.certificateName !== undefined)
+  ) {
+    const certName = previousLb.certificateName ?? previousLb.certificateId ?? "";
+    const idSuffix =
+      previousLb.certificateId !== undefined ? ` (id ${previousLb.certificateId})` : "";
+    const providerLabel = provider !== undefined ? ` from ${provider}` : "";
+    const lines = [
+      `Managed load balancer removal run 2 of 2 (edge): destroys the idle load balancer and deletes uploaded Cloudflare Origin CA certificate "${certName}"${idSuffix}${providerLabel}.`,
+      ...(previousLb.certificateSha256 !== undefined
+        ? [`  Certificate SHA-256: ${previousLb.certificateSha256}`]
+        : []),
+    ];
+    return lines.join("\n");
   }
   return undefined;
 }

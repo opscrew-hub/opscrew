@@ -40,46 +40,79 @@ import type { ProvisionServices } from "./types";
 
 const STRIPE = fakeSecret("stripe-live-key");
 const HCLOUD = fakeSecret("hcloud-token");
+const DO_TOKEN = fakeSecret("digitalocean-token");
 const WG_KEY = (n: number) => `${String(n).repeat(42)}A=`;
 
 function lbPlan(options: {
   kind: "provider" | "edge";
+  provider?: "hetzner" | "digitalocean";
+  httpAllowedFrom?: "edge" | "any";
   deploymentLb?: {
     id?: string;
     stage: "prepare" | "active" | "rollback";
     certificateId?: string;
     certificateName?: string;
+    certificateSha256?: string;
     serverPrivateIps?: Record<string, string>;
     rollbackAt?: string;
     size?: string;
     policy?: "round_robin" | "least_conn" | "ip_hash";
   };
 }) {
+  const provider = options.provider ?? "hetzner";
   const base = testPlan({ domain: "shop.example.com", deployed: true });
+  const defaultHttpAllowed =
+    options.httpAllowedFrom ??
+    (options.kind === "provider" && provider === "hetzner" ? "any" : "edge");
   return DeployPlanSchema.parse({
     ...base,
+    ...(provider === "digitalocean"
+      ? {
+          target: {
+            provider: "digitalocean",
+            mode: "vps-compose",
+            location: "fra1",
+            serverType: "s-1vcpu-2gb",
+            backups: false,
+            edge: "caddy",
+          },
+        }
+      : {}),
     dns: { ...base.dns, provider: "cloudflare", proxied: true },
     security: {
       ...base.security,
-      httpAllowedFrom: options.kind === "provider" ? "any" : base.security.httpAllowedFrom,
+      httpAllowedFrom: defaultHttpAllowed,
     },
     app: { ...base.app, servers: ["web2"] },
     servers: [
       {
         name: "web2",
-        target: {
-          provider: "hetzner",
-          mode: "vps-compose",
-          location: "nbg1",
-          serverType: "cx23",
-          backups: false,
-        },
+        target:
+          provider === "digitalocean"
+            ? {
+                provider: "digitalocean",
+                mode: "vps-compose",
+                location: "fra1",
+                serverType: "s-1vcpu-2gb",
+                backups: false,
+              }
+            : {
+                provider: "hetzner",
+                mode: "vps-compose",
+                location: "nbg1",
+                serverType: "cx23",
+                backups: false,
+              },
       },
     ],
     scaling: {
       loadBalancer:
         options.kind === "provider"
-          ? { kind: "provider", policy: "least_conn", size: "lb11" }
+          ? {
+              kind: "provider",
+              policy: "least_conn",
+              size: provider === "digitalocean" ? "1" : "lb11",
+            }
           : { kind: "edge", policy: "least_conn" },
     },
     deployment: {
@@ -100,14 +133,16 @@ function recordingEngine(
   root: string,
   planDir: string,
   runtimeDir: string,
-  options: { destroysLb?: boolean; hasAppliedState?: boolean } = {},
+  options: { destroysLb?: boolean; hasAppliedState?: boolean; noInfraChanges?: boolean } = {},
 ) {
   const snapshots: Array<{
     mainTf: string;
+    tfvars: string;
     caddy: string;
     appCompose: string;
     copyCompose: string;
     hasDestroy: boolean;
+    env: Record<string, string | undefined>;
   }> = [];
   let planNumber = 0;
   const outputs = {
@@ -131,12 +166,29 @@ function recordingEngine(
   base.plan = async (dir, planFile, opts) => {
     planNumber += 1;
     const mainTf = await readFile(join(root, planDir, "main.tf"), "utf8");
+    const tfvars = await readFile(join(root, planDir, "terraform.tfvars.json"), "utf8");
     const caddy = await readFile(join(root, runtimeDir, "edge/sites/shop.caddy"), "utf8");
     const appCompose = await readFile(join(root, runtimeDir, "compose.yaml"), "utf8");
     const copyCompose = await readFile(join(root, runtimeDir, "servers/web2/compose.yaml"), "utf8");
     const hasDestroy = options.destroysLb === true && !mainTf.includes('module "load_balancer"');
-    snapshots.push({ mainTf, caddy, appCompose, copyCompose, hasDestroy });
+    snapshots.push({
+      mainTf,
+      tfvars,
+      caddy,
+      appCompose,
+      copyCompose,
+      hasDestroy,
+      env: { ...(opts?.env ?? {}) },
+    });
     const summary = await origPlan(dir, planFile, opts);
+    if (options.noInfraChanges === true) {
+      return {
+        ...summary,
+        hasDestroy: false,
+        changes: [],
+        counts: { create: 0, update: 0, delete: 0, replace: 0 },
+      };
+    }
     if (hasDestroy) {
       return {
         ...summary,
@@ -176,18 +228,21 @@ async function setupLbProvision(
     healthImpl?: (id: string, callIndex: number) => Promise<LoadBalancerHealth>;
     probeImpl?: (input: LoadBalancerHttpsProbeInput) => Promise<void>;
     portBoundImpl?: (server: string, ip: string, port: number) => Promise<boolean>;
+    detectPublicIpv4?: () => Promise<string | undefined>;
     destroysLb?: boolean;
+    noInfraChanges?: boolean;
     now?: Date;
     minRollbackWaitMs?: number;
     otherAppRecords?: readonly AppRecord[];
-    approveImpl?: (req: { details: string }) => boolean;
+    approveImpl?: (req: { details: string; title?: string }) => boolean;
   } = {},
 ) {
   const project = await createProject(plan);
   await writeFile(join(project.root, "production.env"), `STRIPE_SECRET_KEY=${STRIPE}\n`);
   const { engine, snapshots } = recordingEngine(project.root, plan.infra.dir, "opscrew/runtime", {
     ...options,
-    hasAppliedState: plan.deployment.loadBalancer?.id !== undefined,
+    hasAppliedState:
+      plan.deployment.loadBalancer?.id !== undefined || options.noInfraChanges === true,
   });
   const github = new FakeGitHub();
   const handler = new ScriptedApprovalHandler((req) =>
@@ -206,6 +261,7 @@ async function setupLbProvision(
       ...process.env,
       OPSCREW_HOME: join(project.root, ".home-opscrew"),
       HCLOUD_TOKEN: HCLOUD,
+      DIGITALOCEAN_TOKEN: DO_TOKEN,
       CLOUDFLARE_API_TOKEN: fakeSecret("cloudflare-token"),
       OPSCREW_APP_ENV_FILE: "production.env",
     },
@@ -251,6 +307,9 @@ async function setupLbProvision(
       probeCalls.push(input);
       if (options.probeImpl) return options.probeImpl(input);
     },
+    ...(options.detectPublicIpv4 !== undefined
+      ? { detectPublicIpv4: options.detectPublicIpv4 }
+      : {}),
     checkLoadBalancerPortBound: options.portBoundImpl ?? (async () => false),
     ...(options.minRollbackWaitMs !== undefined
       ? { loadBalancerMinRollbackWaitMs: options.minRollbackWaitMs }
@@ -357,6 +416,7 @@ describe.skipIf(!findExecutable("git"))(
         stage: "prepare",
         certificateId: "cert-99",
         certificateName: "shop-lb-origin",
+        certificateSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
         serverPrivateIps: { app: "10.10.1.10", web2: "10.10.1.11" },
         size: "lb11",
         policy: "least_conn",
@@ -691,6 +751,141 @@ describe.skipIf(!findExecutable("git"))(
       expect(
         (await readArtifact("plan", aborted.deps.paths.files.plan)).deployment.loadBalancer,
       ).toBeUndefined();
+    });
+
+    it("passes DigitalOcean prepare probe /32 only via TF_VAR_lb_probe_cidrs (disclosed in approval, never committed) and drops it on active cutover", async () => {
+      const ctx = await setupLbProvision(
+        lbPlan({ kind: "provider", provider: "digitalocean", httpAllowedFrom: "edge" }),
+        {
+          detectPublicIpv4: async () => "203.0.113.42",
+        },
+      );
+
+      // Run 1: prepare admits 203.0.113.42/32 strictly via TF_VAR_lb_probe_cidrs (never written to git).
+      const run1 = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      });
+      expect(run1.applied).toBe(true);
+      expect(ctx.snapshots).toHaveLength(1);
+      expect(ctx.snapshots[0]?.env.TF_VAR_lb_probe_cidrs).toBe('["203.0.113.42/32"]');
+      expect(ctx.snapshots[0]?.mainTf).toMatch(
+        /allowed_cidrs\s+=\s+concat\(var\.http_allowed_cidrs,\s+var\.lb_probe_cidrs\)/,
+      );
+      expect(ctx.snapshots[0]?.mainTf).not.toContain("203.0.113.42");
+      expect(ctx.snapshots[0]?.tfvars).not.toContain("203.0.113.42");
+      const prepareReq = ctx.handler.requests.find((r) =>
+        r.details.includes("Managed load balancer cutover run 1 of 2 (prepare)"),
+      );
+      expect(prepareReq?.details).toContain("203.0.113.42/32");
+      expect(prepareReq?.details).toContain("Run 2 (active) drops it automatically");
+
+      // Run 2: active drops lb_probe_cidrs from main.tf and does not pass TF_VAR_lb_probe_cidrs.
+      const run2 = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      });
+      expect(run2.applied).toBe(true);
+      expect(ctx.snapshots).toHaveLength(2);
+      expect(ctx.snapshots[1]?.env.TF_VAR_lb_probe_cidrs).toBeUndefined();
+      expect(ctx.snapshots[1]?.mainTf).toMatch(/allowed_cidrs\s+=\s+var\.http_allowed_cidrs/);
+      expect(ctx.snapshots[1]?.mainTf).not.toContain("lb_probe_cidrs");
+    });
+
+    it("requires a dedicated hash-bound approval before deleting an orphaned origin certificate when the edge OpenTofu plan has zero changes (Constitution I)", async () => {
+      let allowCertDelete = false;
+      const ctx = await setupLbProvision(
+        lbPlan({
+          kind: "edge",
+          deploymentLb: {
+            stage: "prepare",
+            certificateId: "cert-99",
+            certificateName: "shop-lb-origin",
+            certificateSha256: "a".repeat(64),
+          },
+        }),
+        {
+          noInfraChanges: true,
+          approveImpl: (req) => {
+            if (req.details.includes("Delete uploaded Cloudflare Origin CA certificate")) {
+              return allowCertDelete;
+            }
+            return true;
+          },
+        },
+      );
+
+      // Refusing the cert-delete approval leaves the certificate untouched and keeps deployment.loadBalancer recorded.
+      const refused = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      }).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(OpsCrewError);
+      expect((refused as OpsCrewError).code).toBe("APPROVAL_REFUSED");
+      expect(ctx.deletedCerts).toEqual([]);
+      expect(
+        (await readArtifact("plan", ctx.deps.paths.files.plan)).deployment.loadBalancer
+          ?.certificateId,
+      ).toBe("cert-99");
+
+      // Approving deletes the certificate and clears deployment.loadBalancer.
+      allowCertDelete = true;
+      const approved = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      });
+      expect(approved.applied).toBe(false);
+      expect(ctx.deletedCerts).toEqual(["cert-99"]);
+      expect(
+        (await readArtifact("plan", ctx.deps.paths.files.plan)).deployment.loadBalancer,
+      ).toBeUndefined();
+      const deleteReq = ctx.handler.requests.find((r) =>
+        r.details.includes("Delete uploaded Cloudflare Origin CA certificate"),
+      );
+      expect(deleteReq?.details).toContain("Certificate delete plan hash:");
+    });
+
+    it("refuses to reuse a recorded origin certificate when the local Cloudflare Origin CA certificate SHA-256 has changed", async () => {
+      const ctx = await setupLbProvision(
+        lbPlan({
+          kind: "provider",
+          deploymentLb: {
+            stage: "prepare",
+            certificateId: "cert-99",
+            certificateName: "shop-lb-origin",
+            certificateSha256: "f".repeat(64),
+          },
+        }),
+      );
+      const key = generateP256();
+      const cert = selfSignedClientCertificate({
+        key: key.privateKey,
+        commonName: "shop.example.com",
+        days: 30,
+        now: new Date("2026-12-03T12:00:00.000Z"),
+        keyCertSign: false,
+      });
+      await writeFile(
+        generatedValuesFile(ctx.deps),
+        `${JSON.stringify({
+          network: { app: WG_KEY(3), web2: WG_KEY(4) },
+          originTls: { ORIGIN_TLS_CERT: cert, ORIGIN_TLS_KEY: key.privateKey },
+        })}\n`,
+      );
+      const err = await runProvision(ctx.deps, {
+        services: ctx.services,
+        push: false,
+        secrets: false,
+      }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OpsCrewError);
+      expect((err as OpsCrewError).code).toBe("PHASE_PRECONDITION");
+      expect((err as OpsCrewError).message).toContain("refusing to reuse a mismatched certificate");
+      expect(ctx.uploadedCerts).toEqual([]);
+      expect(ctx.snapshots).toHaveLength(0);
     });
   },
 );

@@ -523,6 +523,29 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
         sizedEdge.error.issues.some((i) => i.message.includes('is refused with kind "edge"')),
       ).toBe(true);
     }
+
+    // 8. security.basicAuth is refused with kind: "provider" (front proxy enforcing Basic Auth is skipped).
+    const basicAuthLb = DeployPlanSchema.safeParse({
+      ...withCopy,
+      dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+      security: {
+        ...withCopy.security,
+        httpAllowedFrom: "any",
+        basicAuth: { username: "preview" },
+      },
+      scaling: { loadBalancer: { kind: "provider", size: "lb11" } },
+    });
+    expect(basicAuthLb.success).toBe(false);
+    if (!basicAuthLb.success) {
+      expect(
+        basicAuthLb.error.issues.some(
+          (i) =>
+            i.path.join(".") === "security.basicAuth" &&
+            i.message.includes("HTTP Basic Auth") &&
+            i.message.includes("app-proxy:18090"),
+        ),
+      ).toBe(true);
+    }
   });
 
   it("accepts ProjectFacts.statelessIssues in ArchitectureSchema", async () => {

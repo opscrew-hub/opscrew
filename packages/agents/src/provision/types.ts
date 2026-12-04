@@ -158,6 +158,12 @@ export interface ProvisionServices {
   loadBalancers?: LoadBalancerApi;
   /** Direct HTTPS origin probe override for managed load balancer cutover tests. */
   probeLoadBalancerHttps?: (input: LoadBalancerHttpsProbeInput) => Promise<void>;
+  /**
+   * Public IPv4 detection override for managed LB `"prepare"` on source-filtering providers
+   * (`httpAllowedFrom: "edge"`), temporarily allowing Run 2's direct HTTPS probe before `"active"`
+   * drops the `/32`. Defaults to `OPSCREW_LB_PROBE_IPV4` or querying public IP endpoints.
+   */
+  detectPublicIpv4?: () => Promise<string | undefined>;
   /** Port-18090 binding check override for managed load balancer removal tests. */
   checkLoadBalancerPortBound?: (server: string, ip: string, port: number) => Promise<boolean>;
   /** Minimum wait (ms) after `rollback` before `edge` destroys the idle LB (default 300s). */

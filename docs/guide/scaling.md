@@ -206,10 +206,15 @@ price line in `plan.cost` before you approve any plan):
   Providers without a managed load balancer module in OpsCrew (such as Contabo), unproxied DNS, and
   unknown sizes are refused with a plain-English message.
 - **Public source filtering and Cloudflare bypass:**
-  - **DigitalOcean (filtered to Cloudflare):** When `security.httpAllowedFrom` is `"edge"` (the
+  - **DigitalOcean (filtered to Cloudflare IPv4):** When `security.httpAllowedFrom` is `"edge"` (the
     default for proxied Cloudflare plans), OpsCrew attaches a `firewall { allow }` block to the
-    DigitalOcean load balancer admitting public port 443 **strictly from Cloudflare's IPv4 and IPv6
-    ranges**, so visitors cannot bypass Cloudflare's proxy and WAF directly to the load balancer.
+    DigitalOcean load balancer admitting public port 443 **strictly from Cloudflare's IPv4 ranges**
+    (DigitalOcean load balancers are IPv4-only and reject IPv6 CIDRs in `firewall.allow`), so
+    visitors cannot bypass Cloudflare's proxy and WAF directly to the load balancer. During Run 1
+    (`prepare`), OpsCrew temporarily adds your computer's public IPv4 `/32` via
+    `TF_VAR_lb_probe_cidrs` (disclosed in the prepare approval note and never committed to git;
+    override with `OPSCREW_LB_PROBE_IPV4`) so Run 2's direct HTTPS origin probe succeeds, and Run 2
+    (`active`) drops that `/32` automatically when DNS cuts over.
   - **Hetzner Cloud (no public LB source filtering — requires `security.httpAllowedFrom: any`):**
     Hetzner Cloud load balancers cannot filter public inbound source IP addresses (Hetzner Cloud
     Firewalls attach only to servers, not load balancers). That means **Hetzner's load balancer
@@ -217,12 +222,14 @@ price line in `plan.cost` before you approve any plan):
     WAF. OpsCrew refuses `scaling.loadBalancer.kind: provider` on Hetzner unless you explicitly set
     `security.httpAllowedFrom: any` in `opscrew/plan.yaml` to accept this; use DigitalOcean if you
     require Cloudflare-only source filtering on a managed load balancer, or keep `kind: edge`.
-- **Front-server reverse proxy is skipped (no canary rollouts):** Behind a managed load balancer,
-  requests flow directly from the load balancer to each web server's `app-proxy:18090` over the
-  private network and never pass through the front server's Caddy, nginx, or OpenLiteSpeed proxy.
-  Because of this, `scaling.canary.enabled: true` is refused together with
-  `scaling.loadBalancer.kind: provider` (the front proxy is what sets the sticky `kamal-rollout`
-  cookie), and custom proxy additions (`opscrew/proxy/additions.*`) and front-server `www`
+- **Front-server reverse proxy is skipped (no canary rollouts or HTTP Basic Auth):** Behind a
+  managed load balancer, requests flow directly from the load balancer to each web server's
+  `app-proxy:18090` over the private network and never pass through the front server's Caddy,
+  nginx, or OpenLiteSpeed proxy. Because of this, both `scaling.canary.enabled: true` (the front
+  proxy is what sets the sticky `kamal-rollout` cookie) and `security.basicAuth` (the front proxy
+  is what enforces HTTP Basic Auth) are refused together with `scaling.loadBalancer.kind: provider`
+  — use `security.cloudflareAccess` instead when protecting an environment behind a managed load
+  balancer — and custom proxy additions (`opscrew/proxy/additions.*`) and front-server `www`
   redirects are not on the request path.
 
 **How traffic, TLS and cutover work:**

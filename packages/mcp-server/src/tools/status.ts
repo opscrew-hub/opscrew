@@ -109,9 +109,10 @@ function scalingOf(plan: DeployPlan):
       data: {
         webServers: string[];
         loadBalancer: {
-          kind: "edge" | "provider" | "cloudflare";
+          kind: "edge" | "provider";
           policy: string;
           size?: string;
+          stage?: "prepare" | "active" | "rollback";
         };
         workerCopies: Record<string, string[]>;
       };
