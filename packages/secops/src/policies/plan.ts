@@ -888,6 +888,108 @@ export function evaluatePlanPolicies(
     }
   }
   results.push(...evaluateGameServerPolicies(deployPlan));
+  results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));
+  return results;
+}
+
+/**
+ * Policy checks for opt-in environment password protection (`security.basicAuth` and
+ * `security.cloudflareAccess`, feature 055):
+ * - warns when HTTP Basic Auth is paired with `app.healthPath: "/"` (which leaves the root open);
+ * - warns that Basic Auth / Cloudflare Access blocks webhooks, OAuth callbacks and unauthenticated
+ *   API or mobile clients unless exempted or disabled;
+ * - verifies Cloudflare Access plans include an allow policy and self-hosted application covering
+ *   the environment's hostnames (accepting held-back Access applications while a Cloudflare
+ *   account move sets `access_applications = false` on a pending zone).
+ */
+function environmentProtectionPolicies(
+  resources: readonly PlannedResourceJson[],
+  deployPlan: DeployPlan,
+  planJson?: unknown,
+): PolicyResult[] {
+  const results: PolicyResult[] = [];
+  const { basicAuth, cloudflareAccess } = deployPlan.security;
+
+  if (basicAuth !== undefined) {
+    const rootHealth = deployPlan.app.healthPath === "/";
+    results.push(
+      result(
+        "basic-auth-root-health-path",
+        "HTTP Basic Auth health-route exemption does not expose /",
+        "medium",
+        !rootHealth,
+        rootHealth
+          ? 'app.healthPath is "/", so leaving the health route open exposes the root path without HTTP Basic Auth. Point app.healthPath to a dedicated route such as /health or /healthz.'
+          : `Only ${deployPlan.app.healthPath} is left open for deploy and uptime health probes; all other routes require HTTP Basic Auth.`,
+      ),
+    );
+  }
+
+  if (cloudflareAccess !== undefined) {
+    const expectedHosts =
+      deployPlan.environment?.previews !== undefined
+        ? [`*.${deployPlan.environment.previews.domain}`]
+        : deployPlan.dns.domain === undefined
+          ? []
+          : deployPlan.dns.www
+            ? [deployPlan.dns.domain, `www.${deployPlan.dns.domain}`]
+            : [deployPlan.dns.domain];
+    const allowPolicies = resources.filter(
+      (r) => r.type === "cloudflare_zero_trust_access_policy" && r.values.decision === "allow",
+    );
+    const apps = resources.filter(
+      (r) =>
+        r.type === "cloudflare_zero_trust_access_application" && r.values.type === "self_hosted",
+    );
+    const coveredHosts = new Set<string>();
+    for (const app of apps) {
+      if (typeof app.values.domain === "string") coveredHosts.add(app.values.domain);
+      if (Array.isArray(app.values.destinations)) {
+        for (const dest of app.values.destinations) {
+          if (isRecord(dest) && typeof dest.uri === "string") coveredHosts.add(dest.uri);
+        }
+      }
+    }
+    const missing = expectedHosts.filter((host) => !coveredHosts.has(host));
+    const accessApplicationsHeldBack =
+      isRecord(planJson) &&
+      isRecord(planJson.variables) &&
+      isRecord(planJson.variables.access_applications) &&
+      planJson.variables.access_applications.value === false;
+    const ok = accessApplicationsHeldBack
+      ? allowPolicies.length > 0
+      : allowPolicies.length > 0 && apps.length > 0 && missing.length === 0;
+    results.push(
+      result(
+        "cloudflare-access-applied",
+        "Cloudflare Access protects the environment's hostnames",
+        "high",
+        ok,
+        ok
+          ? accessApplicationsHeldBack
+            ? `Cloudflare Access allow policy is planned for ${cloudflareAccess.allowedEmails.length} allowed email(s); Access applications are held back (access_applications = false) until the new zone is active.`
+            : `Cloudflare Access policy and self-hosted application protect ${listText(expectedHosts)} for ${cloudflareAccess.allowedEmails.length} allowed email(s).`
+          : `security.cloudflareAccess is enabled, but the infrastructure plan is missing a Cloudflare Access allow policy or application covering ${listText(missing.length > 0 ? missing : expectedHosts)}. Run \`opscrew provision\` again to render module.access.`,
+      ),
+    );
+  }
+
+  if (basicAuth !== undefined || cloudflareAccess !== undefined) {
+    const kinds = [
+      ...(basicAuth !== undefined ? ["HTTP Basic Auth"] : []),
+      ...(cloudflareAccess !== undefined ? ["Cloudflare Access"] : []),
+    ];
+    results.push(
+      result(
+        "environment-protection-callbacks",
+        "Environment protection warning for webhooks and OAuth callbacks",
+        "low",
+        false,
+        `${listText(kinds)} blocks unauthenticated automated callers (payment/GitHub webhooks, OAuth callbacks, API and mobile clients). Use it for preview, staging or private environments, or turn it off when external callbacks must reach this environment.`,
+      ),
+    );
+  }
+
   return results;
 }
 /** Failed results at or above `high`; provisioning stops before approval when any exist. */

@@ -1,4 +1,8 @@
-import { portainerWebhookHostname, workerCustomDomainAddresses } from "@opscrew/iac-templates";
+import {
+  portainerWebhookHostname,
+  tunnelMode,
+  workerCustomDomainAddresses,
+} from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { hasStateFile } from "../shared";
 import { promoteNewCredentials } from "./deploy-secrets";
@@ -14,6 +18,9 @@ const ACCESS_RESOURCES: Readonly<Record<MoveMark["access"][number]["kind"], stri
   service: "ssh",
   portainer: "portainer",
   beszel: "beszel",
+  app: "app",
+  "app-tunnel": "app",
+  "app-health": "app_health",
 };
 
 /** A piece of the main root the switch made in B: its address and, when B has it, its import id. */
@@ -69,22 +76,31 @@ async function accessPieces(
     dns: { ...environment.plan.dns, zone: session.zone },
   };
   const webhook = portainerWebhookHostname(inZone);
+  const tunnelBacked = tunnelMode(environment.plan);
+  const seenApps = new Set<string>();
   return access.flatMap(({ hostname, kind }) => {
-    const app = apps.find((one) => one.domain?.toLowerCase() === hostname);
+    const app = apps.find((one) => one.domain?.toLowerCase() === hostname.toLowerCase());
     const record = records.find(
       (one) => one.type.toUpperCase() === "CNAME" && one.name === hostname,
     );
     const tunnel = hostname === webhook ? "portainer_tunnel" : "tunnel";
-    return [
-      {
-        address: `module.access.cloudflare_zero_trust_access_application.${ACCESS_RESOURCES[kind]}[0]`,
+    const appAddress = `module.access.cloudflare_zero_trust_access_application.${ACCESS_RESOURCES[kind]}[0]`;
+    const adopted: Adopted[] = [];
+    if (!seenApps.has(appAddress)) {
+      seenApps.add(appAddress);
+      adopted.push({
+        address: appAddress,
         ...(app === undefined ? {} : { id: `accounts/${b.accountId}/${app.id}` }),
-      },
-      {
+      });
+    }
+    const isAppKind = kind === "app" || kind === "app-tunnel" || kind === "app-health";
+    if (!isAppKind || (kind === "app-tunnel" && tunnelBacked)) {
+      adopted.push({
         address: `module.${tunnel}.cloudflare_dns_record.route[${JSON.stringify(hostname)}]`,
         ...(record === undefined ? {} : { id: `${zoneId}/${record.id}` }),
-      },
-    ];
+      });
+    }
+    return adopted;
   });
 }
 

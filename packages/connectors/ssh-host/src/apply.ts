@@ -4,7 +4,7 @@
  * not the approved one. Idempotent and resumable: steps already in place are skipped.
  */
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, isPlanHash, OpsCrewError, Redactor } from "@opscrew/core";
+import { canonicalJson, isBcryptHash, isPlanHash, OpsCrewError, Redactor } from "@opscrew/core";
 import { z } from "zod";
 import {
   addonTaken,
@@ -78,6 +78,17 @@ const TOKEN_RE = /^[A-Za-z0-9+/=_.-]{16,8192}$/;
 const PASSWORD_RE = /^[\x20-\x7e]{12,128}$/;
 /** GitHub's runner registration and remove tokens (29 upper-case letters and digits today). */
 const RUNNER_TOKEN_RE = /^[A-Za-z0-9_-]{16,512}$/;
+
+const PREVIEW_BASIC_AUTH_RE =
+  /^@opscrew_basic_auth \{\n\tnot path (\/[A-Za-z0-9._~/-]*(?: \/[A-Za-z0-9._~/-]*)*)\n\}\nbasic_auth @opscrew_basic_auth bcrypt "([^"\\\r\n]{1,64})" \{\n\t([A-Za-z0-9._-]{1,64}) (\S+)\n\}\n?$/;
+
+function isPreviewBasicAuthSnippet(value: string): boolean {
+  if (value.length === 0 || value.length > 4096 || value.includes("\0")) return false;
+  const match = PREVIEW_BASIC_AUTH_RE.exec(value);
+  if (match === null) return false;
+  const hash = match[4];
+  return hash !== undefined && isBcryptHash(hash);
+}
 
 /**
  * How a secret is checked before anything is sent, what an invalid one says, and what a step
@@ -172,6 +183,13 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
     valid: (value) => isPemCertificate(value.certificate) && isPemPrivateKey(value.key),
     invalid: "The previews' certificate must be a PEM certificate and its key a PEM private key.",
     hint: "Set up the preview environment again with OpsCrew to make a new certificate.",
+  },
+  previewBasicAuth: {
+    label: "preview-basic-auth",
+    needs: "the previews' HTTP Basic Auth snippet",
+    valid: isPreviewBasicAuthSnippet,
+    invalid: "The previews' HTTP Basic Auth snippet is missing or invalid.",
+    hint: "Run `opscrew env set <env> --basic-auth <username>` and then `opscrew provision` again.",
   },
   dnsUpdaterToken: {
     label: "dns-updater-token",
@@ -289,6 +307,7 @@ function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): string | 
     const value = secrets[name] ?? "";
     return name === "beszelHubKey" ||
       name === "previewValues" ||
+      name === "previewBasicAuth" ||
       name === "giteaEnv" ||
       name === "giteaPostgresEnv" ||
       name === "giteaBootstrapEnv"

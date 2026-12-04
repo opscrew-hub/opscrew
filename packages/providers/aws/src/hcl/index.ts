@@ -387,9 +387,26 @@ data "aws_route_table" "vpc" {
   route_table_id = each.value
 }
 
+# The region's own availability zones. A subnet in a Local Zone, a Wavelength Zone or on an
+# Outpost is left out of both lists: a load balancer, RDS or an ECS service there would fail or
+# leave the region's zones.
+data "aws_availability_zones" "standard" {
+  filter {
+    name   = "zone-type"
+    values = ["availability-zone"]
+  }
+}
+
 locals {
-  vpc_id         = data.aws_vpc.main.id
-  vpc_cidr_block = data.aws_vpc.main.cidr_block
+  vpc_id = data.aws_vpc.main.id
+  # Every CIDR block of the VPC (its first and any added since): a target can be in any of them.
+  vpc_cidr_blocks = distinct(concat([data.aws_vpc.main.cidr_block], [
+    for a in data.aws_vpc.main.cidr_block_associations : a.cidr_block if a.state == "associated"
+  ]))
+  subnet_in_zone = {
+    for id, s in data.aws_subnet.vpc :
+    id => contains(data.aws_availability_zones.standard.names, s.availability_zone) && (s.outpost_arn == null || s.outpost_arn == "")
+  }
 
   main_route_table_id = one([
     for id, rt in data.aws_route_table.vpc : id if anytrue([for a in rt.associations : a.main])
@@ -411,10 +428,10 @@ locals {
   # Availability zone => its subnets. A load balancer takes at most one subnet per zone, so each
   # list keeps one per zone: the lowest subnet id.
   public_subnets_by_az = {
-    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if local.subnet_public[id]
+    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if local.subnet_in_zone[id] && local.subnet_public[id]
   }
   private_subnets_by_az = {
-    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if !local.subnet_public[id]
+    for id, s in data.aws_subnet.vpc : s.availability_zone => id... if local.subnet_in_zone[id] && !local.subnet_public[id]
   }
   public_subnet_ids  = [for az in sort(keys(local.public_subnets_by_az)) : sort(local.public_subnets_by_az[az])[0]]
   private_subnet_ids = [for az in sort(keys(local.private_subnets_by_az)) : sort(local.private_subnets_by_az[az])[0]]
@@ -530,7 +547,7 @@ resource "aws_vpc_endpoint" "s3" {
 
 locals {
   vpc_id             = aws_vpc.main.id
-  vpc_cidr_block     = aws_vpc.main.cidr_block
+  vpc_cidr_blocks    = [aws_vpc.main.cidr_block]
   private_subnet_ids = [aws_subnet.private_a.id, aws_subnet.private_b.id]
   public_subnet_ids  = [aws_subnet.public_a.id, aws_subnet.public_b.id]
 }
@@ -919,7 +936,7 @@ resource "aws_security_group" "alb" {
     from_port   = ${targets.from}
     to_port     = ${targets.to}
     protocol    = "tcp"
-    cidr_blocks = [local.vpc_cidr_block]
+    cidr_blocks = local.vpc_cidr_blocks
   }
 }
 

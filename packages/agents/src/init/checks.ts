@@ -81,7 +81,12 @@ import {
   vpsConnector,
 } from "../providers";
 import { REGISTRY_TOKEN_VAR, REPOSITORY_TOKEN_VAR } from "../provision/portainer";
-import { CLOUDFLARE_TUNNEL_PERMISSIONS, tunnelTokenPermissions } from "../provision/zero-trust";
+import {
+  accessTokenPermissions,
+  CLOUDFLARE_ACCESS_PERMISSIONS,
+  CLOUDFLARE_TUNNEL_PERMISSIONS,
+  tunnelTokenPermissions,
+} from "../provision/zero-trust";
 import { gitClient, githubClientFromToken } from "../shared/github";
 import { ownServerLogin, readOwnServerRecord, requireOwnServerKey } from "../shared/own-server";
 import { serverlessName } from "../shared/vps-target";
@@ -217,6 +222,8 @@ interface CloudflareUsage {
   domain?: string;
   /** The plan serves something through a Cloudflare Tunnel with Access (more permissions). */
   tunnel?: boolean;
+  /** The plan enables standalone Cloudflare Access (`security.cloudflareAccess`, feature 055). */
+  access?: boolean;
   /** The plan keeps the app's files in a bucket on Cloudflare R2 (one more permission). */
   r2?: boolean;
   /** The plan keeps its snapshots' off-server copies on Cloudflare R2 (the same permission). */
@@ -256,6 +263,7 @@ function cloudflareUsage({ plan, requirements }: ProjectArtifacts): CloudflareUs
           needed: true,
           domain: plan.dns.domain,
           tunnel: usesTunnel(plan),
+          access: plan.security.cloudflareAccess !== undefined,
           r2: plan.storage?.objectStorage?.provider === "r2",
           offsiteR2: snapshotOffsiteOf(plan)?.provider === "r2",
           redirect: plan.target.provider === "cloudflare-workers",
@@ -955,17 +963,22 @@ const R2_PERMISSION = "Account → Workers R2 Storage → Edit";
 
 /**
  * How to create OpsCrew's Cloudflare token, with the permissions for the zone that holds `domain`
- * (any zone when absent), and with a Cloudflare Tunnel's when `tunnel` is set.
+ * (any zone when absent), and with a Cloudflare Tunnel's or standalone Access's when set.
  */
-export function cloudflareFix(domain?: string, tunnel = false): string {
+export function cloudflareFix(domain?: string, tunnel = false, access = false): string {
   const zone = domain ? ` for the zone that holds ${domain}` : "";
-  const permissions = tunnel ? tunnelTokenPermissions() : CLOUDFLARE_TOKEN_PERMISSIONS.join(", ");
+  const permissions = tunnel
+    ? tunnelTokenPermissions()
+    : access
+      ? accessTokenPermissions()
+      : CLOUDFLARE_TOKEN_PERMISSIONS.join(", ");
   return `Create a token at ${CLOUDFLARE_TOKEN_PAGE} with ${permissions}${zone}, plus ${R2_PERMISSION} only when the app's uploads use Cloudflare R2, then set CLOUDFLARE_API_TOKEN.`;
 }
 
 /**
- * Said with a working token: what else the token needs when the plan has a Cloudflare Tunnel, or
- * keeps the app's files or its snapshots' off-server copies on Cloudflare R2.
+ * Said with a working token: what else the token needs when the plan has a Cloudflare Tunnel,
+ * standalone Cloudflare Access, or keeps the app's files or its snapshots' off-server copies on
+ * Cloudflare R2.
  */
 function tunnelNote(usage: CloudflareUsage): string {
   return [
@@ -973,7 +986,11 @@ function tunnelNote(usage: CloudflareUsage): string {
       ? [
           ` The Cloudflare Tunnel and Access also need ${CLOUDFLARE_TUNNEL_PERMISSIONS.join(", ")}; \`opscrew provision\` stops with the missing permission if one is not granted.`,
         ]
-      : []),
+      : usage.access === true
+        ? [
+            ` Cloudflare Access also needs ${CLOUDFLARE_ACCESS_PERMISSIONS.join(", ")}; \`opscrew provision\` stops with the missing permission if one is not granted.`,
+          ]
+        : []),
     ...(usage.r2 === true
       ? [` The app's bucket on Cloudflare R2 also needs ${R2_PERMISSION}.`]
       : usage.offsiteR2 === true
@@ -1013,13 +1030,14 @@ async function checkCloudflare(
 ): Promise<CheckResult> {
   const { needed, domain } = usage;
   const tunnel = usage.tunnel === true;
+  const accessOpt = usage.access === true;
   const problem = needed === true ? "fail" : "warn";
   if (access.state === "unset") {
     if (needed === true) {
       return {
         status: "fail",
         message: `CLOUDFLARE_API_TOKEN is not set, but the plan puts ${domain ?? "the domain"} on Cloudflare.`,
-        fix: cloudflareFix(domain, tunnel),
+        fix: cloudflareFix(domain, tunnel, accessOpt),
       };
     }
     if (needed === false) {
@@ -1047,7 +1065,7 @@ async function checkCloudflare(
     return {
       status: problem,
       message: `CLOUDFLARE_API_TOKEN does not work: ${verified.message}`,
-      fix: cloudflareFix(domain, tunnel),
+      fix: cloudflareFix(domain, tunnel, accessOpt),
     };
   }
   if (domain === undefined) return { status: "pass", message: "CLOUDFLARE_API_TOKEN works." };
@@ -1058,14 +1076,14 @@ async function checkCloudflare(
     return {
       status: problem,
       message: `CLOUDFLARE_API_TOKEN works but could not look up the zone of ${domain}: ${errorText(error)}`,
-      fix: cloudflareFix(domain, tunnel),
+      fix: cloudflareFix(domain, tunnel, accessOpt),
     };
   }
   if (!zone) {
     return {
       status: problem,
       message: `CLOUDFLARE_API_TOKEN cannot see the zone of ${domain}: it is missing the "${CLOUDFLARE_TOKEN_PERMISSIONS[0]}" permission for that zone, or the domain is not on Cloudflare yet.`,
-      fix: `Add the domain to Cloudflare if it is not there yet. ${cloudflareFix(domain, tunnel)}`,
+      fix: `Add the domain to Cloudflare if it is not there yet. ${cloudflareFix(domain, tunnel, accessOpt)}`,
     };
   }
   // OpsCrew's shared rules: the token must read (and edit) both rulesets they live in.
@@ -1085,7 +1103,7 @@ async function checkCloudflare(
     return {
       status: problem,
       message: `CLOUDFLARE_API_TOKEN works but could not read the rules of the zone ${zone.name}: ${errorText(error)}`,
-      fix: cloudflareFix(domain, tunnel),
+      fix: cloudflareFix(domain, tunnel, accessOpt),
     };
   }
   if (denied.length > 0) {

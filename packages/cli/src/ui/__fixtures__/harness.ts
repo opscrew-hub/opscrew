@@ -66,7 +66,13 @@ export async function tempProject(example?: string): Promise<TempProject> {
   };
 }
 
-/** Runs real git for `git` only; every other command (scanners, `gh`) reports "not found". */
+const NETWORK_GIT_SUBCOMMANDS = new Set(["ls-remote", "fetch", "pull", "push", "clone"]);
+const NETWORK_REMOTE_PATTERN = /^(?:(?:https?|ssh|git):\/\/|[^/\\:@]+@[^/\\:]+:)/i;
+
+/**
+ * Runs real local git for `git` only; every other command (scanners, `gh`) reports "not found",
+ * and git network operations against remote URLs fail immediately so tests never touch the network.
+ */
 export class GitOnlyRunner implements CommandRunner {
   readonly #node = new NodeCommandRunner({ defaultTimeoutMs: 60_000 });
   readonly calls: string[][] = [];
@@ -74,6 +80,16 @@ export class GitOnlyRunner implements CommandRunner {
     this.calls.push([path.basename(command), ...args]);
     if (!/^git(?:\.exe)?$/i.test(path.basename(command))) {
       return { exitCode: 127, stdout: "", stderr: "not found" } satisfies CommandResult;
+    }
+    if (
+      args.some((arg) => NETWORK_GIT_SUBCOMMANDS.has(arg)) &&
+      args.some((arg) => NETWORK_REMOTE_PATTERN.test(arg))
+    ) {
+      return {
+        exitCode: 128,
+        stdout: "",
+        stderr: "network git operations are disabled in tests",
+      } satisfies CommandResult;
     }
     return this.#node.run(command, args, options);
   }

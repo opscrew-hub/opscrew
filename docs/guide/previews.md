@@ -289,13 +289,62 @@ name of the zone that has no record of its own.
 **What hidden addresses protect against:** someone guessing a preview's address from its pull
 request's number, and someone finding it in certificate logs or by scanning the server.
 
-**What they don't protect against:** anyone who has the link. Previews have no login in front, so
-an address shared in a chat, sent to a third-party script in a `Referer` header, or synced by a
-browser opens the preview. On a **public repository**, the pull request's comment and its **View
-deployment** button show the address to everyone who can read the pull request. Treat a preview as
-"anyone with the link": keep test data and [test keys](#the-preview-values-test-keys-only) in it,
-never real users' data. Previews also tell search engines not to index them
-(`X-Robots-Tag: noindex`).
+**What they don't protect against:** anyone who has the link. By default previews have no login in
+front, so an address shared in a chat, sent to a third-party script in a `Referer` header, or
+synced by a browser opens the preview. On a **public repository**, the pull request's comment and
+its **View deployment** button show the address to everyone who can read the pull request. Treat a
+preview as "anyone with the link" unless you turn on [password or Cloudflare Access
+protection](#password-or-cloudflare-access-protection): keep test data and
+[test keys](#the-preview-values-test-keys-only) in it, never real users' data. Previews also tell
+search engines not to index them (`X-Robots-Tag: noindex`).
+
+## Password or Cloudflare Access protection
+
+If you want a login in front of previews (or any non-production or private environment), you can
+opt in to either **HTTP Basic Auth** or **Cloudflare Access** per environment:
+
+```bash
+# HTTP Basic Auth (prompts twice for the password; hashes locally with bcrypt and keeps the hash
+# only in OpsCrew's private secrets for OPSCREW_BASIC_AUTH, never in git):
+npx opscrew env set preview --basic-auth reviewer
+
+# Or Cloudflare Access (one-time PIN sent by email):
+npx opscrew env set preview --access-email alice@example.com --access-email bob@example.com
+
+# Apply the change to the preview recipe or Cloudflare Access:
+npx opscrew provision --env preview
+```
+
+- **No password or hash in git:** OpsCrew hashes the password locally on your computer with bcrypt
+  (`$2b$`, cost 10) and writes only the username and optional realm to `security.basicAuth` in
+  `plan.yaml`. The `<username>:<bcrypt-hash>` entry stays in OpsCrew's private local secrets and
+  is sent to the server as the deploy secret `OPSCREW_BASIC_AUTH` (or the Portainer stack variable
+  `OPSCREW_BASIC_AUTH`, or the preview server's host plan). For scripts, pipe the password on stdin
+  (`--basic-auth-stdin`), never as a command-line flag.
+- **Health probes keep working:** HTTP Basic Auth leaves only the app's exact health check route
+  (`app.healthPath`) unauthenticated so deploy and uptime probes pass. Cloudflare Access adds a
+  bypass application at `app.healthPath` whenever it is not `/`, which covers `app.healthPath` and
+  every path under that prefix (for example `/health` also bypasses `/health/...`), so keep
+  sensitive routes outside that prefix.
+- **Cloudflare-hosted sites (Workers):** HTTP Basic Auth runs on server proxies, not on Cloudflare
+  Workers; use `--access-email` (`security.cloudflareAccess`) to put a Cloudflare Access one-time
+  PIN policy in front of a Cloudflare-hosted site through the hash-approved Cloudflare plan.
+  `workers.dev` and version preview URLs must stay off so nobody can bypass Access around your
+  custom domain.
+- **Cloudflare Access on servers and token permissions:** on a Cloudflare-proxied server,
+  Cloudflare Access requires `security.httpAllowedFrom: edge` or a Cloudflare Tunnel so visitors
+  cannot bypass Access by connecting to the server's IP directly. Note that `httpAllowedFrom: edge`
+  restricts the firewall to Cloudflare's published IP ranges, which still lets another Cloudflare
+  account's zone reach the origin around Access; use a Cloudflare Tunnel to close that gap. Your
+  `CLOUDFLARE_API_TOKEN` also needs **Account → Access: Apps and Policies → Edit** and **Account →
+  Access: Organizations, Identity Providers, and Groups → Edit**. Allowed email addresses are
+  written to the environment's `plan.yaml` and `terraform.tfvars.json` in the repository, so use
+  addresses you are comfortable keeping in git (for example team or role addresses in a public
+  repository).
+- **Webhooks and OAuth callbacks:** both HTTP Basic Auth and Cloudflare Access block
+  unauthenticated automated callers — payment webhooks, GitHub webhooks, OAuth callbacks, and API
+  or mobile clients. Turn protection off (`--no-basic-auth` or `--no-access`) on environments that
+  must receive external callbacks.
 
 ## Fewer servers or one domain
 

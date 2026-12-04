@@ -23,7 +23,14 @@ import { applyHostPlan, HostApplyError } from "./apply";
 import { DOCKER_DAEMON_JSON } from "./constants";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
-import { planHost, planPortainer, planTeardown, planTunnelToken, planUndo } from "./plan";
+import {
+  planAddon,
+  planHost,
+  planPortainer,
+  planTeardown,
+  planTunnelToken,
+  planUndo,
+} from "./plan";
 import type { HostPlan } from "./types";
 
 const STEP_SCRIPTS = /\.(check|apply|verify)$|^deadman\./;
@@ -755,6 +762,36 @@ describe("secrets", () => {
     );
     expect(error.code).toBe("INVALID_INPUT");
     expect(error.message).not.toContain("has spaces");
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("refuses malformed previewBasicAuth snippets even when they contain the directive substring", async () => {
+    const fake = new FakeHost();
+    const plan = planAddon("previews", {
+      app: "shop-preview",
+      runAs: "root",
+      repository: "acme/shop",
+      enable: {
+        files: {
+          "bin/opscrew-preview": "#!/bin/sh\necho ok\n",
+          "settings.env": "APP=shop-preview\nCAP=3\nLIFETIME_DAYS=7\n",
+          "template/compose.yaml": "services:\n  web:\n    image: ghcr.io/acme/shop\n",
+          "template/edge/sites/shop-preview-pr-@N@.caddy": "pr-@N@.shop.example.com {\n}\n",
+        },
+        publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestPreviewKeyOnly1234567890abcd",
+        valueNames: ["MODE"],
+        basicAuth: true,
+      },
+    });
+    const spoofed =
+      'basic_auth @opscrew_basic_auth bcrypt "Restricted" {\n\treviewer not-a-bcrypt-hash\n}\nrespond "injected"';
+    const error = await rejection(
+      applyApproved(fake, plan, {
+        secrets: { previewValues: "MODE=preview\n", previewBasicAuth: spoofed },
+      }),
+    );
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toContain("HTTP Basic Auth snippet is missing or invalid");
     expect(fake.calls).toEqual([]);
   });
 });

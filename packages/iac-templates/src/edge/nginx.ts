@@ -7,6 +7,7 @@
 import { edgeProvider } from "@opscrew/edge-providers";
 import type { LoadBalancerPolicy } from "@opscrew/plan-schema";
 import { BASELINE_HEADERS, HSTS, shellQuote, splitByOrigin } from "../runtime/services";
+import type { BasicAuthSite } from "./basic-auth";
 import { appProxyAlias } from "./index";
 import { httpsPortSuffix, LOCALHOST_TLS } from "./localhost";
 import { nginxHeaderVar, type SharedOriginHeader } from "./origin-token";
@@ -291,6 +292,11 @@ export interface NginxSite {
    * dynamically at request time without blocking nginx startup.
    */
   upstream?: string | undefined;
+  /**
+   * Opt-in HTTP Basic Auth (055): enforced at server level with `tls/<app>/basic-auth.htpasswd`,
+   * leaving exact `location = <healthPath>` (and ACME challenges) unauthenticated.
+   */
+  basicAuth?: BasicAuthSite | undefined;
 }
 
 /** `hosts` split into those the site serves and those that redirect, and where they redirect. */
@@ -318,6 +324,20 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
   const sharedHeader = site.sharedOriginHeader;
   const realIp = sharedHeader === undefined ? (site.realIpFrom ?? []) : [];
   const realIpHeader = site.realIpHeader ?? edgeProvider("cloudflare").capabilities.realIpHeader;
+  const proxyPassLines =
+    site.upstream !== undefined
+      ? [`\t\tset $opscrew_upstream http://${site.upstream};`, "\t\tproxy_pass $opscrew_upstream;"]
+      : [
+          ...(site.loadBalance !== undefined && site.loadBalance.upstreams.length > 0
+            ? [
+                "\t\tproxy_connect_timeout 3s;",
+                // `non_idempotent` stays off by default; `timeout` pairs with the 3s connect timeout for WG failover.
+                "\t\tproxy_next_upstream error timeout http_502 http_503 http_504;",
+              ]
+            : []),
+          `\t\tproxy_pass http://${appProxyAlias(site.app)};`,
+        ];
+  const basicAuth = site.basicAuth;
   return [
     ...(sharedHeader === undefined ? [] : [`\tinclude ${sharedHeader.file};`]),
     ...realIp.map((range) => `\tset_real_ip_from ${range};`),
@@ -325,6 +345,9 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     ...(o.hsts ? [header("Strict-Transport-Security", HSTS)] : []),
     ...BASELINE_HEADERS.map(([name, value]) => header(name, value)),
     ...(o.h3 ? [`\tadd_header Alt-Svc 'h3=":443"; ma=2592000' always;`] : []),
+    ...(basicAuth === undefined
+      ? []
+      : [`\tauth_basic "${basicAuth.realm}";`, `\tauth_basic_user_file ${basicAuth.file};`]),
     ...(site.rolloutCookie === true && site.upstream === undefined && site.local === undefined
       ? [
           `\tadd_header Set-Cookie ${o.hsts ? `$opscrew_rollout_${site.app.replaceAll("-", "_")}_secure` : `$opscrew_rollout_${site.app.replaceAll("-", "_")}`} always;`,
@@ -347,19 +370,16 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     "\tproxy_send_timeout 300s;",
     "\tproxy_buffering off;",
     "\tproxy_request_buffering off;",
-    "\tlocation / {",
-    ...(site.upstream !== undefined
-      ? [`\t\tset $opscrew_upstream http://${site.upstream};`, "\t\tproxy_pass $opscrew_upstream;"]
+    ...(basicAuth === undefined
+      ? []
       : [
-          ...(site.loadBalance !== undefined && site.loadBalance.upstreams.length > 0
-            ? [
-                "\t\tproxy_connect_timeout 3s;",
-                // `non_idempotent` stays off by default; `timeout` pairs with the 3s connect timeout for WG failover.
-                "\t\tproxy_next_upstream error timeout http_502 http_503 http_504;",
-              ]
-            : []),
-          `\t\tproxy_pass http://${appProxyAlias(site.app)};`,
+          `\tlocation = ${basicAuth.healthPath} {`,
+          "\t\tauth_basic off;",
+          ...proxyPassLines,
+          "\t}",
         ]),
+    "\tlocation / {",
+    ...proxyPassLines,
     "\t}",
     ...(site.additions === undefined
       ? []
@@ -371,11 +391,15 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
 }
 
 /** certbot's HTTP-01 challenges, from the webroot. */
-const ACME_LOCATION = [
-  "\tlocation /.well-known/acme-challenge/ {",
-  `\t\troot ${ACME_WEBROOT};`,
-  "\t}",
-];
+function acmeLocation(disableBasicAuth = false): string[] {
+  return [
+    "\tlocation /.well-known/acme-challenge/ {",
+    ...(disableBasicAuth ? ["\t\tauth_basic off;"] : []),
+    `\t\troot ${ACME_WEBROOT};`,
+    "\t}",
+  ];
+}
+const ACME_LOCATION = acmeLocation(false);
 
 /**
  * The HTTP server of the hostnames among `hosts` that redirect: `before`, then a 308 to
@@ -557,7 +581,7 @@ export function nginxSite(site: NginxSite): string[] {
       ...(served.length === 0
         ? []
         : httpServer(served.join(" "), [
-            ...ACME_LOCATION,
+            ...acmeLocation(site.basicAuth !== undefined),
             ...serve(site, { hsts: false, h3: false }),
           ])),
       ...redirectedOverHttp(site, certbot, "http", ACME_LOCATION),

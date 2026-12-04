@@ -715,6 +715,11 @@ export interface ApplySecrets {
    */
   previewTls?: { certificate: string; key: string };
   /**
+   * Opt-in HTTP Basic Auth Caddy snippet for a preview environment (`previews` with `basicAuth:
+   * true`, feature 055): written to `/srv/edge/tls/<app>/basic-auth.caddy` (0600), never in git.
+   */
+  previewBasicAuth?: string;
+  /**
    * The address updater's Cloudflare token (`dns-updater`): 40 to 255 printable characters, no
    * whitespace. Needed when the step names its SHA-256 (`tokenSha256`); the step checks it against
    * that hash, then writes it to the app's root-only token file.

@@ -21,7 +21,13 @@ import {
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
 import { isBuildValue } from "../docker";
-import { CADDY_MEMORY_MB } from "../edge";
+import {
+  BASIC_AUTH_FILE,
+  basicAuthShellCheck,
+  basicAuthShellRender,
+  basicAuthSiteFor,
+  CADDY_MEMORY_MB,
+} from "../edge";
 import { offsiteVariables } from "../offsite";
 import { IMAGES } from "../pins";
 import { previousValueVariables } from "../previous-values";
@@ -44,6 +50,7 @@ import {
   composeLiteral,
   hardened,
   originTlsDir,
+  PORTAINER_VERSION_PATH,
   releaseNote,
   shellQuote,
 } from "../runtime/services";
@@ -122,6 +129,12 @@ export const PORTAINER_STACK_VARIABLES = {
    * break.
    */
   originTls: "OPSCREW_ORIGIN_TLS",
+  /**
+   * With opt-in HTTP Basic Auth (`security.basicAuth`, feature 055): `<username>:<bcrypt-hash>`,
+   * kept in the stack's environment in Portainer (never committed to git) and written to Caddy's
+   * tmpfs as `basic-auth.caddy` before Caddy starts.
+   */
+  basicAuth: "OPSCREW_BASIC_AUTH",
 } as const;
 
 /**
@@ -503,6 +516,7 @@ export function portainerStackEnvKeys(
   }
   if (web.mode === "tunnel") opscrew.add(PORTAINER_STACK_VARIABLES.tunnelToken);
   if (stackOriginTls(plan, ctx) !== undefined) opscrew.add(PORTAINER_STACK_VARIABLES.originTls);
+  if (plan.security.basicAuth !== undefined) opscrew.add(PORTAINER_STACK_VARIABLES.basicAuth);
   const offsite = snapshotOffsiteOf(plan);
   if (offsite !== undefined) {
     for (const variable of offsiteVariables(offsite)) opscrew.add(variable);
@@ -550,24 +564,46 @@ export function portainerVersionVolume(plan: DeployPlan): string {
 }
 
 /**
- * The stack Caddy's entrypoint with origin TLS (sh, after Compose turned `$$` into `$`): decodes
- * {@link PORTAINER_STACK_VARIABLES}' `originTls` into `dir`, its tmpfs (what comes before the
- * private key as `origin.pem`, the key as `origin.key`, the certificate after it as `pull.pem`),
- * drops the variable from Caddy's environment, then runs Caddy as its image does. The value goes
- * only through a pipe, never a command line.
+ * The stack Caddy's entrypoint when `originTls` and/or `basicAuth` are enabled (sh, after Compose
+ * turned `$$` into `$`): writes the certificates and/or the `basic-auth.caddy` snippet into `dir`
+ * (its `0700` tmpfs) with `umask 077`, drops the secret variables from Caddy's environment, then
+ * runs Caddy as its image does. Values go only through pipes/stdin, never command lines.
  */
-function originTlsEntrypoint(dir: string): string {
-  const files = [
-    'BEGIN { f = "origin.pem" }',
-    '/-BEGIN [A-Z ]*PRIVATE KEY-/ { f = "origin.key" }',
-    '/-BEGIN CERTIFICATE-/ && f == "origin.key" { f = "pull.pem" }',
-    `{ print > ("${dir}/" f) }`,
-  ].join(" ");
-  const variable = PORTAINER_STACK_VARIABLES.originTls;
-  return [
-    `umask 077 && printf '%s' "$${variable}" | base64 -d | awk '${files}' && unset ${variable}`,
-    "exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile",
-  ].join("\n");
+function caddySecretEntrypoint(
+  dir: string,
+  o: {
+    originTls: boolean;
+    basicAuth?: { realm: string; healthPath: string };
+  },
+): string {
+  const originCommand = (variable: string) => {
+    const files = [
+      'BEGIN { f = "origin.pem" }',
+      '/-BEGIN [A-Z ]*PRIVATE KEY-/ { f = "origin.key" }',
+      '/-BEGIN CERTIFICATE-/ && f == "origin.key" { f = "pull.pem" }',
+      `{ print > ("${dir}/" f) }`,
+    ].join(" ");
+    return `printf '%s' "$${variable}" | base64 -d | awk '${files}' && unset ${variable}`;
+  };
+  const execCaddy = "exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile";
+  if (o.basicAuth === undefined) {
+    return [`umask 077 && ${originCommand(PORTAINER_STACK_VARIABLES.originTls)}`, execCaddy].join(
+      "\n",
+    );
+  }
+  const lines: string[] = ["set -e", "umask 077"];
+  if (o.originTls) {
+    lines.push(originCommand(PORTAINER_STACK_VARIABLES.originTls));
+  }
+  const variable = PORTAINER_STACK_VARIABLES.basicAuth;
+  lines.push(
+    `IFS=: read -r _ba_user _ba_hash <<EOF\n$${variable}\nEOF`,
+    basicAuthShellCheck('echo "OPSCREW_BASIC_AUTH is missing or invalid" >&2; exit 1'),
+    `${basicAuthShellRender("caddy", o.basicAuth, [PORTAINER_VERSION_PATH])} > "${dir}/${BASIC_AUTH_FILE.caddy}"`,
+    `unset _ba_user _ba_hash ${variable}`,
+    execCaddy,
+  );
+  return lines.join("\n");
 }
 
 /** Caddy's published ports: none behind the tunnel, the chosen port for a proxy, else 80/443. */
@@ -689,6 +725,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
   );
 
   const origin = stackOriginTls(plan, ctx);
+  const basicAuth = basicAuthSiteFor(plan, "caddy");
   const tlsDir = originTlsDir(plan.app.name);
   const config = caddyfile({
     mode: web.mode === "caddy" ? "direct" : web.mode,
@@ -699,21 +736,39 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     acmeEmail: ctx.acmeEmail,
     origin: origin === undefined ? undefined : { hostnames: origin.hostnames, dir: tlsDir },
     versionDir: CADDY_VERSION_DIR,
+    basicAuth,
   }).join("\n");
   const ports = caddyPorts(web);
   const tlsVariable = PORTAINER_STACK_VARIABLES.originTls;
+  const basicAuthVariable = PORTAINER_STACK_VARIABLES.basicAuth;
+  const caddyEnv: Record<string, string> = {
+    ...(origin === undefined ? {} : { [tlsVariable]: `\${${tlsVariable}}` }),
+    ...(basicAuth === undefined ? {} : { [basicAuthVariable]: `\${${basicAuthVariable}}` }),
+  };
+  const needsCaddyTmpfs = origin !== undefined || basicAuth !== undefined;
   services.stamp = stampService(snapshots.stamp);
   // Nothing here changes with the image, so a redeploy leaves Caddy running.
   services.caddy = {
     image: IMAGES.caddy.ref,
     restart: "unless-stopped",
     ...(ports === undefined ? {} : { ports }),
-    ...(origin === undefined ? {} : { environment: { [tlsVariable]: `\${${tlsVariable}}` } }),
-    // The certificates live only in memory, written from the variable before Caddy starts.
-    ...(origin === undefined
+    ...(Object.keys(caddyEnv).length === 0 ? {} : { environment: caddyEnv }),
+    // Certificates and Basic Auth hashes live only in memory, written from stack env vars before Caddy starts.
+    ...(!needsCaddyTmpfs
       ? {}
       : {
-          entrypoint: ["/bin/sh", "-c", composeLiteral(originTlsEntrypoint(tlsDir))],
+          entrypoint: [
+            "/bin/sh",
+            "-c",
+            composeLiteral(
+              caddySecretEntrypoint(tlsDir, {
+                originTls: origin !== undefined,
+                ...(basicAuth === undefined
+                  ? {}
+                  : { basicAuth: { realm: basicAuth.realm, healthPath: basicAuth.healthPath } }),
+              }),
+            ),
+          ],
           tmpfs: [`${tlsDir}:mode=0700`],
         }),
     // A changed Caddyfile changes this label, so Compose recreates Caddy with the new configuration.

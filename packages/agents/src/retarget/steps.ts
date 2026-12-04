@@ -57,6 +57,7 @@ import {
   withOneTime,
   writeRenderedFiles,
 } from "../shared";
+import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
 import { moveProvider } from "../shared/vps-target";
 import { readWorkflowScripts } from "../shared/workflow-scripts";
@@ -484,6 +485,7 @@ export async function storeDeploySecrets(session: MoveSession, which: MoveServer
         { record: PORTAINER_SECRETS_RECORD },
       );
     } else {
+      const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
       await setDeploySecrets(
         deps,
         session.github,
@@ -497,6 +499,7 @@ export async function storeDeploySecrets(session: MoveSession, which: MoveServer
           ...(session.site.edge.originTls !== undefined
             ? { originTls: originTlsSecret(session.site.values) }
             : {}),
+          ...(basicAuthEntry !== undefined ? { basicAuth: basicAuthEntry } : {}),
         }),
         environment.names,
         "retarget",

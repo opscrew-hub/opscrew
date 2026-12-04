@@ -3991,6 +3991,8 @@ const AddonEnableSchemas = {
     valueNames: z
       .array(EnvNameSchema)
       .refine((names) => new Set(names).size === names.length, { message: "must name each once" }),
+    /** Opt-in HTTP Basic Auth (`security.basicAuth`, feature 055): snippet supplied at apply. */
+    basicAuth: z.boolean().optional(),
   }),
 } as const;
 
@@ -4333,6 +4335,7 @@ function previewsPlan(
         repository,
         publicKey,
         valueNames: settings.valueNames.join(" "),
+        ...(settings.basicAuth === true ? { basicAuth: true } : {}),
         ...Object.fromEntries(
           Object.entries(settings.files).map(([path, text]) => [
             `${ADDON_FILE_PARAM}${path}`,

@@ -17,6 +17,7 @@ import {
   APPS_DIR,
   additionsPath,
   appDir,
+  BASIC_AUTH_FILE,
   EDGE_DIR,
   EDGE_PROJECT,
   EDGE_PROXIES,
@@ -1087,6 +1088,12 @@ export interface EdgeFiles {
    */
   additions: boolean;
   /**
+   * HTTP Basic Auth (055): `true` swaps `basic-auth.<ext>.new` into `/srv/edge/tls/<app>/` under
+   * the edge lock (restoring on reload failure and cleaning up another proxy's stale basic-auth
+   * file on proxy switch); absent/`false` emits no basic-auth lines.
+   */
+  basicAuth?: boolean;
+  /**
    * nginx and OpenLiteSpeed: the hostnames certbot gets the app's certificate for, and the
    * account's contact email; the upload left the app's site before its first certificate as
    * `edge/sites/<app>.http.conf` (`.http.vhconf`).
@@ -1149,6 +1156,15 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   const local = plan.target.provider === "localhost";
   const tlsFiles = local ? LOCAL_TLS_FILES : TLS_FILES;
   const originTokenFile = o.originToken === true && !local ? ORIGIN_TOKEN_FILE[proxy] : undefined;
+  const basicAuthFile = BASIC_AUTH_FILE[proxy];
+  const hasBasicAuth = o.basicAuth === true;
+  const otherBasicAuthFiles = [
+    ...new Set(
+      replacedProxies(proxy)
+        .map((p) => BASIC_AUTH_FILE[p])
+        .filter((f) => f !== basicAuthFile),
+    ),
+  ];
   /** The upload left new TLS files as `<file>.new`. */
   const newTls = local || o.originTls;
   const stamp = (key: string, file: string) => `sed -n 's/^${key}: //p' ${file}`;
@@ -1195,6 +1211,11 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
         : [
             `if [ -f ${tls}/${originTokenFile}.previous ]; then mv -f ${tls}/${originTokenFile}.previous ${tls}/${originTokenFile}; else rm -f ${tls}/${originTokenFile}; fi`,
           ]),
+      ...(hasBasicAuth
+        ? [
+            `if [ -f ${tls}/${basicAuthFile}.previous ]; then mv -f ${tls}/${basicAuthFile}.previous ${tls}/${basicAuthFile}; else rm -f ${tls}/${basicAuthFile}; fi`,
+          ]
+        : []),
     ].map((line) => `${pad}${line}`);
   /** After a switch: the server's previous edge file back, which starts its proxy again. */
   const restoreEdge = (pad: string) =>
@@ -1332,6 +1353,12 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `  if [ -f ${tls}/${originTokenFile} ]; then mv -f ${tls}/${originTokenFile} ${tls}/${originTokenFile}.previous; else rm -f ${tls}/${originTokenFile}.previous; fi`,
           `  mv -f ${tls}/${originTokenFile}.new ${tls}/${originTokenFile}`,
         ]),
+    ...(hasBasicAuth
+      ? [
+          `  if [ -f ${tls}/${basicAuthFile} ]; then mv -f ${tls}/${basicAuthFile} ${tls}/${basicAuthFile}.previous; else rm -f ${tls}/${basicAuthFile}.previous; fi`,
+          `  mv -f ${tls}/${basicAuthFile}.new ${tls}/${basicAuthFile}`,
+        ]
+      : []),
     ...(proxy !== "caddy" && !local
       ? [
           `  ${certbotRun(`--user 0:0 --cap-add CHOWN --entrypoint chown certbot "$(id -u):$(id -g)" ${LETSENCRYPT} ${ACME_WEBROOT} ${RELOAD_DIR}`)}`,
@@ -1364,11 +1391,14 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     // Only now: a switch that failed above puts the previous proxy back with these files.
     `  rm -f ${replacedProxies(proxy)
       .map((p) => `${EDGE}/sites/${app}.${EDGE_PROXIES[p].site}`)
-      .join(" ")}`,
-    newTls || originTokenFile !== undefined
+      .join(
+        " ",
+      )}${hasBasicAuth && otherBasicAuthFiles.length > 0 ? ` ${otherBasicAuthFiles.map((f) => `${tls}/${f}`).join(" ")}` : ""}`,
+    newTls || originTokenFile !== undefined || hasBasicAuth
       ? `  rm -f ${[
           ...tlsFiles.split(" "),
           ...(originTokenFile === undefined ? [] : [originTokenFile]),
+          ...(hasBasicAuth ? [basicAuthFile] : []),
         ]
           .map((f) => `${tls}/${f}.previous`)
           .join(" ")}`

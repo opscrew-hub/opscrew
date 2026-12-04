@@ -39,6 +39,7 @@ import {
   writePlanIfChanged,
 } from "../shared";
 import type { AppEnvironment } from "../shared/app-env";
+import { requireBasicAuthSecret } from "../shared/app-secrets";
 import { applyLocal } from "./apply";
 import { caTrusted } from "./ca";
 import { githubRegistry, type LocalImage, type LocalRegistry, resolveLocalImage } from "./image";
@@ -243,18 +244,27 @@ export async function provisionLocalhost(
   const secretsStored = await deploySecretsStep(deps, {
     store: options.secrets !== false,
     plan: recorded,
-    save: () =>
-      setDeploySecrets(
+    save: async () => {
+      const basicAuthEntry = await requireBasicAuthSecret(deps, recorded);
+      await setDeploySecrets(
         deps,
         github.setup,
         recorded,
         // The runner deploys on this computer: the workflow reads no host, key or known hosts,
         // and only the names it reads are stored.
-        deploySecrets({ plan: recorded, host: "", privateKey: "", knownHosts: "", environment }),
+        deploySecrets({
+          plan: recorded,
+          host: "",
+          privateKey: "",
+          knownHosts: "",
+          environment,
+          ...(basicAuthEntry !== undefined ? { basicAuth: basicAuthEntry } : {}),
+        }),
         environment.names,
         "provision",
         { record: LOCAL_SECRETS_RECORD, refusedState: "The app runs on this computer." },
-      ),
+      );
+    },
     where: { host: LOCAL_SECRETS_RECORD, owner: github.setup.owner, repo: github.setup.repo },
     noun: "app",
   });

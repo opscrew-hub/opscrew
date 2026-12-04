@@ -94,6 +94,7 @@ const KEPT_VALUES = [
   "originTls",
   "originTlsNext",
   "edgeOriginToken",
+  "basicAuth",
   "network",
   "grants",
   "monitoring",
@@ -980,6 +981,7 @@ export function deploySecrets(input: {
   tunnel?: { serviceTokenId: string; serviceTokenSecret: string };
   originTls?: string;
   edgeOriginToken?: string;
+  basicAuth?: string;
   servers?: readonly ServerReach[];
   offsite?: string;
 }): Record<string, string> {
@@ -1028,6 +1030,7 @@ export function deploySecrets(input: {
     ...(input.edgeOriginToken !== undefined
       ? { [DEPLOY_SECRETS.edgeOriginToken]: input.edgeOriginToken }
       : {}),
+    ...(input.basicAuth !== undefined ? { [DEPLOY_SECRETS.basicAuth]: input.basicAuth } : {}),
     ...(input.offsite !== undefined ? { [OFFSITE_ENV_SECRET]: input.offsite } : {}),
   };
 }

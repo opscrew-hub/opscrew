@@ -6,6 +6,7 @@
  */
 import type { SharedDesired, SharedRecord, SharedRuleRef } from "@opscrew/connector-cloudflare";
 import type { DeployPlan } from "@opscrew/plan-schema";
+import { zeroTrustAuthDomain } from "../../provision/shared-cloudflare";
 
 const REDIRECT = "opscrew-www-redirect";
 const HTTPS = "opscrew-https-redirect";
@@ -29,9 +30,10 @@ export function listsRedirect(record: Pick<SharedRecord, "hostnames"> | undefine
  * (T2842: a Worker answers plain HTTP itself; `www` goes to HTTPS with its own redirect). None in
  * the strict-TLS rule: a Worker has no origin.
  */
-export function siteRulesDesired(plan: DeployPlan): SharedDesired {
+export function siteRulesDesired(plan: DeployPlan, zone?: string): SharedDesired {
   const domain = plan.dns.domain as string;
   const www = plan.dns.www ? [`www.${domain}`] : [];
+  const accessZone = zone ?? plan.dns.zone ?? domain;
   return {
     hostnames: {
       "opscrew-block-probes": plan.security.wafCustomRules ? [domain, ...www] : [],
@@ -39,5 +41,8 @@ export function siteRulesDesired(plan: DeployPlan): SharedDesired {
       [REDIRECT]: www,
       [HTTPS]: [domain],
     },
+    ...(plan.security.cloudflareAccess !== undefined
+      ? { access: { authDomain: zeroTrustAuthDomain(accessZone), oneTimePin: true } }
+      : {}),
   };
 }
