@@ -1,10 +1,12 @@
 import {
   type DeployPlan,
+  isHostingTarget,
   isServerlessTarget,
   type Migrations,
   type Site,
 } from "@opscrew/plan-schema";
 import { planFile } from "../runners/words";
+import { SQLITE_RECREATE_NOTE } from "./strategy";
 
 /**
  * `fresh` with the values the user set where design sets them from what analyze detects. The
@@ -25,23 +27,35 @@ export function keptEdits(
   fresh: DeployPlan,
   previous: DeployPlan | undefined,
   shared: DeployPlan | undefined,
-): { plan: DeployPlan; lines: string[] } {
+): { plan: DeployPlan; lines: string[]; warnings: string[] } {
   const lines: string[] = [];
+  const warnings: string[] = [];
   const kept = (field: string, value: string | number, found: string | number, file: string) =>
     lines.push(
       `Kept ${field} ${value} from ${file}; analyze found ${found}. To use it, set ${field} to ${found} in ${file}.`,
     );
   let app = fresh.app;
+  let storage = fresh.storage;
+  let deploy = fresh.deploy;
   // Both plans have a server, so the parts it runs with apply to both.
   const servers =
     shared !== undefined && !isServerlessTarget(fresh.target) && !isServerlessTarget(shared.target);
   if (shared !== undefined && isServerlessTarget(fresh.target)) {
+    const file = planFile(shared);
     const before = shared.app.releaseCommand;
     if (before !== undefined) {
       const migrations = shared.app.migrations === undefined ? "" : " and app.migrations";
       lines.push(
-        `Left out app.releaseCommand \`${before}\`${migrations} from ${planFile(shared)}: a site without a server has no image to run it in before a deploy.`,
+        `Left out app.releaseCommand \`${before}\`${migrations} from ${file}: a site without a server has no image to run it in before a deploy.`,
       );
+    }
+    for (const kind of ["sqlite", "files"] as const) {
+      const dir = shared.storage?.[kind]?.dir;
+      if (dir !== undefined) {
+        lines.push(
+          `Left out storage.${kind}.dir ${dir} from ${file}: a site without a server has no persistent volumes.`,
+        );
+      }
     }
   } else if (shared !== undefined && servers) {
     const file = planFile(shared);
@@ -79,9 +93,53 @@ export function keptEdits(
         `Set app.migrations to ${showMigrations(detected)}, which analyze found; ${file} had none.`,
       );
     }
+    const hosting = isHostingTarget(fresh.target);
+    const ownDockerfile = fresh.app.build?.builder === "own-dockerfile";
+    for (const kind of ["sqlite", "files"] as const) {
+      const beforeDir = shared.storage?.[kind]?.dir;
+      const foundDir = fresh.storage?.[kind]?.dir;
+      if (beforeDir !== undefined && beforeDir !== foundDir) {
+        if (beforeDir.startsWith("/") && hosting) {
+          lines.push(
+            `Left out storage.${kind}.dir ${beforeDir} from ${file}: a hosting account has no container image or volumes, so an absolute folder does not apply.`,
+          );
+          continue;
+        }
+        if (beforeDir.startsWith("/") && !ownDockerfile) {
+          lines.push(
+            `Left out storage.${kind}.dir ${beforeDir} from ${file}: an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").`,
+          );
+          continue;
+        }
+        storage = { ...storage, [kind]: { dir: beforeDir } };
+        if (kind === "sqlite" && deploy.strategy !== "recreate") {
+          deploy = { ...deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE };
+        }
+        if (foundDir === undefined) {
+          lines.push(
+            `Kept storage.${kind}.dir ${beforeDir} from ${file}; analyze found none. To remove it, remove storage.${kind} in ${file}.`,
+          );
+        } else {
+          warnings.push(
+            `Kept storage.${kind}.dir ${beforeDir} from ${file}, but analyze now found ${foundDir}: if the app writes to ${foundDir} instead of ${beforeDir}, new deploys will not keep that data. To use ${foundDir}, set storage.${kind}.dir to ${foundDir} in ${file} (and move any existing data into it).`,
+          );
+        }
+      } else if (beforeDir === undefined && foundDir !== undefined) {
+        lines.push(
+          `Set storage.${kind}.dir to ${foundDir}, which analyze found; ${file} had none.`,
+        );
+      }
+    }
   }
 
-  if (previous === undefined) return { plan: { ...fresh, app }, lines };
+  const withStorage = (plan: DeployPlan): DeployPlan => ({
+    ...plan,
+    app,
+    deploy,
+    ...(storage === undefined ? {} : { storage }),
+  });
+
+  if (previous === undefined) return { plan: withStorage(fresh), lines, warnings };
   if (shared !== undefined && servers && shared !== previous) {
     // The environment's own copy of what it shares follows the plan that holds it.
     for (const field of ["port", "healthPath", "releaseCommand"] as const) {
@@ -103,6 +161,16 @@ export function keptEdits(
     ) {
       lines.push(
         `Set app.migrations to ${now === undefined ? "none" : showMigrations(now)} as in ${planFile(shared)}: the environments built from the same code share it, so ${showMigrations(own)} from ${planFile(previous)} no longer applies.`,
+      );
+    }
+    for (const kind of ["sqlite", "files"] as const) {
+      const ownDir = previous.storage?.[kind]?.dir;
+      const nowDir = storage?.[kind]?.dir;
+      if (ownDir === undefined || ownDir === nowDir || nowDir !== shared.storage?.[kind]?.dir) {
+        continue;
+      }
+      lines.push(
+        `Set storage.${kind}.dir to ${nowDir ?? "none"} as in ${planFile(shared)}: the environments built from the same code share it, so ${ownDir} from ${planFile(previous)} no longer applies.`,
       );
     }
   }
@@ -143,7 +211,7 @@ export function keptEdits(
     }
     target = { ...target, site };
   }
-  return { plan: { ...fresh, app, target }, lines };
+  return { plan: { ...withStorage(fresh), target }, lines, warnings };
 }
 
 /** True when both are absent or name the same tool and commands. */

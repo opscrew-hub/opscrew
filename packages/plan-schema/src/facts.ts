@@ -10,6 +10,7 @@ import {
   PortSchema,
   RepoPathSchema,
   ServiceKindSchema,
+  StorageDirSchema,
   UrlPathSchema,
 } from "./enums";
 import { MigrationsSchema } from "./migrations";
@@ -320,15 +321,29 @@ export const ProjectFactsSchema = z.strictObject({
     )
     .min(1)
     .optional(),
-  /** SQLite's database files, relative to the app, and their folder. Absent without SQLite. */
+  /**
+   * SQLite's database files (when found in code) and their folder (relative to the app, or an
+   * absolute folder from the user's Dockerfile). Absent without SQLite.
+   */
   sqlite: z
     .strictObject({
-      paths: z.array(RepoPathSchema).min(1),
-      dir: RepoPathSchema,
+      paths: z.array(RepoPathSchema),
+      dir: StorageDirSchema,
+      /** Additional SQLite folders named in the Dockerfile's ENV lines that OpsCrew does not keep. */
+      extraDirs: z.array(StorageDirSchema).min(1).optional(),
     })
     .optional(),
-  /** A folder the app writes to and keeps (a plain PHP app's `storage`), relative to the app. */
-  files: z.strictObject({ dir: RepoPathSchema }).optional(),
+  /**
+   * A folder the app writes to and keeps (a plain PHP app's `storage`, or a folder from the user's
+   * Dockerfile).
+   */
+  files: z
+    .strictObject({
+      dir: StorageDirSchema,
+      /** Additional data/volume folders named in the Dockerfile that OpsCrew does not keep. */
+      extraDirs: z.array(StorageDirSchema).min(1).optional(),
+    })
+    .optional(),
   /** The app's S3 client. Absent without one. */
   objectStorage: z
     .strictObject({

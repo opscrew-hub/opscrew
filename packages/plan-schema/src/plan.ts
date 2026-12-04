@@ -1482,7 +1482,10 @@ function checkLocalhostTarget(plan: DeployPlanFields, ctx: z.RefinementCtx): voi
   }
 }
 
-/** The rules of a hosting account's target: the app's hostname is `dns.domain`. */
+/**
+ * The rules of a hosting account's target: the app's hostname is `dns.domain`, and any kept
+ * folder must be relative to the release (a hosting account has no container image or volumes).
+ */
 function checkHostingTarget(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   if (plan.dns.domain === undefined) {
     ctx.addIssue({
@@ -1492,11 +1495,28 @@ function checkHostingTarget(plan: DeployPlanFields, ctx: z.RefinementCtx): void 
         "is required with a hosting account: it is the hostname the account serves the app on; set dns.domain to it",
     });
   }
+  for (const kind of ["sqlite", "files"] as const) {
+    const dir = plan.storage?.[kind]?.dir;
+    if (dir?.startsWith("/")) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["storage", kind, "dir"],
+        message:
+          "is refused with a hosting account: a hosting account has no container image or volumes, so a kept folder must be relative to the app's release",
+      });
+    }
+  }
 }
 
 /** A repository path without `./` or a trailing `/`: `.` for the folder itself. */
 export function cleanRepoPath(path: string): string {
   return posix.normalize(path).replace(/\/+$/, "") || ".";
+}
+
+/** A storage folder normalized without trailing `/`: preserves leading `/` for absolute paths. */
+export function cleanStorageDir(path: string): string {
+  if (!path.startsWith("/")) return cleanRepoPath(path);
+  return posix.normalize(path).replace(/\/+$/, "") || "/";
 }
 
 /**
@@ -3516,15 +3536,59 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         'must be "recreate" when storage.sqlite is set: one SQLite database cannot serve the old and the new copy of the app at once',
     });
   }
+  const workdir =
+    plan.app.build?.workdir === undefined ? undefined : cleanStorageDir(plan.app.build.workdir);
+  const checkAbsolute = (kind: "sqlite" | "files", raw: string) => {
+    if (!raw.startsWith("/")) return;
+    if (
+      !isHostingTarget(plan.target) &&
+      !isServerlessTarget(plan.target) &&
+      plan.app.build?.builder !== "own-dockerfile"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["storage", kind, "dir"],
+        message:
+          'an absolute folder in the image is allowed only with your own Dockerfile (app.build.builder "own-dockerfile"); use a folder inside the app such as data',
+      });
+      return;
+    }
+    const clean = cleanStorageDir(raw);
+    if (workdir !== undefined && (clean === workdir || workdir.startsWith(`${clean}/`))) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["storage", kind, "dir"],
+        message:
+          clean === workdir
+            ? `must not be the app's own folder (${workdir}): a persistent volume there would hide the app's code from its image`
+            : `must not contain the app's own folder (${workdir}): a persistent volume on ${clean} would hide the app's code from its image`,
+      });
+    }
+  };
+  if (plan.storage?.sqlite !== undefined) checkAbsolute("sqlite", plan.storage.sqlite.dir);
   const files = plan.storage?.files;
   if (files !== undefined) {
-    const dir = cleanRepoPath(files.dir);
-    const sqlite = plan.storage?.sqlite && cleanRepoPath(plan.storage.sqlite.dir);
+    checkAbsolute("files", files.dir);
+    const dir = cleanStorageDir(files.dir);
+    const sqlite = plan.storage?.sqlite && cleanStorageDir(plan.storage.sqlite.dir);
+    const resolveForNesting = (value: string) => {
+      if (value.startsWith("/")) return { abs: true, path: value };
+      if (workdir !== undefined)
+        return { abs: true, path: cleanStorageDir(posix.join(workdir, value)) };
+      return { abs: false, path: value };
+    };
     const nested = (a: string, b: string) => a === b || a.startsWith(`${b}/`);
+    const resolvedFiles = resolveForNesting(dir);
+    const resolvedSqlite = sqlite === undefined ? undefined : resolveForNesting(sqlite);
+    const overlaps =
+      resolvedSqlite !== undefined &&
+      resolvedFiles.abs === resolvedSqlite.abs &&
+      (nested(resolvedFiles.path, resolvedSqlite.path) ||
+        nested(resolvedSqlite.path, resolvedFiles.path));
     const message =
       dir === "."
         ? "must be a folder inside the app, not the app's folder itself: a deploy replaces the app's files; name the folder the app writes to, for example storage"
-        : sqlite !== undefined && (nested(dir, sqlite) || nested(sqlite, dir))
+        : overlaps
           ? `must be apart from SQLite's folder (storage.sqlite.dir ${sqlite}): each is its own volume; keep the database in a folder of its own`
           : undefined;
     if (message !== undefined) {

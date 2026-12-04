@@ -263,6 +263,46 @@ export const RepoPathSchema = z
   });
 
 /**
+ * An absolute POSIX folder in a container image for a persistent volume, such as
+ * `/var/lib/app/sqlite`: must start with `/`, not be `/` itself, contain no `.` or `..`
+ * segments, and use only characters the image build, seal and Compose mount accept
+ * (`A–Z a–z 0–9 . _ - /`).
+ */
+export const AbsoluteStorageDirSchema = z
+  .string()
+  .regex(/^\/[A-Za-z0-9._/-]*$/, {
+    message:
+      'must be an absolute folder in the image such as `/var/lib/app/data`, using only letters, digits, ".", "_", "-" and "/"',
+  })
+  .refine(
+    (value) => {
+      const parts = value.split("/").filter(Boolean);
+      return parts.length > 0 && parts.every((part) => part !== "." && part !== "..");
+    },
+    { message: "must be a folder of its own, not `/` and without `.` or `..` segments" },
+  );
+
+/**
+ * A persistent storage folder (`storage.sqlite.dir`, `storage.files.dir`): either a repo-relative
+ * folder (`data`, `storage/app`) or, with the user's own Dockerfile, an absolute folder in the
+ * image (`/var/lib/app/sqlite`). A folder that fails both says the message of the schema its leading
+ * `/` picks, not the union's generic "Invalid input"; the union keeps both patterns in the JSON
+ * Schema.
+ */
+export const StorageDirSchema = z.union([RepoPathSchema, AbsoluteStorageDirSchema], {
+  error: (issue) => {
+    if (issue.code !== "invalid_union") return undefined;
+    const branch = typeof issue.input === "string" && issue.input.startsWith("/") ? 1 : 0;
+    return issue.errors[branch]?.[0]?.message;
+  },
+});
+
+/** True when a storage folder is an absolute POSIX path in the container image. */
+export function isAbsoluteStorageDir(dir: string): boolean {
+  return dir.startsWith("/");
+}
+
+/**
  * One shell command on a single line, for example `python manage.py migrate --noinput`: not
  * blank, no line breaks or NUL characters.
  */

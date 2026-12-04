@@ -2483,8 +2483,16 @@
           "type": "object",
           "properties": {
             "dir": {
-              "type": "string",
-              "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\/[A-Za-z0-9._/-]*$"
+                }
+              ]
             }
           },
           "required": ["dir"],
@@ -2494,8 +2502,16 @@
           "type": "object",
           "properties": {
             "dir": {
-              "type": "string",
-              "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\/[A-Za-z0-9._/-]*$"
+                }
+              ]
             }
           },
           "required": ["dir"],
