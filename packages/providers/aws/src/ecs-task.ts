@@ -80,6 +80,15 @@ export interface AwsEcsEc2Capacity {
 export const ECS_EC2_ROOT_VOLUME_GB = 30;
 
 /**
+ * The ec2-compose host's root volume (gp3) in GB: the design's `volumeGb`, else 20, room for the
+ * app's images (Ubuntu's AMI alone has 8 GiB). Pricing and the HCL both read it (#87).
+ */
+export function ec2ComposeVolumeGb(target: AwsComputeShape): number {
+  const volumeGb = target.components.compute?.config.volumeGb;
+  return typeof volumeGb === "number" ? volumeGb : 20;
+}
+
+/**
  * The instances an `ecs-ec2` target runs on, from its design config (`instanceType`, default
  * t4g.medium; `desiredCount`, default 2; or `minCopies`..`maxCopies` when autoscaling is enabled):
  * the one source the price and the HCL's Auto Scaling group are made of, so they never differ (#87).

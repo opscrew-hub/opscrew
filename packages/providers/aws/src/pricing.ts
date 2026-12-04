@@ -15,6 +15,7 @@ import {
   type AwsNetworkShape,
   awsBehindNat,
   ECS_EC2_ROOT_VOLUME_GB,
+  ec2ComposeVolumeGb,
   ecsEc2Capacity,
   ecsWorkerCopiesMb,
   fargateTaskSize,
@@ -278,7 +279,7 @@ export function awsComputeMonthlyPrice(
     case "ec2-compose": {
       const type = instanceType("t4g.micro");
       return withNote(
-        ec2HostMonthlyUsd(type, num("volumeGb", 20), cfg.ipv4 !== false, region),
+        ec2HostMonthlyUsd(type, ec2ComposeVolumeGb(target), cfg.ipv4 !== false, region),
         unpricedInstance(type),
       );
     }

@@ -166,9 +166,11 @@ On EC2 + Compose, your app runs on one instance (Ubuntu 24.04; Graviton unless y
 instance type) that starts with the same first-boot setup as OpsCrew's servers: Docker with
 Compose, the `deploy` user and its folders, and the host firewall. Its security group takes ports
 80 and 443 (and HTTP/3 on UDP 443) from the internet and nothing else: there is no SSH from the
-internet. The `app_endpoint` output is the instance's public DNS name (a `CNAME` target), and
-`instance_public_ip` its public IPv4 address (an `A` record target). A later apply never replaces
-the instance for a newer Ubuntu image.
+internet. The instance has an Elastic IP, so its address survives a stop and start. The
+`app_endpoint` output is that address's public DNS name (a `CNAME` target), and
+`instance_public_ip` the address itself (an `A` record target). Its disk is 20 GB, room for your
+images (Ubuntu's own image has 8 GiB); change it with `--set compute.volumeGb=<GB>`, and the price
+follows. A later apply never replaces the instance for a newer Ubuntu image.
 
 On Lightsail Containers, the `app_endpoint` output is the container service's default domain
 (`<service>.<id>.<region>.cs.amazonlightsail.com`); on Lambda, it is the function URL's host

@@ -105,15 +105,31 @@ describe("034 AWS ec2-compose host: reachable, bootstrapped, deployable (issue #
     expect(policy).not.toContain("aws_instance.app.arn");
   });
 
-  it("outputs the host's address for DNS and the rest of OpsCrew", () => {
+  it("outputs the host's address for DNS and the rest of OpsCrew, from its Elastic IP", () => {
     const outputs = render().get("infra/outputs.tf") ?? "";
     expect(block(outputs, 'output "app_endpoint"')).toContain(
-      "value       = aws_instance.app.public_dns",
+      "value       = aws_eip.app.public_dns",
     );
     expect(block(outputs, 'output "instance_public_ip"')).toContain(
-      "value       = aws_instance.app.public_ip",
+      "value       = aws_eip.app.public_ip",
     );
     expect(block(outputs, 'output "instance_id"')).toContain("value       = aws_instance.app.id");
+  });
+
+  it("keeps the host's address across a stop and start with an Elastic IP", () => {
+    const compute = render().get("infra/compute.tf") ?? "";
+    const eip = block(compute, 'resource "aws_eip" "app"');
+    expect(eip).toContain('domain   = "vpc"');
+    expect(eip).toContain("instance = aws_instance.app.id");
+  });
+
+  it("sizes the root volume as the design priced it (20 GB unless set), not the image's 8 GiB", () => {
+    const disk = (target = ec2Target()) =>
+      block(render(target).get("infra/compute.tf") ?? "", 'resource "aws_instance" "app"');
+    expect(disk()).toMatch(/root_block_device \{[^}]*volume_size\s+= 20\n/);
+    expect(disk(ec2Target(["compute.volumeGb=50"]))).toMatch(
+      /root_block_device \{[^}]*volume_size\s+= 50\n/,
+    );
   });
 
   it("renders the same host on a pinned existing VPC", () => {
