@@ -25,6 +25,7 @@ import { normalizeHostName, OpsCrewError } from "@opscrew/core";
 import { type AzureTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
+import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   appRecord,
@@ -52,6 +53,11 @@ export interface RunAzureProvisionOptions extends AzurePluginOptions {
   /** The domain's Cloudflare zone, required when the plan's DNS is on Cloudflare. */
   readonly cloudflare?: ManagedDnsZone;
   readonly planOnly?: boolean;
+  /**
+   * Every hash given with `--approve`: one that names this cloud's saved plan (from an earlier
+   * `--plan-only`) is applied instead of planning again.
+   */
+  readonly approveHashes?: readonly string[];
 }
 
 export interface AzureProvisionResult {
@@ -221,7 +227,6 @@ export async function runAzureProvision(
     await writeFile(dest, file.content, "utf8");
     renderedFiles.add(path.relative(deps.paths.root, dest).replace(/\\/g, "/"));
   };
-  const planFile = path.join(deps.paths.stateDir, `azure-${deps.paths.environment}.tfplan`);
 
   const round = async (bind: boolean): Promise<Round> => {
     const rendered = bind ? withBinding(target, apex) : target;
@@ -254,8 +259,15 @@ export async function runAzureProvision(
 
     deps.reporter.step("Running OpenTofu init and plan for Azure");
     await options.engine.init(infraDir, { env: deps.env });
-    await mkdir(path.dirname(planFile), { recursive: true });
-    const planSummary = await options.engine.plan(infraDir, planFile, { env: deps.env });
+    // A plan applied earlier in this run (the round before the domain's binding) is marked
+    // applied, so this round plans afresh.
+    const planned = await managedPlan(deps, {
+      cloud: "azure",
+      engine: options.engine,
+      dir: infraDir,
+      ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
+    });
+    const planSummary = planned.summary;
 
     const policyResults = evaluatePlanPolicies(planSummary.planJson, plan);
     const failures = blockingPolicyFailures(policyResults);
@@ -278,6 +290,9 @@ export async function runAzureProvision(
         },
       );
     }
+
+    // Saved like a server target's plan, so the hash shown can be approved by a later run.
+    await saveManagedPlan(deps, planned, policyResults);
 
     // Secret values are written only after an approved apply, so with secrets the plan is asked
     // and applied even when it changes nothing.
@@ -314,7 +329,7 @@ export async function runAzureProvision(
     deps.reporter.step("Applying approved Azure plan");
     const applyResult = await options.engine.apply(
       infraDir,
-      planFile,
+      planSummary.planFile,
       {
         approvedPlanHash: planSummary.planHash,
         ...(planSummary.hasDestroy ? { allowDestroy: true } : {}),
@@ -329,6 +344,7 @@ export async function runAzureProvision(
       planHash: planSummary.planHash,
       result: applyResult,
     });
+    await markManagedPlanApplied(deps, planned, policyResults);
     deps.reporter.success(
       `Applied Azure plan for ${plan.app.name} in ${target.region} (plan hash ${planSummary.planHash.slice(0, 12)}).`,
     );

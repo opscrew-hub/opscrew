@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -31,7 +32,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PhaseDeps } from "../context";
 import { runDestroy } from "../destroy";
-import { runProvision } from "../provision";
+import { findSavedPlan, runProvision } from "../provision";
 import { ensureStatePassphrase } from "../shared";
 import { fakeManagedZone } from "../shared/__fixtures__/cloudflare-zone";
 import {
@@ -1822,5 +1823,160 @@ describe("AWS runs the app's workers on ECS (#87)", () => {
         ),
       );
     }
+  });
+});
+
+describe("a script approves an AWS plan by the hash --plan-only printed (#86)", () => {
+  /** The fake engine, its plans written as real files whose SHA-256 is the plan's hash. */
+  function filedEngine() {
+    const engine = fakeEngine({ outputs: { app_endpoint: "lb-1.eu-central-1.elb.amazonaws.com" } });
+    const plan = engine.plan.bind(engine);
+    let count = 0;
+    engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
+      count += 1;
+      const bytes = `aws plan ${count}`;
+      await mkdir(path.dirname(args[1]), { recursive: true });
+      await writeFile(args[1], bytes);
+      const planHash = createHash("sha256").update(bytes).digest("hex");
+      return { ...(await plan(...args)), planHash };
+    });
+    return engine;
+  }
+
+  async function designed() {
+    const { deps } = await createTestDeps();
+    const { plan } = await runAwsDesign(deps, {
+      optionId: "aws-balanced",
+      allowWorkspaceFallback: true,
+    });
+    return { deps, plan };
+  }
+
+  const run = (
+    deps: PhaseDeps,
+    plan: DeployPlan,
+    engine: IacEngine,
+    extra: { planOnly?: true; approveHashes?: readonly string[] } = {},
+  ) =>
+    runAwsProvision(deps, {
+      plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+      ...extra,
+    });
+
+  it("--plan-only saves the plan under .opscrew/plans, so its hash names it", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const result = await run(deps, plan, engine, { planOnly: true });
+
+    const saved = await findSavedPlan(deps.paths.files.plansDir, result.planSummary.planHash);
+    expect(saved?.planFile.startsWith(deps.paths.files.plansDir)).toBe(true);
+    expect(saved?.planFile.endsWith(".aws.tfplan")).toBe(true);
+    expect(saved?.counts.create).toBe(1);
+    expect(engine.applyCalls).toBe(0);
+  });
+
+  it("--approve with that hash applies the saved plan, without planning again", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    const hash = first.planSummary.planHash;
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const second = await run(deps, plan, engine, { approveHashes: [hash] });
+
+    expect(engine.plan).toHaveBeenCalledTimes(1);
+    expect(second.applied).toBe(true);
+    expect(second.planSummary.planHash).toBe(hash);
+    expect(request).toHaveBeenCalledWith(expect.objectContaining({ planHash: hash }));
+    const [, planFile, applyOptions] = vi.mocked(engine.apply).mock.calls[0] ?? [];
+    expect(planFile).toBe(first.planSummary.planFile);
+    expect(applyOptions).toMatchObject({ approvedPlanHash: hash });
+    expect((await findSavedPlan(deps.paths.files.plansDir, hash))?.appliedAt).toBeDefined();
+  });
+
+  it("plans again when the hash names a plan already applied, or none at all", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    await run(deps, plan, engine, { approveHashes: [first.planSummary.planHash] });
+
+    const again = await run(deps, plan, engine, { approveHashes: [first.planSummary.planHash] });
+    expect(engine.plan).toHaveBeenCalledTimes(2);
+    expect(again.planSummary.planHash).not.toBe(first.planSummary.planHash);
+
+    await run(deps, plan, engine, { approveHashes: ["b".repeat(64)] });
+    expect(engine.plan).toHaveBeenCalledTimes(3);
+  });
+
+  it("refuses a saved plan whose file changed after it was reviewed", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    await writeFile(first.planSummary.planFile, "tampered");
+
+    await expect(
+      run(deps, plan, engine, { approveHashes: [first.planSummary.planHash] }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    expect(engine.applyCalls).toBe(0);
+  });
+
+  it("refuses a saved plan made by the other engine", async () => {
+    const { deps, plan } = await designed();
+    const first = await run(deps, plan, filedEngine(), { planOnly: true });
+    const terraform = filedEngine();
+    Object.assign(terraform, {
+      info: { name: "terraform", version: "1.14.0", binary: "/usr/bin/terraform" },
+    });
+
+    await expect(
+      run(deps, plan, terraform, { approveHashes: [first.planSummary.planHash] }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    expect(terraform.applyCalls).toBe(0);
+  });
+
+  it("plans afresh when the hash names another cloud's saved plan", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    // That plan, kept as a Google Cloud run keeps its own.
+    const gcp = first.planSummary.planFile.replace(/\.aws\.tfplan$/, ".gcp.tfplan");
+    await writeFile(gcp, await readFile(first.planSummary.planFile));
+    await writeFile(`${gcp}.json`, await readFile(`${first.planSummary.planFile}.json`));
+    await rm(first.planSummary.planFile);
+    await rm(`${first.planSummary.planFile}.json`);
+
+    const again = await run(deps, plan, engine, {
+      planOnly: true,
+      approveHashes: [first.planSummary.planHash],
+    });
+    expect(engine.plan).toHaveBeenCalledTimes(2);
+    expect(again.planSummary.planFile.endsWith(".aws.tfplan")).toBe(true);
+    expect(again.planSummary.planHash).not.toBe(first.planSummary.planHash);
+  });
+
+  it("says a stale saved plan changed nothing, instead of a failure part-way", async () => {
+    const { deps, plan } = await designed();
+    const engine = filedEngine();
+    const first = await run(deps, plan, engine, { planOnly: true });
+    engine.apply = vi.fn(async () => ({
+      ok: false,
+      outputs: {},
+      log: "╷\n│ Error: Saved plan is stale\n│\n│ The given plan file can no longer be applied because the state was changed by another operation after the plan was created.\n╵",
+    }));
+
+    const error = await run(deps, plan, engine, {
+      approveHashes: [first.planSummary.planHash],
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+      message:
+        "The saved plan is out of date: the infrastructure changed after it was made. Nothing was changed.",
+      hint: "Run `opscrew provision --plan-only` again and approve the new hash.",
+    });
   });
 });

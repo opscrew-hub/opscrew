@@ -108,7 +108,7 @@ the domain doesn't reach the app yet. If your DNS isn't on Cloudflare, OpsCrew l
 you to create yourself.
 
 In a script, run `npx opscrew provision --plan-only` first. After the first apply, it also prints the
-Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. On managed clouds, an infrastructure hash printed by an earlier `--plan-only` run doesn't match the plan the approving run makes yet, so approve the infrastructure plan in a terminal.
+Cloudflare records plan's hash, which you pass as one more `--approve`. `--yes` never approves it. The infrastructure plan is saved too: `--approve` with its hash applies exactly the plan you reviewed, without planning again. A hash whose plan was already applied plans afresh, and that new plan needs its own approval.
 
 On ECS (Fargate or EC2), your web app runs behind an internet-facing Application Load Balancer in
 two Availability Zones. The load balancer takes ports 80 and 443 from the internet; your app's

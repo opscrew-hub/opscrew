@@ -198,6 +198,7 @@ import {
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
 import { managedCloudflareZone } from "./managed-dns";
+import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
@@ -509,6 +510,10 @@ async function savedInfrastructureHashes(
     const savedPlan = await findSavedPlan(deps.paths.files.plansDir, hash);
     // A credential rotation's saved plan is only ever applied by that rotation.
     if (savedPlan?.planFile.endsWith(ROTATION_PLAN_SUFFIX)) continue;
+    // A managed cloud's saved plan (AWS, Azure, Google Cloud) is only ever applied in that cloud's
+    // root, never in a server's or a serverless target's.
+    if (Object.values(MANAGED_PLAN_SUFFIXES).some((suffix) => savedPlan?.planFile.endsWith(suffix)))
+      continue;
     if (savedPlan !== undefined) saved.set(hash, savedPlan);
     // A host plan's (a server's or a runner machine's) or the local plan's hash is granted by the
     // approval handler: it never names the infrastructure plan.
@@ -2771,6 +2776,8 @@ async function provisionManagedCloud(
     githubRepo,
     ...(zone === undefined ? {} : { cloudflare: zone }),
     ...(options.planOnly === true ? { planOnly: true } : {}),
+    // A hash that names the cloud's saved plan applies it instead of planning again.
+    ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
   };
   const result =
     plan.target.provider === "aws"
