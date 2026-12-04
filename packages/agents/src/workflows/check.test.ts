@@ -4,11 +4,13 @@ import { dirname, join } from "node:path";
 import {
   ACTIONS,
   type AffectedRevision,
+  renderWorkflowFiles,
   stampMarker,
   TEMPLATE_REVISIONS,
 } from "@opscrew/iac-templates";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { writeRenderedFiles } from "../shared";
 import { testPlan } from "../testing";
 import { checkWorkflows } from "./check";
 
@@ -195,5 +197,75 @@ describe("checkWorkflows (T6108 / FR-6106)", () => {
     expect(after.ok).toBe(true);
     expect(after.affectedCount).toBe(0);
     expect(after.files.every((f) => f.state === "recognized" && !f.affected)).toBe(true);
+  });
+
+  it("flags a hand-stamped N-1 workflow and passes after a real renderer + writeRenderedFiles re-render", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-wf-real-rerender-"));
+    const prod = testPlan({ deployed: true });
+    await writeArtifact("plan", join(root, "opscrew", "plan.yaml"), prod);
+
+    const currentRev = TEMPLATE_REVISIONS["gha-deploy"];
+    const priorRev = currentRev - 1;
+    const oldCopy = stampMarker(
+      {
+        path: prod.cicd.workflowPath,
+        content: WORKFLOW_BODY,
+        template: { id: "gha-deploy", revision: priorRev },
+      },
+      "0.2.13",
+    ).content;
+    await writeProjectFile(root, prod.cicd.workflowPath, oldCopy);
+
+    const advisories: AffectedRevision[] = [
+      {
+        id: "GHSA-test-real-rerender",
+        template: "gha-deploy",
+        revisions: [priorRev],
+        fixedIn: "0.2.15",
+        summary: "Deploy workflow revision needed a security update.",
+      },
+    ];
+
+    const before = await checkWorkflows({ root, version: "0.2.15", affected: advisories });
+    expect(before.ok).toBe(false);
+    expect(before.affectedCount).toBe(1);
+    expect(before.files[0]).toMatchObject({
+      path: prod.cicd.workflowPath,
+      state: "recognized",
+      template: "gha-deploy",
+      revision: priorRev,
+      affected: true,
+    });
+
+    // Re-render through the real workflow renderer + writeRenderedFiles.
+    const rendered = renderWorkflowFiles(prod, {
+      opscrewVersion: "0.2.15",
+      github: { owner: "acme", repo: "shop" },
+      deploySshPublicKey: "ssh-ed25519 AAAA",
+      projectId: "test-project",
+    });
+    await writeRenderedFiles(root, rendered, { version: "0.2.15" });
+
+    const after = await checkWorkflows({ root, version: "0.2.15", affected: advisories });
+    expect(after.ok).toBe(true);
+    expect(after.affectedCount).toBe(0);
+    const updated = after.files.find((f) => f.path === prod.cicd.workflowPath);
+    expect(updated).toMatchObject({
+      path: prod.cicd.workflowPath,
+      state: "recognized",
+      template: "gha-deploy",
+      revision: currentRev,
+      generator: "0.2.15",
+      affected: false,
+    });
+  });
+
+  it("reports a note naming an unreadable or invalid plan.yaml instead of silently skipping it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-wf-broken-plan-"));
+    await writeProjectFile(root, "opscrew/plan.yaml", "schemaVersion: not-a-number\n[invalid");
+
+    const result = await checkWorkflows({ root, version: "0.2.15" });
+    expect(result.notes).toBeDefined();
+    expect(result.notes?.[0]).toContain("opscrew/plan.yaml");
   });
 });

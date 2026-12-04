@@ -201,4 +201,28 @@ describe("opscrew workflows check (T6108 / FR-6106)", () => {
     expect(fixedJson.ok).toBe(true);
     expect(fixedJson.affectedCount).toBe(0);
   });
+
+  it("resolves the project root when invoked from a nested subfolder", async () => {
+    const { cwd } = await createFixtureRepo();
+    const nested = join(cwd, "apps", "web", "src");
+    await mkdir(nested, { recursive: true });
+
+    const ctx = createTestContext({ cwd: nested, version: "0.2.14" });
+    const code = await main(["node", "opscrew", "workflows", "check"], ctx);
+    expect(code).toBe(0);
+    expect(ctx.output).toContain(".github/workflows/opscrew-deploy.yml");
+    expect(ctx.output).toContain(".github/workflows/opscrew-check.yml");
+  });
+
+  it("prints a note naming an unreadable plan.yaml instead of silently ignoring it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opscrew-cli-wf-broken-"));
+    dirs.push(root);
+    await writeProjectFile(root, "opscrew/plan.yaml", "schemaVersion: invalid\n");
+
+    const ctx = createTestContext({ cwd: root, version: "0.2.15" });
+    const code = await main(["node", "opscrew", "workflows", "check"], ctx);
+    expect(code).toBe(0);
+    expect(ctx.output).toContain("Note:");
+    expect(ctx.output).toContain("opscrew/plan.yaml");
+  });
 });

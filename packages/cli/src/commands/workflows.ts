@@ -1,4 +1,6 @@
+import path from "node:path";
 import { checkWorkflows } from "@opscrew/agents";
+import { exists } from "@opscrew/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { servicesOf } from "../deps";
@@ -10,14 +12,32 @@ interface WorkflowsCheckFlags {
 }
 
 /**
+ * Walks up from `cwd` to locate the enclosing OpsCrew project or Git repository root, falling
+ * back to `cwd` when neither `opscrew/` nor `.git` is present above it (strictly offline).
+ */
+async function resolveProjectRoot(cwd: string): Promise<string> {
+  const start = path.resolve(cwd);
+  let dir = start;
+  while (true) {
+    if ((await exists(path.join(dir, "opscrew"))) || (await exists(path.join(dir, ".git")))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return start;
+    dir = parent;
+  }
+}
+
+/**
  * `opscrew workflows check [--json]`: inspects generated workflow and pipeline files in this
  * checkout offline against their own markers and the CLI's table of known-affected revisions
  * (feature 061, FR-6106). Exits 1 when any file is affected or edited past an affected revision.
  */
 async function runCheck(ctx: CliContext, flags: WorkflowsCheckFlags): Promise<void> {
   const affected = servicesOf(ctx).workflowsAffected;
+  const root = await resolveProjectRoot(ctx.cwd);
   const result = await checkWorkflows({
-    root: ctx.cwd,
+    root,
     version: ctx.version,
     ...(affected !== undefined ? { affected } : {}),
   });
@@ -29,6 +49,9 @@ async function runCheck(ctx: CliContext, flags: WorkflowsCheckFlags): Promise<vo
   }
 
   if (result.files.length === 0) {
+    for (const note of result.notes ?? []) {
+      ctx.stdout(`Note: ${note}\n`);
+    }
     ctx.stdout("No generated workflow files found in this checkout.\n");
     return;
   }
@@ -45,6 +68,12 @@ async function runCheck(ctx: CliContext, flags: WorkflowsCheckFlags): Promise<vo
     ]),
   ];
   ctx.stdout(`${textTable(rows)}\n`);
+  if (result.notes !== undefined && result.notes.length > 0) {
+    ctx.stdout("\n");
+    for (const note of result.notes) {
+      ctx.stdout(`Note: ${note}\n`);
+    }
+  }
 
   const affectedFiles = result.files.filter((file) => file.affected);
   if (affectedFiles.length > 0) {

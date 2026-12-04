@@ -1,24 +1,20 @@
 import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { readTextIfExists, resolveProjectPaths, toPosixRelative } from "@opscrew/core";
 import {
   AFFECTED_REVISIONS,
   type AffectedRevision,
   affectedAdvisories,
   affectedRepairHint,
-  CHECK_WORKFLOW_FILE,
   type CopyState,
   classifyCopy,
   contentDigest,
-  homeMode,
   markerLine,
-  OUTSIDE_CHECK_WORKFLOW_FILE,
   parseMarker,
-  previewWorkflowPath,
-  workflowStepPaths,
 } from "@opscrew/iac-templates";
 import { appsOf, environmentsOf, readOptionalArtifact } from "@opscrew/plan-schema";
+import { generatedWorkflowPaths } from "../shared";
 
 /** One advisory hit on a generated file's template revision. */
 export interface WorkflowAdvisoryHit {
@@ -47,6 +43,8 @@ export interface WorkflowFileCheck {
 export interface WorkflowCheckResult {
   files: WorkflowFileCheck[];
   affectedCount: number;
+  /** Plain-English notes for skipped or unreadable plan files encountered during discovery. */
+  notes?: string[];
   /** True when no file is affected (or edited past an affected revision). */
   ok: boolean;
 }
@@ -60,7 +58,6 @@ export interface CheckWorkflowsOptions {
   affected?: readonly AffectedRevision[];
 }
 
-const CHECK_SCRIPT_PATH = "opscrew/check/check.mjs";
 const SCAN_DIRS = [
   ".github/workflows",
   ".forgejo/workflows",
@@ -73,21 +70,36 @@ const SCAN_ROOT_FILES = [".gitlab-ci.yml", "bitbucket-pipelines.yml", "azure-pip
 const SKIP_DIRS = new Set(["node_modules", ".git", ".opscrew", "dist", ".terraform"]);
 const MAX_SCAN_BYTES = 1024 * 1024;
 
+function errorReason(root: string, error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const firstLine = raw.split(/\r?\n/)[0]?.trim() ?? raw;
+  const absRoot = resolve(root).replace(/\\/g, "/");
+  return firstLine
+    .replace(/\\/g, "/")
+    .replaceAll(`${absRoot}/`, "")
+    .replace(/[.:]+$/, "");
+}
+
 /** Known generated pipeline paths declared by every app and environment plan in `root`. */
-async function planWorkflowPaths(root: string): Promise<string[]> {
+async function planWorkflowPaths(root: string): Promise<{ paths: string[]; notes: string[] }> {
   const paths = new Set<string>();
+  const notes: string[] = [];
   let apps: Awaited<ReturnType<typeof appsOf>>;
   try {
     apps = await appsOf(root);
-  } catch {
-    return [];
+  } catch (error) {
+    notes.push(`Could not read apps under opscrew/: ${errorReason(root, error)}.`);
+    return { paths: [], notes };
   }
 
   for (const app of apps) {
     let envs: string[];
     try {
       envs = await environmentsOf(root, app.key);
-    } catch {
+    } catch (error) {
+      notes.push(
+        `Could not list environments for ${app.key ?? "the default app"}: ${errorReason(root, error)}.`,
+      );
       continue;
     }
     for (const environment of envs) {
@@ -98,33 +110,19 @@ async function planWorkflowPaths(root: string): Promise<string[]> {
       let plan: Awaited<ReturnType<typeof readOptionalArtifact<"plan">>>;
       try {
         plan = await readOptionalArtifact("plan", projectPaths.files.plan);
-      } catch {
+      } catch (error) {
+        const relPlan = toPosixRelative(root, projectPaths.files.plan);
+        notes.push(`Could not read ${relPlan}: ${errorReason(root, error)}.`);
         continue;
       }
       if (plan === undefined) continue;
-      paths.add(plan.cicd.workflowPath);
-      if (plan.environment?.previews !== undefined) {
-        paths.add(previewWorkflowPath(plan));
-      }
-      if (
-        plan.observability?.check?.enabled === true &&
-        plan.observability.check.runner !== "cloudflare"
-      ) {
-        paths.add(`.github/workflows/${CHECK_WORKFLOW_FILE}`);
-        paths.add(CHECK_SCRIPT_PATH);
-      }
-      if (homeMode(plan)) {
-        paths.add(`.github/workflows/${OUTSIDE_CHECK_WORKFLOW_FILE}`);
-      }
       const workflowText = await readTextIfExists(join(root, plan.cicd.workflowPath));
-      if (workflowText !== undefined) {
-        for (const stepPath of workflowStepPaths(plan, workflowText)) {
-          paths.add(stepPath);
-        }
+      for (const rel of generatedWorkflowPaths(plan, workflowText)) {
+        paths.add(rel);
       }
     }
   }
-  return [...paths];
+  return { paths: [...paths], notes };
 }
 
 /** Recursively collects regular file paths under `dir` up to {@link MAX_SCAN_BYTES}. */
@@ -180,10 +178,8 @@ export async function checkWorkflows(options: CheckWorkflowsOptions): Promise<Wo
   const { root, version } = options;
   const affectedTable = options.affected ?? AFFECTED_REVISIONS;
 
-  const discovered = new Set<string>([
-    ...(await planWorkflowPaths(root)),
-    ...(await markedFilesInCheckout(root)),
-  ]);
+  const fromPlans = await planWorkflowPaths(root);
+  const discovered = new Set<string>([...fromPlans.paths, ...(await markedFilesInCheckout(root))]);
   const sortedPaths = [...discovered].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   const files: WorkflowFileCheck[] = [];
@@ -243,6 +239,7 @@ export async function checkWorkflows(options: CheckWorkflowsOptions): Promise<Wo
   return {
     files,
     affectedCount,
+    ...(fromPlans.notes.length > 0 ? { notes: fromPlans.notes } : {}),
     ok: affectedCount === 0,
   };
 }
