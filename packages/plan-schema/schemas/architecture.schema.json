@@ -621,16 +621,47 @@
           "type": "object",
           "properties": {
             "paths": {
-              "minItems": 1,
               "type": "array",
               "items": {
-                "type": "string",
-                "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^\\/[A-Za-z0-9._/-]+$"
+                  }
+                ]
               }
             },
             "dir": {
-              "type": "string",
-              "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\/[A-Za-z0-9._/-]+$"
+                }
+              ]
+            },
+            "extraDirs": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^\\/[A-Za-z0-9._/-]+$"
+                  }
+                ]
+              }
             }
           },
           "required": ["paths", "dir"],
@@ -640,8 +671,32 @@
           "type": "object",
           "properties": {
             "dir": {
-              "type": "string",
-              "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\/[A-Za-z0-9._/-]+$"
+                }
+              ]
+            },
+            "extraDirs": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^\\/[A-Za-z0-9._/-]+$"
+                  }
+                ]
+              }
             }
           },
           "required": ["dir"],

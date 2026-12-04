@@ -593,8 +593,90 @@ describe("ProjectFacts components", () => {
       paths({ hostedServices: [{ kind: "mongodb", variable: "a=b", provider: "Atlas" }] }),
     ).toEqual(["hostedServices.0.variable"]);
     expect(paths({ sqlite: { paths: [], dir: "storage" } })).toEqual(["sqlite.paths"]);
+    expect(
+      ProjectFactsSchema.parse({ ...f, sqlite: { paths: [], dir: "/var/lib/app/sqlite" } }).sqlite,
+    ).toEqual({ paths: [], dir: "/var/lib/app/sqlite" });
     expect(paths({ objectStorage: { ...found.objectStorage, variables: ["S3 KEY"] } })).toEqual([
       "objectStorage.variables.0",
     ]);
+  });
+
+  it("allows absolute storage folders only with own-dockerfile, refusing /, workdir, nesting, and other targets (#143)", async () => {
+    const plan = await validPlan();
+    const ownBuild = {
+      builder: "own-dockerfile" as const,
+      chosen: "auto" as const,
+      reason: "Dockerfile found",
+      runtime: { language: "python" as const, version: "3.12" },
+      probe: "python" as const,
+      workdir: "/app",
+    };
+    const ownPlan = {
+      ...plan,
+      app: { ...plan.app, build: ownBuild },
+      deploy: { ...plan.deploy, strategy: "recreate" as const },
+      storage: {
+        sqlite: { dir: "/var/lib/app/sqlite" },
+        files: { dir: "/var/lib/app/assets" },
+      },
+    };
+    expect(DeployPlanSchema.parse(ownPlan).storage).toEqual(ownPlan.storage);
+
+    // Refused on builders other than own-dockerfile.
+    for (const builder of ["generated-dockerfile", "railpack", "buildpacks"] as const) {
+      const res = DeployPlanSchema.safeParse({
+        ...ownPlan,
+        app: { ...ownPlan.app, build: { ...ownBuild, builder } },
+      });
+      expect(pathsOf(res), builder).toEqual(["storage.sqlite.dir", "storage.files.dir"]);
+    }
+
+    // Refuses /, workdir, .., spaces, and nesting (both absolute-absolute and relative-absolute).
+    expect(
+      pathsOf(
+        DeployPlanSchema.safeParse({
+          ...ownPlan,
+          storage: { sqlite: { dir: "/" } },
+        }),
+      ),
+    ).toEqual(["storage.sqlite.dir"]);
+    expect(
+      pathsOf(
+        DeployPlanSchema.safeParse({
+          ...ownPlan,
+          storage: { sqlite: { dir: "/app" } },
+        }),
+      ),
+    ).toEqual(["storage.sqlite.dir"]);
+    expect(
+      pathsOf(
+        DeployPlanSchema.safeParse({
+          ...ownPlan,
+          storage: { files: { dir: "/var/../etc" } },
+        }),
+      ),
+    ).toEqual(["storage.files.dir"]);
+    expect(
+      pathsOf(
+        DeployPlanSchema.safeParse({
+          ...ownPlan,
+          storage: {
+            sqlite: { dir: "/var/lib/app/sqlite" },
+            files: { dir: "/var/lib/app" },
+          },
+        }),
+      ),
+    ).toEqual(["storage.files.dir"]);
+    expect(
+      pathsOf(
+        DeployPlanSchema.safeParse({
+          ...ownPlan,
+          storage: {
+            sqlite: { dir: "data" },
+            files: { dir: "/app/data/uploads" },
+          },
+        }),
+      ),
+    ).toEqual(["storage.files.dir"]);
   });
 });

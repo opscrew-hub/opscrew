@@ -380,7 +380,7 @@ function keptFoldersSeal(plan: DeployPlan): string[] {
         `USER ${BUILDPACKS_RUN_USER}`,
       ];
     case "own-dockerfile":
-      return [...folders.map((folder) => `WORKDIR ${folder}`), `WORKDIR ${appRoot(plan)}`];
+      return [...folders.map((folder) => `WORKDIR ${folder}`), `WORKDIR ${appRoot(plan) ?? "/"}`];
     default:
       return [];
   }

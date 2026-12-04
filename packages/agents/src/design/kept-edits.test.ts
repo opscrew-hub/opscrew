@@ -67,3 +67,90 @@ describe("keptEdits: app.migrations", () => {
     );
   });
 });
+
+describe("keptEdits: storage.sqlite and storage.files (#143)", () => {
+  function planWithStorage(opts: {
+    builder?: "own-dockerfile" | "railpack";
+    sqlite?: string;
+    files?: string;
+    strategy?: "rolling" | "recreate";
+  }): DeployPlan {
+    const base = testPlan();
+    const storage = {
+      ...(opts.sqlite === undefined ? {} : { sqlite: { dir: opts.sqlite } }),
+      ...(opts.files === undefined ? {} : { files: { dir: opts.files } }),
+    };
+    return {
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder: opts.builder ?? "own-dockerfile",
+          chosen: "auto",
+          reason: "test",
+          runtime: { language: "python", version: "3.12" },
+          probe: "python",
+          ...(opts.builder === "railpack" ? {} : { workdir: "/app" }),
+        },
+      },
+      deploy: { ...base.deploy, strategy: opts.strategy ?? "rolling" },
+      ...(Object.keys(storage).length > 0 ? { storage } : {}),
+    };
+  }
+
+  it("keeps hand-written storage.sqlite and storage.files across re-design and switches strategy to recreate for sqlite", () => {
+    const fresh = planWithStorage({ builder: "own-dockerfile", strategy: "rolling" });
+    const prev = planWithStorage({
+      builder: "own-dockerfile",
+      sqlite: "/var/lib/app/sqlite",
+      files: "/var/lib/app/assets",
+      strategy: "recreate",
+    });
+    const { plan: kept, lines } = keptEdits(fresh, prev, prev);
+    expect(kept.storage).toEqual({
+      sqlite: { dir: "/var/lib/app/sqlite" },
+      files: { dir: "/var/lib/app/assets" },
+    });
+    expect(kept.deploy.strategy).toBe("recreate");
+    expect(lines).toEqual([
+      "Kept storage.sqlite.dir /var/lib/app/sqlite from opscrew/plan.yaml; analyze found none. To remove it, remove storage.sqlite in opscrew/plan.yaml.",
+      "Kept storage.files.dir /var/lib/app/assets from opscrew/plan.yaml; analyze found none. To remove it, remove storage.files in opscrew/plan.yaml.",
+    ]);
+  });
+
+  it("drops storage on a serverless target with a clear reason", () => {
+    const prev = planWithStorage({
+      builder: "own-dockerfile",
+      sqlite: "/var/lib/app/sqlite",
+      files: "uploads",
+      strategy: "recreate",
+    });
+    const { plan: kept, lines } = keptEdits(sitePlan(), undefined, prev);
+    expect(kept.storage).toBeUndefined();
+    expect(lines).toContain(
+      "Left out storage.sqlite.dir /var/lib/app/sqlite from opscrew/plan.yaml: a site without a server has no persistent volumes.",
+    );
+    expect(lines).toContain(
+      "Left out storage.files.dir uploads from opscrew/plan.yaml: a site without a server has no persistent volumes.",
+    );
+  });
+
+  it("drops an absolute storage folder with a reason when the builder is no longer own-dockerfile", () => {
+    const fresh = planWithStorage({ builder: "railpack" });
+    const prev = planWithStorage({
+      builder: "own-dockerfile",
+      sqlite: "/var/lib/app/sqlite",
+      files: "uploads",
+      strategy: "recreate",
+    });
+    const { plan: kept, lines } = keptEdits(fresh, prev, prev);
+    expect(kept.storage).toEqual({ files: { dir: "uploads" } });
+    expect(kept.deploy.strategy).toBe("rolling");
+    expect(lines).toContain(
+      'Left out storage.sqlite.dir /var/lib/app/sqlite from opscrew/plan.yaml: an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").',
+    );
+    expect(lines).toContain(
+      "Kept storage.files.dir uploads from opscrew/plan.yaml; analyze found none. To remove it, remove storage.files in opscrew/plan.yaml.",
+    );
+  });
+});

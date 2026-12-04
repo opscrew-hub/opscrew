@@ -156,12 +156,26 @@ export function imageFolder(
 }
 
 /**
- * `appRoot(plan)/<dir>` for a folder the app keeps on a persistent volume (`what`: "its SQLite
- * database in data/", "the folder storage/").
- * @throws OpsCrewError `INVALID_INPUT` when OpsCrew does not know the folder the app runs in (the
- * user's own Dockerfile without a `WORKDIR` detection could read).
+ * Resolves `dir` to an absolute folder in the app's image: an absolute `dir` (with `own-dockerfile`)
+ * is normalized directly; a relative `dir` becomes `appRoot(plan)/<dir>`.
+ * @throws OpsCrewError `INVALID_INPUT` when `dir` is relative and OpsCrew does not know the folder
+ * the app runs in (the user's own Dockerfile without a `WORKDIR` detection could read), or when
+ * an absolute `dir` resolves to `/`.
  */
 function keptFolder(plan: DeployPlan, dir: string, what: string): string {
+  if (dir.startsWith("/")) {
+    const clean = posix.normalize(dir).replace(/\/+$/, "") || "/";
+    if (clean === "/") {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `The app keeps ${what} at /, which is the container's root filesystem and cannot be mounted as a persistent volume.`,
+        {
+          hint: "Move the data into a folder of its own, for example /var/lib/app/data, then run `opscrew analyze` and `opscrew design` again.",
+        },
+      );
+    }
+    return clean;
+  }
   const root = appRoot(plan);
   if (root === undefined) {
     throw new OpsCrewError(
@@ -176,21 +190,22 @@ function keptFolder(plan: DeployPlan, dir: string, what: string): string {
 }
 
 /**
- * The SQLite database's folder in the app's image, `appRoot(plan)/<storage.sqlite.dir>`, which the
- * volume `sqlite` keeps; undefined without `storage.sqlite`.
- * @throws OpsCrewError `INVALID_INPUT` when OpsCrew does not know the folder the app runs in (the
- * user's own Dockerfile without a `WORKDIR` detection could read), when the folder is the app's
- * own (the volume would hide its code), or when its path has a character other than
- * {@link IMAGE_FOLDER}'s, which the seal's `RUN`, its `printf` and Compose's short mount syntax
- * cannot hold.
+ * The SQLite database's folder in the app's image (`storage.sqlite.dir`, absolute or under
+ * `appRoot(plan)`), which the volume `sqlite` keeps; undefined without `storage.sqlite`.
+ * @throws OpsCrewError `INVALID_INPUT` when OpsCrew does not know the folder the app runs in for a
+ * relative dir, when the folder is `/` or the app's own folder (the volume would hide its code),
+ * or when its path has a character other than {@link IMAGE_FOLDER}'s, which the seal's `RUN`, its
+ * `printf` and Compose's short mount syntax cannot hold.
  */
 export function sqliteFolder(plan: DeployPlan): string | undefined {
   const dir = plan.storage?.sqlite?.dir;
   if (dir === undefined) return undefined;
-  const folder = keptFolder(plan, dir, `its SQLite database in ${dir}/`);
+  const label = dir.startsWith("/") ? dir : `${dir}/`;
+  const folder = keptFolder(plan, dir, `its SQLite database in ${label}`);
   const ownFolder =
     "Move the database into a folder of its own, for example data/ (data/app.sqlite3), change the app's database path to it, then run `opscrew analyze` and `opscrew design` again.";
-  if (folder === appRoot(plan)) {
+  const root = appRoot(plan);
+  if (root !== undefined && folder === root) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `storage.sqlite.dir in ${planFilePath(plan)} is the app's own folder (${folder}), so the SQLite volume would hide the app's code from its image.`,
@@ -205,15 +220,28 @@ export function sqliteFolder(plan: DeployPlan): string | undefined {
 }
 
 /**
- * The kept folder in the app's image, `appRoot(plan)/<storage.files.dir>`, which the volume `files`
- * keeps; undefined without `storage.files`. The plan's schema refuses the app's own folder.
+ * The kept folder in the app's image (`storage.files.dir`, absolute or under `appRoot(plan)`),
+ * which the volume `files` keeps; undefined without `storage.files`.
  * @throws OpsCrewError `INVALID_INPUT` as {@link sqliteFolder} does: an app folder OpsCrew does
- * not know, or a character the seal and Compose cannot hold.
+ * not know for a relative dir, the app's own folder or `/`, or a character the seal and Compose
+ * cannot hold.
  */
 export function filesFolder(plan: DeployPlan): string | undefined {
   const dir = plan.storage?.files?.dir;
   if (dir === undefined) return undefined;
-  return imageFolder(plan, keptFolder(plan, dir, `the folder ${dir}/`), {
+  const label = dir.startsWith("/") ? dir : `${dir}/`;
+  const folder = keptFolder(plan, dir, `the folder ${label}`);
+  const root = appRoot(plan);
+  if (root !== undefined && folder === root) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `storage.files.dir in ${planFilePath(plan)} is the app's own folder (${folder}), so the kept-files volume would hide the app's code from its image.`,
+      {
+        hint: "Name a folder of its own for the files the app writes (for example storage/ or /var/lib/app/data), then run `opscrew analyze` and `opscrew design` again.",
+      },
+    );
+  }
+  return imageFolder(plan, folder, {
     title: "The kept folder",
     field: "storage.files.dir",
     hint: "Rename the folder (for example to storage/), change the app's paths to it, then run `opscrew analyze` and `opscrew design` again.",

@@ -1285,18 +1285,30 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
   if (sqlite !== undefined) {
     const files = facts.sqlite?.paths ?? [];
     const move = sqliteMove(facts);
+    const dirLabel = sqlite.dir.startsWith("/") ? sqlite.dir : `${sqlite.dir}/`;
     lines.push(
-      `The app keeps its SQLite database${files.length > 1 ? "s" : ""} in ${sqlite.dir}/ on a persistent volume, so each deploy stops the old version before the new one starts: two copies never write to it at once.${
+      `The app keeps its SQLite database${files.length > 1 ? "s" : ""} in ${dirLabel} on a persistent volume, so each deploy stops the old version before the new one starts: two copies never write to it at once.${
         move === undefined
           ? ""
           : ` The database moves there from ${move.from}/, which also holds the app's own files, and ${move.variable} points ${move.reader} at it.`
       }`,
     );
   }
+  if (facts.sqlite?.extraDirs !== undefined && facts.sqlite.extraDirs.length > 0) {
+    lines.push(
+      `Your Dockerfile also names ${listText(facts.sqlite.extraDirs)} for SQLite, which is not kept: OpsCrew keeps one SQLite folder per app.`,
+    );
+  }
   const files = components.storage?.files;
   if (files !== undefined) {
+    const dirLabel = files.dir.startsWith("/") ? files.dir : `${files.dir}/`;
     lines.push(
-      `The app keeps the files it writes in ${files.dir}/ on a persistent volume: every deploy keeps them, and \`opscrew snapshot\` copies them.`,
+      `The app keeps the files it writes in ${dirLabel} on a persistent volume: every deploy keeps them, and \`opscrew snapshot\` copies them.`,
+    );
+  }
+  if (facts.files?.extraDirs !== undefined && facts.files.extraDirs.length > 0) {
+    lines.push(
+      `Your Dockerfile also names ${listText(facts.files.extraDirs)} as a data folder, which is not kept: OpsCrew keeps one data folder per app.`,
     );
   }
   // With two SQL databases, the one whose settings an app reading DB_HOST gets, and why.

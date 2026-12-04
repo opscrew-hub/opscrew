@@ -351,6 +351,29 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   const { key } = input;
   const name = key ?? appNameFor(facts);
 
+  // Absolute folders come from the user's own Dockerfile and apply only on a target with volumes
+  // built from that Dockerfile.
+  const canUseAbsoluteStorage =
+    serverless === undefined && hosting === undefined && build?.builder === "own-dockerfile";
+  const plannedStorage = (() => {
+    const raw = components.storage;
+    if (raw === undefined) return undefined;
+    const sqlite =
+      raw.sqlite !== undefined && (canUseAbsoluteStorage || !raw.sqlite.dir.startsWith("/"))
+        ? raw.sqlite
+        : undefined;
+    const files =
+      raw.files !== undefined && (canUseAbsoluteStorage || !raw.files.dir.startsWith("/"))
+        ? raw.files
+        : undefined;
+    const next = {
+      ...(sqlite === undefined ? {} : { sqlite }),
+      ...(files === undefined ? {} : { files }),
+      ...(raw.objectStorage === undefined ? {} : { objectStorage: raw.objectStorage }),
+    };
+    return Object.keys(next).length > 0 ? next : undefined;
+  })();
+
   const plan = DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: input.createdAt ?? now,
@@ -373,7 +396,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       ...(build === undefined ? {} : { build: appBuildOf(build, facts) }),
     },
     target: targetFor(option, input, components, name),
-    deploy: deployStrategyFor(option, components.storage?.sqlite !== undefined),
+    deploy: deployStrategyFor(option, plannedStorage?.sqlite !== undefined),
     processes: components.processes,
     // Only a server's vCPUs are known: not a Portainer host's or this computer's. A service placed
     // on another server takes that server's (`designPlacement`).
@@ -385,7 +408,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
         )
       : components.services,
     externalServices: [...components.externalServices],
-    ...(components.storage === undefined ? {} : { storage: components.storage }),
+    ...(plannedStorage === undefined ? {} : { storage: plannedStorage }),
     cost: option.cost,
     codeChanges: input.codeChanges,
     dns,
@@ -407,18 +430,17 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     },
   });
   for (const variable of storageEnv(facts, plan)) env.set(variable.name, variable);
-  // The SQLite and kept folders' volumes are mounted in the folder the app runs in, which OpsCrew
-  // must know (the user's own Dockerfile needs a literal WORKDIR); a hosting account keeps them
-  // beside its releases, with no image. A database moved into a folder of its own: its variable
-  // points the app there.
-  const sqlite = components.storage?.sqlite;
-  const files = components.storage?.files;
+  // Relative SQLite and kept folders' volumes are mounted in the folder the app runs in, which
+  // OpsCrew must know (the user's own Dockerfile needs a literal WORKDIR); absolute folders name
+  // their own mount point in the image; a hosting account keeps relative folders beside its
+  // releases, with no image.
+  const sqlite = plannedStorage?.sqlite;
+  const files = plannedStorage?.files;
   const move = sqlite === undefined ? undefined : sqliteMove(facts);
-  if (
-    hosting === undefined &&
-    (sqlite !== undefined || files !== undefined) &&
-    appRoot(plan) === undefined
-  ) {
+  const needsAppRoot =
+    (sqlite !== undefined && !sqlite.dir.startsWith("/")) ||
+    (files !== undefined && !files.dir.startsWith("/"));
+  if (hosting === undefined && needsAppRoot && appRoot(plan) === undefined) {
     const unknown = `OpsCrew does not know the folder the app runs in, because the last stage of your Dockerfile (${plan.app.dockerfile}) has no WORKDIR with an absolute path. plan.yaml was not changed.`;
     throw new OpsCrewError(
       "INVALID_INPUT",

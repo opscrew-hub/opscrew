@@ -1344,4 +1344,46 @@ describe("checkSqliteFolder", () => {
       hint: "Move the app's own files out of web/, or have the app write its files to a folder of their own, then run `opscrew analyze` and `opscrew design` again.",
     });
   });
+
+  it("validates absolute image folders without touching the repo tree and notes extra Dockerfile dirs (#143)", async () => {
+    const root = await repo({ "main.py": "import sqlite3\n" });
+    await expect(
+      checkSqliteFolder(root, { appDir: ".", build: { workdir: "/app" } }, "/var/lib/app/sqlite"),
+    ).resolves.toBeUndefined();
+    await expect(
+      checkKeptFolder(root, { appDir: ".", build: { workdir: "/app" } }, "/var/lib/app/assets"),
+    ).resolves.toBeUndefined();
+    await expect(
+      checkSqliteFolder(root, { appDir: ".", build: { workdir: "/app" } }, "/"),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(
+      checkKeptFolder(root, { appDir: ".", build: { workdir: "/app" } }, "/app"),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    const out = designed({
+      services: [service("sqlite", "code:sqlite")],
+      sqlite: {
+        paths: [],
+        dir: "/var/lib/app/sqlite",
+        extraDirs: ["/var/lib/app/sqlite-2"],
+      },
+      files: {
+        dir: "/var/lib/app/assets",
+        extraDirs: ["/var/lib/app/uploads"],
+      },
+    });
+    expect(out.components.storage).toEqual({
+      sqlite: { dir: "/var/lib/app/sqlite" },
+      files: { dir: "/var/lib/app/assets" },
+    });
+    const text = out.lines.join("\n");
+    expect(text).toContain("SQLite database in /var/lib/app/sqlite on a persistent volume");
+    expect(text).toContain(
+      "Your Dockerfile also names /var/lib/app/sqlite-2 for SQLite, which is not kept: OpsCrew keeps one SQLite folder per app.",
+    );
+    expect(text).toContain("files it writes in /var/lib/app/assets on a persistent volume");
+    expect(text).toContain(
+      "Your Dockerfile also names /var/lib/app/uploads as a data folder, which is not kept: OpsCrew keeps one data folder per app.",
+    );
+  });
 });

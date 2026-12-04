@@ -983,4 +983,21 @@ describe("the kept folder (storage.files)", () => {
     expect(doc.services.worker?.volumes).toBeUndefined();
     expect(doc.volumes).toEqual({ "kamal-proxy-config": {} });
   });
+
+  it("mounts absolute storage.sqlite.dir and storage.files.dir with own-dockerfile even without WORKDIR (#143)", () => {
+    const own = withFiles(
+      withSqlite(withBuild(app, "own-dockerfile"), { dir: "/var/lib/app/sqlite" }),
+      { dir: "/var/lib/app/assets" },
+    );
+    const doc = parse(renderCompose(own).content);
+    expect(doc.services.app?.volumes).toEqual([
+      "sqlite:/var/lib/app/sqlite",
+      "files:/var/lib/app/assets",
+    ]);
+    expect(doc.volumes).toEqual({
+      "kamal-proxy-config": {},
+      sqlite: {},
+      files: {},
+    });
+  });
 });

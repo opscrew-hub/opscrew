@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { detectProject } from "./detect";
 import { makeTree, removeTree } from "./test-helpers";
-import { dockerfileWorkdir, fileCapabilityNote } from "./workdir";
+import { dockerfileStorage, dockerfileWorkdir, fileCapabilityNote } from "./workdir";
 
 describe("dockerfileWorkdir", () => {
   it("reads the last WORKDIR of the last stage, resolving relative ones", () => {
@@ -127,6 +127,99 @@ describe("fileCapabilityNote", () => {
     try {
       const notes = (await detectProject(root)).notes ?? [];
       expect(notes.filter((note) => note.includes("cap_net_bind_service"))).toHaveLength(1);
+    } finally {
+      await removeTree(root);
+    }
+  });
+});
+
+describe("dockerfileStorage (#143)", () => {
+  it("reads VOLUME and ENV data folders from the last stage in file order, skipping /, workdir, and variables", () => {
+    const text = [
+      "FROM python:3.12 AS build",
+      "ENV BUILD_SQLITE_DIR=/build/sqlite BUILD_DATA_DIR=/build/data",
+      "VOLUME /build/vol",
+      "",
+      "FROM python:3.12-slim",
+      "WORKDIR /app",
+      "ENV APP_SQLITE_DIR=/var/lib/app/sqlite \\",
+      "    APP_ASSETS_DIR=/var/lib/app/assets \\",
+      "    EXTRA_DB_DIR=/var/lib/app/sqlite2 \\",
+      "    ROOT_DATA_DIR=/ \\",
+      "    WORK_DATA_DIR=/app \\",
+      "    DYNAMIC_DATA_DIR=$HOME/data \\",
+      "    REL_DATA_DIR=relative/dir",
+      'VOLUME ["/var/lib/app/uploads", "/app"]',
+      "ENV SQLITE_FILE /var/lib/app/sqlite3/main.db",
+    ].join("\n");
+
+    expect(dockerfileStorage(text)).toEqual({
+      sqliteDirs: ["/var/lib/app/sqlite", "/var/lib/app/sqlite2", "/var/lib/app/sqlite3"],
+      filesDirs: ["/var/lib/app/assets", "/var/lib/app/uploads"],
+    });
+  });
+
+  it("detects Python sqlite3 + Dockerfile absolute folders end-to-end and records extras (#143)", async () => {
+    const root = await makeTree(
+      {
+        "requirements.txt": "fastapi==0.115.0\nuvicorn==0.30.0\n",
+        "main.py": [
+          "import os",
+          "import sqlite3",
+          'def connect(): return sqlite3.connect(os.path.join(os.environ["APP_SQLITE_DIR"], "app.db"))',
+          "",
+        ].join("\n"),
+        Dockerfile: [
+          "FROM python:3.12-slim",
+          "WORKDIR /app",
+          "ENV APP_SQLITE_DIR=/var/lib/app/sqlite \\",
+          "    APP_ASSETS_DIR=/var/lib/app/assets \\",
+          "    EXTRA_SQLITE_DIR=/var/lib/app/other-db \\",
+          "    EXTRA_UPLOAD_DIR=/var/lib/app/uploads",
+          "VOLUME /var/lib/app/sqlite/nested",
+          'CMD ["uvicorn", "main:app"]',
+          "",
+        ].join("\n"),
+      },
+      "dockerfile-storage",
+    );
+    try {
+      const facts = await detectProject(root);
+      expect(facts.services.some((s) => s.kind === "sqlite")).toBe(true);
+      expect(facts.sqlite).toEqual({
+        paths: [],
+        dir: "/var/lib/app/sqlite",
+        extraDirs: ["/var/lib/app/other-db"],
+      });
+      // Nested /var/lib/app/sqlite/nested is filtered out so it does not collide with sqlite.dir.
+      expect(facts.files).toEqual({
+        dir: "/var/lib/app/assets",
+        extraDirs: ["/var/lib/app/uploads"],
+      });
+    } finally {
+      await removeTree(root);
+    }
+  });
+
+  it("ignores SQLITE ENV folders when the app does not use SQLite (#143)", async () => {
+    const root = await makeTree(
+      {
+        "requirements.txt": "fastapi==0.115.0\n",
+        "main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+        Dockerfile: [
+          "FROM python:3.12-slim",
+          "WORKDIR /app",
+          "ENV APP_SQLITE_DIR=/var/lib/app/sqlite \\",
+          "    APP_ASSETS_DIR=/var/lib/app/assets",
+          "",
+        ].join("\n"),
+      },
+      "dockerfile-no-sqlite",
+    );
+    try {
+      const facts = await detectProject(root);
+      expect(facts.sqlite).toBeUndefined();
+      expect(facts.files).toEqual({ dir: "/var/lib/app/assets" });
     } finally {
       await removeTree(root);
     }

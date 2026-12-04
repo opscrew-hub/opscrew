@@ -33,6 +33,108 @@ export function dockerfileWorkdir(text: string): string | undefined {
   return /\s/.test(clean) ? undefined : clean;
 }
 
+/** Allowed characters for an absolute storage folder inside an image (matches Compose & seal). */
+const IMAGE_STORAGE_DIR = /^\/[A-Za-z0-9._/-]+$/;
+const SQLITE_ENV_NAME = /SQLITE|(?:^|_)DB_DIR(?:_|$)|(?:^|_)DATABASE_DIR(?:_|$)/i;
+const FILES_ENV_NAME = /DATA_DIR|UPLOAD|ASSETS|MEDIA|STORAGE/i;
+const SQLITE_FILE_EXT = /\.(?:sqlite3?|db)$/i;
+
+/** Normalizes and validates an absolute image folder, rejecting `/`, `workdir`, `$`, `.` and `..`. */
+function normalizeImageFolder(raw: string, workdir: string | undefined): string | undefined {
+  const trimmed = raw.trim().replace(/^(["'])(.*)\1$/, "$2");
+  if (trimmed === "" || trimmed.includes("$") || /\s/.test(trimmed)) return undefined;
+  let resolved: string;
+  if (trimmed.startsWith("/")) resolved = trimmed;
+  else if (workdir !== undefined) resolved = posix.join(workdir, trimmed);
+  else return undefined;
+  const clean = posix.normalize(resolved).replace(/\/+$/, "") || "/";
+  if (clean === "/" || (workdir !== undefined && clean === workdir)) return undefined;
+  if (!IMAGE_STORAGE_DIR.test(clean)) return undefined;
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length === 0 || parts.some((part) => part === "." || part === "..")) return undefined;
+  return clean;
+}
+
+/** Parses `ENV KEY=VALUE ...` (possibly multiple pairs) or legacy `ENV KEY VALUE`. */
+function parseDockerfileEnv(rest: string): [string, string][] {
+  const pairs: [string, string][] = [];
+  if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest)) {
+    const legacy = /^([A-Za-z_][A-Za-z0-9_]*)\s+(.+)$/.exec(rest);
+    if (legacy) pairs.push([legacy[1] as string, (legacy[2] as string).trim()]);
+    return pairs;
+  }
+  const token = /([A-Za-z_][A-Za-z0-9_]*)=(?:"((?:\\.|[^"\\])*)"|'([^']*)'|(\S*))/g;
+  for (const match of rest.matchAll(token)) {
+    const key = match[1] as string;
+    const value = match[2] ?? match[3] ?? match[4] ?? "";
+    pairs.push([key, value]);
+  }
+  return pairs;
+}
+
+/** Parses `VOLUME ["/a", "/b"]` (exec JSON array) or `VOLUME /a /b` (shell form). */
+function parseDockerfileVolumes(rest: string): string[] {
+  const trimmed = rest.trim();
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === "string");
+      }
+    } catch {
+      return [];
+    }
+  }
+  return trimmed.split(/\s+/).filter(Boolean);
+}
+
+/** Persistent data folders declared in the last stage of the app's own Dockerfile. */
+export interface DockerfileStorage {
+  /** Absolute folders from `ENV` names matching `SQLITE`, `DB_DIR` or `DATABASE_DIR`, in file order. */
+  sqliteDirs: string[];
+  /** Absolute folders from `VOLUME` or `ENV` names matching `DATA_DIR`, `UPLOAD`, `ASSETS`, `MEDIA` or `STORAGE`, in file order. */
+  filesDirs: string[];
+}
+
+/**
+ * Reads `VOLUME` and `ENV` instructions from the last stage of the user's Dockerfile to find
+ * absolute data folders kept outside (or inside) the app folder. Returns each list deduplicated
+ * in file order, excluding `/` and the stage's own `WORKDIR`.
+ */
+export function dockerfileStorage(text: string): DockerfileStorage {
+  const instructions = instructionsOf(text);
+  const lastFrom = instructions.findLastIndex((line) => /^FROM\s/i.test(line));
+  const workdir = dockerfileWorkdir(text);
+  const sqliteDirs: string[] = [];
+  const filesDirs: string[] = [];
+  const addUnique = (list: string[], folder: string | undefined) => {
+    if (folder !== undefined && !list.includes(folder)) list.push(folder);
+  };
+
+  for (const line of instructions.slice(lastFrom + 1)) {
+    const volume = /^VOLUME\s+(.+)$/i.exec(line);
+    if (volume) {
+      for (const raw of parseDockerfileVolumes(volume[1] as string)) {
+        addUnique(filesDirs, normalizeImageFolder(raw, workdir));
+      }
+      continue;
+    }
+    const env = /^ENV\s+(.+)$/i.exec(line);
+    if (!env) continue;
+    for (const [key, rawValue] of parseDockerfileEnv((env[1] as string).trim())) {
+      const unquoted = rawValue.trim().replace(/^(["'])(.*)\1$/, "$2");
+      if (!unquoted.startsWith("/")) continue;
+      if (SQLITE_ENV_NAME.test(key)) {
+        const target = SQLITE_FILE_EXT.test(unquoted) ? posix.dirname(unquoted) : unquoted;
+        addUnique(sqliteDirs, normalizeImageFolder(target, workdir));
+      } else if (FILES_ENV_NAME.test(key)) {
+        addUnique(filesDirs, normalizeImageFolder(unquoted, workdir));
+      }
+    }
+  }
+  return { sqliteDirs, filesDirs };
+}
+
 /**
  * Base images whose server binary carries the file capability `cap_net_bind_service`, by the
  * image's repository name (its last path part), with that binary.
