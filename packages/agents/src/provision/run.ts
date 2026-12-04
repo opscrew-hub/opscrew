@@ -2788,17 +2788,33 @@ async function provisionManagedCloud(
     // A hash that names the cloud's saved plan applies it instead of planning again.
     ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
   };
+  let publish: { git: GitClient; github: GitHubSetup; push?: boolean } | undefined;
+  if (options.planOnly !== true && options.services?.github !== null) {
+    const git = await requireGitRepo(deps).catch(() => undefined);
+    if (git !== undefined) {
+      const github = await setupGitHub(deps, git, options.services ?? {}).catch(() => undefined);
+      if (github !== undefined) {
+        publish = { git, github, push: options.push !== false };
+      }
+    }
+  }
+  const withPublish = { ...common, ...(publish === undefined ? {} : { publish }) };
   const result =
     plan.target.provider === "aws"
-      ? await runAwsProvision(deps, { ...common, ...awsSecrets(deps, plan) })
+      ? await runAwsProvision(deps, { ...withPublish, ...awsSecrets(deps, plan) })
       : plan.target.provider === "azure"
-        ? await runAzureProvision(deps, common)
-        : await runGcpProvision(deps, { ...common, ...gcpSecrets(deps, plan) });
+        ? await runAzureProvision(deps, withPublish)
+        : await runGcpProvision(deps, { ...withPublish, ...gcpSecrets(deps, plan) });
   return {
     applied: result.applied,
     outputs: result.applyResult?.outputs ?? {},
     planHash: result.planSummary.planHash,
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
+    ...(result.branch === undefined ? {} : { branch: result.branch }),
+    ...(result.base === undefined ? {} : { base: result.base }),
+    ...(result.prUrl === undefined ? {} : { prUrl: result.prUrl }),
+    ...(result.published === undefined ? {} : { published: result.published }),
+    ...(result.pushed === undefined ? {} : { pushed: result.pushed }),
   };
 }
 

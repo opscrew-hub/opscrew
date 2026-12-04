@@ -416,13 +416,14 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       "CNAME shop.example.com opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
       'TXT asuid.shop.example.com "VERIFICATION-TOKEN-123"',
     ]);
-    // The infrastructure plan, the Cloudflare records plan, then the domain's binding.
+    // The deploy workflow write, the infrastructure plan, the Cloudflare records plan, then the domain's binding (second round writes nothing).
     expect(request.mock.calls.map(([r]) => r.kind)).toEqual([
+      "repo-write",
       "iac-apply",
       "cloudflare-apply",
       "iac-apply",
     ]);
-    expect(request.mock.calls[1]?.[0].details).not.toContain("VERIFICATION-TOKEN-123");
+    expect(request.mock.calls[2]?.[0].details).not.toContain("VERIFICATION-TOKEN-123");
     expect(engine.applyCalls).toBe(2);
     expect(result.domainBound).toBe(true);
     const binding = await readFile(
@@ -622,7 +623,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
       cloudflare: cloudflare.managed,
     });
 
-    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write", "iac-apply"]);
     expect(engine.applyCalls).toBe(1);
     expect(cloudflare.writes()).toEqual([]);
     expect(result.domainBound).toBe(true);
@@ -651,7 +652,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
       secrets: [{ store: "key-vault", name: "APP-SECRET", value: "changed-value-azure" }],
     });
 
-    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write", "iac-apply"]);
     expect(engine.applyCalls).toBe(1);
     expect(result.writtenSecretNames).toEqual(["APP-SECRET"]);
   });
@@ -1003,7 +1004,9 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     );
     expect(connector.writeSecrets).not.toHaveBeenCalled();
     expect(cloudflare.writes()).toEqual([]);
-    expect(deps.reporter.success).not.toHaveBeenCalled();
+    expect(deps.reporter.success).not.toHaveBeenCalledWith(
+      expect.stringMatching(/Applied Azure plan/),
+    );
     expect(audit.entries.some((e) => e.kind === "secret-set")).toBe(false);
     expect((error as OpsCrewError).message).toMatch(/failed part-way/);
     expect(

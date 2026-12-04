@@ -200,6 +200,13 @@ export function deploySetupPullRequestBody(
     return sitePullRequestBody(plan, version, options);
   }
   if (isHostingTarget(plan.target)) return hostingPullRequestBody(plan, version, options);
+  if (
+    plan.target.provider === "aws" ||
+    plan.target.provider === "azure" ||
+    plan.target.provider === "gcp"
+  ) {
+    return managedCloudPullRequestBody(plan, version, options);
+  }
   const profile = providerProfile(planProvider(plan));
   const own = plan.target.provider === "own";
   const tunnel = plan.target.provider === "own" && plan.target.access === "tunnel";
@@ -245,6 +252,41 @@ export function deploySetupPullRequestBody(
       own
         ? "The host changes OpsCrew showed before applying them (Docker, the deploy user, SSH settings, the ufw firewall) match what you expect."
         : "The firewall rules in the infrastructure code match what you expect.",
+    ),
+    "",
+    `Opened by OpsCrew ${version}.`,
+  ].join("\n");
+}
+
+/**
+ * The pull request body for a managed cloud (AWS, Azure, Google Cloud): the infrastructure code,
+ * the keyless OIDC deploy workflow and the plan. Never includes secrets or private endpoints.
+ */
+function managedCloudPullRequestBody(
+  plan: DeployPlan,
+  version: string,
+  options: DeploySetupBodyOptions,
+): string {
+  const providerName =
+    plan.target.provider === "aws"
+      ? "AWS"
+      : plan.target.provider === "azure"
+        ? "Microsoft Azure"
+        : "Google Cloud";
+  const file = planFile(plan);
+  const flag = options.flag ?? "";
+  return [
+    `This pull request adds the deployment setup that OpsCrew generated from \`${file}\` for **${plan.app.name}** on ${providerName}:`,
+    "",
+    `- \`${plan.infra.dir}/\`: infrastructure code for ${providerName} (works with OpenTofu and Terraform).`,
+    `- \`${plan.cicd.workflowPath}\`: builds the container image and deploys on every push to \`${plan.cicd.branch}\` using keyless GitHub Actions OIDC (no long-lived cloud keys stored in GitHub Secrets).`,
+    `- \`${file}\`: the deployment plan.`,
+    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    "",
+    `The ${providerName} infrastructure is set up. **Merging this pull request deploys the app on every push to \`${plan.cicd.branch}\`.** After the first deploy finishes, run \`opscrew verify${flag}\`.`,
+    ...deployReviewLines(
+      options.checks,
+      `The ${providerName} infrastructure resources and OIDC trust conditions match what you expect.`,
     ),
     "",
     `Opened by OpsCrew ${version}.`,

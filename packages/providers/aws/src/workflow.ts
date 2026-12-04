@@ -25,13 +25,21 @@ import {
   ecsWorkerTaskSettings,
 } from "./ecs-task";
 
-/** Commit-pinned official GitHub Actions (avoiding mutable tags). */
-const ACTIONS_CHECKOUT = "actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd"; // v6.0.2
-const CONFIGURE_AWS_CREDENTIALS =
-  "aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502"; // v4.0.2
-const AMAZON_ECR_LOGIN = "aws-actions/amazon-ecr-login@062b18b96a7aff071d4dc91bc00c4c1a7945b076"; // v2.0.1
-const SETUP_QEMU = "docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1"; // v4.4.0
-const SETUP_BUILDX = "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069"; // v4.4.1
+/** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
+export const AWS_WORKFLOW_ACTIONS = {
+  checkout: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+  configureAwsCredentials:
+    "aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2",
+  amazonEcrLogin: "aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0",
+  setupQemu: "docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0",
+  setupBuildx: "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1",
+} as const;
+
+const ACTIONS_CHECKOUT = AWS_WORKFLOW_ACTIONS.checkout;
+const CONFIGURE_AWS_CREDENTIALS = AWS_WORKFLOW_ACTIONS.configureAwsCredentials;
+const AMAZON_ECR_LOGIN = AWS_WORKFLOW_ACTIONS.amazonEcrLogin;
+const SETUP_QEMU = AWS_WORKFLOW_ACTIONS.setupQemu;
+const SETUP_BUILDX = AWS_WORKFLOW_ACTIONS.setupBuildx;
 
 /** Escapes a scalar for safe inclusion inside a double-quoted YAML string. */
 function yamlString(value: string): string {

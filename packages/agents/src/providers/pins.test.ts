@@ -1,0 +1,304 @@
+/**
+ * Ensures every managed-cloud provider pins all workflow actions as `owner/name@<40-hex> # vX.Y.Z`
+ * and stays in sync with core's `ACTIONS` table for any shared action (feature 061, plan design 4).
+ */
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { IacEngine, ManagedCloudConnector, PlanSummary } from "@opscrew/contracts";
+import { ApprovalGate, findExecutable, MemoryApprovalStore } from "@opscrew/core";
+import { ACTIONS, contentDigest, parseMarker } from "@opscrew/iac-templates";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { loadAwsPlugin } from "../aws/loader";
+import { runAwsProvision } from "../aws/provision";
+import { loadAzurePlugin } from "../azure/loader";
+import { loadGcpPlugin } from "../gcp/loader";
+import { gitClient } from "../shared";
+import {
+  createProject,
+  createTestPhaseDeps,
+  FakeGitHub,
+  projectRunner,
+  ScriptedApprovalHandler,
+  testPlan,
+} from "../testing";
+
+const PIN_RE = /^([\w.-]+\/[\w.-]+(?:\/[\w.-]+)*)@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)$/;
+
+/** Action repo -> `{ sha, tag, full }` for every action in core's `ACTIONS` table. */
+function coreActionPins(): Map<string, { sha: string; tag: string; full: string }> {
+  const map = new Map<string, { sha: string; tag: string; full: string }>();
+  for (const pin of Object.values(ACTIONS)) {
+    const match = PIN_RE.exec(pin);
+    if (!match) continue;
+    const [, repo, sha, tag] = match as unknown as [string, string, string, string];
+    map.set(repo, { sha, tag, full: pin });
+  }
+  return map;
+}
+
+/** Checks every `uses:` line in `workflowYaml` for commit pinning and consistency with `ACTIONS`. */
+function checkWorkflowPins(
+  provider: string,
+  workflowYaml: string,
+  corePins: ReadonlyMap<string, { sha: string; tag: string; full: string }>,
+): string[] {
+  const errors: string[] = [];
+  for (const rawLine of workflowYaml.split(/\r?\n/)) {
+    const match = /^\s*(?:-\s*)?uses:\s*(.+?)\s*$/.exec(rawLine);
+    if (!match) continue;
+    const value = match[1] as string;
+    const parsed = PIN_RE.exec(value);
+    if (!parsed) {
+      errors.push(
+        `${provider}: unpinned or untagged action "${value}" (expected owner/name@<40-hex> # vX.Y.Z)`,
+      );
+      continue;
+    }
+    const [, repo, sha] = parsed as unknown as [string, string, string, string];
+    const core = corePins.get(repo);
+    if (core !== undefined && core.sha !== sha) {
+      errors.push(
+        `${provider}: ${repo} is pinned to "${value}", which differs from core ACTIONS ("${core.full}")`,
+      );
+    }
+  }
+  return errors;
+}
+
+describe("managed-cloud provider workflow pins (feature 061 T6106)", () => {
+  const corePins = coreActionPins();
+
+  it("every AWS, Azure, and GCP workflow pins actions as owner/name@<sha> # vX.Y.Z matching core ACTIONS", async () => {
+    const deps = await createTestPhaseDeps();
+    const aws = await loadAwsPlugin(deps, { allowWorkspaceFallback: true });
+    const azure = await loadAzurePlugin(deps, { allowWorkspaceFallback: true });
+    const gcp = await loadGcpPlugin(deps, { allowWorkspaceFallback: true });
+
+    expect(aws.workflowTemplate?.id).toBe("aws-deploy");
+    expect(azure.workflowTemplate?.id).toBe("azure-deploy");
+    expect(gcp.workflowTemplate?.id).toBe("gcp-deploy");
+
+    const workflows: { provider: string; content: string }[] = [
+      {
+        provider: "aws (ecs-fargate arm64)",
+        content: aws.renderWorkflow({
+          appName: "shop",
+          environment: "prod",
+          branch: "main",
+          target: {
+            provider: "aws",
+            mode: "aws-managed",
+            preset: "balanced",
+            region: "eu-central-1",
+            compute: "ecs-fargate",
+            components: {
+              compute: {
+                service: "ecs-fargate",
+                config: { cpu: 512, memoryMb: 1024, desiredCount: 1, arch: "arm64" },
+                monthlyCostUsd: 20,
+                why: "test",
+                alternatives: [],
+              },
+            },
+          },
+        }).content,
+      },
+      {
+        provider: "azure (container-apps)",
+        content: azure.renderWorkflow({
+          appName: "shop",
+          environment: "prod",
+          branch: "main",
+          target: {
+            provider: "azure",
+            mode: "azure-managed",
+            preset: "balanced",
+            region: "westeurope",
+            compute: "container-apps",
+            components: {
+              compute: {
+                service: "container-apps",
+                config: {},
+                monthlyCostUsd: 20,
+                why: "test",
+                alternatives: [],
+              },
+            },
+          },
+        }).content,
+      },
+      {
+        provider: "gcp (cloud-run)",
+        content: gcp.renderWorkflow({
+          appName: "shop",
+          environment: "prod",
+          branch: "main",
+          target: {
+            provider: "gcp",
+            mode: "gcp-managed",
+            preset: "balanced",
+            region: "europe-west3",
+            compute: "cloud-run",
+            components: {
+              compute: {
+                service: "cloud-run",
+                config: {},
+                monthlyCostUsd: 20,
+                why: "test",
+                alternatives: [],
+              },
+            },
+          },
+        }).content,
+      },
+    ];
+
+    for (const { provider, content } of workflows) {
+      const errors = checkWorkflowPins(provider, content, corePins);
+      expect(errors, errors.join("\n")).toEqual([]);
+    }
+  });
+
+  it("fails when a provider pins a shared action to a different commit than core ACTIONS or drops the tag", () => {
+    const drifted = `      - uses: actions/checkout@${"0".repeat(40)} # v6.0.2\n      - uses: azure/login@v2\n`;
+    const errors = checkWorkflowPins("example", drifted, corePins);
+    expect(errors).toEqual([
+      expect.stringContaining("actions/checkout"),
+      expect.stringContaining('unpinned or untagged action "azure/login@v2"'),
+    ]);
+  });
+
+  it.skipIf(!findExecutable("git"))(
+    "writes the managed-cloud workflow via approveAndWriteRenderedFiles with marker, protects edits, and opens the deploy-setup pull request",
+    async () => {
+      const plan = DeployPlanSchema.parse({
+        ...testPlan(),
+        dns: { provider: "none", proxied: false },
+        target: {
+          provider: "aws",
+          mode: "aws-managed",
+          region: "eu-central-1",
+          preset: "balanced",
+          compute: "ecs-fargate",
+          components: {
+            compute: {
+              service: "ecs-fargate",
+              config: { cpu: 512, memoryMb: 1024, desiredCount: 1 },
+              monthlyCostUsd: 20,
+              why: "test",
+            },
+          },
+        },
+      });
+      const project = await createProject(plan);
+      let declineReplace = false;
+      const handler = new ScriptedApprovalHandler(
+        (req) => !(declineReplace && req.title.startsWith("Replace ")),
+      );
+      const baseDeps = await createTestPhaseDeps({
+        root: project.root,
+        runner: projectRunner(),
+        approvalHandler: handler,
+        version: "0.2.14",
+      });
+      const store = new MemoryApprovalStore();
+      const deps = {
+        ...baseDeps,
+        approvals: new ApprovalGate({
+          handler,
+          store,
+          audit: baseDeps.audit,
+          clock: baseDeps.clock,
+        }),
+      };
+      const planHash = "a".repeat(64);
+      const summary: PlanSummary = {
+        engine: { name: "tofu", version: "1.9.0", binary: "/fake/tofu" },
+        dir: join(project.root, plan.infra.dir),
+        planFile: "aws.tfplan",
+        planHash,
+        createdAt: "2026-12-04T00:00:00.000Z",
+        changes: [],
+        counts: { create: 0, update: 0, delete: 0, replace: 0 },
+        hasDestroy: false,
+        planJson: { resource_changes: [] },
+      };
+      const engine = {
+        info: summary.engine,
+        init: async () => {},
+        validate: async () => ({ valid: true, diagnostics: [] }),
+        plan: async () => summary,
+        apply: async () => ({
+          ok: true,
+          planHash,
+          outputs: {},
+          stdout: "",
+          stderr: "",
+          durationMs: 1,
+        }),
+        output: async () => ({}),
+      } as unknown as IacEngine;
+      const connector = {
+        verifyCredentials: async () => ({ ok: true, accountId: "123456789012" }),
+      } as unknown as ManagedCloudConnector;
+      const github = new FakeGitHub();
+
+      const first = await runAwsProvision(deps, {
+        plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector,
+        allowWorkspaceFallback: true,
+        publish: {
+          git: gitClient(deps),
+          github: { api: github, owner: "acme", repo: "shop", defaultBranch: "main" },
+          push: true,
+        },
+      });
+      expect(first.prUrl).toMatch(/^https:\/\/github\.com\/acme\/shop\/pull\//);
+      expect(github.pulls[0]?.body).toContain("AWS");
+      expect(github.pulls[0]?.body).toContain(plan.cicd.workflowPath);
+
+      const wfPath = join(project.root, plan.cicd.workflowPath);
+      const writtenWf = await readFile(wfPath, "utf8");
+      expect(parseMarker(writtenWf)).toEqual({
+        generator: "0.2.14",
+        template: "aws-deploy",
+        revision: 1,
+        digest: contentDigest(writtenWf),
+      });
+
+      const records = await store.list();
+      const writeApproval = records.find((r) => r.kind === "repo-write");
+      expect(writeApproval?.artifacts).toEqual([
+        {
+          path: plan.cicd.workflowPath,
+          digest: contentDigest(writtenWf),
+          template: "aws-deploy",
+          revision: 1,
+        },
+      ]);
+      const commitAudit = deps.audit.entries.find((e) => e.kind === "git" && e.action === "commit");
+      expect(commitAudit?.approvalId).toBe(writeApproval?.id);
+      expect(commitAudit?.artifacts).toEqual(writeApproval?.artifacts);
+
+      // Hand-editing the workflow triggers a per-file diff approval; declining keeps it byte for byte.
+      const handEdited = `${writtenWf}# local custom step\n`;
+      await writeFile(wfPath, handEdited);
+      declineReplace = true;
+      const countBefore = handler.requests.length;
+      await runAwsProvision(deps, {
+        plan,
+        engine,
+        githubRepo: "acme/shop",
+        connector,
+        allowWorkspaceFallback: true,
+      });
+      const replaceReq = handler.requests.slice(countBefore).find((r) => r.kind === "repo-write");
+      expect(replaceReq?.details).toContain("edited by hand");
+      expect(replaceReq?.details).toContain("-# local custom step");
+      expect(await readFile(wfPath, "utf8")).toBe(handEdited);
+    },
+  );
+});

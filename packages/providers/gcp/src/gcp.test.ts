@@ -185,7 +185,7 @@ describe("@opscrew/provider-gcp (Wave 2: T3902, T3903, T3905)", () => {
       branch: "main",
     });
     expect(wf.content).toContain("id-token: write");
-    expect(wf.content).toContain("uses: google-github-actions/auth@v2");
+    expect(wf.content).toMatch(/uses: google-github-actions\/auth@[0-9a-f]{40} # v\d+\.\d+\.\d+/);
     expect(wf.content).toContain("docker.pkg.dev");
     expect(wf.content).not.toContain("ghcr.io");
     expect(wf.content).toContain('environment: "prod"');

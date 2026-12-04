@@ -60,7 +60,11 @@ export {
   regionalUsd,
   roundUsd,
 } from "./pricing";
-export { type RenderAwsWorkflowInput, renderAwsDeployWorkflow } from "./workflow";
+export {
+  AWS_WORKFLOW_ACTIONS,
+  type RenderAwsWorkflowInput,
+  renderAwsDeployWorkflow,
+} from "./workflow";
 
 /** AWS credential specification (names and secret patterns only — never values). */
 export const AWS_CREDENTIALS_SPEC = {
@@ -175,6 +179,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       allowScaleInRemoval: autoscale.allowScaleInRemoval,
     };
   },
+  workflowTemplate: { id: "aws-deploy", revision: 1 },
 };
 
 export default AWS_MANAGED_PROVIDER;

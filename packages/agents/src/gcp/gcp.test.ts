@@ -416,7 +416,11 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       "A shop.example.com 34.120.0.10",
       "CNAME _acme-challenge.shop.example.com token.authorize.certificatemanager.goog",
     ]);
-    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply", "cloudflare-apply"]);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual([
+      "repo-write",
+      "iac-apply",
+      "cloudflare-apply",
+    ]);
 
     expect(JSON.stringify(audit.entries)).not.toContain("super-secret-gcp-xyz");
     const iamTf = await readFile(path.join(root, designed.plan.infra.dir, "iam.tf"), "utf8");
@@ -610,7 +614,7 @@ describe("GCP core phase orchestration (Feature 039 T3906)", () => {
       secrets: [{ store: "secret-manager", name: "APP_SECRET", value: "changed-value-gcp" }],
     });
 
-    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write", "iac-apply"]);
     expect(engine.applyCalls).toBe(1);
     expect(result.writtenSecretNames).toEqual(["APP_SECRET"]);
     expect(connector.writeSecrets).toHaveBeenCalled();
@@ -771,7 +775,9 @@ describe("GCP apply result ok=false fails closed (issue #87)", () => {
     );
     expect(connector.writeSecrets).not.toHaveBeenCalled();
     expect(cloudflare.writes()).toEqual([]);
-    expect(deps.reporter.success).not.toHaveBeenCalled();
+    expect(deps.reporter.success).not.toHaveBeenCalledWith(
+      expect.stringMatching(/Applied GCP plan/),
+    );
     expect(audit.entries.some((e) => e.kind === "secret-set")).toBe(false);
     expect((error as OpsCrewError).message).toMatch(/failed part-way/);
     expect(

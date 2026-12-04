@@ -9,6 +9,13 @@ import type { ManagedCloudRenderedFile } from "@opscrew/contracts";
 import type { AzureTarget } from "@opscrew/plan-schema";
 import { azureAppResourceName, azureResourceGroupName } from "./connector";
 
+/** Commit-pinned official GitHub Actions (avoiding mutable tags; `# vX.Y.Z` for Dependabot & pin carry). */
+export const AZURE_WORKFLOW_ACTIONS = {
+  checkout: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+  login: "docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0",
+  azureLogin: "azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0",
+} as const;
+
 export interface RenderAzureWorkflowInput {
   readonly appName: string;
   readonly environment: string;
@@ -110,10 +117,10 @@ jobs:
     environment: ${yamlString(input.environment)}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: ${AZURE_WORKFLOW_ACTIONS.checkout}
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: ${AZURE_WORKFLOW_ACTIONS.login}
         with:
           registry: ghcr.io
           username: \${{ github.actor }}
@@ -131,7 +138,7 @@ jobs:
           echo "image=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Authenticate to Azure via GitHub OIDC (keyless)
-        uses: azure/login@v2
+        uses: ${AZURE_WORKFLOW_ACTIONS.azureLogin}
         with:
           client-id: \${{ vars.${clientIdVar} }}
           tenant-id: \${{ vars.${tenantIdVar} }}

@@ -50,7 +50,11 @@ export {
   regionalUsd,
   roundUsd,
 } from "./pricing";
-export { type RenderGcpWorkflowInput, renderGcpDeployWorkflow } from "./workflow";
+export {
+  GCP_WORKFLOW_ACTIONS,
+  type RenderGcpWorkflowInput,
+  renderGcpDeployWorkflow,
+} from "./workflow";
 
 export const GCP_CREDENTIALS_SPEC = {
   envVars: [
@@ -160,6 +164,7 @@ export const GCP_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       target: StandaloneGcpTargetSchema.parse(input.target),
       branch: input.branch ?? "main",
     }),
+  workflowTemplate: { id: "gcp-deploy", revision: 1 },
 };
 
 export default GCP_MANAGED_PROVIDER;
