@@ -39,6 +39,7 @@ import * as status from "./status";
 import * as values from "./values";
 import * as verify from "./verify";
 import * as vpn from "./vpn";
+import * as workflows from "./workflows";
 
 /** A command module: adds one subcommand to the program. */
 export interface CommandModule {
@@ -68,6 +69,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   secure,
   verify,
   drift,
+  workflows,
   portainer,
   addon,
   vpn,

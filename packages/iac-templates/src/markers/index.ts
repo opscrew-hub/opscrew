@@ -6,6 +6,13 @@
 import { sha256Hex } from "@opscrew/core";
 import { IMAGE_PIN } from "../pins-carry";
 
+export {
+  AFFECTED_REVISIONS,
+  type AffectedRevision,
+  affectedAdvisories,
+  affectedRepairHint,
+} from "./affected";
+
 /**
  * Each template's revision. Bump a template's number whenever its output changes (other than a pin
  * refresh); the deploy steps and the check script render with their workflow and share one id each.
