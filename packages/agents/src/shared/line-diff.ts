@@ -12,9 +12,6 @@ interface EditOp {
   newLine: number;
 }
 
-/** Max DP table cells before falling back to a whole-middle replace hunk (keeps diff fast). */
-const MAX_LCS_CELLS = 2_000_000;
-
 function splitLines(text: string): string[] {
   const norm = text.replace(/\r\n/g, "\n");
   if (norm === "") return [];
@@ -22,102 +19,39 @@ function splitLines(text: string): string[] {
   return trimmed === "" ? [] : trimmed.split("\n");
 }
 
-/**
- * Produces edit operations turning `a` into `b`, trimming shared prefix and suffix first and
- * running LCS on the differing middle.
- */
+/** Produces edit operations turning `a` into `b` via LCS dynamic programming. */
 function diffOps(a: readonly string[], b: readonly string[]): EditOp[] {
-  let prefix = 0;
-  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
-
-  let suffix = 0;
-  while (
-    suffix < a.length - prefix &&
-    suffix < b.length - prefix &&
-    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
-  ) {
-    suffix++;
+  const m = a.length;
+  const n = b.length;
+  const stride = n + 1;
+  const dp = new Int32Array((m + 1) * stride);
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i * stride + j] =
+        a[i] === b[j]
+          ? (dp[(i + 1) * stride + (j + 1)] as number) + 1
+          : Math.max(dp[(i + 1) * stride + j] as number, dp[i * stride + (j + 1)] as number);
+    }
   }
-
   const ops: EditOp[] = [];
-  for (let i = 0; i < prefix; i++) {
-    ops.push({ kind: "keep", line: a[i] as string, oldLine: i + 1, newLine: i + 1 });
-  }
-
-  const aMid = a.slice(prefix, a.length - suffix);
-  const bMid = b.slice(prefix, b.length - suffix);
-  const m = aMid.length;
-  const n = bMid.length;
-
-  if (m === 0 || n === 0 || m * n > MAX_LCS_CELLS) {
-    for (let i = 0; i < m; i++) {
-      ops.push({
-        kind: "del",
-        line: aMid[i] as string,
-        oldLine: prefix + i + 1,
-        newLine: prefix + 1,
-      });
-    }
-    for (let j = 0; j < n; j++) {
-      ops.push({
-        kind: "add",
-        line: bMid[j] as string,
-        oldLine: prefix + m + 1,
-        newLine: prefix + j + 1,
-      });
-    }
-  } else {
-    const stride = n + 1;
-    const dp = new Int32Array((m + 1) * stride);
-    for (let i = m - 1; i >= 0; i--) {
-      for (let j = n - 1; j >= 0; j--) {
-        dp[i * stride + j] =
-          aMid[i] === bMid[j]
-            ? (dp[(i + 1) * stride + (j + 1)] as number) + 1
-            : Math.max(dp[(i + 1) * stride + j] as number, dp[i * stride + (j + 1)] as number);
-      }
-    }
-    let i = 0;
-    let j = 0;
-    while (i < m || j < n) {
-      if (i < m && j < n && aMid[i] === bMid[j]) {
-        ops.push({
-          kind: "keep",
-          line: aMid[i] as string,
-          oldLine: prefix + i + 1,
-          newLine: prefix + j + 1,
-        });
-        i++;
-        j++;
-      } else if (
-        i < m &&
-        (j === n || (dp[(i + 1) * stride + j] as number) >= (dp[i * stride + (j + 1)] as number))
-      ) {
-        ops.push({
-          kind: "del",
-          line: aMid[i] as string,
-          oldLine: prefix + i + 1,
-          newLine: prefix + j + 1,
-        });
-        i++;
-      } else {
-        ops.push({
-          kind: "add",
-          line: bMid[j] as string,
-          oldLine: prefix + i + 1,
-          newLine: prefix + j + 1,
-        });
-        j++;
-      }
+  let i = 0;
+  let j = 0;
+  while (i < m || j < n) {
+    if (i < m && j < n && a[i] === b[j]) {
+      ops.push({ kind: "keep", line: a[i] as string, oldLine: i + 1, newLine: j + 1 });
+      i++;
+      j++;
+    } else if (
+      i < m &&
+      (j === n || (dp[(i + 1) * stride + j] as number) >= (dp[i * stride + (j + 1)] as number))
+    ) {
+      ops.push({ kind: "del", line: a[i] as string, oldLine: i + 1, newLine: j + 1 });
+      i++;
+    } else {
+      ops.push({ kind: "add", line: b[j] as string, oldLine: i + 1, newLine: j + 1 });
+      j++;
     }
   }
-
-  for (let k = 0; k < suffix; k++) {
-    const oldIdx = a.length - suffix + k;
-    const newIdx = b.length - suffix + k;
-    ops.push({ kind: "keep", line: a[oldIdx] as string, oldLine: oldIdx + 1, newLine: newIdx + 1 });
-  }
-
   return ops;
 }
 

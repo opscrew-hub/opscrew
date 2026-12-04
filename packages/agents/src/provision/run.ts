@@ -9,7 +9,6 @@ import {
   OpsCrewError,
   plural,
   readTextIfExists,
-  writeFileAtomic,
 } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
@@ -142,6 +141,7 @@ import {
   serverlessDnsByProvision,
   stringOutput,
   trackedFiles,
+  updateApprovedArtifact,
   writePlanIfChanged,
   writeRenderedFiles,
 } from "../shared";
@@ -1281,7 +1281,7 @@ async function provisionFlow(
       ? [`Cloudflare plan ${zone.plan.hash}, ${plural(zone.plan.changes.length, "change")}`]
       : [],
   );
-  await approveAndWriteRenderedFiles(
+  const writtenFiles = await approveAndWriteRenderedFiles(
     deps,
     root,
     approveHash === undefined ? files : files.filter((f) => f.kind !== "infra"),
@@ -1477,6 +1477,7 @@ async function provisionFlow(
     await writeRenderedFiles(
       root,
       rendered.filter((file) => file.path === rootMainFile(plan)),
+      { version: deps.version },
     );
   }
   if (applied.approval && !infraApprovalRecorded) approvals.push(approvalEntry(applied.approval));
@@ -2102,12 +2103,20 @@ async function provisionFlow(
 
   // Pin the server's non-secret host and SSH known_hosts directly into bitbucket-pipelines.yml
   // before committing so no run-time pipeline variable can redirect a Bitbucket Cloud deploy.
-  if (plan.cicd.provider === "bitbucket-pipelines") {
+  // Only rewrite if this run wrote the workflow (never clobber a declined hand-edited copy), and
+  // update its remembered approved artifact digest to match the pinned copy.
+  if (
+    plan.cicd.provider === "bitbucket-pipelines" &&
+    writtenFiles.some((file) => file.path === plan.cicd.workflowPath)
+  ) {
     const pinnedWorkflow = renderBitbucketPipeline(plan, {
       ...ctx,
       pinnedTarget: { host: secretsTarget.host, knownHosts: secretsTarget.knownHosts },
     });
-    await writeRenderedFiles(deps.paths.root, [pinnedWorkflow], { version: deps.version });
+    const [writtenPinned] = await writeRenderedFiles(deps.paths.root, [pinnedWorkflow], {
+      version: deps.version,
+    });
+    if (writtenPinned !== undefined) updateApprovedArtifact(deps.approvals, writtenPinned);
   }
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy

@@ -545,10 +545,10 @@ export async function useLayout(
   const layout = layoutOf(session, name);
   addressVariables(session, layout);
   const files = (await renderFiles(session, layout)).filter((file) => file.kind === "infra");
-  const diff = await diffRenderedFiles(deps.paths.root, files);
+  const diff = await diffRenderedFiles(deps.paths.root, files, { version: deps.version });
   const toWrite = [...diff.created, ...diff.changed];
   if (toWrite.length > 0) {
-    await writeRenderedFiles(deps.paths.root, toWrite);
+    await writeRenderedFiles(deps.paths.root, toWrite, { version: deps.version });
     deps.reporter.info(
       `Updated the move's transitional infrastructure files in ${session.plan.infra.dir} (${name}); the final files are published when the move is finished.`,
     );
@@ -571,7 +571,7 @@ export async function writeFinalFiles(
   const { deps } = session;
   const rendered = await renderFiles(session, undefined, plan);
   const files = kinds === "all" ? rendered : rendered.filter((file) => file.kind === "infra");
-  await writeRenderedFiles(deps.paths.root, files);
+  await writeRenderedFiles(deps.paths.root, files, { version: deps.version });
   const kept = new Set(rendered.map((file) => file.path));
   const stale = (await renderFiles(session, transitional, plan))
     .filter((file) => file.kind === "infra" && !kept.has(file.path))

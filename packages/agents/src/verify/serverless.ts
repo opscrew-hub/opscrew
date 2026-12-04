@@ -551,7 +551,9 @@ export async function verifySite(
     ...(owner !== undefined ? { owner } : {}),
   });
   const runbookPath = toPosixRelative(paths.root, paths.files.runbook);
-  await writeRenderedFiles(paths.root, [{ ...runbook, path: runbookPath }]);
+  await writeRenderedFiles(paths.root, [{ ...runbook, path: runbookPath }], {
+    version: deps.version,
+  });
 
   if (passed && pending !== undefined) {
     reporter.warn(

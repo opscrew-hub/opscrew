@@ -70,27 +70,41 @@ function rememberApprovedWrites(
 }
 
 /**
- * The approved `repo-write` artifacts from this run whose paths are in `paths`, with the
- * `repo-write` approval id that covered them; `undefined` when none of `paths` came from an
+ * Updates the recorded approved artifact for `file.path` under its existing `repo-write` approval
+ * id, for a post-apply host-pinning rewrite of an already-approved workflow (such as Bitbucket).
+ */
+export function updateApprovedArtifact(approvals: ApprovalGate, file: RenderedFile): void {
+  const byPath = APPROVED_WRITES.get(approvals);
+  const existing = byPath?.get(file.path);
+  if (existing === undefined) return;
+  const [artifact] = artifactsOf([file]);
+  if (artifact === undefined) return;
+  byPath?.set(file.path, { approvalId: existing.approvalId, artifact });
+}
+
+/**
+ * The approved `repo-write` artifacts from this run whose paths are in `paths`, grouped by the
+ * `repo-write` approval id that covered them (in order); empty when none of `paths` came from an
  * approved write in this run.
  */
 export function approvedArtifactsFor(
   approvals: ApprovalGate,
   paths: readonly string[],
-): ApprovedWriteRecord | undefined {
+): ApprovedWriteRecord[] {
   const byPath = APPROVED_WRITES.get(approvals);
-  if (byPath === undefined || byPath.size === 0) return undefined;
+  if (byPath === undefined || byPath.size === 0) return [];
   const wanted = new Set(paths);
-  const matched: { approvalId: string; artifact: ApprovedArtifact }[] = [];
+  const groups = new Map<string, ApprovedArtifact[]>();
   for (const entry of byPath.values()) {
-    if (wanted.has(entry.artifact.path)) matched.push(entry);
+    if (!wanted.has(entry.artifact.path)) continue;
+    let list = groups.get(entry.approvalId);
+    if (list === undefined) {
+      list = [];
+      groups.set(entry.approvalId, list);
+    }
+    list.push({ ...entry.artifact });
   }
-  const first = matched[0];
-  if (first === undefined) return undefined;
-  return {
-    approvalId: first.approvalId,
-    artifacts: matched.map((entry) => ({ ...entry.artifact })),
-  };
+  return [...groups.entries()].map(([approvalId, artifacts]) => ({ approvalId, artifacts }));
 }
 
 /** The `ApprovedArtifact` entry for each file in `files`. */
@@ -122,22 +136,49 @@ export async function readValidJson<T>(file: string, schema: z.ZodType<T>): Prom
   return parsed.success ? parsed.data : undefined;
 }
 
+/** `text` normalized to LF with any valid leading OpsCrew marker line removed. */
+function bodyWithoutMarker(text: string): string {
+  const lines = normalise(text).split("\n");
+  const at = lines[0]?.startsWith("#!") ? 1 : 0;
+  if (parseMarker(text) !== undefined) lines.splice(at, 1);
+  return lines.join("\n");
+}
+
 /**
  * What OpsCrew writes for `file` over `current`, the copy on disk: the rendered content with the
  * copy's newer image and action pins kept (FR-1222), so a pin the user or Dependabot updated is
- * never reverted, and stamped with its marker when `file` names a template and `version` is given.
+ * never reverted, and stamped with its marker when `file` names a template.
  */
-function prepareRenderedFile(
+export function prepareRenderedFile(
   file: RenderedFile,
   current: string | undefined,
-  version?: string,
+  version: string,
 ): RenderedFile {
   const pinned =
     current === undefined ? file : { ...file, content: keepNewerPins(current, file.content) };
-  if (version !== undefined && pinned.template !== undefined) {
+  if (pinned.template !== undefined) {
     return stampMarker({ ...pinned, template: pinned.template }, version);
   }
   return pinned;
+}
+
+/**
+ * True when `current` already matches `prepared` (ignoring CRLF): byte-equal, or for a templated
+ * file a valid marker for the same template and revision whose body is identical (so upgrading
+ * OpsCrew to a newer `generator=` version alone does not mark an untouched copy as changed, while
+ * an unmarked copy still goes to `changed` so its marker gets added).
+ */
+export function sameRenderedCopy(current: string, prepared: RenderedFile): boolean {
+  if (normalise(current) === normalise(prepared.content)) return true;
+  if (prepared.template === undefined) return false;
+  const marker = parseMarker(current);
+  if (marker === undefined) return false;
+  return (
+    marker.template === prepared.template.id &&
+    marker.revision === prepared.template.revision &&
+    marker.digest === contentDigest(current) &&
+    bodyWithoutMarker(current) === bodyWithoutMarker(prepared.content)
+  );
 }
 
 /**
@@ -153,14 +194,13 @@ export async function committedText(root: string, paths: readonly string[]): Pro
 /**
  * Compares rendered files with what is on disk under `root` (line endings ignored). A file on disk
  * is compared with, and `changed` and `unchanged` hold, the rendered content with its newer pins
- * kept (and stamped with `options.version` when given and the file names a template). Existing
- * templated files that differ are classified into `states` (`recognized`, `edited`, `unknown`,
- * `newer`).
+ * kept and stamped with `options.version` when the file names a template. Existing templated files
+ * that differ are classified into `states` (`recognized`, `edited`, `unknown`, `newer`).
  */
 export async function diffRenderedFiles(
   root: string,
   files: readonly RenderedFile[],
-  options: { version?: string } = {},
+  options: { version: string },
 ): Promise<RenderedFileDiff> {
   const diff: RenderedFileDiff = { created: [], changed: [], unchanged: [] };
   const states: Record<string, CopyState> = {};
@@ -169,7 +209,7 @@ export async function diffRenderedFiles(
     const file = prepareRenderedFile(rendered, current, options.version);
     if (current === undefined) {
       diff.created.push(file);
-    } else if (normalise(current) === normalise(file.content)) {
+    } else if (sameRenderedCopy(current, file)) {
       diff.unchanged.push(file);
     } else {
       diff.changed.push(file);
@@ -184,20 +224,24 @@ export async function diffRenderedFiles(
 
 /**
  * Writes rendered files under `root` atomically with LF line endings, keeping the newer pins of a
- * file already there (and stamping templated files when `options.version` is given).
+ * file already there and stamping templated files with `options.version`. Returns the prepared
+ * files written.
  */
 export async function writeRenderedFiles(
   root: string,
   files: readonly RenderedFile[],
-  options: { version?: string } = {},
-): Promise<void> {
+  options: { version: string },
+): Promise<RenderedFile[]> {
+  const written: RenderedFile[] = [];
   for (const rendered of files) {
     const target = join(root, rendered.path);
     const file = prepareRenderedFile(rendered, await readTextIfExists(target), options.version);
     await writeFileAtomic(target, normalise(file.content), {
       ...(file.mode !== undefined ? { mode: file.mode } : {}),
     });
+    written.push(file);
   }
+  return written;
 }
 
 /** Writes already-prepared rendered files under `root` atomically with LF line endings. */
@@ -300,6 +344,7 @@ export async function approveAndWriteRenderedFiles(
       kind: "repo-write",
       title: `Replace ${file.path} (${stateText})`,
       details: [`State: ${stateText}`, "", patch].join("\n"),
+      confirmPhrase: file.path,
       artifacts,
     });
     if (approval.approved) {

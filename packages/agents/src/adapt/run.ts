@@ -426,7 +426,7 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
   // configuration comes with provision's deploy-setup pull request, with the files it watches.
   const versionFile = await runtimeVersionFile(paths.root, facts, plan);
   if (versionFile !== undefined) toWrite.push(versionFile);
-  await writeRenderedFiles(paths.root, toWrite);
+  await writeRenderedFiles(paths.root, toWrite, { version: deps.version });
   for (const file of toWrite) createdFiles.push(file.path);
   if (createdFiles.length > 0) reporter.success(`Wrote ${createdFiles.join(", ")}.`);
 

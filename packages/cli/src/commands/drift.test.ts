@@ -95,7 +95,7 @@ describe.skipIf(!GIT)("opscrew drift", () => {
         cloudflare: undefined,
       }),
     );
-    await writeRenderedFiles((project as DeployProject).root, files);
+    await writeRenderedFiles((project as DeployProject).root, files, { version: deps.version });
     expect(await run(ctx, "drift")).toBe(0);
     expect(ctx.output).toContain("nothing to do");
     // The next step names the deployment's provider.

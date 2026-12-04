@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { GitClient, PullRequest } from "@opscrew/connector-github";
-import type { ApprovedArtifact, PhaseName } from "@opscrew/contracts";
+import type { PhaseName } from "@opscrew/contracts";
 import {
   exists,
   isUserFacingError,
@@ -1300,9 +1300,6 @@ export async function commitAndPropose(
     what: string;
     push: boolean;
     phase?: PublishPhase;
-    /** Explicit approved artifacts and approval id to attach to the commit audit entry. */
-    artifacts?: readonly ApprovedArtifact[];
-    approvalId?: string;
   } & (Proposal | { describe: (changes: readonly PathChange[]) => Proposal }),
 ): Promise<PublishResult> {
   const { git, github, plan, chosen, paths } = input;
@@ -1374,28 +1371,33 @@ export async function commitAndPropose(
   if (staged) {
     if ("describe" in input) committed = await changesOf(deps, ["--cached"], paths);
     commit = await git.commit(textFor(committed).commitMessage, paths);
-    const recorded =
-      input.artifacts !== undefined
-        ? {
-            artifacts: [...input.artifacts],
-            ...(input.approvalId !== undefined ? { approvalId: input.approvalId } : {}),
-          }
-        : approvedArtifactsFor(
-            deps.approvals,
-            committed.length > 0 ? committed.map((change) => change.path) : paths,
-          );
-    await deps.audit.append({
-      kind: "git",
-      actor: "opscrew",
-      action: "commit",
-      ...phase,
-      target: branch,
-      detail: commit,
-      ...(recorded !== undefined && recorded.artifacts.length > 0
-        ? { artifacts: recorded.artifacts }
-        : {}),
-      ...(recorded?.approvalId !== undefined ? { approvalId: recorded.approvalId } : {}),
-    });
+    const recorded = approvedArtifactsFor(
+      deps.approvals,
+      committed.length > 0 ? committed.map((change) => change.path) : paths,
+    );
+    if (recorded.length === 0) {
+      await deps.audit.append({
+        kind: "git",
+        actor: "opscrew",
+        action: "commit",
+        ...phase,
+        target: branch,
+        detail: commit,
+      });
+    } else {
+      for (const group of recorded) {
+        await deps.audit.append({
+          kind: "git",
+          actor: "opscrew",
+          action: "commit",
+          ...phase,
+          target: branch,
+          detail: commit,
+          artifacts: group.artifacts,
+          approvalId: group.approvalId,
+        });
+      }
+    }
     deps.reporter.success(`Committed ${input.what} on branch ${branch}.`);
   }
   const result: PublishResult = {

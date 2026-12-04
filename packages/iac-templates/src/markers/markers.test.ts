@@ -223,6 +223,7 @@ describe("TEMPLATE_REVISIONS", () => {
       "gitlab-deploy": 1,
       "forgejo-gitea-deploy": 1,
       "azure-pipelines-deploy": 1,
+      "bitbucket-deploy": 1,
       "deploy-steps": 1,
       "check-script": 1,
     });

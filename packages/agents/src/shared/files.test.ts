@@ -204,7 +204,11 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
       template: { id: "gha-outside-check", revision: TEMPLATE_REVISIONS["gha-outside-check"] },
     };
     const newerOnDisk = stampMarker(
-      { ...newerRender, template: newerRender.template as NonNullable<RenderedFile["template"]> },
+      {
+        ...newerRender,
+        content: "name: Outside Check\n# added in 0.3.0\n",
+        template: newerRender.template as NonNullable<RenderedFile["template"]>,
+      },
       "0.3.0",
     ).content;
     await writeFile(join(project.root, newerPath), newerOnDisk);
@@ -213,18 +217,22 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
     const files = [infraFile(), wf, scriptFile(), newerRender];
     const written = await approveAndWriteRenderedFiles(deps, project.root, files);
     expect(written.map((f) => f.path)).toEqual([INFRA_PATH]);
-    // 1 normal approval for created infra + 3 per-file diff approvals.
+    // 1 normal approval for created infra + 3 per-file diff approvals (each requiring confirmPhrase).
     expect(handler.requests).toHaveLength(4);
     expect(handler.requests[0]?.title).toContain("1 new file");
+    expect(handler.requests[0]?.confirmPhrase).toBeUndefined();
     expect(handler.requests[1]?.title).toContain(WORKFLOW_PATH);
+    expect(handler.requests[1]?.confirmPhrase).toBe(WORKFLOW_PATH);
     expect(handler.requests[1]?.details).toContain("edited by hand");
     expect(handler.requests[1]?.details).toContain("--- a/.github/workflows/opscrew-deploy.yml");
     expect(handler.requests[1]?.details).toContain("-# my custom step");
     expect(handler.requests[1]?.artifacts).toHaveLength(1);
     expect(handler.requests[2]?.title).toContain(unknownPath);
+    expect(handler.requests[2]?.confirmPhrase).toBe(unknownPath);
     expect(handler.requests[2]?.details).toContain("unknown");
     expect(handler.requests[2]?.details).toContain("-console.log('hand-written');");
     expect(handler.requests[3]?.title).toContain(newerPath);
+    expect(handler.requests[3]?.confirmPhrase).toBe(newerPath);
     expect(handler.requests[3]?.details).toContain("0.3.0");
     expect(handler.requests[3]?.details).toContain("generator=0.3.0");
 
@@ -240,6 +248,122 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
     expect(await readFile(join(project.root, WORKFLOW_PATH), "utf8")).toBe(stampedByUs.content);
     expect(await approveAndWriteRenderedFiles(deps, project.root, files)).toEqual([]);
   });
+
+  it("treats a valid copy from an earlier OpsCrew version as unchanged when the template and body match", async () => {
+    const project = await createProject();
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps014 = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: handler,
+      version: "0.2.14",
+    });
+    const wf = workflowFile();
+    await approveAndWriteRenderedFiles(deps014, project.root, [wf]);
+    const written014 = await readFile(join(project.root, WORKFLOW_PATH), "utf8");
+    expect(parseMarker(written014)?.generator).toBe("0.2.14");
+
+    // Diffing and writing with 0.2.15 sees no change and keeps the 0.2.14 copy untouched.
+    const diff = await diffRenderedFiles(project.root, [wf], { version: "0.2.15" });
+    expect(diff.created).toEqual([]);
+    expect(diff.changed).toEqual([]);
+    expect(diff.unchanged).toHaveLength(1);
+
+    const deps015 = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: handler,
+      version: "0.2.15",
+    });
+    expect(await approveAndWriteRenderedFiles(deps015, project.root, [wf])).toEqual([]);
+    expect(handler.requests).toHaveLength(1);
+    expect(await readFile(join(project.root, WORKFLOW_PATH), "utf8")).toBe(written014);
+  });
+
+  it("never overwrites a hand-edited file under --yes (no typed confirmation, SC-6103)", async () => {
+    const project = await createProject();
+    // Simulates --yes: approves without typing the file path confirmation.
+    const yesHandler = {
+      requests: [] as import("@opscrew/contracts").ApprovalRequest[],
+      async request(req: import("@opscrew/contracts").ApprovalRequest) {
+        this.requests.push(req);
+        return {
+          approved: true,
+          approver: "--yes flag",
+          decidedAt: "2026-10-11T12:00:00.000Z",
+        };
+      },
+    };
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: yesHandler,
+      version: "0.2.14",
+    });
+    const wf = workflowFile();
+    const stamped = stampMarker(
+      { ...wf, template: wf.template as NonNullable<RenderedFile["template"]> },
+      "0.2.14",
+    );
+    const editedBytes = `${stamped.content}# hand edit\n`;
+    await mkdir(dirname(join(project.root, WORKFLOW_PATH)), { recursive: true });
+    await writeFile(join(project.root, WORKFLOW_PATH), editedBytes);
+
+    const written = await approveAndWriteRenderedFiles(deps, project.root, [infraFile(), wf]);
+    // Normal created file succeeds under --yes; guarded hand-edited file is refused and kept byte-for-byte.
+    expect(written.map((f) => f.path)).toEqual([INFRA_PATH]);
+    expect(yesHandler.requests).toHaveLength(2);
+    expect(yesHandler.requests[1]?.confirmPhrase).toBe(WORKFLOW_PATH);
+    expect(await readFile(join(project.root, WORKFLOW_PATH), "utf8")).toBe(editedBytes);
+  });
+
+  it.skipIf(!findExecutable("git"))(
+    "records one git commit audit entry per repo-write approvalId when normal and guarded writes commit together",
+    async () => {
+      const project = await createProject();
+      const handler = new ScriptedApprovalHandler(() => true);
+      const { deps, store } = withStore(
+        await createTestPhaseDeps({
+          root: project.root,
+          runner: projectRunner(),
+          approvalHandler: handler,
+          version: "0.2.14",
+        }),
+        handler,
+      );
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      const wf = workflowFile();
+      const stamped = stampMarker(
+        { ...wf, template: wf.template as NonNullable<RenderedFile["template"]> },
+        "0.2.14",
+      );
+      await mkdir(dirname(join(project.root, WORKFLOW_PATH)), { recursive: true });
+      await writeFile(join(project.root, WORKFLOW_PATH), `${stamped.content}# hand edit\n`);
+
+      // 1 normal approval (scriptFile) + 1 guarded per-file approval (workflowFile).
+      await approveAndWriteRenderedFiles(deps, project.root, [scriptFile(), wf]);
+      const approvals = await store.list();
+      expect(approvals).toHaveLength(2);
+      const [normalApproval, guardedApproval] = approvals;
+
+      const result = await publishDeploySetup(deps, {
+        git: gitClient(deps),
+        github: { api: new FakeGitHub(), owner: "acme", repo: "shop", defaultBranch: "main" },
+        plan,
+        paths: ["opscrew/plan.yaml", CHECK_SCRIPT_PATH, WORKFLOW_PATH],
+        push: false,
+      });
+      expect(result.commit).toBeDefined();
+
+      const commitAudits = deps.audit.entries.filter(
+        (entry) => entry.kind === "git" && entry.action === "commit",
+      );
+      expect(commitAudits).toHaveLength(2);
+      expect(commitAudits[0]?.detail).toBe(result.commit);
+      expect(commitAudits[0]?.approvalId).toBe(normalApproval?.id);
+      expect(commitAudits[0]?.artifacts).toEqual(normalApproval?.artifacts);
+      expect(commitAudits[1]?.detail).toBe(result.commit);
+      expect(commitAudits[1]?.approvalId).toBe(guardedApproval?.id);
+      expect(commitAudits[1]?.artifacts).toEqual(guardedApproval?.artifacts);
+    },
+  );
 
   it.skipIf(!findExecutable("git"))(
     "carries the repo-write artifacts and approvalId onto the GitHub commit audit entry",
