@@ -2,6 +2,10 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { applyAwsOverrides, designAwsTarget, renderAwsDeployWorkflow, renderAwsHcl } from "./index";
 
+/** The app's image in its ECR repository, which `lambda-web` needs before its function is planned. */
+const APP_IMAGE =
+  "123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-prod@sha256:" + "a".repeat(64);
+
 /**
  * The app's secrets reach it on each AWS compute (#87), by reference only: OpsCrew writes the
  * values out-of-band into SSM Parameter Store or the one Secrets Manager JSON secret, and the
@@ -34,6 +38,7 @@ function rendered(t: ReturnType<typeof target>, secretNames: readonly string[] =
     infraDir: "infra",
     target: t,
     github: { owner: "acme", repo: "shop", environmentName: "prod" },
+    appImage: APP_IMAGE,
     containerPort: 3000,
     secretNames,
   });

@@ -2084,3 +2084,74 @@ describe("a script approves an AWS plan by the hash --plan-only printed (#86)", 
     });
   });
 });
+
+describe("AWS lambda-web plans its function once the app's first image exists (#87)", () => {
+  const IMAGE = `123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-api-prod@sha256:${"a".repeat(64)}`;
+
+  async function lambda() {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-lean",
+      setFlags: ["compute.service=lambda-web"],
+      allowWorkspaceFallback: true,
+    });
+    const region = (designed.plan.target as { region: string }).region;
+    return { deps, root, plan: designed.plan, region };
+  }
+
+  const provision = (deps: PhaseDeps, plan: DeployPlan, connector: ManagedCloudConnector) =>
+    runAwsProvision(deps, {
+      plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+
+  it("leaves the function out while the repository has no image, and says what to do next", async () => {
+    const { deps, root, plan, region } = await lambda();
+    const connector = fakeConnector({ latestImage: vi.fn(async () => undefined) });
+
+    await provision(deps, plan, connector);
+
+    expect(connector.latestImage).toHaveBeenCalledWith({
+      region,
+      repository: "opscrew-shop-api-prod",
+    });
+    const compute = await readFile(path.join(root, plan.infra.dir, "compute.tf"), "utf8");
+    expect(compute).not.toContain('resource "aws_lambda_function" "app"');
+    expect(vi.mocked(deps.reporter.info).mock.calls.flat().join("\n")).toContain(
+      "The Lambda function isn't planned yet: Lambda takes an image only from the app's own ECR repository, which is still empty. Push the first deploy's image (merge the deploy setup pull request, or run its workflow), then run `npx opscrew provision` again.",
+    );
+  });
+
+  it("plans the function once the repository holds the app's image", async () => {
+    const { deps, root, plan } = await lambda();
+    const connector = fakeConnector({ latestImage: vi.fn(async () => IMAGE) });
+
+    await provision(deps, plan, connector);
+
+    const compute = await readFile(path.join(root, plan.infra.dir, "compute.tf"), "utf8");
+    expect(compute).toContain('resource "aws_lambda_function" "app"');
+    expect(compute).toContain("image_uri     = data.aws_ecr_image.app.image_uri");
+    expect(vi.mocked(deps.reporter.info).mock.calls.flat().join("\n")).not.toContain(
+      "isn't planned yet",
+    );
+  });
+
+  it("drift renders the function as provision did, so it reports no changed file", async () => {
+    const { deps, plan } = await lambda();
+    const connector = fakeConnector({ latestImage: vi.fn(async () => IMAGE) });
+    await provision(deps, plan, connector);
+
+    const drift = await runAwsDrift(deps, {
+      plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+    });
+    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
+  });
+});
