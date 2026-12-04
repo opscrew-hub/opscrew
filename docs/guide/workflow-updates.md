@@ -1,8 +1,8 @@
 # Keeping generated workflows up to date
 
-Every pipeline file OpsCrew writes into your repository — deploy workflows, preview workflows, the
+Every pipeline file OpsCrew writes into your repository (deploy workflows, preview workflows, the
 scheduled check workflow, the outside-check workflow, moved deploy-step scripts, and
-`opscrew/check/check.mjs` — carries a one-line marker at the top. That marker lets OpsCrew tell its
+`opscrew/check/check.mjs`) carries a one-line marker at the top. That marker lets OpsCrew tell its
 own untouched copies apart from files you edited by hand, verify that what runs on GitHub still
 matches what you approved, and check your checkout offline against known security advisories.
 
@@ -26,23 +26,28 @@ shell files and `//` for `.mjs`/`.js` scripts:
 
 Because pins are normalized before hashing, a Dependabot pull request that bumps an action's commit
 SHA and version comment never turns a file into an edit. On the next `npx opscrew provision`,
-OpsCrew keeps the newer pin automatically.
+OpsCrew keeps the newer pin automatically. Upgrading OpsCrew itself also does not make a copy
+`edited` or changed on its own: when the marker is valid, the template and revision match, and the
+content digest matches, only `generator=` differs and the copy counts as unchanged.
 
 `.github/dependabot.yml` is the one exception: once created, it belongs to you and carries no
 marker.
 
 ## File states
 
-When OpsCrew inspects a generated workflow or script — either during `npx opscrew provision`, in
-`npx opscrew drift`, or offline in `npx opscrew workflows check` — it classifies each file into one
+When OpsCrew inspects a generated workflow or script (during `npx opscrew provision`, in
+`npx opscrew drift`, or offline in `npx opscrew workflows check`), it classifies each file into one
 of four states:
 
 | State | What it means | What `npx opscrew provision` does |
 |---|---|---|
 | `recognized` | The marker's digest matches the file's content (ignoring pin bumps), or an unmarked legacy copy matches what OpsCrew renders now after pin carry. | Updates it through the usual `repo-write` approval, keeping newer pins. |
-| `edited` | The marker is present, but the content no longer matches its digest (you edited it by hand). | Shows a separate `repo-write` approval with the unified diff. Declining leaves your file byte for byte and continues. |
-| `unknown` | No valid marker is present (for example a file from before markers existed that also differs from the current render, or a hand-edited marker line). | Shows a separate `repo-write` approval with the unified diff. Declining leaves your file untouched and continues. |
-| `newer` | The marker's digest matches, and its `generator` is a higher OpsCrew release than the CLI you are running. | Shows a separate `repo-write` approval with the unified diff so an older CLI never silently downgrades a newer file. |
+| `edited` | The marker is present, but the content no longer matches its digest (you edited it by hand). | Shows a separate `repo-write` approval with the unified diff and the file's path as a typed confirmation. `--yes` refuses it and keeps the file; overwriting requires `--approve <hash> --confirm <path>` or an interactive terminal. Declining leaves your file byte for byte and continues. |
+| `unknown` | No valid marker is present (for example a file from before markers existed that also differs from the current render, or a hand-edited marker line). | Shows a separate `repo-write` approval with the unified diff and the file's path as a typed confirmation (`--yes` refuses it). Declining leaves your file untouched and continues. |
+| `newer` | The marker's digest matches, and its `generator` is a higher OpsCrew release than the CLI you are running. | Shows a separate `repo-write` approval with the unified diff and the file's path as a typed confirmation (`--yes` refuses it), so an older CLI never silently downgrades a newer file. |
+
+`--yes` never overwrites an `edited`, `unknown`, or `newer` file. Overwriting one non-interactively
+requires `--approve <hash> --confirm <path>` (or confirming in an interactive terminal).
 
 `npx opscrew drift` labels hand-edited templated files as **`edited by hand`** instead of a generic
 `changed`, and ignores Dependabot pin bumps.
@@ -73,8 +78,8 @@ Path                                  State       Template      Generator
 .github/workflows/opscrew-check.yml   edited      gha-check@1   0.2.14
 ```
 
-- If any file is at an affected template revision — including a file that was edited by hand past
-  an affected revision — the command flags it with the advisory id, summary, and exact repair step
+- If any file is at an affected template revision (including a file that was edited by hand past
+  an affected revision), the command flags it with the advisory id, summary, and exact repair step
   (`run \`npx opscrew provision\` with OpsCrew <fixedIn> or later`) and exits with code **1**.
 - Pass `--json` for machine-readable output in scripts or CI.
 
@@ -86,9 +91,10 @@ There is no separate `--fix` flag: `npx opscrew provision` is the single repair 
 2. Run `npx opscrew provision` (with `--app` / `--env` when targeting another app or environment).
    - Untouched (`recognized`) copies update through the normal `repo-write` approval while keeping
      any newer action pins Dependabot already merged.
-   - Hand-edited (`edited`) or `unknown` copies prompt individually with a unified diff so you can
-     review what changed before replacing them (or decline to keep your file and port the fix by
-     hand).
+   - Hand-edited (`edited`), `unknown`, or `newer` copies prompt individually with a unified diff
+     and require the file's path as typed confirmation. `--yes` refuses these approvals and keeps
+     the file untouched; overwriting requires `--approve <hash> --confirm <path>` or an interactive
+     terminal (or decline to keep your file and port the fix by hand).
 3. Review and merge the deploy-setup pull request that OpsCrew opens.
 4. Run `npx opscrew workflows check` again to confirm every file is current and exits `0`. A second
    `npx opscrew provision` right after writes nothing.
@@ -103,8 +109,8 @@ workflow (and its marked helper scripts) at the tip of the deploy branch on GitH
 pin-normalized digest with the marker:
 
 - **Match (including Dependabot pin bumps):** passes cleanly.
-- **Mismatch (edited, missing, stripped, or forged on GitHub):** reported as a finding — *"The
-  running workflow differs from the approved one"* — naming the file.
+- **Mismatch (edited, missing, stripped, or forged on GitHub):** reported as a finding (*"The
+  running workflow differs from the approved one"*) naming the file.
 - **Fetch failure or missing GitHub token:** reported as *"not checked"* with the reason.
 - **Other Git platforms (GitLab, Forgejo, Gitea, Azure DevOps, Bitbucket):** the marker, local
   classification, diff approvals, and `opscrew workflows check` work identically; the post-merge
