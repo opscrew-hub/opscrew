@@ -635,7 +635,7 @@ fi`;
  * owner, SHA-256, and line-2 version comment when present (never follows a symlink).
  */
 export const COPY_CONTROL_SNIPPET = `if [ -f "${COPY_CONTROL_SCRIPT}" ] && [ ! -L "${COPY_CONTROL_SCRIPT}" ]; then
-  echo "script $(stat -c '%a %U' "${COPY_CONTROL_SCRIPT}") $(sha256sum "${COPY_CONTROL_SCRIPT}" | cut -d ' ' -f 1)"
+  echo "script $(stat -c '%a %U:%G' "${COPY_CONTROL_SCRIPT}") $(sha256sum "${COPY_CONTROL_SCRIPT}" | cut -d ' ' -f 1)"
   v=$(sed -n '2s/^# opscrew-copy-control version //p' "${COPY_CONTROL_SCRIPT}")
   if [ -n "$v" ]; then echo "version $v"; fi
 fi`;

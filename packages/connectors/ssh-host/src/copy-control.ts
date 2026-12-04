@@ -155,6 +155,7 @@ export const SerialCopyRollbackResultSchema = z.strictObject({
   failedCopy: z.string().nullable(),
   failedExitCode: z.number().int().nonnegative(),
   skippedCopies: z.array(z.string()),
+  reason: z.string().nullable(),
 });
 export type SerialCopyRollbackResult = z.infer<typeof SerialCopyRollbackResultSchema>;
 
@@ -334,7 +335,7 @@ case "$cmd" in
     if ! docker image inspect "$env_image" >/dev/null 2>&1; then
       refuse image-missing 3
     fi
-    APP_IMAGE="$env_image" compose up -d --no-deps app >/dev/null
+    APP_IMAGE="$env_image" compose up -d --no-deps --pull never app >/dev/null
     printf '{"app":"%s","action":"start","image":"%s"}\\n' "$APP" "$env_image"
     ;;
 
@@ -657,7 +658,7 @@ export function buildCopyControlStep(
     scriptFact !== null &&
     scriptFact.sha256 === parsed.data.scriptSha256 &&
     scriptFact.mode === "755" &&
-    scriptFact.owner === "root" &&
+    scriptFact.owner === "root:root" &&
     facts?.copyControl?.version === parsed.data.scriptVersion;
   const inPlace = keyInPlace && scriptInPlace;
 
@@ -856,6 +857,7 @@ fi`,
     );
   }
   const keyLine = copyControlKeyLine(parsed.data.publicKey, parsed.data.app);
+  const keyBlob = parsed.data.publicKey.split(" ")[1] ?? "";
   const scriptParams = {
     USER_NAME: "deploy",
     SCRIPT_DIR: "/usr/local/sbin",
@@ -863,6 +865,7 @@ fi`,
     SCRIPT_B64: Buffer.from(scriptBody, "utf8").toString("base64"),
     SCRIPT_SHA256: parsed.data.scriptSha256,
     KEY_RE: commentRe(copyControlKeyComment(parsed.data.app)),
+    KEY_BLOB: keyBlob,
     LINE: keyLine,
   };
   const helpers = `${APT_FUNCTIONS}
@@ -890,7 +893,7 @@ fi
 key_ok=no
 if getent passwd "$USER_NAME" >/dev/null 2>&1; then
   k=$(keys_file)
-  if [ -f "$k" ] && [ ! -L "$k" ] && [ "$(grep -cE "$KEY_RE" "$k" 2>/dev/null || echo 0)" = 1 ] && grep -qxF -- "$LINE" "$k"; then
+  if [ -f "$k" ] && [ ! -L "$k" ] && [ "$(grep -cE "$KEY_RE" "$k" 2>/dev/null || echo 0)" = 1 ] && grep -qxF -- "$LINE" "$k" && ! (grep -F -- "$KEY_BLOB" "$k" 2>/dev/null | grep -vxF -- "$LINE" >/dev/null 2>&1); then
     key_ok=yes
   fi
 fi
@@ -925,6 +928,9 @@ install -d -m 0700 -o "$USER_NAME" -g "$USER_NAME" "$h/.ssh"
 k="$h/.ssh/authorized_keys"
 if [ -L "$k" ]; then fail "$k is a symbolic link; OpsCrew does not follow it."; fi
 read_others "$k"
+if [ -n "$others" ] && printf '%s\\n' "$others" | grep -F -- "$KEY_BLOB" >/dev/null 2>&1; then
+  fail "The copy-control public key already appears on another line of $k without this app's forced command."
+fi
 {
   if [ -n "$others" ]; then printf '%s\\n' "$others"; fi
   printf '%s\\n' "$LINE"
@@ -942,7 +948,10 @@ actual=$(sha256sum "$SCRIPT_PATH" | cut -d ' ' -f 1)
 k=$(keys_file)
 [ -f "$k" ] && [ ! -L "$k" ] || fail "$k is missing after copy-control install." 5
 [ "$(grep -cE "$KEY_RE" "$k" 2>/dev/null || echo 0)" = 1 ] || fail "Expected exactly one copy-control key line for ${parsed.data.app}." 5
-grep -qxF -- "$LINE" "$k" || fail "The copy-control key line in $k does not match the approved plan." 5`,
+grep -qxF -- "$LINE" "$k" || fail "The copy-control key line in $k does not match the approved plan." 5
+if grep -F -- "$KEY_BLOB" "$k" 2>/dev/null | grep -vxF -- "$LINE" >/dev/null 2>&1; then
+  fail "The copy-control public key appears on a line of $k other than the approved forced command." 5
+fi`,
     ),
     doing: `installing copy-control command and forced key for ${parsed.data.app}`,
     timeoutMs: 60_000,
@@ -1083,6 +1092,7 @@ emit_result() {
   _ok="$1"
   _failed_copy="$2"
   _failed_code="$3"
+  _reason="\${4:-null}"
   _removed_json=$(json_array "$removed_crashing")
   _rolled_json=$(json_array "$rolled_copies")
   _skipped_json=$(json_array "$skipped_copies")
@@ -1091,8 +1101,13 @@ emit_result() {
   else
     _fc="\\"$_failed_copy\\""
   fi
-  _payload=$(printf '{"ok":%s,"app":"%s","digest":"%s","removedCrashing":%s,"rolledCopies":%s,"failedCopy":%s,"failedExitCode":%s,"skippedCopies":%s}' \\
-    "$_ok" "$APP" "$prev_digest" "$_removed_json" "$_rolled_json" "$_fc" "$_failed_code" "$_skipped_json")
+  if [ "$_reason" = "null" ]; then
+    _rj="null"
+  else
+    _rj="\\"$_reason\\""
+  fi
+  _payload=$(printf '{"ok":%s,"app":"%s","digest":"%s","removedCrashing":%s,"rolledCopies":%s,"failedCopy":%s,"failedExitCode":%s,"skippedCopies":%s,"reason":%s}' \\
+    "$_ok" "$APP" "$prev_digest" "$_removed_json" "$_rolled_json" "$_fc" "$_failed_code" "$_skipped_json" "$_rj")
   _tmp="$RESULT_FILE.tmp.$$"
   printf '%s\\n' "$_payload" > "$_tmp"
   mv -f "$_tmp" "$RESULT_FILE"
@@ -1143,37 +1158,74 @@ removed_crashing=""
 rolled_copies=""
 skipped_copies=""
 
-# Step 1 (ADR 0042 D7): remove any crashing copy whose container crossed the threshold from
-# app's front upstreams FIRST so healthy copies keep serving.
+# Step 1 (ADR 0042 D7 & D6): inspect every copy's status; refuse before local rollback if any copy
+# is unreachable (never treat an unreachable copy as healthy), and drain any crashing copy whose
+# container crossed the threshold from app's front upstreams FIRST so healthy copies keep serving.
+crashing_candidates=""
 if [ -n "$copy_names" ]; then
+  status_fail_copy=""
+  status_fail_code=0
   while read -r c_name c_host c_port _extra || [ -n "$c_name" ]; do
     case "$c_name" in "" | \\#*) continue ;; esac
     is_crashing=no
     if [ -n "\${CRASHING_COPIES:-}" ] && in_list "$c_name" "$CRASHING_COPIES"; then
       is_crashing=yes
     else
-      st_out=$(copy_ssh "$c_host" "$c_port" "status" 2>/dev/null) || st_out=""
+      st_rc=0
+      st_out=$(copy_ssh "$c_host" "$c_port" "status" 2>/dev/null) || st_rc=$?
+      if [ "$st_rc" -ne 0 ]; then
+        status_fail_copy="$c_name"
+        status_fail_code="$st_rc"
+        break
+      fi
       rst=$(printf '%s' "$st_out" | sed -n 's/.*"restarts":\\([0-9][0-9]*\\).*/\\1/p' | head -n 1)
-      if [ -n "$rst" ] && [ "$rst" -ge "$THRESHOLD" ]; then
+      if [ -z "$rst" ]; then
+        status_fail_copy="$c_name"
+        status_fail_code=3
+        break
+      fi
+      if [ "$rst" -ge "$THRESHOLD" ]; then
         is_crashing=yes
       fi
     fi
     if [ "$is_crashing" = yes ]; then
-      removed_crashing="\${removed_crashing:+$removed_crashing }$c_name"
+      crashing_candidates="\${crashing_candidates:+$crashing_candidates }$c_name"
     fi
   done < "$COPIES_FILE"
 
-  if [ -n "$removed_crashing" ] && [ -f "$ACTIVE_FILE" ] && [ ! -L "$ACTIVE_FILE" ]; then
+  if [ -n "$status_fail_copy" ]; then
+    skipped_copies="$copy_names"
+    emit_result false "$status_fail_copy" "$status_fail_code" "unreachable"
+    exit 4
+  fi
+
+  if [ -n "$crashing_candidates" ]; then
+    if [ -L "$ACTIVE_FILE" ] || [ ! -f "$ACTIVE_FILE" ]; then
+      skipped_copies="$copy_names"
+      emit_result false "upstreams" 3 "active-copies-missing"
+      exit 4
+    fi
+    bak_active="$ACTIVE_FILE.bak.$$"
     tmp_active="$ACTIVE_FILE.tmp.$$"
+    cp "$ACTIVE_FILE" "$bak_active"
     : > "$tmp_active"
     while IFS= read -r line || [ -n "$line" ]; do
       [ -n "$line" ] || continue
-      if ! in_list "$line" "$removed_crashing"; then
+      if ! in_list "$line" "$crashing_candidates"; then
         printf '%s\\n' "$line" >> "$tmp_active"
       fi
     done < "$ACTIVE_FILE"
     mv -f "$tmp_active" "$ACTIVE_FILE"
-    (cd "$APP_DIR" && sh "$START_SCRIPT" upstreams) >&2
+    up_rc=0
+    (cd "$APP_DIR" && sh "$START_SCRIPT" upstreams) >&2 || up_rc=$?
+    if [ "$up_rc" -ne 0 ]; then
+      mv -f "$bak_active" "$ACTIVE_FILE"
+      skipped_copies="$copy_names"
+      emit_result false "upstreams" "$up_rc" "upstreams-reload-failed"
+      exit 4
+    fi
+    rm -f "$bak_active"
+    removed_crashing="$crashing_candidates"
   fi
 fi
 
@@ -1182,7 +1234,7 @@ local_rc=0
 (cd "$APP_DIR" && OPSCREW_CONTROLLER_ROLLBACK=1 sh "$START_SCRIPT" "$prev_image" rollback) >&2 || local_rc=$?
 if [ "$local_rc" -ne 0 ]; then
   skipped_copies="$copy_names"
-  emit_result false "app" "$local_rc"
+  emit_result false "app" "$local_rc" "local-rollback-failed"
   exit 4
 fi
 
@@ -1208,13 +1260,19 @@ if [ -n "$copy_names" ]; then
   done < "$COPIES_FILE"
 
   if [ -n "$failed_copy" ]; then
-    emit_result false "$failed_copy" "$failed_code"
+    emit_result false "$failed_copy" "$failed_code" "copy-rollback-failed"
     exit 4
   fi
 
   # All copies rolled back cleanly: put any temporarily drained crashing copies back in upstreams.
-  if [ -n "$removed_crashing" ] && [ -f "$ACTIVE_FILE" ] && [ ! -L "$ACTIVE_FILE" ]; then
+  if [ -n "$removed_crashing" ]; then
+    if [ -L "$ACTIVE_FILE" ] || [ ! -f "$ACTIVE_FILE" ]; then
+      emit_result false "upstreams" 3 "active-copies-missing"
+      exit 4
+    fi
+    bak_active="$ACTIVE_FILE.bak.$$"
     tmp_active="$ACTIVE_FILE.tmp.$$"
+    cp "$ACTIVE_FILE" "$bak_active"
     cp "$ACTIVE_FILE" "$tmp_active"
     for c_name in $removed_crashing; do
       if ! grep -qxF -- "$c_name" "$tmp_active" 2>/dev/null; then
@@ -1222,10 +1280,17 @@ if [ -n "$copy_names" ]; then
       fi
     done
     mv -f "$tmp_active" "$ACTIVE_FILE"
-    (cd "$APP_DIR" && sh "$START_SCRIPT" upstreams) >&2
+    restore_rc=0
+    (cd "$APP_DIR" && sh "$START_SCRIPT" upstreams) >&2 || restore_rc=$?
+    if [ "$restore_rc" -ne 0 ]; then
+      mv -f "$bak_active" "$ACTIVE_FILE"
+      emit_result false "upstreams" "$restore_rc" "upstreams-restore-failed"
+      exit 4
+    fi
+    rm -f "$bak_active"
   fi
 fi
 
-emit_result true null 0
+emit_result true null 0 null
 `;
 }

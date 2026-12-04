@@ -1193,9 +1193,10 @@ export class FakeHost implements RemoteExec {
     if (content === undefined) return "";
     const modeSpec = this.fileModes.get(COPY_CONTROL_SCRIPT) ?? "0:0:755";
     const parts = modeSpec.split(":");
+    const uid = parts[0] === "0" ? "root" : (parts[0] ?? "root");
+    const gid = parts[1] === "0" ? "root" : (parts[1] ?? "root");
     const mode = parts[2] ?? "755";
-    const owner = parts[0] === "0" ? "root" : (parts[0] ?? "root");
-    const lines = [`script ${mode} ${owner} ${sha256(content)}`];
+    const lines = [`script ${mode} ${uid}:${gid} ${sha256(content)}`];
     const line2 = content.split("\n")[1] ?? "";
     const match = /^# opscrew-copy-control version (\d+)$/.exec(line2);
     if (match?.[1] !== undefined) lines.push(`version ${match[1]}`);
@@ -1998,10 +1999,17 @@ export class FakeHost implements RemoteExec {
         const deploy = this.users.get("deploy");
         const comment = new RegExp((p.KEY_RE ?? "").replace("[[:space:]]", "\\s"));
         const ours = (key: string) => comment.test(key);
+        const blob = p.KEY_BLOB ?? "";
+        const line = p.LINE ?? "";
+        const extraBlob =
+          deploy !== undefined &&
+          blob !== "" &&
+          deploy.keys.some((key) => key !== line && key.includes(blob));
         const keyOk =
           deploy !== undefined &&
           deploy.keys.filter(ours).length === 1 &&
-          deploy.keys.includes(p.LINE ?? "");
+          deploy.keys.includes(line) &&
+          !extraBlob;
         const ok = scriptOk && keyOk;
         return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
       }
@@ -2012,10 +2020,17 @@ export class FakeHost implements RemoteExec {
         if (sha256(decoded) !== p.SCRIPT_SHA256) {
           return fail("Decoded copy-control script SHA-256 did not match approved hash.");
         }
+        const comment = new RegExp((p.KEY_RE ?? "").replace("[[:space:]]", "\\s"));
+        const others = deploy.keys.filter((key) => !comment.test(key));
+        const blob = p.KEY_BLOB ?? "";
+        if (blob !== "" && others.some((key) => key.includes(blob))) {
+          return fail(
+            "The copy-control public key already appears on another line of authorized_keys without this app's forced command.",
+          );
+        }
         this.files.set(p.SCRIPT_PATH ?? COPY_CONTROL_SCRIPT, decoded);
         this.fileModes.set(p.SCRIPT_PATH ?? COPY_CONTROL_SCRIPT, "0:0:755");
-        const comment = new RegExp((p.KEY_RE ?? "").replace("[[:space:]]", "\\s"));
-        deploy.keys = [...deploy.keys.filter((key) => !comment.test(key)), p.LINE ?? ""];
+        deploy.keys = [...others, p.LINE ?? ""];
         return result();
       }
       case "copy-control.remove.check":
