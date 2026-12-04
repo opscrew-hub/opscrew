@@ -20,7 +20,7 @@ Set your Azure subscription and either a short-lived access token or service pri
 - `AZURE_ACCESS_TOKEN` (from `az account get-access-token --query accessToken -o tsv`), **or**
 - `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`
 
-Deployments from GitHub Actions never use static Azure secrets — OpsCrew configures **keyless GitHub OIDC** (`azure/login@v2` with a User-Assigned Managed Identity and `azurerm_federated_identity_credential` pinned to `repo:<owner>/<repo>:environment:<env>`).
+Deployments from GitHub Actions never use static Azure secrets: OpsCrew configures **keyless GitHub OIDC** (`azure/login` pinned at `v3.1.0` with a User-Assigned Managed Identity and `azurerm_federated_identity_credential` pinned to `repo:<owner>/<repo>:environment:<env>`).
 
 ## 3. Architecture presets
 
