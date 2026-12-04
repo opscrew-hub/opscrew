@@ -104,17 +104,27 @@ describe("Cloudflare Access shared desired plan (055)", () => {
     });
   });
 
-  it("includes security.cloudflareAccess hostnames in Cloudflare move marks (kind: app) and round-trips", () => {
+  it("includes security.cloudflareAccess hostnames in Cloudflare move marks (kind: app and app-health) and round-trips", () => {
     const plan = workersPlan(["alice@example.com"]);
     const hostnames = accessHostnames(plan, "example.com");
-    expect(hostnames).toEqual([{ hostname: "staging.example.com", kind: "app" }]);
+    expect(hostnames).toEqual([
+      { hostname: "staging.example.com", kind: "app" },
+      { hostname: "staging.example.com/health", kind: "app-health" },
+    ]);
 
     const mark = {
       app: "docs",
       envs: ["staging"],
       hosts: ["staging.example.com"],
       sites: [{ worker: "docs-staging", domains: ["staging.example.com"] }],
-      access: [{ hostname: "staging.example.com", kind: "app" as const, environment: "staging" }],
+      access: [
+        { hostname: "staging.example.com", kind: "app" as const, environment: "staging" },
+        {
+          hostname: "staging.example.com/health",
+          kind: "app-health" as const,
+          environment: "staging",
+        },
+      ],
     };
     const contents = markContents(mark);
     const parsed = parseMarks(
