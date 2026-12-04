@@ -187,6 +187,13 @@ export function renderDriftReport(
   const rules = report.cloudflareRules ?? [];
   const site = report.site ?? [];
   const hosting = report.hosting ?? [];
+  const workflowFindings = report.workflows?.findings ?? [];
+  const workflowNote =
+    report.workflows?.status === "not-checked"
+      ? `Running workflows: not checked (${report.workflows.reason ?? "unavailable"}).`
+      : report.workflows?.status === "pending"
+        ? `Note: Running workflows pending on ${report.workflows.branch ?? "the deploy branch"} (${report.workflows.reason ?? "merge OpsCrew's pull request, or pull"}).`
+        : undefined;
   const edited = new Set(report.files.edited ?? []);
   const files = [
     ...report.files.changed.map((path) => ({
@@ -206,6 +213,7 @@ export function renderDriftReport(
     rules.length === 0 &&
     site.length === 0 &&
     hosting.length === 0 &&
+    workflowFindings.length === 0 &&
     report.uncommittedPlan === undefined
   ) {
     lines.push(
@@ -222,6 +230,7 @@ export function renderDriftReport(
                 : ownServer
                   ? "The deployment matches the plan: your server is set up as OpsCrew left it, and the Cloudflare resources, the state, the infrastructure code and the generated files all agree."
                   : "The deployment matches the plan: the live infrastructure, the state, the infrastructure code and the generated files all agree.",
+      ...(workflowNote !== undefined ? [workflowNote] : []),
       ...notes,
     );
     return lines.join("\n");
@@ -343,6 +352,18 @@ export function renderDriftReport(
         : `OpsCrew regenerates these files: ${provision} updates changed files and adds missing files after approval. To keep an edit, make the same change in ${file} instead.`,
       "",
     );
+  }
+
+  if (workflowFindings.length > 0) {
+    lines.push(
+      `Running workflows on GitHub that differ from the approved copy (${workflowFindings.length}):`,
+    );
+    for (const item of workflowFindings) {
+      lines.push(`  ~ ${item.path}: ${item.title}`, `      ${item.detail}`);
+    }
+    lines.push("");
+  } else if (workflowNote !== undefined) {
+    lines.push(workflowNote, "");
   }
 
   if (notes.length > 0) lines.push(...notes, "");

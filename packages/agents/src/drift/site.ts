@@ -26,6 +26,7 @@ import { verifyHosts } from "../verify/checks";
 import { cloudflareRulesDrift } from "./cloudflare-rules";
 import { compareInfrastructure, driftEngine, finishDriftReport, inspectState } from "./infra";
 import type { DriftOptions, DriftReport, SiteDifference } from "./types";
+import { workflowDrift } from "./workflow";
 
 /**
  * Terraform creates the Worker's shell once and never updates it (`ignore_changes = all`): each
@@ -154,6 +155,7 @@ async function workersDrift(
     hostnames: verifyHosts(plan),
     flag,
   });
+  const workflows = await workflowDrift(deps, plan, services, flag);
   return finishDriftReport(deps, plan, {
     drift: withoutWorkerUpdates(compared.drift),
     pending: compared.pending,
@@ -161,6 +163,7 @@ async function workersDrift(
     foreignDnsRecords: [],
     site,
     ...(cloudflareRules !== undefined ? { cloudflareRules } : {}),
+    ...(workflows !== undefined ? { workflows } : {}),
     engine: engine.info,
     provider: "cloudflare-workers",
     notes: compared.notes,
@@ -214,12 +217,14 @@ async function pagesDrift(
     flag,
   });
   if (pages.note !== undefined) notes.push(pages.note);
+  const workflows = await workflowDrift(deps, plan, { github }, flag, { owner, repo });
   return finishDriftReport(deps, plan, {
     drift,
     pending,
     files: { changed: [], created: [] },
     foreignDnsRecords: [],
     site: pages.differences,
+    ...(workflows !== undefined ? { workflows } : {}),
     engine: engine.info,
     provider: "github-pages",
     notes,

@@ -29,6 +29,7 @@ import {
   createProject,
   createTestPhaseDeps,
   FakeFirewalls,
+  FakeGitHub,
   FakeProviderBackups,
   fakeCloudflare,
   fakeWantedFirewall,
@@ -273,6 +274,10 @@ async function setup(options: SetupOptions = {}) {
     }),
   );
   await writeRenderedFiles(project.root, files, { version: deps.version });
+  const writtenFiles = new Map<string, string>();
+  for (const file of files) {
+    writtenFiles.set(file.path, await readFile(join(project.root, file.path), "utf8"));
+  }
   const statePath = join(deps.paths.files.tfstateDir, "prod.tfstate");
   const content = stateContent(options.state ?? "encrypted");
   if (content !== undefined) {
@@ -281,9 +286,13 @@ async function setup(options: SetupOptions = {}) {
   }
 
   const engine = options.engine ?? new DriftEngine();
+  const defaultGithub = Object.assign(new FakeGitHub(), {
+    fileText: async (_owner: string, _repo: string, path: string) => writtenFiles.get(path),
+  });
   const services: ProvisionServices = {
     engine: async () => engine,
     provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+    github: defaultGithub,
     ...options.services,
   };
   return { ...project, deps, engine, handler, services, statePath, passphrase };

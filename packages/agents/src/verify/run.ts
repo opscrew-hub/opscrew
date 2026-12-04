@@ -81,6 +81,7 @@ import {
 import { verifyPreviews } from "./previews";
 import { verifySite } from "./serverless";
 import { serverChecks } from "./servers";
+import { checkWorkflowMatches } from "./workflow";
 
 /** Network functions for `opscrew verify`; each defaults to a Node built-in adapter. */
 export interface RunVerifyOptions {
@@ -169,7 +170,12 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   const plan = await readArtifact("plan", paths.files.plan);
   if (plan.target.provider === "localhost") return verifyLocalhost(deps, plan, options.localhost);
   if (plan.target.provider === "hosting") {
-    return verifyHosting(deps, plan, options.fetch !== undefined ? { fetch: options.fetch } : {});
+    const result = await verifyHosting(
+      deps,
+      plan,
+      options.fetch !== undefined ? { fetch: options.fetch } : {},
+    );
+    return withWorkflowCheck(deps, plan, options, result);
   }
   if (plan.target.provider === "aws") {
     const awsVerify = await runAwsVerify(deps, {
@@ -182,12 +188,12 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     const url =
       options.url ??
       (plan.dns.domain === undefined ? `aws://${plan.app.name}` : `https://${plan.dns.domain}`);
-    return {
+    return withWorkflowCheck(deps, plan, options, {
       checks,
       passed: awsVerify.ok,
       url,
       plan,
-    };
+    });
   }
   if (plan.target.provider === "azure") {
     const azureVerify = await runAzureVerify(deps, {
@@ -200,12 +206,12 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     const url =
       options.url ??
       (plan.dns.domain === undefined ? `azure://${plan.app.name}` : `https://${plan.dns.domain}`);
-    return {
+    return withWorkflowCheck(deps, plan, options, {
       checks,
       passed: azureVerify.ok,
       url,
       plan,
-    };
+    });
   }
   if (plan.target.provider === "gcp") {
     const gcpVerify = await runGcpVerify(deps, {
@@ -218,12 +224,12 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     const url =
       options.url ??
       (plan.dns.domain === undefined ? `gcp://${plan.app.name}` : `https://${plan.dns.domain}`);
-    return {
+    return withWorkflowCheck(deps, plan, options, {
       checks,
       passed: gcpVerify.ok,
       url,
       plan,
-    };
+    });
   }
   const portainer = plan.target.provider === "portainer";
   const ownProxy = plan.target.provider === "portainer" && plan.target.web.mode === "proxy";
@@ -400,6 +406,14 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       flag,
     })),
   );
+  // Generated workflow integrity (feature 061, FR-6105): compare what runs on GitHub with the marker.
+  const workflowCheck = await checkWorkflowMatches({
+    root: paths.root,
+    plan,
+    github,
+    flag,
+  });
+  if (workflowCheck !== undefined) checked.push(workflowCheck);
   // The route reads as "your route"; addresses a public resolver gave (and other registered
   // names) are masked.
   const checks = checked.map((check) =>
@@ -485,6 +499,32 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   }
   await deps.state.markPhase("verify", passed ? "ok" : "failed", say(summary));
   return { checks, passed, url, runbookPath, plan: current };
+}
+
+/** Appends the running-workflow integrity check (FR-6105) to early-return verify results. */
+async function withWorkflowCheck(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: RunVerifyOptions,
+  result: VerifyResult,
+): Promise<VerifyResult> {
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const github = await githubContext(deps, options.fetch ?? deps.fetch);
+  const workflowCheck = await checkWorkflowMatches({
+    root: deps.paths.root,
+    plan,
+    github,
+    flag,
+  });
+  if (workflowCheck === undefined) return result;
+  const redact = (text: string) => deps.redactor.redact(text);
+  const redacted = editCheckText(workflowCheck, redact);
+  reportChecks(deps.reporter, [redacted], redact);
+  return {
+    ...result,
+    checks: [...result.checks, redacted],
+    passed: result.passed && redacted.status !== "fail",
+  };
 }
 
 /** The SSH port the runbook names for a server the user owns (never its address, FR-902). */

@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { readStrict } from "../rotate/values-pending";
 import { planFile } from "../runners/words";
+import { workflowDigestAt } from "../shared";
 import { requestApproval } from "../shared/approvals";
 import { deployPauseOf, setDeployPause, waitForDeploys } from "../shared/deploy-pause";
 import { requireGitRepo } from "../shared/github";
@@ -19,11 +20,7 @@ import { RebuildFactsSchema } from "./postgres-rebuild-host";
 import { generationRecord } from "./postgres-rebuild-layout";
 import { postgresRelease } from "./postgres-rebuild-release";
 import { Window } from "./postgres-rebuild-window";
-import {
-  prepareWorkflow,
-  workflowDigestAt,
-  writeWorkflowChanges,
-} from "./postgres-rebuild-workflow";
+import { prepareWorkflow, writeWorkflowChanges } from "./postgres-rebuild-workflow";
 import type { ProvisionServices } from "./types";
 
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
