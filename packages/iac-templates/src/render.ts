@@ -1,4 +1,4 @@
-import { type DeployPlan, isServerlessTarget } from "@opscrew/plan-schema";
+import { type DeployPlan, isServerlessTarget, webProcessOf } from "@opscrew/plan-schema";
 import { renderInfra } from "./infra";
 import { renderPortainerDeployment } from "./portainer-target";
 import { type RuntimeContext, renderCompose, renderEdgeSite, renderRuntimeFiles } from "./runtime";
@@ -38,7 +38,7 @@ export function renderDeployment(plan: DeployPlan, ctx: RuntimeContext): Rendere
       loadBalancerStage: ctx.loadBalancerStage,
     }),
     ...renderRuntimeFiles(plan, ctx),
-    ...renderEdgeSite(plan, ctx),
+    ...(webProcessOf(plan) !== undefined ? renderEdgeSite(plan, ctx) : []),
     // The workflow and the files of its deploy steps too long for a `run:` (issue #96).
     ...renderWorkflowFiles(plan, ctx),
   ];
