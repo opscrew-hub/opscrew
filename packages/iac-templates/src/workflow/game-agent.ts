@@ -1,0 +1,81 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
+import { type DeployPlan, gameServerAgentOf } from "@opscrew/plan-schema";
+import {
+  GAME_AGENT_AUDIT_LOG_FILE,
+  GAME_AGENT_BOUNDS_FILE,
+  GAME_AGENT_ENV_FILE,
+  GAME_AGENT_PROXY_SERVICE,
+  GAME_AGENT_SERVICE,
+} from "../runtime/game-agent";
+import { printfFormat, secret } from "./shared";
+
+/** Per-environment bearer token secret for the game-server action agent (ADR 0043 D2). */
+export const GAME_AGENT_TOKEN_SECRET = "OPSCREW_GAME_AGENT_TOKEN";
+
+/** Repository variable holding the outbound WebSocket URL (`wss://...`) for the game agent. */
+export const GAME_AGENT_URL_VARIABLE = "OPSCREW_GAME_AGENT_URL";
+
+/** Upload step `env:` lines delivering the game-server agent URL and per-environment token. */
+export function gameAgentUploadEnv(plan: DeployPlan): string[] {
+  if (gameServerAgentOf(plan) === undefined) return [];
+  return [
+    `    ${GAME_AGENT_URL_VARIABLE}: \${{ vars.${GAME_AGENT_URL_VARIABLE} }}`,
+    `    ${GAME_AGENT_TOKEN_SECRET}: ${secret(plan, GAME_AGENT_TOKEN_SECRET)}`,
+  ];
+}
+
+/**
+ * Upload step lines run as the `deploy` user on the app's server before `docker compose up`:
+ * - writes `game-agent.env` via stdin with `umask 077` (never in command args or logs);
+ * - records `OPSCREW_DEPLOY_UID` / `OPSCREW_DEPLOY_GID` in `.env` (idempotently, preserving other keys);
+ * - pre-creates `<dataDir>`, `<dataDir>/<worldDir>` (when set), `<dataDir>/<backupLimits.dir>`
+ *   (when set), and the `game-agent.audit.jsonl` file (`chmod 0640`) so Docker never creates
+ *   root-owned directories in their place.
+ */
+export function gameAgentUploadLines(
+  plan: DeployPlan,
+  dir: string,
+  on: (command: string) => string,
+): string[] {
+  const agent = gameServerAgentOf(plan);
+  if (agent === undefined) return [];
+  const ids =
+    '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
+  const dirs = [
+    agent.dataDir,
+    ...(agent.worldDir !== undefined ? [`${agent.dataDir}/${agent.worldDir}`] : []),
+    ...(agent.backupLimits !== undefined ? [`${agent.dataDir}/${agent.backupLimits.dir}`] : []),
+  ];
+  const prepare = `mkdir -p ${dirs.join(" ")} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
+  return [
+    `    printf '${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n' "\${${GAME_AGENT_URL_VARIABLE}:-}" "\${${GAME_AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${GAME_AGENT_ENV_FILE}`)}`,
+    `    ${on(`cd ${dir} && ${ids} && ${prepare}`)}`,
+  ];
+}
+
+const GAME_AGENT_RECREATE = `docker compose up -d --no-deps --force-recreate ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE}`;
+
+/** Recreates the game-server action agent and its scoped proxy after a deploy switch. */
+export function gameAgentRestart(folder: string): string[] {
+  return [
+    `if ! ${GAME_AGENT_RECREATE}; then`,
+    `  printf ${printfFormat(`::warning::The new version serves, but the game-server action agent did not start again (the reason is above). Check docker compose logs ${GAME_AGENT_SERVICE} in %s on the server.`)} ${folder}`,
+    "fi",
+  ];
+}
+
+/**
+ * Cleanly stops and removes the game-server action agent, its scoped proxy, `game-agent.env`,
+ * `game-agent.bounds.json`, and `game-agent/` when `gameServer.agent.enabled` is turned off
+ * (ADR 0043 D1). Keeps `game-agent.audit.jsonl` and game data intact; safe no-op when absent.
+ */
+export function gameAgentRemoval(project: string): string[] {
+  return [
+    `for service in ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE}; do`,
+    `  ids="$(docker ps -aq --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=$service)"`,
+    '  if [ -n "$ids" ]; then docker rm -f $ids > /dev/null; fi',
+    "done",
+    `rm -f ${GAME_AGENT_ENV_FILE} ${GAME_AGENT_BOUNDS_FILE}`,
+    "rm -rf game-agent",
+  ];
+}

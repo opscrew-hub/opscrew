@@ -3565,6 +3565,15 @@
             "enabled": {
               "type": "boolean"
             },
+            "dataDir": {
+              "default": "game-data",
+              "type": "string",
+              "minLength": 1
+            },
+            "worldDir": {
+              "type": "string",
+              "minLength": 1
+            },
             "allowedActions": {
               "minItems": 1,
               "type": "array",

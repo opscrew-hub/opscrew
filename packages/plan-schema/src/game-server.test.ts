@@ -1,15 +1,18 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: testing Docker Compose interpolation payload rejection.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
 import {
   DECLARED_BY_DESIGN,
   DEFAULT_GAME_BACKUP_MAX_COUNT,
+  DEFAULT_GAME_DATA_DIR,
   DEFAULT_GAME_MIN_FREE_DISK_MB,
   DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS,
   DeclaredAppSchema,
   DeployPlanSchema,
   GAME_SERVER_ACTIONS,
   GameServerAgentSchema,
+  gamePathsOverlap,
   gameServerAgentOf,
   isSecretGameConfigKey,
   readArtifact,
@@ -23,6 +26,7 @@ async function basePlan() {
 
 const VALID_FULL_AGENT = {
   enabled: true,
+  worldDir: "world",
   allowedActions: [...GAME_SERVER_ACTIONS],
   writableConfigs: [
     {
@@ -31,7 +35,7 @@ const VALID_FULL_AGENT = {
     },
     {
       path: "config/gameplay.toml",
-      allowedKeys: ["gamemode", "level_name", "compass-enabled"],
+      allowedKeys: ["gamemode", "level_name", "tick-rate"],
     },
   ],
   updateLimits: {
@@ -43,9 +47,11 @@ const VALID_FULL_AGENT = {
 };
 
 describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
-  it("applies documented defaults for updateLimits and backupLimits", () => {
+  it("applies documented defaults for dataDir, updateLimits, and backupLimits", () => {
     const parsed = GameServerAgentSchema.parse(VALID_FULL_AGENT);
     expect(parsed.enabled).toBe(true);
+    expect(parsed.dataDir).toBe(DEFAULT_GAME_DATA_DIR);
+    expect(parsed.worldDir).toBe("world");
     expect(parsed.allowedActions).toEqual([...GAME_SERVER_ACTIONS]);
     expect(parsed.updateLimits).toEqual({
       requireBackupFirst: true,
@@ -59,11 +65,13 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     });
   });
 
-  it("accepts minimal lifecycle-only agent without writableConfigs, updateLimits, or backupLimits", () => {
+  it("accepts minimal lifecycle-only agent without worldDir, writableConfigs, updateLimits, or backupLimits", () => {
     const parsed = GameServerAgentSchema.parse({
       enabled: true,
       allowedActions: ["start", "stop", "restart", "status", "console-stream", "console-command"],
     });
+    expect(parsed.dataDir).toBe(DEFAULT_GAME_DATA_DIR);
+    expect(parsed.worldDir).toBeUndefined();
     expect(parsed.writableConfigs).toBeUndefined();
     expect(parsed.updateLimits).toBeUndefined();
     expect(parsed.backupLimits).toBeUndefined();
@@ -165,13 +173,23 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
       allowedActions: ["config-edit"],
       writableConfigs: [
         { path: "server.properties", allowedKeys: ["motd"] },
-        { path: "./server.properties", allowedKeys: ["difficulty"] },
+        { path: "server.properties", allowedKeys: ["difficulty"] },
       ],
     });
     expect(dupPaths.success).toBe(false);
   });
 
   it.each([
+    // Compose $ interpolation & short-volume syntax exploits (review-177 #1)
+    "${U:-..}/${U:-.env}",
+    "${APP_DIR}/server.properties",
+    "$HOME/server.properties",
+    "config:ro",
+    "config,type=bind",
+    "config with spaces/server.properties",
+    "config//server.properties",
+    "config/",
+    // Absolute, drive letters, backslashes, traversal, dot segments
     "/etc/passwd",
     "/srv/apps/game/server.properties",
     "C:/game/server.properties",
@@ -181,6 +199,8 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "config/../../.env",
     ".",
     "./",
+    "./server.properties",
+    // Env, certs, keys, SSH, git, netrc, opscrew, secrets at any segment
     ".env",
     "sub/.env",
     ".env.local",
@@ -189,36 +209,74 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "config/game.env",
     "tls/server.pem",
     "private.key",
+    "keystore.p12",
+    "cert.pfx",
+    "truststore.jks",
     "secrets.yaml",
     "config/secrets.json",
+    "secrets/db.toml",
+    "config/secrets/override.toml",
     "opscrew/plan.yaml",
-    "./opscrew/plan.yaml",
     "OPSCREW/declared.yaml",
     ".ssh/authorized_keys",
-  ])("refuses forbidden writable config path %j", (badPath) => {
+    "keys/authorized_keys",
+    "id_rsa",
+    "keys/id_rsa.pub",
+    "id_ed25519",
+    "keys/id_ed25519",
+    ".netrc",
+    "sub/.netrc",
+    ".git/config",
+    "repo/.git/HEAD",
+  ])("refuses forbidden relative path %j", (badPath) => {
     const parsed = GameServerAgentSchema.safeParse({
       enabled: true,
       allowedActions: ["config-edit"],
       writableConfigs: [{ path: badPath, allowedKeys: ["motd"] }],
     });
     expect(parsed.success, badPath).toBe(false);
+
+    const badDataDir = GameServerAgentSchema.safeParse({
+      enabled: true,
+      dataDir: badPath,
+      allowedActions: ["status"],
+    });
+    expect(badDataDir.success, `dataDir: ${badPath}`).toBe(false);
   });
 
   it.each([
     "PASSWORD",
     "PASS",
+    "PW",
+    "PWD",
     "SECRET",
     "TOKEN",
     "KEY",
     "AUTH",
     "CREDENTIAL",
     "PRIVATE",
+    "SALT",
+    "WEBHOOK",
+    "DSN",
+    "COOKIE",
+    "SESSION",
+    "CERT",
     "RCON_PASSWORD",
     "ADMIN_PASSWORD",
     "API_KEY",
     "rcon.password",
     "rconPassword",
     "admin-pass",
+    "serverpass",
+    "joinpass",
+    "serverpw",
+    "admin_pw",
+    "discord_webhook",
+    "sentry_dsn",
+    "session_id",
+    "auth_cookie",
+    "tls_cert",
+    "hash_salt",
     "server_secret",
     "bearerToken",
     "ssh-key",
@@ -246,7 +304,9 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "level-name",
     "gamemode",
     "online-mode",
-    "compass-enabled",
+    "spawn-protection",
+    "white-list",
+    "tick-rate",
   ])("allows safe non-secret config key %j", (goodKey) => {
     expect(isSecretGameConfigKey(goodKey), goodKey).toBe(false);
     const parsed = GameServerAgentSchema.safeParse({
@@ -257,12 +317,38 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     expect(parsed.success, goodKey).toBe(true);
   });
 
-  it("enforces updateLimits and backupLimits requirements and numeric boundaries", () => {
-    // game-update requires both updateLimits and backupLimits
+  it("enforces worldDir, updateLimits, backupLimits, numeric boundaries, and non-overlap rules", () => {
+    // game-update requires updateLimits, backupLimits, and worldDir
     expect(
       GameServerAgentSchema.safeParse({
         enabled: true,
         allowedActions: ["game-update"],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      GameServerAgentSchema.safeParse({
+        enabled: true,
+        allowedActions: ["game-update"],
+        updateLimits: { requireBackupFirst: true },
+        backupLimits: { dir: "backups" },
+      }).success,
+    ).toBe(false);
+
+    // world-backup requires worldDir and backupLimits
+    expect(
+      GameServerAgentSchema.safeParse({
+        enabled: true,
+        allowedActions: ["world-backup"],
+        backupLimits: { dir: "backups" },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      GameServerAgentSchema.safeParse({
+        enabled: true,
+        allowedActions: ["world-backup"],
+        worldDir: "world",
       }).success,
     ).toBe(false);
 
@@ -270,53 +356,70 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     expect(
       GameServerAgentSchema.safeParse({
         enabled: true,
+        worldDir: "world",
         allowedActions: ["game-update"],
         updateLimits: { requireBackupFirst: false },
         backupLimits: { dir: "backups" },
       }).success,
     ).toBe(false);
 
-    // missing backupLimits with game-update
-    expect(
-      GameServerAgentSchema.safeParse({
+    // backupLimits.dir MUST NOT overlap worldDir (equal, ancestor, descendant)
+    for (const [worldDir, backupDir] of [
+      ["world", "world"],
+      ["world", "world/backups"],
+      ["saves/world", "saves"],
+    ] as const) {
+      expect(gamePathsOverlap(worldDir, backupDir)).toBe(true);
+      const overlap = GameServerAgentSchema.safeParse({
         enabled: true,
-        allowedActions: ["game-update"],
-        updateLimits: { requireBackupFirst: true },
-      }).success,
-    ).toBe(false);
-
-    // missing backupLimits with world-backup
-    expect(
-      GameServerAgentSchema.safeParse({
-        enabled: true,
+        worldDir,
         allowedActions: ["world-backup"],
-      }).success,
-    ).toBe(false);
+        backupLimits: { dir: backupDir },
+      });
+      expect(overlap.success, `${worldDir} vs ${backupDir}`).toBe(false);
+      expect(overlap.error?.issues[0]?.path).toEqual(["backupLimits", "dir"]);
+    }
 
-    // minIntervalSeconds < 60
+    // backupLimits.dir MUST NOT overlap any writableConfigs path (equal, ancestor, descendant)
+    for (const [cfgPath, backupDir] of [
+      ["config/server.properties", "config"],
+      ["config/server.properties", "config/server.properties"],
+      ["config", "config/backups"],
+    ] as const) {
+      const overlap = GameServerAgentSchema.safeParse({
+        enabled: true,
+        worldDir: "world",
+        allowedActions: ["config-edit", "world-backup"],
+        writableConfigs: [{ path: cfgPath, allowedKeys: ["motd"] }],
+        backupLimits: { dir: backupDir },
+      });
+      expect(overlap.success, `${cfgPath} vs ${backupDir}`).toBe(false);
+      expect(overlap.error?.issues[0]?.path).toEqual(["backupLimits", "dir"]);
+    }
+
+    // numeric bounds
     expect(
       GameServerAgentSchema.safeParse({
         enabled: true,
+        worldDir: "world",
         allowedActions: ["game-update"],
         updateLimits: { requireBackupFirst: true, minIntervalSeconds: 59 },
         backupLimits: { dir: "backups" },
       }).success,
     ).toBe(false);
-
-    // updateLimits.minFreeDiskMb < 100
     expect(
       GameServerAgentSchema.safeParse({
         enabled: true,
+        worldDir: "world",
         allowedActions: ["game-update"],
         updateLimits: { requireBackupFirst: true, minFreeDiskMb: 99 },
         backupLimits: { dir: "backups" },
       }).success,
     ).toBe(false);
-
-    // backupLimits boundaries: maxCount < 1, maxCount > 100, minFreeDiskMb < 100, unsafe dir
     expect(
       GameServerAgentSchema.safeParse({
         enabled: true,
+        worldDir: "world",
         allowedActions: ["world-backup"],
         backupLimits: { dir: "backups", maxCount: 0 },
       }).success,
@@ -324,6 +427,7 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     expect(
       GameServerAgentSchema.safeParse({
         enabled: true,
+        worldDir: "world",
         allowedActions: ["world-backup"],
         backupLimits: { dir: "backups", maxCount: 101 },
       }).success,
@@ -331,22 +435,9 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     expect(
       GameServerAgentSchema.safeParse({
         enabled: true,
+        worldDir: "world",
         allowedActions: ["world-backup"],
         backupLimits: { dir: "backups", minFreeDiskMb: 50 },
-      }).success,
-    ).toBe(false);
-    expect(
-      GameServerAgentSchema.safeParse({
-        enabled: true,
-        allowedActions: ["world-backup"],
-        backupLimits: { dir: "/var/backups" },
-      }).success,
-    ).toBe(false);
-    expect(
-      GameServerAgentSchema.safeParse({
-        enabled: true,
-        allowedActions: ["world-backup"],
-        backupLimits: { dir: "../backups" },
       }).success,
     ).toBe(false);
 
@@ -354,6 +445,7 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     expect(
       GameServerAgentSchema.safeParse({
         enabled: true,
+        worldDir: "world",
         allowedActions: ["game-update", "world-backup"],
         updateLimits: { requireBackupFirst: true, minIntervalSeconds: 60, minFreeDiskMb: 100 },
         backupLimits: { dir: "backups", maxCount: 100, minFreeDiskMb: 100 },
@@ -361,7 +453,7 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     ).toBe(true);
   });
 
-  it("refuses gameServer.agent on unsupported targets and preview environments", async () => {
+  it("refuses enabled gameServer.agent on unsupported targets and previews, while allowing enabled: false", async () => {
     const base = await basePlan();
 
     const unsupportedTargets = [
@@ -549,17 +641,31 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     ];
 
     for (const { label, plan } of unsupportedTargets) {
-      // Confirm the target plan itself is valid without gameServer.agent.
       const baseline = DeployPlanSchema.safeParse(plan);
       expect(baseline.error?.issues ?? [], `${label} baseline`).toEqual([]);
-      const result = DeployPlanSchema.safeParse({
+
+      // Disabled agent is allowed on any target (nothing is installed).
+      const disabled = DeployPlanSchema.safeParse({
+        ...plan,
+        gameServer: { agent: { ...VALID_FULL_AGENT, enabled: false } },
+      });
+      expect(disabled.error?.issues ?? [], `${label} disabled`).toEqual([]);
+
+      // Enabled agent is refused on non-server targets.
+      const enabled = DeployPlanSchema.safeParse({
         ...plan,
         gameServer: { agent: VALID_FULL_AGENT },
       });
-      expect(result.success, label).toBe(false);
-      const issue = result.error?.issues.find((i) => i.path.join(".") === "gameServer.agent");
+      expect(enabled.success, label).toBe(false);
+      const issue = enabled.error?.issues.find((i) => i.path.join(".") === "gameServer.agent");
       expect(issue?.message, label).toMatch(/cloud server.*own Linux server/i);
     }
+
+    const previewDisabled = DeployPlanSchema.safeParse({
+      ...previewPlanOf(base),
+      gameServer: { agent: { ...VALID_FULL_AGENT, enabled: false } },
+    });
+    expect(previewDisabled.error?.issues ?? []).toEqual([]);
 
     const preview = DeployPlanSchema.safeParse({
       ...previewPlanOf(base),

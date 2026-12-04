@@ -55,6 +55,7 @@ import {
 } from "./cloudflare-workers";
 import { edgeCheckStep } from "./edge-check";
 import { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
+import { gameAgentUploadEnv, gameAgentUploadLines } from "./game-agent";
 import { renderGithubPagesWorkflow } from "./github-pages";
 import { renderGitLabPipeline } from "./gitlab";
 import { afterDeployJobs, deployJob, jobsBeforeDeploy } from "./jobs";
@@ -1293,6 +1294,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
     ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH) : []),
+    ...gameAgentUploadLines(plan, dir, OVER_SSH),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), dir, OVER_SSH).map(
       (line) => `    ${line}`,
     ),
@@ -1945,6 +1947,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
     ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE) : []),
+    ...gameAgentUploadLines(plan, '"$dir"', HERE),
     ...maskFileWrite(plan, APP_SERVER, appEnvFiles(plan), '"$dir"', HERE).map(
       (line) => `    ${line}`,
     ),
@@ -2214,6 +2217,7 @@ function renderVpsFiles(
         ? [`    ${DEPLOY_SECRETS.originTls}: ${secret(plan, DEPLOY_SECRETS.originTls)}`]
         : []),
       ...(ctx.serverAgent === "on" ? agentUploadEnv(plan) : []),
+      ...gameAgentUploadEnv(plan),
       ...(edgeFiles.originToken === true
         ? [`    ${DEPLOY_SECRETS.edgeOriginToken}: ${secret(plan, DEPLOY_SECRETS.edgeOriginToken)}`]
         : []),

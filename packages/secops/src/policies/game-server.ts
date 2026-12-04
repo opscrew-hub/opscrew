@@ -2,6 +2,7 @@ import type { PolicyResult, Severity } from "@opscrew/contracts";
 import {
   type DeployPlan,
   GAME_SERVER_ACTIONS,
+  gamePathsOverlap,
   gameServerPathIssue,
   isSecretGameConfigKey,
   onOneServer,
@@ -113,8 +114,27 @@ export function evaluateGameServerPolicies(
     ),
   );
 
-  // 3. Writable config paths (and backup dir) must be safe relative paths, never env/key/secrets/opscrew
+  // 3. All relative paths (dataDir, worldDir, writableConfigs[].path, backupLimits.dir) must be
+  //    strictly safe relative paths with no $, :, traversal, or sensitive targets, and
+  //    backupLimits.dir must not overlap worldDir or any writableConfigs path (D3 & D6).
   const pathViolations: string[] = [];
+  if (agent.dataDir !== undefined) {
+    if (typeof agent.dataDir !== "string") {
+      pathViolations.push("dataDir is not a string");
+    } else {
+      const issue = gameServerPathIssue(agent.dataDir);
+      if (issue !== undefined) pathViolations.push(`dataDir "${agent.dataDir}" (${issue})`);
+    }
+  }
+  const worldDir = typeof agent.worldDir === "string" ? agent.worldDir : undefined;
+  if (agent.worldDir !== undefined) {
+    if (worldDir === undefined) {
+      pathViolations.push("worldDir is not a string");
+    } else {
+      const issue = gameServerPathIssue(worldDir);
+      if (issue !== undefined) pathViolations.push(`worldDir "${worldDir}" (${issue})`);
+    }
+  }
   for (const [index, entry] of writableConfigs.entries()) {
     const rawPath = entry.path;
     if (typeof rawPath !== "string") {
@@ -131,25 +151,38 @@ export function evaluateGameServerPolicies(
     rawBackupLimits !== null && typeof rawBackupLimits === "object"
       ? (rawBackupLimits as Record<string, unknown>)
       : undefined;
+  const backupDir = typeof backupLimits?.dir === "string" ? backupLimits.dir : undefined;
   if (backupLimits !== undefined) {
-    const rawDir = backupLimits.dir;
-    if (typeof rawDir !== "string") {
+    if (backupDir === undefined) {
       pathViolations.push("backupLimits.dir is missing or not a string");
     } else {
-      const dirIssue = gameServerPathIssue(rawDir);
+      const dirIssue = gameServerPathIssue(backupDir);
       if (dirIssue !== undefined) {
-        pathViolations.push(`backupLimits.dir "${rawDir}" (${dirIssue})`);
+        pathViolations.push(`backupLimits.dir "${backupDir}" (${dirIssue})`);
+      } else {
+        if (worldDir !== undefined && gamePathsOverlap(backupDir, worldDir)) {
+          pathViolations.push(
+            `backupLimits.dir "${backupDir}" overlaps worldDir "${worldDir}" (pruning backups must never delete live world data)`,
+          );
+        }
+        for (const entry of writableConfigs) {
+          if (typeof entry.path === "string" && gamePathsOverlap(backupDir, entry.path)) {
+            pathViolations.push(
+              `backupLimits.dir "${backupDir}" overlaps writableConfigs path "${entry.path}"`,
+            );
+          }
+        }
       }
     }
   }
   results.push(
     policy(
       "game-server-writable-config-paths-safe",
-      "Game-server writable paths are safe relative paths with no env, key, or opscrew targets",
+      "Game-server writable and backup paths are safe, non-overlapping relative paths",
       "critical",
       pathViolations.length === 0,
       pathViolations.length === 0
-        ? "All game-server writable config and backup paths are safe relative paths under the game data root."
+        ? "All game-server data, world, writable config, and backup paths are safe, non-overlapping relative paths."
         : `Blocked unsafe game-server path(s): ${pathViolations.join("; ")}.`,
     ),
   );
@@ -181,32 +214,35 @@ export function evaluateGameServerPolicies(
     ),
   );
 
-  // 5. game-update requires updateLimits.requireBackupFirst === true and backupLimits
+  // 5. game-update requires updateLimits.requireBackupFirst === true, valid backupLimits.dir, and worldDir
   const gameUpdateEnabled = actionSet.has("game-update");
+  const worldBackupEnabled = actionSet.has("world-backup");
   const rawUpdateLimits = agent.updateLimits;
   const updateLimits =
     rawUpdateLimits !== null && typeof rawUpdateLimits === "object"
       ? (rawUpdateLimits as Record<string, unknown>)
       : undefined;
   const hasRequireBackupFirst = updateLimits?.requireBackupFirst === true;
-  const hasBackupDir =
-    backupLimits !== undefined &&
-    typeof backupLimits.dir === "string" &&
-    gameServerPathIssue(backupLimits.dir) === undefined;
-  const updateSafe = !gameUpdateEnabled || (hasRequireBackupFirst && hasBackupDir);
+  const hasBackupDir = backupDir !== undefined && gameServerPathIssue(backupDir) === undefined;
+  const hasWorldDir = worldDir !== undefined && gameServerPathIssue(worldDir) === undefined;
+  const updateSafe =
+    (!gameUpdateEnabled || (hasRequireBackupFirst && hasBackupDir && hasWorldDir)) &&
+    (!worldBackupEnabled || (hasBackupDir && hasWorldDir));
   results.push(
     policy(
       "game-server-update-requires-backup",
-      "Game-server updates require a world backup first",
+      "Game-server updates and backups enforce pre-update world backup and explicit world/backup paths",
       "critical",
       updateSafe,
-      !gameUpdateEnabled
-        ? "game-update is not in allowedActions."
+      !gameUpdateEnabled && !worldBackupEnabled
+        ? "Neither game-update nor world-backup is in allowedActions."
         : updateSafe
-          ? "game-update enforces requireBackupFirst: true with a validated world backup folder (ADR 0043 D3)."
-          : !hasRequireBackupFirst
+          ? "game-update and world-backup enforce requireBackupFirst: true with validated worldDir and non-overlapping backupLimits.dir (ADR 0043 D3)."
+          : gameUpdateEnabled && !hasRequireBackupFirst
             ? "game-update is in allowedActions without updateLimits.requireBackupFirst: true; every game update must take a world backup first and abort if the backup fails (ADR 0043 D3)."
-            : "game-update is in allowedActions without a valid backupLimits.dir; configure backupLimits so updates can take a pre-update world backup.",
+            : !hasWorldDir
+              ? "worldDir must be configured when world-backup or game-update is in allowedActions."
+              : "backupLimits.dir must be configured when world-backup or game-update is in allowedActions.",
     ),
   );
 
@@ -217,7 +253,7 @@ export function evaluateGameServerPolicies(
       "Disclosure: who on the server can exceed game-server agent bounds (ADR 0043 D7)",
       "info",
       true,
-      `The game-server action agent's bearer token is scoped to ${appName} (${envName}) and enforces game-agent.bounds.json on the target. However, anything with root on the server, access to the deploy user, or access to the Docker daemon (including a self-hosted deploy runner running repository code in the \`docker\` group on that server) can alter the bounds manifest or the game container directly and exceed these bounds.`,
+      `The game-server action agent's bearer token is scoped to ${appName} (${envName}) and enforces game-agent.bounds.json (verified against its plan-approved SHA-256 hash) on the target. However, anything with root on the server, access to the deploy user, or access to the Docker daemon (including a self-hosted deploy runner running repository code in the \`docker\` group on that server) can alter the bounds manifest or the game container directly and exceed these bounds.`,
     ),
   );
 

@@ -3,6 +3,7 @@ import {
   APP_SERVER,
   appCopyServers,
   type DeployPlan,
+  gameServerAgentOf,
   hasRemoteAppCopies,
   type ImageBuilder,
   poolerName,
@@ -54,6 +55,7 @@ import {
   rollbackProgress,
   WRITE_ENV_WITH_IDS,
 } from "./agent";
+import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { migrationDown, migrationRecord } from "./migrations";
 import { portRepair } from "./servers";
 import {
@@ -1778,6 +1780,9 @@ export function switchCommands(
 ): string[] {
   const steady = steadyServices(plan);
   const agent = o.serverAgent === "on";
+  const gameAgent = gameServerAgentOf(plan) !== undefined;
+  const gameAgentDisabled = plan.gameServer?.agent?.enabled === false;
+  const keepIds = agent || gameAgent;
   const canary = o.preview !== true && canaryOnServer(plan);
   const data = databaseRollback(plan, o);
   const others = changesOthers(plan, o);
@@ -1810,7 +1815,8 @@ export function switchCommands(
       exitCommands(agent),
       {
         installEdge: true,
-        ...(agent ? { writeEnv: WRITE_ENV_WITH_IDS, switched: ["progress switch running"] } : {}),
+        ...(keepIds ? { writeEnv: WRITE_ENV_WITH_IDS } : {}),
+        ...(agent ? { switched: ["progress switch running"] } : {}),
       },
     );
   // The database step always recreates: the newer version must not write to a database being replaced.
@@ -1853,6 +1859,7 @@ export function switchCommands(
     ...(o.preview === true ? [] : moveRollbackRefusal()),
     `echo started > ${START_OUTCOME}`,
     ...(o.serverAgent === "removed" ? agentRemoval(plan.app.name) : []),
+    ...(gameAgentDisabled ? gameAgentRemoval(plan.app.name) : []),
     'export APP_IMAGE="$1"',
     'RUN_IMAGE="$1"',
     'MODE="${2:-deploy}"',
@@ -1907,6 +1914,7 @@ export function switchCommands(
     ...(agent ? ["progress start running"] : []),
     ...switching,
     ...(agent ? agentRestart(appFolder(plan)) : []),
+    ...(gameAgent ? gameAgentRestart(appFolder(plan)) : []),
     ...startProcesses(processServices(plan), [
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
       'keep_failed "$service" "$id" "process $service"',
@@ -2369,7 +2377,7 @@ export function rollbackCommands(
       proxyHosts(plan, localhost),
       [`echo ${shellQuote("::error::The previous version did not pass its health check either.")}`],
       [],
-      agent ? { writeEnv: WRITE_ENV_WITH_IDS } : {},
+      agent || gameServerAgentOf(plan) !== undefined ? { writeEnv: WRITE_ENV_WITH_IDS } : {},
     ),
     ...restoreProcesses(processServices(plan)),
   ];

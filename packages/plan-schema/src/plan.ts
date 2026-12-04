@@ -48,7 +48,7 @@ import {
   VpsProviderSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
-import { GameServerSchema } from "./game-server";
+import { GameServerSchema, gameServerAgentOf } from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
 import { checkHome } from "./home";
@@ -1124,21 +1124,21 @@ function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
  * serverless, shared hosting, managed clouds, Portainer, localhost, or preview environments).
  */
 function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
-  const agent = plan.gameServer?.agent;
+  const agent = gameServerAgentOf(plan);
   if (agent === undefined) return;
   const issue = (path: string[], message: string) =>
     ctx.addIssue({ code: "custom", path: ["gameServer", ...path], message });
   if (!onOneServer(plan.target.provider)) {
     issue(
       ["agent"],
-      `is supported only on a cloud server OpsCrew creates or your own Linux server (not "${plan.target.provider}"): the game-server action agent runs beside the game container in Docker Compose; remove gameServer.agent or choose a cloud VPS or own-server target`,
+      `is supported only on a cloud server OpsCrew creates or your own Linux server (not "${plan.target.provider}"): the game-server action agent runs beside the game container in Docker Compose; set gameServer.agent.enabled to false, remove gameServer.agent, or choose a cloud VPS or own-server target`,
     );
     return;
   }
   if (plan.environment?.previews !== undefined) {
     issue(
       ["agent"],
-      "cannot be used in a preview environment: the game-server action agent runs on a persistent server; remove gameServer.agent",
+      "cannot be enabled in a preview environment: the game-server action agent runs on a persistent server; set gameServer.agent.enabled to false or remove gameServer.agent",
     );
   }
 }

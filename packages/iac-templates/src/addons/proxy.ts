@@ -156,31 +156,35 @@ export interface GameAgentProxyScope {
 }
 
 /**
- * Docker API GET/HEAD path regex for the game-server action agent: `_ping`, `containers/json`,
- * and inspect (`json`, plus `logs` when `console-stream` is allowed) on `<project>-<service>-<n>`
- * alone.
+ * Docker API GET/HEAD path regex for the game-server action agent (ADR 0043 D2 & ADR 0035):
+ * `_ping`, plus inspect (`json`, and `logs` when `console-stream` is allowed) on the single
+ * approved game container `<project>-<service>-1` alone. Never exposes `containers/json` so
+ * another app's containers on a shared server are never listed.
  */
 export function gameAgentReadPathPattern(scope: GameAgentProxyScope): string {
   const reads = ["json"];
   if (scope.allowedActions.includes("console-stream")) reads.push("logs");
-  const container = `${escapeRegExp(scope.project)}-${escapeRegExp(scope.service)}-[0-9]+`;
-  return `^(/v1\\.[0-9]+)?/(_ping|containers/json|containers/${container}/(${reads.join("|")}))$`;
+  const container = `${escapeRegExp(scope.project)}-${escapeRegExp(scope.service)}-1`;
+  return `^(/v1\\.[0-9]+)?/(_ping|containers/${container}/(${reads.join("|")}))$`;
 }
 
 /**
  * Docker API POST path regex for the game-server action agent: only the subset of `start`, `stop`,
- * `restart`, and `attach` (for `console-command`) explicitly permitted in `allowedActions`, on
- * `<project>-<service>-<n>` alone. Returns `undefined` when no POST action is allowed. Never
+ * `restart`, and `attach` (for `console-command`) explicitly permitted by `allowedActions`, on the
+ * single approved game container `<project>-<service>-1` alone. `game-update` includes `restart`
+ * (plus `stop`/`start`) so the game container's own entrypoint performs the update after the
+ * mandatory pre-update world backup. Returns `undefined` when no POST action is allowed. Never
  * allows `exec`, `create`, `delete`, `kill`, images, volumes, networks, or other containers.
  */
 export function gameAgentPostPathPattern(scope: GameAgentProxyScope): string | undefined {
   const ops: string[] = [];
-  if (scope.allowedActions.includes("start")) ops.push("start");
-  if (scope.allowedActions.includes("stop")) ops.push("stop");
-  if (scope.allowedActions.includes("restart")) ops.push("restart");
+  const hasUpdate = scope.allowedActions.includes("game-update");
+  if (scope.allowedActions.includes("start") || hasUpdate) ops.push("start");
+  if (scope.allowedActions.includes("stop") || hasUpdate) ops.push("stop");
+  if (scope.allowedActions.includes("restart") || hasUpdate) ops.push("restart");
   if (scope.allowedActions.includes("console-command")) ops.push("attach");
   if (ops.length === 0) return undefined;
-  const container = `${escapeRegExp(scope.project)}-${escapeRegExp(scope.service)}-[0-9]+`;
+  const container = `${escapeRegExp(scope.project)}-${escapeRegExp(scope.service)}-1`;
   return `^(/v1\\.[0-9]+)?/containers/${container}/(${ops.join("|")})$`;
 }
 

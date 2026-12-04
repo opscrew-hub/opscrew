@@ -25,6 +25,9 @@ export type GameServerAction = (typeof GAME_SERVER_ACTIONS)[number];
 
 export const GameServerActionSchema = z.enum(GAME_SERVER_ACTIONS);
 
+/** Default relative game data folder shared between the game service (`app`) and the agent. */
+export const DEFAULT_GAME_DATA_DIR = "game-data";
+
 /** Default minimum interval (seconds) between `game-update` runs. */
 export const DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS = 300;
 
@@ -34,11 +37,42 @@ export const DEFAULT_GAME_MIN_FREE_DISK_MB = 1024;
 /** Default maximum number of world backup archives retained by the game-server agent. */
 export const DEFAULT_GAME_BACKUP_MAX_COUNT = 10;
 
+/** Strictly allowed characters in each path segment (prevents `$` Compose interpolation, `:`, `,`, whitespace). */
+const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._-]+$/;
+
+/** Directory names forbidden at ANY path segment (case-insensitive). */
+const FORBIDDEN_PATH_SEGMENTS = new Set([".ssh", ".git", "secrets"]);
+
+/** Exact filenames forbidden regardless of directory (case-insensitive). */
+const FORBIDDEN_BASENAMES = new Set([
+  ".env",
+  ".netrc",
+  "authorized_keys",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "secrets",
+]);
+
+/** Forbidden filename prefixes (case-insensitive). */
+const FORBIDDEN_BASENAME_PREFIXES = [
+  ".env.",
+  "secrets.",
+  "id_rsa.",
+  "id_ed25519.",
+  "id_ecdsa.",
+] as const;
+
+/** Forbidden filename extensions (case-insensitive). */
+const FORBIDDEN_BASENAME_EXTENSIONS = [".env", ".pem", ".key", ".p12", ".pfx", ".jks"] as const;
+
 /** Exact identifier tokens (case-insensitive) that mark a secret-shaped configuration key (ADR 0043 D6). */
 const SECRET_KEY_TOKENS = new Set([
   "PASSWORD",
   "PASSWD",
   "PASS",
+  "PW",
+  "PWD",
   "SECRET",
   "SECRETS",
   "TOKEN",
@@ -52,6 +86,15 @@ const SECRET_KEY_TOKENS = new Set([
   "PRIVATE",
   "PRIVKEY",
   "APIKEY",
+  "SALT",
+  "WEBHOOK",
+  "DSN",
+  "COOKIE",
+  "COOKIES",
+  "SESSION",
+  "SESSIONS",
+  "CERT",
+  "CERTIFICATE",
 ]);
 
 /** Unambiguous lowercase substrings that mark a secret-shaped configuration key even without separators. */
@@ -64,9 +107,8 @@ const SECRET_KEY_SUBSTRINGS = [
   "apikey",
   "privkey",
   "privatekey",
-  "rconpass",
-  "adminpass",
   "authkey",
+  "webhook",
 ] as const;
 
 /**
@@ -83,18 +125,21 @@ function keyTokens(key: string): string[] {
 }
 
 /**
- * True when `key` has a secret-shaped name (ADR 0043 D6: `PASSWORD`, `PASS`, `SECRET`, `TOKEN`,
- * `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`, `RCON_PASSWORD`, `ADMIN_PASSWORD`, `API_KEY`, etc.).
+ * True when `key` has a secret-shaped name (ADR 0043 D6: `PASSWORD`, `PASS`, `PW`, `PWD`, `SECRET`,
+ * `TOKEN`, `KEY`, `AUTH`, `CREDENTIAL`, `PRIVATE`, `SALT`, `WEBHOOK`, `DSN`, `COOKIE`, `SESSION`,
+ * `CERT`, `RCON_PASSWORD`, `ADMIN_PASSWORD`, `API_KEY`, or any name part ending in `PASS` or `PW`).
  */
 export function isSecretGameConfigKey(key: string): boolean {
   const lower = key.toLowerCase();
   if (SECRET_KEY_SUBSTRINGS.some((sub) => lower.includes(sub))) return true;
-  return keyTokens(key).some((token) => SECRET_KEY_TOKENS.has(token));
+  return keyTokens(key).some(
+    (token) => SECRET_KEY_TOKENS.has(token) || token.endsWith("PASS") || token.endsWith("PW"),
+  );
 }
 
 /**
- * Normalizes a validated relative POSIX path by stripping redundant `.` and empty segments so
- * duplicate detection and pattern checks cannot be bypassed with `./` or `//`.
+ * Normalizes a validated relative POSIX path by stripping empty/`.` segments so duplicate and
+ * overlap checks compare canonical paths.
  */
 export function normalizeGameRelativePath(rawPath: string): string {
   return rawPath
@@ -104,8 +149,23 @@ export function normalizeGameRelativePath(rawPath: string): string {
 }
 
 /**
- * Returns a plain-English reason why `rawPath` is forbidden as a game-server writable config file
- * or backup directory path (ADR 0043 D2 & D6), or `undefined` when it is a safe relative path.
+ * True when two relative paths are equal or one is an ancestor/descendant of the other
+ * (for example `world` and `world/backups`, or `backups` and `backups/server.properties`).
+ */
+export function gamePathsOverlap(a: string, b: string): boolean {
+  const na = normalizeGameRelativePath(a);
+  const nb = normalizeGameRelativePath(b);
+  if (na.length === 0 || nb.length === 0) return false;
+  return na === nb || na.startsWith(`${nb}/`) || nb.startsWith(`${na}/`);
+}
+
+/**
+ * Returns a plain-English reason why `rawPath` is forbidden as a game-server relative data, world,
+ * writable config, or backup directory path (ADR 0043 D2 & D6), or `undefined` when it is safe.
+ *
+ * Accepts only `^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$` with no `.` or `..` segments, blocking
+ * Docker Compose `$` variable interpolation (`${...}`), `:`/`,`, shell metacharacters, traversal,
+ * and sensitive files/directories.
  */
 export function gameServerPathIssue(rawPath: string): string | undefined {
   if (rawPath.trim().length === 0) {
@@ -123,35 +183,45 @@ export function gameServerPathIssue(rawPath: string): string | undefined {
   if (/^[A-Za-z]:/.test(rawPath)) {
     return "must be a relative path without a drive letter";
   }
-  const rawSegments = rawPath.split("/");
-  if (rawSegments.some((segment) => segment === "..")) {
-    return "must not contain `..` path traversal";
-  }
-  const segments = rawSegments.filter((segment) => segment.length > 0 && segment !== ".");
-  if (segments.length === 0) {
-    return "must name a relative path under the game data root, not `.`";
+  const segments = rawPath.split("/");
+  for (const segment of segments) {
+    if (segment.length === 0) {
+      return "must not contain empty path segments (`//`) or a trailing `/`";
+    }
+    if (segment === "..") {
+      return "must not contain `..` path traversal";
+    }
+    if (segment === ".") {
+      return "must not contain `.` path segments; write the canonical relative path directly";
+    }
+    if (!SAFE_PATH_SEGMENT.test(segment)) {
+      return `contains disallowed characters in "${segment}" (only letters, digits, '.', '_' and '-' are permitted; '$', ':', ',' and spaces are forbidden)`;
+    }
   }
   const first = segments[0]?.toLowerCase() ?? "";
   if (first === "opscrew") {
     return "must not target `opscrew/*` files";
   }
-  if (segments.some((segment) => segment.toLowerCase() === ".ssh")) {
-    return "must not target SSH key folders (`.ssh`)";
+  for (const segment of segments) {
+    const lower = segment.toLowerCase();
+    if (FORBIDDEN_PATH_SEGMENTS.has(lower)) {
+      return `must not target \`${lower}\` folders or files`;
+    }
   }
   const base = (segments[segments.length - 1] ?? "").toLowerCase();
-  if (base === ".env" || base.startsWith(".env.") || base.endsWith(".env")) {
-    return "must not target environment files (`.env` or `*.env`)";
+  if (FORBIDDEN_BASENAMES.has(base)) {
+    return `must not target sensitive file \`${base}\``;
   }
-  if (base.endsWith(".pem") || base.endsWith(".key")) {
-    return "must not target key or certificate files (`*.pem` or `*.key`)";
+  if (FORBIDDEN_BASENAME_PREFIXES.some((prefix) => base.startsWith(prefix))) {
+    return `must not target sensitive file \`${base}\``;
   }
-  if (base === "secrets" || base.startsWith("secrets.")) {
-    return "must not target secrets files (`secrets.*`)";
+  if (FORBIDDEN_BASENAME_EXTENSIONS.some((ext) => base.endsWith(ext))) {
+    return `must not target key, certificate, or environment files (\`*${FORBIDDEN_BASENAME_EXTENSIONS.find((ext) => base.endsWith(ext))}\`)`;
   }
   return undefined;
 }
 
-/** Safe relative path under the game data root (no absolute paths, `..`, backslashes, or secret/opscrew files). */
+/** Safe relative path under the game data root (strict POSIX identifier segments; no traversal or secret files). */
 export const GameServerRelativePathSchema = z
   .string()
   .min(1, "must be a non-empty relative path under the game data root")
@@ -179,7 +249,7 @@ export const GameServerConfigKeySchema = z
 
 /** One writable game config file and its exact allowlisted non-secret key names. */
 export const GameServerWritableConfigSchema = z.strictObject({
-  /** Relative path under the game data root, for example `server.properties`. */
+  /** Relative path inside `dataDir`, for example `server.properties`. */
   path: GameServerRelativePathSchema,
   /** Exact non-secret key names permitted to be edited in this file. */
   allowedKeys: z
@@ -207,7 +277,7 @@ export type GameServerUpdateLimits = z.output<typeof GameServerUpdateLimitsSchem
 
 /** Safety bounds required when `"world-backup"` or `"game-update"` is in `allowedActions` (ADR 0043 D2 & D3). */
 export const GameServerBackupLimitsSchema = z.strictObject({
-  /** Relative directory under the game data root where world backups are stored. */
+  /** Relative directory inside `dataDir` where world backups are stored (must not overlap `worldDir` or `writableConfigs`). */
   dir: GameServerRelativePathSchema,
   /** Maximum number of world backup archives to keep (1-100; default 10). */
   maxCount: z.int().min(1).max(100).default(DEFAULT_GAME_BACKUP_MAX_COUNT),
@@ -221,6 +291,17 @@ export const GameServerAgentSchema = z
   .strictObject({
     /** True installs the outbound-only game-server action agent and its read-only bounds manifest. */
     enabled: z.boolean(),
+    /**
+     * Relative folder under the app's directory mounted into both the game service (`app`) and
+     * the game-server action agent at `/game-data` (default `"game-data"`).
+     */
+    dataDir: GameServerRelativePathSchema.default(DEFAULT_GAME_DATA_DIR),
+    /**
+     * Relative path of the live world folder inside `dataDir` (for example `"world"`). Required
+     * when `"world-backup"` or `"game-update"` is in `allowedActions`; must never overlap
+     * `backupLimits.dir`.
+     */
+    worldDir: GameServerRelativePathSchema.optional(),
     /** Non-empty subset of day-to-day actions permitted by this standing approval. */
     allowedActions: z
       .array(GameServerActionSchema)
@@ -228,7 +309,7 @@ export const GameServerAgentSchema = z
       .refine((actions) => new Set(actions).size === actions.length, {
         message: "allowedActions must not contain duplicate actions",
       }),
-    /** Relative config files and allowlisted non-secret keys (required when `config-edit` is allowed). */
+    /** Relative config files inside `dataDir` and allowlisted non-secret keys (required when `config-edit` is allowed). */
     writableConfigs: z.array(GameServerWritableConfigSchema).optional(),
     /** Update safety bounds (required when `game-update` is allowed). */
     updateLimits: GameServerUpdateLimitsSchema.optional(),
@@ -264,12 +345,30 @@ export const GameServerAgentSchema = z
             'is required when "game-update" is in allowedActions because every game update takes a world backup first',
         });
       }
-    } else if (actions.has("world-backup") && agent.backupLimits === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["backupLimits"],
-        message: 'is required when "world-backup" is in allowedActions',
-      });
+      if (agent.worldDir === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["worldDir"],
+          message:
+            'is required when "game-update" is in allowedActions so the pre-update backup knows which live world folder inside dataDir to archive',
+        });
+      }
+    } else if (actions.has("world-backup")) {
+      if (agent.backupLimits === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["backupLimits"],
+          message: 'is required when "world-backup" is in allowedActions',
+        });
+      }
+      if (agent.worldDir === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["worldDir"],
+          message:
+            'is required when "world-backup" is in allowedActions so the agent knows which live world folder inside dataDir to archive',
+        });
+      }
     }
     if (agent.writableConfigs !== undefined) {
       const seen = new Set<string>();
@@ -283,6 +382,29 @@ export const GameServerAgentSchema = z
           });
         }
         seen.add(normalized);
+      }
+    }
+    if (agent.backupLimits !== undefined) {
+      if (
+        agent.worldDir !== undefined &&
+        gamePathsOverlap(agent.backupLimits.dir, agent.worldDir)
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["backupLimits", "dir"],
+          message: `must not overlap worldDir ("${agent.worldDir}"): pruning backups to maxCount must never delete live world data (ADR 0043 D3)`,
+        });
+      }
+      if (agent.writableConfigs !== undefined) {
+        for (const [index, entry] of agent.writableConfigs.entries()) {
+          if (gamePathsOverlap(agent.backupLimits.dir, entry.path)) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["backupLimits", "dir"],
+              message: `must not overlap writableConfigs[${index}].path ("${entry.path}"): pruning backups to maxCount must never delete config files (ADR 0043 D3)`,
+            });
+          }
+        }
       }
     }
   });

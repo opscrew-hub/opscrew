@@ -104,6 +104,7 @@ export {
   GAME_AGENT_BOUNDS_FILE,
   GAME_AGENT_CONTAINER_AUDIT_LOG_PATH,
   GAME_AGENT_CONTAINER_BOUNDS_PATH,
+  GAME_AGENT_CONTAINER_DATA_DIR,
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_MEMORY_MB,
   GAME_AGENT_NETWORK,
@@ -111,12 +112,16 @@ export {
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
   type GameAgentBoundsManifest,
+  gameAgentApprovalNote,
+  gameAgentAppVolumes,
   gameAgentAuditLogPath,
+  gameAgentBoundsHash,
   gameAgentServices,
   gameServerBoundsDisclosure,
   renderGameAgentBounds,
   renderGameAgentFiles,
 } from "./runtime/game-agent";
+export { renderGameAgentScript } from "./runtime/game-agent-script";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./tunnel";
@@ -129,6 +134,14 @@ export {
   bitbucketImageBase,
   renderBitbucketPipeline,
 } from "./workflow/bitbucket-pipelines";
+export {
+  GAME_AGENT_TOKEN_SECRET,
+  GAME_AGENT_URL_VARIABLE,
+  gameAgentRemoval,
+  gameAgentRestart,
+  gameAgentUploadEnv,
+  gameAgentUploadLines,
+} from "./workflow/game-agent";
 export { workflowStepPaths } from "./workflow/long-runs";
 export { migrationRecord, schemaRecordPath } from "./workflow/migrations";
 export {
