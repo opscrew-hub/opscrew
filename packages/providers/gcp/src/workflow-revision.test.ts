@@ -1,8 +1,51 @@
 // Revision guard for GCP_MANAGED_PROVIDER.workflowTemplate (feature 061, plan design 4).
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { GcpTarget } from "@opscrew/plan-schema";
-import { defineManagedWorkflowRevisionSuite } from "../../managed-workflow-revision";
+import { describe, expect, it } from "vitest";
 import { GCP_MANAGED_PROVIDER, GCP_WORKFLOW_ACTIONS, renderGcpDeployWorkflow } from "./index";
 import { StandaloneGcpTargetSchema } from "./schema";
+
+const ACTION_COMMIT =
+  /(?<![\w./-])((?:https?:\/\/[\w.-]+(?::\d+)?\/)?[\w.-]+\/[\w.-]+(?:\/[\w.-]+)*)@[0-9a-f]{40}(?: # \S+)?/g;
+const PINNED_USES = /^\s*uses:\s+[\w.-]+\/[\w.-]+(?:\/[\w.-]+)*@[0-9a-f]{40} # v\d+\.\d+\.\d+\s*$/;
+const SNAPSHOT = fileURLToPath(new URL("./__snapshots__/workflow-revision.txt", import.meta.url));
+
+interface Entry {
+  key: string;
+  id: string;
+  revision: number;
+  digest: string;
+}
+
+const digest = (text: string) =>
+  `sha256:${createHash("sha256")
+    .update(text.replace(/\r\n/g, "\n").replace(ACTION_COMMIT, (_m, a: string) => `${a}@<pin>`))
+    .digest("hex")}`;
+
+const formatTable = (rows: readonly Entry[]) =>
+  rows.map((e) => `${e.key} ${e.id}@${e.revision} ${e.digest}\n`).join("");
+
+const parseTable = (text: string): Entry[] =>
+  text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [key = "", tpl = "", hash = ""] = line.split(" ");
+      const [id = "", rev = ""] = tpl.split("@");
+      return { key, id, revision: Number(rev), digest: hash };
+    });
+
+const unbumped = (recorded: readonly Entry[], current: readonly Entry[]) => {
+  const before = new Map(recorded.map((e) => [e.key, e]));
+  return current.flatMap((e) => {
+    const old = before.get(e.key);
+    return old !== undefined && old.revision === e.revision && old.digest !== e.digest
+      ? [`${e.key} changed: bump GCP_MANAGED_PROVIDER.workflowTemplate.revision`]
+      : [];
+  });
+};
 
 function targetFor(compute: GcpTarget["compute"]): GcpTarget {
   return StandaloneGcpTargetSchema.parse({
@@ -22,23 +65,69 @@ function targetFor(compute: GcpTarget["compute"]): GcpTarget {
   });
 }
 
-defineManagedWorkflowRevisionSuite({
-  label: "GCP",
-  providerSymbol: "GCP_MANAGED_PROVIDER",
-  expectedTemplateId: "gcp-deploy",
-  provider: GCP_MANAGED_PROVIDER,
-  checkoutAction: GCP_WORKFLOW_ACTIONS.checkout,
-  fixtures: [
-    { name: "cloud-run", target: targetFor("cloud-run") },
-    { name: "compute-engine", target: targetFor("compute-engine") },
-  ],
-  render: (target) =>
-    renderGcpDeployWorkflow({
-      appName: "shop",
-      environment: "prod",
-      workflowPath: ".github/workflows/opscrew-deploy.yml",
-      branch: "main",
-      target,
-    }),
-  snapshotUrl: new URL("./__snapshots__/workflow-revision.txt", import.meta.url),
+const render = (target: GcpTarget) =>
+  renderGcpDeployWorkflow({
+    appName: "shop",
+    environment: "prod",
+    workflowPath: ".github/workflows/opscrew-deploy.yml",
+    branch: "main",
+    target,
+  });
+
+const FIXTURES: readonly { name: string; target: GcpTarget }[] = [
+  { name: "cloud-run", target: targetFor("cloud-run") },
+  { name: "compute-engine", target: targetFor("compute-engine") },
+];
+
+describe("GCP workflow template revision guard (061)", () => {
+  it("sets workflowTemplate to gcp-deploy and pins every action as owner/name@<sha> # vX.Y.Z", () => {
+    expect(GCP_MANAGED_PROVIDER.workflowTemplate).toEqual({
+      id: "gcp-deploy",
+      revision: expect.any(Number),
+    });
+    for (const { target } of FIXTURES) {
+      const uses = render(target)
+        .content.split("\n")
+        .filter((line) => /^\s*uses:/.test(line));
+      expect(uses.length).toBeGreaterThan(0);
+      for (const line of uses) expect(line, line).toMatch(PINNED_USES);
+    }
+  });
+
+  it("ignores an action pin refresh and flags an unbumped content change", () => {
+    const first = FIXTURES[0] as { name: string; target: GcpTarget };
+    const wf = render(first.target);
+    const refreshed = wf.content.replaceAll(
+      GCP_WORKFLOW_ACTIONS.checkout,
+      `actions/checkout@${"f".repeat(40)} # v9.9.9`,
+    );
+    expect(refreshed).not.toBe(wf.content);
+    expect(digest(refreshed)).toBe(digest(wf.content));
+
+    const key = `${first.name}:${wf.path}`;
+    const row = (hash: string): Entry => ({ key, id: "gcp-deploy", revision: 1, digest: hash });
+    expect(unbumped([row(`sha256:${"a".repeat(64)}`)], [row(`sha256:${"b".repeat(64)}`)])).toEqual([
+      `${key} changed: bump GCP_MANAGED_PROVIDER.workflowTemplate.revision`,
+    ]);
+  });
+
+  it("matches the recorded digest table or has a bumped revision", async () => {
+    const template = GCP_MANAGED_PROVIDER.workflowTemplate;
+    const current: Entry[] =
+      template === undefined
+        ? []
+        : FIXTURES.map(({ name, target }) => {
+            const file = render(target);
+            return {
+              key: `${name}:${file.path}`,
+              id: template.id,
+              revision: template.revision,
+              digest: digest(file.content),
+            };
+          });
+    const recorded = existsSync(SNAPSHOT) ? parseTable(readFileSync(SNAPSHOT, "utf8")) : [];
+    const stale = unbumped(recorded, current);
+    expect(stale, stale.join("\n")).toEqual([]);
+    await expect(formatTable(current)).toMatchFileSnapshot(SNAPSHOT);
+  });
 });

@@ -468,4 +468,77 @@ describe("approveAndWriteRenderedFiles (feature 061 T6105)", () => {
       expect(commitAudit?.artifacts).toEqual(writeApproval?.artifacts);
     },
   );
+
+  it.skipIf(!findExecutable("git"))(
+    "clears consumed approval records and never attaches a stale approvalId when the file changes on disk",
+    async () => {
+      const project = await createProject();
+      let allowGuarded = true;
+      const handler = new ScriptedApprovalHandler((req) =>
+        req.title.startsWith("Replace ") ? allowGuarded : true,
+      );
+      const { deps, store } = withStore(
+        await createTestPhaseDeps({
+          root: project.root,
+          runner: projectRunner(),
+          approvalHandler: handler,
+          version: "0.2.14",
+        }),
+        handler,
+      );
+      const plan = await readArtifact("plan", deps.paths.files.plan);
+      const wf = workflowFile();
+
+      // Run 1: approve write, commit -> record is attached once and consumed.
+      await approveAndWriteRenderedFiles(deps, project.root, [wf]);
+      const [firstApproval] = await store.list();
+      await publishDeploySetup(deps, {
+        git: gitClient(deps),
+        github: { api: new FakeGitHub(), owner: "acme", repo: "shop", defaultBranch: "main" },
+        plan,
+        paths: ["opscrew/plan.yaml", WORKFLOW_PATH],
+        push: false,
+      });
+
+      // Run 2 on the SAME long-lived ApprovalGate: user edits the workflow manually and commits
+      // without a new repo-write approval -> must NOT reuse firstApproval.id!
+      const wfOnDisk = await readFile(join(project.root, WORKFLOW_PATH), "utf8");
+      await writeFile(join(project.root, WORKFLOW_PATH), `${wfOnDisk}# hand edit after commit\n`);
+      await publishDeploySetup(deps, {
+        git: gitClient(deps),
+        github: { api: new FakeGitHub(), owner: "acme", repo: "shop", defaultBranch: "main" },
+        plan,
+        paths: [WORKFLOW_PATH],
+        push: false,
+      });
+
+      const commitAudits = deps.audit.entries.filter(
+        (entry) => entry.kind === "git" && entry.action === "commit",
+      );
+      expect(commitAudits).toHaveLength(2);
+      expect(commitAudits[0]?.approvalId).toBe(firstApproval?.id);
+      expect(commitAudits[1]?.approvalId).toBeUndefined();
+      expect(commitAudits[1]?.artifacts).toBeUndefined();
+
+      // Run 3: approve writing a new version, then user modifies file BEFORE commit (no commit in between) ->
+      // digest mismatch prevents the stale approval from attaching!
+      await approveAndWriteRenderedFiles(deps, project.root, [workflowFile("# v2")]);
+      const v2OnDisk = await readFile(join(project.root, WORKFLOW_PATH), "utf8");
+      await writeFile(join(project.root, WORKFLOW_PATH), `${v2OnDisk}# edited before commit\n`);
+      allowGuarded = false;
+      await approveAndWriteRenderedFiles(deps, project.root, [workflowFile("# v3")]);
+      await publishDeploySetup(deps, {
+        git: gitClient(deps),
+        github: { api: new FakeGitHub(), owner: "acme", repo: "shop", defaultBranch: "main" },
+        plan,
+        paths: [WORKFLOW_PATH],
+        push: false,
+      });
+      const thirdCommitAudit = deps.audit.entries
+        .filter((entry) => entry.kind === "git" && entry.action === "commit")
+        .at(-1);
+      expect(thirdCommitAudit?.approvalId).toBeUndefined();
+      expect(thirdCommitAudit?.artifacts).toBeUndefined();
+    },
+  );
 });

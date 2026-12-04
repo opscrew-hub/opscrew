@@ -1006,6 +1006,9 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     const text = renderDriftReport(report);
     expect(text).toMatch(/edited by hand\s+\.github\/workflows\/opscrew-deploy\.yml/);
     expect(text).toMatch(/changed\s+opscrew\/infra\/prod\/main\.tf/);
+    expect(text).toContain("asks per edited file with a diff");
+    expect(text).toContain("--yes");
+    expect(text).not.toContain("would overwrite the edits");
   });
 
   it("refuses without the state file and explains where it lives", async () => {

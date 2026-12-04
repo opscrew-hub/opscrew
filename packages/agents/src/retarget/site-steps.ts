@@ -79,7 +79,7 @@ import {
   siteContext,
   useSiteRoot,
 } from "./site-session";
-import { appliesNow, deploymentBranchFiles, normalised, pendingStop } from "./steps";
+import { appliesNow, deploymentBranchFiles, pendingStop } from "./steps";
 import { ABORT_COMMAND, FINISH_COMMAND, RUN_COMMAND } from "./texts";
 import type { RetargetGitHubApi, RetargetOptions, RetargetResult } from "./types";
 
@@ -352,11 +352,7 @@ export async function proposeSiteSetup(
   for (const file of files) {
     const committed = await read(file.path);
     const prepared = prepareRenderedFile(file, committed, deps.version);
-    if (
-      committed === undefined ||
-      (!sameRenderedCopy(committed, prepared) &&
-        normalised(committed) !== normalised(prepared.content))
-    ) {
+    if (committed === undefined || !sameRenderedCopy(committed, prepared)) {
       merged = false;
       break;
     }

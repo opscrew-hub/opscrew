@@ -1968,6 +1968,38 @@ describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {
       expect(committed).toContain("ssh-ed25519 ");
       expect(committed).not.toContain("$OPSCREW_HOST");
       expect(committed).not.toContain("$OPSCREW_KNOWN_HOSTS");
+
+      // SC-6104: a second provision sees the already-pinned bitbucket-pipelines.yml as unchanged,
+      // asks for zero repo-write approvals for it, and writes nothing.
+      const rerunHandler = new ScriptedApprovalHandler(() => true);
+      await runProvision(
+        await createTestPhaseDeps({
+          root: project.root,
+          env: {
+            ...process.env,
+            OPSCREW_HOME: join(project.root, ".home-opscrew"),
+            HCLOUD_TOKEN: hcloud,
+            BITBUCKET_TOKEN: bitbucketToken,
+            OPSCREW_APP_ENV_FILE: "production.env",
+          },
+          runner: projectRunner(),
+          approvalHandler: rerunHandler,
+        }),
+        {
+          services: {
+            otherApps: { inspect: noOtherApps },
+            engine: async () => engine,
+            provider: { configured: true, verify: async () => ({ ok: true, message: "ok" }) },
+            tcpConnect: async () => true,
+            remote: readyRemote,
+            sleep: async () => undefined,
+            sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+            gitPlatform: client,
+          },
+        },
+      );
+      expect(rerunHandler.requests.filter((r) => r.kind === "repo-write")).toEqual([]);
+      expect(await readFile(join(project.root, "bitbucket-pipelines.yml"), "utf8")).toBe(workspace);
     },
   );
 });

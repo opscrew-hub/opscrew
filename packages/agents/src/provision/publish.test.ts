@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandRunner } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
 import { provisionedFiles, VALUES, writeLocal } from "../secrets/__fixtures__/world";
@@ -14,8 +14,14 @@ import {
   FakeGitHub,
   projectRunner,
   ScriptedApprovalHandler,
+  testPlan,
 } from "../testing";
-import { DEPLOY_SETUP_BRANCH, publishDeploySetup, type RecoveryCopy } from "./publish";
+import {
+  DEPLOY_SETUP_BRANCH,
+  deploySetupPullRequestBody,
+  publishDeploySetup,
+  type RecoveryCopy,
+} from "./publish";
 
 const COPY_FILES = [".gitattributes", "opscrew/.sops.yaml", "opscrew/secrets.sops.json"];
 const OPEN = { number: 7, url: "https://github.com/acme/shop/pull/7" };
@@ -575,4 +581,145 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the provider loc
     await p.publish({ paths });
     expect((await p.committed()).filter(Boolean)).toEqual([lock("opscrew/infra/prod")]);
   });
+});
+
+describe("managed-cloud pull request text (061)", () => {
+  const managedPlan = (
+    target:
+      | {
+          provider: "aws";
+          mode: "aws-managed";
+          region: string;
+          preset: "balanced";
+          compute: "ecs-fargate";
+          components: Record<string, unknown>;
+        }
+      | {
+          provider: "azure";
+          mode: "azure-managed";
+          region: string;
+          preset: "balanced";
+          compute: "container-apps";
+          components: Record<string, unknown>;
+        }
+      | {
+          provider: "gcp";
+          mode: "gcp-managed";
+          region: string;
+          preset: "balanced";
+          compute: "cloud-run";
+          components: Record<string, unknown>;
+        },
+  ) =>
+    DeployPlanSchema.parse({
+      ...testPlan(),
+      dns: { provider: "none", proxied: false },
+      target,
+    });
+
+  const CASES = [
+    {
+      name: "AWS",
+      plan: () =>
+        managedPlan({
+          provider: "aws",
+          mode: "aws-managed",
+          region: "eu-central-1",
+          preset: "balanced",
+          compute: "ecs-fargate",
+          components: {},
+        }),
+      expected: ["OPSCREW_AWS_DEPLOY_ROLE_ARN", "deploy_role_arn"],
+    },
+    {
+      name: "Azure",
+      plan: () =>
+        managedPlan({
+          provider: "azure",
+          mode: "azure-managed",
+          region: "westeurope",
+          preset: "balanced",
+          compute: "container-apps",
+          components: {},
+        }),
+      expected: ["AZURE_CLIENT_ID", "deploy_client_id", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID"],
+    },
+    {
+      name: "Google Cloud",
+      plan: () =>
+        managedPlan({
+          provider: "gcp",
+          mode: "gcp-managed",
+          region: "europe-west3",
+          preset: "balanced",
+          compute: "cloud-run",
+          components: {},
+        }),
+      expected: [
+        "GCP_WIF_PROVIDER",
+        "wif_provider",
+        "GCP_DEPLOY_SERVICE_ACCOUNT",
+        "deploy_service_account",
+        "GCP_PROJECT_ID",
+      ],
+    },
+  ] as const;
+
+  it.each(CASES)(
+    "lists required GitHub Actions OIDC repository variables before merging for $name",
+    ({ plan, expected }) => {
+      const body = deploySetupPullRequestBody(plan(), "0.2.14", { secretsStored: false });
+      expect(body).toContain("Before merging, add these GitHub Actions repository variables");
+      for (const token of expected) expect(body).toContain(token);
+      expect(body).not.toContain("**Merging this pull request deploys the app");
+      expect(body).not.toContain("deploy secrets are stored in GitHub Actions");
+    },
+  );
+
+  it.skipIf(!findExecutable("git"))(
+    "does not claim deploy secrets are stored on a later managed-cloud update pull request",
+    async () => {
+      const awsPlan = CASES[0].plan();
+      const project = await createProject(awsPlan);
+      const deps = await createTestPhaseDeps({
+        root: project.root,
+        env: { OPSCREW_HOME: join(project.root, ".home-opscrew") },
+        runner: projectRunner(),
+        approvalHandler: new ScriptedApprovalHandler(() => true),
+      });
+      const github = new FakeGitHub();
+      const wf = awsPlan.cicd.workflowPath;
+      await mkdir(join(project.root, ".github", "workflows"), { recursive: true });
+      await writeFile(join(project.root, wf), "name: deploy v1\n");
+      await publishDeploySetup(deps, {
+        git: gitClient(deps),
+        github: { api: github, owner: "acme", repo: "shop", defaultBranch: "main" },
+        plan: awsPlan,
+        paths: ["opscrew/plan.yaml", wf],
+        push: true,
+        secretsStored: false,
+      });
+      expect(github.pulls[0]?.body).toContain("OPSCREW_AWS_DEPLOY_ROLE_ARN");
+
+      // Merge first setup, then publish an update PR.
+      await project.git(project.root, "checkout", "-q", "main");
+      await project.git(project.root, "merge", "-q", DEPLOY_SETUP_BRANCH);
+      await project.git(project.root, "branch", "-q", "-D", DEPLOY_SETUP_BRANCH);
+      github.pulls.length = 0;
+
+      await writeFile(join(project.root, wf), "name: deploy v2\n");
+      await publishDeploySetup(deps, {
+        git: gitClient(deps),
+        github: { api: github, owner: "acme", repo: "shop", defaultBranch: "main" },
+        plan: awsPlan,
+        paths: [wf],
+        push: true,
+        secretsStored: false,
+      });
+      const updateBody = github.pulls[0]?.body ?? "";
+      expect(updateBody).toContain("OPSCREW_AWS_DEPLOY_ROLE_ARN");
+      expect(updateBody).not.toContain("deploy secrets are stored in GitHub Actions");
+      expect(updateBody).not.toContain("run `opscrew provision");
+    },
+  );
 });

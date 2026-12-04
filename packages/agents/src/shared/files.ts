@@ -83,6 +83,38 @@ export function updateApprovedArtifact(approvals: ApprovalGate, file: RenderedFi
 }
 
 /**
+ * Consumes and returns the approved `repo-write` artifacts whose paths are in `paths`, grouped by
+ * the `repo-write` approval id that covered them (in order). Each consumed path is cleared from
+ * `APPROVED_WRITES` so a long-lived `ApprovalGate` (such as the MCP server) never reuses an old
+ * approval on a later commit, and each file's current digest on disk under `root` is checked
+ * against the recorded digest so a copy edited or kept after the earlier approval never carries
+ * a stale `approvalId` or `artifacts`.
+ */
+export async function consumeApprovedArtifacts(
+  approvals: ApprovalGate,
+  root: string,
+  paths: readonly string[],
+): Promise<ApprovedWriteRecord[]> {
+  const byPath = APPROVED_WRITES.get(approvals);
+  if (byPath === undefined || byPath.size === 0) return [];
+  const wanted = new Set(paths);
+  const groups = new Map<string, ApprovedArtifact[]>();
+  for (const [rel, entry] of [...byPath.entries()]) {
+    if (!wanted.has(rel)) continue;
+    byPath.delete(rel);
+    const onDisk = await readTextIfExists(join(root, rel));
+    if (onDisk === undefined || contentDigest(onDisk) !== entry.artifact.digest) continue;
+    let list = groups.get(entry.approvalId);
+    if (list === undefined) {
+      list = [];
+      groups.set(entry.approvalId, list);
+    }
+    list.push({ ...entry.artifact });
+  }
+  return [...groups.entries()].map(([approvalId, artifacts]) => ({ approvalId, artifacts }));
+}
+
+/**
  * The approved `repo-write` artifacts from this run whose paths are in `paths`, grouped by the
  * `repo-write` approval id that covered them (in order); empty when none of `paths` came from an
  * approved write in this run.
@@ -352,6 +384,7 @@ export async function approveAndWriteRenderedFiles(
       rememberApprovedWrites(deps.approvals, approval.id, artifacts);
       writtenChanged.push(file);
     } else {
+      APPROVED_WRITES.get(deps.approvals)?.delete(file.path);
       deps.reporter.info(`Kept your copy of ${file.path} (${stateText}).`);
     }
   }

@@ -28,6 +28,7 @@ import {
   renderCloudInit,
   renderStorage,
   rootMainFile,
+  sshHostname,
   tunnelMode,
   usesOriginMtls,
   usesSharedOriginHeader,
@@ -159,6 +160,7 @@ import { runPhase } from "../shared/phase-status";
 import { serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
 import { connectorFirst, type HostChangeResult, tunnelChange } from "../shared/tunnel-connections";
+import { keysFor, knownHostsName } from "../shared/wait";
 import { appWords, otherAppsOnServer, requireNoOtherApps, unreachableHint } from "../shares/guard";
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
@@ -1227,27 +1229,37 @@ async function provisionFlow(
     hidesServerAddress(plan) || ownServer
       ? undefined
       : await serverAddress(deps, plan, { engine: async () => engine, engineEnv });
+  // When Bitbucket's host and pinned SSH host key are already known (second and later runs),
+  // include `pinnedTarget` up front so `approveAndWriteRenderedFiles` sees zero changes (SC-6104).
+  const pinnedTarget = await knownBitbucketTarget(deps, plan, {
+    ...(sharedRun !== undefined ? { sharedRun } : {}),
+    ...(ownRun !== undefined ? { ownRun } : {}),
+    ...(knownServer !== undefined ? { knownServer } : {}),
+  });
   // The app's site: origin TLS as Cloudflare now has it (a missing permission keeps today's
   // site), or locally generated origin TLS + mTLS (`pull.pem` + per-app origin CA) for
   // `mtls-client-cert` edges such as Fastly (ensured before step 3), plus the user's additions.
   const site = await recordedEdge(deps, persisted(plan));
-  const ctx = await deploymentRenderContext(deps, {
-    plan,
-    builderBranch: await builderBranch(deps.paths, plan),
-    requirements,
-    github: repoCoords,
-    deployPublicKey: deployKey.publicKeyOpenSsh,
-    cloudflare,
-    ...(thirdPartyEdge !== undefined ? { thirdPartyEdge } : {}),
-    server: knownServer,
-    ...(ownRender !== undefined ? { own: ownRender } : {}),
-    edge: site.edge,
-    // A new cloud server (the app's or an extra one) gets the check's key at its first boot,
-    // inside the infrastructure plan, as drift's preview renders it.
-    ...(keyLine !== undefined ? { checkKeyLine: keyLine } : {}),
-    dashboardsOnNetwork: dashboardsOnNetwork(plan, ownRun?.facts),
-    serverAgent: agent.serverAgent,
-  });
+  const ctx = {
+    ...(await deploymentRenderContext(deps, {
+      plan,
+      builderBranch: await builderBranch(deps.paths, plan),
+      requirements,
+      github: repoCoords,
+      deployPublicKey: deployKey.publicKeyOpenSsh,
+      cloudflare,
+      ...(thirdPartyEdge !== undefined ? { thirdPartyEdge } : {}),
+      server: knownServer,
+      ...(ownRender !== undefined ? { own: ownRender } : {}),
+      edge: site.edge,
+      // A new cloud server (the app's or an extra one) gets the check's key at its first boot,
+      // inside the infrastructure plan, as drift's preview renders it.
+      ...(keyLine !== undefined ? { checkKeyLine: keyLine } : {}),
+      dashboardsOnNetwork: dashboardsOnNetwork(plan, ownRun?.facts),
+      serverAgent: agent.serverAgent,
+    })),
+    ...(pinnedTarget !== undefined ? { pinnedTarget } : {}),
+  };
   // Dependabot's configuration comes with the workflow and runtime files it watches (FR-1221); a
   // preview environment has no runtime files for it.
   const dependabot =
@@ -2103,10 +2115,15 @@ async function provisionFlow(
 
   // Pin the server's non-secret host and SSH known_hosts directly into bitbucket-pipelines.yml
   // before committing so no run-time pipeline variable can redirect a Bitbucket Cloud deploy.
-  // Only rewrite if this run wrote the workflow (never clobber a declined hand-edited copy), and
-  // update its remembered approved artifact digest to match the pinned copy.
+  // Only rewrite if this run wrote the workflow (never clobber a declined hand-edited copy) and
+  // the target wasn't already pinned to the same host and known_hosts before rendering.
+  const bitbucketTargetChanged =
+    pinnedTarget === undefined ||
+    pinnedTarget.host !== secretsTarget.host ||
+    pinnedTarget.knownHosts.trim() !== secretsTarget.knownHosts.trim();
   if (
     plan.cicd.provider === "bitbucket-pipelines" &&
+    bitbucketTargetChanged &&
     writtenFiles.some((file) => file.path === plan.cicd.workflowPath)
   ) {
     const pinnedWorkflow = renderBitbucketPipeline(plan, {
@@ -2762,17 +2779,21 @@ export async function publishManagedCloudDeployment(
   renderedFiles: readonly string[],
   options: Pick<RunProvisionOptions, "push" | "services">,
 ): Promise<Partial<Pick<ProvisionResult, "branch" | "base" | "prUrl" | "published" | "pushed">>> {
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   let publishTarget: { git: GitClient; github: GitHubSetup } | undefined;
   try {
     const git = await requireGitRepo(deps);
     const github = await setupGitHub(deps, git, options.services ?? {});
     publishTarget = { git, github };
   } catch (error) {
-    const reason = deps.redactor.redact(error instanceof Error ? error.message : String(error));
-    const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-    deps.reporter.warn(
-      `The deploy-setup pull request was not opened (${reason}). Commit and push the generated files yourself, or sign in to GitHub (set GITHUB_TOKEN or run \`gh auth login\`) and re-run \`opscrew provision${flag}\`.`,
-    );
+    if (!isUserFacingError(error)) throw error;
+    const reason = deps.redactor.redact(error.message);
+    const rawHint = error instanceof OpsCrewError ? error.hint : undefined;
+    const nextStep =
+      rawHint !== undefined
+        ? `${deps.redactor.redact(rawHint)} You can also commit and push the generated files yourself, or re-run \`opscrew provision${flag}\` once resolved.`
+        : `Commit and push the generated files yourself, or fix the issue above and re-run \`opscrew provision${flag}\`.`;
+    deps.reporter.warn(`The deploy-setup pull request was not opened (${reason}). ${nextStep}`);
     return {};
   }
   const { published } = await publishDeployment(deps, {
@@ -2781,7 +2802,7 @@ export async function publishManagedCloudDeployment(
     plan,
     files: renderedFiles,
     push: options.push !== false,
-    secretsStored: true,
+    secretsStored: false,
     phase: "provision",
     branch: undefined,
     dependabot: undefined,
@@ -2839,7 +2860,7 @@ async function provisionManagedCloud(
         ? await runAzureProvision(deps, common)
         : await runGcpProvision(deps, { ...common, ...gcpSecrets(deps, plan) });
   const pr =
-    options.planOnly !== true && options.services?.github !== null
+    options.planOnly !== true
       ? await publishManagedCloudDeployment(deps, plan, result.renderedFiles, options)
       : {};
   return {
@@ -2924,6 +2945,58 @@ function appServerRepair(
     // only plans: the run that restarts names the infrastructure plan, which changes nothing.
     script: `run \`${input.command} --plan-only\`, then \`${input.command} --approve <the hash it prints> --confirm ${plan.app.name}\``,
   };
+}
+
+/**
+ * Resolves the server's non-secret host and pinned SSH `known_hosts` for Bitbucket Pipelines
+ * before step 4 renders `bitbucket-pipelines.yml`, when they are already known on this machine.
+ * On a rerun after the first provision, rendering the pinned workflow up front keeps the copy on
+ * disk identical so `approveAndWriteRenderedFiles` sees zero changes (SC-6104).
+ */
+async function knownBitbucketTarget(
+  deps: Pick<PhaseDeps, "paths">,
+  plan: DeployPlan,
+  input: {
+    sharedRun?: { reach: { host: string; knownHosts: string } };
+    ownRun?: Pick<OwnServerRun, "session" | "address" | "target" | "sshPort">;
+    knownServer?: ServerAddress;
+  },
+): Promise<{ host: string; knownHosts: string } | undefined> {
+  if (plan.cicd.provider !== "bitbucket-pipelines") return undefined;
+  if (input.sharedRun !== undefined) {
+    return { host: input.sharedRun.reach.host, knownHosts: input.sharedRun.reach.knownHosts };
+  }
+  if (input.ownRun !== undefined) {
+    const key = input.ownRun.session.hostKey;
+    if (input.ownRun.target.access === "public" && input.ownRun.target.home !== undefined) {
+      const { host } = input.ownRun.session.connection;
+      return {
+        host,
+        knownHosts: `${knownHostsName(host, input.ownRun.sshPort)} ${key.type} ${key.key}\n`,
+      };
+    }
+    if (input.ownRun.target.access === "tunnel") {
+      const host = sshHostname(plan);
+      return host === undefined
+        ? undefined
+        : { host, knownHosts: `${host} ${key.type} ${key.key}\n` };
+    }
+    if (input.ownRun.address !== undefined) {
+      const host = input.ownRun.address.ipv4;
+      return {
+        host,
+        knownHosts: `${knownHostsName(host, input.ownRun.sshPort)} ${key.type} ${key.key}\n`,
+      };
+    }
+    return undefined;
+  }
+  if (input.knownServer === undefined) return undefined;
+  const knownHostsText = await readTextIfExists(deps.paths.files.knownHosts);
+  if (knownHostsText === undefined) return undefined;
+  const host = input.knownServer.ipv4;
+  const keys = keysFor(knownHostsText, host);
+  if (keys.length === 0) return undefined;
+  return { host, knownHosts: `${keys.map((key) => `${host} ${key}`).join("\n")}\n` };
 }
 
 /** The plans of leaving home a `--plan-only` run names for its approval command. */

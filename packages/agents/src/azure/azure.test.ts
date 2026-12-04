@@ -440,6 +440,62 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(iamTf).toContain("repo:acme/shop:environment:prod");
   });
 
+  it("asks about a hand-edited deploy workflow only once even when custom-domain binding runs two rounds", async () => {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const wfPath = path.join(root, designed.plan.cicd.workflowPath);
+    const handEdited = "# my hand-edited azure workflow\nname: custom\n";
+    await mkdir(path.dirname(wfPath), { recursive: true });
+    await writeFile(wfPath, handEdited, "utf8");
+
+    const engine = fakeEngine({
+      outputs: {
+        asuid_validation_records: [
+          { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+        ],
+        app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+      },
+    });
+    const connector = fakeConnector();
+    const cloudflare = fakeManagedZone();
+    const kinds: string[] = [];
+    const origRequest = deps.approvals.request.bind(deps.approvals);
+    vi.spyOn(deps.approvals, "request").mockImplementation(async (req) => {
+      kinds.push(req.kind);
+      if (req.kind === "repo-write") {
+        return {
+          id: "declined-wf",
+          kind: req.kind,
+          title: req.title,
+          approver: "test",
+          approved: false,
+          reason: "keep hand-edited copy",
+          decidedAt: "2026-04-17T00:00:00.000Z",
+        };
+      }
+      return origRequest(req);
+    });
+
+    const result = await runAzureProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+    });
+
+    expect(result.applied).toBe(true);
+    expect(result.domainBound).toBe(true);
+    expect(engine.applyCalls).toBe(2);
+    // Only ONE repo-write prompt across both rounds, and the hand-edited workflow is untouched.
+    expect(kinds).toEqual(["repo-write", "iac-apply", "cloudflare-apply", "iac-apply"]);
+    expect(await readFile(wfPath, "utf8")).toBe(handEdited);
+  });
+
   it("runs status, logs, verify, drift, snapshot list/take/drill, rotate, advise, retarget, and typed destroy", async () => {
     const { deps } = await createTestDeps({ approve: true, confirmText: "shop-api" });
     const designed = await runAzureDesign(deps, {

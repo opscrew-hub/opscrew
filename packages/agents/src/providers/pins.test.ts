@@ -392,7 +392,7 @@ describe("managed-cloud provider workflow pins (feature 061 T6106)", () => {
     expect(existsSync(join(project.root, plan.infra.dir, "main.tf"))).toBe(false);
   });
 
-  it("warns plainly when GitHub setup fails during managed-cloud provision instead of silently skipping the PR", async () => {
+  it("warns with a tailored non-git hint when the project is not a git repository", async () => {
     const plan = DeployPlanSchema.parse({
       ...testPlan(),
       dns: { provider: "none", proxied: false },
@@ -438,7 +438,114 @@ describe("managed-cloud provider workflow pins (feature 061 T6106)", () => {
       .map((line) => line.message);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("The deploy-setup pull request was not opened");
-    expect(warnings[0]).toContain("GITHUB_TOKEN");
+    expect(warnings[0]).toContain("not a git repository");
+    expect(warnings[0]).toContain("git init");
+    expect(warnings[0]).not.toContain("GITHUB_TOKEN");
     expect(warnings[0]).toContain("opscrew provision");
+  });
+
+  it("warns about missing GitHub credentials when github service is null", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan(),
+      dns: { provider: "none", proxied: false },
+      target: {
+        provider: "aws",
+        mode: "aws-managed",
+        region: "eu-central-1",
+        preset: "balanced",
+        compute: "ecs-fargate",
+        components: {},
+      },
+    });
+    const project = await createProject(plan);
+    const baseDeps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      version: "0.2.14",
+      env: {},
+    });
+    const deps = {
+      ...baseDeps,
+      runner: {
+        run: async (_cmd: string, args: readonly string[]) => {
+          if (args.includes("--is-inside-work-tree")) {
+            return { exitCode: 0, stdout: "true\n", stderr: "", durationMs: 1 };
+          }
+          if (args.includes("get-url")) {
+            return {
+              exitCode: 0,
+              stdout: "https://github.com/acme/shop.git\n",
+              stderr: "",
+              durationMs: 1,
+            };
+          }
+          return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+        },
+      },
+    };
+
+    const result = await publishManagedCloudDeployment(deps, plan, [plan.cicd.workflowPath], {
+      services: { github: null },
+    });
+    expect(result).toEqual({});
+    const warnings = baseDeps.reporter.lines
+      .filter((line) => line.level === "warn")
+      .map((line) => line.message);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("The deploy-setup pull request was not opened");
+    expect(warnings[0]).toContain("GITHUB_TOKEN");
+  });
+
+  it("rethrows non-user-facing errors during managed-cloud publish setup", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan(),
+      dns: { provider: "none", proxied: false },
+      target: {
+        provider: "aws",
+        mode: "aws-managed",
+        region: "eu-central-1",
+        preset: "balanced",
+        compute: "ecs-fargate",
+        components: {},
+      },
+    });
+    const project = await createProject(plan);
+    const baseDeps = await createTestPhaseDeps({
+      root: project.root,
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      version: "0.2.14",
+      env: {},
+    });
+    const deps = {
+      ...baseDeps,
+      runner: {
+        run: async (_cmd: string, args: readonly string[]) => {
+          if (args.includes("--is-inside-work-tree")) {
+            return { exitCode: 0, stdout: "true\n", stderr: "", durationMs: 1 };
+          }
+          if (args.includes("get-url")) {
+            return {
+              exitCode: 0,
+              stdout: "https://github.com/acme/shop.git\n",
+              stderr: "",
+              durationMs: 1,
+            };
+          }
+          return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+        },
+      },
+    };
+
+    await expect(
+      publishManagedCloudDeployment(deps, plan, [plan.cicd.workflowPath], {
+        services: {
+          github: {
+            getRepo: async () => {
+              throw new TypeError("unexpected github api bug");
+            },
+          } as unknown as import("../provision/types").GitHubApi,
+        },
+      }),
+    ).rejects.toThrow(TypeError);
   });
 });

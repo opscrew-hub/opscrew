@@ -12,7 +12,6 @@ import {
   checkServerSecret,
   EDGE_PROXIES,
   edgeProxy,
-  keepNewerPins,
   MOVE_WAITING,
   type RenderedFile,
   ROLLBACK_INPUTS,
@@ -605,11 +604,7 @@ export async function proposeDeployFiles(
   for (const file of deployFiles(await renderFiles(session, undefined, plan, login))) {
     const committed = await read(file.path);
     const prepared = prepareRenderedFile(file, committed, deps.version);
-    if (
-      committed === undefined ||
-      (!sameRenderedCopy(committed, prepared) &&
-        normalised(prepared.content) !== normalised(committed))
-    ) {
+    if (committed === undefined || !sameRenderedCopy(committed, prepared)) {
       differing.push(prepared);
     }
   }
