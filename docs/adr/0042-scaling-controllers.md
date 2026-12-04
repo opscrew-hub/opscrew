@@ -456,8 +456,15 @@ This is for the amendment. It is settled here so version 1 builds nothing that b
     cap, since the cloud can't refuse a scale-out on cost.
   - **Scale-in:** the approval has the typed phrase and `allowDestroy` when scale-in is on.
   - **Who can exceed:** the plan names who can change the bounds: whoever can change the scalable
-    target or the service's desired count in the account. The deploy role must hold neither
-    permission, which SecOps' static checks can test.
+    target or the service's desired count in the account. The deploy role holds no
+    `application-autoscaling` permission, which SecOps' static checks test. It does hold
+    `ecs:UpdateService` on the service, which a deploy needs and which IAM cannot narrow to the
+    task definition, so it can also set the desired count past the most tasks. Amended
+    2026-12-04 (#155): the plan, design's summary and the guide say so in plain words, as the
+    constitution asks. That means anyone who can push to the deploy branch, edit the deploy
+    workflow or use its GitHub environment can exceed the bounds and the cap. They never claim
+    the autoscaler pulls such a count back: it does so only on a scale-in alarm, and not at all
+    with scale-in off.
 - **The crash-loop counterpart there** is the platform's deployment rollback where it has one.
   Whether it counts, since it acts during the deployment rather than after the health check
   passed, is the lead's call in that part.
