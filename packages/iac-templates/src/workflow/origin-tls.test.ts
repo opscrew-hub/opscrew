@@ -71,8 +71,14 @@ describe("the deploy with origin TLS", () => {
     const swap = [
       `  cp edge/tls/pull.pem ${tls}/pull.pem.new`,
       "  for f in origin.pem origin.key pull.pem; do",
-      `    if [ -f ${tls}/$f ]; then mv -f ${tls}/$f ${tls}/$f.previous; else rm -f ${tls}/$f.previous; fi`,
-      `    mv -f ${tls}/$f.new ${tls}/$f`,
+      `    if [ -f ${tls}/$f.new ]; then`,
+      `      if [ -f ${tls}/$f ]; then mv -f ${tls}/$f ${tls}/$f.previous; else rm -f ${tls}/$f.previous; fi`,
+      `      mv -f ${tls}/$f.new ${tls}/$f`,
+      `    elif [ -f ${tls}/$f ]; then`,
+      `      (umask 077; cp ${tls}/$f ${tls}/$f.previous)`,
+      "    else",
+      `      rm -f ${tls}/$f.previous`,
+      "    fi",
       "  done",
     ].join("\n");
     expect(script).toContain(swap);
@@ -83,7 +89,8 @@ describe("the deploy with origin TLS", () => {
     expect(ids.indexOf("Upload runtime files and environment")).toBeLessThan(
       ids.indexOf("Start the new version"),
     );
-    expect(start(plan, ctx)).not.toContain(".new");
+    expect(start(plan, ctx)).not.toContain(`${tls}/$f.new`);
+    expect(start(plan, ctx)).not.toContain("pull.pem.new");
   });
 
   it("takes the app's origin files out of /srv/edge/tls when the deploy has no origin TLS", () => {

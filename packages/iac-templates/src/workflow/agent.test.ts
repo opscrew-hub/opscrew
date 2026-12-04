@@ -218,7 +218,7 @@ describe("the deploy with the agent", () => {
       'printf \'%s\\t%s\\t%s\\t%s\\n\' "$OPSCREW_RUN_ID" "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> .deploy-progress',
     );
     expect(start).toContain(
-      'ssh "${ssh_opts[@]}" "deploy@${HOST}" env OPSCREW_RUN_ID="$GITHUB_RUN_ID" sh -s -- "$IMAGE" "$MODE" <<\'REMOTE\'',
+      'ssh "${ssh_opts[@]}" "deploy@${HOST}" env OPSCREW_RUN_ID="$GITHUB_RUN_ID" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"',
     );
   });
 

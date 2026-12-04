@@ -58,11 +58,12 @@ import {
   WRITE_ENV_WITH_IDS,
 } from "./agent";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
-import { migrationDown, migrationRecord } from "./migrations";
+import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
 import { portRepair } from "./servers";
 import {
   appFlag,
   canaryOnServer,
+  environmentName,
   healthPath,
   opscrew,
   planFilePath,
@@ -277,6 +278,215 @@ function moveRollbackRefusal(): string[] {
     `  echo ${shellQuote("::error::A move to this server waits for the app's data (opscrew retarget), so the app never ran here and there is no version to roll back to. Nothing was changed. Roll back on the server the app moves from, or abort the move first.")}`,
     "  exit 1",
     "fi",
+  ];
+}
+
+/**
+ * Where the deploy records the running release on the server (ADR 0042 D7): JSON holding
+ * `digest`, `finishedAt` (UTC ISO-8601), `finishedAtMs` (epoch ms), `outcome`, `releaseCommandRan`
+ * (boolean), and `migrationRecord` (64-character lowercase SHA-256 hex digest of `.schema/<hex>`
+ * contents, or `null` when absent). Never holds secrets, addresses or app log lines.
+ */
+export const RELEASE_RECORD = ".release";
+
+/** The previous {@link RELEASE_RECORD}, preserved atomically when a new release finishes. */
+export const PREVIOUS_RELEASE_RECORD = ".release.previous";
+
+/** The folder in the app's folder for scaling controllers' runtime files (ADR 0042 D4, D6, D7). */
+export const CONTROLLERS_DIR = ".controllers";
+
+/**
+ * The deploy's kept start script in the app's folder (mode 0700, owned by the deploy user;
+ * ADR 0042 D7), invoked by the crash-loop controller as `.controllers/start.sh <digest> rollback`.
+ */
+export const KEPT_START_SCRIPT = `${CONTROLLERS_DIR}/start.sh`;
+
+/**
+ * The pause marker written by an automatic crash-loop rollback on the server (ADR 0042 D7).
+ * While it exists, non-rollback deploys stop before changing anything and tell the user to run
+ * `npx opscrew rollback --env <env> --resume`. Canonical format is JSON with `fromDigest`,
+ * `toDigest`, and `pausedAt` (UTC ISO-8601); `from`/`to`/`at`/`since`/`time` keys and `key=value`
+ * lines are also accepted. Only strictly validated digests and timestamps are ever printed.
+ */
+export const CONTROLLER_PAUSED_FILE = `${CONTROLLERS_DIR}/paused`;
+
+/**
+ * POSIX awk program that extracts candidate `from`, `to` and `at` fields from
+ * {@link CONTROLLER_PAUSED_FILE} (JSON or `key=value` lines), one per line. Uses no `{n}` interval
+ * expressions so `mawk`, `gawk`, BSD `awk` and BusyBox `awk` all parse it identically; every
+ * extracted value is validated in shell before printing so secrets or arbitrary text can never leak.
+ */
+const PAUSE_SUMMARY_AWK = [
+  "function pick(pat, s,   m) {",
+  '  if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }',
+  '  return ""',
+  "}",
+  '{ buf = buf "\\n" $0 }',
+  "END {",
+  '  f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);',
+  '  t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);',
+  '  a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);',
+  '  if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }',
+  '  if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }',
+  '  if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }',
+  '  printf "%s\\n%s\\n%s\\n", f, t, a',
+  "}",
+].join(" ");
+
+/**
+ * The sh line that prints, while {@link CONTROLLER_PAUSED_FILE} is in the app's folder `dir`,
+ * `paused` on the first line followed by at most 4 KiB of the marker file (captured into a
+ * variable and strictly validated by {@link pausedRefusalLines}, never printed raw). Uses no
+ * single quotes so it embeds safely inside SSH single-quoted commands.
+ */
+export function pausedProbe(dir: string): string {
+  return `if [ -f ${dir}/${CONTROLLER_PAUSED_FILE} ]; then echo paused; dd if=${dir}/${CONTROLLER_PAUSED_FILE} bs=4096 count=1 2> /dev/null || true; fi`;
+}
+
+/**
+ * The sh lines that print a plain-English refusal when {@link CONTROLLER_PAUSED_FILE} exists after
+ * an automatic crash-loop rollback (ADR 0042 D7), reading only strictly validated digests and UTC
+ * timestamps (never secrets, addresses, or arbitrary text), then exit 1.
+ * - `source: { file }` reads directly from the marker file on disk (inside {@link switchCommands}).
+ * - `source: { variable }` reads from a shell variable holding {@link pausedProbe}'s output (in
+ *   early workflow and pipeline checks before any server mutation).
+ */
+export function pausedRefusalLines(
+  plan: DeployPlan,
+  source: { file: string } | { variable: string },
+  o: { ciAnnotation?: boolean; stderr?: boolean } = {},
+): string[] {
+  const resumeCmd = `npx opscrew rollback${appFlag(plan)} --env ${environmentName(plan)} --resume`;
+  const prefix = o.ciAnnotation === false ? "" : "::error::";
+  const redir = o.stderr === true ? " >&2" : "";
+  const readLines =
+    "file" in source
+      ? [
+          `if [ -r ${source.file} ]; then`,
+          `  _pause_vals="$(awk ${shellQuote(PAUSE_SUMMARY_AWK)} ${source.file} 2> /dev/null || true)"`,
+          "  _pause_from=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '1p')\"",
+          "  _pause_to=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '2p')\"",
+          "  _pause_at=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '3p')\"",
+          '  _pause_digest "$_pause_from" || _pause_from=""',
+          '  _pause_digest "$_pause_to" || _pause_to=""',
+          '  _pause_time "$_pause_at" || _pause_at=""',
+          "fi",
+        ]
+      : [
+          `_pause_raw="\${${source.variable}#paused}"`,
+          `unset ${source.variable}`,
+          `_pause_vals="$(printf '%s\\n' "$_pause_raw" | awk ${shellQuote(PAUSE_SUMMARY_AWK)} 2> /dev/null || true)"`,
+          "unset _pause_raw",
+          "_pause_from=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '1p')\"",
+          "_pause_to=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '2p')\"",
+          "_pause_at=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '3p')\"",
+          "unset _pause_vals",
+          '_pause_digest "$_pause_from" || _pause_from=""',
+          '_pause_digest "$_pause_to" || _pause_to=""',
+          '_pause_time "$_pause_at" || _pause_at=""',
+        ];
+  return [
+    "_pause_digest() {",
+    '  case "$1" in',
+    '    "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;',
+    "    sha256:* | *@sha256:*) ;;",
+    "    *) return 1 ;;",
+    "  esac",
+    '  _pd_hex="${1##*sha256:}"',
+    '  case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac',
+    '  [ "${#_pd_hex}" -eq 64 ]',
+    "}",
+    "_pause_time() {",
+    '  case "$1" in',
+    "    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;",
+    "    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)",
+    '      _pt_frac="${1#*.}"; _pt_frac="${_pt_frac%Z}"',
+    '      case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;',
+    "    *) return 1 ;;",
+    "  esac",
+    "}",
+    '_pause_from=""; _pause_to=""; _pause_at=""',
+    ...readLines,
+    '_pause_detail=""',
+    'if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then',
+    '  _pause_detail="from $_pause_from to $_pause_to"',
+    'elif [ -n "$_pause_to" ]; then',
+    '  _pause_detail="to $_pause_to"',
+    'elif [ -n "$_pause_from" ]; then',
+    '  _pause_detail="from $_pause_from"',
+    "fi",
+    'if [ -n "$_pause_at" ]; then',
+    '  _pause_detail="${_pause_detail:+$_pause_detail }at $_pause_at"',
+    "fi",
+    'if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi',
+    `printf ${printfFormat(`${prefix}Deploys of ${plan.app.name} are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`${resumeCmd}\` to resume deploys.`)} "$_pause_detail"${redir}`,
+    "exit 1",
+  ];
+}
+
+/**
+ * Refuses a non-rollback deploy before any mutation (even {@link START_OUTCOME}) while
+ * {@link CONTROLLER_PAUSED_FILE} exists after an automatic crash-loop rollback (ADR 0042 D7).
+ * Explicit rollbacks (`$2` = `rollback`) are allowed through so recovery is never blocked.
+ * Reads only strictly validated digests and ISO-8601 timestamps from the marker, never secrets.
+ */
+function controllerPauseRefusal(plan: DeployPlan, o: ScriptOptions): string[] {
+  if (o.preview === true) return [];
+  return [
+    `if [ "\${2:-deploy}" != rollback ] && [ -f ${CONTROLLER_PAUSED_FILE} ]; then`,
+    ...pausedRefusalLines(plan, { file: CONTROLLER_PAUSED_FILE }).map((line) => `  ${line}`),
+    "fi",
+  ];
+}
+
+/**
+ * Atomically writes {@link RELEASE_RECORD} (preserving any prior record as
+ * {@link PREVIOUS_RELEASE_RECORD}) once the switch and process checks finish (ADR 0042 D7).
+ * Computes `migrationRecord` as the 64-char lowercase SHA-256 hex digest of `.schema/<hex>`
+ * contents when present (or `null`), matching `ReleaseSchemaMarkersSchema`. Skips writing if
+ * `date` does not produce a valid UTC timestamp and positive epoch seconds (fail closed).
+ */
+function writeReleaseRecord(o: ScriptOptions): string[] {
+  if (o.preview === true) return [];
+  return [
+    "_rel_now=\"$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)\"",
+    '_rel_at="${_rel_now% *}"',
+    '_rel_sec="${_rel_now#* }"',
+    'case "$_rel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) _rel_sec=0 ;; esac',
+    'case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac',
+    'if [ "$_rel_sec" -gt 0 ]; then',
+    '  _rel_ms="${_rel_sec}000"',
+    '  _rel_digest="$(printf \'%s\' "$APP_IMAGE" | tr -d \'"\\134\\012\\015\')"',
+    "  _rel_mig=null",
+    '  case "$APP_IMAGE" in *@sha256:*)',
+    `    _rel_schema="${SCHEMA_DIR}/\${APP_IMAGE##*@sha256:}"`,
+    '    if [ -f "$_rel_schema" ]; then',
+    '      _rel_mig_hex=""',
+    "      if command -v sha256sum > /dev/null 2>&1; then",
+    '        _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"',
+    "      elif command -v shasum > /dev/null 2>&1; then",
+    '        _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"',
+    "      fi",
+    '      case "$_rel_mig_hex" in',
+    '        "" | *[!0-9a-f]*) ;;',
+    '        *) if [ "${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;',
+    "      esac",
+    "    fi ;;",
+    "  esac",
+    `  if [ -f ${RELEASE_RECORD} ]; then (umask 077; cat ${RELEASE_RECORD} > ${PREVIOUS_RELEASE_RECORD}.new && mv -f ${PREVIOUS_RELEASE_RECORD}.new ${PREVIOUS_RELEASE_RECORD}); fi`,
+    `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`,
+    "fi",
+  ];
+}
+
+/**
+ * Restores {@link PREVIOUS_RELEASE_RECORD} back to {@link RELEASE_RECORD} during a workflow
+ * rollback only when {@link RELEASE_RECORD} already recorded the failed image `$1`.
+ */
+function restoreReleaseRecord(o: ScriptOptions): string[] {
+  if (o.preview === true) return [];
+  return [
+    `if [ -f ${PREVIOUS_RELEASE_RECORD} ] && grep -qF "\\"digest\\":\\"$1\\"" ${RELEASE_RECORD} 2> /dev/null; then mv -f ${PREVIOUS_RELEASE_RECORD} ${RELEASE_RECORD}; fi`,
   ];
 }
 
@@ -629,12 +839,21 @@ export function startLock(plan: DeployPlan, timedOut?: string): string[] {
     timedOut === undefined
       ? "flock 7"
       : `flock -w ${START_LOCK_WAIT_SECONDS} 7 || { echo ${shellQuote(timedOut)} >&2; exit 1; }`;
-  return [
-    `exec 7> ${START_LOCK}`,
+  const acquire =
     plan.target.provider === "localhost"
       ? `if command -v flock > /dev/null 2>&1; then ${take}; fi`
-      : take,
-  ];
+      : take;
+  if (timedOut === undefined) {
+    // When ADR 0042's crash-loop controller invokes `.controllers/start.sh <digest> rollback`,
+    // the caller already holds `.start.lock` on another fd; re-locking on fd 7 would deadlock.
+    return [
+      `if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then`,
+      `  exec 7> ${START_LOCK}`,
+      `  ${acquire}`,
+      "fi",
+    ];
+  }
+  return [`exec 7> ${START_LOCK}`, acquire];
 }
 
 /**
@@ -1425,21 +1644,44 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `    if [ -f ${tls}/$f ]; then cp ${tls}/$f ${tls}/$f.previous; else rm -f ${tls}/$f.previous; fi`,
           `    if [ -f ${tls}/$f.new ]; then mv -f ${tls}/$f.new ${tls}/$f; fi`,
         ]
-      : [
-          `    if [ -f ${tls}/$f ]; then mv -f ${tls}/$f ${tls}/$f.previous; else rm -f ${tls}/$f.previous; fi`,
-          ...(newTls ? [`    mv -f ${tls}/$f.new ${tls}/$f`] : []),
-        ]),
+      : newTls
+        ? [
+            // A local rollback (.controllers/start.sh) brings no uploaded .new files: keep the live ones.
+            `    if [ -f ${tls}/$f.new ]; then`,
+            `      if [ -f ${tls}/$f ]; then mv -f ${tls}/$f ${tls}/$f.previous; else rm -f ${tls}/$f.previous; fi`,
+            `      mv -f ${tls}/$f.new ${tls}/$f`,
+            `    elif [ -f ${tls}/$f ]; then`,
+            `      (umask 077; cp ${tls}/$f ${tls}/$f.previous)`,
+            "    else",
+            `      rm -f ${tls}/$f.previous`,
+            "    fi",
+          ]
+        : [
+            `    if [ -f ${tls}/$f ]; then mv -f ${tls}/$f ${tls}/$f.previous; else rm -f ${tls}/$f.previous; fi`,
+          ]),
     "  done",
     ...(originTokenFile === undefined
       ? []
       : [
-          `  if [ -f ${tls}/${originTokenFile} ]; then mv -f ${tls}/${originTokenFile} ${tls}/${originTokenFile}.previous; else rm -f ${tls}/${originTokenFile}.previous; fi`,
-          `  mv -f ${tls}/${originTokenFile}.new ${tls}/${originTokenFile}`,
+          `  if [ -f ${tls}/${originTokenFile}.new ]; then`,
+          `    if [ -f ${tls}/${originTokenFile} ]; then mv -f ${tls}/${originTokenFile} ${tls}/${originTokenFile}.previous; else rm -f ${tls}/${originTokenFile}.previous; fi`,
+          `    mv -f ${tls}/${originTokenFile}.new ${tls}/${originTokenFile}`,
+          `  elif [ -f ${tls}/${originTokenFile} ]; then`,
+          `    (umask 077; cp ${tls}/${originTokenFile} ${tls}/${originTokenFile}.previous)`,
+          "  else",
+          `    rm -f ${tls}/${originTokenFile}.previous`,
+          "  fi",
         ]),
     ...(hasBasicAuth
       ? [
-          `  if [ -f ${tls}/${basicAuthFile} ]; then mv -f ${tls}/${basicAuthFile} ${tls}/${basicAuthFile}.previous; else rm -f ${tls}/${basicAuthFile}.previous; fi`,
-          `  mv -f ${tls}/${basicAuthFile}.new ${tls}/${basicAuthFile}`,
+          `  if [ -f ${tls}/${basicAuthFile}.new ]; then`,
+          `    if [ -f ${tls}/${basicAuthFile} ]; then mv -f ${tls}/${basicAuthFile} ${tls}/${basicAuthFile}.previous; else rm -f ${tls}/${basicAuthFile}.previous; fi`,
+          `    mv -f ${tls}/${basicAuthFile}.new ${tls}/${basicAuthFile}`,
+          `  elif [ -f ${tls}/${basicAuthFile} ]; then`,
+          `    (umask 077; cp ${tls}/${basicAuthFile} ${tls}/${basicAuthFile}.previous)`,
+          "  else",
+          `    rm -f ${tls}/${basicAuthFile}.previous`,
+          "  fi",
         ]
       : []),
     ...(proxy !== "caddy" && !local
@@ -1636,7 +1878,7 @@ function approvalCheck(plan: DeployPlan, others: boolean): string[] {
     'target="${1##*@sha256:}"',
     ...snapshotRunning(),
     'running="$(snapshot_running)"',
-    `if [ "$MODE" = rollback ] && [ -f ${file} ]; then`,
+    `if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f ${file} ]; then`,
     ...readApproval(file).map((line) => `  ${line}`),
     '  if [ "$approved" != "$target" ]; then',
     `    echo ${shellQuote(`::warning::The approval to change the database on a rollback (${file} on the server) is for another version, so OpsCrew removed it: this rollback keeps the database as it is.`)}`,
@@ -1917,6 +2159,7 @@ export function switchCommands(
           `    echo ${shellMessage(releaseFailed(plan))}`,
           "    exit 1",
           "  fi",
+          "  _release_ran=true",
           `  echo ${shellMessage(`The release command finished; its output is in ${releaseLog(plan)} on the server.`)}`,
           ...(data ? migrationRecord(plan) : []).map((line) => `  ${line}`),
           "fi",
@@ -1946,15 +2189,23 @@ export function switchCommands(
           ...switchBy(recreatePlan(plan)).map((line) => `  ${line}`),
           "fi",
         ];
+  const pullCmd = agent ? AGENT_PULL : "docker compose pull";
+  // On a local crash-loop rollback (.controllers/start.sh <digest> rollback), the target image is
+  // already present on the server and no registry login is held there (ADR 0042 D4, D7): skip
+  // pulling when the exact pinned digest is already local; CI rollbacks to older images still pull.
   const pull = canary
     ? [
         'if [ "$MODE" = canary ]; then',
         '  CANARY_IMAGE="$APP_IMAGE" docker compose --profile canary pull canary',
-        "else",
-        `  ${agent ? AGENT_PULL : "docker compose pull"}`,
+        'elif [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then',
+        `  ${pullCmd}`,
         "fi",
       ]
-    : [agent ? AGENT_PULL : "docker compose pull"];
+    : [
+        'if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then',
+        `  ${pullCmd}`,
+        "fi",
+      ];
   const preReleaseServices = [
     // A standby there (after a promotion) starts only by its own rule, before the other services.
     ...standbyStart(plan, APP_SERVER),
@@ -1973,12 +2224,14 @@ export function switchCommands(
     ...startLock(plan),
     ...heldRefusal(plan, o),
     ...(o.preview === true ? [] : moveRollbackRefusal()),
+    ...controllerPauseRefusal(plan, o),
     `echo started > ${START_OUTCOME}`,
     ...(o.serverAgent === "removed" ? agentRemoval(plan.app.name) : []),
     ...(gameAgentDisabled ? gameAgentRemoval(plan.app.name) : []),
     'export APP_IMAGE="$1"',
     'RUN_IMAGE="$1"',
     'MODE="${2:-deploy}"',
+    ...(o.preview === true ? [] : ["_release_ran=false"]),
     ...(canary ? [`CANARY_PERCENT="\${${others ? 4 : 3}:-}"`] : []),
     ...(data ? approvalCheck(plan, others) : []),
     ...activeRolloutRefusal(plan, o),
@@ -2035,6 +2288,7 @@ export function switchCommands(
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
       'keep_failed "$service" "$id" "process $service"',
     ]),
+    ...writeReleaseRecord(o),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
   ];
@@ -2513,7 +2767,7 @@ export function rollbackCommands(
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
     EDGE_FUNCTION,
-    ...(data ? databaseBack(plan, keepLines, back(recreatePlan(plan))) : []),
+    ...(data ? databaseBack(plan, keepLines, back(recreatePlan(plan)), o) : []),
     'if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi',
     "if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi",
     ...keepLines,
@@ -2522,6 +2776,7 @@ export function rollbackCommands(
     "{",
     ...back(plan).map((line) => `  ${line}`),
     "} >&2",
+    ...restoreReleaseRecord(o),
     `rm -f .env.previous ${PREVIOUS_PROCESSES}`,
     "echo restored",
   ];
@@ -2549,6 +2804,7 @@ function databaseBack(
   plan: DeployPlan,
   keepLines: readonly string[],
   back: readonly string[],
+  o: ScriptOptions = {},
 ): string[] {
   const folder = appFolder(plan);
   const failed = `::error::The earlier version failed after the rollback changed the database, and putting the database back as it was before the rollback failed, so it may be partly changed, and no version of the app starts on it. Its copy from before the rollback stays in %s/${SNAPSHOTS_DIR}/%s: restore it, then start the app. ${snapshotLogNote(plan)}`;
@@ -2596,6 +2852,7 @@ function databaseBack(
       ...back,
     ].map((line) => `    ${line}`),
     "  } >&2",
+    ...restoreReleaseRecord(o).map((line) => `  ${line}`),
     `  rm -f .env.previous ${PREVIOUS_PROCESSES}`,
     '  echo "$result"',
     "  exit 0",

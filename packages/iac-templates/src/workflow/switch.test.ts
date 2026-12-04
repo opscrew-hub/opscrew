@@ -544,7 +544,8 @@ describe("the app's server start with a PostgreSQL standby there (057, T5711)", 
     expect(rule.length).toBeGreaterThan(0);
     const at = script.indexOf(rule[0] ?? "");
     expect(script.slice(at, at + rule.length)).toEqual(rule);
-    expect(script[at - 1]).toBe("docker compose pull");
+    expect(script[at - 2]?.trim()).toBe("docker compose pull");
+    expect(script[at - 1]).toBe("fi");
     expect(script.slice(at + rule.length).find((line) => line.includes("up -d"))).toMatch(
       /^docker compose up -d --no-deps --wait /,
     );

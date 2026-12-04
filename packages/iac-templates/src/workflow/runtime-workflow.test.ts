@@ -172,6 +172,7 @@ describe("renderWorkflow", () => {
       "OPSCREW_SERVICE_MAIN_DB_ENV",
       "OPSCREW_SERVICE_RABBITMQ_ENV",
       "OPSCREW_SERVICE_KAFKA_ENV",
+      "MODE",
     ]);
     expect(upload?.env?.OPSCREW_SERVICE_MAIN_DB_ENV).toBe(
       "${{ secrets.OPSCREW_SERVICE_MAIN_DB_ENV }}",
@@ -208,12 +209,13 @@ describe("renderWorkflow", () => {
   it("saves the previous environment as the first thing the start step does on the server", () => {
     const start = steps("deploy").find((s) => s.id === "start");
     const remote = (start?.run ?? "").split("\n").filter((line) => line.includes("ssh "));
-    expect(remote).toHaveLength(3);
+    expect(remote).toHaveLength(4);
     expect(remote[0]).toContain("rm -f .env.previous");
     expect(remote[0]).toContain("cp .env .env.previous");
     expect(remote[0]).toMatch(/^previous="\$\(ssh /);
     expect(remote[1]).toContain("docker login ghcr.io");
-    expect(remote[2]).toContain(`sh -s -- "$IMAGE" "$MODE" <<'REMOTE'`);
+    expect(remote[2]).toContain(`sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"`);
+    expect(remote[3]).toContain(".controllers/start.sh");
     expect(serverScript(plan())).toContain("docker compose pull");
   });
 
@@ -226,7 +228,7 @@ describe("renderWorkflow", () => {
     expect(exported).toBeGreaterThan(-1);
     // Set before the logout on exit and the pull, which both use it.
     expect(exported).toBeLessThan(script.findIndex((line) => line.includes("docker logout")));
-    expect(exported).toBeLessThan(script.indexOf("docker compose pull"));
+    expect(exported).toBeLessThan(script.findIndex((line) => line.includes("docker compose pull")));
   });
 
   it("deploys the exact pushed image by digest and keeps the SHA tag for humans", () => {

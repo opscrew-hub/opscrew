@@ -479,7 +479,7 @@ function setUp(): void {
  * computer's `applyLocal` run the switch.
  */
 function withoutMode(start: string): string {
-  const script = start.replace(' -s -- "$IMAGE" "$MODE" <<', ' -s -- "$IMAGE" <<');
+  const script = start.replace(' -s -- "$IMAGE" "$MODE" <', ' -s -- "$IMAGE" <');
   expect(script).not.toBe(start);
   return script;
 }
@@ -1903,8 +1903,13 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(rollback.output).toContain(NO_RELEASE);
       expect(dockerCalls()).not.toContain("compose run");
       expect(read("release.log")).toBe("the last release's output");
-      // The switch, the workers and their 30-second check, exactly as a deploy.
-      expect(calls()).toEqual(deploy.filter((call) => !releaseCall(call)));
+      // The switch, the workers and their 30-second check, exactly as a deploy (with local image
+      // inspection replacing pull when the rollback target digest is already present on the server).
+      expect(calls()).toEqual(
+        deploy
+          .filter((call) => !releaseCall(call))
+          .map((call) => (call === "docker compose pull" ? `docker image inspect ${NEW}` : call)),
+      );
       expect(dockerCalls()).toContain("sleep 30");
       expect(routed()).toBe(NEW);
       expect(read(".env")).toBe(`APP_IMAGE=${NEW}`);

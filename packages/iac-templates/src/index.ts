@@ -191,9 +191,14 @@ export {
   snapshotTakenPath,
 } from "./workflow/snapshots";
 export {
+  CONTROLLER_PAUSED_FILE,
+  CONTROLLERS_DIR,
   FAILED_DEPLOY_DIR,
+  KEPT_START_SCRIPT,
   MOVE_COPIED,
   MOVE_WAITING,
+  PREVIOUS_RELEASE_RECORD,
+  RELEASE_RECORD,
   RESTORE_HELD,
   ROTATION_HOLDER,
 } from "./workflow/switch";
