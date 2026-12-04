@@ -1,0 +1,671 @@
+/**
+ * `status`'s scaling controller section (Feature 058, ADR 0042 D9 & Decision 7): reads the
+ * target's `/srv/apps/<app>/.controllers/` state, pause marker, recipe hashes and `actions.log`
+ * over `status`'s existing read-only SSH path (never adding a credential or reading secrets),
+ * deduplicates new actions by `(time, holder, controller, action)` and copies each once into the
+ * user's local audit log via `recordCrashLoopAudit` / `recordAutoscaleAudit`, and formats the
+ * per-controller summary.
+ */
+import { join } from "node:path";
+import { errorText, isUserFacingError, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
+import { appDir } from "@opscrew/iac-templates";
+import { type DeployPlan, onOneServer } from "@opscrew/plan-schema";
+import { formatUtc } from "@opscrew/secops";
+import { z } from "zod";
+import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
+import { shortImage } from "../rollback/versions";
+import { recordAutoscaleAudit, recordCrashLoopAudit } from "../scaling";
+import { readValidJson } from "../shared/files";
+import { appServerCommand, sections } from "./resources";
+import type { ComponentStatusOptions } from "./run";
+
+/** The controllers supported under `/srv/apps/<app>/.controllers/`. */
+export const CONTROLLER_NAMES = ["crash-loop", "autoscale"] as const;
+export type ControllerName = (typeof CONTROLLER_NAMES)[number];
+
+/** Actions in `.controllers/actions.log` that always open an owner alert (ADR 0042 D9). */
+export const CONTROLLER_ALERT_ACTIONS = [
+  "rollback-once",
+  "stop-schema-unknown",
+  "stop-invalid-target",
+  "disarmed",
+  "already-rolled-back",
+  "recipe-changed",
+  "refused-state",
+  "refused-budget",
+] as const;
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/;
+
+/** Strips ASCII control characters (including ANSI escape sequences' ESC) from server-supplied strings. */
+function stripControlChars(value: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strips terminal control characters from untrusted server text.
+  return value.replace(/[\u0000-\u001f\u007f]/g, "");
+}
+
+/** One JSONL line of `/srv/apps/<app>/.controllers/actions.log` (ADR 0042 D9). */
+export const ControllerActionEntrySchema = z.object({
+  time: z.string().regex(ISO_UTC),
+  controller: z.enum(CONTROLLER_NAMES),
+  recipeHash: z.string().regex(SHA256_HEX),
+  action: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[a-z0-9-]+$/),
+  reason: z.string().max(500).transform(stripControlChars),
+  copies: z.array(z.string().min(1).max(64)).optional(),
+  from: z.string().max(256).optional(),
+  to: z.string().max(256).optional(),
+  holder: z.string().min(1).max(128).transform(stripControlChars),
+  alertOwner: z.boolean().optional(),
+});
+export type ControllerActionEntry = z.infer<typeof ControllerActionEntrySchema>;
+
+/** `/srv/apps/<app>/.controllers/crash-loop.state.json`. Accepts both `armed` and `disarmed`. */
+const CrashLoopStateFileSchema = z.object({
+  armed: z.boolean().optional(),
+  disarmed: z.boolean().optional(),
+  disarmedReason: z.string().max(500).transform(stripControlChars).optional(),
+  lastRollbackAt: z.string().regex(ISO_UTC).optional(),
+  rolledBackReleases: z.array(z.string().max(256)).optional(),
+});
+
+/** `/srv/apps/<app>/.controllers/autoscale.state.json`. */
+const AutoscaleStateFileSchema = z.object({
+  armed: z.boolean().optional(),
+  disarmed: z.boolean().optional(),
+  disarmedReason: z.string().max(500).transform(stripControlChars).optional(),
+  activeStatelessCopies: z.array(z.string().min(1).max(64)).optional(),
+  activeCopies: z.array(z.string().min(1).max(64)).optional(),
+  lastScaleAtMs: z.number().finite().nonnegative().optional(),
+  cooldownSeconds: z.number().int().nonnegative().optional(),
+});
+
+/** Minimal non-secret fields read from `.controllers/autoscale.json` for cooldown display. */
+const AutoscaleRecipeHintSchema = z.object({
+  cooldownSeconds: z.number().int().nonnegative().optional(),
+});
+
+/** `/srv/apps/<app>/.controllers/paused`. */
+export const ControllerPauseFileSchema = z.object({
+  fromDigest: z.string().max(256).optional(),
+  toDigest: z.string().max(256).optional(),
+  pausedAt: z.string().regex(ISO_UTC).optional(),
+  reason: z.string().max(500).transform(stripControlChars).optional(),
+});
+export type ControllerPauseFile = z.infer<typeof ControllerPauseFileSchema>;
+
+/** Machine-local record of approved controller recipe SHA-256 hashes (`.opscrew/controllers.json`). */
+const ApprovedControllerHashesSchema = z.object({
+  "crash-loop": z.string().regex(SHA256_HEX).optional(),
+  autoscale: z.string().regex(SHA256_HEX).optional(),
+});
+export type ApprovedControllerHashes = z.infer<typeof ApprovedControllerHashesSchema>;
+
+/** Machine-local deduplication cursor for target-originated audit log entries. */
+const AuditSeenStoreSchema = z.object({
+  version: z.literal(1),
+  seen: z.array(z.string()),
+});
+
+/** Maximum `(time, holder)` keys retained in the local deduplication cursor. */
+const MAX_SEEN_KEYS = 2000;
+
+/** Status of one controller on the app's primary server (ADR 0042 D9). */
+export interface ControllerStateSummary {
+  controller: ControllerName;
+  state: "armed" | "disarmed" | "paused";
+  armed: boolean;
+  paused: boolean;
+  disarmedReason?: string;
+  lastRollbackAt?: string;
+  rolledBackReleases?: string[];
+  pause?: ControllerPauseFile;
+  installedRecipeHash?: string;
+  approvedRecipeHash?: string;
+  recipeHashMatches?: boolean;
+  activeCopies?: string[];
+  cooldownLeftSeconds?: number;
+  openAlert?: ControllerActionEntry;
+  /** Up to the last 5 actions recorded for this controller in `actions.log`, newest first. */
+  recentActions: ControllerActionEntry[];
+}
+
+/** Combined controller status returned by `componentStatusReport` and surfaced in CLI/MCP JSON. */
+export interface ControllersStatus {
+  controllers: ControllerStateSummary[];
+  /** Number of new target-originated actions copied into the local audit log during this read. */
+  syncedAuditCount: number;
+}
+
+/** Mark before each section printed by {@link CONTROLLERS_READ_SNIPPET} and {@link controllersCommand}. */
+export const CONTROLLERS_MARK = "==opscrew-controllers:";
+
+/**
+ * Bounded, read-only POSIX shell snippet appended to `deploysCommand` (from `/srv/apps/<app>`) so
+ * `status` reads `.controllers/` in the same SSH connection without adding a second connection or
+ * touching `.env`, `app.env`, or any credential.
+ */
+export const CONTROLLERS_READ_SNIPPET = [
+  "if [ -d .controllers ]; then",
+  `echo '${CONTROLLERS_MARK}present';`,
+  `echo '${CONTROLLERS_MARK}crash-loop-hash';`,
+  'if [ -f .controllers/crash-loop.json ]; then sha256sum .controllers/crash-loop.json 2>/dev/null | cut -d " " -f 1; fi;',
+  `echo '${CONTROLLERS_MARK}autoscale-hash';`,
+  'if [ -f .controllers/autoscale.json ]; then sha256sum .controllers/autoscale.json 2>/dev/null | cut -d " " -f 1; fi;',
+  `echo '${CONTROLLERS_MARK}crash-loop-state';`,
+  'if [ -f .controllers/crash-loop.state.json ]; then head -c 16384 .controllers/crash-loop.state.json 2>/dev/null; echo ""; fi;',
+  `echo '${CONTROLLERS_MARK}autoscale-state';`,
+  'if [ -f .controllers/autoscale.state.json ]; then head -c 16384 .controllers/autoscale.state.json 2>/dev/null; echo ""; fi;',
+  `echo '${CONTROLLERS_MARK}autoscale-recipe';`,
+  'if [ -f .controllers/autoscale.json ]; then head -c 16384 .controllers/autoscale.json 2>/dev/null; echo ""; fi;',
+  `echo '${CONTROLLERS_MARK}paused-present';`,
+  "if [ -f .controllers/paused ]; then echo yes; fi;",
+  `echo '${CONTROLLERS_MARK}paused';`,
+  'if [ -f .controllers/paused ]; then head -c 8192 .controllers/paused 2>/dev/null; echo ""; fi;',
+  `echo '${CONTROLLERS_MARK}active-copies';`,
+  "if [ -f .controllers/active-copies ]; then head -n 64 .controllers/active-copies 2>/dev/null; fi;",
+  `echo '${CONTROLLERS_MARK}actions';`,
+  "if [ -f .controllers/actions.log ]; then tail -n 200 .controllers/actions.log 2>/dev/null; fi;",
+  `else echo '${CONTROLLERS_MARK}absent'; fi`,
+].join(" ");
+
+/**
+ * Fixed, bounded, read-only shell command reading `/srv/apps/<app>/.controllers/`: recipe hashes,
+ * controller state files, pause marker, active copies list, and the last 200 lines of
+ * `actions.log`. Never reads `.env`, `app.env`, or any credential.
+ */
+export function controllersCommand(plan: DeployPlan): string {
+  return `cd ${appDir(plan)} 2> /dev/null || exit 3; ${CONTROLLERS_READ_SNIPPET}; true`;
+}
+
+/** Parses `.controllers/actions.log` JSONL text, skipping blank or malformed lines. */
+export function parseControllerActionsLog(text: string): ControllerActionEntry[] {
+  const entries: ControllerActionEntry[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const result = ControllerActionEntrySchema.safeParse(parsed);
+    if (result.success) entries.push(result.data);
+  }
+  return entries;
+}
+
+/** True when an action line from `actions.log` should alert the owner (ADR 0042 D9). */
+export function isControllerAlertAction(
+  entry: Pick<ControllerActionEntry, "action" | "alertOwner">,
+): boolean {
+  return (
+    entry.alertOwner === true ||
+    (CONTROLLER_ALERT_ACTIONS as readonly string[]).includes(entry.action)
+  );
+}
+
+/**
+ * Returns the latest unresolved alerting action for `controller` (or across all controllers when
+ * omitted). An alert stays open while the controller's latest recorded line in `actions.log` is
+ * alert-worthy; a subsequent non-alerting line for that controller resolves it.
+ */
+export function openControllerAlert(
+  entries: readonly ControllerActionEntry[],
+  controller?: ControllerName,
+): ControllerActionEntry | undefined {
+  if (controller !== undefined) {
+    const latest = entries.findLast((entry) => entry.controller === controller);
+    return latest !== undefined && isControllerAlertAction(latest) ? latest : undefined;
+  }
+  const latestByController = new Map<ControllerName, ControllerActionEntry>();
+  for (const entry of entries) {
+    latestByController.set(entry.controller, entry);
+  }
+  let newest: ControllerActionEntry | undefined;
+  for (const entry of latestByController.values()) {
+    if (!isControllerAlertAction(entry)) continue;
+    if (newest === undefined || entry.time >= newest.time) newest = entry;
+  }
+  return newest;
+}
+
+/** Parses JSON from joined section lines; returns `undefined` when empty or invalid. */
+function parseJsonSection<T extends z.ZodType>(
+  lines: readonly string[] | undefined,
+  schema: T,
+): z.output<T> | undefined {
+  const text = lines?.join("\n").trim() ?? "";
+  if (text === "") return undefined;
+  try {
+    const parsed = schema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Extracts a valid 64-char SHA-256 hex digest from a section's first line. */
+function parseHashSection(lines: readonly string[] | undefined): string | undefined {
+  const value = lines?.[0]?.trim().toLowerCase();
+  return value !== undefined && SHA256_HEX.test(value) ? value : undefined;
+}
+
+/** Parses the stdout of {@link controllersCommand} into structured per-controller summaries. */
+export function parseControllersOutput(
+  stdout: string,
+  input: { nowMs: number; approvedHashes?: ApprovedControllerHashes },
+): { present: boolean; entries: ControllerActionEntry[]; controllers: ControllerStateSummary[] } {
+  if (!stdout.includes(CONTROLLERS_MARK)) {
+    return { present: false, entries: [], controllers: [] };
+  }
+  const parts = sections(stdout, CONTROLLERS_MARK);
+  if (parts.has("absent") || !parts.has("present")) {
+    return { present: false, entries: [], controllers: [] };
+  }
+
+  const entries = parseControllerActionsLog((parts.get("actions") ?? []).join("\n"));
+  const crashLoopHash = parseHashSection(parts.get("crash-loop-hash"));
+  const autoscaleHash = parseHashSection(parts.get("autoscale-hash"));
+  const crashLoopState = parseJsonSection(parts.get("crash-loop-state"), CrashLoopStateFileSchema);
+  const autoscaleState = parseJsonSection(parts.get("autoscale-state"), AutoscaleStateFileSchema);
+  const autoscaleRecipe = parseJsonSection(
+    parts.get("autoscale-recipe"),
+    AutoscaleRecipeHintSchema,
+  );
+  const pause = parseJsonSection(parts.get("paused"), ControllerPauseFileSchema);
+  const pausedPresent = parts.get("paused-present")?.[0]?.trim() === "yes";
+  const activeCopiesFile = (parts.get("active-copies") ?? [])
+    .map((line) => line.trim())
+    .filter((line) => /^[a-z0-9][a-z0-9-]*$/.test(line));
+
+  const controllers: ControllerStateSummary[] = [];
+
+  const crashEntries = entries.filter((entry) => entry.controller === "crash-loop");
+  const paused = pausedPresent || pause !== undefined;
+  const hasCrashLoop =
+    crashLoopHash !== undefined ||
+    crashLoopState !== undefined ||
+    paused ||
+    crashEntries.length > 0 ||
+    input.approvedHashes?.["crash-loop"] !== undefined;
+
+  if (hasCrashLoop) {
+    const armed =
+      crashLoopState?.armed !== undefined
+        ? crashLoopState.armed
+        : crashLoopState?.disarmed !== undefined
+          ? !crashLoopState.disarmed
+          : !paused;
+    const state: ControllerStateSummary["state"] = paused ? "paused" : armed ? "armed" : "disarmed";
+    const approvedRecipeHash = input.approvedHashes?.["crash-loop"];
+    const openAlert = openControllerAlert(crashEntries, "crash-loop");
+    controllers.push({
+      controller: "crash-loop",
+      state,
+      armed,
+      paused,
+      ...(crashLoopState?.disarmedReason !== undefined
+        ? { disarmedReason: crashLoopState.disarmedReason }
+        : {}),
+      ...(crashLoopState?.lastRollbackAt !== undefined
+        ? { lastRollbackAt: crashLoopState.lastRollbackAt }
+        : {}),
+      ...(crashLoopState?.rolledBackReleases !== undefined
+        ? { rolledBackReleases: crashLoopState.rolledBackReleases }
+        : {}),
+      ...(pause !== undefined ? { pause } : {}),
+      ...(crashLoopHash !== undefined ? { installedRecipeHash: crashLoopHash } : {}),
+      ...(approvedRecipeHash !== undefined ? { approvedRecipeHash } : {}),
+      ...(crashLoopHash !== undefined && approvedRecipeHash !== undefined
+        ? { recipeHashMatches: crashLoopHash === approvedRecipeHash }
+        : {}),
+      ...(openAlert !== undefined ? { openAlert } : {}),
+      recentActions: crashEntries.slice(-5).reverse(),
+    });
+  }
+
+  const autoscaleEntries = entries.filter((entry) => entry.controller === "autoscale");
+  const hasAutoscale =
+    autoscaleHash !== undefined ||
+    autoscaleState !== undefined ||
+    activeCopiesFile.length > 0 ||
+    autoscaleEntries.length > 0 ||
+    input.approvedHashes?.autoscale !== undefined;
+
+  if (hasAutoscale) {
+    const armed =
+      autoscaleState?.armed !== undefined
+        ? autoscaleState.armed
+        : autoscaleState?.disarmed !== undefined
+          ? !autoscaleState.disarmed
+          : true;
+    const state: ControllerStateSummary["state"] = armed ? "armed" : "disarmed";
+    const approvedRecipeHash = input.approvedHashes?.autoscale;
+    const activeCopies =
+      activeCopiesFile.length > 0
+        ? activeCopiesFile
+        : (autoscaleState?.activeStatelessCopies ?? autoscaleState?.activeCopies);
+    const cooldownSeconds = autoscaleState?.cooldownSeconds ?? autoscaleRecipe?.cooldownSeconds;
+    const cooldownLeftSeconds =
+      autoscaleState?.lastScaleAtMs !== undefined && cooldownSeconds !== undefined
+        ? Math.max(
+            0,
+            Math.ceil((autoscaleState.lastScaleAtMs + cooldownSeconds * 1000 - input.nowMs) / 1000),
+          )
+        : undefined;
+    const openAlert = openControllerAlert(autoscaleEntries, "autoscale");
+    controllers.push({
+      controller: "autoscale",
+      state,
+      armed,
+      paused: false,
+      ...(autoscaleState?.disarmedReason !== undefined
+        ? { disarmedReason: autoscaleState.disarmedReason }
+        : {}),
+      ...(autoscaleHash !== undefined ? { installedRecipeHash: autoscaleHash } : {}),
+      ...(approvedRecipeHash !== undefined ? { approvedRecipeHash } : {}),
+      ...(autoscaleHash !== undefined && approvedRecipeHash !== undefined
+        ? { recipeHashMatches: autoscaleHash === approvedRecipeHash }
+        : {}),
+      ...(activeCopies !== undefined ? { activeCopies } : {}),
+      ...(cooldownLeftSeconds !== undefined ? { cooldownLeftSeconds } : {}),
+      ...(openAlert !== undefined ? { openAlert } : {}),
+      recentActions: autoscaleEntries.slice(-5).reverse(),
+    });
+  }
+
+  return { present: true, entries, controllers };
+}
+
+/** Local state file storing approved controller recipe hashes. */
+function approvedHashesFile(paths: Pick<ProjectPaths, "stateDir">): string {
+  return join(paths.stateDir, "controllers.json");
+}
+
+/** Reads the locally recorded approved recipe hashes for this environment (empty if absent). */
+export async function readApprovedControllerHashes(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<ApprovedControllerHashes> {
+  return (await readValidJson(approvedHashesFile(paths), ApprovedControllerHashesSchema)) ?? {};
+}
+
+/** Records the approved recipe SHA-256 hash for a controller on this computer. */
+export async function recordApprovedControllerHash(
+  paths: Pick<ProjectPaths, "stateDir">,
+  controller: ControllerName,
+  recipeHash: string,
+): Promise<void> {
+  const existing = await readApprovedControllerHashes(paths);
+  const next: ApprovedControllerHashes = { ...existing, [controller]: recipeHash };
+  await writeFileAtomic(approvedHashesFile(paths), `${JSON.stringify(next, null, 2)}\n`);
+}
+
+/** Local state file recording `(time, holder)` keys already copied into the user's audit log. */
+function auditSeenFile(paths: Pick<ProjectPaths, "stateDir">): string {
+  return join(paths.stateDir, "controller-audit-seen.json");
+}
+
+/**
+ * Deduplication key for a target action entry: `(time, holder, controller, action)` — a superset
+ * of ADR 0042 D9's `(time, holder)` so two distinct actions recorded within the same second by one
+ * invocation are never conflated.
+ */
+export function controllerActionDedupKey(
+  entry: Pick<ControllerActionEntry, "time" | "holder" | "controller" | "action">,
+): string {
+  return `${entry.time}|${entry.holder}|${entry.controller}|${entry.action}`;
+}
+
+/**
+ * Copies new target-originated controller actions from `entries` into `deps.audit` once,
+ * deduplicating by `(time, holder, controller, action)` across runs using an atomically written
+ * machine-local cursor in `.opscrew/` (best-effort across concurrent local processes).
+ * Returns the count of newly appended entries.
+ */
+export async function syncControllerActionsToAudit(
+  deps: Pick<PhaseDeps, "audit" | "paths" | "redactor">,
+  plan: Pick<DeployPlan, "app" | "environment">,
+  entries: readonly ControllerActionEntry[],
+): Promise<number> {
+  if (entries.length === 0) return 0;
+  const stored = await readValidJson(auditSeenFile(deps.paths), AuditSeenStoreSchema);
+  const seenList = stored?.seen ?? [];
+  const seen = new Set(seenList);
+  const policy = {
+    app: plan.app.name,
+    environment: plan.environment?.name ?? "prod",
+  };
+  let appended = 0;
+
+  for (const entry of entries) {
+    if (
+      entry.action === "noop" ||
+      (entry.controller === "autoscale" && entry.action === "cooldown")
+    ) {
+      continue;
+    }
+    const key = controllerActionDedupKey(entry);
+    if (seen.has(key)) continue;
+    const meta = {
+      origin: "target" as const,
+      at: entry.time,
+      holder: deps.redactor.redact(entry.holder),
+      recipeHash: entry.recipeHash,
+    };
+    const decision = { action: entry.action, reason: deps.redactor.redact(entry.reason) };
+    if (entry.controller === "crash-loop") {
+      await recordCrashLoopAudit(deps.audit, policy, decision, meta);
+    } else {
+      await recordAutoscaleAudit(deps.audit, policy, decision, meta);
+    }
+    seen.add(key);
+    seenList.push(key);
+    appended++;
+  }
+
+  if (appended > 0) {
+    const bounded = seenList.length > MAX_SEEN_KEYS ? seenList.slice(-MAX_SEEN_KEYS) : seenList;
+    await writeFileAtomic(
+      auditSeenFile(deps.paths),
+      `${JSON.stringify({ version: 1, seen: bounded }, null, 2)}\n`,
+    );
+  }
+  return appended;
+}
+
+/** Formats a single action line for `opscrew status` human output. */
+function formatActionLine(entry: ControllerActionEntry): string {
+  const details: string[] = [];
+  if (entry.from !== undefined && entry.to !== undefined) {
+    details.push(`from ${shortImage(entry.from)} to ${shortImage(entry.to)}`);
+  }
+  if (entry.copies !== undefined && entry.copies.length > 0) {
+    details.push(`copies: ${entry.copies.join(", ")}`);
+  }
+  const suffix = details.length === 0 ? "" : ` (${details.join("; ")})`;
+  return `      ${formatUtc(entry.time)}  ${entry.action}  ${entry.reason}${suffix}`;
+}
+
+/** Formats the human-readable `Controllers` section for `opscrew status` and `opscrew_status`. */
+export function controllerStatusLines(status: ControllersStatus, flags: string): string[] {
+  if (status.controllers.length === 0) return [];
+  const lines: string[] = ["Controllers (read from the server now):"];
+  for (const ctrl of status.controllers) {
+    const title = ctrl.controller === "crash-loop" ? "Crash-loop rollback" : "Autoscaler";
+    const stateWords =
+      ctrl.paused && !ctrl.armed
+        ? "paused and disarmed"
+        : ctrl.paused
+          ? "paused"
+          : ctrl.armed
+            ? "armed"
+            : "disarmed";
+    const reasonSuffix = ctrl.disarmedReason === undefined ? "" : ` (${ctrl.disarmedReason})`;
+    lines.push(`  ${title}: ${stateWords}${reasonSuffix}`);
+
+    if (ctrl.paused) {
+      const since =
+        ctrl.pause?.pausedAt === undefined ? "" : ` since ${formatUtc(ctrl.pause.pausedAt)}`;
+      const reason = ctrl.pause?.reason === undefined ? "" : `: ${ctrl.pause.reason}`;
+      lines.push(
+        `    Paused${since}${reason}. Run \`npx opscrew rollback${flags} --resume\` once the fix is ready.`,
+      );
+    }
+
+    if (ctrl.installedRecipeHash !== undefined) {
+      const installedShort = `sha256:${ctrl.installedRecipeHash.slice(0, 12)}`;
+      if (ctrl.approvedRecipeHash !== undefined) {
+        const approvedShort = `sha256:${ctrl.approvedRecipeHash.slice(0, 12)}`;
+        lines.push(
+          ctrl.recipeHashMatches === true
+            ? `    Recipe: ${installedShort} (matches approved recipe)`
+            : `    Recipe: ${installedShort} (mismatch: approved ${approvedShort})`,
+        );
+      } else {
+        lines.push(`    Recipe: ${installedShort} (approved hash not recorded on this computer)`);
+      }
+    } else if (ctrl.approvedRecipeHash !== undefined) {
+      lines.push(
+        `    Recipe: missing on server (approved sha256:${ctrl.approvedRecipeHash.slice(0, 12)})`,
+      );
+    }
+
+    if (ctrl.activeCopies !== undefined || ctrl.cooldownLeftSeconds !== undefined) {
+      const parts: string[] = [];
+      if (ctrl.activeCopies !== undefined) {
+        parts.push(
+          `Active copies: ${ctrl.activeCopies.length === 0 ? "none" : ctrl.activeCopies.join(", ")}`,
+        );
+      }
+      if (ctrl.cooldownLeftSeconds !== undefined) {
+        parts.push(
+          ctrl.cooldownLeftSeconds === 0
+            ? "cooldown: ready"
+            : `cooldown left: ${ctrl.cooldownLeftSeconds}s`,
+        );
+      }
+      lines.push(`    ${parts.join("; ")}`);
+    }
+
+    if (ctrl.openAlert !== undefined) {
+      lines.push(
+        `    Open alert: ${ctrl.openAlert.action} at ${formatUtc(ctrl.openAlert.time)}: ${ctrl.openAlert.reason}`,
+      );
+    } else {
+      lines.push("    Open alert: none");
+    }
+
+    if (ctrl.recentActions.length > 0) {
+      lines.push("    Last actions:");
+      for (const action of ctrl.recentActions) {
+        lines.push(formatActionLine(action));
+      }
+    }
+  }
+  return lines;
+}
+
+/** True when `plan` declares a scaling controller (forward-compatible with PR 3 / PR 6). */
+function planHasController(plan: DeployPlan): boolean {
+  const scaling = plan.scaling as { crashLoopRollback?: unknown; autoscale?: unknown } | undefined;
+  return scaling?.crashLoopRollback !== undefined || scaling?.autoscale !== undefined;
+}
+
+/**
+ * Reads the scaling controllers' status from the app's primary server over `status`'s existing
+ * read-only SSH path (or from `serverOutput` already read by `deploysCommand`, opening no second
+ * connection), copies new actions once into the user's audit log, and returns both redacted
+ * display lines and structured {@link ControllersStatus}.
+ */
+export async function controllerStatusReport(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  optionsOrOutput: ComponentStatusOptions | string = {},
+): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
+  if (!onOneServer(plan.target.provider)) {
+    return { lines: [] };
+  }
+  const approvedHashes = await readApprovedControllerHashes(deps.paths);
+  const expected =
+    planHasController(plan) ||
+    approvedHashes["crash-loop"] !== undefined ||
+    approvedHashes.autoscale !== undefined;
+
+  let stdout: string;
+  let openedConnection = false;
+  if (typeof optionsOrOutput === "string") {
+    stdout = optionsOrOutput;
+  } else {
+    try {
+      const { remote, command } = await appServerCommand(
+        deps,
+        plan,
+        optionsOrOutput,
+        controllersCommand(plan),
+        "the controllers' status",
+      );
+      const result = await remote.run(command, { timeoutMs: 30_000 });
+      openedConnection = true;
+      if (result.exitCode !== 0 || !result.stdout.includes(CONTROLLERS_MARK)) {
+        if (!expected) return { lines: [] };
+        return {
+          lines: [
+            deps.redactor.redact(
+              `Controllers: OpsCrew could not read them over SSH (exit code ${result.exitCode}).`,
+            ),
+          ],
+        };
+      }
+      stdout = result.stdout;
+    } catch (error) {
+      if (!isUserFacingError(error)) throw error;
+      if (!expected) return { lines: [] };
+      return {
+        lines: [
+          deps.redactor.redact(`Controllers: OpsCrew could not read them. ${errorText(error)}`),
+        ],
+      };
+    }
+  }
+
+  const parsed = parseControllersOutput(stdout, {
+    nowMs: deps.clock.now().getTime(),
+    approvedHashes,
+  });
+  if (!parsed.present || parsed.controllers.length === 0) {
+    if (!expected) return { lines: [] };
+    return {
+      lines: [
+        "Controllers (read from the server now):",
+        "  No installed controller state found in .controllers/ on the server.",
+      ],
+    };
+  }
+
+  if (openedConnection) {
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: "read the controllers' status (read-only)",
+      target: plan.target.provider === "own" ? "own server" : "server",
+      decision: "allow",
+    });
+  }
+
+  const syncedAuditCount = await syncControllerActionsToAudit(deps, plan, parsed.entries);
+  const status: ControllersStatus = {
+    controllers: parsed.controllers,
+    syncedAuditCount,
+  };
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  return {
+    lines: controllerStatusLines(status, flags).map((line) => deps.redactor.redact(line)),
+    controllers: status,
+  };
+}

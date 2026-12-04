@@ -363,22 +363,45 @@ export function evaluateAutoscaleDecision(
   };
 }
 
+/** Metadata added when copying a target-originated action from `.controllers/actions.log` (ADR 0042 D9). */
+export interface TargetControllerAuditMeta {
+  origin: "target";
+  /** Original ISO-8601 UTC timestamp recorded on the target. */
+  at: string;
+  /** Lease holder / invocation id recorded on the target. */
+  holder: string;
+  /** SHA-256 hex of the installed recipe recorded on the target. */
+  recipeHash?: string;
+}
+
 /**
  * Appends an autoscaling action or refusal to OpsCrew's audit log.
  * No-op and cooldown ticks are not logged so the audit log stays signal-only (ADR 0042 D9).
+ * When `meta` is provided, the entry is marked as target-originated and keeps its target timestamp.
  */
 export async function recordAutoscaleAudit(
   audit: AuditLog,
-  policy: AutoscalePolicy,
-  decision: AutoscaleDecision,
+  policy: Pick<AutoscalePolicy, "app" | "environment">,
+  decision: AutoscaleDecision | { action: string; reason: string },
+  meta?: TargetControllerAuditMeta,
 ): Promise<void> {
   if (decision.action === "noop" || decision.action === "cooldown") return;
+  const allow =
+    decision.action === "scale-out" ||
+    decision.action === "scale-in" ||
+    decision.action === "resumed" ||
+    decision.action === "rearmed";
+  const prefix =
+    meta === undefined
+      ? ""
+      : `[target holder=${meta.holder}${meta.recipeHash === undefined ? "" : ` recipe=${meta.recipeHash.slice(0, 12)}`}] `;
   await audit.append({
+    ...(meta === undefined ? {} : { at: meta.at }),
     kind: "provider-call",
     actor: "opscrew",
     action: `autoscale:${decision.action}`,
     target: `${policy.app}:${policy.environment}`,
-    decision: decision.action === "scale-out" || decision.action === "scale-in" ? "allow" : "deny",
-    detail: decision.reason,
+    decision: allow ? "allow" : "deny",
+    detail: `${prefix}${decision.reason}`,
   });
 }

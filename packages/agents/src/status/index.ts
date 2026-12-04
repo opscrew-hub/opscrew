@@ -11,6 +11,31 @@ export {
   type ServiceContainer,
   serviceContainers,
 } from "./components";
+export {
+  type ApprovedControllerHashes,
+  CONTROLLER_ALERT_ACTIONS,
+  CONTROLLER_NAMES,
+  CONTROLLERS_MARK,
+  CONTROLLERS_READ_SNIPPET,
+  type ControllerActionEntry,
+  ControllerActionEntrySchema,
+  type ControllerName,
+  type ControllerPauseFile,
+  ControllerPauseFileSchema,
+  type ControllerStateSummary,
+  type ControllersStatus,
+  controllerActionDedupKey,
+  controllerStatusLines,
+  controllerStatusReport,
+  controllersCommand,
+  isControllerAlertAction,
+  openControllerAlert,
+  parseControllerActionsLog,
+  parseControllersOutput,
+  readApprovedControllerHashes,
+  recordApprovedControllerHash,
+  syncControllerActionsToAudit,
+} from "./controllers";
 export { renewalStatusReport } from "./renewals";
 export {
   type ContainerReading,

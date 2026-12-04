@@ -195,3 +195,40 @@ exports[`renderCheck > renders the workflow, check.json and check.mjs for a publ
 }
 "
 `;
+
+exports[`renderCheck: the credentials' ages > includes controller check target in check.json when scaling controller is enabled (058) 1`] = `
+"{
+  "version": 1,
+  "intervalMinutes": 15,
+  "thresholds": {
+    "diskWarn": 85,
+    "diskHigh": 95,
+    "certDays": 14,
+    "tries": 3,
+    "retrySeconds": 30,
+    "timeoutSeconds": 10
+  },
+  "public": true,
+  "environments": [
+    {
+      "key": "shop/prod",
+      "hosts": [
+        {
+          "hostname": "example.com",
+          "healthPath": "/api/health"
+        }
+      ],
+      "server": {
+        "id": "hetzner-shop",
+        "secret": "OPSCREW_CHECK_SERVER",
+        "via": "github"
+      },
+      "controller": {
+        "app": "shop",
+        "server": "hetzner-shop"
+      }
+    }
+  ]
+}
+"
+`;

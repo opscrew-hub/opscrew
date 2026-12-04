@@ -22,6 +22,7 @@ import {
   UPTIME_REPORT_SNIPPET,
   UPTIME_REPORT_TIMER_TEXT,
   UPTIME_REPORT_TIMER_UNIT,
+  UPTIME_REPORT_VERSION,
   uptimeReportConfigText,
   uptimeReportFileHashes,
   uptimeReportInstance,
@@ -65,7 +66,7 @@ const NO_FACTS: UptimeReportFacts = {
 function installed(report: DesiredUptimeReport = REPORT, app = "shop"): UptimeReportFacts {
   const hashes = uptimeReportFileHashes();
   return {
-    version: 1,
+    version: UPTIME_REPORT_VERSION,
     script: { mode: "755", owner: "root", sha256: hashes.script },
     service: { mode: "644", owner: "root", sha256: hashes.service },
     timer: { mode: "644", owner: "root", sha256: hashes.timer },
@@ -99,7 +100,7 @@ describe("the uptime report's files", () => {
     expect(renderUptimeReportScript()).toMatchSnapshot("script");
     expect(renderUptimeReportScript().split("\n").slice(0, 2)).toEqual([
       "#!/bin/sh",
-      "# opscrew-uptime-report version 1",
+      `# opscrew-uptime-report version ${UPTIME_REPORT_VERSION}`,
     ]);
     const service = UPTIME_REPORT_SERVICE_TEXT.split("\n");
     for (const line of [
@@ -172,7 +173,7 @@ describe("planning the uptime-report step", () => {
       maxAgeDays: 365,
       credentials:
         "deploy-key 2026-01-10T09:00:00Z rotated\napp:SECRET_KEY_BASE 2025-12-01T08:00:00.000Z first-deploy\ngrant:laptop/cache 2026-02-01T08:00:00Z made",
-      version: 1,
+      version: UPTIME_REPORT_VERSION,
       packages: "",
       keySha256: KEY_SHA256,
     });
@@ -251,7 +252,7 @@ describe("planning the uptime-report step", () => {
     // A newer version on the server is never replaced: its files stand.
     expect(
       differs((f) => {
-        f.version = 2;
+        f.version = UPTIME_REPORT_VERSION + 1;
         f.script = { mode: "755", owner: "root", sha256: "4".repeat(64) };
       }),
     ).toBe("in-place");
@@ -311,7 +312,9 @@ describe("planning the uptime-report step", () => {
       (params: HostStep["params"], app = "shop") =>
       () =>
         stepScripts({ ...plan, app }, { ...step, params });
-    expect(bad({ ...step.params, version: 2 })).toThrow(/invalid parameters/);
+    expect(bad({ ...step.params, version: UPTIME_REPORT_VERSION + 1 })).toThrow(
+      /invalid parameters/,
+    );
     expect(bad({ ...step.params, instance: "0".repeat(16) })).toThrow(/instance/);
     expect(bad({ ...step.params, url: "https://example.com/report" })).toThrow(/url/);
     expect(bad({ ...step.params, extra: true })).toThrow(/invalid parameters/);
@@ -658,7 +661,7 @@ describe.skipIf(!BASH_AVAILABLE)("the step's scripts in a real shell (commands s
   it("keeps a newer script and units, and still writes the instance", () => {
     const sh = stepHarness();
     try {
-      const newer = "#!/bin/sh\n# opscrew-uptime-report version 2\n";
+      const newer = `#!/bin/sh\n# opscrew-uptime-report version ${UPTIME_REPORT_VERSION + 1}\n`;
       sh.write(UPTIME_REPORT_SCRIPT, newer);
       sh.write(UPTIME_REPORT_SERVICE_UNIT, "newer\n");
       sh.write(UPTIME_REPORT_TIMER_UNIT, "newer\n");

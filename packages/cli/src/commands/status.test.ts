@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   allocateNetwork,
+  CONTROLLERS_MARK,
   MONITORING_STATUS_COMMAND,
+  recordApprovedControllerHash,
   recordServerAddress,
   serverAddressesFile,
 } from "@opscrew/agents";
@@ -18,7 +20,7 @@ import {
   testPlan,
 } from "@opscrew/agents/testing";
 import type { RemoteExec } from "@opscrew/contracts";
-import { ProjectStateStore, resolveProjectPaths } from "@opscrew/core";
+import { ProjectStateStore, resolveProjectPaths, sha256Hex } from "@opscrew/core";
 import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
@@ -587,5 +589,107 @@ describe("opscrew status and the server's address", () => {
       expect(await main(argv("status"), ctx), ctx.errors).toBe(0);
       expect(ctx.output).toContain(expected);
     }
+  });
+
+  it("shows controller status in human and --json outputs and copies actions into audit log once", async () => {
+    const env = { OPSCREW_HOME: path.join(dir, "home") };
+    const paths = resolveProjectPaths(dir, { env });
+    const base = testPlan({ deployed: true, userSecret: false });
+    await writeArtifact(
+      "plan",
+      paths.files.plan,
+      DeployPlanSchema.parse({
+        ...base,
+        deployment: { ...base.deployment, firstDeployAt: "2026-12-01T09:00:00.000Z" },
+      }),
+    );
+    await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
+    await mkdir(path.dirname(paths.files.deployKey), { recursive: true });
+    await writeFile(paths.files.deployKey, "placeholder deploy key\n");
+    const recipeHash = sha256Hex("crash-loop-v1");
+    await recordApprovedControllerHash(paths, "crash-loop", recipeHash);
+
+    const deploysAndControllers = [
+      "==opscrew-deploys:running",
+      `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`,
+      "==opscrew-deploys:previous",
+      `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`,
+      "==opscrew-deploys:since",
+      String(Date.UTC(2026, 11, 4, 20, 10) / 1000),
+      `${CONTROLLERS_MARK}present`,
+      `${CONTROLLERS_MARK}crash-loop-hash`,
+      recipeHash,
+      `${CONTROLLERS_MARK}crash-loop-state`,
+      JSON.stringify({ armed: false, disarmedReason: "rolled back after crash loop" }),
+      `${CONTROLLERS_MARK}paused`,
+      JSON.stringify({
+        fromDigest: `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`,
+        toDigest: `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`,
+        pausedAt: "2026-12-04T20:10:00Z",
+        reason: "rollback",
+      }),
+      `${CONTROLLERS_MARK}actions`,
+      JSON.stringify({
+        time: "2026-12-04T20:10:00Z",
+        controller: "crash-loop",
+        recipeHash,
+        action: "rollback-once",
+        reason: "Rolled back after 3 restarts.",
+        from: `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`,
+        to: `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`,
+        holder: "cli-inv-1",
+        alertOwner: true,
+      }),
+      "",
+    ].join("\n");
+
+    const remote = (host: string): RemoteExec => ({
+      host,
+      run: async (command) => ({
+        exitCode: 0,
+        stdout: command.includes("==opscrew-deploys:")
+          ? deploysAndControllers
+          : "shop-app-1|running\nshop-db-1|running\n",
+        stderr: "",
+      }),
+    });
+
+    // Human output (syncs action into audit log on first call)
+    const human = withServices(createTestContext({ cwd: dir, env }), {
+      clock: { now: () => new Date("2026-12-04T20:15:00.000Z") },
+      runner: new ScriptedRunner(),
+      provision: { remote },
+    });
+    expect(await main(argv("status"), human), human.errors).toBe(0);
+    expect(human.output).toContain("Controllers (read from the server now):");
+    expect(human.output).toContain("Crash-loop rollback: paused and disarmed");
+    expect(human.output).toContain("Open alert: rollback-once at 2026-12-04 20:10 UTC");
+
+    // JSON output (second call must not duplicate audit entries)
+    const jsonCtx = withServices(createTestContext({ cwd: dir, env }), {
+      clock: { now: () => new Date("2026-12-04T20:16:00.000Z") },
+      runner: new ScriptedRunner(),
+      provision: { remote },
+    });
+    expect(await main(argv("status", "--json"), jsonCtx), jsonCtx.errors).toBe(0);
+    const parsed = JSON.parse(jsonCtx.output);
+    expect(parsed.controllers).toMatchObject({
+      syncedAuditCount: 0,
+      controllers: [
+        expect.objectContaining({
+          controller: "crash-loop",
+          state: "paused",
+          armed: false,
+          paused: true,
+          recipeHashMatches: true,
+        }),
+      ],
+    });
+    expect(jsonCtx.output).not.toContain(SERVER_IPV4);
+
+    // --json refuses --ip
+    const bad = createTestContext({ cwd: dir, env });
+    expect(await main(argv("status", "--json", "--ip"), bad)).toBe(2);
+    expect(bad.errors).toContain("--json does not go with --ip.");
   });
 });

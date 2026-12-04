@@ -35,6 +35,7 @@ export {
   MetricReadingSchema,
   type ParsedAutoscalePricing,
   recordAutoscaleAudit,
+  type TargetControllerAuditMeta,
 } from "./autoscale";
 export {
   type CrashLoopControllerState,

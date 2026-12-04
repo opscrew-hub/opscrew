@@ -324,6 +324,10 @@ export function registerStatusTool(
             ...(components?.deploys === undefined ? {} : { deploys: components.deploys }),
             // The last snapshot and the scheduled ones that failed (024 US8).
             ...(components?.snapshot === undefined ? {} : { snapshot: components.snapshot }),
+            // Scaling controllers (crash-loop rollback, autoscaler) on the app's server (058).
+            ...(components?.controllers === undefined
+              ? {}
+              : { controllers: components.controllers }),
             // With a private network: each server, each link, the devices (names and addresses
             // only, never a key) and the grants.
             ...(components?.servers === undefined ? {} : { servers: components.servers }),

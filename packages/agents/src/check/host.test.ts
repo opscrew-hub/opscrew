@@ -23,7 +23,10 @@ describe("hasCheckKey", () => {
       await hasCheckKey(deps, shell(`ssh-ed25519 AAAAdeploy deploy\n${line}\n`), key, "acme/shop"),
     ).toBe(true);
     expect(await hasCheckKey(deps, shell(`${old}\n`), key, "acme/shop")).toBe(false);
-    // The line that read the scheduled snapshots but not the restore drills is planned again too.
+    // Older lines (without controller alerts or without restore drills) are planned again too.
+    const withoutController = line.replace(/ echo scheduled \$a controller .*done"/, ' done"');
+    expect(withoutController).not.toBe(line);
+    expect(await hasCheckKey(deps, shell(`${withoutController}\n`), key, "acme/shop")).toBe(false);
     const snapshotsOnly = line.replace(/ echo scheduled \$a drill [^;]*;/, "");
     expect(snapshotsOnly).not.toBe(line);
     expect(await hasCheckKey(deps, shell(`${snapshotsOnly}\n`), key, "acme/shop")).toBe(false);

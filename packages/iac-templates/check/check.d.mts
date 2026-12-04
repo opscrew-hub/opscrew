@@ -46,6 +46,15 @@ export interface CheckEnvironment {
     drill?: { server: string; every: "weekly" | "daily" };
   };
   /**
+   * With a scaling controller installed (crash-loop rollback or autoscaler, feature 058 / ADR 0042):
+   * the app's folder in `/srv/apps` and the id of the primary server (`app`) whose
+   * `.controllers/actions.log` alerts are read via `CHECK_COMMAND`. Absent when no controller is on.
+   */
+  controller?: {
+    app: string;
+    server: string;
+  };
+  /**
    * With `observability.check.credentials` on: the app's committed rotation record (its path from
    * the repository's root), the environment's name in it, the age in days from which a
    * credential's date opens an issue, the environment's first deploy (`since`, the date of a
@@ -145,11 +154,27 @@ export const CHECK_COMMAND: string;
 /** Why the last scheduled drill failed, by its result. */
 export const DRILL_FAILURES: Readonly<Record<"not-restored" | "unhealthy" | "failed", string>>;
 
-/** The issues' hints: a full disk, a failed snapshot or drill, an expiring certificate. */
+/** Fixed titles and descriptions for each scaling controller alert action (ADR 0042 D9). */
+export const CONTROLLER_ALERTS: Readonly<
+  Record<
+    | "rollback-once"
+    | "stop-schema-unknown"
+    | "stop-invalid-target"
+    | "disarmed"
+    | "already-rolled-back"
+    | "recipe-changed"
+    | "refused-state"
+    | "refused-budget",
+    { readonly title: string; readonly what: string }
+  >
+>;
+
+/** The issues' hints: a full disk, a failed snapshot or drill, an expiring certificate, a controller alert. */
 export const DISK_HINT: string;
 export const SNAPSHOT_HINT: string;
 export const DRILL_HINT: string;
 export const CERTIFICATE_HINT: string;
+export const CONTROLLER_HINT: string;
 
 /** How a credential's date came about, in its issue's words, by the date's source. */
 export const CREDENTIAL_DATES: Readonly<Record<"rotated" | "made" | "first-deploy", string>>;

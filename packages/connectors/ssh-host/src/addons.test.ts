@@ -158,10 +158,21 @@ describe("check-key", () => {
     expect(old.test(`restrict,command="df -P -B1 /; sh" ${check} opscrew-check:acme/shop`)).toBe(
       false,
     );
-    // The form that read the scheduled snapshots but not the restore drills is older too.
-    const drill = CHECK_KEY_COMMAND.match(/ echo scheduled \$a drill .*since[^;]*;/)?.[0];
+    // The older forms (024 snapshots-only, and 029 snapshots+drills without controller alerts)
+    // are accepted by OLD_CHECK_KEY_LINE_RE and rejected by CHECK_KEY_LINE_RE.
+    const drillsOnly = CHECK_KEY_COMMAND.replace(
+      /if test -f \$l; then (.*) fi; echo scheduled \$a controller .*done$/,
+      "test -f $l || continue; $1 done",
+    );
+    expect(drillsOnly).not.toBe(CHECK_KEY_COMMAND);
+    const drillsOnlyLine = `restrict,command="${drillsOnly}" ${check} opscrew-check:acme/shop`;
+    expect(re.test(drillsOnlyLine)).toBe(false);
+    expect(old.test(drillsOnlyLine)).toBe(true);
+    expect(old.test(drillsOnlyLine.replace("$(stat", "X(stat"))).toBe(false);
+
+    const drill = drillsOnly.match(/ echo scheduled \$a drill .*since[^;]*;/)?.[0];
     expect(drill).toBeDefined();
-    const snapshotsOnly = checkKeyLine(check, "acme/shop").replace(drill ?? "", "");
+    const snapshotsOnly = drillsOnlyLine.replace(drill ?? "", "");
     expect(re.test(snapshotsOnly)).toBe(false);
     expect(old.test(snapshotsOnly)).toBe(true);
     expect(old.test(snapshotsOnly.replace("$(stat", "X(stat"))).toBe(false);

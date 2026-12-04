@@ -174,9 +174,10 @@ describe("the deploys on a server OpsCrew created", () => {
     // One fixed read as the deploy user, audited without the address.
     expect(server.hosts).toEqual([SERVER_IPV4]);
     expect(server.commands).toEqual([deploysCommand(plan)]);
-    expect(deploysCommand(plan)).toBe(
-      "cd /srv/apps/shop 2> /dev/null || exit 3; echo '==opscrew-deploys:running'; sed -n 's/^APP_IMAGE=//p' .env 2> /dev/null; echo '==opscrew-deploys:previous'; sed -n 's/^APP_IMAGE=//p' .env.previous 2> /dev/null; echo '==opscrew-deploys:since'; stat -c %Y .env 2> /dev/null; true",
+    expect(deploysCommand(plan)).toContain(
+      "cd /srv/apps/shop 2> /dev/null || exit 3; echo '==opscrew-deploys:running'; sed -n 's/^APP_IMAGE=//p' .env 2> /dev/null; echo '==opscrew-deploys:previous'; sed -n 's/^APP_IMAGE=//p' .env.previous 2> /dev/null; echo '==opscrew-deploys:since'; stat -c %Y .env 2> /dev/null;",
     );
+    expect(deploysCommand(plan)).toContain("==opscrew-controllers:present");
     expect(deps.audit.entries).toEqual([
       expect.objectContaining({
         kind: "remote-exec",

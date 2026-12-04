@@ -30,6 +30,7 @@ import {
 } from "../shared/deploy-pause";
 import { codeOf } from "../shared/errors";
 import { ghcrPackage } from "../shared/github";
+import { CONTROLLERS_READ_SNIPPET } from "./controllers";
 import { appServerCommand, sections } from "./resources";
 import type { ComponentStatusOptions } from "./run";
 
@@ -67,6 +68,8 @@ interface Held {
   previous?: string;
   /** When `.env` was written, at the switch (ISO 8601). */
   since?: string;
+  /** Raw stdout of the server read (carries `.controllers/` sections for `controllerStatusReport`). */
+  controllersOutput?: string;
 }
 
 /** The repository with the client the section reads it with. */
@@ -96,6 +99,7 @@ export function deploysCommand(plan: DeployPlan): string {
     "sed -n 's/^APP_IMAGE=//p' .env.previous 2> /dev/null",
     `echo '${MARK}since'`,
     "stat -c %Y .env 2> /dev/null",
+    CONTROLLERS_READ_SNIPPET,
     "true",
   ].join("; ");
 }
@@ -153,6 +157,7 @@ async function serverImages(
     ...(seconds !== undefined && /^\d+$/.test(seconds)
       ? { since: new Date(Number(seconds) * 1000).toISOString() }
       : {}),
+    controllersOutput: result.stdout,
   };
 }
 
@@ -306,7 +311,13 @@ async function versionsSection(
   options: ComponentStatusOptions,
   github: Repository | { why: string },
   source: "computer" | "labels" | "server" | "unread",
-): Promise<{ lines: string[]; running?: VersionView; previous?: VersionView; unread?: string }> {
+): Promise<{
+  lines: string[];
+  running?: VersionView;
+  previous?: VersionView;
+  unread?: string;
+  controllersOutput?: string;
+}> {
   if (source === "unread") {
     // The same login failed or was refused: no second connection, no second host-key question.
     return {
@@ -329,7 +340,12 @@ async function versionsSection(
     return { lines: [`  OpsCrew could not read the versions. ${errorText(error)}`] };
   }
   if (held.running === undefined) {
-    return { lines: ["  Running: OpsCrew found no deployed version."] };
+    return {
+      lines: ["  Running: OpsCrew found no deployed version."],
+      ...(held.controllersOutput === undefined
+        ? {}
+        : { controllersOutput: held.controllersOutput }),
+    };
   }
   const views = new Map<string, VersionView>();
   for (const image of [held.running, held.previous]) {
@@ -374,6 +390,7 @@ async function versionsSection(
     ...(running !== undefined ? { running } : {}),
     ...(previous !== undefined ? { previous } : {}),
     ...("why" in github && views.size > 0 ? { unread: "their commits" } : {}),
+    ...(held.controllersOutput === undefined ? {} : { controllersOutput: held.controllersOutput }),
   };
 }
 
@@ -447,7 +464,7 @@ export async function deployStateReport(
   plan: DeployPlan,
   options: ComponentStatusOptions & { check?: () => Promise<void> } = {},
   components: ComponentsRead = "read",
-): Promise<{ lines: string[]; deploys?: DeployState }> {
+): Promise<{ lines: string[]; deploys?: DeployState; controllersOutput?: string }> {
   const source = versionSource(plan, components);
   const where =
     source === "computer"
@@ -487,5 +504,11 @@ export async function deployStateReport(
     lines.push(...pause.lines);
     if (pause.paused !== undefined) deploys.paused = pause.paused;
   }
-  return { lines: lines.map((line) => deps.redactor.redact(line)), deploys };
+  const controllersOutput =
+    "controllersOutput" in versions ? versions.controllersOutput : undefined;
+  return {
+    lines: lines.map((line) => deps.redactor.redact(line)),
+    deploys,
+    ...(controllersOutput === undefined ? {} : { controllersOutput }),
+  };
 }

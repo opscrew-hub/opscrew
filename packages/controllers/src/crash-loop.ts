@@ -16,6 +16,7 @@ import {
   PinnedReleaseDigestSchema,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
+import type { TargetControllerAuditMeta } from "./autoscale";
 
 const MigrationRecordHashSchema = z
   .string()
@@ -311,19 +312,30 @@ export function evaluateCrashLoopRollback(
 /**
  * Appends a crash-loop rollback action or refusal/stop to OpsCrew's audit log.
  * No-op evaluations are intentionally not logged so the audit log stays signal-only.
+ * When `meta` is provided, the entry is marked as target-originated and keeps its target timestamp.
  */
 export async function recordCrashLoopAudit(
   audit: AuditLog,
-  policy: CrashLoopRollbackPolicy,
-  decision: CrashLoopDecision,
+  policy: Pick<CrashLoopRollbackPolicy, "app" | "environment">,
+  decision: CrashLoopDecision | { action: string; reason: string },
+  meta?: TargetControllerAuditMeta,
 ): Promise<void> {
   if (decision.action === "noop") return;
+  const allow =
+    decision.action === "rollback-once" ||
+    decision.action === "resumed" ||
+    decision.action === "rearmed";
+  const prefix =
+    meta === undefined
+      ? ""
+      : `[target holder=${meta.holder}${meta.recipeHash === undefined ? "" : ` recipe=${meta.recipeHash.slice(0, 12)}`}] `;
   await audit.append({
+    ...(meta === undefined ? {} : { at: meta.at }),
     kind: "provider-call",
     actor: "opscrew",
     action: `crash-loop:${decision.action}`,
     target: `${policy.app}:${policy.environment}`,
-    decision: decision.action === "rollback-once" ? "allow" : "deny",
-    detail: decision.reason,
+    decision: allow ? "allow" : "deny",
+    detail: `${prefix}${decision.reason}`,
   });
 }
