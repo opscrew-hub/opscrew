@@ -945,7 +945,12 @@ describe.skipIf(!shWorks())(
       it("serialises the two scripts: the start script holds the app's lock from its first lines, the rollback script takes it before reading anything", () => {
         const start = switchCommands(staging, []);
         const cd = start.indexOf('cd "$APPS_DIR"/shop-staging');
-        expect(start.slice(cd + 1, cd + 3)).toEqual(["exec 7> .start.lock", "flock 7"]);
+        expect(start.slice(cd + 1, cd + 5)).toEqual([
+          'if [ "${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "${2:-deploy}" != rollback ]; then',
+          "  exec 7> .start.lock",
+          "  flock 7",
+          "fi",
+        ]);
         const script = rollbackCommands(staging);
         const lock = script.indexOf("exec 7> .start.lock");
         expect(script[lock - 1]).toBe('cd "$APPS_DIR"/shop-staging');

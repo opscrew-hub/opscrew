@@ -839,12 +839,21 @@ export function startLock(plan: DeployPlan, timedOut?: string): string[] {
     timedOut === undefined
       ? "flock 7"
       : `flock -w ${START_LOCK_WAIT_SECONDS} 7 || { echo ${shellQuote(timedOut)} >&2; exit 1; }`;
-  return [
-    `exec 7> ${START_LOCK}`,
+  const acquire =
     plan.target.provider === "localhost"
       ? `if command -v flock > /dev/null 2>&1; then ${take}; fi`
-      : take,
-  ];
+      : take;
+  if (timedOut === undefined) {
+    // When ADR 0042's crash-loop controller invokes `.controllers/start.sh <digest> rollback`,
+    // the caller already holds `.start.lock` on another fd; re-locking on fd 7 would deadlock.
+    return [
+      `if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then`,
+      `  exec 7> ${START_LOCK}`,
+      `  ${acquire}`,
+      "fi",
+    ];
+  }
+  return [`exec 7> ${START_LOCK}`, acquire];
 }
 
 /**

@@ -731,7 +731,7 @@ describe.skipIf(!shWorks())(
       expect(read(appPath(BASE_PLAN, ".env"))).toBe(`APP_IMAGE=${IMAGE_B}\n`);
     });
 
-    it("unconditionally ignores .rollback-database when OPSCREW_CONTROLLER_ROLLBACK=1", () => {
+    it("unconditionally ignores .rollback-database and skips flock when OPSCREW_CONTROLLER_ROLLBACK=1 in rollback mode", () => {
       const snapPlan = DeployPlanSchema.parse({
         ...MIGRATION_PLAN,
         deploy: { snapshots: true },
@@ -743,6 +743,12 @@ describe.skipIf(!shWorks())(
         appPath(snapPlan, "snapshot.sh"),
         '#!/bin/sh\necho "snapshot.sh $*" >> "$WORK/snapshot.log"\nexit 99\n',
       );
+      // Fake flock that fails on fd 7 (.start.lock), modeling .start.lock already held on another
+      // fd by crash-loop.sh (where re-taking flock 7 would deadlock) while fd 9 (edge .lock) works.
+      fakeBin(work, {
+        flock:
+          '#!/bin/sh\necho "flock $*" >> "$WORK/flock.log"\ncase " $* " in *" 7 "*) exit 99 ;; esac\n',
+      });
       // Seed a valid, unexpired .rollback-database approval targeting IMAGE_A with choice=snapshot.
       const future = Math.floor(Date.now() / 1000) + 3600;
       const approval = `version=${HEX_A}\nchoice=snapshot\nexpires=${future}\n`;
@@ -755,11 +761,20 @@ describe.skipIf(!shWorks())(
         RELEASE_FORBID: "1",
       });
       expect(res.status, res.output).toBe(0);
+      expect(read(`${work}/flock.log`) ?? "").not.toContain("7");
       expect(existsSync(`${work}/snapshot.log`)).toBe(false);
       expect(existsSync(appPath(snapPlan, ".database.changed"))).toBe(false);
       // The approval file was not even consumed by the controller rollback.
       expect(read(appPath(snapPlan, ".rollback-database"))).toBe(approval);
       expect(read(appPath(snapPlan, ".env"))).toBe(`APP_IMAGE=${IMAGE_A}\n`);
+
+      // Non-rollback deploy MUST still take flock 7 even if OPSCREW_CONTROLLER_ROLLBACK=1 is set.
+      rmSync(`${work}/flock.log`, { force: true });
+      const deployRes = runSwitch(snapPlan, [IMAGE_C, "deploy"], {
+        OPSCREW_CONTROLLER_ROLLBACK: "1",
+      });
+      expect(deployRes.status).toBe(99);
+      expect(read(`${work}/flock.log`)).toBe("flock 7\n");
     });
 
     it("fails closed without writing finishedAtMs: 0 when date +%s is unavailable", () => {
