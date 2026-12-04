@@ -4,12 +4,15 @@
  * hash, then pauses its automatic deploys until `--resume`.
  */
 import type { GitHubClient } from "@opscrew/connector-github";
+import type { CrashLoopFacts } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
 import { isServerlessProvider } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { rollbackHosting } from "../hosting/rollback";
 import type { LocalhostServices } from "../localhost/services";
 import type { PromoteServices } from "../promote/types";
 import type { PortainerServices, ProvisionServices } from "../provision/types";
+import type { HostAdapterApi } from "../shared";
 import type { DeployPause } from "../shared/deploy-pause";
 import type { DatabaseQuestion } from "./database";
 import { rollbackLocal } from "./local";
@@ -78,6 +81,11 @@ export interface RollbackServices extends Omit<PromoteServices, "github"> {
   remote?: ProvisionServices["remote"];
   /** The user's Portainer: its client (default: pinned to the confirmed certificate). */
   portainer?: PortainerServices;
+  /** Optional crash-loop controller host inspection/apply overrides for `--resume` (ADR 0042 D7). */
+  crashLoopHost?: {
+    inspect?: (remote: RemoteExec, app: string) => Promise<CrashLoopFacts>;
+    apply?: HostAdapterApi["apply"];
+  };
 }
 
 export interface RollbackOptions {
@@ -156,6 +164,8 @@ export type RollbackResult =
       kind: "resumed";
       /** False when its deploys were not paused. */
       wasPaused: boolean;
+      /** True when `--resume` cleared `.controllers/paused` and re-armed the server crash-loop controller (ADR 0042 D7). */
+      rearmedController?: boolean;
       /**
        * With `--deploy`: the run that deploys the branch, its commit, and whether it deployed or
        * waits in GitHub for a required reviewer.

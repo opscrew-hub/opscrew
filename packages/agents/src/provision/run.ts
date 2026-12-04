@@ -188,6 +188,7 @@ import {
   showCancelDates,
   shutDownCancelled,
 } from "./cancel";
+import { applyCloudCrashLoop, committedHasCrashLoop } from "./crash-loop";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
@@ -1329,6 +1330,11 @@ async function provisionFlow(
     plan.gameServer?.agent?.enabled !== true &&
     (plan.gameServer?.agent?.enabled === false ||
       (await committedHasGameAgent(deps.paths.root, plan, deps.runner)));
+  // Capture once before step 4 so removing `scaling.crashLoopRollback` from `plan.yaml` still
+  // removes the controller from a cloud server on the next provision run.
+  const hadCrashLoop =
+    plan.scaling?.crashLoopRollback === undefined &&
+    (await committedHasCrashLoop(deps.paths.root, deps.paths.files.plan, deps.runner));
   const ctx = {
     ...(await deploymentRenderContext(deps, {
       plan,
@@ -2016,6 +2022,21 @@ async function provisionFlow(
     if (gameAgentHost?.approval) {
       approvals.push(approvalEntry(gameAgentHost.approval));
       plan = record(gameAgentHost.applied || host?.applied === true);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
+    // 7b-3. Crash-loop auto-rollback controller (ADR 0042 Follow-up PR 3): hash-approved host plan.
+    const crashLoopHost = await applyCloudCrashLoop(deps, {
+      plan,
+      services,
+      phase,
+      command,
+      hadCrashLoop,
+    });
+    if (crashLoopHost?.approval) {
+      approvals.push(approvalEntry(crashLoopHost.approval));
+      plan = record(
+        crashLoopHost.applied || gameAgentHost?.applied === true || host?.applied === true,
+      );
       await writePlanIfChanged(deps, persisted(plan));
     }
   }

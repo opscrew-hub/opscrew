@@ -27,6 +27,7 @@
     "@opscrew/connector-sftp": "workspace:*",
     "@opscrew/connector-ssh-host": "workspace:*",
     "@opscrew/contracts": "workspace:*",
+    "@opscrew/controllers": "workspace:*",
     "@opscrew/core": "workspace:*",
     "@opscrew/detect": "workspace:*",
     "@opscrew/edge-providers": "workspace:*",

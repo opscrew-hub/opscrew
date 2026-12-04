@@ -593,4 +593,75 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
     expect(canaryEnabled(off)).toBe(false);
     expect(off.scaling).toEqual({ canary: { enabled: false } });
   });
+
+  it("accepts scaling.crashLoopRollback on a dedicated server and applies defaults (ADR 0042 D12)", async () => {
+    const plan = await basePlan();
+    const parsed = DeployPlanSchema.parse({
+      ...plan,
+      scaling: {
+        crashLoopRollback: {
+          app: plan.app.name,
+          environment: "prod",
+        },
+      },
+    });
+    expect(parsed.scaling?.crashLoopRollback).toEqual({
+      app: plan.app.name,
+      environment: "prod",
+      restartThreshold: 3,
+      observationWindowSeconds: 300,
+      previousReleaseSource: "recorded-digest",
+    });
+  });
+
+  it("refuses scaling.crashLoopRollback when app/environment mismatch, shared server, or previousReleaseSource is invalid", async () => {
+    const plan = await basePlan();
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...plan,
+        scaling: {
+          crashLoopRollback: { app: "other-app", environment: "prod" },
+        },
+      }),
+    ).toThrow(/must match plan\.app\.name/);
+
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...plan,
+        scaling: {
+          crashLoopRollback: { app: plan.app.name, environment: "staging" },
+        },
+      }),
+    ).toThrow(/must match the plan's environment/);
+
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...plan,
+        scaling: {
+          crashLoopRollback: {
+            app: plan.app.name,
+            environment: "prod",
+            previousReleaseSource: "opscrew-previous-tag",
+          },
+        },
+      }),
+    ).toThrow();
+
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...plan,
+        target: {
+          provider: "own",
+          mode: "vps-compose",
+          arch: "amd64",
+          access: "public",
+          shares: { app: "first-app", provider: "hetzner" },
+          edge: "caddy",
+        },
+        scaling: {
+          crashLoopRollback: { app: plan.app.name, environment: "prod" },
+        },
+      }),
+    ).toThrow(/shared server/);
+  });
 });

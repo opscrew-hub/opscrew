@@ -232,8 +232,11 @@ export class NonInteractiveApprovalHandler implements ApprovalHandler {
       // No --approve hash grants this kind, so the reason offers only the terminal.
       return `"${request.title}" needs a human approval and this run is not interactive. Run the command in an interactive terminal to review and approve it.`;
     }
-    if (request.allowDestroy === true || request.confirmPhrase !== undefined) {
+    if (request.allowDestroy === true) {
       return "This plan deletes or replaces resources, which needs a typed confirmation. Run the command in an interactive terminal to approve it.";
+    }
+    if (request.confirmPhrase !== undefined) {
+      return `"${request.title}" needs a typed confirmation (${request.confirmPhrase}). Pass --approve <hash> --confirm ${request.confirmPhrase}, or run the command in an interactive terminal to approve it.`;
     }
     const hashes = this.hashes();
     if (hashes.length === 0) {
@@ -426,7 +429,7 @@ export class FlagConfirmation implements ApprovalHandler {
   async request(request: ApprovalRequest): Promise<ApprovalDecision> {
     const { interactive, showInScript, print } = this.options;
     if (interactive || showInScript !== true) return this.decide(request);
-    const shownFirst = request.allowDestroy === true;
+    const shownFirst = request.allowDestroy === true || request.confirmPhrase !== undefined;
     if (shownFirst) print(formatRequest(request));
     const decision = await this.decide(request);
     if (!shownFirst && !decision.approved) print(formatRequest(request));
@@ -437,11 +440,9 @@ export class FlagConfirmation implements ApprovalHandler {
     const { kinds, what, names, hashes, interactive, print, clock } = this.options;
     const unbound = request.planHash === undefined;
     const phrase = request.confirmPhrase;
-    const deletion =
-      kinds.includes(request.kind) &&
-      phrase !== undefined &&
-      (request.allowDestroy === true || unbound);
-    if (!deletion) return this.base.request(request);
+    const typed = kinds.includes(request.kind) && phrase !== undefined;
+    if (!typed) return this.base.request(request);
+    const label = request.allowDestroy === true || unbound ? what : `"${request.title}"`;
     const decide = (approved: boolean, extra: Pick<ApprovalDecision, "confirmation" | "reason">) =>
       approvalDecision(clock, "--approve and --confirm flags", approved, extra);
     // One `--confirm` per name of the phrase.
@@ -451,7 +452,7 @@ export class FlagConfirmation implements ApprovalHandler {
       const missing = words.filter((word) => !names.includes(word));
       if (missing.length > 0) {
         return decide(false, {
-          reason: `${what} needs ${phrase} typed to confirm: add ${flags(missing)}`,
+          reason: `${label} needs ${phrase} typed to confirm: add ${flags(missing)}`,
         });
       }
       if (unbound || hashListed(hashes, request.planHash)) {
@@ -459,12 +460,12 @@ export class FlagConfirmation implements ApprovalHandler {
         return decide(true, { confirmation: phrase });
       }
       return decide(false, {
-        reason: `${flags(words)} approves ${what} only together with --approve and that plan's hash ${request.planHash ?? ""}`,
+        reason: `${flags(words)} approves ${label} only together with --approve and that plan's hash ${request.planHash ?? ""}`,
       });
     }
     if (!interactive) {
       return decide(false, {
-        reason: `${what} needs ${phrase} typed to confirm: add ${flags(words)}${unbound ? "" : " (with --approve and the plan's hash)"}, or run the command in a terminal`,
+        reason: `${label} needs ${phrase} typed to confirm: add ${flags(words)}${unbound ? "" : " (with --approve and the plan's hash)"}, or run the command in a terminal`,
       });
     }
     return this.base.request(request);

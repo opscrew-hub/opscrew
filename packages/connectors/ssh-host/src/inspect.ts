@@ -44,6 +44,7 @@ import {
   tunnelProject,
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "./copy-control";
+import { CRASH_LOOP_INSPECT_SNIPPET, parseCrashLoopFacts } from "./crash-loop";
 import {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_SCRIPT,
@@ -773,6 +774,7 @@ docker_info && printf '%s\\n' "$docker_info_json" | sed -n 's/.*"FirewallBackend
   ["dns-updaters", DNS_UPDATERS_SNIPPET],
   ["dns-updater-files", DNS_UPDATER_FILES_SNIPPET],
   ["uptime-report", UPTIME_REPORT_SNIPPET],
+  ["crash-loop", CRASH_LOOP_INSPECT_SNIPPET],
   ["game-agent-bounds", GAME_AGENT_BOUNDS_SNIPPET],
   ["copy-control", COPY_CONTROL_SNIPPET],
   ["tailscale", TAILSCALE_INSPECT_SNIPPET],
@@ -1215,6 +1217,17 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
     dnsUpdaters: parseDnsUpdaters(text("dns-updaters")),
     dnsUpdaterFiles: parseDnsUpdaterFiles(text("dns-updater-files")),
     uptimeReport: parseUptimeReport(text("uptime-report")),
+    ...(() => {
+      const cl = parseCrashLoopFacts(text("crash-loop"));
+      const hasAny =
+        cl.version !== null ||
+        cl.script !== null ||
+        cl.bundle !== null ||
+        cl.service !== null ||
+        cl.timer !== null ||
+        cl.instances.length > 0;
+      return hasAny ? { crashLoop: cl } : {};
+    })(),
     ...(Object.keys(parseGameAgentBounds(text("game-agent-bounds"))).length > 0
       ? { gameAgentBounds: parseGameAgentBounds(text("game-agent-bounds")) }
       : {}),

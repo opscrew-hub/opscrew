@@ -58,6 +58,7 @@ export const HOST_STEP_IDS = [
   "gitea",
   "game-agent",
   "copy-control",
+  "crash-loop",
   "grant",
   "canary-rollout",
 ] as const;
@@ -419,6 +420,27 @@ export const DesiredUptimeReportSchema = z.strictObject({
 export type DesiredUptimeReport = z.infer<typeof DesiredUptimeReportSchema>;
 
 /**
+ * Desired one-time crash-loop rollback controller on this server (`DesiredHost.crashLoop`,
+ * ADR 0042 Follow-up PR 3). Every bound is hashed into `hostPlanHash`.
+ */
+export const DesiredCrashLoopSchema = z.strictObject({
+  environment: z.string().regex(/^[a-z][a-z0-9-]{0,15}$/, {
+    message: "must be an environment name such as prod or staging",
+  }),
+  server: ServerNameSchema.default("app"),
+  restartThreshold: z.number().int().min(2).max(20).default(3),
+  observationWindowSeconds: z.number().int().min(60).max(3600).default(300),
+  previousReleaseSource: z.literal("recorded-digest").default("recorded-digest"),
+  timerIntervalSec: z.number().int().min(10).max(300).default(30),
+  /** Pinned Node image (`node:24-alpine@sha256:...`) used to run the isolated decision container. */
+  nodeImage: z.string().regex(/^[a-z0-9][a-z0-9._:/-]+@sha256:[0-9a-f]{64}$/, {
+    message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
+  }),
+});
+export type DesiredCrashLoop = z.infer<typeof DesiredCrashLoopSchema>;
+export type DesiredCrashLoopInput = z.input<typeof DesiredCrashLoopSchema>;
+
+/**
  * The app's scheduled restore drills (`DesiredHost.drills`, ADR 0034): `files`, the copy's files as
  * `drillRecipe` in `@opscrew/iac-templates` renders them, by path in `.drill-recipe/` of the app's
  * folder (`compose.yaml`, `app.env`, `services/<service>/<file>` and `schedule`, which says
@@ -608,6 +630,11 @@ export const DesiredHostSchema = z
         scriptSha256: Sha256Schema.optional(),
       })
       .optional(),
+    /**
+     * One-time crash-loop auto-rollback controller (`crash-loop` step, ADR 0042 Follow-up PR 3).
+     * Absent: any crash-loop controller the app has on this server is removed (keeping actions.log).
+     */
+    crashLoop: DesiredCrashLoopSchema.optional(),
     /** A server at home (see {@link HomeModeSchema}), kept in the app's record. */
     home: HomeModeSchema.optional(),
     /**

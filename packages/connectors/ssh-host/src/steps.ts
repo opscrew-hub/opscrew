@@ -92,6 +92,7 @@ import {
   WEB_RULES,
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, copyControlStepScripts } from "./copy-control";
+import { crashLoopStepScripts } from "./crash-loop";
 import {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_PRIVATE_STATE_DIR,
@@ -5194,6 +5195,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return gameAgentStepScripts(step);
     case "copy-control":
       return copyControlStepScripts(step);
+    case "crash-loop":
+      return crashLoopStepScripts(step);
     case "canary-rollout":
       return canaryRolloutStepScripts(step);
   }
