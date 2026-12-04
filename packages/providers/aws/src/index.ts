@@ -156,6 +156,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.workers === undefined ? {} : { workers: input.workers }),
       ...(input.endpointUrl === undefined ? {} : { endpointUrl: input.endpointUrl }),
       ...(input.appImage === undefined ? {} : { appImage: input.appImage }),
+      ...(input.sshAllowedCidrs === undefined ? {} : { sshAllowedCidrs: input.sshAllowedCidrs }),
     });
   },
   renderWorkflow: (input) =>

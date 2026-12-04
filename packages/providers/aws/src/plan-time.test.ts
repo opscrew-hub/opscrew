@@ -53,7 +53,7 @@ const VARIANTS: ReadonlyArray<{
       "pins.budgetCapUsd=200",
     ],
   },
-  { name: "ec2-compose", preset: "lean", sets: ["compute.service=ec2-compose"] },
+  // Not ec2-compose: it has no IAM documents at all, as it deploys over SSH like OpsCrew's servers.
 ];
 
 function renderVariant(variant: (typeof VARIANTS)[number], createOidcProvider: boolean): string {

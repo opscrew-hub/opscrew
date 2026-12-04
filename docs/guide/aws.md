@@ -166,9 +166,12 @@ fewer than two, the plan stops and says so before anything changes.
 
 On EC2 + Compose, your app runs on one instance (Ubuntu 24.04; Graviton unless you pick another
 instance type) that starts with the same first-boot setup as OpsCrew's servers: Docker with
-Compose, the `deploy` user and its folders, and the host firewall. Its security group takes ports
-80 and 443 (and HTTP/3 on UDP 443) from the internet and nothing else: there is no SSH from the
-internet. The instance has an Elastic IP, so its address survives a stop and start. The
+Compose, the `deploy` user with your project's deploy key, its folders, and the host firewall. It
+is deployed as OpsCrew's servers are: over SSH, with your app's image on GitHub's container
+registry, so it has no ECR repository, no AWS deploy role and no AWS role of its own. Its security
+group takes ports 80 and 443 (and HTTP/3 on UDP 443) from the internet, and SSH (key logins only)
+from the networks in `security.sshAllowedCidrs` of `opscrew/plan.yaml`, everywhere by default as on
+servers. The instance has an Elastic IP, so its address survives a stop and start. The
 `app_endpoint` output is that address's public DNS name (a `CNAME` target), and
 `instance_public_ip` the address itself (an `A` record target). Its disk is 20 GB, room for your
 images (Ubuntu's own image has 8 GiB); change it with `--set compute.volumeGb=<GB>`, and the price
@@ -193,11 +196,17 @@ in the Lightsail console (Containers, your service, Deployments), or run
 `aws lightsail get-container-service-deployments --service-name opscrew-<app>-<environment>`. Until
 the first deploy, the default domain answers "404 No Such Service".
 
-**The EC2 + Compose deploy step isn't finished yet.** The workflow sends the rollout to the
-instance through AWS Systems Manager Run Command, but your app's Compose and environment files
-don't reach the instance until OpsCrew's server deploy path is wired in, so a deploy stops before
-it changes anything. The job also doesn't wait for the command: check its result in Systems
-Manager's Run Command history.
+**The EC2 + Compose deploy isn't finished yet.** OpsCrew is moving it to its server deploy path:
+`npx opscrew provision` already gives the instance its deploy key and SSH, and removes the AWS
+deploy workflow an earlier OpsCrew wrote. The server deploy workflow and its secrets come next, so
+there is no deploy workflow for EC2 + Compose until then.
+
+An instance created by an earlier OpsCrew (which reached it through AWS Systems Manager) booted
+without the deploy key, and a later apply never changes its first-boot file. Provision says so; to
+fix it, replace the instance so its first boot adds the key: in your infrastructure folder, run
+`tofu apply -replace=aws_instance.app` (or `terraform`). Its address stays, since the Elastic IP
+moves to the new instance; nothing on the old instance is kept, and the next deploy puts your app
+back.
 
 On ECS, the first apply creates the ACM certificate and the load balancer serves your app over
 HTTP while AWS validates it. Once ACM shows the certificate as issued, turn on HTTPS:
@@ -322,7 +331,7 @@ compute receives them in its own way:
 | ECS Fargate, ECS on EC2 | As environment variables. The task definition names each parameter, or each key of the secret, and ECS reads the values with the task's execution role as each task starts. Only that role can read them, and only these. |
 | Lambda | Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
 | Lightsail Containers | A Lightsail deployment takes its environment as values. The deploy job reads them with the deploy role, which can read only the app's secrets, hides them in the job's log and deletes its copy afterwards. Lightsail keeps them in the deployment, where anyone who can read your container service's deployments can see them. |
-| EC2 + Compose | Not yet. The app's environment file reaches the instance with OpsCrew's server deploy path, which isn't wired in yet (see section 5). |
+| EC2 + Compose | Not yet. As on OpsCrew's servers, the deploy will write the app's environment file on the instance; that comes with the server deploy workflow (see section 5). |
 
 **Every declared secret needs a value before the app can start.** On ECS a task whose secret has
 no value doesn't start: it stops with an error naming the missing parameter or key, and the

@@ -186,6 +186,8 @@ describe.skipIf(!IT_ENABLED)("034 AWS HCL passes tofu validate on every compute 
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
         containerPort: 3000,
         secretNames: ["API_KEY"],
+        // ec2-compose's SSH rule, with both address families (the plan's default).
+        sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
         ...(variant.appImage === true
           ? {
               appImage: `123456789012.dkr.ecr.us-east-1.amazonaws.com/opscrew-shop-prod@sha256:${"a".repeat(64)}`,
