@@ -401,15 +401,26 @@ export async function runAwsProvision(
     };
   }
 
+  const serviceName = `opscrew-${plan.app.name}-${deps.paths.environment}`;
+  const autoscale = plugin.describeAutoscale?.({ target, serviceName });
+  const scaleInRemoval =
+    autoscale?.allowScaleInRemoval === true ||
+    target.components.compute?.config.allowScaleInRemoval === true;
+  const requiresDestroyApproval = planSummary.hasDestroy || scaleInRemoval;
+  const confirmPhrase = scaleInRemoval
+    ? `${plan.app.name}-${deps.paths.environment}`
+    : plan.app.name;
   const approvalTitle = `Apply AWS ${target.preset} plan for ${plan.app.name} (${target.region})`;
-  const approvalDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
+  const baseDetails = `${planSummary.counts.create} to create, ${planSummary.counts.update} to update, ${planSummary.counts.delete} to delete, ${planSummary.counts.replace} to replace (~$${plan.cost.monthly.amount.toFixed(2)}/mo USD).`;
+  const approvalDetails =
+    autoscale === undefined ? baseDetails : `${baseDetails} ${autoscale.summary}`;
   const decision = await deps.approvals.request({
     kind: "iac-apply",
     title: approvalTitle,
     details: approvalDetails,
     planHash: planSummary.planHash,
     policy: policyResults,
-    ...(planSummary.hasDestroy ? { allowDestroy: true, confirmPhrase: plan.app.name } : {}),
+    ...(requiresDestroyApproval ? { allowDestroy: true, confirmPhrase } : {}),
   });
   if (!decision.approved) {
     throw new OpsCrewError(
@@ -418,7 +429,7 @@ export async function runAwsProvision(
     );
   }
   await deps.approvals.assertApprovedPlan(planSummary.planHash, {
-    allowDestroy: planSummary.hasDestroy,
+    allowDestroy: requiresDestroyApproval,
   });
 
   deps.reporter.step("Applying approved AWS plan");

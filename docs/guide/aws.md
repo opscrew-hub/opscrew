@@ -198,6 +198,50 @@ npx opscrew design --set edge.httpsListener=true
 The next apply attaches the certificate to the load balancer on port 443 and redirects HTTP to
 HTTPS.
 
+### ECS Application Auto Scaling
+
+On `ecs-fargate` and `ecs-ec2`, you can let AWS Application Auto Scaling adjust the web service's
+task count automatically between `minCopies` and `maxCopies` using target tracking on CPU
+utilization (`ECSServiceAverageCPUUtilization`) and/or ALB requests per task
+(`ALBRequestCountPerTarget`):
+
+```bash
+npx opscrew design --option aws-balanced \
+  --set compute.minCopies=1 \
+  --set compute.maxCopies=4 \
+  --set compute.cpuTargetPercent=70 \
+  --set compute.requestsPerTarget=500 \
+  --set pins.budgetCapUsd=150
+```
+
+- **Monthly budget cap checked at design time:** AWS Application Auto Scaling cannot refuse a
+  scale-out on cost, so OpsCrew prices your fixed components plus all `maxCopies` tasks (or EC2
+  instances on `ecs-ec2`) up front and refuses the design when that worst-case total exceeds
+  `pins.budgetCapUsd`. The cap covers **fixed monthly prices only** — it does not include
+  usage-based charges such as ALB LCUs, data transfer, or CloudWatch logs.
+- **Cooldowns:** `compute.scaleOutCooldownSeconds` defaults to `60` and
+  `compute.scaleInCooldownSeconds` defaults to `300`.
+- **Scale-in off by default (one-way ratchet):** `compute.allowScaleInRemoval` defaults to `false`
+  (`disable_scale_in = true`). With scale-in off, the task count **only rises** as load grows and
+  never scales back down on its own. To bring the task count back down later, either update the
+  service's desired count in ECS directly (for example in the AWS console or with
+  `aws ecs update-service --desired-count <n>`) or enable automatic scale-in with
+  `--set compute.allowScaleInRemoval=true` and apply the new plan. Enabling automatic scale-in lets
+  Application Auto Scaling remove tasks down to `minCopies` without asking again and requires a
+  destructive approval (`allowDestroy` with the typed `<app>-<environment>` confirmation phrase)
+  during `npx opscrew provision`.
+- **Who can exceed the bounds:** OpsCrew holds no runtime AWS credential, and SecOps verifies that
+  the GitHub OIDC deploy role holds no `application-autoscaling:*` or `autoscaling:*` permissions.
+  However, the deploy role does hold `ecs:UpdateService` on the service — which a deploy needs to
+  roll out a new task definition and which AWS IAM cannot narrow to `taskDefinition` alone — so it
+  can also set the desired count past `maxCopies`. That means **anyone who can push to the deploy
+  branch, edit the deploy workflow, or use its GitHub environment** can set the desired count past
+  `maxCopies` and exceed your monthly cap, in addition to anyone in your AWS account who can modify
+  the Application Auto Scaling scalable target (or the EC2 Auto Scaling group on `ecs-ec2`) or call
+  `ecs:UpdateService`. Application Auto Scaling does not automatically pull an elevated desired
+  count back down: it only lowers the count when a scale-in alarm fires, and not at all while
+  scale-in is disabled.
+
 ## 6. Image architecture
 
 Each compute runs one CPU architecture, and OpsCrew runs it and builds your image for it:

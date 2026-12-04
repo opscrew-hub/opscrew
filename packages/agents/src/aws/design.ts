@@ -332,10 +332,21 @@ export async function runAwsDesign(
   }
   warnings.push(...designed.warnings);
 
+  const envName = deps.paths.environment;
+  const baseName = sanitizeAppName(options.appName ?? facts.name);
+  const appName = envName === "prod" ? baseName : sanitizeAppName(`${baseName}-${envName}`);
+
   for (const [componentName, component] of Object.entries(finalTarget.components)) {
     lines.push(
       `${componentName}: ${component.service} ($${component.monthlyCostUsd.toFixed(2)}/mo) — ${component.why}`,
     );
+  }
+  const finalAutoscale = plugin.describeAutoscale?.({
+    target: finalTarget,
+    serviceName: `opscrew-${appName}-${envName}`,
+  });
+  if (finalAutoscale !== undefined) {
+    lines.push(finalAutoscale.summary);
   }
   if (finalTarget.exceptions.length > 0) {
     warnings.push(
@@ -348,9 +359,6 @@ export async function runAwsDesign(
   }
 
   const finalCost = buildAwsCostEstimate(finalTarget, nowIso);
-  const envName = deps.paths.environment;
-  const baseName = sanitizeAppName(options.appName ?? facts.name);
-  const appName = envName === "prod" ? baseName : sanitizeAppName(`${baseName}-${envName}`);
   const domain = requirements.domain?.trim();
   const dnsProvider =
     domain !== undefined &&

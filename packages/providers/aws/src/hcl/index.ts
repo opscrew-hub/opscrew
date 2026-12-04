@@ -24,6 +24,12 @@ import {
 import { awsComputeArchitecture } from "../architecture";
 import { AwsProviderError } from "../connector";
 import {
+  type AwsEcsAutoscaleConfig,
+  checkEcsAutoscaleBudget,
+  ecsAutoscaleConfig,
+  ecsAutoscaleInitialDesiredCount,
+} from "../ecs-autoscale";
+import {
   type AwsEcsTaskSettings,
   awsBehindNat,
   checkEcsEc2Fit,
@@ -179,6 +185,7 @@ function renderProvidersTf(ctx: RenderAwsHclContext): string {
     ec2            = "${ep}"
     ecs            = "${ep}"
     ecr            = "${ep}"
+    appautoscaling = "${ep}"
     elbv2          = "${ep}"
     iam            = "${ep}"
     sts            = "${ep}"
@@ -909,16 +916,17 @@ ${httpsListener}`;
  * the private ones; either way their security group (`app`) takes only the load balancer.
  */
 function renderEcsEc2Capacity(ctx: RenderAwsHclContext, useNat: boolean): string {
-  const { instanceType, instances } = ecsEc2Capacity(ctx.target);
+  const { instanceType, minInstances, maxInstances } = ecsEc2Capacity(ctx.target);
   const amiPath =
     awsComputeArchitecture(ctx.target) === "arm64"
       ? "/aws/service/ecs/optimized-ami/amazon-linux-2023/arm64/recommended/image_id"
       : "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id";
   const subnets = useNat ? "private" : "public";
   const subnetCheck = ecsSubnetPrecondition(ctx, useNat, "instances");
-  // One instance: launch its replacement first, so there is never a moment without one. More:
-  // terminate first, at least half kept in service, so the group never runs more than priced.
-  const [minHealthy, maxHealthy] = instances === 1 ? [100, 200] : [50, 100];
+  // One instance (fixed max_size = 1): launch its replacement first, so there is never a moment
+  // without one. More (including any autoscaled group): terminate first, at least half kept in
+  // service (50-100%), so an instance refresh never exceeds max_size or the monthly cap.
+  const [minHealthy, maxHealthy] = maxInstances === 1 ? [100, 200] : [50, 100];
   return `
 # The ECS-optimized Amazon Linux 2023 AMI for the instance type's architecture, from AWS's public
 # parameter, read at each plan. A newer one goes into a new launch template version, and the apply
@@ -995,12 +1003,16 @@ resource "aws_launch_template" "ecs" {
   )
 }
 
-# min = max: the group always runs the priced count. Managed termination protection needs scale-in
+# ${
+    minInstances === maxInstances
+      ? "min = max: the group always runs the priced count."
+      : `Bounds: ${minInstances}..${maxInstances} instances (matches ECS Application Auto Scaling).`
+  } Managed termination protection needs scale-in
 # protection on the instances; force_delete lets a destroy remove the group with them.
 resource "aws_autoscaling_group" "ecs" {
   name_prefix           = "opscrew-\${var.app_name}-\${var.environment}-ecs-"
-  min_size              = ${instances}
-  max_size              = ${instances}
+  min_size              = ${minInstances}
+  max_size              = ${maxInstances}
   vpc_zone_identifier   = local.${subnets}_subnet_ids
   protect_from_scale_in = true
   force_delete          = true
@@ -1012,11 +1024,11 @@ resource "aws_autoscaling_group" "ecs" {
 
   # A new launch template version (a newer AMI) replaces the instances, and ECS's managed draining
   # moves each one's tasks first. ${
-    instances === 1
+    maxInstances === 1
       ? `With one instance its replacement launches first (100-200%), so there is
   # always an instance for the tasks to move to.`
       : `At least half stay in service (50-100%, terminate first, so the group
-  # never runs more than the priced instances), and they hold two copies of each task (OpsCrew's
+  # never exceeds max_size or the priced cap), and they hold two copies of each task (OpsCrew's
   # design checks it).`
   }
   # scale_in_protected_instances = "Refresh": the capacity provider's managed termination
@@ -1181,6 +1193,74 @@ ${serviceAttrs}${placement}
   }
 ${ec2 ? "\n  depends_on = [aws_ecs_cluster_capacity_providers.app]\n" : ""}}
 `;
+}
+
+/**
+ * Application Auto Scaling target tracking for an ECS service (Feature 058, ADR 0042 D11).
+ * AWS enforces `min_capacity`..`max_capacity` and cooldowns directly on the service with no
+ * runtime OpsCrew credential. `disable_scale_in` stays `true` unless the approved plan enables
+ * `allowScaleInRemoval`.
+ */
+function renderEcsAutoscale(autoscale: AwsEcsAutoscaleConfig | undefined): string {
+  if (autoscale === undefined) return "";
+  const disableScaleIn = autoscale.allowScaleInRemoval ? "false" : "true";
+  const cpuPolicy =
+    autoscale.cpuTargetPercent === undefined
+      ? ""
+      : `
+resource "aws_appautoscaling_policy" "app_cpu" {
+  name               = "opscrew-\${var.app_name}-\${var.environment}-cpu"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.app.resource_id
+  scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.app.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = ${autoscale.cpuTargetPercent}
+    scale_in_cooldown  = ${autoscale.scaleInCooldownSeconds}
+    scale_out_cooldown = ${autoscale.scaleOutCooldownSeconds}
+    disable_scale_in   = ${disableScaleIn}
+
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}
+`;
+  const albPolicy =
+    autoscale.requestsPerTarget === undefined
+      ? ""
+      : `
+resource "aws_appautoscaling_policy" "app_alb_requests" {
+  name               = "opscrew-\${var.app_name}-\${var.environment}-alb-requests"
+  policy_type        = "TargetTrackingScaling"
+  resource_id        = aws_appautoscaling_target.app.resource_id
+  scalable_dimension = aws_appautoscaling_target.app.scalable_dimension
+  service_namespace  = aws_appautoscaling_target.app.service_namespace
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = ${autoscale.requestsPerTarget}
+    scale_in_cooldown  = ${autoscale.scaleInCooldownSeconds}
+    scale_out_cooldown = ${autoscale.scaleOutCooldownSeconds}
+    disable_scale_in   = ${disableScaleIn}
+
+    predefined_metric_specification {
+      predefined_metric_type = "ALBRequestCountPerTarget"
+      resource_label         = "\${aws_lb.app.arn_suffix}/\${aws_lb_target_group.app.arn_suffix}"
+    }
+  }
+}
+`;
+  return `
+# Application Auto Scaling bounds enforced by AWS (feature 058, ADR 0042 D11).
+resource "aws_appautoscaling_target" "app" {
+  max_capacity       = ${autoscale.maxCopies}
+  min_capacity       = ${autoscale.minCopies}
+  resource_id        = "service/\${aws_ecs_cluster.app.name}/\${aws_ecs_service.app.name}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  service_namespace  = "ecs"
+}
+${cpuPolicy}${albPolicy}`;
 }
 
 function renderComputeTf(ctx: RenderAwsHclContext): string {
@@ -1431,12 +1511,20 @@ resource "aws_lambda_function_url" "app" {
   if (compute === "ecs-fargate" || compute === "ecs-ec2") {
     const task = ecsTaskSettings(ctx.target, ctx.containerPort);
     const ec2 = compute === "ecs-ec2";
-    // ECS on EC2 runs as many tasks as the instances the design priced (ecsEc2Capacity).
-    const desiredCount = ec2
-      ? ecsEc2Capacity(ctx.target).instances
-      : typeof cfg.desiredCount === "number"
-        ? cfg.desiredCount
-        : 1;
+    const autoscale = ecsAutoscaleConfig(ctx.target);
+    if (autoscale !== undefined) {
+      checkEcsAutoscaleBudget(ctx.target, autoscale);
+    }
+    // ECS on EC2 runs as many tasks as the instances the design priced (ecsEc2Capacity); with
+    // autoscaling enabled, initial desired_count stays inside [minCopies, maxCopies].
+    const desiredCount =
+      autoscale !== undefined
+        ? ecsAutoscaleInitialDesiredCount(ctx.target, autoscale)
+        : ec2
+          ? ecsEc2Capacity(ctx.target).instances
+          : typeof cfg.desiredCount === "number"
+            ? cfg.desiredCount
+            : 1;
     const { launchType } = task;
     // ADR 0040 D9: lean/noNat tasks use public subnets + assign_public_ip=true + strict SG so ECR/Secrets Manager work without a $36/mo NAT Gateway.
     const subnetsExpr = useNat ? "local.private_subnet_ids" : "local.public_subnet_ids";
@@ -1541,6 +1629,13 @@ ${hclSecretsReadStatement(secrets, "ReadAppSecrets")}
     const subnetCheck = ec2 ? "" : ecsSubnetPrecondition(ctx, useNat, "tasks");
     const fargateSubnetCheck = subnetCheck === "" ? "" : `\n${subnetCheck}`;
 
+    const ignoreChanges =
+      autoscale !== undefined ? "[task_definition, desired_count]" : "[task_definition]";
+    const ignoreComment =
+      autoscale !== undefined
+        ? "# The deploy workflow registers each release's task definition and Application Auto Scaling owns desired_count."
+        : "# The deploy workflow registers each release's task definition; a later apply keeps it.";
+
     return `resource "aws_ecs_cluster" "app" {
   name = "opscrew-\${var.app_name}-\${var.environment}"
 }
@@ -1574,10 +1669,10 @@ ${web ? `${renderEcsLoadBalancer(ctx, port)}\n` : ""}${renderAppSecurityGroupBlo
 resource "aws_ecs_service" "app" {
 ${serviceAttrs}${placement}${loadBalancer}
   lifecycle {
-    # The deploy workflow registers each release's task definition; a later apply keeps it.
-    ignore_changes = [task_definition]
+    ${ignoreComment}
+    ignore_changes = ${ignoreChanges}
 ${fargateSubnetCheck}  }
-${dependsOn}}
+${dependsOn}}${renderEcsAutoscale(autoscale)}
 ${renderEcsWorkers(workers, task, refs, secrets.names, placement, ec2)}`;
   }
 
