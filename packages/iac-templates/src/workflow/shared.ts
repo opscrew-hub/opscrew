@@ -3,6 +3,7 @@ import { posix } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import {
   APP_SERVER,
+  canaryEnabled,
   type DeployPlan,
   deploySecretPrefix,
   githubEnvironmentFor,
@@ -376,6 +377,18 @@ export function imageOutput(plan: DeployPlan, output: "image" | "tag"): string {
 /** The deploy workflow's `workflow_dispatch` inputs of a rollback, which `opscrew rollback` gives. */
 export const ROLLBACK_INPUTS = { digest: "digest", tag: "tag", rollback: "rollback" } as const;
 
+/** The deploy workflow's `workflow_dispatch` inputs of a canary start (`scaling.canary.enabled`). */
+export const CANARY_INPUTS = { mode: "mode", percent: "canary_percent" } as const;
+
+/** True when `plan` runs canary rollouts on server targets (not localhost or Portainer). */
+export function canaryOnServer(plan: DeployPlan): boolean {
+  return (
+    canaryEnabled(plan) &&
+    plan.target.provider !== "portainer" &&
+    plan.target.provider !== "localhost"
+  );
+}
+
 /**
  * True in a rollback dispatch (an expression). A dispatch makes the input a boolean, and a push
  * has `inputs` `{}` (research R6, S3), so it is never compared with `'true'`.
@@ -392,6 +405,12 @@ export const DEPLOYS_DIGEST = `${ROLLING_BACK} || inputs.${ROLLBACK_INPUTS.diges
 
 /** A step's `MODE`: `rollback` in a rollback dispatch, otherwise `deploy`. */
 export const MODE_ENV = `    MODE: \${{ ${ROLLING_BACK} && 'rollback' || 'deploy' }}`;
+
+/** A step's `MODE`, including `canary` when `scaling.canary.enabled` is true. */
+export function modeEnv(plan: DeployPlan): string {
+  if (!canaryOnServer(plan)) return MODE_ENV;
+  return `    MODE: \${{ ${ROLLING_BACK} && 'rollback' || (inputs.${CANARY_INPUTS.mode} == 'canary' && 'canary' || 'deploy') }}`;
+}
 
 /**
  * The GitHub environment the deploy job runs in, the app's environment's own
@@ -514,7 +533,7 @@ export function promotedAbout(
  * a build, and `opscrew retarget` the digest alone of the image a move's new server holds
  * ({@link DEPLOYS_DIGEST}), whose commit tag is then its build's. A rollback sets `rollback`.
  */
-function imageDispatch(promotion: boolean): string[] {
+function imageDispatch(promotion: boolean, canary = false): string[] {
   const fills = promotion
     ? "`opscrew promote` or `opscrew rollback` fills it in."
     : "`opscrew rollback` fills it in.";
@@ -546,6 +565,20 @@ function imageDispatch(promotion: boolean): string[] {
     "        required: false",
     "        type: boolean",
     "        default: false",
+    ...(canary
+      ? [
+          `      ${CANARY_INPUTS.mode}:`,
+          "        description: Set to canary to start a canary rollout; `opscrew canary start` sets it.",
+          "        required: false",
+          "        type: string",
+          '        default: "deploy"',
+          `      ${CANARY_INPUTS.percent}:`,
+          "        description: Initial canary traffic percentage (1-99); `opscrew canary start` sets it.",
+          "        required: false",
+          "        type: string",
+          '        default: ""',
+        ]
+      : []),
   ];
 }
 
@@ -670,7 +703,7 @@ export function workflowStart(
   plan: DeployPlan,
   about: readonly string[],
   paths: readonly string[],
-  dispatch: readonly string[] = imageDispatch(promoted(plan)),
+  dispatch: readonly string[] = imageDispatch(promoted(plan), canaryOnServer(plan)),
 ): string[] {
   const first = plan.app.key === undefined && plan.environment?.name === undefined;
   return [

@@ -60,8 +60,8 @@ export function registerSecretsTools(
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ projectDir, app, environment }) =>
-      runTool(deps, "opscrew_secrets_status", projectDir, async (call) => {
+    ({ projectDir, app, environment }, ctx) =>
+      runTool(deps, ctx, "opscrew_secrets_status", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const copy = await recoveryStatus(await call.phaseDeps({ app: appKey, environment: name }));
         return { text: recoveryStatusLines(copy).join("\n"), data: { ...copy } };
@@ -99,8 +99,8 @@ export function registerSecretsTools(
       },
       _meta: REQUIRES_USER,
     },
-    ({ projectDir, app, environment, keyFile, from, onConflict }) =>
-      runTool(deps, "opscrew_secrets_restore", projectDir, async (call) => {
+    ({ projectDir, app, environment, keyFile, from, onConflict }, ctx) =>
+      runTool(deps, ctx, "opscrew_secrets_restore", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const file = fullPath(keyFile, "keyFile");
         let identity: string;
@@ -165,7 +165,7 @@ export function registerSecretsTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, app, environment, keyOut, backup }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_secrets_rotate", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_secrets_rotate", projectDir, async (call) => {
         const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
         const file = fullPath(keyOut, "keyOut");
         requireDialogs(ctx, `npx opscrew rotate recovery-key${flag} --key-out ${file}`);
@@ -213,8 +213,8 @@ export function registerSecretsTools(
       }),
       annotations: IDEMPOTENT_WRITE,
     },
-    ({ projectDir, app, environment, folder }) =>
-      runTool(deps, "opscrew_secrets_folder", projectDir, async (call) => {
+    ({ projectDir, app, environment, folder }, ctx) =>
+      runTool(deps, ctx, "opscrew_secrets_folder", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         await setRecoveryFolder(
           await call.phaseDeps({ app: appKey, environment: name }),

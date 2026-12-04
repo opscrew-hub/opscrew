@@ -237,6 +237,9 @@ importers:
       '@opscrew/provider-hetzner':
         specifier: workspace:*
         version: link:../providers/hetzner
+      '@opscrew/provider-ionos':
+        specifier: workspace:*
+        version: link:../providers/ionos
       '@opscrew/provider-ovhcloud':
         specifier: workspace:*
         version: link:../providers/ovhcloud
@@ -539,6 +542,18 @@ importers:
         specifier: ^4.6.5
         version: 4.6.5
 
+  packages/git-platforms/bitbucket:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
   packages/git-platforms/forgejo-gitea:
     dependencies:
       '@opscrew/contracts':
@@ -586,6 +601,9 @@ importers:
       '@opscrew/git-azure-devops':
         specifier: workspace:*
         version: link:../azure-devops
+      '@opscrew/git-bitbucket':
+        specifier: workspace:*
+        version: link:../bitbucket
       '@opscrew/git-forgejo-gitea':
         specifier: workspace:*
         version: link:../forgejo-gitea
@@ -650,6 +668,9 @@ importers:
       '@opscrew/agents':
         specifier: workspace:*
         version: link:../agents
+      '@opscrew/connector-github':
+        specifier: workspace:*
+        version: link:../connectors/github
       '@opscrew/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -778,6 +799,18 @@ importers:
         specifier: ^4.6.5
         version: 4.6.5
 
+  packages/providers/ionos:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
   packages/providers/kamatera:
     dependencies:
       '@opscrew/contracts':
@@ -834,6 +867,9 @@ importers:
       '@opscrew/provider-hetzner':
         specifier: workspace:*
         version: link:../hetzner
+      '@opscrew/provider-ionos':
+        specifier: workspace:*
+        version: link:../ionos
       '@opscrew/provider-kamatera':
         specifier: workspace:*
         version: link:../kamatera
@@ -846,6 +882,9 @@ importers:
       '@opscrew/provider-scaleway':
         specifier: workspace:*
         version: link:../scaleway
+      '@opscrew/provider-upcloud':
+        specifier: workspace:*
+        version: link:../upcloud
       '@opscrew/provider-vultr':
         specifier: workspace:*
         version: link:../vultr
@@ -854,6 +893,18 @@ importers:
         version: 4.6.5
 
   packages/providers/scaleway:
+    dependencies:
+      '@opscrew/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@opscrew/core':
+        specifier: workspace:*
+        version: link:../../core
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+
+  packages/providers/upcloud:
     dependencies:
       '@opscrew/contracts':
         specifier: workspace:*

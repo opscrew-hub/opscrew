@@ -50,9 +50,13 @@ export function workflowPathFor(
     | "gitlab-ci"
     | "forgejo-actions"
     | "gitea-actions"
-    | "azure-pipelines" = "github-actions",
+    | "azure-pipelines"
+    | "bitbucket-pipelines" = "github-actions",
 ): string {
   const joined = parts(app, env);
+  if (provider === "bitbucket-pipelines") {
+    return "bitbucket-pipelines.yml";
+  }
   if (provider === "gitlab-ci") {
     return joined.length === 0
       ? ".gitlab-ci.yml"

@@ -104,6 +104,11 @@ export * from "./types";
 export * from "./uptime";
 export * from "./workflow";
 export { AGENT_TOKEN_SECRET, AGENT_URL_VARIABLE, agentReload } from "./workflow/agent";
+export {
+  bitbucketEnvironmentName,
+  bitbucketImageBase,
+  renderBitbucketPipeline,
+} from "./workflow/bitbucket-pipelines";
 export { workflowStepPaths } from "./workflow/long-runs";
 export { migrationRecord, schemaRecordPath } from "./workflow/migrations";
 export {

@@ -55,8 +55,8 @@ export function registerDetectTool(server: McpServer, deps: ResolvedMcpDeps): vo
       inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ projectDir }) =>
-      runTool(deps, "opscrew_detect", projectDir, async (call) => {
+    ({ projectDir }, ctx) =>
+      runTool(deps, ctx, "opscrew_detect", projectDir, async (call) => {
         const detection = await detectProjectDetails(call.projectDir);
         const { summary, risks } = summarizeFacts(detection.facts, {
           appCandidates: detection.appCandidates,

@@ -470,6 +470,7 @@ const SAMPLES: Record<keyof typeof TOKEN_PATTERNS, { kind: FakeSecretKind; befor
   "github-pat": { kind: "github-pat" },
   "gitlab-token": { kind: "gitlab-token" },
   "azure-devops-token": { kind: "azure-devops-token" },
+  "bitbucket-token": { kind: "bitbucket-token" },
   "anthropic-api-key": { kind: "anthropic-key" },
   "openai-api-key": { kind: "openai-key" },
   "aws-access-key-id": { kind: "aws-access-key-id" },

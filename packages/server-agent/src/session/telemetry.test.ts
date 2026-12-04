@@ -1,0 +1,512 @@
+import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fakeSecret, tempDir } from "@opscrew/core/testing";
+import { describe, expect, it, vi } from "vitest";
+import { dockerApi } from "../docker/api";
+import { type FakeEngine, FakeLogFeed, fakeEngine, muxFrame } from "../docker/fake";
+import { type AgentMessage, AgentMessageSchema, LIMITS } from "../protocol";
+import { EventLimiter } from "./events";
+import { FakeClock, FakeConnection, filesUnder } from "./fakes";
+import { EnvRedaction } from "./redaction";
+import { startSession } from "./session";
+import { splitOutput } from "./telemetry";
+
+const SERVICES = ["app", "worker"];
+const token = fakeSecret("generic-password", "agent-token");
+const appSecret = fakeSecret("generic-password", "app-env");
+const SECRETS = [token, appSecret];
+/** When the fake clock starts. */
+const START = Date.parse("2026-11-26T10:00:00Z");
+
+/** Every connection of this file, for the checks at its end. */
+const connections: FakeConnection[] = [];
+
+type Of<T extends AgentMessage["type"]> = Extract<AgentMessage, { type: T }>;
+
+interface Harness {
+  root: string;
+  clock: FakeClock;
+  engine: FakeEngine;
+  /** Docker's event stream, which the test writes to. */
+  events: FakeLogFeed;
+  limiter: EventLimiter;
+  messages(): AgentMessage[];
+  of<T extends AgentMessage["type"]>(type: T): Of<T>[];
+  /** Appends `.deploy-progress` lines and lets the follower poll them. */
+  progress(...lines: [run: string, step: string, state: string, at: number][]): Promise<void>;
+  /** Docker sends one event of `name`'s container, at the clock's time. */
+  event(action: string, name: string, extra?: Record<string, string>): void;
+  close(): void;
+}
+
+async function harness(options: { limiter?: EventLimiter; output?: string } = {}) {
+  const root = await tempDir("agent-telemetry-");
+  await mkdir(join(root, "env"));
+  await writeFile(join(root, "env", "app.env"), `SESSION_SIGNING=${appSecret}\n`);
+  await writeFile(join(root, "deploy-progress"), "");
+  if (options.output !== undefined) await writeFile(join(root, "deploy-output"), options.output);
+  const files = filesUnder(root);
+  const clock = new FakeClock(START);
+  const engine = fakeEngine();
+  const events = new FakeLogFeed();
+  engine.route("/events", events);
+  for (const name of ["shop-app-1", "shop-worker-1"]) {
+    engine.route(`/containers/${name}/json`, {
+      json: {
+        RestartCount: 2,
+        State: { StartedAt: "2026-11-26T09:00:00.123456789Z", OOMKilled: false },
+        HostConfig: { Memory: 0 },
+      },
+    });
+    engine.route(`/containers/${name}/logs`, {
+      chunks: [
+        muxFrame(2, `2026-11-26T09:59:59.000000000Z Error: connect failed with ${appSecret}\n`),
+        muxFrame(2, "2026-11-26T09:59:59.100000000Z FATAL: exiting\n"),
+      ],
+    });
+  }
+  const redaction = new EnvRedaction(files, token);
+  await redaction.refresh();
+  const limiter = options.limiter ?? new EventLimiter();
+  const connection = new FakeConnection();
+  connections.push(connection);
+  const handlers = startSession(
+    {
+      config: {
+        app: "shop",
+        environment: "prod",
+        opscrew: "0.2.13",
+        project: "shop",
+        services: SERVICES,
+      },
+      agentVersion: "1.0.1",
+      docker: dockerApi({ transport: engine, project: "shop", services: SERVICES }),
+      redaction,
+      files,
+      clock,
+      limiter,
+    },
+    connection,
+  );
+  // The events stream opens once the progress was read.
+  await until(() => engine.calls.some((call) => call.path.startsWith("/events?")));
+  const h: Harness = {
+    root,
+    clock,
+    engine,
+    events,
+    limiter,
+    messages: () => connection.messages(),
+    of: <T extends AgentMessage["type"]>(type: T) =>
+      connection.messages().filter((m): m is Of<T> => m.type === type),
+    async progress(...lines) {
+      const text = lines.map(([run, step, state, at]) => `${run}\t${step}\t${state}\t${iso(at)}\n`);
+      const before = h.of("deploy").length;
+      await appendFile(join(root, "deploy-progress"), text.join(""));
+      clock.advance(1000);
+      await until(() => h.of("deploy").length === before + lines.length);
+    },
+    event(action, name, extra = {}) {
+      const service = name.split("-")[1] ?? "";
+      const at = clock.now();
+      const line = JSON.stringify({
+        Type: "container",
+        Action: action,
+        Actor: {
+          ID: `id-${name}`,
+          Attributes: {
+            "com.docker.compose.project": "shop",
+            "com.docker.compose.service": service,
+            name,
+            image: "ghcr.io/example/shop@sha256:abc",
+            ...extra,
+          },
+        },
+        time: Math.floor(at / 1000),
+        timeNano: at * 1_000_000,
+      });
+      events.write(new TextEncoder().encode(`${line}\n`));
+    },
+    close: () => handlers.closed(),
+  };
+  return h;
+}
+
+async function until(check: () => boolean): Promise<void> {
+  await vi.waitFor(
+    () => {
+      if (!check()) throw new Error("not yet");
+    },
+    { timeout: 3000, interval: 5 },
+  );
+}
+
+/** Lets the session take every turn it has queued. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** `ms` as the deploy writes it: whole seconds, in UTC. */
+function iso(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+const s = (seconds: number) => START + seconds * 1000;
+
+function expectNoLeak(h: Harness): void {
+  for (const message of h.messages()) {
+    const text = JSON.stringify(message);
+    for (const secret of SECRETS) expect(text).not.toContain(secret);
+  }
+}
+
+describe("deploy_telemetry", () => {
+  it("follows a deploy that ended done, with each step's state and time, and no output", async () => {
+    const h = await harness({ output: `pulling\n${appSecret}\n` });
+    await h.progress(
+      ["700", "upload", "running", s(-60)],
+      ["700", "upload", "done", s(-56)],
+      ["700", "start", "running", s(-56)],
+      ["700", "start", "done", s(-20)],
+      ["700", "switch", "running", s(-20)],
+    );
+    expect(h.of("deploy_telemetry")).toEqual([]);
+    await h.progress(["700", "switch", "done", s(-15)]);
+    await until(() => h.of("deploy_telemetry").length === 1);
+
+    expect(h.of("deploy_telemetry")).toEqual([
+      {
+        v: 1,
+        type: "deploy_telemetry",
+        deploy: "700",
+        outcome: "done",
+        at: iso(s(-15)),
+        steps: [
+          { name: "upload", state: "done", durationMs: 4000 },
+          { name: "release", state: "skipped", durationMs: 0 },
+          { name: "start", state: "done", durationMs: 36000 },
+          { name: "switch", state: "done", durationMs: 5000 },
+        ],
+        oomKilled: false,
+        outputBytes: 0,
+      },
+    ]);
+    expect(h.of("deploy_output")).toEqual([]);
+    // The deploy's line goes first.
+    const types = h.messages().map((m) => m.type);
+    expect(types.lastIndexOf("deploy")).toBeLessThan(types.indexOf("deploy_telemetry"));
+    h.close();
+  });
+
+  it("follows a failed deploy with the service that died in it, then its output, masked, in parts", async () => {
+    const lines = Array.from({ length: 2000 }, (_, i) => `step ${i}: ${"x".repeat(40)}`);
+    lines[5] = `export SESSION_SIGNING=${appSecret}`;
+    lines[1995] = `Error: the worker could not log in with ${appSecret}`;
+    const output = `${lines.join("\n")}\n`;
+    const h = await harness({ output });
+    await h.progress(
+      ["800", "upload", "running", s(-60)],
+      ["800", "upload", "done", s(-50)],
+      ["800", "start", "running", s(-50)],
+    );
+    h.event("oom", "shop-worker-1");
+    h.event("die", "shop-worker-1", { exitCode: "137" });
+    await until(() =>
+      h.engine.calls.some((call) => call.path === "/containers/shop-worker-1/json"),
+    );
+    await settle();
+    // Nothing goes during the deploy.
+    expect(h.of("container_event")).toEqual([]);
+    await h.progress(["800", "start", "failed", s(1)]);
+    await until(() => h.of("deploy_output").length > 0);
+    await settle();
+
+    const [telemetry] = h.of("deploy_telemetry");
+    expect(telemetry).toMatchObject({
+      deploy: "800",
+      outcome: "failed",
+      at: iso(s(1)),
+      steps: [
+        { name: "upload", state: "done", durationMs: 10000 },
+        { name: "release", state: "skipped", durationMs: 0 },
+        { name: "start", state: "failed", durationMs: 51000 },
+        { name: "switch", state: "skipped", durationMs: 0 },
+      ],
+      service: "worker",
+      exitCode: 137,
+      oomKilled: true,
+    });
+    const parts = h.of("deploy_output");
+    const masked = parts.map((part) => part.text).join("");
+    expect(parts.map((p) => [p.part, p.parts])).toEqual(
+      parts.map((_, i) => [i + 1, Math.ceil(Buffer.byteLength(masked) / LIMITS.outputPartBytes)]),
+    );
+    expect(parts.length).toBeGreaterThan(1);
+    expect(telemetry?.outputBytes).toBe(Buffer.byteLength(masked));
+    expect(masked).toBe(output.replaceAll(appSecret, "[REDACTED:SESSION_SIGNING]"));
+    for (const part of parts) {
+      expect(part.deploy).toBe("800");
+      expect(Buffer.byteLength(part.text)).toBeLessThanOrEqual(LIMITS.outputPartBytes);
+    }
+    // Telemetry first, then the parts in order.
+    const types = h.messages().map((m) => m.type);
+    expect(types.indexOf("deploy_telemetry")).toBeLessThan(types.indexOf("deploy_output"));
+    expectNoLeak(h);
+    h.close();
+  });
+
+  it("names no service when none died in the deploy, and sends no output without the file", async () => {
+    const h = await harness();
+    // A death before the deploy, outside it, is a container_event, never the deploy's.
+    h.event("die", "shop-app-1", { exitCode: "1" });
+    await until(() => h.of("container_event").length === 1);
+    await h.progress(["900", "upload", "running", s(5)], ["900", "release", "running", s(6)]);
+    await h.progress(["900", "release", "failed", s(9)]);
+    await until(() => h.of("deploy_telemetry").length === 1);
+    await settle();
+
+    expect(h.of("deploy_telemetry")[0]).toEqual({
+      v: 1,
+      type: "deploy_telemetry",
+      deploy: "900",
+      outcome: "failed",
+      at: iso(s(9)),
+      steps: [
+        // A step left running counts as the deploy's outcome.
+        { name: "upload", state: "failed", durationMs: 0 },
+        { name: "release", state: "failed", durationMs: 3000 },
+        { name: "start", state: "skipped", durationMs: 0 },
+        { name: "switch", state: "skipped", durationMs: 0 },
+      ],
+      oomKilled: false,
+      outputBytes: 0,
+    });
+    expect(h.of("deploy_output")).toEqual([]);
+    h.close();
+  });
+
+  it("keeps only the last 256 KiB, without a line the server's cap cut", async () => {
+    // The server's file at its cap: it starts in the middle of a value.
+    const head = `${appSecret.slice(6)} was the start\n`;
+    const body = "y".repeat(99);
+    let output = head;
+    while (Buffer.byteLength(output) < 300 * 1024) output += `${body}\n`;
+    output += "the last line\n";
+    const h = await harness({ output });
+    await h.progress(["950", "start", "running", s(-5)], ["950", "start", "failed", s(-1)]);
+    await until(() => h.of("deploy_output").length > 0);
+    await settle();
+
+    const parts = h.of("deploy_output");
+    const text = parts.map((part) => part.text).join("");
+    expect(parts.length).toBeLessThanOrEqual(8);
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(LIMITS.outputBytes);
+    expect(h.of("deploy_telemetry")[0]?.outputBytes).toBe(Buffer.byteLength(text));
+    expect(text.endsWith("the last line\n")).toBe(true);
+    // Whole lines only.
+    expect(
+      text
+        .split("\n")
+        .slice(0, -2)
+        .every((line) => line === body),
+    ).toBe(true);
+    expect(text).not.toContain(appSecret.slice(6));
+
+    // A file exactly at the cap, as tail -c leaves it: its cut first line goes.
+    const atCap = `${appSecret.slice(6)}\n${"z".repeat(LIMITS.outputBytes - appSecret.length + 4)}\n`;
+    expect(Buffer.byteLength(atCap)).toBe(LIMITS.outputBytes);
+    await writeFile(join(h.root, "deploy-output"), atCap);
+    await writeFile(join(h.root, "deploy-progress"), "");
+    h.clock.advance(1000);
+    await h.progress(["951", "start", "running", s(0)], ["951", "start", "failed", s(1)]);
+    await until(() => h.of("deploy_output").some((part) => part.deploy === "951"));
+    await settle();
+    const second = h
+      .of("deploy_output")
+      .filter((part) => part.deploy === "951")
+      .map((part) => part.text)
+      .join("");
+    expect(second).toBe(`${"z".repeat(LIMITS.outputBytes - appSecret.length + 4)}\n`);
+    expectNoLeak(h);
+    h.close();
+  });
+});
+
+describe("splitOutput", () => {
+  it("keeps every part's message within 64 KiB when its JSON escapes would pass it", () => {
+    for (const char of ['"', "\u001b", "é", "\u{1f600}"]) {
+      const parts = splitOutput("1", char.repeat(200_000));
+      expect(parts.length).toBeLessThanOrEqual(8);
+      for (const part of parts) {
+        expect(AgentMessageSchema.safeParse(part).success).toBe(true);
+        expect(Buffer.byteLength(JSON.stringify(part))).toBeLessThanOrEqual(LIMITS.messageBytes);
+        expect(Buffer.byteLength(part.text)).toBeLessThanOrEqual(LIMITS.outputPartBytes);
+        // Never half a character.
+        expect(part.text).not.toContain("�");
+      }
+      const joined = parts.map((part) => part.text).join("");
+      expect(char.repeat(200_000).endsWith(joined)).toBe(true);
+    }
+    expect(splitOutput("1", "")).toEqual([]);
+  });
+});
+
+describe("container_event", () => {
+  it("sends a death nobody asked for, masked, with its restarts, start and stderr's last lines", async () => {
+    const h = await harness();
+    h.event("die", "shop-worker-1", { exitCode: "1" });
+    await until(() => h.of("container_event").length === 1);
+
+    expect(h.of("container_event")).toEqual([
+      {
+        v: 1,
+        type: "container_event",
+        service: "worker",
+        kind: "restart",
+        at: new Date(START).toISOString(),
+        exitCode: 1,
+        restarts: 2,
+        image: "ghcr.io/example/shop@sha256:abc",
+        startedAt: "2026-11-26T09:00:00.123456789Z",
+        stderrTail: "Error: connect failed with [REDACTED:SESSION_SIGNING]\nFATAL: exiting",
+        suppressed: 0,
+      },
+    ]);
+    const logs = h.engine.calls.find((call) => call.path.includes("/logs?"));
+    expect(new URLSearchParams(logs?.path.split("?")[1]).get("stdout")).toBe("0");
+    expectNoLeak(h);
+    h.close();
+  });
+
+  it("says oom for an OOM kill, from the oom event or Docker's OOMKilled", async () => {
+    const h = await harness();
+    h.event("oom", "shop-app-1");
+    h.event("die", "shop-app-1", { exitCode: "137" });
+    await until(() => h.of("container_event").length === 1);
+    h.engine.route("/containers/shop-worker-1/json", {
+      json: {
+        RestartCount: 0,
+        State: { StartedAt: "0001-01-01T00:00:00Z", OOMKilled: true },
+        HostConfig: { Memory: 0 },
+      },
+    });
+    h.event("die", "shop-worker-1", { exitCode: "137" });
+    await until(() => h.of("container_event").length === 2);
+
+    expect(h.of("container_event").map((m) => [m.service, m.kind, m.exitCode])).toEqual([
+      ["app", "oom", 137],
+      ["worker", "oom", 137],
+    ]);
+    expect(h.of("container_event")[1]?.startedAt).toBeUndefined();
+    h.close();
+  });
+
+  it("sends nothing for a death during a deploy, or one a kill asked for", async () => {
+    const h = await harness();
+    await h.progress(["1000", "upload", "running", s(0)], ["1000", "start", "running", s(0)]);
+    h.event("die", "shop-app-1", { exitCode: "1" });
+    // The user's own docker compose restart, after the deploy.
+    await h.progress(["1000", "switch", "done", s(1)]);
+    h.event("kill", "shop-worker-1", { signal: "15" });
+    h.event("die", "shop-worker-1", { exitCode: "143" });
+    h.event("restart", "shop-worker-1");
+    // Another service's death, not asked for, still goes.
+    h.event("die", "shop-app-1", { exitCode: "2" });
+    await until(() => h.of("container_event").length === 1);
+    await settle();
+
+    expect(h.of("container_event").map((m) => [m.service, m.exitCode])).toEqual([["app", 2]]);
+    h.close();
+  });
+
+  it("sends at most one per service a minute, counting the ones held back", async () => {
+    const h = await harness();
+    const inspects = () => h.engine.calls.filter((call) => call.path.endsWith("/json")).length;
+    /** One death, handled before the clock moves on. */
+    const died = async (name: string) => {
+      const before = inspects();
+      h.event("die", name, { exitCode: "1" });
+      await until(() => inspects() > before);
+      await settle();
+    };
+    await died("shop-worker-1");
+    h.clock.advance(10_000);
+    await died("shop-worker-1");
+    h.clock.advance(10_000);
+    await died("shop-worker-1");
+    // Another service has its own minute.
+    await died("shop-app-1");
+    h.clock.advance(40_000);
+    await died("shop-worker-1");
+    await until(() => h.of("container_event").length === 3);
+
+    expect(h.of("container_event").map((m) => [m.service, m.suppressed])).toEqual([
+      ["worker", 0],
+      ["app", 0],
+      ["worker", 2],
+    ]);
+    h.close();
+  });
+
+  it("is shared by the agent's connections: 30 an hour in all", async () => {
+    const limiter = new EventLimiter();
+    let now = START;
+    const sent: (number | undefined)[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      sent.push(limiter.take(`s${i}`, now));
+      now += 1000;
+    }
+    expect(sent.filter((s) => s !== undefined)).toHaveLength(30);
+    // An hour after the first, one more may go, with the count its service held back.
+    expect(limiter.take("s35", START + 60 * 60 * 1000)).toBe(1);
+    expect(limiter.take("s36", START + 60 * 60 * 1000 + 1)).toBeUndefined();
+    expect(limiter.take("s37", START + 60 * 60 * 1000 + 1000)).toBe(1);
+    expect(limiter.take("s36", START + 60 * 60 * 1000 + 2000)).toBe(2);
+  });
+
+  it("keeps a stderr full of escapes within the message limit and 16 KiB", async () => {
+    const h = await harness();
+    const lines = Array.from(
+      { length: 50 },
+      (_, i) =>
+        `2026-11-26T09:59:59.${String(i).padStart(9, "0")}Z ${"\u001b[31m".repeat(400)}line ${i}\n`,
+    );
+    h.engine.route("/containers/shop-worker-1/logs", {
+      chunks: lines.map((line) => muxFrame(2, line)),
+    });
+    h.event("die", "shop-worker-1", { exitCode: "1" });
+    await until(() => h.of("container_event").length === 1);
+
+    const [event] = h.of("container_event");
+    expect(Buffer.byteLength(event?.stderrTail ?? "")).toBeLessThanOrEqual(LIMITS.stderrTailBytes);
+    expect(Buffer.byteLength(JSON.stringify(event))).toBeLessThanOrEqual(LIMITS.messageBytes);
+    expect(event?.stderrTail.endsWith("line 49")).toBe(true);
+    // Whole lines.
+    expect(event?.stderrTail.startsWith("\u001b[31m")).toBe(true);
+    h.close();
+  });
+
+  it("opens Docker's event stream again after it ended, and stops with the connection", async () => {
+    const h = await harness();
+    h.events.end();
+    const opened = () => h.engine.calls.filter((call) => call.path.startsWith("/events?")).length;
+    await settle();
+    expect(opened()).toBe(1);
+    h.clock.advance(5000);
+    await until(() => opened() === 2);
+    h.close();
+    expect(h.clock.pending).toBe(0);
+  });
+});
+
+describe("across this file", () => {
+  it("sent only messages of the protocol, each within 64 KiB, and no secret", () => {
+    const sent = connections.flatMap((connection) => connection.sent);
+    expect(sent.length).toBeGreaterThan(20);
+    for (const text of sent) {
+      expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(LIMITS.messageBytes);
+      expect(AgentMessageSchema.safeParse(JSON.parse(text)).success).toBe(true);
+      for (const secret of SECRETS) expect(text).not.toContain(secret);
+    }
+  });
+});

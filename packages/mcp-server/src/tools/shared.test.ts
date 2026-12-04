@@ -9,6 +9,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
 import { runTool, withoutPortainer } from "./shared";
 
+/** A request without a progress token. */
+const NO_PROGRESS = { mcpReq: { notify: async () => {} } };
+
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()?.();
@@ -25,9 +28,15 @@ async function failedText(env: Record<string, string>, error: unknown): Promise<
     runner: new ScriptedRunner(),
     cwd: dir,
   });
-  const result: CallToolResult = await runTool(deps, "opscrew_test", undefined, async () => {
-    throw error;
-  });
+  const result: CallToolResult = await runTool(
+    deps,
+    NO_PROGRESS,
+    "opscrew_test",
+    undefined,
+    async () => {
+      throw error;
+    },
+  );
   expect(result.isError).toBe(true);
   return result.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
 }

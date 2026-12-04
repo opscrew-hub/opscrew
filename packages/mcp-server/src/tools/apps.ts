@@ -24,8 +24,8 @@ export function registerAppTools(server: McpServer, deps: ResolvedMcpDeps): void
       inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ projectDir }) =>
-      runTool(deps, "opscrew_app_list", projectDir, async (call) => {
+    ({ projectDir }, ctx) =>
+      runTool(deps, ctx, "opscrew_app_list", projectDir, async (call) => {
         const apps = await listApps((await call.phaseDeps()).paths);
         const lines = apps.map(
           (app) =>
@@ -53,8 +53,8 @@ export function registerAppTools(server: McpServer, deps: ResolvedMcpDeps): void
         openWorldHint: false,
       },
     },
-    ({ projectDir, key, dir }) =>
-      runTool(deps, "opscrew_app_add", projectDir, async (call) => {
+    ({ projectDir, key, dir }, ctx) =>
+      runTool(deps, ctx, "opscrew_app_add", projectDir, async (call) => {
         const app = await addApp(call.projectDir, key.trim(), dir);
         return {
           text: `Added the app ${app.key} in ${app.dir} (opscrew/apps/${app.key}/app.yaml). Next: call opscrew_interview_questions with app ${app.key}, then opscrew_save_requirements and the design tools with app ${app.key}.`,
@@ -80,7 +80,7 @@ export function registerAppTools(server: McpServer, deps: ResolvedMcpDeps): void
       _meta: REQUIRES_USER,
     },
     ({ projectDir, key }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_app_remove", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_app_remove", projectDir, async (call) => {
         const appKey = await toolApp(call.projectDir, key);
         requireDialogs(ctx, `npx opscrew app remove ${key.trim()}`);
         const phase = await call.phaseDeps({

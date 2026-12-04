@@ -22,8 +22,8 @@ export function registerPluginsTool(server: McpServer, deps: ResolvedMcpDeps): v
       inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ projectDir }) =>
-      runTool(deps, "opscrew_plugins", projectDir, async (call) => {
+    ({ projectDir }, ctx) =>
+      runTool(deps, ctx, "opscrew_plugins", projectDir, async (call) => {
         const phase = await call.phaseDeps();
         const installed = await listInstalledPlugins(phase.paths.homeDir);
         const byId = new Map(installed.map((rec) => [rec.id, rec]));

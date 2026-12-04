@@ -24,12 +24,18 @@ export interface ReportedMessage {
  */
 export class CollectingReporter implements Reporter {
   readonly messages: ReportedMessage[] = [];
-  constructor(private readonly redact: (text: string) => string) {}
-  private push(level: ReportedMessage["level"], message: string) {
-    this.messages.push({ level, message: this.redact(message) });
+  /** `onStep` also receives each step line, redacted, as it is reported. */
+  constructor(
+    private readonly redact: (text: string) => string,
+    private readonly onStep?: (message: string) => void,
+  ) {}
+  private push(level: ReportedMessage["level"], message: string): string {
+    const redacted = this.redact(message);
+    this.messages.push({ level, message: redacted });
+    return redacted;
   }
   step(message: string) {
-    this.push("step", message);
+    this.onStep?.(this.push("step", message));
   }
   info(message: string) {
     this.push("info", message);

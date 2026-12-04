@@ -145,6 +145,10 @@ loki.process "mask" {
     replace    = "<opscrew:azure-devops-token>"
   }
   stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_+/-])(ATCTT[A-Za-z0-9_=:-]{20,})"
+    replace    = "<opscrew:bitbucket-token>"
+  }
+  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{20,})"
     replace    = "<opscrew:anthropic-api-key>"
   }
@@ -187,6 +191,10 @@ loki.process "mask" {
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9])(SCW[A-Z0-9]{17})"
     replace    = "<opscrew:scaleway-access-key>"
+  }
+  stage.replace {
+    expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
+    replace    = "<opscrew:upcloud-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]
 }
@@ -636,6 +644,10 @@ loki.process "mask" {
     replace    = "<opscrew:azure-devops-token>"
   }
   stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_+/-])(ATCTT[A-Za-z0-9_=:-]{20,})"
+    replace    = "<opscrew:bitbucket-token>"
+  }
+  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{20,})"
     replace    = "<opscrew:anthropic-api-key>"
   }
@@ -678,6 +690,10 @@ loki.process "mask" {
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9])(SCW[A-Z0-9]{17})"
     replace    = "<opscrew:scaleway-access-key>"
+  }
+  stage.replace {
+    expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
+    replace    = "<opscrew:upcloud-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]
 }
@@ -1044,6 +1060,10 @@ loki.process "mask" {
     replace    = "<opscrew:azure-devops-token>"
   }
   stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_+/-])(ATCTT[A-Za-z0-9_=:-]{20,})"
+    replace    = "<opscrew:bitbucket-token>"
+  }
+  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{20,})"
     replace    = "<opscrew:anthropic-api-key>"
   }
@@ -1086,6 +1106,10 @@ loki.process "mask" {
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9])(SCW[A-Z0-9]{17})"
     replace    = "<opscrew:scaleway-access-key>"
+  }
+  stage.replace {
+    expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
+    replace    = "<opscrew:upcloud-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]
 }

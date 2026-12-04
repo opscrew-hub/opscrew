@@ -59,6 +59,7 @@ import { migrationDown, migrationRecord } from "./migrations";
 import { portRepair } from "./servers";
 import {
   appFlag,
+  canaryOnServer,
   healthPath,
   opscrew,
   planFilePath,
@@ -632,6 +633,133 @@ function heldRefusal(plan: DeployPlan, o: ScriptOptions, outcome?: string): stri
     outcome === undefined
       ? `if [ -f ${RESTORE_HELD} ]; then ${heldStop(plan, HELD_STOP, "exit 1")}; fi`
       : `if [ -f ${RESTORE_HELD} ]; then echo ${outcome} $(cat ${RESTORE_HELD}); exit 0; fi`,
+  ];
+}
+
+/**
+ * Refuses a deploy or canary start while a canary rollout is active on this app's `app-proxy`
+ * (058), so a push never overwrites an in-flight rollout or leaves an orphan canary container
+ * behind. Rendered only when `scaling.canary.enabled` is true.
+ */
+function activeRolloutRefusal(plan: DeployPlan, o: ScriptOptions = {}): string[] {
+  if (o.preview === true || !canaryOnServer(plan)) return [];
+  const promoteCmd = opscrew(plan, "canary promote");
+  const abortCmd = opscrew(plan, "canary abort");
+  const statusCmd = opscrew(plan, "status");
+  return [
+    `if [ -n "$(docker compose ps --status running -q ${APP_KAMAL_PROXY_SERVICE} 2> /dev/null)" ]; then`,
+    `  if ! _rollout_json="$(${kamalProxy("list --json")} 2> /dev/null)"; then`,
+    `    echo ${shellQuote(`::error::OpsCrew could not read kamal-proxy state from ${APP_KAMAL_PROXY_SERVICE} to check for an active canary rollout, so it refused this deploy and changed nothing. Check \`${statusCmd}\` and try again.`)}`,
+    "    exit 1",
+    "  fi",
+    `  _rollout_compact="$(printf '%s' "$_rollout_json" | tr -d ' \\t\\r\\n')"`,
+    '  case "$_rollout_compact" in',
+    "    '{'*'}') ;;",
+    "    *)",
+    `      echo ${shellQuote(`::error::OpsCrew received invalid JSON from kamal-proxy on ${APP_KAMAL_PROXY_SERVICE}, so it refused this deploy and changed nothing. Check \`${statusCmd}\` and try again.`)}`,
+    "      exit 1 ;;",
+    "  esac",
+    `  _rollout_key='"rollout":'`,
+    '  case "$_rollout_compact" in',
+    '    *"$_rollout_key"*)',
+    '      _rollout_part="${_rollout_compact#*"$_rollout_key"}"',
+    '      case "$_rollout_part" in',
+    `        *'"enabled":true'*|*'"targets":["'*)`,
+    `          echo ${shellQuote(`::error::A canary rollout is active for ${plan.app.name}, so OpsCrew refused this deploy and changed nothing. Finish it first with \`${promoteCmd}\` or cancel it with \`${abortCmd}\`, then deploy again.`)}`,
+    "          exit 1 ;;",
+    "      esac ;;",
+    "  esac",
+    "fi",
+  ];
+}
+
+/** Validates `$CANARY_PERCENT` (1..99) before any image pull or mutation in `MODE=canary`. */
+function canaryPercentCheck(): string[] {
+  return [
+    'if [ "$MODE" = canary ]; then',
+    '  case "$CANARY_PERCENT" in',
+    "    [1-9] | [1-9][0-9]) ;;",
+    "    *)",
+    `      echo ${shellQuote("::error::The canary_percent input must be a whole number between 1 and 99, so OpsCrew changed nothing.")}`,
+    "      exit 1 ;;",
+    "  esac",
+    "fi",
+  ];
+}
+
+/**
+ * Starts the Compose `canary` profile service and registers it as a `kamal-proxy` rollout at
+ * `$CANARY_PERCENT`%, cleaning up on any failure so production traffic stays untouched (058).
+ */
+function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
+  const app = plan.app.name;
+  const drain = `${plan.deploy.drainSeconds}s`;
+  const cleanup = [
+    `${kamalProxy(`rollout disable ${app}`)} > /dev/null 2>&1 || true`,
+    `${kamalProxy(`rollout remove ${app} --drain-timeout ${drain}`)} > /dev/null 2>&1 || true`,
+    'CANARY_IMAGE="$APP_IMAGE" docker compose --profile canary rm -sf canary > /dev/null 2>&1 || true',
+  ];
+  return [
+    'if [ "$MODE" = canary ]; then',
+    `  if [ -z "$(docker compose ps -q ${APP_KAMAL_PROXY_SERVICE} 2> /dev/null)" ]; then`,
+    `    echo ${shellQuote(`::error::${APP_KAMAL_PROXY_SERVICE} is not running for ${app}, so OpsCrew cannot start a canary rollout before the app is deployed at least once.`)}`,
+    "    exit 1",
+    "  fi",
+    `  echo canary > ${START_OUTCOME}`,
+    '  CANARY_IMAGE="$APP_IMAGE" docker compose --profile canary up -d --no-deps --force-recreate canary',
+    '  _canary_id="$(CANARY_IMAGE="$APP_IMAGE" docker compose --profile canary ps -q canary | head -n 1)"',
+    '  if [ -z "$_canary_id" ]; then',
+    `    echo ${shellQuote("::error::The canary container did not start, so OpsCrew left production traffic unchanged.")}`,
+    ...cleanup.map((line) => `    ${line}`),
+    "    exit 1",
+    "  fi",
+    '  _canary_name="$(docker inspect --format \'{{.Name}}\' "$_canary_id")"',
+    `  if ! ${kamalProxy(`rollout deploy ${app} --target "\${_canary_name#/}:${plan.app.port}" --drain-timeout ${drain}`)}; then`,
+    '    keep_failed canary "$_canary_id" health',
+    `    echo ${shellQuote(`::error::The canary container did not pass its health check (GET ${healthPath(plan)} on port ${plan.app.port}), so OpsCrew removed it and left production traffic unchanged.`)}`,
+    ...cleanup.map((line) => `    ${line}`),
+    "    exit 1",
+    "  fi",
+    `  if ! ${kamalProxy(`rollout set ${app} --percent "$CANARY_PERCENT"`)} || ! ${kamalProxy(`rollout enable ${app}`)}; then`,
+    `    echo ${shellQuote("::error::OpsCrew could not enable the canary traffic split, so it removed the canary container and left production traffic unchanged.")}`,
+    ...cleanup.map((line) => `    ${line}`),
+    "    exit 1",
+    "  fi",
+    ...(agent ? ["  progress switch done"] : []),
+    `  echo finished > ${START_OUTCOME}`,
+    "  exit 0",
+    "fi",
+  ];
+}
+
+/**
+ * Cleans up a partial canary start on `app` or a web copy server: runs ONLY when this run wrote
+ * `canary` to `.start.outcome` right before starting the canary container, so a refused start
+ * never tears down an already-running canary. Otherwise prints `unchanged` and exits 0 (058).
+ */
+export function canaryRollbackCommands(plan: DeployPlan): string[] {
+  const app = plan.app.name;
+  const drain = `${plan.deploy.drainSeconds}s`;
+  return [
+    ...SCRIPT_ROOTS,
+    "set -eu",
+    `cd ${appFolder(plan)}`,
+    ...startLock(
+      plan,
+      `::error::The start script of this run is still running on the server after ${START_LOCK_WAIT_SECONDS / 60} minutes, so the canary cleanup changed nothing.`,
+    ),
+    ...heldRefusal(plan, {}, "held"),
+    `if [ ! -f ${START_OUTCOME} ] || [ "$(cat ${START_OUTCOME} 2> /dev/null || true)" != canary ]; then`,
+    "  echo unchanged",
+    "  exit 0",
+    "fi",
+    `if [ -n "$(docker compose ps -q ${APP_KAMAL_PROXY_SERVICE} 2> /dev/null)" ]; then`,
+    `  ${kamalProxy(`rollout disable ${app}`)} > /dev/null 2>&1 || true`,
+    `  ${kamalProxy(`rollout remove ${app} --drain-timeout ${drain}`)} > /dev/null 2>&1 || true`,
+    "fi",
+    "docker compose --profile canary rm -sf canary > /dev/null 2>&1 || true",
+    `rm -f ${START_OUTCOME}`,
+    "echo cleaned",
   ];
 }
 
@@ -1682,6 +1810,7 @@ export function switchCommands(
 ): string[] {
   const steady = steadyServices(plan);
   const agent = o.serverAgent === "on";
+  const canary = o.preview !== true && canaryOnServer(plan);
   const data = databaseRollback(plan, o);
   const others = changesOthers(plan, o);
   const record = recordProcesses(processServices(plan));
@@ -1727,6 +1856,22 @@ export function switchCommands(
           ...switchBy(recreatePlan(plan)).map((line) => `  ${line}`),
           "fi",
         ];
+  const pull = canary
+    ? [
+        'if [ "$MODE" = canary ]; then',
+        '  CANARY_IMAGE="$APP_IMAGE" docker compose --profile canary pull canary',
+        "else",
+        `  ${agent ? AGENT_PULL : "docker compose pull"}`,
+        "fi",
+      ]
+    : [agent ? AGENT_PULL : "docker compose pull"];
+  const preReleaseServices = [
+    // A standby there (after a promotion) starts only by its own rule, before the other services.
+    ...standbyStart(plan, APP_SERVER),
+    ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
+    ...portRepair(plan, APP_SERVER),
+    ...serviceInit(plan, init, initLog(plan)),
+  ];
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -1743,15 +1888,16 @@ export function switchCommands(
     'export APP_IMAGE="$1"',
     'RUN_IMAGE="$1"',
     'MODE="${2:-deploy}"',
+    ...(canary ? [`CANARY_PERCENT="\${${others ? 4 : 3}:-}"`] : []),
     ...(data ? approvalCheck(plan, others) : []),
+    ...activeRolloutRefusal(plan, o),
+    ...(canary ? canaryPercentCheck() : []),
     ...keepFailed(plan),
     EDGE_FUNCTION,
-    agent ? AGENT_PULL : "docker compose pull",
-    // A standby there (after a promotion) starts only by its own rule, before the other services.
-    ...standbyStart(plan, APP_SERVER),
-    ...(steady.length === 0 ? [] : [`docker compose up -d --no-deps --wait ${steady.join(" ")}`]),
-    ...portRepair(plan, APP_SERVER),
-    ...serviceInit(plan, init, initLog(plan)),
+    ...pull,
+    ...(canary && preReleaseServices.length > 0
+      ? ['if [ "$MODE" != canary ]; then', ...preReleaseServices.map((line) => `  ${line}`), "fi"]
+      : preReleaseServices),
     "install_edge() {",
     ...edgeCommands(plan, edgeFiles),
     "}",
@@ -1765,9 +1911,18 @@ export function switchCommands(
           ...ENSURE_APP_PROXY,
           "install_edge",
         ])),
-    ...(o.preview === true ? [] : snapshotScheduleLines(plan, APP_SERVER)),
+    ...(o.preview === true
+      ? []
+      : canary
+        ? [
+            'if [ "$MODE" != canary ]; then',
+            ...snapshotScheduleLines(plan, APP_SERVER).map((line) => `  ${line}`),
+            "fi",
+          ]
+        : snapshotScheduleLines(plan, APP_SERVER)),
     ...(data ? snapshotStep(plan, appFolder(plan)) : []),
     ...release,
+    ...(canary ? canaryStartLines(plan, agent) : []),
     // Before the switch: `recreate` writes `.env` first, and from then on the rollback acts.
     // A rollback that changes the extra servers' data finds the app held and stopped by the
     // workflow (`others`): the hold's record stays.
@@ -1848,8 +2003,11 @@ function serverSnapshotStep(plan: DeployPlan, server: string): string[] {
   const folder = appFolder(plan);
   const where = serverWords(server);
   const names = snapshotParts(plan, server).map((part) => part.name);
+  const modeCond = canaryOnServer(plan)
+    ? '{ [ "$MODE" = deploy ] || [ "$MODE" = canary ]; }'
+    : '[ "$MODE" = deploy ]';
   return [
-    'if [ "$MODE" = deploy ] && [ -n "$running" ] && [ "${running##*@sha256:}" != "${target##*@sha256:}" ]; then',
+    `if ${modeCond} && [ -n "$running" ] && [ "\${running##*@sha256:}" != "\${target##*@sha256:}" ]; then`,
     '  skip=""',
     `  for part in ${names.join(" ")}; do`,
     '    if [ -z "$(docker compose ps -aq "$part")" ]; then skip="$skip --skip $part"; fi',
@@ -1887,8 +2045,12 @@ export function serverCommands(
   init: readonly ServiceInitStep[],
 ): string[] {
   const release = releaseSnapshotOn(plan, server);
+  const canary = canaryOnServer(plan);
   const isCopy = appCopyServers(plan).includes(server);
   const steady = isCopy ? steadyServices(plan, server) : [];
+  const modeReject = canary
+    ? '{ [ "$MODE" != deploy ] && [ "$MODE" != rollback ] && [ "$MODE" != canary ]; }'
+    : '{ [ "$MODE" != deploy ] && [ "$MODE" != rollback ]; }';
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -1900,7 +2062,7 @@ export function serverCommands(
           'MODE="${2:-}"',
           'running="${3:-}"',
           ...IMAGE_REF,
-          'if [ -z "$target" ] || ! image_ref "$target" || ! image_ref "$running" || { [ "$MODE" != deploy ] && [ "$MODE" != rollback ]; }; then',
+          `if [ -z "$target" ] || ! image_ref "$target" || ! image_ref "$running" || ${modeReject}; then`,
           `  echo ${shellQuote(`::error::The deploy step of the server ${server} was given no image digests or mode it can use, so nothing changed there. Run the workflow again.`)}`,
           "  exit 1",
           "fi",
@@ -2460,6 +2622,7 @@ export function copyServerPrepullCommands(plan: DeployPlan, server: string): str
  */
 export function copyServerSwitchCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
+  const canary = isWebCopy && canaryOnServer(plan);
   const workers = processServices(plan, server);
   const hosts = proxyHosts(plan, undefined);
   const [primaryHost] = siteHosts(plan);
@@ -2494,17 +2657,25 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     `cd ${appFolder(plan)}`,
     ...startLock(plan),
     ...heldRefusal(plan, {}),
+    `echo started > ${START_OUTCOME}`,
+    ...(isWebCopy ? activeRolloutRefusal(plan) : []),
     'target="${1:-}"',
+    ...(canary ? ['MODE="${2:-deploy}"', 'CANARY_PERCENT="${3:-}"'] : []),
     ...IMAGE_REF,
     'if [ -z "$target" ] || ! image_ref "$target"; then',
     `  echo ${shellQuote(`::error::The deploy step of the copy server ${server} was given no image digest it can use, so nothing changed there. Run the workflow again.`)}`,
     "  exit 1",
     "fi",
-    "rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi",
-    `echo started > ${START_OUTCOME}`,
+    ...(canary ? canaryPercentCheck() : []),
+    ...(canary
+      ? [
+          'if [ "$MODE" != canary ]; then rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi; fi',
+        ]
+      : ["rm -f .env.previous && if [ -f .env ]; then cp .env .env.previous; fi"]),
     'export APP_IMAGE="$target"',
     'RUN_IMAGE="$target"',
     ...keepFailed(plan),
+    ...(canary ? canaryStartLines(plan, false) : []),
     ...recordProcesses(workers),
     ...(isWebCopy
       ? switchCopyApp(plan, server, hosts, [

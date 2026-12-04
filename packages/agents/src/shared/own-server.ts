@@ -30,6 +30,7 @@ import {
 } from "./server-record";
 import {
   HOST_KEY_FINGERPRINT,
+  keyExchangeError,
   knownHostsName,
   type ScannedHostKey,
   scanHostKeys,
@@ -337,8 +338,10 @@ export async function connectPinnedLogin(
 
   const at = login.reach ?? connection;
   const where = `${at.host} (SSH port ${at.port})`;
-  const keys = await scanHostKeys({ host: at.host, port: at.port, runner: deps.runner });
+  const scan = await scanHostKeys({ host: at.host, port: at.port, runner: deps.runner });
+  const keys = scan.keys;
   if (keys.length === 0) {
+    if (scan.keyExchangeFailed) throw keyExchangeError(`${noun} at ${where}`);
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `OpsCrew could not reach SSH on ${noun} at ${where}, so it could not read its host key.`,

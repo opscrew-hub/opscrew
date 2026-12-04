@@ -226,8 +226,32 @@ function noEventTriggers(service: string): string[] {
 const OWNERS = [`ALTER DATABASE ${DATABASE} OWNER TO ${OWNER};`, ...MOVES, "\\gexec"];
 
 /**
+ * Safe non-superuser grants for `postgis_topology` (T4509): PostGIS keeps its `topology` schema
+ * and catalog tables (`topology.topology`, `topology.layer`, `topology.topology_id_seq`) owned by
+ * the superuser, never granting `CREATE` on `topology`. `app_owner` owns the database (so it can
+ * create/drop per-topology schemas via `topology.CreateTopology()` and `DropTopology()`, and its
+ * global default privileges automatically grant `app_runtime` access to those schemas) and receives
+ * catalog DML + sequence usage. `app_runtime` receives `USAGE` on `topology` and read-only `SELECT`
+ * on the two catalog tables so it can query and write rows via `topology.toTopoGeom()` without any
+ * schema or topology-catalog DDL rights. Guarded on `postgis_topology` being installed.
+ */
+const TOPOLOGY_GRANTS = [
+  "DO $$",
+  "BEGIN",
+  "  IF EXISTS (SELECT FROM pg_extension WHERE extname = 'postgis_topology') THEN",
+  `    GRANT USAGE ON SCHEMA topology TO ${OWNER};`,
+  `    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE topology.topology, topology.layer TO ${OWNER};`,
+  `    GRANT USAGE, SELECT ON SEQUENCE topology.topology_id_seq TO ${OWNER};`,
+  `    GRANT USAGE ON SCHEMA topology TO ${RUNTIME};`,
+  `    GRANT SELECT ON TABLE topology.topology, topology.layer TO ${RUNTIME};`,
+  "  END IF;",
+  "END $$;",
+];
+
+/**
  * The setup's steps 2 to 5, the grants part (data-model.md), which needs no password:
  * - the owners ({@link OWNERS});
+ * - `postgis_topology` catalog grants when installed ({@link TOPOLOGY_GRANTS});
  * - what `PUBLIC` loses. `CONNECT` stays with `PUBLIC`: without a schema's `USAGE` a login reads
  *   nothing, and the devices' and the monitoring logins connect through it (research R6). So the
  *   runtime login may also connect to the `postgres` database and make temporary tables there,
@@ -241,6 +265,7 @@ const OWNERS = [`ALTER DATABASE ${DATABASE} OWNER TO ${OWNER};`, ...MOVES, "\\ge
  */
 const GRANTS = [
   ...OWNERS,
+  ...TOPOLOGY_GRANTS,
   `REVOKE TEMPORARY ON DATABASE ${DATABASE} FROM PUBLIC;`,
   "REVOKE ALL ON SCHEMA public FROM PUBLIC;",
   `SELECT NOT EXISTS (SELECT FROM pg_default_acl d WHERE d.defaclrole = '${OWNER}'::regrole) AS first_grants \\gset`,
@@ -254,9 +279,10 @@ const GRANTS = [
 ];
 
 /**
- * Whether steps 1, 2, 3 and 5 hold: `t` or `f`. Step 4's rights are given once, and the app's
- * migrations may narrow them. Each role is looked up with `to_regrole`, which gives NULL rather
- * than an error before the setup made it.
+ * Whether steps 1, 2, 3 and 5 hold (and {@link TOPOLOGY_GRANTS} when `postgis_topology` is
+ * installed): `t` or `f`. Step 4's rights on the app's own objects are given once, and the app's
+ * migrations may narrow them. Each role and `topology` object is looked up with `to_reg*`, which
+ * gives NULL rather than an error before setup or when `postgis_topology` is absent.
  */
 const CHECK = [
   "SELECT (",
@@ -274,6 +300,26 @@ const CHECK = [
   `    WHERE d.defaclrole = to_regrole('${OWNER}') AND d.defaclnamespace = 0 AND a.grantee = to_regrole('${RUNTIME}')`,
   "    AND (d.defaclobjtype, a.privilege_type) IN (('r', 'SELECT'), ('r', 'INSERT'), ('r', 'UPDATE'),",
   "      ('r', 'DELETE'), ('S', 'USAGE'), ('S', 'SELECT'), ('n', 'USAGE'))) = 7",
+  "  AND CASE WHEN EXISTS (SELECT FROM pg_extension WHERE extname = 'postgis_topology') THEN (",
+  `    has_schema_privilege(to_regrole('${OWNER}'), to_regnamespace('topology'), 'USAGE')`,
+  `    AND NOT has_schema_privilege(to_regrole('${OWNER}'), to_regnamespace('topology'), 'CREATE')`,
+  `    AND has_table_privilege(to_regrole('${OWNER}'), to_regclass('topology.topology'), 'SELECT')`,
+  `    AND has_table_privilege(to_regrole('${OWNER}'), to_regclass('topology.topology'), 'INSERT')`,
+  `    AND has_table_privilege(to_regrole('${OWNER}'), to_regclass('topology.topology'), 'UPDATE')`,
+  `    AND has_table_privilege(to_regrole('${OWNER}'), to_regclass('topology.topology'), 'DELETE')`,
+  `    AND has_table_privilege(to_regrole('${OWNER}'), to_regclass('topology.layer'), 'SELECT')`,
+  `    AND has_table_privilege(to_regrole('${OWNER}'), to_regclass('topology.layer'), 'INSERT')`,
+  `    AND has_table_privilege(to_regrole('${OWNER}'), to_regclass('topology.layer'), 'UPDATE')`,
+  `    AND has_table_privilege(to_regrole('${OWNER}'), to_regclass('topology.layer'), 'DELETE')`,
+  `    AND has_sequence_privilege(to_regrole('${OWNER}'), to_regclass('topology.topology_id_seq'), 'USAGE')`,
+  `    AND has_sequence_privilege(to_regrole('${OWNER}'), to_regclass('topology.topology_id_seq'), 'SELECT')`,
+  `    AND has_schema_privilege(to_regrole('${RUNTIME}'), to_regnamespace('topology'), 'USAGE')`,
+  `    AND NOT has_schema_privilege(to_regrole('${RUNTIME}'), to_regnamespace('topology'), 'CREATE')`,
+  `    AND has_table_privilege(to_regrole('${RUNTIME}'), to_regclass('topology.topology'), 'SELECT')`,
+  `    AND NOT has_table_privilege(to_regrole('${RUNTIME}'), to_regclass('topology.topology'), 'INSERT, UPDATE, DELETE')`,
+  `    AND has_table_privilege(to_regrole('${RUNTIME}'), to_regclass('topology.layer'), 'SELECT')`,
+  `    AND NOT has_table_privilege(to_regrole('${RUNTIME}'), to_regclass('topology.layer'), 'INSERT, UPDATE, DELETE')`,
+  "  ) ELSE TRUE END",
   ") IS TRUE;",
 ];
 
@@ -449,7 +495,7 @@ export function loginsLoad(o: LoginsLoad): string {
     `{ grep -E ${entries(FIRST)} "$d/toc" || true; } > "$d/first"`,
     restore(SUPERUSER, "first", " --no-owner"),
     ...(withExtensions ? [install] : []),
-    piped(transaction(OWNERS), DATABASE, host),
+    piped(transaction([...OWNERS, ...TOPOLOGY_GRANTS]), DATABASE, host),
     `${piped(EXTENSION_TABLES, DATABASE, host, " -At")} > "$d/extension-tables"`,
     `{ ${extensionRows(false)} | grep -vE ${entries(`${FIRST}|${LAST}`)} || true; } > "$d/owner"`,
     `PGPASSWORD="$${OWNER_PASSWORD_ENV}" ${restore(OWNER, "owner", " --no-owner")}`,

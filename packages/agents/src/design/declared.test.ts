@@ -1,0 +1,497 @@
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { exists, OpsCrewError, registerBundledManagedProvider } from "@opscrew/core";
+import { materializeFixture } from "@opscrew/core/testing";
+import {
+  type ProjectFacts,
+  type Requirements,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { runAnalyze } from "../analyze";
+import { loadAwsPlugin } from "../aws/loader";
+import { loadAzurePlugin } from "../azure/loader";
+import { loadGcpPlugin } from "../gcp/loader";
+import { sqliteVariableValue } from "../shared";
+import { createTestPhaseDeps, euCatalog, makeFacts, makeRequirements } from "../testing";
+import { runDesign } from "./run";
+
+const examples = fileURLToPath(new URL("../../../../examples/", import.meta.url));
+
+async function setupFixture(
+  example: string,
+  requirements: Requirements = makeRequirements({
+    provider: "hetzner",
+    region: "eu-central",
+    budgetMonthly: { amount: 40, currency: "EUR" },
+  }),
+) {
+  const root = await mkdtemp(join(tmpdir(), `opscrew-design-declared-${example}-`));
+  await materializeFixture(join(examples, example), root);
+  const deps = await createTestPhaseDeps({ root });
+  await runAnalyze(deps, { ai: false });
+  await writeArtifact("requirements", deps.paths.files.requirements, requirements);
+  return { root, deps };
+}
+
+async function setupFacts(facts: ProjectFacts, requirements: Requirements) {
+  const root = await mkdtemp(join(tmpdir(), "opscrew-design-declared-facts-"));
+  const deps = await createTestPhaseDeps({ root });
+  await writeArtifact("architecture", deps.paths.files.architecture, {
+    schemaVersion: 1,
+    generatedAt: "2026-10-11T12:00:00.000Z",
+    generator: { tool: "opscrew", version: "0.2.13" },
+    facts,
+    summary: "Test app",
+    risks: [],
+    aiEnriched: false,
+  });
+  await writeArtifact("requirements", deps.paths.files.requirements, requirements);
+  return { root, deps };
+}
+
+async function writeDeclared(path: string, yaml: string) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, yaml, "utf8");
+}
+
+describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
+  it("applies every declared field over detection, suppresses health/port code changes, prints overrides, and re-designs idempotently (US1 S1, S3, SC-6601, SC-6603)", async () => {
+    const { root, deps } = await setupFixture("express-api");
+    // Add a Dockerfile exposing 3000 so detection finds port 3000 and Dockerfile.
+    await writeFile(
+      join(root, "Dockerfile"),
+      'FROM node:22-alpine\nWORKDIR /app\nEXPOSE 3000\nCMD ["node", "index.js"]\n',
+      "utf8",
+    );
+    await writeFile(join(root, ".env.example"), "API_SECRET=changeme\nLOG_LEVEL=info\n", "utf8");
+    await runAnalyze(deps, { ai: false });
+
+    await writeDeclared(
+      deps.paths.files.declared,
+      [
+        "schemaVersion: 1",
+        "app:",
+        "  port: 8080",
+        "  healthPath: /healthz",
+        "  buildContext: .",
+        "  dockerfile: Dockerfile.prod",
+        "  releaseCommand: npm run migrate",
+        "  memoryMb: 768",
+        "  maxBodyMb: 50",
+        "  env:",
+        "    - name: API_SECRET",
+        "      secret: false",
+        "    - name: LOG_LEVEL",
+        "      secret: true",
+        "      optional: false",
+        "    - name: PUBLIC_TAG",
+        "      optional: true",
+        "      buildArg: true",
+        "  build:",
+        "    builder: railpack",
+        "    runtime:",
+        "      language: node",
+        "      version: '22'",
+        "    probe: bash",
+        "processes:",
+        "  workers:",
+        "    - name: mailer",
+        "      command: node dist/mailer.js",
+        "      memoryMb: 256",
+        "  cron:",
+        "    - name: cleanup",
+        "      schedule: '@daily'",
+        "      command: node dist/cleanup.js",
+        "services:",
+        "  - kind: postgres",
+        "    memoryMb: 512",
+        "  - kind: valkey",
+        "    name: cache",
+        "    options:",
+        "      mode: cache",
+        "storage:",
+        "  files:",
+        "    dir: uploads",
+        "",
+      ].join("\n"),
+    );
+
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.app.port).toBe(8080);
+    expect(first.plan.app.healthPath).toBe("/healthz");
+    expect(first.plan.app.buildContext).toBe(".");
+    expect(first.plan.app.dockerfile).toBe("Dockerfile.prod");
+    expect(first.plan.app.releaseCommand).toBe("npm run migrate");
+    expect(first.plan.app.memoryMb).toBe(768);
+    expect(first.plan.app.maxBodyMb).toBe(50);
+    expect(first.plan.app.build).toMatchObject({
+      builder: "railpack",
+      chosen: "user",
+      runtime: { language: "node", version: "22" },
+      probe: "bash",
+    });
+    expect(first.plan.app.build?.reason).toContain("opscrew/declared.yaml");
+
+    // Secret OR: API_SECRET stays secret even when declared secret: false; LOG_LEVEL raised to secret.
+    expect(first.plan.app.env.find((v) => v.name === "API_SECRET")?.secret).toBe(true);
+    expect(first.plan.app.env.find((v) => v.name === "LOG_LEVEL")?.secret).toBe(true);
+    expect(first.plan.app.env.find((v) => v.name === "PUBLIC_TAG")).toEqual({
+      name: "PUBLIC_TAG",
+      secret: false,
+      source: "user",
+      optional: true,
+      buildArg: true,
+    });
+
+    // Workers, cron, services, storage
+    expect(first.plan.processes.workers.find((w) => w.name === "mailer")).toMatchObject({
+      name: "mailer",
+      command: "node dist/mailer.js",
+      memoryMb: 256,
+      source: "user",
+    });
+    expect(first.plan.processes.cron.find((c) => c.name === "cleanup")).toMatchObject({
+      name: "cleanup",
+      schedule: "@daily",
+      command: "node dist/cleanup.js",
+    });
+    expect(first.plan.services.find((s) => s.kind === "postgres")).toMatchObject({
+      name: "db",
+      memoryMb: 512,
+    });
+    expect(first.plan.services.find((s) => s.name === "cache")?.kind).toBe("valkey");
+    expect(first.plan.storage?.files).toEqual({ dir: "uploads" });
+
+    // Declared healthPath and port suppress health-endpoint and port-config code changes.
+    expect(first.plan.codeChanges.some((c) => c.kind === "health-endpoint")).toBe(false);
+    expect(first.plan.codeChanges.some((c) => c.kind === "port-config")).toBe(false);
+
+    // Override lines reported against raw facts.
+    expect(first.lines).toContain(
+      "Used app.port 8080 from opscrew/declared.yaml; analyze found 3000.",
+    );
+    expect(first.lines).toContain(
+      "Used app.dockerfile Dockerfile.prod from opscrew/declared.yaml; analyze found Dockerfile.",
+    );
+    // Component lines describe the merged services, workers, cron jobs and storage.
+    const summary = first.lines.join("\n");
+    expect(summary).toContain("PostgreSQL");
+    expect(summary).toContain("512 MB");
+    expect(summary).toContain("Valkey");
+    expect(summary).toContain("Worker mailer (256 MB): node dist/mailer.js");
+    expect(summary).toContain("Cron job cleanup (@daily, UTC): node dist/cleanup.js");
+    expect(summary).toContain("uploads/ on a persistent volume");
+
+    // SC-6601: re-design with the same fragment keeps the exact same plan.
+    const planBefore = await readFile(deps.paths.files.plan, "utf8");
+    const second = await runDesign(deps, { catalog: euCatalog() });
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(planBefore);
+    expect(second.plan).toEqual(first.plan);
+  });
+
+  it("keeps a field's last value in plan.yaml when removed from declared.yaml (US1 S4)", async () => {
+    const { deps } = await setupFixture("express-api");
+    await writeDeclared(deps.paths.files.declared, "schemaVersion: 1\napp:\n  port: 8080\n");
+
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.app.port).toBe(8080);
+
+    // Remove app.port from declared.yaml and re-design: plan.yaml keeps 8080 as the user's edit.
+    await writeDeclared(deps.paths.files.declared, "schemaVersion: 1\n");
+    const second = await runDesign(deps, { catalog: euCatalog() });
+    expect(second.plan.app.port).toBe(8080);
+  });
+
+  it("refuses a declared builder that cannot build the app, naming opscrew/declared.yaml", async () => {
+    const { deps } = await setupFixture("go-api");
+    await writeDeclared(
+      deps.paths.files.declared,
+      "schemaVersion: 1\napp:\n  build:\n    builder: generated-dockerfile\n",
+    );
+
+    const error = await runDesign(deps, { catalog: euCatalog() }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect((error as OpsCrewError).message).toContain("opscrew/declared.yaml");
+    expect((error as OpsCrewError).message).toContain("app.build.builder");
+    expect((error as OpsCrewError).hint).toContain("opscrew/declared.yaml");
+    expect(await exists(deps.paths.files.plan)).toBe(false);
+  });
+
+  it("mounts a declared SQLite folder on Laravel, keeps DB_DATABASE pointed into it, and refuses a folder holding migrations", async () => {
+    const facts = makeFacts({
+      languages: ["php"],
+      frameworks: [{ name: "laravel", path: "." }],
+      runtimeVersions: { php: "^8.3" },
+      services: [{ kind: "sqlite", evidence: ["laravel:sqlite"] }],
+      sqlite: { paths: ["database/database.sqlite"], dir: "database" },
+    });
+    const reqs = makeRequirements({
+      provider: "hetzner",
+      region: "eu-central",
+      budgetMonthly: { amount: 40, currency: "EUR" },
+    });
+    const { root, deps } = await setupFacts(facts, reqs);
+    await mkdir(join(root, "database/migrations"), { recursive: true });
+    await writeFile(join(root, "database/migrations/0001_init.php"), "<?php\n", "utf8");
+
+    // 1. Declaring `database` (which holds Laravel's migrations) is refused by checkSqliteFolder.
+    await writeDeclared(
+      deps.paths.files.declared,
+      "schemaVersion: 1\nstorage:\n  sqlite:\n    dir: database\n",
+    );
+    const refused = await runDesign(deps, { catalog: euCatalog() }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    expect(refused).toBeInstanceOf(OpsCrewError);
+    expect((refused as OpsCrewError).message).toContain("database/");
+
+    // 2. Declaring a clean folder `var/db` mounts it and keeps DB_DATABASE pointing into it.
+    await writeDeclared(
+      deps.paths.files.declared,
+      "schemaVersion: 1\nstorage:\n  sqlite:\n    dir: var/db\n",
+    );
+    const result = await runDesign(deps, { catalog: euCatalog() });
+    expect(result.plan.storage?.sqlite).toEqual({ dir: "var/db" });
+    expect(result.plan.deploy.strategy).toBe("recreate");
+    expect(result.plan.app.env.find((v) => v.name === "DB_DATABASE")).toEqual({
+      name: "DB_DATABASE",
+      secret: false,
+      source: "derived",
+    });
+    expect(sqliteVariableValue("DB_DATABASE", result.plan)).toBe("/app/var/db/database.sqlite");
+    expect(result.lines.join("\n")).toContain("var/db/ on a persistent volume");
+    expect(result.lines.join("\n")).toContain("DB_DATABASE points Laravel at it.");
+    expect(result.lines).toContain(
+      "Used storage.sqlite.dir var/db from opscrew/declared.yaml; analyze found database.",
+    );
+  });
+
+  it("drops detected app.migrations when declared.yaml overrides app.releaseCommand, and keeps hand-written migrations on re-design", async () => {
+    const facts = makeFacts({
+      build: {
+        releaseCommand: "npx knex migrate:latest",
+        migrations: {
+          tool: "knex",
+          status: "npx knex migrate:list",
+          down: "npx knex migrate:down",
+        },
+      },
+    });
+    const { deps } = await setupFacts(
+      facts,
+      makeRequirements({
+        provider: "hetzner",
+        region: "eu-central",
+        budgetMonthly: { amount: 40, currency: "EUR" },
+      }),
+    );
+    await writeDeclared(
+      deps.paths.files.declared,
+      "schemaVersion: 1\napp:\n  releaseCommand: ./scripts/migrate.sh\n",
+    );
+
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
+    expect(first.plan.app.migrations).toBeUndefined();
+
+    const second = await runDesign(deps, { catalog: euCatalog() });
+    expect(second.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
+    expect(second.plan.app.migrations).toBeUndefined();
+    expect(second.plan).toEqual(first.plan);
+
+    // User adds hand-written migrations to plan.yaml for their declared releaseCommand — even when
+    // they match what detection would propose — and re-design keeps them.
+    const handWrittenSameAsDetected = {
+      tool: "knex" as const,
+      status: "npx knex migrate:list",
+      down: "npx knex migrate:down",
+    };
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...second.plan,
+      app: { ...second.plan.app, migrations: handWrittenSameAsDetected },
+    });
+    const third = await runDesign(deps, { catalog: euCatalog() });
+    expect(third.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
+    expect(third.plan.app.migrations).toEqual(handWrittenSameAsDetected);
+
+    // Another environment sharing prod's settings keeps prod's hand-written app.migrations on
+    // first design (when staging has no previous plan of its own) and on re-design.
+    const staging = await createTestPhaseDeps({
+      root: deps.paths.root,
+      env: deps.env,
+      environment: "staging",
+    });
+    const stagingFirst = await runDesign(staging, { catalog: euCatalog() });
+    expect(stagingFirst.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
+    expect(stagingFirst.plan.app.migrations).toEqual(handWrittenSameAsDetected);
+
+    const stagingSecond = await runDesign(staging, { catalog: euCatalog() });
+    expect(stagingSecond.plan.app.releaseCommand).toBe("./scripts/migrate.sh");
+    expect(stagingSecond.plan.app.migrations).toEqual(handWrittenSameAsDetected);
+  });
+
+  it("strips port, healthPath, processes, services and storage on static Cloudflare hosting and reports them as not used", async () => {
+    const { deps } = await setupFixture(
+      "static-vite",
+      makeRequirements({
+        provider: "cloudflare-workers",
+        domain: "site.example.com",
+        dnsProvider: "cloudflare",
+        budgetMonthly: { amount: 20, currency: "USD" },
+      }),
+    );
+    await writeDeclared(
+      deps.paths.files.declared,
+      [
+        "schemaVersion: 1",
+        "app:",
+        "  port: 8080",
+        "  healthPath: /healthz",
+        "  env:",
+        "    - name: PUBLIC_SITE_NAME",
+        "  releaseCommand: npm run migrate",
+        "processes:",
+        "  workers:",
+        "    - name: worker",
+        "      command: node worker.js",
+        "services:",
+        "  - kind: postgres",
+        "storage:",
+        "  sqlite:",
+        "    dir: data",
+        "",
+      ].join("\n"),
+    );
+
+    const result = await runDesign(deps);
+    expect(result.plan.target.provider).toBe("cloudflare-workers");
+    expect(result.plan.services).toEqual([]);
+    expect(result.plan.processes).toEqual({ workers: [], cron: [] });
+    expect(result.plan.storage).toBeUndefined();
+    expect(result.plan.app.releaseCommand).toBeUndefined();
+    expect(result.plan.app.env.some((v) => v.name === "PUBLIC_SITE_NAME")).toBe(true);
+    expect(result.lines).toContain(
+      "app.port from opscrew/declared.yaml is not used on Cloudflare hosting.",
+    );
+    expect(result.lines).toContain(
+      "app.healthPath from opscrew/declared.yaml is not used on Cloudflare hosting.",
+    );
+    expect(result.lines.some((line) => line.startsWith("Used app.port "))).toBe(false);
+    expect(result.lines.some((line) => line.startsWith("Used app.healthPath "))).toBe(false);
+    expect(result.lines).toContain(
+      "processes from opscrew/declared.yaml is not used on Cloudflare hosting.",
+    );
+    expect(result.lines).toContain(
+      "services from opscrew/declared.yaml is not used on Cloudflare hosting.",
+    );
+    expect(result.lines).toContain(
+      "storage from opscrew/declared.yaml is not used on Cloudflare hosting.",
+    );
+    expect(result.lines).toContain(
+      "app.releaseCommand from opscrew/declared.yaml is not used on Cloudflare hosting.",
+    );
+  });
+
+  it.each([
+    { provider: "aws" as const, region: "us-east" as const, label: "AWS" },
+    { provider: "azure" as const, region: "us-east" as const, label: "Azure" },
+    { provider: "gcp" as const, region: "us-east" as const, label: "Google Cloud" },
+  ])(
+    "applies port, healthPath and env on $label and reports the rest as not used (FR-6607)",
+    async ({ provider, region, label }) => {
+      const facts = makeFacts({
+        port: 3000,
+        healthEndpoint: "/health",
+        envVars: [
+          { name: "API_SECRET", files: ["src/index.ts"], clientExposed: false, secretLikely: true },
+        ],
+      });
+      const { deps } = await setupFacts(
+        facts,
+        makeRequirements({
+          provider,
+          region,
+          budgetMonthly: { amount: 100, currency: "USD" },
+        }),
+      );
+      await writeDeclared(
+        deps.paths.files.declared,
+        [
+          "schemaVersion: 1",
+          "app:",
+          "  port: 8080",
+          "  healthPath: /healthz",
+          "  memoryMb: 1024",
+          "  env:",
+          "    - name: API_SECRET",
+          "      secret: false",
+          "    - name: FEATURE_FLAG",
+          "      optional: true",
+          "processes:",
+          "  cron:",
+          "    - name: nightly",
+          "      schedule: '@daily'",
+          "      command: node nightly.js",
+          "services:",
+          "  - kind: postgres",
+          "storage:",
+          "  files:",
+          "    dir: uploads",
+          "",
+        ].join("\n"),
+      );
+
+      if (provider === "aws") {
+        registerBundledManagedProvider(await loadAwsPlugin(deps, { allowWorkspaceFallback: true }));
+      } else if (provider === "azure") {
+        registerBundledManagedProvider(
+          await loadAzurePlugin(deps, { allowWorkspaceFallback: true }),
+        );
+      } else {
+        registerBundledManagedProvider(await loadGcpPlugin(deps, { allowWorkspaceFallback: true }));
+      }
+
+      const result = await runDesign(deps);
+      expect(result.plan.target.provider).toBe(provider);
+      expect(result.plan.app.port).toBe(8080);
+      expect(result.plan.app.healthPath).toBe("/healthz");
+      expect(result.plan.app.env.find((v) => v.name === "API_SECRET")?.secret).toBe(true);
+      expect(result.plan.app.env.find((v) => v.name === "FEATURE_FLAG")).toEqual({
+        name: "FEATURE_FLAG",
+        secret: false,
+        source: "user",
+        optional: true,
+      });
+      expect(result.plan.services).toEqual([]);
+      expect(result.plan.storage).toBeUndefined();
+      expect(result.lines).toContain(
+        "Used app.port 8080 from opscrew/declared.yaml; analyze found 3000.",
+      );
+      expect(result.lines).toContain(
+        "Used app.healthPath /healthz from opscrew/declared.yaml; analyze found /health.",
+      );
+      expect(result.lines).toContain(
+        `app.memoryMb from opscrew/declared.yaml is not used on ${label}.`,
+      );
+      expect(result.lines).toContain(
+        `processes from opscrew/declared.yaml is not used on ${label}.`,
+      );
+      expect(result.lines).toContain(
+        `services from opscrew/declared.yaml is not used on ${label}.`,
+      );
+      expect(result.lines).toContain(`storage from opscrew/declared.yaml is not used on ${label}.`);
+
+      const saved = await readArtifact("plan", deps.paths.files.plan);
+      expect(saved.app.port).toBe(8080);
+      expect(saved.app.healthPath).toBe("/healthz");
+    },
+  );
+});

@@ -65,15 +65,23 @@ export const LoadBalancerPolicySchema = z.enum(["round_robin", "least_conn", "ip
 export type LoadBalancerPolicy = z.output<typeof LoadBalancerPolicySchema>;
 
 /**
- * Multi-server scaling settings (`plan.scaling`, 033 Phase 1).
- * `loadBalancer.kind: "edge"` balances requests across `app` and `app.servers` from the front
- * server's reverse proxy over the WireGuard private network.
+ * Multi-server scaling and progressive delivery settings (`plan.scaling`, 033 & 058).
+ * - `loadBalancer.kind: "edge"` balances requests across `app` and `app.servers` from the front
+ *   server's reverse proxy over the WireGuard private network.
+ * - `canary.enabled: true` opts the app into canary percentage rollouts (`opscrew canary`): edge
+ *   proxies assign a `kamal-rollout` cookie only when enabled, Compose adds the `canary` profile
+ *   service, and the deploy workflow supports `mode: canary` and guards active rollouts.
  */
 export const ScalingSchema = z.strictObject({
   loadBalancer: z
     .strictObject({
       kind: z.literal("edge"),
       policy: LoadBalancerPolicySchema.default("round_robin"),
+    })
+    .optional(),
+  canary: z
+    .strictObject({
+      enabled: z.boolean().default(false),
     })
     .optional(),
 });
@@ -119,6 +127,11 @@ export const CloudflareAccessSchema = z.strictObject({
     .min(1, { message: "must list at least one email address for Cloudflare Access" }),
 });
 export type CloudflareAccessSettings = z.output<typeof CloudflareAccessSchema>;
+
+/** True when `plan` opts into canary percentage rollouts (`scaling.canary.enabled: true`, 058). */
+export function canaryEnabled(plan: { readonly scaling?: Scaling | undefined }): boolean {
+  return plan.scaling?.canary?.enabled === true;
+}
 
 /**
  * The reverse proxy in front of every OpsCrew app on a server: Caddy (the default), nginx with
@@ -2599,7 +2612,14 @@ const DeployPlanFieldsSchema = z.strictObject({
   }),
   cicd: z.strictObject({
     provider: z
-      .enum(["github-actions", "gitlab-ci", "forgejo-actions", "gitea-actions", "azure-pipelines"])
+      .enum([
+        "github-actions",
+        "gitlab-ci",
+        "forgejo-actions",
+        "gitea-actions",
+        "azure-pipelines",
+        "bitbucket-pipelines",
+      ])
       .default("github-actions"),
     /**
      * Defaults to the app's environment's own, `workflowPathFor(app.key, environment.name, provider)`.
@@ -2613,7 +2633,15 @@ const DeployPlanFieldsSchema = z.strictObject({
      * Registry, the default), `ghcr` or `docker-hub`.
      */
     registry: z
-      .enum(["ghcr", "gitlab-registry", "forgejo-registry", "gitea-registry", "acr", "docker-hub"])
+      .enum([
+        "ghcr",
+        "gitlab-registry",
+        "forgejo-registry",
+        "gitea-registry",
+        "acr",
+        "docker-hub",
+        "bitbucket-packages",
+      ])
       .optional(),
     /** Self-managed git platform host (e.g. `gitlab.company.internal`, `forgejo.example.com`); absent uses the platform default. */
     host: z.string().min(1).optional(),
@@ -3005,6 +3033,7 @@ const DEFAULT_CICD_REGISTRY = {
   "forgejo-actions": "forgejo-registry",
   "gitea-actions": "gitea-registry",
   "azure-pipelines": "acr",
+  "bitbucket-pipelines": "bitbucket-packages",
 } as const;
 
 /**
@@ -3041,6 +3070,8 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
   if (provider === "azure-pipelines") {
     checkAzurePipelines(plan, ctx);
+  } else if (provider === "bitbucket-pipelines") {
+    checkBitbucketPipelines(plan, ctx);
   } else {
     const expectedRegistry = DEFAULT_CICD_REGISTRY[provider];
     if (registry !== undefined && registry !== expectedRegistry) {
@@ -3070,7 +3101,13 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       message: `is supported only for cloud server and own-server targets (not "${plan.target.provider}")`,
     });
   }
-  if (provider === "gitlab-ci" || provider === "azure-pipelines") checkSshPipeline(plan, ctx);
+  if (
+    provider === "gitlab-ci" ||
+    provider === "azure-pipelines" ||
+    provider === "bitbucket-pipelines"
+  ) {
+    checkSshPipeline(plan, ctx);
+  }
 }
 
 /**
@@ -3117,6 +3154,85 @@ function checkSshPipeline(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       path: ["security", "httpAllowedFrom"],
       message: `can't be "edge" with ${edge} and cicd.provider "${provider}" yet: ${edge} reaches the server with OpsCrew's origin header, which this pipeline doesn't put on the server; use Cloudflare's proxy (dns.provider "cloudflare"), or set security.httpAllowedFrom to "any" (the server then also answers requests that don't come through ${edge})`,
     });
+  }
+}
+
+/**
+ * Bitbucket Pipelines rules (spec 062): supports native Bitbucket Packages (`crg.apkg.io`, GA on
+ * Standard/Premium org-linked workspaces) or external registries (`ghcr`, `docker-hub`, `acr`) with
+ * `cicd.registryHost` in that registry's shape.
+ */
+function checkBitbucketPipelines(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path, message });
+  if (plan.cicd.pool !== undefined) {
+    issue(
+      ["cicd", "pool"],
+      'is only for cicd.provider "azure-pipelines": the agent pool its pipeline runs on; remove cicd.pool',
+    );
+  }
+  const { registry } = plan.cicd;
+  if (registry === undefined) {
+    issue(
+      ["cicd", "registry"],
+      'is required when cicd.provider is "bitbucket-pipelines" (Bitbucket has no universal default registry): choose "bitbucket-packages" (Standard/Premium monthly plans; create and link the package first), "ghcr" (GitHub Container Registry with cicd.registryHost "ghcr.io/<owner>"), or "docker-hub" (Docker Hub with cicd.registryHost "docker.io/<user>"); set cicd.registry',
+    );
+  } else if (registry === "bitbucket-packages") {
+    if (plan.cicd.registryHost !== undefined) {
+      issue(
+        ["cicd", "registryHost"],
+        'is refused when cicd.registry is "bitbucket-packages": Bitbucket Packages always pushes to crg.apkg.io/<workspace>/<repo> using BITBUCKET_PACKAGES_TOKEN; remove cicd.registryHost, or choose an external registry ("ghcr", "docker-hub", or "acr")',
+      );
+    }
+  } else {
+    if (!Object.hasOwn(AZURE_PIPELINES_REGISTRY_HOSTS, registry)) {
+      const allowed = [
+        '"bitbucket-packages"',
+        ...Object.keys(AZURE_PIPELINES_REGISTRY_HOSTS).map((id) => `"${id}"`),
+      ];
+      issue(
+        ["cicd", "registry"],
+        `must be ${orText(allowed)} when cicd.provider is "bitbucket-pipelines"`,
+      );
+    } else if (plan.cicd.registryHost === undefined) {
+      issue(
+        ["cicd", "registryHost"],
+        `is required when cicd.provider is "bitbucket-pipelines" with cicd.registry "${registry}": set cicd.registryHost to your registry's address`,
+      );
+    } else {
+      const host =
+        AZURE_PIPELINES_REGISTRY_HOSTS[registry as keyof typeof AZURE_PIPELINES_REGISTRY_HOSTS];
+      if (!host.pattern.test(plan.cicd.registryHost)) {
+        issue(
+          ["cicd", "registryHost"],
+          `must be ${host.shape}, in lower case, with cicd.registry "${registry}"; set cicd.registryHost to your registry's address`,
+        );
+      }
+    }
+  }
+  if (plan.app.key !== undefined) {
+    issue(
+      ["app", "key"],
+      'can\'t be used with cicd.provider "bitbucket-pipelines" in v1: Bitbucket Pipelines reads a single bitbucket-pipelines.yml file at the repository root, so multiple apps in one repository would overwrite each other; deploy one app per repository or remove app.key',
+    );
+  }
+  if (plan.environment?.name !== undefined) {
+    issue(
+      ["environment", "name"],
+      "can't be used with cicd.provider \"bitbucket-pipelines\" in v1: Bitbucket Pipelines reads a single bitbucket-pipelines.yml file at the repository root, so a second environment would replace production's file; deploy production only in v1",
+    );
+  }
+  if (plan.environment?.previews !== undefined) {
+    issue(
+      ["environment", "previews"],
+      'can\'t be used with cicd.provider "bitbucket-pipelines" yet: pull-request previews are not built for Bitbucket Pipelines in v1; remove environment.previews',
+    );
+  }
+  if (plan.environment !== undefined && plan.environment.runner !== "github") {
+    issue(
+      ["environment", "runner"],
+      'must be "github" (Bitbucket-hosted Pipelines runners) with cicd.provider "bitbucket-pipelines" in v1: self-hosted runners (runner: server or runner: host) are not built for Bitbucket yet; set environment.runner to "github", or remove it',
+    );
   }
 }
 

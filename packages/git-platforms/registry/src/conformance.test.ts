@@ -18,6 +18,7 @@ describe("@opscrew/git-platforms registry conformance", () => {
       "forgejo",
       "gitea",
       "azure-devops",
+      "bitbucket",
     ]);
     expect(new Set(GIT_PLATFORMS.map((p) => p.id)).size).toBe(GIT_PLATFORMS.length);
     expect(new Set(GIT_PLATFORMS.map((p) => p.cicdProvider)).size).toBe(GIT_PLATFORMS.length);
@@ -67,6 +68,8 @@ describe("@opscrew/git-platforms registry conformance", () => {
       ["git@gitlab.com:acme/sub/shop.git", "gitlab"],
       ["https://codeberg.org/acme/shop.git", "forgejo"],
       ["https://gitea.com/acme/shop.git", "gitea"],
+      ["https://bitbucket.org/acme/shop.git", "bitbucket"],
+      ["git@bitbucket.org:acme/shop.git", "bitbucket"],
     ] as const) {
       expect(detectGitPlatform(url)?.platform.id, url).toBe(id);
     }
@@ -98,11 +101,11 @@ describe("@opscrew/git-platforms registry conformance", () => {
         codeChanges: [],
         infra: {},
         dns: { provider: "none", proxied: false },
-        // Azure Pipelines needs the registry host; every platform accepts this one.
+        // Azure Pipelines (`acr`) requires registryHost; bitbucket-packages refuses it.
         cicd: {
           provider: platform.cicdProvider,
           registry: platform.registryId,
-          registryHost: "acmeshop.azurecr.io",
+          ...(platform.registryId === "acr" ? { registryHost: "acmeshop.azurecr.io" } : {}),
           branch: "main",
         },
         security: {},

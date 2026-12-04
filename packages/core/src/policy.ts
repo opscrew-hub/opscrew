@@ -473,7 +473,7 @@ const DEPLOY_WORKFLOW =
  * `.gitlab-ci.yml` and the YAML files under `.gitlab/`, which it may include.
  */
 const ACTIONS_FILE =
-  /^(?:\.github\/(?:workflows|actions)(?:\/|$)|\.(?:forgejo|gitea)\/workflows(?:\/|$)|\.gitlab-ci\.ya?ml$|\.gitlab\/.*\.ya?ml$)/;
+  /^(?:\.github\/(?:workflows|actions)(?:\/|$)|\.(?:forgejo|gitea)\/workflows(?:\/|$)|\.gitlab-ci\.ya?ml$|\.gitlab\/.*\.ya?ml$|bitbucket-pipelines\.ya?ml$)/;
 /** A GitHub Action's definition, wherever it is. */
 const ACTION_NAMES = new Set(["action.yml", "action.yaml"]);
 

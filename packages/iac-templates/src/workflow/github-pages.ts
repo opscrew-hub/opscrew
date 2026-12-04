@@ -18,6 +18,7 @@ import {
   run,
   workflowStart,
 } from "./shared";
+import { templateOf } from "./template";
 
 /** The name of the job that publishes the site; skipped while the deploys are paused. */
 export const PAGES_PUBLISH_JOB = "Publish on GitHub Pages";
@@ -123,5 +124,10 @@ export function renderGithubPagesWorkflow(
     ...deploy,
     "",
   ];
-  return { path: plan.cicd.workflowPath, content: lines.join("\n"), kind: "workflow" };
+  return {
+    path: plan.cicd.workflowPath,
+    content: lines.join("\n"),
+    kind: "workflow",
+    template: templateOf("gha-pages"),
+  };
 }

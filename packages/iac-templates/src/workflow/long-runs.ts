@@ -3,6 +3,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { ACTIONS } from "../pins";
 import { artefactsFolder } from "../runtime-dir";
 import type { RenderedFile } from "../types";
+import { templateOf } from "./template";
 
 /**
  * GitHub's limit on one `jobs.<job_id>.steps[*].run` value, in characters (issue #96). It applies
@@ -12,6 +13,9 @@ export const MAX_RUN_LENGTH = 21_000;
 
 /** The folder, under the environment's artefacts folder, of the scripts moved out of the workflow. */
 export const STEP_SCRIPTS_FOLDER = "deploy-steps";
+
+/** The template of the moved scripts and their `.gitattributes`. */
+const STEPS = templateOf("deploy-steps");
 
 /** Characters a moved script's repository path may have: it appears in a double-quoted bash word. */
 const SAFE_PATH = /^[A-Za-z0-9._/-]+$/;
@@ -127,7 +131,7 @@ export function moveLongRuns(
     for (let n = 2; used.has(name); n++) name = `${stem}-${n}`;
     used.add(name);
     const path = `${folder}/${name}.sh`;
-    files.push({ path, content: script, kind: "runtime", mode: 0o644 });
+    files.push({ path, content: script, kind: "runtime", mode: 0o644, template: STEPS });
     out.push(
       ...step.slice(0, run + 1),
       `    exec ${bashFor(shell)} "$GITHUB_WORKSPACE/${path}"`,
@@ -143,6 +147,7 @@ export function moveLongRuns(
       content: "*.sh text eol=lf\n",
       kind: "runtime",
       mode: 0o644,
+      template: STEPS,
     });
   }
   return { steps: out, files };

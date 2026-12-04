@@ -7,6 +7,7 @@ import {
   APP_SERVER,
   ArchitectureSchema,
   appCopyServers,
+  canaryEnabled,
   DeployPlanSchema,
   hasRemoteAppCopies,
   parseArtifact,
@@ -263,5 +264,23 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       },
     });
     expect(parsed.facts.statelessIssues).toHaveLength(2);
+  });
+
+  it("accepts optional scaling.canary.enabled and defaults canaryEnabled to false (058)", async () => {
+    const plan = await basePlan();
+    expect(canaryEnabled(plan)).toBe(false);
+    const on = DeployPlanSchema.parse({
+      ...plan,
+      scaling: { canary: { enabled: true } },
+    });
+    expect(canaryEnabled(on)).toBe(true);
+    expect(on.scaling).toEqual({ canary: { enabled: true } });
+
+    const off = DeployPlanSchema.parse({
+      ...plan,
+      scaling: { canary: {} },
+    });
+    expect(canaryEnabled(off)).toBe(false);
+    expect(off.scaling).toEqual({ canary: { enabled: false } });
   });
 });

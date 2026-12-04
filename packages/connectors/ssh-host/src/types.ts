@@ -57,6 +57,7 @@ export const HOST_STEP_IDS = [
   "alloy",
   "gitea",
   "grant",
+  "canary-rollout",
 ] as const;
 
 export type HostStepId = (typeof HOST_STEP_IDS)[number];
@@ -158,7 +159,7 @@ export type HostFinding = z.infer<typeof HostFindingSchema>;
 /** zod schema for a saved host plan (unknown keys are refused so the hash covers everything). */
 export const HostPlanSchema = z.strictObject({
   schemaVersion: z.literal(HOST_PLAN_SCHEMA_VERSION),
-  purpose: z.enum(["setup", "teardown", "undo"]),
+  purpose: z.enum(["setup", "teardown", "undo", "canary"]),
   /** The app the plan is for; "" for a plan that is no one app's (an undo, a runner machine's). */
   app: z.string().max(64),
   steps: z.array(HostStepSchema),

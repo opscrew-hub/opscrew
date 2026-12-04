@@ -15,6 +15,7 @@
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
     "@opscrew/agents": "workspace:*",
+    "@opscrew/connector-github": "workspace:*",
     "@opscrew/contracts": "workspace:*",
     "@opscrew/core": "workspace:*",
     "@opscrew/detect": "workspace:*",

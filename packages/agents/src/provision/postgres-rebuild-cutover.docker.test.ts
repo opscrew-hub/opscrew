@@ -138,6 +138,12 @@ it.skipIf(!enabled)(
         ["exec", "-i", dbName, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "app", "-d", "app"],
         query,
       );
+    const trySql = (query: string) =>
+      spawnSync(
+        "docker",
+        ["exec", "-i", dbName, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "app", "-d", "app"],
+        { input: query, encoding: "utf8", timeout: 180000 },
+      );
     const attempts: string[] = [];
     let rehearsal = "";
     try {
@@ -160,7 +166,20 @@ it.skipIf(!enabled)(
       );
       docker(["exec", dbName, "sh", "-ec", loginsSetup("db")]);
       sql(
-        "SET ROLE app_owner; ALTER TABLE notes ENABLE ROW LEVEL SECURITY; ALTER TABLE notes FORCE ROW LEVEL SECURITY; CREATE POLICY tenant_notes ON notes FOR SELECT TO app_runtime USING (body='initial'); CREATE FUNCTION authorized_note(text) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT $1=''initial'''; REVOKE ALL ON FUNCTION authorized_note(text) FROM PUBLIC; GRANT EXECUTE ON FUNCTION authorized_note(text) TO app_runtime;",
+        [
+          "SET ROLE app_owner;",
+          "ALTER TABLE notes ENABLE ROW LEVEL SECURITY;",
+          "ALTER TABLE notes FORCE ROW LEVEL SECURITY;",
+          "CREATE POLICY tenant_notes ON notes FOR SELECT TO app_runtime USING (body='initial');",
+          "CREATE FUNCTION authorized_note(text) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT $1=''initial''';",
+          "REVOKE ALL ON FUNCTION authorized_note(text) FROM PUBLIC;",
+          "GRANT EXECUTE ON FUNCTION authorized_note(text) TO app_runtime;",
+          "CREATE TABLE labels(id serial PRIMARY KEY, note_id int NOT NULL REFERENCES notes(id), tag text NOT NULL UNIQUE, CONSTRAINT tag_not_blank CHECK (length(btrim(tag)) > 0));",
+          "CREATE INDEX labels_tag_idx ON labels(tag);",
+        ].join(" "),
+      );
+      sql(
+        "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, 'čaša'), (1, '東京'), (1, 'über');",
       );
       const look = await lookForRebuild(
         remote,
@@ -283,6 +302,42 @@ it.skipIf(!enabled)(
           "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='notes'::regclass",
         ),
       ).toBe("t");
+      // Indexed non-ASCII text, UNIQUE/CHECK/FK constraints, and sequence continuity on glibc.
+      expect(
+        sql(
+          "SET ROLE app_runtime; SET enable_seqscan = off; SELECT tag FROM labels WHERE tag='東京'",
+        ),
+      ).toBe("東京");
+      expect(
+        sql(
+          "SET ROLE app_runtime; SET enable_seqscan = off; SELECT tag FROM labels WHERE tag='čaša'",
+        ),
+      ).toBe("čaša");
+      expect(
+        sql(
+          "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, 'naïve') RETURNING id",
+        ),
+      ).toBe("4");
+      for (const refused of [
+        "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, 'čaša');",
+        "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (1, '   ');",
+        "SET ROLE app_runtime; INSERT INTO labels(note_id, tag) VALUES (999, 'orphan');",
+      ]) {
+        expect(trySql(refused).status, refused).not.toBe(0);
+      }
+      expect(
+        sql(
+          [
+            "SET search_path = pg_catalog;",
+            "CREATE SCHEMA opscrew_amcheck;",
+            "CREATE EXTENSION amcheck SCHEMA opscrew_amcheck;",
+            "SELECT opscrew_amcheck.bt_index_check('public.labels_tag_idx'::regclass, true);",
+            "SELECT opscrew_amcheck.bt_index_check('public.labels_tag_key'::regclass, true);",
+            "DROP SCHEMA opscrew_amcheck CASCADE;",
+            "SELECT 'ok';",
+          ].join("\n"),
+        ),
+      ).toContain("ok");
       expect(await shell(normal)).toBe(`window ${second.hash} live`);
       expect(
         docker(["inspect", "-f", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", appName]),
@@ -338,12 +393,15 @@ it.skipIf(!enabled)(
         "initial\nafter-online-rehearsal\nfirst-target-write",
       );
       expect(sql("SET ROLE app_runtime; SELECT body FROM notes ORDER BY id")).toBe("initial");
+      expect(sql("SET ROLE app_runtime; SELECT tag FROM labels ORDER BY id")).toBe(
+        "čaša\n東京\nüber\nnaïve",
+      );
       await shell(
         `test -f ${replacement}/db && test -s ${root}/db.original-${second.hash}/PG_VERSION`,
       );
       const signature = () => shell(`final=${dbName}; ${databaseFingerprint('"$final"')}`);
       const intact = await signature();
-      sql("ALTER TABLE notes DROP CONSTRAINT notes_pkey");
+      sql("ALTER TABLE notes DROP CONSTRAINT notes_pkey CASCADE");
       expect(await signature()).not.toBe(intact);
     } finally {
       await remote.run("sh -s", {

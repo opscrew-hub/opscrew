@@ -388,13 +388,19 @@ describe.skipIf(reason !== undefined)("PostgreSQL extensions on Docker (045)", (
         ).stdout,
       ).toBe("Paris");
 
-      // 4. Verify S1 fix: on a fresh PostGIS database, `postgis_topology`'s fixed schema
-      //    `topology` stays owned by superuser `app` after loginsSetup, while `public` moves to
-      //    `app_owner`.
+      // 4. Verify T4509: `postgis_topology` under `logins: separate` keeps `topology` owned by
+      //    superuser `app` (no CREATE for app_owner/app_runtime), lets `app_owner` create/drop
+      //    topologies and TopoGeometry columns, lets `app_runtime` read/write rows via
+      //    `toTopoGeom` without DDL rights, and survives dump/restore and drill.
       const extSchema = new ExtDatabase(IMAGES.postgis.ref, "postgis-ext-schema");
       await extSchema.start();
-      extSchema.sql('CREATE EXTENSION IF NOT EXISTS "postgis_topology" CASCADE;');
+      expect(
+        extSchema.sh(
+          extensionsSetup("db", ["postgis", "postgis_topology"], { guardEventTriggers: true }),
+        ).status,
+      ).toBe(0);
       expect(extSchema.sh(loginsSetup("db")).status).toBe(0);
+      expect(extSchema.sh(extensionsCheck(["postgis", "postgis_topology"])).status).toBe(0);
       expect(extSchema.sh(loginsCheck()).status).toBe(0);
       expect(
         extSchema.sql(
@@ -406,6 +412,85 @@ describe.skipIf(reason !== undefined)("PostgreSQL extensions on Docker (045)", (
           "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public'",
         ),
       ).toBe("app_owner");
+
+      // app_owner runs migrations creating a topology and a TopoGeometry column
+      const topoMigrate = extSchema.as(
+        POSTGRES_OWNER,
+        [
+          "SELECT topology.CreateTopology('city_topo', 4326);",
+          "CREATE TABLE parcels (id serial PRIMARY KEY, label text NOT NULL);",
+          "SELECT topology.AddTopoGeometryColumn('city_topo', 'public', 'parcels', 'tg', 'POLYGON');",
+        ].join("\n"),
+      );
+      expect(topoMigrate.status, topoMigrate.output).toBe(0);
+
+      // app_runtime inserts and queries TopoGeometry rows, but cannot create/drop topologies or modify catalog tables
+      const topoInsert = extSchema.as(
+        POSTGRES_RUNTIME,
+        "INSERT INTO parcels (label, tg) VALUES ('lot-a', topology.toTopoGeom(ST_GeomFromText('POLYGON((0 0, 1 0, 1 1, 0 1, 0 0))', 4326), 'city_topo', 1));",
+      );
+      expect(topoInsert.status, topoInsert.output).toBe(0);
+      const topoQuery = extSchema.as(
+        POSTGRES_RUNTIME,
+        "SELECT label || ':' || round(ST_Area(tg::geometry)::numeric, 2) FROM parcels WHERE label = 'lot-a';",
+      );
+      expect(topoQuery.status, topoQuery.output).toBe(0);
+      expect(topoQuery.stdout).toBe("lot-a:1.00");
+      for (const refused of [
+        "SELECT topology.CreateTopology('forbidden_topo', 4326);",
+        "DELETE FROM topology.topology;",
+        "CREATE TABLE topology.sneaky (id int);",
+      ]) {
+        expect(extSchema.as(POSTGRES_RUNTIME, refused).status, refused).not.toBe(0);
+      }
+      expect(
+        extSchema.as(POSTGRES_OWNER, "CREATE TABLE topology.sneaky (id int);").status,
+      ).not.toBe(0);
+
+      // Dump & restore in place + fresh drill container preserve topology and grants
+      const topoDump = extSchema.dumpBase64();
+      extSchema.writeDumpFromBase64(topoDump, "/tmp/topo.dump");
+      const topoInPlace = extSchema.load(
+        loginsLoad({
+          host: "db",
+          file: "/tmp/topo.dump",
+          setup: true,
+          extensions: ["postgis", "postgis_topology"],
+        }),
+      );
+      expect(topoInPlace.status, topoInPlace.output).toBe(0);
+      expect(extSchema.sh(loginsCheck()).status).toBe(0);
+      expect(extSchema.sql("SELECT rolsuper FROM pg_roles WHERE rolname = 'app_owner'")).toBe("f");
+      const topoInsertAfter = extSchema.as(
+        POSTGRES_RUNTIME,
+        "INSERT INTO parcels (label, tg) VALUES ('lot-b', topology.toTopoGeom(ST_GeomFromText('POLYGON((1 0, 2 0, 2 1, 1 1, 1 0))', 4326), 'city_topo', 1)); SELECT count(*) FROM parcels;",
+      );
+      expect(topoInsertAfter.status, topoInsertAfter.output).toBe(0);
+      expect(topoInsertAfter.stdout).toBe("2");
+
+      const topoDrill = new ExtDatabase(IMAGES.postgis.ref, "postgis-topo-drill");
+      await topoDrill.start();
+      topoDrill.writeDumpFromBase64(topoDump, "/tmp/topo.dump");
+      const topoDrillRes = topoDrill.load(
+        loginsLoad({
+          host: "db",
+          file: "/tmp/topo.dump",
+          setup: true,
+          extensions: ["postgis", "postgis_topology"],
+        }),
+      );
+      expect(topoDrillRes.status, topoDrillRes.output).toBe(0);
+      expect(topoDrill.sh(extensionsCheck(["postgis", "postgis_topology"])).status).toBe(0);
+      expect(topoDrill.sh(loginsCheck()).status).toBe(0);
+      expect(
+        topoDrill.as(POSTGRES_RUNTIME, "SELECT label FROM parcels WHERE label = 'lot-a';").stdout,
+      ).toBe("lot-a");
+      expect(
+        topoDrill.as(
+          POSTGRES_OWNER,
+          "SELECT topology.DropTopoGeometryColumn('public', 'parcels', 'tg'); SELECT topology.DropTopology('city_topo');",
+        ).status,
+      ).toBe(0);
     },
     HOOK_MS,
   );

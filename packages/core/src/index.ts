@@ -11,6 +11,7 @@ export {
 } from "./agent-tools";
 export * from "./approvals";
 export * from "./audit";
+export * from "./bug-report";
 export {
   ageDecryptStream,
   ageRecipientOf,

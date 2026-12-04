@@ -45,7 +45,7 @@
 
 ## Wave 2
 
-- [ ] T6103 Renderers name their template, and the guard test
+- [x] T6103 Renderers name their template, and the guard test
   - **Owns:** `packages/iac-templates/src/types.ts`, the renderers of research R1 in
     `packages/iac-templates/src/{workflow,check,hosting}/**`, a new
     `packages/iac-templates/src/markers/revisions.test.ts` and its recorded table.
@@ -57,7 +57,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** high.
 
-- [ ] T6104 Core's pins follow the dormant workflow
+- [x] T6104 Core's pins follow the dormant workflow
   - **Owns:** `packages/iac-templates/src/pins.test.ts` (or a new `pins-workflow.test.ts`),
     `packages/iac-templates/scripts/update-pins.mjs` and its test.
   - **Depends:** T6101.

@@ -225,23 +225,35 @@ services:
 |---|---|---|
 | `pgcrypto`, `uuid-ossp`, `pg_trgm`, `citext`, `hstore`, `unaccent`, `fuzzystrmatch`, `btree_gin`, `btree_gist`, `ltree`, `intarray`, `cube`, `earthdistance`, `tablefunc`, `isn`, `lo`, `bloom` | `postgres:17-alpine` (no image change) | `amd64`, `arm64` |
 | `vector` (plus any of the `contrib` extensions above) | `pgvector/pgvector:0.8.7-pg17-trixie` (pinned by digest) | `amd64`, `arm64` |
-| `postgis`, `postgis_raster`, `postgis_sfcgal` (plus any of the `contrib` extensions above) | `postgis/postgis:17-3.7-alpine` (pinned by digest) | `amd64` only |
+| `postgis`, `postgis_topology`, `postgis_raster`, `postgis_sfcgal` (plus any of the `contrib` extensions above) | `postgis/postgis:17-3.7-alpine` (pinned by digest) | `amd64` only |
 
 - **PostGIS needs an `amd64` server:** the official `postgis/postgis` image publishes only `linux/amd64` manifests, so design and `npx opscrew provision` refuse placing a PostGIS database on an `arm64` host (your own server, a Portainer host, this computer, or an ARM cloud server type).
+- **`postgis_topology` under separate logins:** OpsCrew keeps PostGIS's `topology` schema owned by the superuser `app` (neither app login receives `CREATE` on `topology`). `app_owner` receives `USAGE` on `topology`, DML on `topology.topology` and `topology.layer`, and `USAGE, SELECT` on `topology.topology_id_seq`, so migrations can call `topology.CreateTopology()`, `AddTopoGeometryColumn()`, and `DropTopology()`. `app_runtime` receives `USAGE` on `topology` and read-only `SELECT` on `topology.topology` and `topology.layer` (plus automatic default privileges on schemas `app_owner` creates), so your app can query and write `TopoGeometry` rows via `topology.toTopoGeom()` without DDL rights.
 - **`vector` and PostGIS cannot be combined in one database:** no single official image ships both, so OpsCrew refuses combining them in the same PostgreSQL service before anything changes. Any unsupported extension name is refused the same way, listing the supported names above.
-- **Snapshots, restores, restore drills, and moves** run with the database's extension image and preserve `vector` indexes, PostGIS geometry data, and `spatial_ref_sys` under [Two logins](#two-logins) (keeping `app_owner` non-superuser).
+- **Snapshots, restores, restore drills, and moves** run with the database's extension image and preserve `vector` indexes, PostGIS geometry and topology data, and `spatial_ref_sys` under [Two logins](#two-logins) (keeping `app_owner` non-superuser).
 
-### New databases only (in 0.2.12)
+### Adding extensions to an existing database
 
-Extensions are set up when the database is created, before [Two logins](#two-logins) hands schema
+Extensions are installed when the database is created, before [Two logins](#two-logins) hands schema
 ownership to `app_owner`. OpsCrew records the database's extension set in its local generated values
 when `npx opscrew provision` creates it:
 
-- If a database already has data, `npx opscrew provision` refuses adding or removing extensions in
-  `opscrew/plan.yaml` before anything changes. Keep `extensions` as it was when the database was
-  created (or create a new database with the extensions you need).
-- If a database has never started yet (has no data), you can still adjust `options.extensions`
-  before the first deploy.
+- **Same-image trusted extensions:** on a deployed PostgreSQL database with `logins: separate` on a
+  cloud server or your own Linux server, adding extensions that keep the same pinned PostgreSQL
+  image (for example adding `pg_trgm` or `pgcrypto` to an existing `postgres:17-alpine`,
+  `pgvector`, or `postgis` database) is probed read-only against PostgreSQL's
+  `pg_available_extension_versions.trusted` catalog. When every missing extension is marked trusted,
+  `npx opscrew provision --plan-only` shows a hash-bound plan; approving it enables the extensions
+  in place in one transaction as `app_owner` (`SET LOCAL ROLE app_owner; CREATE EXTENSION IF NOT
+  EXISTS ... CASCADE;`) with no container restart or downtime, verifies `pg_extension`, and updates
+  local generated values. Untrusted extensions (where `trusted` is false) are never enabled in
+  place.
+- **Adding `vector` to stock PostgreSQL 17:** see [Add vector to an existing database](#add-vector-to-an-existing-database) below.
+- **Other changes on a database with data:** removing extensions or switching to other images is
+  refused before anything changes. Keep `extensions` as it was (or create a new PostgreSQL service
+  with the extensions you need).
+- **Never-started databases:** if a database has never started yet (has no data), you can still
+  adjust `options.extensions` before the first deploy.
 
 ### Restores keep the extensions in your plan
 
@@ -334,6 +346,34 @@ and database generation. With an off-server copy, the first approval downloads t
 and the next approves its exact bytes. The restore builds the replacement in isolation, checks
 the extension and roles, then installs it in the verified directory. Run the normal deployment
 to start serving again.
+
+### Retire retained pre-cutover folders and archives
+
+After a `pgvector` cutover has been live and your retention policy allows reclaiming disk space,
+run `npx opscrew db retire-source` (or `npx opscrew db retire-source <db>` when an app has more
+than one migrated database):
+
+1. Run `npx opscrew db retire-source --plan-only`. OpsCrew verifies that this machine's local
+   generated values record the matching verified generation, that no rebuild checkpoint or deploy
+   pause is open, and that the new generation container is running the pinned `pgvector` image,
+   mounting its verified generation folder, and passing `pg_isready`. It then lists every retained
+   pre-cutover folder and dump archive, its measured size, the total reclaimable disk space, and
+   the source retirement hash, changing nothing.
+2. Approve the permanent removal in a terminal by typing the database name (or in a script with
+   `npx opscrew db retire-source --approve <hash> --confirm <db>`). OpsCrew re-verifies the live
+   database and removes only the approved retained paths.
+
+What `retire-source` removes and what stays untouched:
+
+- **Standard layout (`/srv/data/<app>/`):** removes retained pre-cutover folders (`<db>.original-<hash>`),
+  rehearsal candidate folders (`<db>.pgvector-17`), and dump archives (`.opscrew-rebuild-<db>.dump`).
+  The live generation folder (`<db>.pgvector-17-<generation>`) and the `<db>` source fence marker
+  stay untouched.
+- **Private layout (`/srv/data/.opscrew-rebuild.<app>.<db>/`):** removes the rehearsal and cutover
+  working artifacts inside that private folder (`data`, `source.dump`, `receipt`, `identity`,
+  `container`, `archive.sha256`, `cutover-*`, `window-*`, and `returned-*`). The live generation
+  folder (`live-<generation>`) and the fenced host-owned original directory at
+  `/srv/data/<app>/<db>` stay untouched.
 
 ## A connection pooler for PHP apps
 

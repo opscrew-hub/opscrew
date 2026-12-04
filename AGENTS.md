@@ -193,7 +193,9 @@ You share the repository, not a chat, so use issues titled `[NNN] …`.
 
 Files that `pnpm gen:providers` writes (the `generated` folders, the JSON schemas, the plugin
 manifests, the generated blocks in Markdown, and the lockfile it asks you to refresh) are exempt:
-a provider pull request may change them without an issue.
+a provider pull request may change them without an issue. So are the Alloy and add-on snapshots
+in `packages/iac-templates/src/addons/__snapshots__/`, which change when a provider's
+`declaration.json` adds a token pattern.
 
 A dependency to add goes through an issue too. If no one answers within a day and the change is
 small and additive (a new optional field, a new enum value), make it and link the issue.

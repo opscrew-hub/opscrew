@@ -2,14 +2,14 @@
 
 **Feature Branch**: `035-providers-first-wave` (feature directory `specs/035-providers-first-wave`)
 **Created**: 2026-11-21
-**Status**: OVHcloud built on `035-providers-first-wave`, its pull request open for review. Kamatera
-specified 2026-11-24 on `035-kamatera`. IONOS Cloud and UpCloud are later phases of this feature.
+**Status**: OVHcloud merged. Kamatera built on `035-kamatera` (pull request #55, approved).
+IONOS Cloud specified 2026-11-27 on `035-ionos`. UpCloud is the later phase of this feature.
 **Input**: The roadmap's "035 More server providers, first wave" (the founder's order of
 2026-11-20: OVHcloud first, then Kamatera, IONOS Cloud and UpCloud). Each provider is a package on
 the cloud provider contract (ADR 0029), built in as Contabo is, and ships complete in its own pull
 request before the next one starts. Research: [research.md](research.md). R1 has OVHcloud's facts,
-R2 the lead's decisions for it, R3 what only its live pass can check, and R4 Kamatera's facts,
-including the two findings that await a decision in issue #13.
+R2 the lead's decisions for it, R3 what only its live pass can check, R4 Kamatera's facts
+(issue #13 settled them), and R5 IONOS Cloud's.
 
 ## Why
 
@@ -292,13 +292,100 @@ what stops and what may keep billing.
 
 ---
 
-### User Story 10 - IONOS Cloud (Priority: later phase, not built now)
+### User Story 10 - Deploy an app to an IONOS Cloud server (Priority: P1)
 
-IONOS Cloud follows Kamatera. Its research, stories and requirements are added to this folder then.
+**Why this priority**: this is IONOS Cloud's point: a German provider with data centres in
+Germany, the UK, France, Spain and the US, billed by the minute, whose Terraform provider is the
+vendor's own and covers the server, its disk and its firewall.
 
-### User Story 11 - UpCloud (Priority: later phase, not built now)
+**Independent Test**: against fakes of IONOS's Cloud API and the engine, interview, design,
+provision, deploy, verify, status, secure and drift run on an IONOS app. The live pass, which needs
+a business account and the founder's go-ahead, proves the same on one `vcpu-2-4`.
 
-UpCloud follows IONOS Cloud, in the same way.
+**Acceptance Scenarios**:
+
+1. **Given** `IONOS_TOKEN` in the environment (and `IONOS_API_URL` only to override the endpoint),
+   **When** the user runs `opscrew interview`, **Then** OpsCrew offers IONOS Cloud next to the other
+   cloud providers, with the regions and locations it serves. When only IONOS's token is set, it
+   chooses IONOS Cloud without asking. A user name and password are never read.
+2. **When** the user runs `opscrew design`, **Then** the options show IONOS's vCPU server sizes,
+   from a dated table of IONOS's EUR price list, each with:
+   - the hourly price and the monthly figure for 730 hours, in euros before VAT, the server's
+     cores, memory and disk counted as IONOS bills them;
+   - the price list's version and date;
+   - the server's reserved IPv4 address (5 EUR per 30 days), which keeps its address through a stop;
+   - no setup fee, billing by the minute, and that only a delete ends the cost: a server stopped
+     from its own system bills in full, and one stopped from IONOS's console still bills its disk;
+   - that an account billed by IONOS CLOUD Inc. pays in US dollars, at prices that differ;
+   - no provider backups (OpsCrew's own snapshots cover the data).
+3. **When** the user runs `opscrew provision` and approves the plan by its hash, **Then** OpsCrew
+   creates on the user's account, for each server:
+   - a **data centre of its own** (`opscrew-<server>`), in the location design chose, which IONOS
+     doesn't bill by itself;
+   - a public LAN, a reserved IPv4 address, and the server on it (a vCPU server, Ubuntu 24.04, an
+     Essential disk) with that address, named
+     `<app>` or `<app>-<name>` and labelled with the app;
+   - its SSH key, which IONOS places at creation (it has no key resource);
+   - the shared first-boot setup as the disk's **user data** (cloud-init);
+   - the **NIC firewall**, active, with one rule per allowed network and port: SSH from the allowed
+     networks, the web ports on a server that serves the web, WireGuard where it is used.
+
+   The deploy, verify, status, secure and drift commands then work as on the other providers.
+4. **Given** a plan IONOS refuses (a contract limit on cores, memory, disk or public addresses, or a
+   missing privilege), **When** the plan is applied, **Then** provision stops with IONOS's answer
+   and what to do, and the half-made data centre is named, never left unsaid.
+5. **Given** values that are missing or wrong, **Then** `opscrew init` and provision name what is
+   missing and link IONOS's token page. They say a token acts as the user who made it, recommend a
+   sub-user in a group with only the "Create Data Center", "Create Snapshot" and "Reserve IP"
+   privileges, and a token of at most 90 days.
+
+---
+
+### User Story 11 - Remove an app from IONOS Cloud honestly (Priority: P1)
+
+**Acceptance Scenarios**:
+
+1. **Given** an app on IONOS Cloud, **When** the user runs `opscrew destroy`, **Then** the plan says:
+   - each server's **data centre is deleted**, which takes the server, its disk, its LAN and its
+     firewall with it, and that only the delete ends the cost;
+   - whole-server snapshots may outlive it and keep billing per GB a month; each is named, and
+     OpsCrew deletes none of them;
+   - OpsCrew removes the app's DNS records.
+2. **Then** OpsCrew's own data snapshot is offered first, and the approval and the typed
+   confirmation of the server's name come before anything is deleted, as on every provider.
+
+---
+
+### User Story 12 - Everything around a server, on IONOS Cloud (Priority: P2)
+
+**Acceptance Scenarios**:
+
+1. **Whole-server snapshots** (`opscrew snapshot --server`, `restore --server`) work through IONOS's
+   Cloud API (a snapshot of the server's disk), because its Terraform provider has no snapshot
+   resource, priced per GB a month.
+2. **Moves**, **several servers**, **previews**, **monitoring**, **logs**, **rollback** and **data
+   snapshots** work on IONOS servers as on the others. A size change is refused with the reason and
+   the way to do it (a move), as on OVHcloud and Kamatera.
+3. **`opscrew advise`** and **`opscrew rotate`** include IONOS Cloud (its price list's date; how to
+   replace the token).
+4. **No provider backups, no delete protection, no resize:** each is said plainly where it matters.
+
+---
+
+### User Story 13 - IONOS Cloud in the guide, and its live pass (Priority: P3)
+
+**Acceptance Scenarios**:
+
+1. **Given** the guide, **Then** a page for IONOS Cloud says:
+   - that IONOS Cloud sells to businesses only;
+   - how to make the sub-user, its group and its token, and why;
+   - which locations OpsCrew offers, what each OpsCrew region maps to, and that Asia and the
+     Nordics have none (the nearest is used and the delay is shown);
+   - how billing works, in EUR or USD by the contracting entity, and what keeps billing;
+   - what isn't offered: provider backups, resizing, delete protection, Cubes and Dedicated Core.
+2. **Given** `docs/e2e.md`, **Then** IONOS's live pass has its steps, its variables and its cost.
+3. **Then** the MCP tools accept `ionos` wherever they accept a cloud provider, and the deploy and
+   snapshot skills say what differs on IONOS Cloud.
 
 ### Edge Cases
 
@@ -353,6 +440,18 @@ UpCloud follows IONOS Cloud, in the same way.
 - **The console firewall is off by default**: the plan never claims a cloud firewall for
   Kamatera. The guide shows how to turn the console one on as a second layer, and that OpsCrew
   doesn't manage or verify it.
+
+- **IONOS has no location in Asia, Oceania or the Nordics**: `ap-southeast` maps to Frankfurt
+  (`de/fra/1`) and `eu-north` to Berlin (`de/txl`), each with a note design shows, and the delay
+  estimate shows the distance. `us-west` maps to Lenexa (`us/mci`), because Las Vegas has no vCPU
+  servers.
+- **A half-made data centre**: IONOS's Terraform provider doesn't roll back, so a failed apply can
+  leave a data centre with or without its server. The next provision plans from the state, and
+  destroy deletes the data centre whatever is in it.
+- **A contract limit** (cores, memory, disk, dynamic public addresses): IONOS publishes no default
+  values; the error names the limit, and the guide says support raises it.
+- **A token that has expired**: IONOS tokens last at most 365 days. The 401 says so, and how to make
+  a new one.
 
 ## Requirements *(mandatory)*
 
@@ -468,6 +567,20 @@ UpCloud follows IONOS Cloud, in the same way.
   public calculator data).
 - **First-boot kind**: whether a provider's servers take the shared setup as cloud-init (every
   provider so far) or as a startup script (Kamatera), each rendering the same steps.
+- **FR-3526**: IONOS Cloud MUST be a built-in cloud server provider, `ionos`, in its own package
+  (`@opscrew/provider-ionos`) written for the contract (ADR 0029), added to the built-in list after
+  Kamatera, with no change to the contract.
+- **FR-3527**: The definition MUST offer vCPU servers on an Essential disk only, from a dated static
+  table of IONOS's EUR price list (v2026-10-29), at least 40 GB of disk each, and say that a US
+  contract bills in USD.
+- **FR-3528**: Each server MUST live in a data centre of its own, made and deleted with it by its
+  module, so that a destroy deletes everything the server used and nothing else.
+- **FR-3529**: Each server's NIC firewall MUST be active, with one `ionoscloud_firewall` per allowed
+  network and port, and SecOps MUST check those rules as it checks a cloud firewall.
+- **FR-3530**: Only `IONOS_TOKEN` (and `IONOS_API_URL`) MUST be read; the agent's environment MUST
+  leave out every `IONOS_` variable, and the token MUST be registered with the redactor.
+- **FR-3531**: Snapshots of a server MUST go through IONOS's Cloud API, polling each request to its
+  end, and outlive the server in what OpsCrew says until the live pass shows otherwise.
 
 ## Success Criteria *(mandatory)*
 
@@ -506,6 +619,12 @@ UpCloud follows IONOS Cloud, in the same way.
   which test failed and why.
 - **SC-3513**: The founder can run Kamatera's live pass from `docs/e2e.md` alone. It costs about
   $0.03 an hour on one `A-2-4` and nothing after its destroy except what it names.
+- **SC-3514**: With fakes of IONOS's API and the engine, interview, design, provision, verify,
+  status, secure and destroy run on an IONOS app, and the generated files of the other five
+  providers are byte-identical.
+- **SC-3515**: No output, log, audit entry or generated file of the fake runs holds the token.
+- **SC-3516**: `pnpm check` passes on IONOS's pull request, or the pull request says plainly which
+  test failed and why.
 
 ## Assumptions
 
@@ -542,9 +661,194 @@ UpCloud follows IONOS Cloud, in the same way.
   - the error texts for no capacity and for the account's limits;
   - whether a terminate removes disks, snapshots and backups;
   - the powered-off rate, IPv6, and whether the console firewall has an API route.
+- IONOS Cloud's prices are euros, before VAT, from its price list v2026-10-29. A contract with IONOS
+  CLOUD Inc. pays in US dollars; the estimate stays in euros and says so.
+- Only IONOS's vCPU servers are offered. Cubes (fixed templates, no resize, no disk snapshot) and
+  Dedicated Core (dearer) are not offered now.
+- IONOS Cloud's live pass needs a business account and the founder's go-ahead. Until then these
+  facts wait for it (research R5): the Ubuntu 24.04 image alias and its login user; whether the
+  provider base64-encodes `user_data`; whether a new NIC's firewall is off by default; the contract
+  limits' default values; whether snapshots outlive their data centre; the seconds to ready.
 - Not in scope:
   - OVHcloud's object storage, automated backups, private networks (vRack), load balancers and
     local zones;
   - monthly billing, resizing and delete protection, for both providers;
   - Kamatera's private networks, Kubernetes and its console firewall automation;
-  - IONOS Cloud and UpCloud, which are this feature's later phases.
+  - IONOS Cloud's Cubes, Dedicated Core, security groups, backups and private LANs;
+  - UpCloud's own exclusions, in its section below.
+
+## UpCloud (the fourth provider)
+
+UpCloud specified 2026-11-28 on `035-upcloud`, stacked on Kamatera's line (issue #67). Research:
+[research.md](research.md) R6. The plan's sections 16. to 18. and its "Decisions for UpCloud" (22 to
+31) hold the design; `tasks.md`'s Phase 8 the tasks.
+
+### Why UpCloud
+
+UpCloud is a Finnish provider with fifteen data centres in Europe, North America, Asia and
+Australia, billed in EUR by the started hour with a monthly cap of 28 days, and its Terraform
+provider is the vendor's own. Its smallest plan that holds an OpsCrew app costs €16 a month. It
+differs in ways the user must see (R6):
+- its **firewall is stateless**: to let the server's own downloads back in, it would have to open
+  every ephemeral port to the internet. OpsCrew uses the **server's own firewall** instead, the
+  stateful one it already installs first at the first boot on Kamatera, and leaves UpCloud's off;
+- the first boot is delivered as **`user_data` holding a script**, which UpCloud runs once as root;
+- billing is **prepaid**: when the account's credits run out, UpCloud disables its servers;
+- a **stopped server still bills** its plan; only a delete ends the cost;
+- its Terraform provider has **no snapshot resource**, so whole-server snapshots are on-demand
+  backups through the API, and they outlive the server;
+- a **token can't be limited** to some resources, only to IP ranges and an expiry.
+
+### User Story 14 - Deploy an app to an UpCloud server (Priority: P1)
+
+**Why this priority**: this is UpCloud's point: a fast server with MaxIOPS storage, in Europe,
+North America or Asia, with prices that hold in every zone and no traffic charges.
+
+**Independent Test**: against fakes of UpCloud's API and the engine, interview, design, provision,
+deploy, verify, status, secure and drift run on an UpCloud app. The live pass, which needs an
+account and the founder's go-ahead, proves the same on one `PREMIUM-2xCPU-2GB`.
+
+**Acceptance Scenarios**:
+
+1. **Given** `UPCLOUD_TOKEN` in the environment, **When** the user runs `opscrew interview`, **Then** OpsCrew offers UpCloud next to
+   the other cloud providers, with the zones it serves. When only UpCloud's token is set, it
+   chooses UpCloud without asking. A user name and password are never read.
+2. **When** the user runs `opscrew design`, **Then** the options show UpCloud's Premium plans, from
+   a dated table of UpCloud's EUR price list, each with:
+   - the hourly price (the monthly price over 672 hours) and the monthly figure, which is also the
+     cap, in euros before VAT;
+   - the price list's date;
+   - its MaxIOPS disk and its public IPv4 address, both in the price;
+   - no setup fee, prepaid credits, billing by the started hour, and that only a delete ends the
+     cost: a stopped server bills its plan;
+   - Simple Backup at +20% of the plan's price, when the plan asks for provider backups.
+3. **When** the user runs `opscrew provision` and approves the plan by its hash, **Then** OpsCrew
+   creates on the user's account, for each server:
+   - the server (a Premium plan, Ubuntu 24.04, its plan's MaxIOPS disk, a public IPv4 interface and
+     a utility interface), named `<app>` or `<app>-<name>` as its hostname and title, and labelled
+     with the app;
+   - its SSH key, as the login key UpCloud places at creation (it has no key resource);
+   - the shared first-boot setup as the server's **`user_data` script**, with the metadata service on;
+   - the app's **server firewall** first in that script (default deny; SSH from the allowed
+     networks, the web ports on a server that serves the web, WireGuard where it is used), and
+     UpCloud's own firewall off, because it is stateless.
+
+   The plan says "cloud firewall: none; server firewall: on", and `opscrew secure` fails until the
+   server's firewall is in place, as on Kamatera. The deploy, verify, status, secure and drift
+   commands then work as on the other providers.
+4. **Given** a plan UpCloud refuses (the account's resource limits, too few credits, or a plan not
+   offered in the zone), **When** the plan is applied, **Then** provision stops with UpCloud's
+   answer and what to do (raise the limit with support, add credits, or choose another zone).
+5. **Given** values that are missing or wrong, **Then** `opscrew init` and provision name what is
+   missing and link UpCloud's page for API tokens. They say a token acts with the rights of the
+   account that made it, recommend a sub-account limited to servers and storage, and a token of at
+   most 90 days.
+
+---
+
+### User Story 15 - Remove an app from UpCloud honestly (Priority: P1)
+
+**Acceptance Scenarios**:
+
+1. **Given** an app on UpCloud, **When** the user runs `opscrew destroy`, **Then** the plan says:
+   - each server is stopped and deleted with its disk, which releases its address, and only the
+     delete ends the cost;
+   - the server's backups (OpsCrew's on-demand ones and Simple Backup's) may outlive it and keep
+     billing per GB a month; each is named, and OpsCrew deletes none of them;
+   - OpsCrew removes the app's DNS records.
+2. **Then** OpsCrew's own data snapshot is offered first, and the approval and the typed
+   confirmation of the server's name come before anything is deleted, as on every provider.
+
+---
+
+### User Story 16 - Everything around a server, on UpCloud (Priority: P2)
+
+**Acceptance Scenarios**:
+
+1. **Whole-server snapshots** (`opscrew snapshot --server`, `restore --server`) work through
+   UpCloud's API as on-demand backups of the server's disk, at €0.056 per GB a month; a restore
+   stops the server first.
+2. **Moves**, **several servers**, **previews**, **monitoring**, **logs**, **rollback** and **data
+   snapshots** work on UpCloud servers as on the others. A size change is refused with the reason
+   and the way to do it (a move), as on OVHcloud, Kamatera and IONOS Cloud.
+3. **`opscrew advise`** and **`opscrew rotate`** include UpCloud (its price list's date; how to
+   replace the token).
+4. **No delete protection, no resize:** each is said plainly where it matters.
+
+---
+
+### User Story 17 - UpCloud in the guide, and its live pass (Priority: P3)
+
+**Acceptance Scenarios**:
+
+1. **Given** the guide, **Then** a page for UpCloud says:
+   - how to make the sub-account and its token, and why;
+   - which zones OpsCrew offers and what each OpsCrew region maps to;
+   - how billing works (prepaid EUR credits, the started hour, the monthly cap, what keeps billing,
+     what happens when the credits run out);
+   - why the server's own firewall is used, and that UpCloud's firewall stays off;
+   - that outbound mail on port 25 is closed until UpCloud's support opens it, and that the free
+     trial locks the firewall;
+   - what isn't offered: Starter and Cloud Native plans, resizing, delete protection.
+2. **Given** `docs/e2e.md`, **Then** UpCloud's live pass has its steps, its variables and its cost.
+3. **Then** the MCP tools accept `upcloud` wherever they accept a cloud provider, and the deploy and
+   snapshot skills say what differs on UpCloud.
+
+### Edge cases (UpCloud)
+
+- **The credits run out:** UpCloud disables the servers until the balance is positive. The guide and
+  design say so; `opscrew status` shows the server's state as UpCloud reports it.
+- **A plan name UpCloud doesn't list:** with a token, the catalogue keeps only the plans
+  `GET /1.3/plan` lists, so design never offers one UpCloud would refuse.
+- **Port 25:** an app that sends mail directly gets no connection until support opens the port; the
+  guide says to use a mail service on port 587 or 465.
+- **Several servers with the app's title** (titles are not known to be unique): provision stops and
+  lists them, rather than guessing.
+
+### Requirements (UpCloud)
+
+- **FR-3532**: UpCloud MUST be a built-in cloud server provider, `upcloud`, in its own package
+  (`@opscrew/provider-upcloud`) written for the contract (ADR 0029), added to the built-in list
+  after IONOS Cloud, with no change to the contract.
+- **FR-3533**: The definition MUST offer the five Premium plans of decision 24, from a dated static
+  table of UpCloud's EUR price list (2026-10-24), at the plan's included MaxIOPS disk, priced by the
+  started hour at the monthly price over 672 hours with the monthly price as the cap. With a token,
+  the catalogue MUST keep only the plans UpCloud lists.
+- **FR-3534**: Each server MUST take the shared first boot as a script in `user_data` (`firstBoot`
+  `script`), with the server's own firewall first in it (`firewallCheck` `server`), and UpCloud's
+  firewall MUST be off, so that SecOps and `opscrew secure` check the server's own firewall as on
+  Kamatera.
+- **FR-3535**: Only `UPCLOUD_TOKEN` MUST be read; the agent's environment MUST
+  leave out every `UPCLOUD_` variable, and the token MUST be registered with the redactor.
+- **FR-3536**: An app's servers MUST be found by their titles (`<app>`, `<app>-<name>`, exactly the
+  plan's names when given, #56) and their app label; an `AppServer`'s id is the server's UUID.
+- **FR-3537**: Whole-server snapshots MUST be on-demand backups of the server's disk through the API,
+  awaited by polling, and outlive the server in what OpsCrew says until the live pass shows
+  otherwise.
+- **FR-3538**: When the plan asks for provider backups, the module MUST turn on Simple Backup's week
+  plan (`dailies`), priced at +20% of the plan, and SecOps MUST read it from the planned server.
+
+### Success criteria (UpCloud)
+
+- **SC-3517**: With fakes of UpCloud's API and the engine, interview, design, provision, verify,
+  status, secure, a whole-server snapshot and its restore, and destroy run on an UpCloud app, with
+  no real cloud call in any test.
+- **SC-3518**: For the example apps on every other provider, the generated files are byte-identical
+  before and after UpCloud's tasks, and every existing test passes.
+- **SC-3519**: No output, log, audit entry, generated or committed file of the fake runs holds the
+  token. The live pass checks the same, and its state files and saved plans.
+- **SC-3520**: `pnpm check` passes on UpCloud's pull request, or the pull request says plainly which
+  test failed and why.
+- **SC-3521**: The founder can run UpCloud's live pass from `docs/e2e.md` alone. It costs about €0.024
+  an hour on one `PREMIUM-2xCPU-2GB` and nothing after its destroy except the backups it names.
+
+### Assumptions (UpCloud)
+
+- Prices are EUR, before VAT, from UpCloud's price list of 2026-10-24; payments in other currencies
+  are exchanged to EUR, so EUR is the one currency.
+- Only Premium plans are offered. Starter plans hold at most 50 GB and cost more than Premium where
+  they fit design's 40 GB minimum; Cloud Native plans have no disk or address of their own. Either
+  can come later, if users ask.
+- UpCloud's private SDN networks, floating IPs, load balancers and managed services are out of scope.
+- UpCloud's live pass needs an account and the founder's go-ahead. Until then, everything is built
+  and tested against fakes, and the facts in research R6's "To test live" wait for it.

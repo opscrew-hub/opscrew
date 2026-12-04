@@ -16,9 +16,11 @@ export interface ContainerSummary {
   created: number;
 }
 
-/** The four facts the agent reads from a container's inspect, and nothing else. */
+/** The facts the agent reads from a container's inspect, and nothing else. */
 export interface ContainerInspect {
   restarts: number;
+  /** Docker's `State.OOMKilled`: the kernel's OOM killer ended its last run. */
+  oomKilled: boolean;
   /** Absent for a container that never started. */
   startedAt?: string;
   /** Absent without a health check. */
@@ -38,6 +40,26 @@ export interface LogQuery {
   /** Only lines from this Unix time (seconds) on. */
   since?: number;
   follow?: boolean;
+  /** Only the stderr lines. */
+  stderrOnly?: boolean;
+}
+
+/** The container events the agent watches. */
+export const WATCHED_EVENTS = ["die", "oom", "restart", "kill"] as const;
+
+/** One of the app's containers changed, from Docker's event stream. */
+export interface ContainerEvent {
+  action: (typeof WATCHED_EVENTS)[number];
+  /** The container's id. */
+  id: string;
+  /** `<project>-<service>-<n>`. */
+  name: string;
+  service: string;
+  image: string;
+  /** Its exit code, on `die`. */
+  exitCode?: number;
+  /** When, in milliseconds since the epoch. */
+  at: number;
 }
 
 /**
@@ -57,6 +79,11 @@ export interface DockerApi {
    * longer knows the container (404): it was removed since the listing.
    */
   logs(name: string, query: LogQuery, signal: AbortSignal): AsyncIterable<LogLine>;
+  /**
+   * The offered services' container events ({@link WATCHED_EVENTS}) from now on, filtered by
+   * Docker to the project's containers, until `signal` aborts or Docker closes the stream.
+   */
+  events(signal: AbortSignal): AsyncIterable<ContainerEvent>;
 }
 
 /** Docker failed, or didn't answer in time. The session answers it with `unavailable`. */
@@ -125,9 +152,21 @@ const InspectSchema = z.object({
   State: z.object({
     StartedAt: z.string(),
     Health: z.nullish(z.object({ Status: z.string() })),
+    OOMKilled: z.optional(z.boolean()),
   }),
   HostConfig: z.object({ Memory: z.number().check(z.nonnegative()) }),
 });
+
+const EventSchema = z.object({
+  Type: z.literal("container"),
+  Action: z.enum(WATCHED_EVENTS),
+  Actor: z.object({ ID: z.string(), Attributes: z.record(z.string(), z.string()) }),
+  time: z.number(),
+  timeNano: z.optional(z.number()),
+});
+
+/** The longest event line kept while Docker sends it. */
+const EVENT_LINE_BYTES = 1024 * 1024;
 
 const StatsSchema = z.object({
   memory_stats: z.object({
@@ -167,7 +206,16 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
     }
   }
 
-  async function* readLogs(path: string, signal: AbortSignal): AsyncGenerator<LogLine> {
+  /**
+   * `GET path` as a stream: Docker has `timeoutMs` to answer, then `read` takes the body as it
+   * comes. A 404 ends it with nothing (a container removed since the listing has no lines now);
+   * any other failure is {@link DockerUnavailableError}, unless `signal` aborted.
+   */
+  async function* readStream<T>(
+    path: string,
+    signal: AbortSignal,
+    read: (body: AsyncIterable<Uint8Array>) => AsyncGenerator<T>,
+  ): AsyncGenerator<T> {
     if (signal.aborted) return;
     const answered = new AbortController();
     const timer = setTimeout(() => answered.abort(), timeoutMs);
@@ -176,7 +224,6 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
       const response = await transport.request("GET", path, requestSignal);
       clearTimeout(timer);
       if (response.status === 404) {
-        // Removed since the listing: the container has no lines now.
         await readText(response.body);
         return;
       }
@@ -184,23 +231,68 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
         await readText(response.body);
         throw new Error(`HTTP ${response.status}`);
       }
-      const decoder = new FrameDecoder();
-      const lines = new LineJoiner();
-      for await (const chunk of response.body) {
-        for (const frame of decoder.push(chunk)) {
-          if (frame.stream !== STDOUT && frame.stream !== STDERR) {
-            throw new Error("Docker sent an error in the log stream");
-          }
-          yield* lines.push(frame);
-        }
-      }
-      yield* lines.end();
+      yield* read(response.body);
     } catch (error) {
       if (signal.aborted) return;
       throw new DockerUnavailableError({ cause: error });
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async function* logLines(body: AsyncIterable<Uint8Array>): AsyncGenerator<LogLine> {
+    const decoder = new FrameDecoder();
+    const lines = new LineJoiner();
+    for await (const chunk of body) {
+      for (const frame of decoder.push(chunk)) {
+        if (frame.stream !== STDOUT && frame.stream !== STDERR) {
+          throw new Error("Docker sent an error in the log stream");
+        }
+        yield* lines.push(frame);
+      }
+    }
+    yield* lines.end();
+  }
+
+  /** Docker's events, one JSON object a line; only the offered services' containers are kept. */
+  async function* containerEvents(body: AsyncIterable<Uint8Array>): AsyncGenerator<ContainerEvent> {
+    let pending: Buffer = Buffer.alloc(0);
+    for await (const chunk of body) {
+      pending = Buffer.concat([pending, chunk]);
+      for (let end = pending.indexOf(0x0a); end !== -1; end = pending.indexOf(0x0a)) {
+        const event = containerEvent(pending.subarray(0, end).toString("utf8"));
+        pending = pending.subarray(end + 1);
+        if (event !== undefined) yield event;
+      }
+      if (pending.length > EVENT_LINE_BYTES) throw new Error("Docker sent an event too long");
+    }
+  }
+
+  /** One line of Docker's events, for one of the offered services' containers, or `undefined`. */
+  function containerEvent(line: string): ContainerEvent | undefined {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(line);
+    } catch {
+      return undefined;
+    }
+    const parsed = EventSchema.safeParse(raw);
+    if (!parsed.success) return undefined;
+    const { Action: action, Actor: actor, time, timeNano } = parsed.data;
+    const { name, image } = actor.Attributes;
+    const service = actor.Attributes[SERVICE_LABEL];
+    if (actor.Attributes[PROJECT_LABEL] !== project || !name || !service) return undefined;
+    if (!namePattern.test(name) || !name.startsWith(`${project}-${service}-`)) return undefined;
+    const exitCode = Number(actor.Attributes.exitCode);
+    return {
+      action,
+      id: actor.ID,
+      name,
+      service,
+      image: image ?? "",
+      ...(action === "die" && Number.isInteger(exitCode) && { exitCode }),
+      at: timeNano === undefined ? time * 1000 : Math.floor(timeNano / 1_000_000),
+    };
   }
 
   return {
@@ -226,6 +318,7 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
       const memory = inspected.HostConfig.Memory;
       return {
         restarts: inspected.RestartCount,
+        oomKilled: inspected.State.OOMKilled === true,
         ...(inspected.State.StartedAt !== ZERO_TIME && { startedAt: inspected.State.StartedAt }),
         ...(inspected.State.Health && { health: inspected.State.Health.Status }),
         ...(memory > 0 && { memoryLimitMb: toMb(memory) }),
@@ -240,14 +333,23 @@ export function dockerApi(options: DockerApiOptions): DockerApi {
 
     logs(name, query, signal) {
       const params = new URLSearchParams({
-        stdout: "1",
+        stdout: query.stderrOnly ? "0" : "1",
         stderr: "1",
         timestamps: "1",
         follow: query.follow ? "1" : "0",
       });
       if (query.tail !== undefined) params.set("tail", String(query.tail));
       if (query.since !== undefined) params.set("since", String(query.since));
-      return readLogs(`${containerPath(name, "logs")}?${params}`, signal);
+      return readStream(`${containerPath(name, "logs")}?${params}`, signal, logLines);
+    },
+
+    events(signal) {
+      const filters = JSON.stringify({
+        type: ["container"],
+        event: [...WATCHED_EVENTS],
+        label: [`${PROJECT_LABEL}=${project}`],
+      });
+      return readStream(`/events?${new URLSearchParams({ filters })}`, signal, containerEvents);
     },
   };
 }

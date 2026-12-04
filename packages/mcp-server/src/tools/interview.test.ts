@@ -194,6 +194,37 @@ describe("the interview tools and the app's components", () => {
   });
 });
 
+describe("opscrew_save_requirements answer names", () => {
+  it("takes names a model wrapped in quotes as the names the questions list (#142)", async () => {
+    const { call, root } = await connect({});
+    const saved = await call("opscrew_save_requirements", {
+      answers: {
+        '"expectedMonthlyUsers"': "<1k",
+        "'budgetMonthly'": "10 EUR",
+        " region ": "eu-central",
+        "`uptime`": "best-effort",
+        dataCriticality: "none",
+        '"provider"': "hetzner",
+      },
+    });
+    expect(saved.isError).toBeFalsy();
+    const { files } = resolveProjectPaths(root, { env: {} });
+    const requirements = await readArtifact("requirements", files.requirements);
+    expect(requirements).toMatchObject({ provider: "hetzner", region: "eu-central" });
+  });
+
+  it("refuses a name given twice, once quoted, naming both", async () => {
+    const { call } = await connect({});
+    const saved = await call("opscrew_save_requirements", {
+      answers: { ...ANSWERS, region: "eu-central", '"region"': "us-east" },
+    });
+    expect(saved.isError).toBe(true);
+    expect(textOf(saved)).toContain(
+      'The answer region is given twice, as "region" and "\\"region\\"".',
+    );
+  });
+});
+
 describe("opscrew_save_requirements provider summary", () => {
   it("reports DigitalOcean when no provider is given and only DIGITALOCEAN_TOKEN is set", async () => {
     const token = fakeSecret("digitalocean-token");
@@ -304,5 +335,56 @@ describe("the signing question and the repository's visibility", () => {
   it("warns conditionally when GitHub cannot say", async () => {
     const { help } = await signingHelp("unavailable");
     expect(help).toContain("If your repository is private, its name");
+  });
+});
+
+describe("opscrew_interview_questions and opscrew_save_requirements with opscrew/declared.yaml (066)", () => {
+  it("lays opscrew/declared.yaml over detected facts so declared workers skip command questions and declared databases ask dataCriticality", async () => {
+    const { call, root } = await connect({});
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "shop", dependencies: { express: "^5.0.0", bullmq: "^5.0.0" } }),
+    );
+    const { files } = resolveProjectPaths(root, { env: {} });
+    await mkdir(path.dirname(files.declared), { recursive: true });
+    await writeFile(
+      files.declared,
+      [
+        "schemaVersion: 1",
+        "processes:",
+        "  workers:",
+        "    - name: bullmq",
+        "      command: node dist/worker.js",
+        "services:",
+        "  - kind: postgres",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const listed = await call("opscrew_interview_questions");
+    expect(listed.isError, textOf(listed)).toBeFalsy();
+    const data = listed.structuredContent as {
+      questions: { id: string }[];
+      componentQuestions: { id: string }[];
+      inferred: Record<string, unknown>;
+    };
+    expect(data.componentQuestions.map((q) => q.id)).not.toContain("workerCommands.bullmq");
+    expect(data.questions.map((q) => q.id)).toContain("dataCriticality");
+    expect(data.inferred.dataCriticality).toBeUndefined();
+
+    // Without dataCriticality, opscrew_save_requirements refuses because the declared database needs it.
+    const { dataCriticality: _omitted, ...withoutCriticality } = ANSWERS;
+    const missing = await call("opscrew_save_requirements", { answers: withoutCriticality });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toContain("dataCriticality");
+
+    // With dataCriticality answered, opscrew_save_requirements succeeds and records it.
+    const saved = await call("opscrew_save_requirements", {
+      answers: { ...withoutCriticality, dataCriticality: "important" },
+    });
+    expect(saved.isError, textOf(saved)).toBeFalsy();
+    const requirements = await readArtifact("requirements", files.requirements);
+    expect(requirements.dataCriticality).toBe("important");
   });
 });

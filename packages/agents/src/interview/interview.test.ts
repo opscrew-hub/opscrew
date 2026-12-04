@@ -568,6 +568,13 @@ describe("answersToRequirements", () => {
     ).toThrowError(
       expect.objectContaining({ code: "INVALID_INPUT", message: "Unknown answer: budget." }),
     );
+    // A name with quotes in it is shown quoted, so it doesn't read as the valid name (#142).
+    expect(() =>
+      answersToRequirements(
+        { ...BASE_ANSWERS, '"server.shares"': "../shop" },
+        { now, facts: facts() },
+      ),
+    ).toThrowError(expect.objectContaining({ message: 'Unknown answer: "\\"server.shares\\"".' }));
     try {
       answersToRequirements(
         { ...BASE_ANSWERS, region: "mars", budgetMonthly: "a lot", contactEmail: "nope" },

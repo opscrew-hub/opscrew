@@ -30,6 +30,19 @@ Codex installs no npm package for a plugin, so its manifest starts the MCP serve
 `npx -y opscrew@<version> mcp`, at the plugin's version. The settings Codex needs are on
 [the Codex plugin's guide page](../docs/guide/codex-plugin.md).
 
+### In Google Antigravity
+
+This folder is also a plugin for Google Antigravity (the App, the `agy` CLI, and Antigravity IDE),
+sharing the same `skills/` directory: `.antigravity-plugin/plugin.json` is its manifest and
+`mcp_config.json` starts the pinned `npx -y opscrew@<version> mcp` server with a 30-minute timeout.
+
+```bash
+agy plugin validate ./plugin
+agy plugin install ./plugin
+```
+
+See [the Antigravity plugin's guide page](../docs/guide/antigravity-plugin.md).
+
 When Claude Code installs the plugin, it also installs the OpsCrew CLI at the plugin's version
 (`opscrew` 0.1.0 from npm) and its dependencies, exactly as `package-lock.json` pins them, with npm
 and without running any install script. The plugin's MCP server then runs that copy:
@@ -80,6 +93,10 @@ Their tokens come only from `OPSCREW_BESZEL_TOKEN` and `OPSCREW_GRAFANA_CLOUD_TO
 server's environment, never from the chat, so Claude never sees them. Opening Beszel's dashboard and
 deleting its history stay in your terminal (`npx opscrew addon open beszel`,
 `npx opscrew addon disable beszel`).
+
+When a command points to a bug in OpsCrew, the plugin can draft a redacted report for
+`opscrew-hub/opscrew`, which you review and approve before it is posted with your GitHub CLI. See
+[Reporting an OpsCrew bug from your AI app](../docs/guide/bug-reports.md).
 
 ## Data and the services it talks to
 

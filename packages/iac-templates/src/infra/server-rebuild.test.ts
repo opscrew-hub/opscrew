@@ -17,7 +17,9 @@ function lifecycle(body: string, type: string): string {
 /**
  * The attribute of a server resource's `body` that reads the module's `image` variable, itself
  * (`image`, Contabo's `image_id`) or through the locals and data sources of `main` built from it
- * (OVHcloud's `local.image_id`, the `kamatera_image` data source's id).
+ * (OVHcloud's `local.image_id`, the `kamatera_image` data source's id); or, where no attribute of
+ * the server reads it, the nested block whose attributes do (UpCloud's `template`, whose `storage`
+ * is the image), which `ignore_changes` then names whole.
  */
 function imageAttribute(main: string, body: string): string | undefined {
   const definitions: [string, string][] = [
@@ -43,7 +45,11 @@ function imageAttribute(main: string, body: string): string | undefined {
       }
     }
   }
-  return [...body.matchAll(/^ {2}(\w+) += (.*)$/gm)].find((m) => reads(m[2] ?? ""))?.[1];
+  const attribute = [...body.matchAll(/^ {2}(\w+) += (.*)$/gm)].find((m) => reads(m[2] ?? ""));
+  if (attribute) return attribute[1];
+  return [...body.matchAll(/^ {2}(\w+) \{\n([\s\S]*?)\n {2}\}$/gm)].find((m) =>
+    reads(m[2] ?? ""),
+  )?.[1];
 }
 
 // `opscrew restore --server` rebuilds the server in place from a snapshot through the provider's

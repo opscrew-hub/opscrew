@@ -15,8 +15,10 @@
   Verified on Docker (`2/2` passed).
 - [x] **T4507 — User documentation & full verification**: Update `docs/guide/databases.md` and `specs/045-postgres-extensions/*`, run `pnpm format`, `pnpm lint`, `pnpm typecheck`, affected tests, and `opscrew` CLI build, and push to `fork/045-postgres-extensions`.
 
-## Later (not in `0.2.12`)
+## Follow-ups (Issue `#76`)
 
-- [ ] **T4508 — Snapshot-based rebuild for changing extensions on an existing database**: Add a hash-approved rebuild flow that takes a snapshot, recreates the database volume on the new image with extensions installed before `loginsSetup`, and loads the snapshot via `loginsLoad` (supporting safe Alpine/musl ↔ Debian/glibc moves without `REFRESH COLLATION VERSION` from NULL and without running superuser `CREATE EXTENSION` in an `app_owner`-controlled `public` schema).
-  - The first supported path adds pgvector to a populated stock PostgreSQL 17 service on one Linux Docker server with separate logins. It rehearses a logical restore online, stages the reviewed runtime under a deployment pause, and fences and copies the stopped source before restoring and verifying ownership, row security and the final data. Reverse image changes, PostGIS and moving a migrated generation remain outside this slice.
-- [ ] **T4509 — `postgis_topology` runtime grants**: Design and test safe non-superuser grants for `topology.CreateTopology()` under `logins: separate` before re-enabling `postgis_topology`.
+- [x] **T4508 — Snapshot-based rebuild, same-image trusted extension enablement, and source retirement**:
+  - Snapshot-backed logical rebuild for adding `vector` to a populated stock PostgreSQL 17 service on one Linux Docker server with separate logins (online rehearsal, staged runtime under deploy pause, fenced source copy, cutover with ownership/RLS/index/constraint/sequence verification, cold restore).
+  - Hash-approved same-image in-place enablement for trusted extensions (`postgres-enable-extension.ts`), checking `pg_available_extension_versions.trusted` dynamically on the running server and running `SET LOCAL ROLE app_owner; CREATE EXTENSION IF NOT EXISTS ... CASCADE;`.
+  - Separate hash-approved `opscrew db retire-source [db]` CLI command (`postgres-rebuild-retire.ts`, `allowDestroy: true` + typed DB name) refusing while checkpoints/pauses are open or the new generation is not verified live.
+- [x] **T4509 — `postgis_topology` runtime grants**: Designed and implemented safe non-superuser grants on `topology` (`app_owner` DML + `topology_id_seq` usage, `app_runtime` read-only `SELECT` on `topology.topology` & `topology.layer`, neither role given `CREATE` on `topology`, applied in `loginsSetup`/`loginsGrants`/`loginsLoad` and verified in `loginsCheck`), re-enabled `postgis_topology` in `@opscrew/plan-schema`, and added Docker test coverage in `postgres-extensions.docker.test.ts`.

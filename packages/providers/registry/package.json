@@ -19,10 +19,12 @@
     "@opscrew/provider-contabo": "workspace:*",
     "@opscrew/provider-digitalocean": "workspace:*",
     "@opscrew/provider-hetzner": "workspace:*",
+    "@opscrew/provider-ionos": "workspace:*",
     "@opscrew/provider-kamatera": "workspace:*",
     "@opscrew/provider-linode": "workspace:*",
     "@opscrew/provider-ovhcloud": "workspace:*",
     "@opscrew/provider-scaleway": "workspace:*",
+    "@opscrew/provider-upcloud": "workspace:*",
     "@opscrew/provider-vultr": "workspace:*",
     "zod": "^4.6.5"
   }

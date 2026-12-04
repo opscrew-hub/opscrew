@@ -184,3 +184,91 @@ sustained web process memory pressure, or hitting the largest single-server tier
   `servers` and `app.servers`.
 - If `storage.sqlite`, `storage.files`, or framework `statelessIssues` from `opscrew/architecture.json`
   are present, advise lists each concrete blocker and its fix before suggesting horizontal copies.
+
+## Canary and percentage rollouts (`opscrew canary`)
+
+On provisioned cloud servers and servers you own, you can send a controlled slice of live traffic
+(`1%` to `99%`) to a new pinned image digest from your app's own registry repository before
+switching 100% of requests, using `kamal-proxy`'s built-in rollout split.
+
+### Enable canary rollouts
+
+Canary rollouts are opt-in so apps that do not use them never emit extra cookies or workflow
+inputs. Add `scaling.canary.enabled: true` to `opscrew/plan.yaml` and provision the change first:
+
+```yaml
+scaling:
+  canary:
+    enabled: true
+```
+
+```bash
+npx opscrew provision
+```
+
+Provisioning updates your reverse proxy to set the sticky `kamal-rollout` cookie, adds the
+`canary` profile service to `compose.yaml`, and adds `mode: canary` support to the deploy
+workflow. `opscrew canary start` refuses to run until `scaling.canary.enabled` is true and
+applied.
+
+### Start, adjust, promote, or abort a canary
+
+```bash
+npx opscrew canary start --image ghcr.io/acme/shop@sha256:<digest> --percent 10
+npx opscrew canary status
+npx opscrew canary set --percent 50
+npx opscrew canary promote    # clears the split and runs the normal release deploy workflow
+npx opscrew canary abort      # stops routing to the canary and removes the canary container
+```
+
+**How traffic splitting, migrations, and promotion work:**
+
+- **Workflow-backed `canary start`:** `opscrew canary start` dispatches the environment's deploy
+  workflow with `mode: canary`, the pinned digest, and `canary_percent`, bound to a SHA-256
+  approval hash (the same model as `opscrew promote`). The workflow run verifies image provenance,
+  pulls with `secrets.GITHUB_TOKEN` (and logs out on exit), refuses if the app is held
+  (`.snapshots/.held`) or already has an active rollout, takes the pre-release snapshot, runs
+  `app.releaseCommand` with its output kept on the server in `release.log`, and starts the
+  `canary` Compose profile across every web server. If any server fails to start, the workflow
+  rolls back the canary on every server that already started while leaving production traffic on
+  the previous version.
+- **Database migrations must be expand-only:** While a canary runs, both the primary version and
+  the canary version serve live traffic against the same database at once. Any migration run by
+  `app.releaseCommand` must stay backwards-compatible with the currently running release (add new
+  columns or tables as nullable or with defaults; avoid destructive drops or renames until after
+  promotion).
+- **Automatic visitor stickiness via `kamal-rollout` cookie:** When `scaling.canary.enabled` is
+  true, OpsCrew configures your edge proxy (**Caddy**, **nginx**, or **OpenLiteSpeed**) to set a
+  host-only `HttpOnly; SameSite=Lax` (and `Secure` over HTTPS) `kamal-rollout` cookie whenever a
+  visitor's request does not already carry one, so visitors stay pinned to either the primary or
+  canary version across requests. Note that on a visitor's first response, if your app also emits
+  a `Set-Cookie: kamal-rollout=...` header, both the edge's and the app's `Set-Cookie` headers are
+  sent on that response; on subsequent requests the visitor already sends the cookie so the edge
+  leaves it untouched.
+- **Choosing who sees the canary:** OpsCrew does not manage `kamal-proxy`'s rollout allowlist yet,
+  so every visitor is placed in the percentage split based on their `kamal-rollout` cookie.
+- **Same runtime environment as `app` (Compose `canary` profile):** The canary container runs from
+  a dedicated `canary` service under `profiles: ["canary"]` in your app's `compose.yaml`. It
+  inherits `app.env`, memory limits, hardening, health checks, and backing dependencies, and
+  `opscrew destroy` removes it automatically with the Compose project.
+- **Deploy guards and unblocked `abort`:** The normal deploy workflow refuses to deploy while a
+  canary rollout is active so pushes never overwrite a live split, and `canary start`, `set`, and
+  `promote` refuse while a deploy workflow is running. **`opscrew canary abort` is never blocked
+  by a running deploy workflow** and waits briefly on `.start.lock` instead of failing immediately,
+  so you can always stop a broken canary. On a multi-server app, running `opscrew canary abort`
+  while a `canary start` workflow is still starting later copy servers can leave a rollout running
+  on a copy server that finished starting after abort ran — re-run `opscrew canary abort` once the
+  workflow finishes to clear every copy.
+- **Safe promotion via the release deploy workflow:** `opscrew canary promote` does not leave the
+  `canary` container serving live traffic. Its host plan binds the canary's pinned digest into the
+  plan hash and verifies the running canary's image matches before mutating anything; after you
+  approve that hash, it clears the rollout split, removes the temporary `canary` container while
+  keeping the primary container serving, and dispatches the app's normal release deploy workflow
+  with the canary's pinned digest so `.env`, `kamal-proxy` settings, workers, cron, and release
+  labels update together.
+- **Plan-hash-bound approvals:** `canary start` requires approval bound to the SHA-256 hash of its
+  workflow dispatch inputs, and `set`, `promote`, and `abort` require approval bound to the
+  SHA-256 hash of each web server's host plan (pass `--approve <hash>` in scripts). None of `set`,
+  `promote`, or `abort` pull images or send registry tokens. `opscrew canary status` is strictly
+  read-only. Canary rollouts do not apply to Portainer, localhost, previews, hosting accounts, or
+  serverless sites.

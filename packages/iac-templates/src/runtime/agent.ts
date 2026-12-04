@@ -114,7 +114,8 @@ function deployId(name: string): string {
  * proxy's `docker_ro` volume:
  * - the agent, on the pinned Node image as the deploy user, on its own network only, with a
  *   read-only root, no capabilities and 64 MB; it reads `app.env` and each env file of a service on
- *   the app's server (for redaction), the deploy's progress and Docker through the proxy's socket;
+ *   the app's server (for redaction), the deploy's progress and output, and Docker through the
+ *   proxy's socket;
  * - the proxy, the add-ons' read-only Docker proxy with `agent/Caddyfile`, no network and 32 MB.
  */
 export function agentServices(
@@ -144,6 +145,7 @@ export function agentServices(
       "./agent/agent.mjs:/agent/agent.mjs:ro",
       ...envFiles.map((file) => `./${file}:${ENV_DIR}/${file}:ro`),
       "./.deploy-progress:/run/opscrew/deploy-progress:ro",
+      "./.deploy-output:/run/opscrew/deploy-output:ro",
       `${PROXY_VOLUME}:${PROXY_SOCKET_DIR}`,
     ],
     networks: [AGENT_NETWORK],

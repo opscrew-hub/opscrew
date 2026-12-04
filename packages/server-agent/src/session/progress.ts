@@ -3,11 +3,9 @@
  * change, `<run id>\t<step>\t<state>\t<at>`, and each line becomes a `deploy` message.
  */
 import * as z from "zod/mini";
-import { type AgentMessage, PROTOCOL_VERSION } from "../protocol";
+import { PROTOCOL_VERSION } from "../protocol";
 import { type AgentFiles, PROGRESS_FILE } from "./io";
-
-/** A `deploy` message. */
-type DeployMessage = Extract<AgentMessage, { type: "deploy" }>;
+import { type DeployMessage, endsDeploy } from "./telemetry";
 
 /** A deploy whose first or last line is younger than this is sent again on a new connection. */
 const RECENT_MS = 60 * 60 * 1000;
@@ -42,7 +40,8 @@ function complete(text: string): string {
  * Follows `.deploy-progress` for one connection. {@link start} sends the newest deploy's lines
  * again; each {@link poll} sends the lines added since the last read. A file that no longer begins
  * with what was read (the `upload` line empties it, so it is often shorter) is a new deploy, read
- * from its start. A file that can't be read is tried again at the next poll.
+ * from its start. A file that can't be read is tried again at the next poll. After a line that
+ * ends its deploy ({@link endsDeploy}) is sent, `ended` gets the deploy's lines up to it.
  */
 export class ProgressFollower {
   /** The complete lines read so far. */
@@ -53,7 +52,17 @@ export class ProgressFollower {
     private readonly files: AgentFiles,
     private readonly now: () => number,
     private readonly send: (message: DeployMessage) => void,
+    private readonly ended: (lines: DeployMessage[]) => void,
   ) {}
+
+  /**
+   * Whether a deploy runs now: the newest line doesn't end its deploy and is under an hour old (a
+   * deploy whose runner stopped never writes its end).
+   */
+  deploying(): boolean {
+    const last = deployLines(this.read).at(-1);
+    return last !== undefined && !endsDeploy(last) && this.now() - Date.parse(last.at) < RECENT_MS;
+  }
 
   /** Sends every line of the newest deploy again when it started or ended under an hour ago. */
   async start(): Promise<void> {
@@ -80,9 +89,14 @@ export class ProgressFollower {
     try {
       const text = complete(await this.files.readFile(PROGRESS_FILE));
       if (!text.startsWith(this.read)) this.read = "";
+      const known = deployLines(this.read);
       const added = text.slice(this.read.length);
       this.read = text;
-      for (const message of pick(added)) this.send(message);
+      for (const message of pick(added)) {
+        this.send(message);
+        known.push(message);
+        if (endsDeploy(message)) this.ended(known.filter((line) => line.deploy === message.deploy));
+      }
     } catch {
       // Missing or unreadable for now; the next poll tries again.
     } finally {

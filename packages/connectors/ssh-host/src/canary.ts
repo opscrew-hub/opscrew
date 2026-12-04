@@ -1,0 +1,587 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell scripts for remote host execution.
+/**
+ * Canary / percentage rollouts via `kamal-proxy` v0.10.2 native rollout commands (Feature 058, Wave A):
+ * - Runs against the app's Compose project in `/srv/apps/<app>` (`docker compose exec -T app-proxy
+ *   kamal-proxy ... < /dev/null`) and the Compose `canary` profile (`profiles: ["canary"]`).
+ * - `set`: updates the percentage split (`kamal-proxy rollout set <app> --percent <N>`).
+ * - `promote`: clears the rollout split (`rollout disable`/`remove`) and removes the `canary`
+ *   Compose container so `runCanary` can hand off to a normal release workflow deploy of the
+ *   canary's digest (refuses if the canary is already the active target).
+ * - `abort`: reads `kamal-proxy list --json` and refuses if the canary is already the active
+ *   target; otherwise waits for `.start.lock` (`flock -w 60`) instead of failing immediately,
+ *   disables/removes the rollout, and stops/removes the `canary` container.
+ *
+ * Starting a canary (`opscrew canary start`) runs through the deploy workflow with `mode: canary`
+ * so the runner pulls with `secrets.GITHUB_TOKEN`, takes the release snapshot, and runs the
+ * release command with its output in `release.log`.
+ *
+ * Verified directly against `basecamp/kamal-proxy` v0.10.2 (`internal/cmd/list.go`,
+ * `internal/server/router.go`, `internal/server/rollout_controller.go`).
+ */
+import type { RemoteExec } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
+import { z } from "zod";
+import { probePrivilege } from "./inspect";
+import { callOptions, readFailure, rootCall } from "./privilege";
+import { asDeployUser, asLogin, buildScript } from "./shell";
+import type { StepScripts } from "./steps";
+import { AppNameSchema, type HostPlan, type HostStep, ServerNameSchema } from "./types";
+
+/** Allowed host-plan canary rollout actions (`start` runs through the deploy workflow). */
+export const CANARY_ACTIONS = ["set", "promote", "abort"] as const;
+export type CanaryAction = (typeof CANARY_ACTIONS)[number];
+
+/** Pinned container image reference carrying an immutable sha256 digest (no shell metacharacters). */
+export const PinnedImageDigestSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$/, {
+    message: "must be an immutable image digest (<image>@sha256:<64 lower-case hex>)",
+  });
+
+/** `kamal-proxy list --json` rollout section (`basecamp/kamal-proxy` v0.10.2 `RolloutDescription`). */
+export const KamalProxyRolloutSchema = z.object({
+  enabled: z.boolean(),
+  percentage: z.number().int().min(0).max(100),
+  allowlist: z.array(z.string()).default([]),
+  targets: z.array(z.string()).default([]),
+  read_targets: z.array(z.string()).default([]),
+});
+
+/** One service entry in `kamal-proxy list --json` (`ServiceDescription`). */
+export const KamalProxyServiceSchema = z.object({
+  hosts: z.array(z.string()).default([]),
+  path_prefixes: z.array(z.string()).default([]),
+  tls: z.boolean().default(false),
+  targets: z.array(z.string()).default([]),
+  read_targets: z.array(z.string()).default([]),
+  state: z.string().default(""),
+  rollout: KamalProxyRolloutSchema,
+});
+export type KamalProxyService = z.infer<typeof KamalProxyServiceSchema>;
+
+/** Top-level `kamal-proxy list --json` output (`ServiceDescriptionMap`). */
+export const KamalProxyListSchema = z.record(z.string(), KamalProxyServiceSchema);
+
+/** Parses and validates `kamal-proxy list --json` stdout with zod. */
+export function parseKamalProxyList(stdout: string): Record<string, KamalProxyService> {
+  const trimmed = stdout.trim();
+  if (trimmed === "") {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew received empty output from `kamal-proxy list --json` on app-proxy.",
+      { hint: "Check that the app's `app-proxy` container is running (`opscrew status`)." },
+    );
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(trimmed);
+  } catch (error) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew could not parse JSON from `kamal-proxy list --json` on app-proxy.",
+      {
+        hint: "Check that `app-proxy` is running kamal-proxy v0.10.2 or newer.",
+        cause: error,
+      },
+    );
+  }
+  const parsed = KamalProxyListSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Unexpected JSON from \`kamal-proxy list --json\` (${issue?.path.join(".") || "root"}: ${issue?.message ?? "invalid"}).`,
+      { hint: "Check that `app-proxy` is running the pinned kamal-proxy image." },
+    );
+  }
+  return parsed.data;
+}
+
+/** Validated parameters for the hash-approved `canary-rollout` host step (`set`, `promote`, `abort`). */
+export const CanaryRolloutParamsSchema = z
+  .strictObject({
+    app: AppNameSchema,
+    /** Plan server name (`app`, `web-2`, ...): bound into the plan hash so each server is distinct. */
+    server: ServerNameSchema,
+    action: z.enum(CANARY_ACTIONS),
+    percent: z.number().int().min(1).max(99).optional(),
+    /** Pinned canary image digest bound into the promote approval hash and verified on the host. */
+    image: PinnedImageDigestSchema.optional(),
+    port: z.number().int().min(1).max(65535).default(3000),
+    drainSeconds: z.number().int().min(1).max(300).default(30),
+    /** Cloud servers run directly as the `deploy` login; own servers run via sudo as `deploy`. */
+    runAs: z.literal("login").optional(),
+  })
+  .refine((p) => p.action !== "set" || p.percent !== undefined, {
+    path: ["percent"],
+    message: "set action requires percent (1..99)",
+  })
+  .refine((p) => p.action !== "promote" || p.image !== undefined, {
+    path: ["image"],
+    message: "promote action requires image (pinned digest)",
+  });
+export type CanaryRolloutParams = z.input<typeof CanaryRolloutParamsSchema>;
+
+/** Serializes validated canary parameters into flat `HostStep.params` for SHA-256 plan hashing. */
+export function canaryRolloutFields(
+  params: CanaryRolloutParams,
+): Record<string, string | number | boolean> {
+  const p = CanaryRolloutParamsSchema.parse(params);
+  return {
+    app: p.app,
+    server: p.server,
+    action: p.action,
+    ...(p.percent !== undefined ? { percent: p.percent } : {}),
+    ...(p.image !== undefined ? { image: p.image } : {}),
+    port: p.port,
+    drainSeconds: p.drainSeconds,
+    ...(p.runAs !== undefined ? { runAs: p.runAs } : {}),
+  };
+}
+
+const MINUTE = 60_000;
+
+/**
+ * POSIX shell helpers shared by check, apply, and verify:
+ * - reads `kamal-proxy list --json` via `docker compose exec -T app-proxy kamal-proxy list --json`
+ *   without swallowing errors (`fail` on failure);
+ * - splits the compact JSON into the service's active section (before `"rollout":`) and rollout
+ *   section (from `"rollout":` onward) so active targets and rollout targets are never confused.
+ */
+const CANARY_HELPERS = `fail() {
+  printf 'opscrew: %s\\n' "$1" >&2
+  exit "\${2:-1}"
+}
+enter_app_dir() {
+  [ -d "$APP_DIR" ] && [ -f "$APP_DIR/compose.yaml" ] || fail "The app folder $APP_DIR/compose.yaml does not exist on server $SERVER; deploy the app first."
+  cd "$APP_DIR"
+}
+proxy_exec() {
+  docker compose exec -T app-proxy kamal-proxy "$@" </dev/null
+}
+read_proxy_compact() {
+  _raw=$(proxy_exec list --json) || fail "Could not read kamal-proxy state from app-proxy on server $SERVER; check that app-proxy is running."
+  _compact=$(printf '%s' "$_raw" | tr -d ' \\t\\r\\n')
+  case "$_compact" in
+    '{'*'}') ;;
+    *) fail "kamal-proxy list --json returned invalid JSON on server $SERVER." ;;
+  esac
+  printf '%s' "$_compact"
+}
+rollout_section() {
+  _rk='"rollout":'
+  case "$1" in
+    *"$_rk"*) printf '%s' "\${1#*"$_rk"}" ;;
+    *) printf '' ;;
+  esac
+}
+active_section() {
+  _rk='"rollout":'
+  case "$1" in
+    *"$_rk"*) printf '%s' "\${1%%"$_rk"*}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+rollout_has_any_target() {
+  case "$(rollout_section "$1")" in
+    *'"targets":["'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+rollout_has_target() {
+  case "$(rollout_section "$1")" in
+    *'"'"$2"'"'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+active_has_target() {
+  case "$(active_section "$1")" in
+    *'"'"$2"'"'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+rollout_is_enabled() {
+  case "$(rollout_section "$1")" in
+    *'"enabled":true'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+rollout_has_percent() {
+  case "$(rollout_section "$1")" in
+    *'"percentage":'"$2"','*|*'"percentage":'"$2"'}'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+canary_cid() {
+  docker compose --profile canary ps -q canary 2>/dev/null | head -n 1
+}
+canary_name() {
+  _cid=$(canary_cid)
+  if [ -z "$_cid" ]; then printf ''; return 0; fi
+  docker inspect --format '{{.Name}}' "$_cid" 2>/dev/null | sed 's|^/||'
+}
+canary_image() {
+  _cid=$(canary_cid)
+  if [ -z "$_cid" ]; then printf ''; return 0; fi
+  docker inspect --format '{{.Config.Image}}' "$_cid" 2>/dev/null
+}
+require_canary_image() {
+  _actual=$(canary_image)
+  if [ -z "$_actual" ]; then
+    fail "No running canary container was found for $APP on server $SERVER to promote ($IMAGE)."
+  fi
+  if [ "$_actual" != "$IMAGE" ]; then
+    fail "The running canary on server $SERVER is $_actual, not the approved promote image $IMAGE; run 'opscrew canary promote' again to approve the current canary."
+  fi
+}
+take_deploy_lock() {
+  exec 7> .start.lock
+  if command -v flock >/dev/null 2>&1; then
+    flock -n 7 || fail "A deploy is currently running for $APP on server $SERVER; wait for it to finish before changing the canary rollout."
+  fi
+}
+take_abort_lock() {
+  exec 7> .start.lock
+  if command -v flock >/dev/null 2>&1; then
+    flock -w 60 7 || fail "A deploy held .start.lock for $APP on server $SERVER for 60 seconds; retry 'opscrew canary abort'."
+  fi
+}`;
+
+/**
+ * Generates check, apply, and verify shell scripts for the `canary-rollout` host step (`set`,
+ * `promote`, `abort`). Never embeds secrets and pulls no images.
+ */
+export function canaryRolloutStepScripts(step: HostStep): StepScripts {
+  const parsed = CanaryRolloutParamsSchema.safeParse(step.params);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The host plan's "canary-rollout" step has invalid parameters (${issue?.path.join(".") || "params"}: ${issue?.message ?? "invalid"}).`,
+      { hint: "Run opscrew canary again to generate a fresh host plan." },
+    );
+  }
+  const p = parsed.data;
+  const scriptParams = {
+    APP: p.app,
+    SERVER: p.server,
+    ACTION: p.action,
+    PERCENT: p.percent ?? 0,
+    IMAGE: p.image ?? "",
+    PORT: p.port,
+    DRAIN_SECONDS: p.drainSeconds,
+    APP_DIR: `/srv/apps/${p.app}`,
+  };
+
+  if (p.action === "set") {
+    return {
+      check: buildScript(
+        "canary-rollout.set.check",
+        scriptParams,
+        `${CANARY_HELPERS}
+enter_app_dir
+compact=$(read_proxy_compact)
+echo "prev.app=$APP"
+echo "prev.action=$ACTION"
+if rollout_has_any_target "$compact" && rollout_is_enabled "$compact" && rollout_has_percent "$compact" "$PERCENT"; then
+  echo state=in-place
+  exit 0
+fi
+echo state=change`,
+      ),
+      apply: buildScript(
+        "canary-rollout.set.apply",
+        scriptParams,
+        `${CANARY_HELPERS}
+enter_app_dir
+take_deploy_lock
+compact=$(read_proxy_compact)
+rollout_has_any_target "$compact" || fail "No active canary rollout target exists for $APP on server $SERVER. Start one first with 'opscrew canary start'."
+proxy_exec rollout set "$APP" --percent "$PERCENT"
+proxy_exec rollout enable "$APP"`,
+      ),
+      verify: buildScript(
+        "canary-rollout.set.verify",
+        scriptParams,
+        `${CANARY_HELPERS}
+enter_app_dir
+compact=$(read_proxy_compact)
+rollout_is_enabled "$compact" || fail 'kamal-proxy rollout is not enabled after set.' 5
+rollout_has_percent "$compact" "$PERCENT" || fail "kamal-proxy rollout percentage is not $PERCENT% after set." 5`,
+      ),
+      asDeploy: true,
+      doing: `setting canary rollout split for ${p.app} on server ${p.server} to ${p.percent}%`,
+      timeoutMs: 2 * MINUTE,
+    };
+  }
+
+  if (p.action === "promote") {
+    return {
+      check: buildScript(
+        "canary-rollout.promote.check",
+        scriptParams,
+        `${CANARY_HELPERS}
+enter_app_dir
+compact=$(read_proxy_compact)
+cid=$(canary_cid)
+echo "prev.app=$APP"
+echo "prev.action=$ACTION"
+if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -z "$cid" ]; then
+  echo state=in-place
+  exit 0
+fi
+require_canary_image
+echo state=change`,
+      ),
+      apply: buildScript(
+        "canary-rollout.promote.apply",
+        scriptParams,
+        `${CANARY_HELPERS}
+enter_app_dir
+take_deploy_lock
+compact=$(read_proxy_compact)
+require_canary_image
+cname=$(canary_name)
+if [ -n "$cname" ] && active_has_target "$compact" "$cname:$PORT"; then
+  fail "The canary container is already the active target for $APP on server $SERVER; refusing to remove it."
+fi
+if rollout_is_enabled "$compact"; then
+  proxy_exec rollout disable "$APP"
+fi
+if rollout_has_any_target "$compact"; then
+  proxy_exec rollout remove "$APP" --drain-timeout "\${DRAIN_SECONDS}s"
+fi
+if [ -n "$(canary_cid)" ]; then
+  docker compose --profile canary rm -sf canary
+fi`,
+      ),
+      verify: buildScript(
+        "canary-rollout.promote.verify",
+        scriptParams,
+        `${CANARY_HELPERS}
+enter_app_dir
+compact=$(read_proxy_compact)
+if rollout_is_enabled "$compact" || rollout_has_any_target "$compact"; then
+  fail 'kamal-proxy still lists a rollout after clearing it for promote.' 5
+fi
+if [ -n "$(canary_cid)" ]; then
+  fail 'Canary container is still present after clearing rollout for promote.' 5
+fi`,
+      ),
+      asDeploy: true,
+      doing: `clearing canary rollout split for ${p.app} on server ${p.server} before deploying promoted release`,
+      timeoutMs: 3 * MINUTE,
+    };
+  }
+
+  // abort
+  return {
+    check: buildScript(
+      "canary-rollout.abort.check",
+      scriptParams,
+      `${CANARY_HELPERS}
+enter_app_dir
+compact=$(read_proxy_compact)
+cid=$(canary_cid)
+echo "prev.app=$APP"
+echo "prev.action=$ACTION"
+if ! rollout_has_any_target "$compact" && ! rollout_is_enabled "$compact" && [ -z "$cid" ]; then
+  echo state=in-place
+  exit 0
+fi
+echo state=change`,
+    ),
+    apply: buildScript(
+      "canary-rollout.abort.apply",
+      scriptParams,
+      `${CANARY_HELPERS}
+enter_app_dir
+take_abort_lock
+compact=$(read_proxy_compact)
+cname=$(canary_name)
+if [ -n "$cname" ] && active_has_target "$compact" "$cname:$PORT"; then
+  fail "Cannot abort: the canary container is already the active target serving live traffic for $APP on server $SERVER. Use 'opscrew rollback' to revert to an earlier release."
+fi
+if rollout_is_enabled "$compact"; then
+  proxy_exec rollout disable "$APP"
+fi
+if rollout_has_any_target "$compact"; then
+  proxy_exec rollout remove "$APP" --drain-timeout "\${DRAIN_SECONDS}s"
+fi
+if [ -n "$(canary_cid)" ]; then
+  docker compose --profile canary rm -sf canary
+fi`,
+    ),
+    verify: buildScript(
+      "canary-rollout.abort.verify",
+      scriptParams,
+      `${CANARY_HELPERS}
+enter_app_dir
+compact=$(read_proxy_compact)
+if rollout_is_enabled "$compact" || rollout_has_any_target "$compact"; then
+  fail 'kamal-proxy still lists a rollout after abort.' 5
+fi
+if [ -n "$(canary_cid)" ]; then
+  fail 'Canary container is still present after abort.' 5
+fi`,
+    ),
+    asDeploy: true,
+    doing: `aborting canary rollout for ${p.app} on server ${p.server}`,
+    timeoutMs: 2 * MINUTE,
+  };
+}
+
+/** Read-only canary rollout state inspected from a server's `app-proxy` JSON and Compose project. */
+export const CanaryStatusSchema = z.strictObject({
+  app: AppNameSchema,
+  canaryRunning: z.boolean(),
+  canaryImage: z.string().nullable(),
+  canaryRestarts: z.number().int().min(0),
+  canaryContainer: z.string().nullable(),
+  activeTargets: z.array(z.string()),
+  rolloutEnabled: z.boolean(),
+  rolloutPercentage: z.number().int().min(0).max(100),
+  rolloutTargets: z.array(z.string()),
+});
+export type CanaryStatus = z.infer<typeof CanaryStatusSchema>;
+
+/**
+ * Builds a hash-bound `HostPlan` (`purpose: "canary"`) carrying a single `canary-rollout` step.
+ */
+export function planCanaryRollout(params: CanaryRolloutParams): HostPlan {
+  const valid = CanaryRolloutParamsSchema.parse(params);
+  const fields = canaryRolloutFields(valid);
+  const titles: Record<CanaryAction, string> = {
+    set: `Set canary rollout split for ${valid.app} on server ${valid.server} to ${valid.percent}%`,
+    promote: `Promote canary ${valid.image} for ${valid.app} on server ${valid.server}`,
+    abort: `Abort canary rollout and remove canary container for ${valid.app} on server ${valid.server}`,
+  };
+  const reasons: Record<CanaryAction, string> = {
+    set: `Updates kamal-proxy rollout split for ${valid.app} on server ${valid.server} to ${valid.percent}%.`,
+    promote: `Verifies the running canary matches ${valid.image}, clears the kamal-proxy rollout split, and removes the canary container on server ${valid.server} before dispatching the normal deploy workflow.`,
+    abort: `Disables and removes the rollout split and stops the canary container on server ${valid.server}; primary release stays untouched.`,
+  };
+  return {
+    schemaVersion: 1,
+    purpose: "canary",
+    app: valid.app,
+    steps: [
+      {
+        id: "canary-rollout",
+        title: titles[valid.action],
+        state: "change",
+        scope: "app",
+        params: fields,
+        reason: reasons[valid.action],
+      },
+    ],
+    findings: [],
+  };
+}
+
+const CANARY_MARK = "---OPSCREW_CANARY---";
+const PROXY_JSON_MARK = "---OPSCREW_PROXY_JSON---";
+
+/**
+ * Reads current canary Compose container and `kamal-proxy list --json` state (read-only), running
+ * inside the host plan's privilege wrapper (`asDeploy` via sudo on own servers, direct login on
+ * cloud servers). Fails plainly when `app-proxy` cannot be read.
+ */
+export async function readCanaryStatus(
+  remote: RemoteExec,
+  app: string,
+  opts: { runAs?: "login"; rootImage?: string } = {},
+): Promise<CanaryStatus> {
+  const validApp = AppNameSchema.parse(app);
+  const script = buildScript(
+    "canary-rollout.status",
+    { APP: validApp, SERVER: "app", APP_DIR: `/srv/apps/${validApp}` },
+    `${CANARY_HELPERS}
+enter_app_dir
+json=$(proxy_exec list --json) || fail "Could not read kamal-proxy state from app-proxy; check that app-proxy is running."
+cid=$(canary_cid)
+printf '%s\\n' '${CANARY_MARK}'
+if [ -n "$cid" ]; then
+  docker inspect --format '{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}' "$cid"
+else
+  echo 'false||0|'
+fi
+printf '%s\\n' '${PROXY_JSON_MARK}'
+printf '%s\\n' "$json"`,
+  );
+
+  let command: string;
+  let input: string | undefined;
+  if (opts.runAs === "login") {
+    command = asLogin(script);
+  } else {
+    const privilege = await probePrivilege(remote);
+    if (privilege === "docker") {
+      command = asLogin(script);
+    } else if (privilege === "root" || privilege === "sudo") {
+      const call = rootCall(privilege, asDeployUser(script), undefined, opts.rootImage);
+      command = call.command;
+      input = call.input;
+    } else {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "OpsCrew does not have Docker or passwordless sudo access on this server to inspect canary status.",
+        { hint: "Use the server's registered SSH login, then run `opscrew canary status` again." },
+      );
+    }
+  }
+
+  let result: Awaited<ReturnType<RemoteExec["run"]>>;
+  try {
+    result = await remote.run(
+      command,
+      callOptions({ command, ...(input !== undefined ? { input } : {}) }, 30_000),
+    );
+  } catch (error) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew lost the connection while reading canary status.",
+      {
+        hint: "Check that the server is reachable over SSH, then try again.",
+        cause: error,
+      },
+    );
+  }
+  if (result.exitCode !== 0) {
+    throw readFailure(
+      result,
+      "OpsCrew could not read canary status from app-proxy on the server.",
+      "Check that the app is deployed and `app-proxy` is running (`opscrew status`).",
+    );
+  }
+
+  const out = result.stdout;
+  const canaryIdx = out.indexOf(CANARY_MARK);
+  const proxyIdx = out.indexOf(PROXY_JSON_MARK);
+  if (canaryIdx === -1 || proxyIdx === -1 || proxyIdx <= canaryIdx) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew received malformed output while reading canary status.",
+      { hint: "Run `opscrew canary status` again." },
+    );
+  }
+  const canaryLine = out.slice(canaryIdx + CANARY_MARK.length, proxyIdx).trim();
+  const proxyJson = out.slice(proxyIdx + PROXY_JSON_MARK.length).trim();
+  const list = parseKamalProxyList(proxyJson);
+  const service = list[validApp];
+  const [runningRaw = "false", imageRaw = "", restartsRaw = "0", nameRaw = ""] =
+    canaryLine.split("|");
+  const containerName = nameRaw.trim().replace(/^\//, "");
+
+  return CanaryStatusSchema.parse({
+    app: validApp,
+    canaryRunning: runningRaw.trim() === "true",
+    canaryImage: imageRaw.trim() !== "" ? imageRaw.trim() : null,
+    canaryRestarts: Math.max(0, Number.parseInt(restartsRaw.trim(), 10) || 0),
+    canaryContainer: containerName !== "" ? containerName : null,
+    activeTargets: service?.targets ?? [],
+    rolloutEnabled: service?.rollout.enabled ?? false,
+    rolloutPercentage: service?.rollout.percentage ?? 0,
+    rolloutTargets: service?.rollout.targets ?? [],
+  });
+}

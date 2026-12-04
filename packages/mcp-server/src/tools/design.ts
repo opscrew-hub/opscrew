@@ -280,7 +280,7 @@ export function registerDesignTools(
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ projectDir, app, environment }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_design_options", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_design_options", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment, {
           allowNew: true,
         });
@@ -413,7 +413,7 @@ export function registerDesignTools(
       annotations: IDEMPOTENT_WRITE,
     },
     ({ projectDir, app, environment, optionId }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_select_design", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_select_design", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment, {
           allowNew: true,
         });

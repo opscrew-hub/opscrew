@@ -52,8 +52,8 @@ export function registerPlacementTool(
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment, service, provider, location, serverType }) =>
-      runTool(deps, "opscrew_placement_estimate", projectDir, async (call) => {
+    ({ projectDir, app, environment, service, provider, location, serverType }, ctx) =>
+      runTool(deps, ctx, "opscrew_placement_estimate", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const plan = await readArtifact("plan", phase.paths.files.plan);

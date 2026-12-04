@@ -166,11 +166,11 @@ app) says how many keys open it, and the copy itself names them under `sops.age`
 `npx opscrew rotate recovery-key --app <key>` for each app whose copy is sealed to another app's
 key.
 
-## From Claude Code
+## From your AI app
 
-The OpsCrew plugin has the same tools. A new key goes only to the file you name (`keyOut`), and a
-restore reads only a key file you name (`keyFile`). [Claude](https://claude.com/) never sees, prints or asks for the key
-itself.
+The [OpsCrew plugin](index.md#using-opscrew) has the same tools. A new key goes only to the file you
+name (`keyOut`), and a restore reads only a key file you name (`keyFile`). The agent never sees,
+prints or asks for the key itself.
 
 ## Known limits
 

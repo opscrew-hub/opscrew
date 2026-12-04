@@ -122,3 +122,22 @@ Running `OPSCREW_DOCKER_TESTS=1` on PR #30 surfaced two PostgreSQL realities and
 - `provision` records each PostgreSQL service's extensions in `generated_values.json` next to `dbPassword` and refuses adding or removing extensions on any database that already has data (`neverRan`), before anything changes. Rebuilding an existing database via snapshot into a fresh volume is tracked as a post-`0.2.12` task (`T4508`).
 - `postgis_topology` is removed from `0.2.12` (`postgis`, `postgis_raster`, `postgis_sfcgal` remain) until safe runtime grants for `topology.CreateTopology()` are designed (`T4509`).
 - Dependabot locks `pgvector/pgvector` / `postgis/postgis` major versions only when a plan uses those images, keeping every other project's `.github/dependabot.yml` unchanged.
+
+---
+
+## R8 — Follow-ups: `postgis_topology` non-superuser grants (T4509), same-image trusted enablement, and source retirement (Issue `#76`, 2026-12-04)
+
+1. **`postgis_topology` non-superuser grants under `logins: separate` (T4509):**
+   - PostGIS installs its fixed `topology` schema and catalog relations (`topology.topology`, `topology.layer`, `topology.topology_id_seq`) owned by the superuser `app`. `MOVES` in `postgres-logins.ts` keeps `topology` owned by `app`, and neither `app_owner` nor `app_runtime` ever receives `CREATE` on `topology`.
+   - Because `app_owner` owns `DATABASE app` and carries global `ALTER DEFAULT PRIVILEGES FOR ROLE app_owner` granting `app_runtime` `USAGE` on schemas, `SELECT, INSERT, UPDATE, DELETE` on tables, and `USAGE, SELECT` on sequences, any per-topology schema created by `app_owner` via `topology.CreateTopology('<name>', ...)` automatically grants `app_runtime` read/write access to `<name>.{node,edge_data,face,relation}` and its sequences.
+   - Minimum grants on the superuser-owned `topology` schema (guarded on `EXISTS (SELECT FROM pg_extension WHERE extname = 'postgis_topology')`):
+     - `app_owner`: `USAGE` on schema `topology`; `SELECT, INSERT, UPDATE, DELETE` on `topology.topology`, `topology.layer`; `USAGE, SELECT` on sequence `topology.topology_id_seq`.
+     - `app_runtime`: `USAGE` on schema `topology`; `SELECT` on `topology.topology`, `topology.layer` (read-only on metadata catalogs, no DDL rights).
+   - During `loginsLoad`, these grants run both right after `OWNERS` (before `app_owner` restores tables/triggers referencing `topology.topogeometry` or `topology.relationtrigger`) and again in `loginsGrants`, and `loginsCheck` verifies them via `to_regnamespace`/`to_regclass` when `postgis_topology` is installed.
+2. **Same-image trusted extension enablement (T4508 follow-up):**
+   - When an existing `logins: separate` database adds extensions without changing its pinned image family (`postgres`, `pgvector`, or `postgis`), OpsCrew dynamically checks `pg_available_extension_versions.trusted` (joined to `pg_available_extensions.default_version`) on the running server rather than a hard-coded list.
+   - If every missing extension is trusted, a SHA-256 hash-bound `remote-exec` plan enables them in one transaction via `SET LOCAL ROLE app_owner; CREATE EXTENSION IF NOT EXISTS "<name>" CASCADE;` (with pre-checks for zero event triggers, `app_owner` ownership of `app`/`public`, non-superuser `app_owner`, and `trusted = true`), verifies `pg_extension`, and records the updated list in `generated_values.json`. Untrusted extensions stay on the snapshot-backed rebuild or refusal path.
+3. **Post-cutover source retirement (`opscrew db retire-source [db]`):**
+   - Separate destructive CLI command under `opscrew db` (no MCP tool, respecting the MCP tool list ceiling).
+   - Refuses before any approval or deletion when no migrated generation is recorded, when a local/host rebuild checkpoint or `postgres-rebuild` deploy pause is still open, or when the new generation container is not verified live (`IMAGES.pgvector.ref`, bind mount of `postgresGenerationFolder(...)`, `pg_isready`).
+   - Measures exact byte sizes of allowlisted retained folders/archives (excluding the live generation and source fence marker), requires a SHA-256 hash-bound `remote-exec` approval with `allowDestroy: true` and typed confirmation of the database name, re-verifies live state after approval, and deletes only the approved retained child names.

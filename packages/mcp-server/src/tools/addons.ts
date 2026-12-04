@@ -195,8 +195,8 @@ export function registerAddonTools(
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment }) =>
-      runTool(deps, "opscrew_addon_status", projectDir, async (call) => {
+    ({ projectDir, app, environment }, ctx) =>
+      runTool(deps, ctx, "opscrew_addon_status", projectDir, async (call) => {
         const { phase, plan } = await planOf(call, app, environment);
         const status = await addonStatus(
           { ...phase, reporter: new CollectingReporter(deps.redactor.redact) },
@@ -273,7 +273,7 @@ export function registerAddonTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, app, environment, addon, ...request }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_addon_enable", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_addon_enable", projectDir, async (call) => {
         const given = Object.fromEntries(
           Object.entries(request).filter(([, value]) => value !== undefined),
         );
@@ -319,7 +319,7 @@ export function registerAddonTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, app, environment, addon }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_addon_disable", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_addon_disable", projectDir, async (call) => {
         if (addon === "monitoring") {
           const { phase, plan, terminal } = await planOf(call, app, environment);
           const result = await addonDisable(phase, plan, addon, services);

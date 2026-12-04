@@ -20,6 +20,15 @@ export const AGENT_ENV_FILE = "agent.env";
 export const PROGRESS_FILE = ".deploy-progress";
 
 /**
+ * The start script's output in the app's folder, its last {@link OUTPUT_BYTES} bytes, which the
+ * agent sends masked when the deploy failed (ADR 0036, amendment of 2026-12-04).
+ */
+export const OUTPUT_FILE = ".deploy-output";
+
+/** The most of the start script's output {@link OUTPUT_FILE} keeps: 256 KiB. */
+const OUTPUT_BYTES = 262144;
+
+/**
  * The variable the start and rollback scripts read the run's id from on the app's machine. The
  * deploy step passes the runner's `GITHUB_RUN_ID` in ({@link WITH_RUN_ID}) rather than GitHub
  * writing `${{ github.run_id }}` into the script: a `run:` script with any expression in it is one
@@ -96,6 +105,12 @@ export function agentUploadLines(dir: string, on: (command: string) => string): 
  * step `running`, then `done` or `failed`); `progress_exit` writes the current step `failed`
  * unless a `done` was written; the script's EXIT trap runs it first. The upload step wrote
  * `upload running`.
+ *
+ * From there on the script's output (stdout and stderr, both on stdout) still reaches the
+ * workflow's log through `tee`, and its last {@link OUTPUT_BYTES} bytes go to
+ * {@link OUTPUT_FILE} (mode 0640, written when the script ends), through two FIFOs in a temporary
+ * folder. `progress_exit` first puts the output back and waits for the file, so the file is
+ * whole before the agent reads a `failed` line.
  */
 export function progressFunctions(logout: string): string[] {
   return [
@@ -106,9 +121,16 @@ export function progressFunctions(logout: string): string[] {
     '  progress_state="$2"',
     '  progress_line "$1" "$2"',
     "}",
-    `${PROGRESS_EXIT}() { if [ "$progress_state" != done ]; then progress "$progress_step" failed; fi; }`,
+    'output_end() { exec 1>&3 2>&4; wait "$output_pid" || true; rm -rf "$output_dir"; }',
+    `${PROGRESS_EXIT}() { output_end; if [ "$progress_state" != done ]; then progress "$progress_step" failed; fi; }`,
     "progress_step=upload",
     "progress_state=running",
+    'output_dir="$(mktemp -d)"',
+    'mkfifo "$output_dir/all" "$output_dir/kept"',
+    `(umask 027; tail -c ${OUTPUT_BYTES} < "$output_dir/kept" > ${OUTPUT_FILE}) &`,
+    "output_pid=$!",
+    'tee "$output_dir/kept" < "$output_dir/all" &',
+    'exec 3>&1 4>&2 > "$output_dir/all" 2>&1',
     `trap '${PROGRESS_EXIT}; ${logout}' EXIT`,
   ];
 }
@@ -159,10 +181,10 @@ export function agentReload(failed: readonly string[], log?: string): string[] {
 
 /**
  * With the agent removed: its containers in the Compose project `project` and its files go (its
- * env file, the deploy's progress and the `agent/` folder the deploy copied), so no `agent.env`
- * outlives the agent (FR-4018). The containers go by their Compose labels, not with `docker
- * compose rm`, which older Compose releases refuse for a service the Compose file no longer has. A
- * no-op once done.
+ * env file, the deploy's progress and output, and the `agent/` folder the deploy copied), so no
+ * `agent.env` outlives the agent (FR-4018). The containers go by their Compose labels, not with
+ * `docker compose rm`, which older Compose releases refuse for a service the Compose file no longer
+ * has. A no-op once done.
  */
 export function agentRemoval(project: string): string[] {
   return [
@@ -170,7 +192,7 @@ export function agentRemoval(project: string): string[] {
     `  ids="$(docker ps -aq --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=$service)"`,
     '  if [ -n "$ids" ]; then docker rm -f $ids > /dev/null; fi',
     "done",
-    `rm -f ${AGENT_ENV_FILE} ${PROGRESS_FILE}`,
+    `rm -f ${AGENT_ENV_FILE} ${PROGRESS_FILE} ${OUTPUT_FILE}`,
     "rm -rf agent",
   ];
 }

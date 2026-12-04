@@ -5,6 +5,7 @@
 import { dockerApi, type EngineTransport } from "../docker/api";
 import { type OpenUpgrade, runConnection } from "../ws/client";
 import { readAgentEnv } from "./env";
+import { EventLimiter } from "./events";
 import type { AgentFiles, Clock } from "./io";
 import { EnvRedaction } from "./redaction";
 import { startSession } from "./session";
@@ -50,6 +51,8 @@ export async function runAgent(deps: AgentDeps): Promise<number> {
     log((error as Error).message);
     return 1;
   }
+  // One rate limit for the agent's life, whichever connection sends the events.
+  const limiter = new EventLimiter();
   const docker = dockerApi({
     transport: deps.engine(config.dockerSocket),
     project: config.project,
@@ -88,6 +91,7 @@ export async function runAgent(deps: AgentDeps): Promise<number> {
           redaction,
           files: deps.files,
           clock: deps.clock,
+          limiter,
         },
         connection,
       ),

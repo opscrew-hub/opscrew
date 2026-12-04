@@ -160,6 +160,11 @@ export interface CaddySite {
    * (and `PORTAINER_VERSION_PATH` when `versionDir` is set).
    */
   basicAuth?: BasicAuthSite | undefined;
+  /**
+   * Assign a random `kamal-rollout` cookie when the visitor has none, so `kamal-proxy` canary
+   * percentage splits apply to real traffic with per-visitor stickiness (058).
+   */
+  rolloutCookie?: boolean | undefined;
 }
 
 /**
@@ -409,6 +414,14 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       : ["\t\tlb_try_duration 30s", "\t\tlb_try_interval 250ms"]),
   ];
   const basicAuthLines = site.basicAuth === undefined ? [] : [`\timport ${site.basicAuth.file}`];
+  const rolloutSecure = hsts || site.local !== undefined ? "; Secure" : "";
+  const rolloutCookie =
+    site.rolloutCookie === true
+      ? [
+          "\t@no_rollout_cookie not header Cookie *kamal-rollout=*",
+          `\theader @no_rollout_cookie +Set-Cookie "kamal-rollout={http.request.uuid}; Path=/; HttpOnly; SameSite=Lax${rolloutSecure}"`,
+        ]
+      : [];
   lines.push(
     ...(sharedHeader === undefined ? [] : [`\timport ${sharedHeader.file}`]),
     ...basicAuthLines,
@@ -426,6 +439,7 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
       ? [`\treverse_proxy ${targets}`]
       : [`\treverse_proxy ${targets} {`, ...proxy, "\t}"]),
     ...header,
+    ...rolloutCookie,
     // The same headers on the responses Caddy writes itself, such as a 502 while the app is down.
     "\thandle_errors {",
     ...header.map((line) => `\t${line}`),

@@ -7,8 +7,10 @@ import { forbiddenFetch, ScriptedRunner } from "@opscrew/agents/testing";
 import { exists } from "@opscrew/core";
 import { afterEach, expect, it } from "vitest";
 import { z } from "zod";
+import { resolveMcpDeps } from "./deps";
 import { startStdioServer } from "./stdio";
 import { registerDialogTool } from "./tools/dialog-tool";
+import { runTool } from "./tools/shared";
 
 const revision = "2026-07-28";
 const forms = { elicitation: { form: {} } };
@@ -39,12 +41,20 @@ async function modernClient() {
     await server.close();
   });
   let id = 0;
+  const progress: unknown[] = [];
+  async function nextLine() {
+    const line = await replies.next();
+    if (line.done) throw new Error("The server closed before replying.");
+    return JSON.parse(line.value);
+  }
   async function exchange(
     method: string,
     params: Record<string, unknown> = {},
     capabilities: Record<string, unknown> = {},
+    progressToken?: string,
   ) {
     const _meta = {
+      ...(progressToken === undefined ? {} : { progressToken }),
       "io.modelcontextprotocol/protocolVersion": revision,
       "io.modelcontextprotocol/clientInfo": { name: "opscrew-test", version: "1" },
       "io.modelcontextprotocol/clientCapabilities": capabilities,
@@ -52,9 +62,11 @@ async function modernClient() {
     stdin.write(
       `${JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params: { ...params, _meta } })}\n`,
     );
-    const line = await replies.next();
-    if (line.done) throw new Error("The server closed before replying.");
-    const response = JSON.parse(line.value);
+    let response = await nextLine();
+    while (response.method === "notifications/progress") {
+      progress.push(response.params);
+      response = await nextLine();
+    }
     expect(response).toMatchObject({ jsonrpc: "2.0", id });
     return response as { result?: Record<string, unknown>; error?: { code: number } };
   }
@@ -64,7 +76,7 @@ async function modernClient() {
     if (!reply.result) throw new Error("Missing JSON-RPC result.");
     return reply.result;
   }
-  return { cwd, request, exchange, server: server.server };
+  return { cwd, request, exchange, progress, server: server.server };
 }
 
 function formReply(dialog: Record<string, unknown>, answer: Record<string, unknown>) {
@@ -195,4 +207,39 @@ it("resumes a two-step operation without repeating its already approved work", a
   const done = await request("tools/call", { ...call, ...formReply(second, accept) }, forms);
   expect(done).toMatchObject({ resultType: "complete", content: [{ type: "text", text: "Done" }] });
   expect(completed).toEqual(["first", "second"]);
+});
+
+it("sends the steps after an answered dialog as progress of the request that answered it", async () => {
+  const { cwd, server, exchange, progress } = await modernClient();
+  const deps = resolveMcpDeps({
+    version: "0.0.0-test",
+    cwd,
+    env: { OPSCREW_HOME: path.join(cwd, ".home") },
+    fetch: forbiddenFetch,
+    runner: new ScriptedRunner(),
+  });
+  registerDialogTool(server, "test_progress", { inputSchema: z.object({}) }, (_args, ctx) =>
+    runTool(deps, ctx, "test_progress", cwd, async (call) => {
+      call.reporter.step("Checking");
+      await ctx.elicit({
+        mode: "form",
+        message: "Approve?",
+        requestedSchema: { type: "object", properties: {} },
+      });
+      call.reporter.step("Applying");
+      call.reporter.step("Waiting");
+      return { text: "Done", data: {} };
+    }),
+  );
+  const call = { name: "test_progress", arguments: {} };
+  const dialog = await exchange("tools/call", call, forms, "first");
+  const reply = formReply(dialog.result ?? {}, { action: "accept", content: {} });
+  const done = await exchange("tools/call", { ...call, ...reply }, forms, "second");
+  expect(done.result).toMatchObject({ resultType: "complete" });
+  // A step just before a dialog can arrive after the dialog's reply: names are hidden first.
+  expect(progress).toEqual([
+    { progressToken: "first", progress: 1, message: "Checking" },
+    { progressToken: "second", progress: 2, message: "Applying" },
+    { progressToken: "second", progress: 3, message: "Waiting" },
+  ]);
 });

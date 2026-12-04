@@ -1,0 +1,489 @@
+import { spawnSync } from "node:child_process";
+import type { RemoteExec } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
+import { afterEach, describe, expect, it } from "vitest";
+import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
+import { applyHostPlan } from "./apply";
+import {
+  CANARY_ACTIONS,
+  CanaryRolloutParamsSchema,
+  canaryRolloutStepScripts,
+  parseKamalProxyList,
+  planCanaryRollout,
+  readCanaryStatus,
+} from "./canary";
+import { hostPlanHash } from "./hash";
+
+const DIGEST_A = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+
+/**
+ * Stateful `docker` + `kamal-proxy` shim inside `ShellHarness`, implementing:
+ * - `docker compose exec -T app-proxy kamal-proxy list --json|rollout set|enable|disable|remove`
+ * - `docker compose --profile canary ps|rm`
+ * - `docker inspect --format ...`
+ */
+const DOCKER_SHIM = `#!/bin/sh
+set -eu
+echo "docker $*" >> "$S/docker.log"
+
+emit_json() {
+  active=$(cat "$S/active_target" 2>/dev/null || echo "shop-app-1:3000")
+  r_target=$(cat "$S/rollout_target" 2>/dev/null || echo "")
+  r_enabled=$(cat "$S/rollout_enabled" 2>/dev/null || echo "false")
+  r_percent=$(cat "$S/rollout_percent" 2>/dev/null || echo "0")
+  if [ -n "$r_target" ]; then
+    r_targets_json="\\"$r_target\\""
+  else
+    r_targets_json=""
+  fi
+  cat <<JSON
+{
+  "shop": {
+    "hosts": ["shop.example.com"],
+    "path_prefixes": ["/"],
+    "tls": false,
+    "targets": ["$active"],
+    "read_targets": [],
+    "state": "running",
+    "rollout": {
+      "enabled": $r_enabled,
+      "percentage": $r_percent,
+      "allowlist": [],
+      "targets": [$r_targets_json],
+      "read_targets": []
+    }
+  }
+}
+JSON
+}
+
+if [ "$1" = "inspect" ]; then
+  fmt="$3"
+  cid="$4"
+  [ -f "$S/canary_cid" ] && [ "$(cat "$S/canary_cid")" = "$cid" ] || exit 1
+  running=$(cat "$S/canary_running" 2>/dev/null || echo false)
+  image=$(cat "$S/canary_image" 2>/dev/null || echo "")
+  restarts=$(cat "$S/canary_restarts" 2>/dev/null || echo 0)
+  name="/shop-canary-1"
+  case "$fmt" in
+    "{{.State.Running}}") echo "$running" ;;
+    "{{.Config.Image}}") echo "$image" ;;
+    "{{.Name}}") echo "$name" ;;
+    "{{.State.Running}}|{{.Config.Image}}|{{.RestartCount}}|{{.Name}}")
+      echo "$running|$image|$restarts|$name" ;;
+    *) echo "$name" ;;
+  esac
+  exit 0
+fi
+
+if [ "$1" = "compose" ]; then
+  shift
+  if [ "$1" = "--profile" ]; then
+    shift 2
+  fi
+  sub="$1"; shift
+  case "$sub" in
+    ps)
+      cat "$S/canary_cid" 2>/dev/null || true
+      exit 0
+      ;;
+    rm)
+      rm -f "$S/canary_cid" "$S/canary_running" "$S/canary_image" "$S/canary_restarts"
+      echo "removed-canary" >> "$S/actions.log"
+      exit 0
+      ;;
+    exec)
+      [ "$1" = "-T" ] && shift
+      svc="$1"; shift
+      [ "$svc" = "app-proxy" ] || { echo "unexpected service $svc" >&2; exit 1; }
+      [ "$1" = "kamal-proxy" ] || { echo "expected kamal-proxy" >&2; exit 1; }
+      shift
+      if [ -f "$S/proxy_down" ]; then
+        echo "Error: app-proxy is not running" >&2
+        exit 1
+      fi
+      kcmd="$1"; shift
+      echo "kamal-proxy $kcmd $*" >> "$S/kamal.log"
+      case "$kcmd" in
+        list)
+          [ "$1" = "--json" ] || { echo "expected list --json" >&2; exit 1; }
+          emit_json
+          ;;
+        rollout)
+          rcmd="$1"; shift
+          case "$rcmd" in
+            set)
+              shift # app
+              while [ $# -gt 0 ]; do
+                if [ "$1" = "--percent" ]; then echo "$2" > "$S/rollout_percent"; shift 2; continue; fi
+                shift
+              done
+              ;;
+            enable)
+              echo "true" > "$S/rollout_enabled"
+              ;;
+            disable)
+              echo "false" > "$S/rollout_enabled"
+              ;;
+            remove)
+              rm -f "$S/rollout_target"
+              echo "false" > "$S/rollout_enabled"
+              echo "0" > "$S/rollout_percent"
+              ;;
+            *)
+              echo "unknown rollout cmd $rcmd" >&2
+              exit 1
+              ;;
+          esac
+          ;;
+        *)
+          echo "unknown kamal-proxy cmd $kcmd" >&2
+          exit 1
+          ;;
+      esac
+      exit 0
+      ;;
+  esac
+fi
+echo "unhandled docker args: $*" >&2
+exit 1`;
+
+/**
+ * Wraps `ShellHarness` as a `RemoteExec` for `applyHostPlan` and `readCanaryStatus`, checking every
+ * shell script with `sh -n` before executing it.
+ */
+function shellRemote(h: ShellHarness, privilege: "root" | "docker" = "root"): RemoteExec {
+  const extractScript = (command: string): string => {
+    const match = /^sh -c '([\s\S]*)'$/.exec(command.trim());
+    if (match?.[1] !== undefined) return match[1].replaceAll("'\\''", "'");
+    const sudoMatch = /^sudo -n sh -c '([\s\S]*)'$/.exec(command.trim());
+    if (sudoMatch?.[1] !== undefined) return sudoMatch[1].replaceAll("'\\''", "'");
+    return command;
+  };
+  return {
+    host: "127.0.0.1",
+    async run(command, options) {
+      if (command.includes("# opscrew-host: privilege")) {
+        return {
+          stdout: `${privilege}\n`,
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      let script = extractScript(command);
+      const deployWrap =
+        /(?:runuser -u deploy -- sh -c|su -s \/bin\/sh deploy -c) '([\s\S]*)'/.exec(script.trim());
+      if (deployWrap?.[1] !== undefined) {
+        script = deployWrap[1].replaceAll("'\\''", "'");
+      }
+      const syntax = spawnSync("sh", ["-n"], { input: `${script}\n`, encoding: "utf8" });
+      if (syntax.status !== 0) {
+        return { stdout: "", stderr: `sh -n failed: ${syntax.stderr}`, exitCode: 2 };
+      }
+      const res = h.run(script, options?.input);
+      return { stdout: res.stdout, stderr: res.stderr, exitCode: res.status ?? 1 };
+    },
+  };
+}
+
+describe("canary rollout host plans & JSON parsing (058)", () => {
+  it("supports only set, promote, and abort host actions (start runs via the deploy workflow)", () => {
+    expect(CANARY_ACTIONS).toEqual(["set", "promote", "abort"]);
+    expect(
+      CanaryRolloutParamsSchema.safeParse({
+        app: "shop",
+        server: "app",
+        action: "start",
+        percent: 10,
+      }).success,
+    ).toBe(false);
+    expect(
+      CanaryRolloutParamsSchema.safeParse({
+        app: "shop",
+        server: "app",
+        action: "set",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("binds server name into params so each copy server gets a distinct plan hash, with purpose canary", () => {
+    const onApp = planCanaryRollout({
+      app: "shop",
+      server: "app",
+      action: "set",
+      percent: 25,
+      port: 3000,
+    });
+    const onCopy = planCanaryRollout({
+      app: "shop",
+      server: "web-2",
+      action: "set",
+      percent: 25,
+      port: 3000,
+    });
+    expect(onApp.purpose).toBe("canary");
+    expect(onCopy.purpose).toBe("canary");
+    expect(onApp.steps[0]?.params.server).toBe("app");
+    expect(onCopy.steps[0]?.params.server).toBe("web-2");
+    expect(hostPlanHash(onApp)).not.toBe(hostPlanHash(onCopy));
+  });
+
+  it("uses app-proxy kamal-proxy, requires no secrets, and uses a waiting flock (-w) on abort", () => {
+    for (const action of CANARY_ACTIONS) {
+      const plan = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action,
+        ...(action === "set" ? { percent: 50 } : {}),
+        ...(action === "promote" ? { image: DIGEST_A } : {}),
+      });
+      const step = plan.steps[0];
+      expect(step).toBeDefined();
+      if (!step) continue;
+      const scripts = canaryRolloutStepScripts(step);
+      expect(scripts.secrets).toBeUndefined();
+      for (const body of [scripts.check, scripts.apply, scripts.verify]) {
+        expect(body).toContain("docker compose exec -T app-proxy kamal-proxy");
+        expect(body).not.toContain("shop-kamal-proxy");
+        expect(body).not.toContain("kamal-proxy list 2>/dev/null || true");
+      }
+      if (action === "abort") {
+        expect(scripts.apply).toContain("take_abort_lock");
+        expect(scripts.apply).toContain("flock -w 60 7");
+      } else {
+        expect(scripts.apply).toContain("take_deploy_lock");
+      }
+    }
+  });
+
+  it("parses kamal-proxy list --json with zod and fails plainly on bad output", () => {
+    const parsed = parseKamalProxyList(
+      JSON.stringify({
+        shop: {
+          hosts: ["shop.example.com"],
+          path_prefixes: ["/"],
+          tls: false,
+          targets: ["shop-app-1:3000"],
+          read_targets: [],
+          state: "running",
+          rollout: {
+            enabled: true,
+            percentage: 25,
+            allowlist: [],
+            targets: ["shop-canary-1:3000"],
+            read_targets: [],
+          },
+        },
+      }),
+    );
+    expect(parsed.shop?.rollout.enabled).toBe(true);
+    expect(parsed.shop?.rollout.percentage).toBe(25);
+    expect(parsed.shop?.rollout.targets).toEqual(["shop-canary-1:3000"]);
+
+    expect(() => parseKamalProxyList("")).toThrow(OpsCrewError);
+    expect(() => parseKamalProxyList("not-json")).toThrow(OpsCrewError);
+    expect(() =>
+      parseKamalProxyList(JSON.stringify({ shop: { rollout: { enabled: "yes" } } })),
+    ).toThrow(OpsCrewError);
+  });
+});
+
+describe.skipIf(!BASH_AVAILABLE)(
+  "canary-rollout real scripts via applyHostPlan and kamal-proxy shim",
+  { timeout: 60_000 },
+  () => {
+    let h: ShellHarness;
+    const setup = (withRunningCanary = false) => {
+      h = new ShellHarness();
+      h.stub("docker", DOCKER_SHIM);
+      h.stub("flock", '#!/bin/sh\necho "flock $*" >> "$S/flock.log"\nexit 0');
+      h.write("/srv/apps/shop/compose.yaml", "name: shop\nservices: {}\n");
+      if (withRunningCanary) {
+        h.write("/state/canary_cid", "cid-canary-1");
+        h.write("/state/canary_running", "true");
+        h.write("/state/canary_image", DIGEST_A);
+        h.write("/state/canary_restarts", "0");
+        h.write("/state/rollout_target", "shop-canary-1:3000");
+        h.write("/state/rollout_enabled", "true");
+        h.write("/state/rollout_percent", "10");
+      }
+      return h;
+    };
+    afterEach(() => h?.dispose());
+
+    it("runs set -> set -> abort end-to-end and keeps host.json bounded to one canary entry per app", async () => {
+      const harness = setup(true);
+      const remote = shellRemote(harness, "root");
+
+      // 1. Read status
+      const initial = await readCanaryStatus(remote, "shop");
+      expect(initial).toEqual({
+        app: "shop",
+        canaryRunning: true,
+        canaryImage: DIGEST_A,
+        canaryRestarts: 0,
+        canaryContainer: "shop-canary-1",
+        activeTargets: ["shop-app-1:3000"],
+        rolloutEnabled: true,
+        rolloutPercentage: 10,
+        rolloutTargets: ["shop-canary-1:3000"],
+      });
+
+      // 2. First set -> 25%
+      const set25 = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action: "set",
+        percent: 25,
+        port: 3000,
+      });
+      await applyHostPlan(remote, set25, {
+        approvedHash: hostPlanHash(set25),
+        command: "opscrew canary set",
+        verifyLogin: async () => true,
+      });
+      expect((await readCanaryStatus(remote, "shop")).rolloutPercentage).toBe(25);
+
+      // 3. Second set -> 50%
+      const set50 = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action: "set",
+        percent: 50,
+        port: 3000,
+      });
+      await applyHostPlan(remote, set50, {
+        approvedHash: hostPlanHash(set50),
+        command: "opscrew canary set",
+        verifyLogin: async () => true,
+      });
+      expect((await readCanaryStatus(remote, "shop")).rolloutPercentage).toBe(50);
+
+      // 4. Abort uses waiting flock (-w 60 7) and clears rollout + canary container
+      const abortPlan = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action: "abort",
+        port: 3000,
+      });
+      const abortRes = await applyHostPlan(remote, abortPlan, {
+        approvedHash: hostPlanHash(abortPlan),
+        command: "opscrew canary abort",
+        verifyLogin: async () => true,
+      });
+      expect(abortRes.applied).toEqual(["canary-rollout"]);
+      expect(harness.read("/state/flock.log")).toContain("flock -w 60 7");
+
+      const afterAbort = await readCanaryStatus(remote, "shop");
+      expect(afterAbort.canaryRunning).toBe(false);
+      expect(afterAbort.rolloutEnabled).toBe(false);
+      expect(afterAbort.rolloutTargets).toEqual([]);
+
+      // host.json stays bounded to ONE canary entry for `shop` (replaced in place across set/set/abort)
+      const hostRecord = JSON.parse(harness.read("/etc/opscrew/host.json") ?? "{}") as {
+        changes?: Array<{ step: string; purpose: string; previous: Record<string, unknown> }>;
+      };
+      const canaryChanges = (hostRecord.changes ?? []).filter((c) => c.purpose === "canary");
+      expect(canaryChanges).toHaveLength(1);
+      expect(canaryChanges[0]).toMatchObject({
+        step: "canary-rollout",
+        purpose: "canary",
+        previous: { app: "shop", action: "abort" },
+      });
+    });
+
+    it("refuses abort when the canary container is already the active target serving live traffic", async () => {
+      const harness = setup(true);
+      harness.write("/state/active_target", "shop-canary-1:3000");
+      const remote = shellRemote(harness, "root");
+      const abortPlan = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action: "abort",
+        port: 3000,
+      });
+      await expect(
+        applyHostPlan(remote, abortPlan, {
+          approvedHash: hostPlanHash(abortPlan),
+          command: "opscrew canary abort",
+          verifyLogin: async () => true,
+        }),
+      ).rejects.toThrow(/already the active target/);
+      expect(harness.exists("/state/canary_cid")).toBe(true);
+    });
+
+    it("clears rollout and removes canary container on promote when image matches, and refuses when digest changed", async () => {
+      const harness = setup(true);
+      const remote = shellRemote(harness, "root");
+      const otherDigest = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+
+      // Promote plan binds the image digest into the SHA-256 hash.
+      const planA = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action: "promote",
+        image: DIGEST_A,
+        port: 3000,
+      });
+      const planB = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action: "promote",
+        image: otherDigest,
+        port: 3000,
+      });
+      expect(hostPlanHash(planA)).not.toBe(hostPlanHash(planB));
+      expect(planA.steps[0]?.title).toContain(DIGEST_A);
+
+      // Approving planB while DIGEST_A is running must refuse without touching the canary.
+      await expect(
+        applyHostPlan(remote, planB, {
+          approvedHash: hostPlanHash(planB),
+          command: "opscrew canary promote",
+          verifyLogin: async () => true,
+        }),
+      ).rejects.toThrow(/not the approved promote image/);
+      expect(harness.exists("/state/canary_cid")).toBe(true);
+
+      // Approving planA (matching DIGEST_A) clears rollout and keeps primary active target serving.
+      const res = await applyHostPlan(remote, planA, {
+        approvedHash: hostPlanHash(planA),
+        command: "opscrew canary promote",
+        verifyLogin: async () => true,
+      });
+      expect(res.applied).toEqual(["canary-rollout"]);
+      const after = await readCanaryStatus(remote, "shop");
+      expect(after.activeTargets).toEqual(["shop-app-1:3000"]);
+      expect(after.rolloutEnabled).toBe(false);
+      expect(after.rolloutTargets).toEqual([]);
+      expect(after.canaryRunning).toBe(false);
+    });
+
+    it("refuses canary set while a deploy holds .start.lock", async () => {
+      const harness = setup(true);
+      harness.stub("flock", "#!/bin/sh\nexit 1");
+      const remote = shellRemote(harness, "root");
+      const setPlan = planCanaryRollout({
+        app: "shop",
+        server: "app",
+        action: "set",
+        percent: 50,
+        port: 3000,
+      });
+      await expect(
+        applyHostPlan(remote, setPlan, {
+          approvedHash: hostPlanHash(setPlan),
+          command: "opscrew canary set",
+          verifyLogin: async () => true,
+        }),
+      ).rejects.toThrow(/deploy is currently running/);
+    });
+
+    it("fails plainly in readCanaryStatus when app-proxy cannot be read (no || true)", async () => {
+      const harness = setup(false);
+      harness.write("/state/proxy_down", "1");
+      const remote = shellRemote(harness, "root");
+      await expect(readCanaryStatus(remote, "shop")).rejects.toThrow(/app-proxy/);
+    });
+  },
+);

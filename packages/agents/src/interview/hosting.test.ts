@@ -13,7 +13,12 @@ import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { hostingRecordFile, readHostingRecord, updateHostingRecord } from "../hosting/record";
 import { hostKeyFingerprint } from "../shared";
-import { createTestPhaseDeps, ScriptedApprovalHandler, ScriptedRunner } from "../testing";
+import {
+  createTestPhaseDeps,
+  ScriptedApprovalHandler,
+  ScriptedRunner,
+  unsupportedKexRunner,
+} from "../testing";
 import { makeFacts } from "../testing/catalog";
 import type { HostingQuestion } from "./hosting";
 import { buildQuestions, type InterviewAnswers } from "./questions";
@@ -420,6 +425,18 @@ describe("an SFTP host", () => {
       "changed since you confirmed it",
     );
     expect(await readHostingRecord(deps.paths)).toBeDefined();
+  });
+
+  it("says this computer's SSH client can't agree a key exchange with the host, not that it can't reach it", async () => {
+    const deps = await project(SFTP_ENV, { runner: unsupportedKexRunner() });
+    const error = await runInterview(deps, {
+      answers: { ...SFTP_ANSWERS, "hosting.hostKey": FINGERPRINT },
+    }).catch((e) => e);
+    expect(error.code).toBe("COMMAND_FAILED");
+    expect(error.message).toBe(
+      "This computer's SSH client could not agree a key exchange with your SFTP host at sftp.example.net (port 2222), so OpsCrew could not read its host key.",
+    );
+    expect(error.hint).toContain("Git for Windows' OpenSSH");
   });
 
   it("refuses answers it can't use", async () => {

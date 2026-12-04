@@ -99,6 +99,7 @@
     "@opscrew/provider-contabo": "workspace:*",
     "@opscrew/provider-gcp": "workspace:*",
     "@opscrew/provider-hetzner": "workspace:*",
+    "@opscrew/provider-ionos": "workspace:*",
     "@opscrew/provider-ovhcloud": "workspace:*",
     "@opscrew/providers": "workspace:*",
     "@opscrew/runtime-claude": "workspace:*",

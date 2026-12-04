@@ -1,0 +1,674 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import {
+  type ApplyOptions,
+  type ApplyResult,
+  type CanaryStatus,
+  type HostPlan,
+  hostPlanHash,
+} from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
+import {
+  CANARY_INPUTS,
+  checkEnvironmentKey,
+  DEPLOY_PAUSED_VARIABLE,
+  ROLLBACK_INPUTS,
+} from "@opscrew/iac-templates";
+import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it } from "vitest";
+import type { DriftReport } from "../drift";
+import { gitBlobSha } from "../promote/shared";
+import {
+  createTestPhaseDeps,
+  DEPLOYED_AT,
+  FakeGitHub,
+  ScriptedApprovalHandler,
+  ScriptedRunner,
+  testPlan,
+} from "../testing";
+import { type CanaryGitHubApi, type CanaryServices, canaryStatus, runCanary } from "./canary";
+
+const REPO = "ghcr.io/acme/shop";
+const SHA = "c".repeat(64);
+const DIGEST = `${REPO}@sha256:${SHA}`;
+const WORKFLOW_CONTENT = "name: OpsCrew deploy\non: workflow_dispatch\n";
+
+let tempRoot: string | undefined;
+afterEach(async () => {
+  if (tempRoot !== undefined) {
+    await rm(tempRoot, { recursive: true, force: true });
+    tempRoot = undefined;
+  }
+});
+
+function idleStatus(app: string): CanaryStatus {
+  return {
+    app,
+    activeTargets: ["shop-app-1:3000"],
+    rolloutEnabled: false,
+    rolloutPercentage: 0,
+    rolloutTargets: [],
+    canaryContainer: null,
+    canaryRunning: false,
+    canaryImage: null,
+    canaryRestarts: 0,
+  };
+}
+
+function runningStatus(app: string, overrides: Partial<CanaryStatus> = {}): CanaryStatus {
+  return {
+    app,
+    activeTargets: ["shop-app-1:3000"],
+    rolloutEnabled: true,
+    rolloutPercentage: 25,
+    rolloutTargets: ["shop-canary-1:3000"],
+    canaryContainer: "shop-canary-1",
+    canaryRunning: true,
+    canaryImage: DIGEST,
+    canaryRestarts: 0,
+    ...overrides,
+  };
+}
+
+/** Real `FakeGitHub` subclass covering all `CanaryGitHubApi` methods and capturing workflow inputs. */
+class FakeCanaryGitHub extends FakeGitHub implements CanaryGitHubApi {
+  readonly workflowFiles = new Map<string, string>();
+  readonly dispatchedCalls: Array<{
+    workflowFile: string;
+    ref: string;
+    inputs: Record<string, string> | undefined;
+  }> = [];
+  nextRunId = 100;
+
+  async fileSha(_owner: string, _repo: string, path: string, _ref: string) {
+    const content = this.workflowFiles.get(path);
+    return content === undefined ? undefined : gitBlobSha(content);
+  }
+
+  override async dispatchWorkflow(
+    _owner: string,
+    _repo: string,
+    workflowFile: string,
+    ref: string,
+    inputs?: Record<string, string>,
+    onAccepted?: () => Promise<void>,
+  ) {
+    const runId = this.nextRunId++;
+    this.dispatches.push({ workflowFile, ref });
+    this.dispatchedCalls.push({ workflowFile, ref, inputs });
+    await onAccepted?.();
+    return { runId, url: `https://github.com/acme/shop/actions/runs/${runId}` };
+  }
+
+  async waitForWorkflowRun(_owner: string, _repo: string, options: { runId: number }) {
+    return {
+      id: options.runId,
+      status: "completed" as const,
+      conclusion: "success" as const,
+      htmlUrl: `https://github.com/acme/shop/actions/runs/${options.runId}`,
+      createdAt: "2026-12-03T18:00:00Z",
+      headSha: "a".repeat(40),
+    };
+  }
+
+  async taggedDigest() {
+    return undefined;
+  }
+  async imageFacts() {
+    return undefined;
+  }
+  async workflowRun() {
+    return undefined;
+  }
+  async getWorkflowRun(_owner: string, _repo: string, runId: number) {
+    return this.waitForWorkflowRun("acme", "shop", { runId });
+  }
+  async pagesRuns() {
+    return [];
+  }
+  async runAttemptJobs() {
+    return [];
+  }
+  async rerunWorkflowRun() {}
+  async runArtifacts() {
+    return [];
+  }
+  async listCheckRuns() {
+    return [];
+  }
+}
+
+const cleanDrift = async (): Promise<DriftReport> => ({
+  drift: [],
+  pending: [],
+  files: { created: [], changed: [] },
+  foreignDnsRecords: [],
+  clean: true,
+  checkedAt: "2026-12-03T18:00:00Z",
+  provider: "hetzner",
+});
+
+function gitOriginRunner(): ScriptedRunner {
+  return new ScriptedRunner((cmd, args) => {
+    if (cmd === "git" && args.includes("get-url")) {
+      return { exitCode: 0, stdout: "https://github.com/acme/shop.git\n", stderr: "" };
+    }
+    return { exitCode: 1, stdout: "", stderr: `unexpected: ${cmd} ${args.join(" ")}` };
+  });
+}
+
+async function writeWorkflow(root: string, plan: DeployPlan, github: FakeCanaryGitHub) {
+  const abs = join(root, plan.cicd.workflowPath);
+  await mkdir(dirname(abs), { recursive: true });
+  await writeFile(abs, WORKFLOW_CONTENT, "utf8");
+  github.workflowFiles.set(plan.cicd.workflowPath, WORKFLOW_CONTENT);
+}
+
+describe("058 runCanary & canaryStatus (Wave A)", () => {
+  it("refuses unsupported targets (portainer, localhost, serverless, previews) and unprovisioned plans", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+
+    // 1. Unprovisioned server plan
+    await writeArtifact("plan", deps.paths.files.plan, base);
+    await expect(
+      runCanary(deps, {
+        action: "start",
+        percent: 10,
+        image: DIGEST,
+        services: { expectedImageRepo: REPO, github: null },
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    await expect(canaryStatus(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    // 2. Portainer target
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...base,
+      target: {
+        provider: "portainer",
+        mode: "portainer-stack",
+        environmentId: 1,
+        redeploy: "updater",
+        web: { mode: "proxy", port: 8080 },
+        arch: "amd64",
+      },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+    await expect(canaryStatus(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    // 3. Localhost target
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...base,
+      target: {
+        provider: "localhost",
+        mode: "local-compose",
+        arch: "amd64",
+        ports: { https: 8443, http: 8080 },
+        image: "local-build",
+        edge: "caddy",
+      },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+    await expect(canaryStatus(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    // 4. Serverless target (cloudflare-workers)
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...base,
+      target: {
+        provider: "cloudflare-workers",
+        mode: "workers-assets",
+        worker: "shop",
+        render: "static",
+        notFound: "404-page",
+        workersDev: true,
+        previewUrls: false,
+        site: { tool: "none", outputDir: "dist" },
+      },
+      dns: { ...base.dns, provider: "cloudflare", domain: "shop.example.com", proxied: true },
+      services: [],
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+    await expect(canaryStatus(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    // 5. Preview environment
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...base,
+      app: { ...base.app, name: `${base.app.name}-previews` },
+      dns: { ...base.dns, provider: "cloudflare", zone: "example.com", proxied: true },
+      security: { ...base.security, httpAllowedFrom: "edge" },
+      environment: {
+        name: "previews",
+        deploySource: { from: "main" },
+        runner: "github",
+        previews: { domain: "preview.example.com", cap: 3, lifetimeDays: 7 },
+      },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+    await expect(canaryStatus(deps)).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+  });
+
+  it("refuses canary start when scaling.canary.enabled is not true and says to run opscrew provision", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      runner: gitOriginRunner(),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...base,
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+
+    await expect(
+      runCanary(deps, {
+        action: "start",
+        percent: 10,
+        image: DIGEST,
+        services: { github: new FakeCanaryGitHub(), drift: cleanDrift },
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      hint: expect.stringContaining("opscrew provision"),
+    });
+  });
+
+  it("refuses foreign registry images on start because the canary container gets app.env", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      runner: gitOriginRunner(),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...base,
+      scaling: { canary: { enabled: true } },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+
+    const github = new FakeCanaryGitHub();
+    await expect(
+      runCanary(deps, {
+        action: "start",
+        percent: 10,
+        image: `ghcr.io/evil/other@sha256:${SHA}`,
+        services: { github, drift: cleanDrift },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    await expect(
+      runCanary(deps, {
+        action: "start",
+        percent: 10,
+        image: `docker.io/acme/shop@sha256:${SHA}`,
+        services: { github, drift: cleanDrift },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+
+  it("refuses start, set, and promote while a deploy workflow is running, but NEVER blocks abort", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      runner: gitOriginRunner(),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    const plan = {
+      ...base,
+      scaling: { canary: { enabled: true } },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    };
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+
+    const github = new FakeCanaryGitHub();
+    await writeWorkflow(deps.paths.root, plan, github);
+    github.workflowRuns = [
+      {
+        id: 42,
+        status: "in_progress",
+        conclusion: null,
+        htmlUrl: "https://github.com/acme/shop/actions/runs/42",
+        createdAt: "2026-12-03T18:00:00Z",
+        headSha: "a".repeat(40),
+      },
+    ];
+
+    const applied: HostPlan[] = [];
+    const services: CanaryServices = {
+      github,
+      drift: cleanDrift,
+      remote: async (server: string): Promise<RemoteExec> => ({
+        host: server,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+      apply: async (_r: RemoteExec, hp: HostPlan): Promise<ApplyResult> => {
+        applied.push(hp);
+        return { applied: ["canary-rollout"], skipped: [] };
+      },
+      readStatus: async () => runningStatus(base.app.name),
+    };
+
+    await expect(
+      runCanary(deps, { action: "start", percent: 10, image: DIGEST, services }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    await expect(runCanary(deps, { action: "set", percent: 50, services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+    });
+    await expect(runCanary(deps, { action: "promote", services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+    });
+    expect(applied).toHaveLength(0);
+    expect(github.dispatchedCalls).toHaveLength(0);
+
+    // Abort MUST succeed even while the deploy workflow is in progress.
+    const aborted = await runCanary(deps, { action: "abort", services });
+    expect(aborted.applied).toBe(true);
+    expect(applied).toHaveLength(1);
+    expect(applied[0]?.steps[0]?.params).toMatchObject({ action: "abort", server: "app" });
+  });
+
+  it("refuses canary start and canary promote while deploys are paused (OPSCREW_DEPLOY_PAUSED)", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+      runner: gitOriginRunner(),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    const plan = {
+      ...base,
+      scaling: { canary: { enabled: true } },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    };
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+
+    const github = new FakeCanaryGitHub();
+    await writeWorkflow(deps.paths.root, plan, github);
+    github.variables.set(
+      DEPLOY_PAUSED_VARIABLE,
+      JSON.stringify({
+        [checkEnvironmentKey(plan)]: {
+          reason: "rollback",
+          since: "2026-12-04T00:00:00.000Z",
+          image: `sha256:${SHA}`,
+          commit: "a".repeat(40),
+        },
+      }),
+    );
+
+    const applied: HostPlan[] = [];
+    let currentCanary = idleStatus(base.app.name);
+    const services: CanaryServices = {
+      github,
+      drift: cleanDrift,
+      remote: async (server: string): Promise<RemoteExec> => ({
+        host: server,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+      apply: async (_r: RemoteExec, hp: HostPlan): Promise<ApplyResult> => {
+        applied.push(hp);
+        return { applied: ["canary-rollout"], skipped: [] };
+      },
+      readStatus: async () => currentCanary,
+    };
+
+    await expect(
+      runCanary(deps, { action: "start", percent: 10, image: DIGEST, services }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("paused"),
+    });
+
+    currentCanary = runningStatus(base.app.name);
+    await expect(runCanary(deps, { action: "promote", services })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("paused"),
+    });
+
+    expect(applied).toHaveLength(0);
+    expect(github.dispatchedCalls).toHaveLength(0);
+  });
+
+  it("dispatches real deploy workflow via FakeGitHub for start (mode=canary) and promote, and host plans for set/abort", async () => {
+    let allow = false;
+    const handler = new ScriptedApprovalHandler(() => allow);
+    const deps = await createTestPhaseDeps({
+      approvalHandler: handler,
+      runner: gitOriginRunner(),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    const plan = {
+      ...base,
+      scaling: { canary: { enabled: true } },
+      app: { ...base.app, releaseCommand: "pnpm db:migrate" },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    };
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+
+    const github = new FakeCanaryGitHub();
+    await writeWorkflow(deps.paths.root, plan, github);
+
+    const applied: Array<{ server: string; plan: HostPlan }> = [];
+    let currentCanary = idleStatus(base.app.name);
+    const services: CanaryServices = {
+      github,
+      drift: cleanDrift,
+      remote: async (server: string): Promise<RemoteExec> => ({
+        host: server,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+      apply: async (remote: RemoteExec, hp: HostPlan, opts: ApplyOptions): Promise<ApplyResult> => {
+        if (opts.approvedHash !== hostPlanHash(hp)) throw new Error("hash mismatch");
+        applied.push({ server: remote.host, plan: hp });
+        return { applied: ["canary-rollout"], skipped: [] };
+      },
+      readStatus: async () => currentCanary,
+    };
+
+    // 1. Denied start dispatches nothing and runs no host plan.
+    await expect(
+      runCanary(deps, { action: "start", percent: 10, image: DIGEST, services }),
+    ).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(github.dispatchedCalls).toEqual([]);
+    expect(applied).toEqual([]);
+
+    // 2. Approved start dispatches the real workflow with mode=canary, canary_percent=10, and digest.
+    allow = true;
+    const started = await runCanary(deps, {
+      action: "start",
+      percent: 10,
+      image: DIGEST,
+      services,
+    });
+    expect(started.applied).toBe(true);
+    expect(started.hostPlanHashes).toHaveLength(1);
+    expect(started.deployRunUrl).toBe("https://github.com/acme/shop/actions/runs/100");
+    expect(started.deployStatus).toBe("deployed");
+    expect(applied).toEqual([]);
+    expect(github.dispatchedCalls).toEqual([
+      {
+        workflowFile: "opscrew-deploy.yml",
+        ref: "main",
+        inputs: {
+          [ROLLBACK_INPUTS.digest]: `sha256:${SHA}`,
+          [CANARY_INPUTS.mode]: "canary",
+          [CANARY_INPUTS.percent]: "10",
+        },
+      },
+    ]);
+
+    // 2b. Once a canary is active, starting another is refused up front before touching GitHub.
+    currentCanary = runningStatus(base.app.name);
+    await expect(
+      runCanary(deps, { action: "start", percent: 25, image: DIGEST, services }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(github.dispatchedCalls).toHaveLength(1);
+
+    // 3. set applies a hash-approved host plan (no workflow dispatch).
+    const updated = await runCanary(deps, { action: "set", percent: 50, services });
+    expect(updated.applied).toBe(true);
+    expect(applied[0]?.plan.purpose).toBe("canary");
+    expect(applied[0]?.plan.steps[0]?.params).toMatchObject({
+      action: "set",
+      server: "app",
+      percent: 50,
+      runAs: "login",
+    });
+
+    // 4. promote binds the canary digest into the host plan hash AND dispatches the deploy workflow.
+    const promoted = await runCanary(deps, { action: "promote", services });
+    expect(promoted.applied).toBe(true);
+    expect(promoted.promotedDigest).toBe(`sha256:${SHA}`);
+    expect(promoted.deployRunUrl).toBe("https://github.com/acme/shop/actions/runs/101");
+    expect(promoted.deployStatus).toBe("deployed");
+    expect(applied[1]?.plan.steps[0]?.params).toMatchObject({
+      action: "promote",
+      server: "app",
+      image: DIGEST,
+    });
+    expect(github.dispatchedCalls[1]).toEqual({
+      workflowFile: "opscrew-deploy.yml",
+      ref: "main",
+      inputs: { [ROLLBACK_INPUTS.digest]: `sha256:${SHA}` },
+    });
+
+    // 5. abort applies a hash-approved host plan.
+    const aborted = await runCanary(deps, { action: "abort", services });
+    expect(aborted.applied).toBe(true);
+    expect(applied[2]?.plan.steps[0]?.params).toMatchObject({ action: "abort", server: "app" });
+
+    // 6. Read-only status makes zero approvals.
+    const beforeReqs = handler.requests.length;
+    const status = await canaryStatus(deps, services);
+    expect(handler.requests.length).toBe(beforeReqs);
+    expect(status[0]).toMatchObject({
+      server: "app",
+      status: { canaryRunning: true, canaryImage: DIGEST, rolloutPercentage: 25 },
+    });
+  });
+
+  it("refuses promote when no canary is running or when canary is already the active target", async () => {
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...base,
+      scaling: { canary: { enabled: true } },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+
+    const remote = async (server: string): Promise<RemoteExec> => ({
+      host: server,
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    });
+
+    await expect(
+      runCanary(deps, {
+        action: "promote",
+        services: {
+          expectedImageRepo: REPO,
+          github: null,
+          remote,
+          readStatus: async () =>
+            runningStatus(base.app.name, { canaryRunning: false, canaryImage: null }),
+        },
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+
+    await expect(
+      runCanary(deps, {
+        action: "promote",
+        services: {
+          expectedImageRepo: REPO,
+          github: null,
+          remote,
+          readStatus: async () =>
+            runningStatus(base.app.name, {
+              activeTargets: ["shop-canary-1:3000"],
+              canaryContainer: "shop-canary-1",
+            }),
+        },
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+  });
+
+  it("gives each copy server a distinct plan hash on set and persists server 1's approval when server 2 fails", async () => {
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({ approvalHandler: handler });
+    tempRoot = deps.paths.root;
+    const base = testPlan();
+    const key = () => randomBytes(32).toString("base64");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...base,
+      scaling: { canary: { enabled: true } },
+      app: { ...base.app, servers: ["web2"] },
+      servers: [
+        {
+          name: "web2",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "fsn1",
+            serverType: "cx22",
+            backups: false,
+          },
+        },
+      ],
+      network: {
+        range: "10.200.4.0/24",
+        members: [
+          { name: "app", address: "10.200.4.1", port: 51820, publicKey: key() },
+          { name: "web2", address: "10.200.4.2", port: 51820, publicKey: key() },
+        ],
+        devices: [],
+        grants: [],
+        publicSsh: true,
+      },
+      deployment: { ...base.deployment, lastApplyAt: DEPLOYED_AT },
+    });
+
+    const seenPlans: HostPlan[] = [];
+    const services: CanaryServices = {
+      expectedImageRepo: REPO,
+      github: null,
+      remote: async (server: string): Promise<RemoteExec> => ({
+        host: server,
+        run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      }),
+      apply: async (remote: RemoteExec, hp: HostPlan): Promise<ApplyResult> => {
+        seenPlans.push(hp);
+        if (remote.host === "web2") {
+          throw new Error("simulated ssh failure on web2");
+        }
+        return { applied: ["canary-rollout"], skipped: [] };
+      },
+    };
+
+    await expect(runCanary(deps, { action: "set", percent: 25, services })).rejects.toThrow(
+      "simulated ssh failure on web2",
+    );
+
+    expect(seenPlans).toHaveLength(2);
+    const [firstPlan, secondPlan] = seenPlans;
+    expect(firstPlan?.steps[0]?.params).toMatchObject({
+      server: "app",
+      action: "set",
+      percent: 25,
+    });
+    expect(secondPlan?.steps[0]?.params).toMatchObject({
+      server: "web2",
+      action: "set",
+      percent: 25,
+    });
+    if (!firstPlan || !secondPlan) throw new Error("expected two host plans");
+    expect(hostPlanHash(firstPlan)).not.toBe(hostPlanHash(secondPlan));
+
+    const saved = await readArtifact("plan", deps.paths.files.plan);
+    expect(saved.approvals.some((a) => a.planHash === hostPlanHash(firstPlan))).toBe(true);
+  });
+});

@@ -492,4 +492,38 @@ describe.skipIf(reason !== undefined)("the OpenLiteSpeed edge (OPSCREW_DOCKER_TE
     expect(curl(https("blog.example.com")).stdout).toMatch(/^HTTP\/2 200/);
     expect(docker(["exec", id, "sh", OPENLITESPEED_INPUT.reload]).status).toBe(0);
   }, 300_000);
+
+  it("sets a host-only kamal-rollout cookie without errors only when rolloutCookie is enabled (058)", () => {
+    const reload = () => docker(["exec", id, "sh", "-c", OPENLITESPEED_RELOAD]);
+    // By default (rolloutCookie unset), cookieless responses emit no Set-Cookie.
+    expect(curl(https("blog.example.com")).stdout.toLowerCase()).not.toContain("\nset-cookie:");
+
+    const vhconf = join(work, "sites/blog.vhconf");
+    const baseline = (openlitespeedSite(BLOG)["blog.vhconf"] ?? []).join("\n");
+    const withCanary = (
+      openlitespeedSite({ ...BLOG, rolloutCookie: true })["blog.vhconf"] ?? []
+    ).join("\n");
+    writeFileSync(vhconf, withCanary);
+    try {
+      const reloaded = reload();
+      expect(reloaded.status, reloaded.stderr).toBe(0);
+      expect(reloaded.stderr).not.toContain("unknown server variable");
+
+      const fresh = curl(https("blog.example.com")).stdout.toLowerCase();
+      expect(fresh).toMatch(/^http\/2 200/);
+      expect(fresh).toMatch(
+        /\nset-cookie: kamal-rollout=\d+-\d+;httponly;samesite=lax;secure; path=\/\r?\n/,
+      );
+      expect(fresh).not.toContain("domain=");
+
+      const returning = curl(
+        https("blog.example.com", "-H 'Cookie: kamal-rollout=existing-bucket'"),
+      ).stdout.toLowerCase();
+      expect(returning).toMatch(/^http\/2 200/);
+      expect(returning).not.toContain("\nset-cookie:");
+    } finally {
+      writeFileSync(vhconf, baseline);
+      expect(reload().status).toBe(0);
+    }
+  }, 180_000);
 });

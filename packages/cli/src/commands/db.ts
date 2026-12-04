@@ -1,4 +1,10 @@
-import { promoteReplica, type ReplicaCommandOptions, rebuildReplica } from "@opscrew/agents";
+import {
+  promoteReplica,
+  type ReplicaCommandOptions,
+  type RetirePostgresSourceOptions,
+  rebuildReplica,
+  retirePostgresSource,
+} from "@opscrew/agents";
 import type { ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
 import { isPlanHash, OpsCrewError } from "@opscrew/core";
 import type { Command } from "commander";
@@ -18,26 +24,35 @@ interface ReplicaFlags extends AppEnvFlags {
   confirmOff?: string;
 }
 
-/** One of the two commands: its words after `opscrew`, its hash's name and its typed approval. */
-interface ReplicaCommand {
+interface DbCommand {
   command: string;
   hash: string;
   what: string;
-  run: typeof promoteReplica;
+  run: (
+    deps: ReturnType<typeof createPhaseDeps>,
+    options: ReplicaCommandOptions & RetirePostgresSourceOptions,
+  ) => Promise<unknown>;
 }
 
-const PROMOTE: ReplicaCommand = {
+const PROMOTE: DbCommand = {
   command: "opscrew db promote",
   hash: "promotion",
   what: "promoting the standby",
   run: promoteReplica,
 };
 
-const REBUILD: ReplicaCommand = {
+const REBUILD: DbCommand = {
   command: "opscrew db replica rebuild",
   hash: "rebuild",
   what: "copying the standby again",
   run: rebuildReplica,
+};
+
+const RETIRE_SOURCE: DbCommand = {
+  command: "opscrew db retire-source",
+  hash: "source retirement",
+  what: "retiring retained PostgreSQL rebuild artifacts",
+  run: retirePostgresSource,
 };
 
 /** `text` with each `--confirm <name>` it names as `--confirm-off <name>`. */
@@ -57,7 +72,7 @@ const typedRequest = (request: ApprovalRequest) =>
  */
 function replicaApprovals(
   ctx: CliContext,
-  spec: ReplicaCommand,
+  spec: DbCommand,
   flags: {
     confirm: string | undefined;
     confirmOff: string | undefined;
@@ -102,11 +117,7 @@ function replicaApprovals(
  * Refuses flags that don't go together, before any work (exit code 2), and returns the trimmed
  * `--approve` hash.
  */
-function checkFlags(
-  spec: ReplicaCommand,
-  flags: ReplicaFlags,
-  command: string,
-): string | undefined {
+function checkFlags(spec: DbCommand, flags: ReplicaFlags, command: string): string | undefined {
   const approve = flags.approve?.trim();
   if (approve !== undefined && !isPlanHash(approve)) {
     throw new OpsCrewError(
@@ -122,7 +133,7 @@ function checkFlags(
 /** Runs `spec` for the database `raw` (the only one with a replica when not given) with `flags`. */
 async function runReplicaCommand(
   ctx: CliContext,
-  spec: ReplicaCommand,
+  spec: DbCommand,
   raw: string | undefined,
   flags: ReplicaFlags,
 ): Promise<void> {
@@ -151,7 +162,7 @@ async function runReplicaCommand(
 
 /** The command's line in `opscrew --help`, and the first line of its own help. */
 const SUMMARY =
-  "Switch the app to its PostgreSQL standby (db promote) or copy the standby again from the primary (db replica rebuild)";
+  "PostgreSQL operations: promote a standby (db promote), rebuild it (db replica rebuild), or retire rebuild archives (db retire-source)";
 
 /** `--plan-only`, `--approve <hash>` and `--confirm <server>`, which both commands take. */
 function addApprovalOptions(command: Command, hash: string): Command {
@@ -193,8 +204,8 @@ export function register(program: Command, ctx: CliContext): void {
       [
         SUMMARY,
         "",
-        "Both are plans you approve by their hash, typing the standby's server name as",
-        "opscrew/plan.yaml names it; in a script, --confirm <server> with --approve <hash>.",
+        "Each is a plan you approve by its hash, typing the target name as",
+        "opscrew/plan.yaml names it; in a script, --confirm <name> with --approve <hash>.",
       ].join("\n"),
     );
 
@@ -247,5 +258,41 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .action((raw: string | undefined, flags: ReplicaFlags) =>
       runReplicaCommand(ctx, REBUILD, raw, flags),
+    );
+
+  addEnvOption(
+    db
+      .command("retire-source")
+      .summary("Remove retained pre-cutover PostgreSQL rebuild folders and archives")
+      .description(
+        "Remove retained pre-cutover PostgreSQL rebuild folders and archives after a pgvector generation cutover has been verified live. Refuses if the new generation is not verified live or a rebuild checkpoint or deploy pause is still open.",
+      )
+      .argument(
+        "[db]",
+        "The database, as opscrew/plan.yaml names it (needed only when several have a migrated generation)",
+      )
+      .option(
+        "--plan-only",
+        "Show the folders and archives to remove, their sizes, the source retirement hash and the database name to type, changing nothing",
+      )
+      .option(
+        "--approve <hash>",
+        "In a script: run exactly the plan with this source retirement hash, which an earlier run showed",
+      )
+      .option(
+        "--confirm <db>",
+        "In a script, with --approve: the database name as opscrew/plan.yaml names it, typed to approve permanent removal",
+      ),
+  )
+    .addHelpText(
+      "after",
+      [
+        "",
+        "  opscrew db retire-source --plan-only                        the plan, sizes and hash",
+        "  opscrew db retire-source --approve <hash> --confirm db      retire in a script",
+      ].join("\n"),
+    )
+    .action((raw: string | undefined, flags: ReplicaFlags) =>
+      runReplicaCommand(ctx, RETIRE_SOURCE, raw, flags),
     );
 }

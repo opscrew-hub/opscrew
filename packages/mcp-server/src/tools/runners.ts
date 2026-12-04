@@ -107,8 +107,8 @@ export function registerRunnerHostTools(
       inputSchema: z.object({ ...projectDirInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    ({ projectDir }) =>
-      runTool(deps, "opscrew_runner_host_list", projectDir, async (call) => {
+    ({ projectDir }, ctx) =>
+      runTool(deps, ctx, "opscrew_runner_host_list", projectDir, async (call) => {
         const machines = (await listRunnerHosts(await call.phaseDeps())).map(
           ({ harden, ...machine }) => ({
             ...machine,
@@ -162,7 +162,7 @@ export function registerRunnerHostTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, name, user, host, port, keyFile, harden, sshFrom }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_runner_host_add", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_runner_host_add", projectDir, async (call) => {
         requireDialogs(ctx, addCommand(name));
         const dialogs = dialogHandler(deps, ctx);
         const phase = await call.phaseDeps({ approvalHandler: dialogs });
@@ -220,7 +220,7 @@ export function registerRunnerHostTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, name, harden, noHarden, sshFrom }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_runner_host_set", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_runner_host_set", projectDir, async (call) => {
         const terminal = `npx opscrew runner host set ${name} --harden ssh|firewall`;
         if (harden === undefined && noHarden === undefined) {
           throw new OpsCrewError("INVALID_INPUT", "Name what to change: harden or noHarden.", {
@@ -277,7 +277,7 @@ export function registerRunnerHostTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, name }, ctx: CallExtra) =>
-      runTool(deps, "opscrew_runner_host_remove", projectDir, async (call) => {
+      runTool(deps, ctx, "opscrew_runner_host_remove", projectDir, async (call) => {
         const terminal = `npx opscrew runner host remove ${name}`;
         requireDialogs(ctx, terminal);
         const dialogs = dialogHandler(deps, ctx);

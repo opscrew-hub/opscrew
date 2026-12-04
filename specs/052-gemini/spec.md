@@ -62,6 +62,10 @@ and cost ledger as the other runtimes.
 
 ### User Story 3 - OpsCrew in Gemini CLI (Priority: P2)
 
+**Dropped on 2026-12-03, before any release:** Google retired Gemini CLI for consumers on 2026-06-18 in favour of Antigravity CLI (Google Developers Blog, 2026-05-19, "An important update: Transitioning Gemini CLI to Antigravity CLI"); it keeps serving only paid API keys and Gemini Code Assist Standard/Enterprise licences. The extension, its checks, its
+release step and its guide page were removed; Antigravity CLI users get OpsCrew's Antigravity plugin
+(feature 051). Scenarios 1 and 2 no longer apply.
+
 **Acceptance Scenarios**:
 
 1. **Given** a release, **When** the user runs
@@ -79,7 +83,8 @@ and cost ledger as the other runtimes.
 1. `docs/guide/ai-models.md` covers Gemini (API key and Vertex) and OpenAI-compatible servers
    (Ollama, vLLM, LM Studio, llama.cpp), the order of choice, `OPSCREW_RUNTIME`, and how cost is
    shown for local models.
-2. `docs/guide/gemini-cli.md` covers installing the extension (and Antigravity as far as it goes).
+2. ~~`docs/guide/gemini-cli.md` covers installing the extension (and Antigravity as far as it goes).~~
+   Dropped on 2026-12-03 with the extension (User Story 3).
 
 ## Functional Requirements
 
@@ -95,6 +100,7 @@ and cost ledger as the other runtimes.
 - **FR-004**: `packages/cli/src/deps.ts` selects among the four runtimes as US1.3 says; Gemini and
   compatible-server variables are kept out of child processes (`sanitizeAgentEnv`); `opscrew init`
   recognises them.
-- **FR-005**: A Gemini CLI extension built from `plugin/` into a release archive, attached to the
-  GitHub release, version-checked with the other plugins.
+- **FR-005**: ~~A Gemini CLI extension built from `plugin/` into a release archive, attached to the
+  GitHub release, version-checked with the other plugins.~~ Dropped on 2026-12-03: Google retired
+  Gemini CLI for consumers in favour of Antigravity CLI (User Story 3).
 - **FR-006**: The guide pages of US4.

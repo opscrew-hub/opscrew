@@ -298,12 +298,14 @@ export interface PostgresRebuild {
   cancellationStaged?: boolean;
   cutover?: boolean;
   activated?: boolean;
+  /** True after approved in-place trusted extension enablement completed and verified. */
+  extensionsEnabled?: boolean;
   /** Public operation summary: no identities or paths, only a safe aggregate duration. */
   summary: PostgresRebuildSummary;
 }
 
 export interface PostgresRebuildSummary {
-  phase: "rehearsal" | "staging" | "cutover" | "recovery" | "cancellation";
+  phase: "rehearsal" | "staging" | "cutover" | "recovery" | "cancellation" | "enable";
   text: string;
   minutes?: number;
 }

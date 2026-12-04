@@ -9,6 +9,7 @@ import {
   OpsCrewError,
   plural,
   readTextIfExists,
+  writeFileAtomic,
 } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import { gitPlatformByCicdProvider } from "@opscrew/git-platforms";
@@ -17,13 +18,14 @@ import {
   appServerVariables,
   type CloudInitInputs,
   checkEnvironmentKey,
+  DEPLOY_SECRETS,
   edgeMemoryMb,
   edgeProxy,
-  gitlabEnvironmentName,
   homeMode,
   KAMAL_PROXY_MEMORY_MB,
   previewRecipeDir,
   renderBackups,
+  renderBitbucketPipeline,
   renderCloudInit,
   renderStorage,
   rootMainFile,
@@ -191,6 +193,7 @@ import {
 } from "./edge-origin-token";
 import { syncOriginMtls } from "./fastly-origin-mtls";
 import {
+  platformEnvironmentName,
   publishPlatformDeployment,
   registryLoginSecrets,
   setPlatformDeploySecrets,
@@ -199,6 +202,7 @@ import {
 import { requireNoMoveInProgress, warnInTempFolder } from "./guard";
 import { type LeavingHome, switchAccessMode } from "./home-switch";
 import { managedCloudflareZone } from "./managed-dns";
+import { MANAGED_PLAN_SUFFIXES } from "./managed-plan";
 import { monitoringHostPlans } from "./monitoring";
 import { markMeshNodesFiltered } from "./network";
 import { checkOffsiteWriteOnServers } from "./offsite-check";
@@ -510,6 +514,10 @@ async function savedInfrastructureHashes(
     const savedPlan = await findSavedPlan(deps.paths.files.plansDir, hash);
     // A credential rotation's saved plan is only ever applied by that rotation.
     if (savedPlan?.planFile.endsWith(ROTATION_PLAN_SUFFIX)) continue;
+    // A managed cloud's saved plan (AWS, Azure, Google Cloud) is only ever applied in that cloud's
+    // root, never in a server's or a serverless target's.
+    if (Object.values(MANAGED_PLAN_SUFFIXES).some((suffix) => savedPlan?.planFile.endsWith(suffix)))
+      continue;
     if (savedPlan !== undefined) saved.set(hash, savedPlan);
     // A host plan's (a server's or a runner machine's) or the local plan's hash is granted by the
     // approval handler: it never names the infrastructure plan.
@@ -1950,7 +1958,7 @@ async function provisionFlow(
           await setPlatformDeploySecrets(deps, gitPlatform, plan, {
             secrets: previewSecrets,
             variableNames: build,
-            environment: gitlabEnvironmentName(plan),
+            environment: platformEnvironmentName(plan),
             branch: plan.cicd.branch,
             phase,
             about,
@@ -2022,10 +2030,20 @@ async function provisionFlow(
         ...(serverReach.length > 0 ? { servers: serverReach } : {}),
       });
       if (gitPlatform !== undefined) {
+        // On Bitbucket Cloud, host and known_hosts are pinned directly into bitbucket-pipelines.yml
+        // so a run-time variable can never redirect deploys; omit OPSCREW_HOST/OPSCREW_KNOWN_HOSTS.
+        const platformSecrets =
+          plan.cicd.provider === "bitbucket-pipelines"
+            ? Object.fromEntries(
+                Object.entries({ ...secretValues, ...registryLogin }).filter(
+                  ([k]) => k !== DEPLOY_SECRETS.host && k !== DEPLOY_SECRETS.knownHosts,
+                ),
+              )
+            : { ...secretValues, ...registryLogin };
         await setPlatformDeploySecrets(deps, gitPlatform, plan, {
-          secrets: { ...secretValues, ...registryLogin },
+          secrets: platformSecrets,
           variableNames: environment.names,
-          environment: gitlabEnvironmentName(plan),
+          environment: platformEnvironmentName(plan),
           branch: plan.cicd.branch,
           protected: true,
           phase,
@@ -2087,6 +2105,16 @@ async function provisionFlow(
 
   // Where each service runs, once verify saw a deploy succeed and no move is under way.
   plan = withPlacement(plan);
+
+  // Pin the server's non-secret host and SSH known_hosts directly into bitbucket-pipelines.yml
+  // before committing so no run-time pipeline variable can redirect a Bitbucket Cloud deploy.
+  if (plan.cicd.provider === "bitbucket-pipelines") {
+    const pinnedWorkflow = renderBitbucketPipeline(plan, {
+      ...ctx,
+      pinnedTarget: { host: secretsTarget.host, knownHosts: secretsTarget.knownHosts },
+    });
+    await writeFileAtomic(join(deps.paths.root, pinnedWorkflow.path), pinnedWorkflow.content);
+  }
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy
   // uploads, and the recovery copy when this computer's files changed).
@@ -2566,7 +2594,8 @@ async function loginsFirst(
           (rebuild.cancelled === true ||
             rebuild.preparedChecksum !== undefined ||
             rebuild.releaseStaged === true ||
-            rebuild.activated === true),
+            rebuild.activated === true ||
+            rebuild.extensionsEnabled === true),
         ...(rebuild.cancelled ? { postgresCancelled: true } : {}),
         ...(rebuild.cancellationStaged ? { postgresCancellationStaged: true } : {}),
         ...(rebuild.cutover ? { postgresCutover: true } : {}),
@@ -2753,6 +2782,8 @@ async function provisionManagedCloud(
     githubRepo,
     ...(zone === undefined ? {} : { cloudflare: zone }),
     ...(options.planOnly === true ? { planOnly: true } : {}),
+    // A hash that names the cloud's saved plan applies it instead of planning again.
+    ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
   };
   const result =
     plan.target.provider === "aws"

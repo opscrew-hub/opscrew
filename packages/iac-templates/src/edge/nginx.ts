@@ -272,6 +272,11 @@ export interface NginxSite {
    */
   local?: { httpsPort: number } | undefined;
   /**
+   * Assign a random `kamal-rollout` cookie when the visitor has none (`scaling.canary.enabled`,
+   * 058). Omitted on apps without canary enabled so cookieless responses remain cacheable.
+   */
+  rolloutCookie?: boolean | undefined;
+  /**
    * Additional web copy upstreams (`<wg_ip>:18090`) balanced beside local `<app>-kamal-proxy:80`
    * over WireGuard (033). Absent for single-copy apps.
    */
@@ -343,6 +348,11 @@ function serve(site: NginxSite, o: { hsts: boolean; h3: boolean }): string[] {
     ...(basicAuth === undefined
       ? []
       : [`\tauth_basic "${basicAuth.realm}";`, `\tauth_basic_user_file ${basicAuth.file};`]),
+    ...(site.rolloutCookie === true && site.upstream === undefined && site.local === undefined
+      ? [
+          `\tadd_header Set-Cookie ${o.hsts ? `$opscrew_rollout_${site.app.replaceAll("-", "_")}_secure` : `$opscrew_rollout_${site.app.replaceAll("-", "_")}`} always;`,
+        ]
+      : []),
     `\tclient_max_body_size ${site.maxBodyMb}m;`,
     "\tproxy_http_version 1.1;",
     "\tproxy_set_header Host $host;",
@@ -495,10 +505,27 @@ export function nginxSite(site: NginxSite): string[] {
             "}",
             "",
           ];
+  const rolloutVar = `opscrew_rollout_${site.app.replaceAll("-", "_")}`;
+  const rolloutMaps =
+    site.rolloutCookie === true && site.upstream === undefined && site.local === undefined
+      ? [
+          "# Canary rollouts: assign a random kamal-rollout cookie when a visitor has none (058).",
+          `map $http_cookie $${rolloutVar} {`,
+          '\t"~(?:^|;\\s*)kamal-rollout=" "";',
+          '\tdefault "kamal-rollout=$request_id; Path=/; HttpOnly; SameSite=Lax";',
+          "}",
+          `map $http_cookie $${rolloutVar}_secure {`,
+          '\t"~(?:^|;\\s*)kamal-rollout=" "";',
+          '\tdefault "kamal-rollout=$request_id; Path=/; HttpOnly; SameSite=Lax; Secure";',
+          "}",
+          "",
+        ]
+      : [];
   const lines = [
     `# Your additions can limit requests with \`limit_req zone=${nginxRequestZone(site.app)};\`.`,
     zone,
     "",
+    ...rolloutMaps,
     ...upstreamLines,
   ];
   if (site.mode === "tunnel") {

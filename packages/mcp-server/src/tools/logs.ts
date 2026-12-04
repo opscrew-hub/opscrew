@@ -83,8 +83,8 @@ export function registerLogsTool(
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment, service, since, tail, failed }) =>
-      runTool(deps, "opscrew_logs", projectDir, async (call) => {
+    ({ projectDir, app, environment, service, since, tail, failed }, ctx) =>
+      runTool(deps, ctx, "opscrew_logs", projectDir, async (call) => {
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const plan = await readArtifact("plan", phase.paths.files.plan);

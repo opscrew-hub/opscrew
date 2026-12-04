@@ -196,8 +196,8 @@ export function registerStatusTool(
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment }) =>
-      runTool(deps, "opscrew_status", projectDir, async (call) => {
+    ({ projectDir, app, environment }, ctx) =>
+      runTool(deps, ctx, "opscrew_status", projectDir, async (call) => {
         const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const { paths, state } = phase;

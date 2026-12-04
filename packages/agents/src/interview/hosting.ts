@@ -28,6 +28,7 @@ import { requireSftpLogin, sftpLogin } from "../hosting/sftp";
 import {
   HOST_KEY_FINGERPRINT,
   hostKeyFingerprint,
+  keyExchangeError,
   keysFor,
   knownHostsName,
   type ScannedHostKey,
@@ -362,9 +363,10 @@ async function confirmHostKey(
 ): Promise<ScannedHostKey> {
   const { host, port } = input;
   const where = `${host} (port ${port})`;
-  const keys = await scanHostKeys({ host, port, runner: deps.runner });
+  const { keys, keyExchangeFailed } = await scanHostKeys({ host, port, runner: deps.runner });
   const first = keys[0];
   if (first === undefined) {
+    if (keyExchangeFailed) throw keyExchangeError(`your SFTP host at ${where}`);
     throw new OpsCrewError(
       "COMMAND_FAILED",
       `OpsCrew could not reach SFTP at ${where}, so it could not read its host key.`,

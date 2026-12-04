@@ -16,7 +16,7 @@ function passes(pattern: string, path: string): boolean {
 describe("agentPathPattern", () => {
   it("is data-model 6's pattern, bound to the app's offered services", () => {
     expect(SHOP).toBe(
-      "^(/v1\\.[0-9]+)?/(_ping|containers/json|containers/shop-(app|worker|db)-[0-9]+/(json|logs|stats))$",
+      "^(/v1\\.[0-9]+)?/(_ping|containers/json|events|containers/shop-(app|worker|db)-[0-9]+/(json|logs|stats))$",
     );
   });
 
@@ -25,6 +25,8 @@ describe("agentPathPattern", () => {
     "/v1.47/_ping",
     "/containers/json",
     "/v1.47/containers/json",
+    "/events",
+    "/v1.47/events",
     "/v1.47/containers/shop-app-1/logs",
     "/containers/shop-worker-2/json",
     "/v1.47/containers/shop-db-1/stats",
@@ -44,6 +46,8 @@ describe("agentPathPattern", () => {
     "/v1.47/containers/shop-app-1/exec",
     "/containers/shop-app-1/archive",
     "/containers/create",
+    "/events/extra",
+    "/system/events",
     "/images/json",
     "/volumes",
     "/networks",

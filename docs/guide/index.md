@@ -14,6 +14,8 @@ an app yet.
 - [Deploy to Akamai Cloud (Linode)](linode.md)
 - [Deploy to Vultr](vultr.md)
 - [Deploy to Scaleway](scaleway.md)
+- [Deploy to UpCloud](upcloud.md)
+- [Deploy to IONOS Cloud](ionos.md)
 <!-- /opscrew:generated -->
 - [Deploy to Amazon Web Services (AWS)](aws.md)
 - [Deploy to Microsoft Azure](azure.md)
@@ -66,6 +68,7 @@ catalogue. Its schema is
 
 ## How your app is built and shipped
 
+- [Declaring your app: `opscrew/declared.yaml`](declared-app.md)
 - [How OpsCrew builds your app's image](builders.md)
 - [When a push deploys your app](when-deploys-run.md)
 - [Deploys without downtime](zero-downtime.md)
@@ -101,8 +104,9 @@ catalogue. Its schema is
 - [AI models: Anthropic, OpenAI, Gemini and open models](ai-models.md)
 - [OpsCrew in Claude Code: the plugin](claude-code-plugin.md)
 - [OpsCrew in Codex: the plugin](codex-plugin.md)
-- [OpsCrew in Gemini CLI: the extension](gemini-cli.md)
-- [OpsCrew in other AI apps: Claude Desktop, Codex, Cursor and VS Code](mcp-clients.md)
+- [OpsCrew in Google Antigravity: the plugin](antigravity-plugin.md)
+- [OpsCrew in other AI apps: Claude Desktop, Codex, Cursor, VS Code and Antigravity](mcp-clients.md)
+- [Reporting an OpsCrew bug from your AI app](bug-reports.md)
 
 ## Contributing
 

@@ -21,13 +21,15 @@ export interface CallExtra {
   supportsForms: boolean;
   clientName?: string;
   elicit(form: ElicitRequestFormParams): Promise<ElicitResult>;
+  /** The request the call answers now: after a 2026-07-28 dialog round, the round that resumed it. */
+  readonly mcpReq: ServerContext["mcpReq"];
 }
 
 type Round = CallToolResult | InputRequiredResult;
 interface Pending {
   binding: string;
   expiresAt: number;
-  resume(answer: ElicitResult, signal: AbortSignal): Promise<Round>;
+  resume(answer: ElicitResult, request: ServerContext["mcpReq"]): Promise<Round>;
   cancel(): void;
 }
 interface Connection {
@@ -98,16 +100,20 @@ function refused(): CallToolResult {
 function startOperation(
   connection: Connection,
   binding: string,
-  signal: AbortSignal,
-  run: (elicit: CallExtra["elicit"]) => Promise<CallToolResult>,
+  first: ServerContext["mcpReq"],
+  run: (
+    elicit: CallExtra["elicit"],
+    request: () => ServerContext["mcpReq"],
+  ) => Promise<CallToolResult>,
 ): Promise<Round> {
+  let request = first;
   let round = deferred<Round>();
   let cancelled = false;
   function ask(form: ElicitRequestFormParams): Promise<ElicitResult> {
     if (
       cancelled ||
       connection.closed ||
-      signal.aborted ||
+      request.signal.aborted ||
       connection.pending.size >= MAX_PENDING
     ) {
       return Promise.resolve({ action: "cancel" });
@@ -118,7 +124,7 @@ function startOperation(
       requestState: token,
     });
     const answer = deferred<ElicitResult>();
-    const currentSignal = signal;
+    const currentSignal = request.signal;
     const timer = setTimeout(cancel, DIALOG_TIMEOUT);
     timer.unref();
 
@@ -136,11 +142,11 @@ function startOperation(
       binding,
       expiresAt: Date.now() + DIALOG_TIMEOUT,
       cancel,
-      resume(reply, nextSignal) {
+      resume(reply, next) {
         remove();
-        signal = nextSignal;
+        request = next;
         round = deferred<Round>();
-        answer.resolve(signal.aborted ? { action: "cancel" } : reply);
+        answer.resolve(request.signal.aborted ? { action: "cancel" } : reply);
         return round.promise;
       },
     });
@@ -159,14 +165,14 @@ function startOperation(
     );
     return answer;
   }
-  const first = round.promise;
+  const firstRound = round.promise;
   void Promise.resolve()
-    .then(() => run(elicit))
+    .then(() => run(elicit, () => request))
     .then(
       (result) => round.resolve(result),
       (error: unknown) => round.reject(error),
     );
-  return first;
+  return firstRound;
 }
 
 interface DialogConfig<S extends z.ZodObject> {
@@ -199,6 +205,7 @@ export function registerDialogTool<Shape extends z.ZodRawShape>(
         supportsForms:
           !!capability && (capability.form !== undefined || capability.url === undefined),
         clientName: server.server.getClientVersion()?.name,
+        mcpReq: request,
         elicit: (form) =>
           request.elicitInput(form, {
             timeout: DIALOG_TIMEOUT,
@@ -228,10 +235,17 @@ export function registerDialogTool<Shape extends z.ZodRawShape>(
         return refused();
       const answer = formResponse.safeParse(responses.form);
       if (!answer.success) return refused();
-      return pending.resume(answer.data, request.signal);
+      return pending.resume(answer.data, request);
     }
-    return startOperation(dialogs, binding, request.signal, (elicit) =>
-      callback(args, { supportsForms, clientName, elicit }),
+    return startOperation(dialogs, binding, request, (elicit, current) =>
+      callback(args, {
+        supportsForms,
+        clientName,
+        elicit,
+        get mcpReq() {
+          return current();
+        },
+      }),
     );
   }
   server.registerTool(name, config, handle);

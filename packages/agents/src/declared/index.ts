@@ -11,10 +11,12 @@ import { type DeclaredApp, readOptionalArtifact } from "@opscrew/plan-schema";
 export {
   applyDeclared,
   type DeclaredParts,
+  declaredFile,
   withDeclaredComponents,
   withoutDeclaredChanges,
 } from "./apply";
 export { withDeclaredFacts } from "./facts";
+export { type DeclaredTargetKind, declaredForTarget } from "./target";
 
 /**
  * The app's fragment (`files.declared`), or `undefined` when it has none.

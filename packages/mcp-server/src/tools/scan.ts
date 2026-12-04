@@ -36,8 +36,8 @@ export function registerScanTool(server: McpServer, deps: ResolvedMcpDeps): void
       }),
       annotations: IDEMPOTENT_WRITE,
     },
-    ({ projectDir, offline, top }) =>
-      runTool(deps, "opscrew_scan", projectDir, async (call) => {
+    ({ projectDir, offline, top }, ctx) =>
+      runTool(deps, ctx, "opscrew_scan", projectDir, async (call) => {
         const phase = await call.phaseDeps();
         const { paths } = phase;
         const limit = top ?? 10;

@@ -10,7 +10,7 @@ Add declarative PostgreSQL extensions via optional `services[].options.extension
 
 1. **`@opscrew/plan-schema` (`src/components.ts`):**
    - `POSTGRES_VECTOR_EXTENSION = "vector"`
-   - `POSTGRES_POSTGIS_EXTENSIONS = ["postgis", "postgis_raster", "postgis_sfcgal"] as const` (`postgis_topology` deferred past `0.2.12`)
+   - `POSTGRES_POSTGIS_EXTENSIONS = ["postgis", "postgis_topology", "postgis_raster", "postgis_sfcgal"] as const` (with T4509 non-superuser `topology` catalog grants in `postgres-logins.ts`)
    - `POSTGRES_CONTRIB_EXTENSIONS = ["pgcrypto", "uuid-ossp", "pg_trgm", "citext", "hstore", "unaccent", "fuzzystrmatch", "btree_gin", "btree_gist", "ltree", "intarray", "cube", "earthdistance", "tablefunc", "isn", "lo", "bloom"] as const`
    - Helpers: `postgresExtensions`, `postgresPostgisExtensions`, `postgresUsesVector`, `postgresUsesPostgis`, `postgresImageVariant`.
 2. **`@opscrew/iac-templates`:**

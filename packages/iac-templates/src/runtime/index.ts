@@ -5,6 +5,7 @@ import { edgeProvider } from "@opscrew/edge-providers";
 import {
   APP_SERVER,
   activeEdgeProvider,
+  canaryEnabled,
   type DeployPlan,
   isServerlessTarget,
 } from "@opscrew/plan-schema";
@@ -103,6 +104,11 @@ export function localComposeProject(plan: Pick<DeployPlan, "app">): string {
  */
 export interface RuntimeContext extends RenderContext {
   /**
+   * Non-secret target SSH host and `known_hosts` lines pinned directly into pipeline files on
+   * platforms where run-time variables can override deployment variables (Bitbucket Cloud, 062).
+   */
+  pinnedTarget?: { host: string; knownHosts: string } | undefined;
+  /**
    * The app's proxied hostnames that have a Cloudflare origin certificate: the server's proxy
    * serves it for them and requires the client certificate Cloudflare sends for the app. Absent
    * without origin TLS (DNS-only hostnames, a token without the certificate permissions); ignored
@@ -182,6 +188,29 @@ export function siteHosts(plan: DeployPlan): string[] {
  * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned, or a SQLite
  * or kept folder in an image whose app folder OpsCrew does not know.
  */
+/** Derives the Compose `canary` profile service from `app` with its own image and deep-cloned `depends_on`. */
+function canaryServiceOf(
+  app: Record<string, unknown>,
+  canaryImage: string,
+): Record<string, unknown> {
+  const { pull_policy: _pull, depends_on: dependsOn, ...rest } = app;
+  const clonedDependsOn =
+    dependsOn !== undefined && typeof dependsOn === "object"
+      ? Object.fromEntries(
+          Object.entries(dependsOn as Record<string, Record<string, unknown>>).map(([k, v]) => [
+            k,
+            { ...v },
+          ]),
+        )
+      : undefined;
+  return {
+    ...rest,
+    image: canaryImage,
+    profiles: ["canary"],
+    ...(clonedDependsOn !== undefined ? { depends_on: clonedDependsOn } : {}),
+  };
+}
+
 export function renderCompose(
   plan: DeployPlan,
   o: { seed?: string } & Partial<Pick<RenderContext, "serverAgent" | "opscrewVersion">> = {},
@@ -204,6 +233,8 @@ export function renderCompose(
         ]),
   ].join("\n");
   const image = "${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}";
+  const canaryImage =
+    "${CANARY_IMAGE:-${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}}";
   const healthcheck = appHealthcheck(plan);
   const backing = renderServices(plan, { kind: "server" });
   // `files`: the env files a container reads after app.env (the release's own with logins, the
@@ -236,7 +267,12 @@ export function renderCompose(
       [EDGE_PROJECT]: { aliases: [appProxyAlias(plan.app.name)] },
     },
   };
-  const services: Record<string, unknown> = { app, [APP_KAMAL_PROXY_SERVICE]: kamalProxy };
+  const withCanary = !local && canaryEnabled(plan);
+  const services: Record<string, unknown> = {
+    app,
+    ...(withCanary ? { canary: canaryServiceOf(app, canaryImage) } : {}),
+    [APP_KAMAL_PROXY_SERVICE]: kamalProxy,
+  };
   // A one-off container of the app's image, environment and network running `command`; only
   // `docker compose run <name>` starts it (the deploy runs `release` before the app is replaced).
   const oneOff = (name: string, command: string, files: readonly string[] = []) => ({
@@ -330,6 +366,8 @@ export function renderServerCompose(plan: DeployPlan, name: string): RenderedFil
     (worker) => worker.enabled && (worker.servers?.includes(name) ?? false),
   );
   const image = "${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}";
+  const canaryImage =
+    "${CANARY_IMAGE:-${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}}";
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
     environment: { PORT: String(plan.app.port), ...imageEnvironment(plan) },
@@ -346,8 +384,13 @@ export function renderServerCompose(plan: DeployPlan, name: string): RenderedFil
       stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),
-      ...(Object.keys(rendered.dependsOn).length > 0 ? { depends_on: rendered.dependsOn } : {}),
+      ...(Object.keys(rendered.dependsOn).length > 0
+        ? { depends_on: { ...rendered.dependsOn } }
+        : {}),
     };
+    if (canaryEnabled(plan)) {
+      services.canary = canaryServiceOf(services.app as Record<string, unknown>, canaryImage);
+    }
     services[APP_KAMAL_PROXY_SERVICE] = {
       image: IMAGES.kamalProxy.ref,
       restart: "unless-stopped",
@@ -531,6 +574,7 @@ export function renderCaddyfile(plan: DeployPlan, ctx: SiteContext): RenderedFil
           sharedOriginHeader: sharedOriginHeaderFor(plan, "caddy"),
           loadBalance,
           basicAuth,
+          rolloutCookie: ctx.preview === undefined && canaryEnabled(plan),
         };
   const lines = [
     `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
@@ -602,6 +646,7 @@ function nginxSiteFile(plan: DeployPlan, ctx: SiteContext, before: boolean): Ren
           sharedOriginHeader: sharedOriginHeaderFor(plan, "nginx"),
           loadBalance,
           basicAuth,
+          rolloutCookie: ctx.preview === undefined && canaryEnabled(plan),
         };
   const lines = [
     `# Generated by OpsCrew from ${planFilePath(plan)}; \`opscrew provision\` regenerates it.`,
@@ -657,6 +702,7 @@ function openlitespeedSiteFiles(
           sharedOriginHeader: sharedOriginHeaderFor(plan, "openlitespeed"),
           loadBalance,
           basicAuth,
+          rolloutCookie: ctx.preview === undefined && canaryEnabled(plan),
         };
   const files = openlitespeedSite(site);
   const names = [

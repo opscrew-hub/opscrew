@@ -1,7 +1,14 @@
 import type { CommandRunner } from "@opscrew/contracts";
 
 /** The apps `opscrew mcp install` sets up, by the ids `--client` takes, in order. */
-export const CLIENT_IDS = ["claude-code", "claude-desktop", "codex", "cursor", "vscode"] as const;
+export const CLIENT_IDS = [
+  "claude-code",
+  "claude-desktop",
+  "codex",
+  "cursor",
+  "vscode",
+  "antigravity",
+] as const;
 
 /** One of {@link CLIENT_IDS}. */
 export type ClientId = (typeof CLIENT_IDS)[number];

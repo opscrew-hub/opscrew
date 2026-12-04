@@ -175,7 +175,7 @@ Then delete the old token in Grafana Cloud.
 - **Dashboards and alerts:** they are yours to set up in Grafana Cloud.
 - **Keep more than the free tier allows** on the free plan.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md) can show the add-on's status and turn it on or off. You
-approve each plan in a dialog. [Claude](https://claude.com/) never sees the token.
+The [OpsCrew plugin](index.md#using-opscrew) can show the add-on's status and turn it on or off. You
+approve each plan in a dialog. The agent never sees the token.

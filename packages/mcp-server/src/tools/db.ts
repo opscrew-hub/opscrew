@@ -69,7 +69,7 @@ export function registerDbTools(
       _meta: REQUIRES_USER,
     },
     ({ projectDir, app, environment, db, planHash }, ctx: CallExtra) =>
-      runTool(deps, TOOL, projectDir, async (call) => {
+      runTool(deps, ctx, TOOL, projectDir, async (call) => {
         const { appKey, name, flag } = await toolEnvironment(call.projectDir, app, environment);
         const database = db?.trim() || undefined;
         const terminal = `npx opscrew db promote${database === undefined ? "" : ` ${database}`}${flag}`;

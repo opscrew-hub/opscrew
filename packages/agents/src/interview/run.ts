@@ -20,6 +20,7 @@ import { appDetectOptions, runAnalyze } from "../analyze";
 import { appFlag } from "../apps/choice";
 import { recordedAppDir } from "../apps/record";
 import type { PhaseDeps } from "../context";
+import { readDeclared, withDeclaredFacts } from "../declared";
 import { serverlessTargetsFor } from "../design/serverless";
 import { defaultBranchOf, remoteEnvironmentBranches } from "../environments/branches";
 import { setupNote } from "../environments/setup";
@@ -390,7 +391,10 @@ export async function runInterview(
     await ensureStateDir(paths);
     reporter.step("Collecting your deployment requirements");
     const recorded = await recordedAppDir(paths);
-    const facts = await loadFacts(deps, recorded);
+    const facts = withDeclaredFacts(
+      await loadFacts(deps, recorded),
+      await readDeclared(paths.files),
+    );
     const previous = await loadPrevious(deps);
     const appCandidates = await appCandidatesFor(deps, facts);
     const inferredProvider = providerFromTokens(deps.env);

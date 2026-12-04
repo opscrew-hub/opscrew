@@ -1,0 +1,207 @@
+import { type DeclaredApp, DeployPlanSchema, type ProjectFacts } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { makeFacts, testPlan } from "../testing";
+import { applyDeclared } from "./apply";
+import { declaredForTarget } from "./target";
+
+const FULL: DeclaredApp = {
+  schemaVersion: 1,
+  app: {
+    port: 8080,
+    healthPath: "/healthz",
+    buildContext: "apps/web",
+    dockerfile: "Dockerfile.prod",
+    releaseCommand: "npm run migrate",
+    memoryMb: 1024,
+    maxBodyMb: 50,
+    env: [{ name: "APP_MODE", optional: true }],
+    build: { builder: "railpack", runtime: { language: "node", version: "22" }, probe: "bash" },
+  },
+  processes: {
+    workers: [{ name: "worker", command: "node worker.js" }],
+    cron: [{ name: "nightly", schedule: "@daily", command: "node cleanup.js" }],
+  },
+  services: [{ kind: "postgres" }],
+  storage: { sqlite: { dir: "data" }, files: { dir: "uploads" } },
+};
+
+describe("declaredForTarget (066 T6604)", () => {
+  it("returns undefined and no lines when no fragment exists", () => {
+    expect(declaredForTarget(undefined, "managed-cloud", "AWS", "opscrew/declared.yaml")).toEqual({
+      declared: undefined,
+      notUsed: [],
+    });
+  });
+
+  it("keeps only port, healthPath and env on managed clouds and reports the rest as not used", () => {
+    const result = declaredForTarget(FULL, "managed-cloud", "AWS", "opscrew/declared.yaml");
+    expect(result.declared).toEqual({
+      schemaVersion: 1,
+      app: {
+        port: 8080,
+        healthPath: "/healthz",
+        env: [{ name: "APP_MODE", optional: true }],
+      },
+    });
+    expect(result.notUsed).toEqual([
+      "app.buildContext from opscrew/declared.yaml is not used on AWS.",
+      "app.dockerfile from opscrew/declared.yaml is not used on AWS.",
+      "app.releaseCommand from opscrew/declared.yaml is not used on AWS.",
+      "app.memoryMb from opscrew/declared.yaml is not used on AWS.",
+      "app.maxBodyMb from opscrew/declared.yaml is not used on AWS.",
+      "app.build from opscrew/declared.yaml is not used on AWS.",
+      "processes from opscrew/declared.yaml is not used on AWS.",
+      "services from opscrew/declared.yaml is not used on AWS.",
+      "storage from opscrew/declared.yaml is not used on AWS.",
+    ]);
+  });
+
+  it("returns undefined declared when managed cloud strips every declared field", () => {
+    const onlyServices: DeclaredApp = { schemaVersion: 1, services: [{ kind: "postgres" }] };
+    const result = declaredForTarget(
+      onlyServices,
+      "managed-cloud",
+      "Google Cloud",
+      "opscrew/declared.yaml",
+    );
+    expect(result.declared).toBeUndefined();
+    expect(result.notUsed).toEqual([
+      "services from opscrew/declared.yaml is not used on Google Cloud.",
+    ]);
+  });
+
+  it("strips processes, services, storage and image-only fields on serverless targets", () => {
+    const result = declaredForTarget(
+      FULL,
+      "serverless",
+      "Cloudflare's hosting",
+      "opscrew/declared.yaml",
+    );
+    expect(result.declared).toEqual({
+      schemaVersion: 1,
+      app: {
+        port: 8080,
+        healthPath: "/healthz",
+        buildContext: "apps/web",
+        env: [{ name: "APP_MODE", optional: true }],
+      },
+    });
+    expect(result.notUsed).toContain(
+      "processes from opscrew/declared.yaml is not used on Cloudflare's hosting.",
+    );
+    expect(result.notUsed).toContain(
+      "services from opscrew/declared.yaml is not used on Cloudflare's hosting.",
+    );
+    expect(result.notUsed).toContain(
+      "storage from opscrew/declared.yaml is not used on Cloudflare's hosting.",
+    );
+    expect(result.notUsed).toContain(
+      "app.releaseCommand from opscrew/declared.yaml is not used on Cloudflare's hosting.",
+    );
+  });
+
+  it("also strips app.port and app.healthPath on static serverless targets", () => {
+    const result = declaredForTarget(
+      FULL,
+      "serverless-static",
+      "GitHub Pages",
+      "opscrew/declared.yaml",
+    );
+    expect(result.declared).toEqual({
+      schemaVersion: 1,
+      app: {
+        buildContext: "apps/web",
+        env: [{ name: "APP_MODE", optional: true }],
+      },
+    });
+    expect(result.notUsed).toContain(
+      "app.port from opscrew/declared.yaml is not used on GitHub Pages.",
+    );
+    expect(result.notUsed).toContain(
+      "app.healthPath from opscrew/declared.yaml is not used on GitHub Pages.",
+    );
+  });
+
+  it("strips processes, services and image-only fields on hosting accounts while keeping storage", () => {
+    const result = declaredForTarget(FULL, "hosting", "a hosting account", "opscrew/declared.yaml");
+    expect(result.declared?.storage).toEqual(FULL.storage);
+    expect(result.declared?.app?.releaseCommand).toBe("npm run migrate");
+    expect(result.declared?.processes).toBeUndefined();
+    expect(result.declared?.services).toBeUndefined();
+    expect(result.notUsed).toContain(
+      "processes from opscrew/declared.yaml is not used on a hosting account.",
+    );
+    expect(result.notUsed).toContain(
+      "services from opscrew/declared.yaml is not used on a hosting account.",
+    );
+  });
+});
+
+describe("applyDeclared app.migrations following declared releaseCommand (066 T6604)", () => {
+  const knexMigrations = {
+    tool: "knex" as const,
+    status: "npx knex migrate:list",
+    down: "npx knex migrate:down",
+  };
+
+  function knexFacts(): ProjectFacts {
+    return makeFacts({
+      build: {
+        releaseCommand: "npx knex migrate:latest",
+        migrations: knexMigrations,
+      },
+    });
+  }
+
+  function knexPlan() {
+    const base = testPlan();
+    return DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        releaseCommand: "npx knex migrate:latest",
+        migrations: knexMigrations,
+      },
+    });
+  }
+
+  it("drops detected app.migrations when declared.yaml overrides releaseCommand to a different command", () => {
+    const { plan } = applyDeclared(
+      knexPlan(),
+      { schemaVersion: 1, app: { releaseCommand: "./scripts/custom-migrate.sh" } },
+      knexFacts(),
+    );
+    expect(plan.app.releaseCommand).toBe("./scripts/custom-migrate.sh");
+    expect(plan.app.migrations).toBeUndefined();
+  });
+
+  it("keeps app.migrations when declared.yaml declares the same releaseCommand detection found", () => {
+    const { plan } = applyDeclared(
+      knexPlan(),
+      { schemaVersion: 1, app: { releaseCommand: "npx knex migrate:latest" } },
+      knexFacts(),
+    );
+    expect(plan.app.releaseCommand).toBe("npx knex migrate:latest");
+    expect(plan.app.migrations).toEqual(knexMigrations);
+  });
+
+  it("preserves hand-written app.migrations from previousApp when declared releaseCommand matches, even when equal to detection", () => {
+    const base = testPlan();
+    const planWithPrevious = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        releaseCommand: "./scripts/custom-migrate.sh",
+        migrations: knexMigrations,
+      },
+    });
+    const { plan } = applyDeclared(
+      knexPlan(),
+      { schemaVersion: 1, app: { releaseCommand: "./scripts/custom-migrate.sh" } },
+      knexFacts(),
+      planWithPrevious.app,
+    );
+    expect(plan.app.releaseCommand).toBe("./scripts/custom-migrate.sh");
+    expect(plan.app.migrations).toEqual(knexMigrations);
+  });
+});

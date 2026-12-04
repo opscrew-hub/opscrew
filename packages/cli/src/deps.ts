@@ -3,6 +3,7 @@ import {
   type AdaptGitHub,
   type AddonServices,
   buildPhaseDeps,
+  type CanaryServices,
   type DestroyServices,
   type DomainServices,
   type InitServices,
@@ -122,6 +123,8 @@ export interface CliServices {
   localRunner?: LocalRunnerServices;
   /** GitHub and the target's read-only check for `promote`. */
   promote?: PromoteServices;
+  /** Server shell and host adapter fakes for `canary`. */
+  canary?: CanaryServices;
   /**
    * GitHub, the target's read-only check, this computer (`localhost`) and the clock of the wait for
    * running deploys (`now`) for `rollback`.

@@ -197,7 +197,8 @@ export function answersToRequirements(
   if (unknown.length > 0) {
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `Unknown answer${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}.`,
+      // A name with quotes or spaces in it is shown quoted, so it never reads as a valid one (#142).
+      `Unknown answer${unknown.length === 1 ? "" : "s"}: ${unknown.map((key) => (/^[\w.-]+$/.test(key) ? key : JSON.stringify(key))).join(", ")}.`,
       { hint: `Valid answer names are: ${QUESTION_IDS.join(", ")}.` },
     );
   }

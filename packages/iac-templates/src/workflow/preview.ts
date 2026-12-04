@@ -20,6 +20,7 @@ import {
   run,
   secret,
 } from "./shared";
+import { templateOf } from "./template";
 
 /**
  * A pull request that may get a preview: from a branch of this repository, not Dependabot's
@@ -532,5 +533,5 @@ export function renderPreviewWorkflow(plan: DeployPlan, ctx: RenderContext): Ren
     ...removeJob(plan, previews, ctx),
     "",
   ];
-  return { path, content: lines.join("\n"), kind: "workflow" };
+  return { path, content: lines.join("\n"), kind: "workflow", template: templateOf("gha-preview") };
 }

@@ -2,8 +2,7 @@
 # publishing (OIDC): no token is stored. The trusted publisher allows staging only, so the version
 # goes public when a maintainer approves it with 2FA on npmjs.com (Staged Packages) or with
 # `npm stage approve <id>`. The tag must equal packages/cli's version. The full gate runs before a
-# tag is pushed; this job checks the build. It also builds the Gemini CLI extension's archive for the
-# tag and keeps it as an artifact, for the GitHub release (docs/releasing.md, step 5).
+# tag is pushed; this job checks the build.
 name: Release
 
 on:
@@ -53,10 +52,6 @@ jobs:
             echo "::error::The bundle reports ${built}, not ${GITHUB_REF_NAME#v}: the build didn't see the release tag."
             exit 1
           fi
-      # Built before anything is staged, so a failure here leaves nothing on npm. The tag pins the
-      # version: the plugins' manifests still hold the last release until step 6 raises them.
-      - name: Build the Gemini CLI extension for the tag
-        run: node scripts/gemini-extension.mjs --version "${GITHUB_REF_NAME#v}" --out "$RUNNER_TEMP/gemini-extension"
       # The tarball is packed once, staged, and kept as the run's artifact, so the plugin's lockfile
       # can take its integrity before a maintainer approves the version (scripts/plugin-lock.mjs).
       - name: Pack the CLI
@@ -78,9 +73,4 @@ jobs:
         with:
           name: opscrew-tarball
           path: packages/cli/${{ steps.pack.outputs.file }}
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: opscrew-gemini-extension
-          path: ${{ runner.temp }}/gemini-extension/opscrew-gemini-extension.tar.gz
           if-no-files-found: error

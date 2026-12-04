@@ -3,10 +3,11 @@
 //
 // In a temporary Git worktree of HEAD (under OPSCREW_TEST_TMP, or the system temp folder) it copies
 // in the fixture provider `fixturecloud` (scripts/__fixtures__/provider-fixture/) and its guide
-// page, regenerates, and checks that only generated files and the lockfile change. It then runs
-// the typecheck and the provider tests, builds the CLI and checks that `fixturecloud` shows up in
-// the catalogue, the interview, a designed plan, the MCP server and the JSON schemas. Last, it
-// removes the fixture again and checks that the worktree equals HEAD.
+// page, regenerates (and writes Alloy's masking snapshots again), and checks that only generated
+// files, those snapshots and the lockfile change. It then runs the typecheck and the provider
+// tests, builds the CLI and checks that `fixturecloud` shows up in the catalogue, the interview, a
+// designed plan, the MCP server and the JSON schemas. Last, it removes the fixture again, writes
+// the snapshots again, and checks that the worktree equals HEAD.
 //
 // It uses no network: pnpm installs from its store only, and the CLI runs without credentials.
 // The fixture's module is never initialised by OpenTofu or Terraform, since that would download
@@ -37,7 +38,12 @@ const ALLOWED = [
   /^plugin\/\.codex-plugin\/plugin\.json$/,
   /^plugin\/\.claude-plugin\/plugin\.json$/,
   /^pnpm-lock\.yaml$/,
+  // A provider's redaction entries reach Alloy's masking stages, which these snapshots hold.
+  /^packages\/iac-templates\/src\/addons\/__snapshots__\/(?:alloy|addons)\.test\.ts\.snap$/,
 ];
+/** The tests whose snapshots hold Alloy's masking stages, run in iac-templates with `-u`. */
+const SNAPSHOT_TESTS = ["src/addons/alloy.test.ts", "src/addons/addons.test.ts"];
+const ALLOY_SNAPSHOT = "packages/iac-templates/src/addons/__snapshots__/alloy.test.ts.snap";
 /** Shared Markdown the fixture may change only inside `<!-- opscrew:generated … -->` blocks. */
 const BLOCKS_ONLY = [
   "README.md",
@@ -167,6 +173,13 @@ async function smoke() {
   );
   step("pnpm install --offline (the registry's new dependency)", "pnpm", install, wt);
   step("pnpm gen:providers (after the install)", "pnpm", ["gen:providers"], wt);
+  // As a provider's pull request does: Alloy's snapshots take the fixture's token stage.
+  const snapshots = ["--filter", "@opscrew/iac-templates", "exec", "vitest", "run"];
+  step("Alloy's snapshots, written again", "pnpm", [...snapshots, ...SNAPSHOT_TESTS, "-u"], wt);
+  check(
+    readFileSync(join(wt, ALLOY_SNAPSHOT), "utf8").includes(`<opscrew:${ID}-token>`),
+    `Alloy's snapshots mask the ${ID} token`,
+  );
 
   const changed = git(wt, "status", "--porcelain", "--untracked-files=all")
     .split("\n")
@@ -287,6 +300,8 @@ async function smoke() {
   check(true, "removed the fixture's two copies");
   step("pnpm gen:providers", "pnpm", ["gen:providers"], wt);
   step("pnpm install --offline", "pnpm", install, wt);
+  // Written again without the fixture: a snapshot stale at HEAD would leave a change here.
+  step("Alloy's snapshots, written again", "pnpm", [...snapshots, ...SNAPSHOT_TESTS, "-u"], wt);
   const left = git(wt, "status", "--porcelain", "--untracked-files=all").trim();
   check(left === "" && git(wt, "rev-parse", "HEAD").trim() === head, "the worktree equals HEAD");
   if (left !== "") console.log(left);

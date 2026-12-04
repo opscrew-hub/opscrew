@@ -9,6 +9,9 @@ export const ENV_DIR = "/run/opscrew/env";
 /** Where Compose mounts the deploy's `.deploy-progress`, read-only. */
 export const PROGRESS_FILE = "/run/opscrew/deploy-progress";
 
+/** Where Compose mounts the deploy's `.deploy-output` (its last 256 KiB), read-only. */
+export const OUTPUT_FILE = "/run/opscrew/deploy-output";
+
 /** The agent's only access to files: it reads, never writes. Paths are absolute. */
 export interface AgentFiles {
   readdir(path: string): Promise<string[]>;

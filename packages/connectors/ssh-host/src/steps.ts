@@ -7,6 +7,7 @@
  */
 import { OpsCrewError, sha256Hex, upperFirst } from "@opscrew/core";
 import { z } from "zod";
+import { canaryRolloutStepScripts } from "./canary";
 import {
   ADDON_NAMES,
   ADDON_PROJECTS,
@@ -5091,6 +5092,7 @@ quiet systemctl --user enable --now "$UNIT" || fail "The runner's service did no
  */
 const LOGIN_STEPS: ReadonlySet<HostStepId> = new Set([
   "portainer",
+  "canary-rollout",
   "tunnel-connector",
   "github-runner",
   "check-key",
@@ -5186,6 +5188,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return addonScripts(plan, step, id);
     case "gitea":
       return giteaStepScripts(step);
+    case "canary-rollout":
+      return canaryRolloutStepScripts(step);
   }
 }
 

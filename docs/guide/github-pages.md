@@ -187,7 +187,7 @@ GitHub's verification record stays, so the domain stays verified for your accoun
 `--delete-verification` to delete it too, in the same run or later on its own. The files in your
 repository stay.
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](claude-code-plugin.md) offers GitHub Pages in the interview, and every plan
+The [OpsCrew plugin](index.md#using-opscrew) offers GitHub Pages in the interview, and every plan
 and rollback waits for your approval in a dialog. The Verify click stays yours.

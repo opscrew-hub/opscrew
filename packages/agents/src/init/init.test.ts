@@ -326,7 +326,7 @@ describe("runInitChecks", () => {
     expect(noOrigin.status).toBe("fail");
     expect(noOrigin.fix).toContain("git remote add origin");
     const unsupported = await check("repository", {
-      repo: { origin: "https://bitbucket.org/acme/shop.git" },
+      repo: { origin: "https://git.sr.ht/~acme/shop" },
     });
     expect(unsupported.status).toBe("fail");
   });

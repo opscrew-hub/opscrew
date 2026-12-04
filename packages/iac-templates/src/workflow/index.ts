@@ -50,6 +50,7 @@ import { homeMode, sshHostname, tunnelMode } from "../tunnel";
 import type { RenderedFile } from "../types";
 import { agentUploadEnv, agentUploadLines, WITH_RUN_ID } from "./agent";
 import { REGISTRY_USER_SECRET, renderAzurePipeline } from "./azure-pipelines";
+import { renderBitbucketPipeline } from "./bitbucket-pipelines";
 import { buildReads } from "./build";
 import {
   CLOUDFLARE_DEPLOY_SECRETS,
@@ -72,7 +73,9 @@ import { copyServerEnvSecrets, publicSshClosed, serverDeploySecrets } from "./se
 import {
   appFlag,
   block,
+  CANARY_INPUTS,
   CHECK_IMAGE,
+  canaryOnServer,
   DEPLOY_SECRETS,
   DIGEST_REF_PATTERN,
   DOCKER_CONTEXT_HOST,
@@ -82,7 +85,7 @@ import {
   hasWorkerDbEnv,
   healthPath,
   imageOutput,
-  MODE_ENV,
+  modeEnv,
   onRunnerMachine,
   opscrew,
   planFilePath,
@@ -115,6 +118,7 @@ import {
 import {
   appFolder,
   appHoldCommands,
+  canaryRollbackCommands,
   copyServerPrepullCommands,
   copyServerRollbackCommands,
   copyServerSwitchCommands,
@@ -136,6 +140,7 @@ import {
   serverRollbackCommands,
   switchCommands,
 } from "./switch";
+import { templateOf } from "./template";
 
 export {
   azureSecureFileName,
@@ -143,6 +148,7 @@ export {
   REGISTRY_USER_SECRET,
   renderAzurePipeline,
 } from "./azure-pipelines";
+export { renderBitbucketPipeline } from "./bitbucket-pipelines";
 export {
   CLOUDFLARE_DEPLOY_SECRETS,
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
@@ -161,6 +167,7 @@ export {
 export { copyServerEnvSecrets, serverDeploySecrets, standbysPublished } from "./servers";
 export {
   buildRunner,
+  CANARY_INPUTS,
   DEPLOY_SECRETS,
   deploySecretName,
   deploysInPlace,
@@ -194,6 +201,7 @@ export {
   snapshotParts,
 } from "./snapshots";
 export {
+  canaryRollbackCommands,
   copyServerPrepullCommands,
   copyServerRollbackCommands,
   copyServerSwitchCommands,
@@ -928,6 +936,15 @@ function startStep(
   others: readonly string[],
 ): string[] {
   const restored = others.length > 0;
+  const canary = canaryOnServer(plan);
+  const savePreviousLines = [
+    `previous="$(${reach.savePrevious})"`,
+    // An image built on this computer (provision's first start of an environment on the local
+    // runner) is no previous GHCR image: the prune job keeps none for it.
+    'if [[ "$previous" == opscrew-local/* ]]; then previous=; fi',
+    `if [[ -n "$previous" && ! "$previous" =~ ${DIGEST_REF_PATTERN} ]]; then previous=unknown; fi`,
+    'echo "previous=$previous" >> "$GITHUB_OUTPUT"',
+  ];
   return [
     "- id: start",
     "  name: Start the new version",
@@ -935,23 +952,34 @@ function startStep(
     ...reach.env,
     `    IMAGE: ${imageOutput(plan, "image")}`,
     `    TAG: ${imageOutput(plan, "tag")}`,
-    MODE_ENV,
+    modeEnv(plan),
+    ...(canary ? [`    CANARY_PERCENT: \${{ inputs.${CANARY_INPUTS.percent} }}`] : []),
     ...(restored ? [RESTORED_ENV] : []),
     "    REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
     "  run: |",
     "    set -euo pipefail",
     ...block(CHECK_IMAGE, 4),
+    ...(canary
+      ? block(
+          refuse(
+            '[[ "$MODE" == canary && ! "$CANARY_PERCENT" =~ ^[1-9][0-9]?$ ]]',
+            "The canary_percent input must be a whole number between 1 and 99.",
+          ),
+          4,
+        )
+      : []),
     '    echo "Deploying ${TAG:-the new image} as $IMAGE"',
     ...reach.prelude,
-    `    previous="$(${reach.savePrevious})"`,
-    // An image built on this computer (provision's first start of an environment on the local
-    // runner) is no previous GHCR image: the prune job keeps none for it.
-    '    if [[ "$previous" == opscrew-local/* ]]; then previous=; fi',
-    `    if [[ -n "$previous" && ! "$previous" =~ ${DIGEST_REF_PATTERN} ]]; then previous=unknown; fi`,
-    '    echo "previous=$previous" >> "$GITHUB_OUTPUT"',
+    ...(canary
+      ? [
+          '    if [[ "$MODE" != canary ]]; then',
+          ...savePreviousLines.map((line) => `      ${line}`),
+          "    fi",
+        ]
+      : savePreviousLines.map((line) => `    ${line}`)),
     ...reach.login,
     "    {",
-    `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""} <<'REMOTE'`,
+    `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""}${canary ? ' "$CANARY_PERCENT"' : ""} <<'REMOTE'`,
     // The services' one-time setup steps come from the catalog; no entry has any yet.
     ...remote(
       switchCommands(plan, initStepsFor(plan), edgeFiles, { serverAgent: ctx.serverAgent }),
@@ -1117,6 +1145,24 @@ function rollbackStep(
         ` || steps.${copyStepId(server)}.outcome == 'failure' || steps.${copyStepId(server)}.outcome == 'cancelled'`,
     )
     .join("");
+  const canary = canaryOnServer(plan);
+  const webCopies = copies.filter((name) => plan.app.servers?.includes(name) ?? false);
+  const canaryCleanupBlock = !canary
+    ? []
+    : [
+        '    if [[ "$MODE" == canary ]]; then',
+        "      cat > \"$RUNNER_TEMP/canary-rollback.sh\" <<'REMOTE'",
+        ...remote(canaryRollbackCommands(plan)),
+        `      ${reach.sh} -s < "$RUNNER_TEMP/canary-rollback.sh" > /dev/null || echo "::error::OpsCrew could not clean up the canary container on the app server. ${reach.stuck}"`,
+        ...webCopies.flatMap((server) => [
+          `      if [[ "\${{ steps.${copyStepId(server)}.outcome }}" != skipped ]]; then`,
+          `        copy_server_sh ${server} < "$RUNNER_TEMP/canary-rollback.sh" > /dev/null || echo "::error::OpsCrew could not clean up the canary container on copy server ${server}."`,
+          "      fi",
+        ]),
+        '      echo "::error::The canary start failed; OpsCrew removed the canary container and rollout split on all started servers. Production traffic stays on the previous version."',
+        "      exit 1",
+        "    fi",
+      ];
   return [
     "- name: Roll back to the previous version",
     `  if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure'${otherOutcomes}${copyOutcomes})`,
@@ -1124,12 +1170,13 @@ function rollbackStep(
     ...reach.env,
     ...(allExtra.length === 0 ? [] : otherServersEnv(plan, allExtra)),
     `    IMAGE: ${imageOutput(plan, "image")}`,
-    MODE_ENV,
+    modeEnv(plan),
     ...(others.length === 0 ? [] : [RUNNING_ENV]),
     "  run: |",
     "    set -uo pipefail",
     ...reach.prelude,
     ...copyRollbackSetup,
+    ...canaryCleanupBlock,
     ...putBack,
     "    cat > \"$RUNNER_TEMP/rollback.sh\" <<'REMOTE'",
     ...remote(rollbackCommands(plan, localhost, { serverAgent: ctx.serverAgent })),
@@ -1685,13 +1732,17 @@ function extraServerSteps(
         .map((service) => `${runtimeDir(plan)}/services/${service.name}`)
         .filter((folder) => rendered.some((path) => path.startsWith(`${folder}/`)));
       const release = snapshotting.includes(server.name);
+      const canary = canaryOnServer(plan);
+      const modeCheck = canary
+        ? `( "$MODE" != deploy && "$MODE" != rollback && "$MODE" != canary )`
+        : `( "$MODE" != deploy && "$MODE" != rollback )`;
       return [
         `- name: Update the services on the server ${server.name}`,
         "  env:",
         `    HOST: ${extraServerHost(plan, server)}`,
         ...envFileEnv(plan, mask.length > 0 ? [...maskFiles, ...offsite] : envFiles),
         ...(release
-          ? [`    IMAGE: ${imageOutput(plan, "image")}`, RUNNING_ENV, MODE_ENV]
+          ? [`    IMAGE: ${imageOutput(plan, "image")}`, RUNNING_ENV, modeEnv(plan)]
           : isCopy
             ? [`    IMAGE: ${imageOutput(plan, "image")}`]
             : []),
@@ -1703,7 +1754,7 @@ function extraServerSteps(
               [
                 ...CHECK_IMAGE,
                 ...refuse(
-                  `[[ -n "$RUNNING" && ! "$RUNNING" =~ ${DIGEST_REF_PATTERN} || ( "$MODE" != deploy && "$MODE" != rollback ) ]]`,
+                  `[[ -n "$RUNNING" && ! "$RUNNING" =~ ${DIGEST_REF_PATTERN} || ${modeCheck} ]]`,
                   `The step for the server ${server.name} was given no running version or mode it can use, so nothing changed there; re-run the workflow.`,
                 ),
               ],
@@ -1767,10 +1818,13 @@ function copyPrepullSteps(
     checkSshPort(port);
     const hasServices =
       servicesRunningOn(plan, name).length > 0 || standbysOn(plan, name).length > 0;
+    const isWebCopy = plan.app.servers?.includes(name) ?? false;
+    const canary = canaryOnServer(plan);
     const envFiles = hasServices ? [] : copyServerEnvFiles(plan, name);
     const mask = hasServices ? [] : maskFileWrite(plan, name, envFiles, dir, OVER_SSH);
     return [
       `- name: Prepare and pre-pull on copy server ${name}`,
+      ...(canary && !isWebCopy ? [`  if: inputs.${CANARY_INPUTS.mode} != 'canary'`] : []),
       "  env:",
       `    HOST: ${extraServerHost(plan, server)}`,
       ...envFileEnv(plan, envFiles),
@@ -1806,23 +1860,33 @@ function copySwitchSteps(
   copies: readonly string[],
 ): string[] {
   if (copies.length === 0) return [];
+  const canary = canaryOnServer(plan);
   return copies.flatMap((name) => {
     const server = (plan.servers ?? []).find((s) => s.name === name);
     if (server === undefined) return [];
     const port = ctx.serverSshPorts?.[name];
     checkSshPort(port);
+    const isWebCopy = plan.app.servers?.includes(name) ?? false;
+    const canaryWeb = canary && isWebCopy;
     return [
       `- id: ${copyStepId(name)}`,
       `  name: Deploy to copy server ${name}`,
-      "  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
+      canary && !isWebCopy
+        ? `  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true' && inputs.${CANARY_INPUTS.mode} != 'canary'`
+        : "  if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'",
       "  env:",
       `    HOST: ${extraServerHost(plan, server)}`,
       `    IMAGE: ${imageOutput(plan, "image")}`,
+      ...(canaryWeb
+        ? [modeEnv(plan), `    CANARY_PERCENT: \${{ inputs.${CANARY_INPUTS.percent} }}`]
+        : []),
       "  run: |",
       "    set -euo pipefail",
       ...block(CHECK_IMAGE, 4),
       `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
-      `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`,
+      canaryWeb
+        ? `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" "$CANARY_PERCENT" <<'REMOTE'`
+        : `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`,
       ...remote(copyServerSwitchCommands(plan, name)),
     ];
   });
@@ -2033,7 +2097,9 @@ export function deploySecretNamesFor(plan: DeployPlan): string[] {
   const forgeRegistry =
     plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions"
       ? [FORGE_REGISTRY_TOKEN_SECRET]
-      : plan.cicd.provider === "azure-pipelines"
+      : plan.cicd.provider === "azure-pipelines" ||
+          (plan.cicd.provider === "bitbucket-pipelines" &&
+            plan.cicd.registry !== "bitbucket-packages")
         ? [REGISTRY_USER_SECRET, FORGE_REGISTRY_TOKEN_SECRET]
         : [];
   return [
@@ -2129,6 +2195,7 @@ export function renderWorkflowFiles(
 ): [RenderedFile, ...RenderedFile[]] {
   if (plan.cicd.provider === "gitlab-ci") return [renderGitLabPipeline(plan, ctx)];
   if (plan.cicd.provider === "azure-pipelines") return [renderAzurePipeline(plan, ctx)];
+  if (plan.cicd.provider === "bitbucket-pipelines") return [renderBitbucketPipeline(plan, ctx)];
   if (plan.cicd.provider === "forgejo-actions" || plan.cicd.provider === "gitea-actions") {
     const inline = (input: DeployPlan, context: RuntimeContext) =>
       renderVpsFiles(input, context, false)[0];
@@ -2312,7 +2379,12 @@ function renderVpsFiles(
     "",
   ];
   return [
-    { path: plan.cicd.workflowPath, content: lines.join("\n"), kind: "workflow" },
+    {
+      path: plan.cicd.workflowPath,
+      content: lines.join("\n"),
+      kind: "workflow",
+      template: templateOf("gha-deploy"),
+    },
     ...moved.files,
   ];
 }

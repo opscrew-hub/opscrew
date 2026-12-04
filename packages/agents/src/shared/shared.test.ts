@@ -13,7 +13,7 @@ import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { selfHostedServices } from "../design/sizing";
 import { providerProfile } from "../providers";
-import { ScriptedRunner } from "../testing";
+import { ScriptedRunner, unsupportedKexRunner } from "../testing";
 import {
   assembleAppEnv,
   checkResult,
@@ -316,6 +316,31 @@ describe("waiting for the server", () => {
     });
     expect(replaced.changed).toBe(true);
     expect(await readFile(knownHostsFile, "utf8")).toBe(`203.0.113.10 ${keyB}\n`);
+  });
+
+  it("pins the key ssh reads when ssh-keyscan cannot run the server's key exchange", async () => {
+    const knownHostsFile = join(await temp(), "known_hosts");
+    const key = "AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const runner = unsupportedKexRunner([{ type: "ssh-ed25519", key }]);
+    expect(await pinHostKey({ host: "203.0.113.10", knownHostsFile, runner })).toMatchObject({
+      created: true,
+      knownHostsLines: `203.0.113.10 ssh-ed25519 ${key}\n`,
+    });
+    expect(await readFile(knownHostsFile, "utf8")).toBe(`203.0.113.10 ssh-ed25519 ${key}\n`);
+    expect(runner.calls.filter((c) => c.command === "ssh")).toHaveLength(1);
+
+    await expect(
+      pinHostKey({ host: "203.0.113.10", knownHostsFile, runner: unsupportedKexRunner() }),
+    ).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message:
+        "This computer's SSH client could not agree a key exchange with 203.0.113.10, so OpsCrew could not read its host key.",
+      hint: expect.stringContaining("Git for Windows' OpenSSH"),
+    });
+    // A server that does not answer at all still reads as one that may be starting.
+    await expect(
+      pinHostKey({ host: "203.0.113.10", knownHostsFile, runner: new ScriptedRunner() }),
+    ).rejects.toThrow("Could not read the SSH host key of 203.0.113.10.");
   });
 
   it("parses ssh-keyscan output", () => {

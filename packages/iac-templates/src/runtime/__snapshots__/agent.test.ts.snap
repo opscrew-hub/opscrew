@@ -183,6 +183,7 @@ services:
       - ./app.env:/run/opscrew/env/app.env:ro
       - ./db.env:/run/opscrew/env/db.env:ro
       - ./.deploy-progress:/run/opscrew/deploy-progress:ro
+      - ./.deploy-output:/run/opscrew/deploy-output:ro
       - docker_ro:/run/opscrew-docker-ro
     networks:
       - agent

@@ -98,7 +98,7 @@ describe("containers", () => {
 });
 
 describe("inspect", () => {
-  it("keeps only the restarts, the start, the health and the memory limit", async () => {
+  it("keeps only the restarts, the OOM kill, the start, the health and the memory limit", async () => {
     const { engine, docker } = setup();
     engine.route("/containers/shop-app-1/json", { json: fixture("inspect-shop-app-1.json") });
 
@@ -107,6 +107,7 @@ describe("inspect", () => {
     expect(engine.calls.map((c) => c.path)).toEqual(["/containers/shop-app-1/json"]);
     expect(inspected).toEqual({
       restarts: 3,
+      oomKilled: false,
       startedAt: "2026-11-26T09:00:01.123456789Z",
       health: "healthy",
       memoryLimitMb: 256,
@@ -127,7 +128,7 @@ describe("inspect", () => {
       },
     });
 
-    expect(await docker.inspect("shop-worker-1")).toEqual({ restarts: 0 });
+    expect(await docker.inspect("shop-worker-1")).toEqual({ restarts: 0, oomKilled: false });
   });
 });
 
@@ -499,6 +500,119 @@ describe("a container gone since the listing", () => {
 
     expect(await collect(docker.logs("shop-app-1", { tail: 200 }, signal))).toEqual([]);
     expect(await collect(docker.logs("shop-app-1", { follow: true }, signal))).toEqual([]);
+  });
+});
+
+describe("events", () => {
+  /** One line of Docker's event stream. */
+  function event(action: string, name: string, extra: Record<string, string> = {}): string {
+    const [project = "", service = ""] = name.split("-");
+    return `${JSON.stringify({
+      Type: "container",
+      Action: action,
+      Actor: {
+        ID: `id-${name}`,
+        Attributes: {
+          ...labels(project, service),
+          name,
+          image: "ghcr.io/example/shop:1.4.0",
+          ...extra,
+        },
+      },
+      scope: "local",
+      time: 1764151200,
+      timeNano: 1764151200123 * 1_000_000,
+    })}\n`;
+  }
+
+  async function events(chunks: string[]) {
+    const { engine, docker } = setup();
+    engine.route("/events", { chunks: chunks.map((chunk) => new TextEncoder().encode(chunk)) });
+    const out = [];
+    for await (const e of docker.events(new AbortController().signal)) out.push(e);
+    return { engine, out };
+  }
+
+  it("asks Docker to filter to the project's container deaths, OOM kills, kills and restarts", async () => {
+    const { engine } = await events([]);
+    expect(engine.calls[0]?.path.split("?")[0]).toBe("/events");
+    const sent = query(engine.calls[0]?.path ?? "");
+    expect([...sent.keys()]).toEqual(["filters"]);
+    expect(JSON.parse(sent.get("filters") ?? "")).toEqual({
+      type: ["container"],
+      event: ["die", "oom", "restart", "kill"],
+      label: ["com.docker.compose.project=shop"],
+    });
+  });
+
+  it("keeps the offered services' events, with the exit code of a death, across chunks", async () => {
+    const die = event("die", "shop-app-1", { exitCode: "137", SECRET_LABEL: "kept out" });
+    const { out } = await events([
+      event("oom", "shop-worker-2"),
+      die.slice(0, 40),
+      die.slice(40),
+      event("kill", "shop-app-1", { signal: "15" }),
+      event("restart", "shop-app-1"),
+    ]);
+    expect(out).toEqual([
+      {
+        action: "oom",
+        id: "id-shop-worker-2",
+        name: "shop-worker-2",
+        service: "worker",
+        image: "ghcr.io/example/shop:1.4.0",
+        at: 1764151200123,
+      },
+      {
+        action: "die",
+        id: "id-shop-app-1",
+        name: "shop-app-1",
+        service: "app",
+        image: "ghcr.io/example/shop:1.4.0",
+        exitCode: 137,
+        at: 1764151200123,
+      },
+      expect.objectContaining({ action: "kill", name: "shop-app-1" }),
+      expect.objectContaining({ action: "restart", name: "shop-app-1" }),
+    ]);
+    expect(JSON.stringify(out)).not.toContain("kept out");
+  });
+
+  it("drops another project's, a service not offered, the agent's own, other actions and bad lines", async () => {
+    const { out } = await events([
+      event("die", "shopadmin-app-1"),
+      event("die", "shop-db-1"),
+      event("die", "shop-opscrew-agent-1", { "com.docker.compose.service": "opscrew-agent" }),
+      event("die", "shop-app-1", { "com.docker.compose.project": "other" }),
+      event("start", "shop-app-1"),
+      "not json\n",
+      `${JSON.stringify({ Type: "network", Action: "die" })}\n`,
+    ]);
+    expect(out).toEqual([]);
+  });
+
+  it("answers unavailable when Docker fails the stream", async () => {
+    const { engine, docker } = setup();
+    engine.route("/events", { status: 500, json: { message: "boom" } });
+    const read = async () => {
+      for await (const _ of docker.events(new AbortController().signal)) {
+        // nothing
+      }
+    };
+    await expect(read()).rejects.toBeInstanceOf(DockerUnavailableError);
+  });
+});
+
+describe("logs of stderr only", () => {
+  it("asks Docker for stderr alone", async () => {
+    const { engine, docker } = setup();
+    engine.route("/containers/shop-app-1/logs", { chunks: [] });
+    await collect(
+      docker.logs("shop-app-1", { tail: 50, stderrOnly: true }, new AbortController().signal),
+    );
+    const sent = query(engine.calls[0]?.path ?? "");
+    expect(sent.get("stdout")).toBe("0");
+    expect(sent.get("stderr")).toBe("1");
   });
 });
 

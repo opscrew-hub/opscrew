@@ -109,7 +109,7 @@ describe("PostgreSQL extensions (045)", () => {
     const plain = testPlan();
     const contrib = withExtensions(plain, ["pgcrypto", "pg_trgm"]);
     const vec = withExtensions(plain, ["vector", "pg_trgm"]);
-    const geo = withExtensions(plain, ["postgis", "postgis_raster"]);
+    const geo = withExtensions(plain, ["postgis", "postgis_topology", "postgis_raster"]);
 
     expect(serviceImageKey(dbOf(plain))).toBe("postgres");
     expect(serviceImageRef(dbOf(plain))).toBe(IMAGES.postgres.ref);

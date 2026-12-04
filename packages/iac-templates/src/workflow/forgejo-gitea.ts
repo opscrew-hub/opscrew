@@ -4,6 +4,7 @@ import { type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
 import type { RuntimeContext } from "../runtime";
 import type { RenderedFile } from "../types";
 import { deploySecretName } from "./shared";
+import { templateOf } from "./template";
 
 /**
  * Optional Actions secret carrying a `write:package` / `read:package` token for private Forgejo or
@@ -85,6 +86,7 @@ export function renderForgejoOrGiteaWorkflow(
   return {
     path: plan.cicd.workflowPath,
     kind: "workflow",
+    template: templateOf("forgejo-gitea-deploy"),
     content,
   };
 }

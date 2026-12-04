@@ -714,6 +714,31 @@ export async function findSavedPlan(
 }
 
 /**
+ * Stops with `PLAN_HASH_MISMATCH` when the saved plan's file is no longer the one that was reviewed
+ * (its bytes no longer hash to the approved hash).
+ */
+export async function requireSavedPlanFile(saved: SavedPlan, command: string): Promise<void> {
+  if ((await hashFile(saved.planFile).catch(() => "")) !== saved.planHash) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The saved plan file changed after it was reviewed, so OpsCrew will not apply it.",
+      { hint: `Run \`${command} --plan-only\` again and approve the new hash.` },
+    );
+  }
+}
+
+/** Stops with `PLAN_HASH_MISMATCH` when the saved plan was made by the other engine. */
+export function requireSavedPlanEngine(saved: SavedPlan, engine: Pick<IacEngine, "info">): void {
+  if (saved.engine.name !== engine.info.name) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      `That plan was made with ${engineLabel(saved.engine.name)}, but this run uses ${engineLabel(engine.info.name)}.`,
+      { hint: `Re-run with --engine ${saved.engine.name}.` },
+    );
+  }
+}
+
+/**
  * A plan as its sidecar keeps it ({@link writePlanSidecar}): the engine's summary (with its state
  * renames, when it has any) and the policy results.
  */
@@ -896,13 +921,7 @@ export async function planAndApply(
         },
       );
     }
-    if ((await hashFile(found.planFile).catch(() => "")) !== found.planHash) {
-      throw new OpsCrewError(
-        "PLAN_HASH_MISMATCH",
-        "The saved plan file changed after it was reviewed, so OpsCrew will not apply it.",
-        { hint: `Run \`${command} --plan-only\` again and approve the new hash.` },
-      );
-    }
+    await requireSavedPlanFile(found, command);
     // A move's plan holds another Cloudflare account's pieces: only that move applies it.
     if (found.planFile.endsWith(MOVE_PLAN_SUFFIX) && !move) {
       throw new OpsCrewError(
@@ -913,13 +932,7 @@ export async function planAndApply(
         },
       );
     }
-    if (found.engine.name !== engine.info.name) {
-      throw new OpsCrewError(
-        "PLAN_HASH_MISMATCH",
-        `That plan was made with ${engineLabel(found.engine.name)}, but this run uses ${engineLabel(engine.info.name)}.`,
-        { hint: `Re-run with --engine ${found.engine.name}.` },
-      );
-    }
+    requireSavedPlanEngine(found, engine);
     saved = found;
   } else {
     const planned = await freshPlan(deps, options);

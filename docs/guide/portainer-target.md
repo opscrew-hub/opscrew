@@ -406,10 +406,10 @@ To move the app into your Portainer or out of it, with its volumes, use
 [`npx opscrew retarget`](retarget.md): at `--finish` it removes only the app's stacks and volumes,
 never Portainer or the environment ([Your own server and your Portainer](retarget.md#your-own-server-and-your-portainer)).
 
-## From Claude Code
+## From your AI app
 
-The [OpsCrew plugin](../../plugin/README.md) offers the same choices. Every change in Portainer is
-approved by you in a dialog, and you confirm Portainer's certificate in a dialog too; [Claude](https://claude.com/) never
-confirms either for you. The access token comes only from `PORTAINER_API_KEY`, and the tools show
-"your Portainer" instead of its address. Removing the app and deleting its data stay in your
+The [OpsCrew plugin](index.md#using-opscrew) offers the same choices. Every change in Portainer is
+approved by you in a dialog, and you confirm Portainer's certificate in a dialog too; the agent
+never confirms either for you. The access token comes only from `PORTAINER_API_KEY`, and the tools
+show "your Portainer" instead of its address. Removing the app and deleting its data stay in your
 terminal.

@@ -17,6 +17,11 @@ export interface RenderedFile {
   kind: RenderedFileKind;
   /** Optional POSIX file mode, for example `0o644`. */
   mode?: number;
+  /**
+   * The template a pipeline file (a workflow, a deploy-step script, a check file) renders from,
+   * at its revision in `TEMPLATE_REVISIONS`, for the marker the writer stamps on it (feature 061).
+   */
+  template?: { id: string; revision: number };
 }
 
 /**

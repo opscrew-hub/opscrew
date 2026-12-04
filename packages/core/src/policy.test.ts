@@ -429,6 +429,7 @@ describe("DefaultToolPolicy: Bash parsing rules", () => {
     expect(bash("ls > .gitlab/opscrew-deploy-staging.yml").decision).toBe("deny");
     expect(bash("ls > .forgejo/workflows/opscrew-deploy.yml").decision).toBe("deny");
     expect(bash("ls > .gitea/workflows/opscrew-deploy.yml").decision).toBe("deny");
+    expect(bash("ls > bitbucket-pipelines.yml").decision).not.toBe("allow");
     expect(bash("ls > .gitlab-ci.yml").decision).not.toBe("allow");
     expect(bash("ls > .env").decision).toBe("deny");
     expect(bash("wc -l < /etc/passwd").decision).toBe("ask");
@@ -842,6 +843,8 @@ describe("DefaultToolPolicy: file tools", () => {
       ".forgejo/workflows/ci.yml",
       ".forgejo/workflows/sub/notes.yaml",
       ".gitea/workflows/ci.yml",
+      "bitbucket-pipelines.yml",
+      "Bitbucket-Pipelines.yml",
     ]) {
       expect(write(rel), rel).toBe("ask");
       expect(edit(rel), rel).toBe("ask");

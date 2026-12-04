@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
@@ -26,6 +26,7 @@ import {
   ScriptedApprovalHandler,
   ScriptedRunner,
   testKeyMaker,
+  unsupportedKexRunner,
   withOtherApp,
 } from "../testing";
 import {
@@ -115,9 +116,10 @@ describe("host keys", () => {
       { type: "ssh-rsa", key: RSA },
       { type: "ssh-ed25519", key: ED25519 },
     ]);
-    const keys = await scanHostKeys({ host: LAN_IPV4, port: 2222, runner });
+    const { keys, keyExchangeFailed } = await scanHostKeys({ host: LAN_IPV4, port: 2222, runner });
     expect(keys.map((k) => k.type)).toEqual(["ssh-ed25519", "ssh-rsa"]);
     expect(keys[0]?.fingerprint).toBe(ED25519_FINGERPRINT);
+    expect(keyExchangeFailed).toBe(false);
     expect(runner.calls[0]?.args).toEqual([
       "-T",
       "10",
@@ -127,6 +129,67 @@ describe("host keys", () => {
       "ed25519,ecdsa,rsa",
       LAN_IPV4,
     ]);
+  });
+
+  it("reads the keys with ssh when ssh-keyscan cannot run the server's key exchange", async () => {
+    const runner = unsupportedKexRunner([
+      { type: "ssh-rsa", key: RSA },
+      { type: "ssh-ed25519", key: ED25519 },
+    ]);
+    const scan = await scanHostKeys({ host: LAN_IPV4, port: 2222, runner });
+    // The same keys and fingerprints ssh-keyscan would have read, from ssh's hashed known_hosts.
+    expect(scan).toEqual({
+      keys: [
+        { type: "ssh-ed25519", key: ED25519, fingerprint: ED25519_FINGERPRINT },
+        { type: "ssh-rsa", key: RSA, fingerprint: hostKeyFingerprint(RSA) },
+      ],
+      keyExchangeFailed: false,
+    });
+    const ssh = runner.calls.filter((c) => c.command === "ssh");
+    expect(ssh.map((c) => c.args.find((a) => a.startsWith("HostKeyAlgorithms=")))).toEqual([
+      "HostKeyAlgorithms=ssh-ed25519",
+      "HostKeyAlgorithms=ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521",
+      "HostKeyAlgorithms=rsa-sha2-512,rsa-sha2-256,ssh-rsa",
+    ]);
+    const first = ssh[0]?.args ?? [];
+    expect(first).toEqual(
+      expect.arrayContaining([
+        "BatchMode=yes",
+        "StrictHostKeyChecking=accept-new",
+        `GlobalKnownHostsFile="${devNull}"`,
+        "ConnectTimeout=10",
+        "PreferredAuthentications=none",
+      ]),
+    );
+    expect(first.slice(-6)).toEqual(["-p", "2222", "-l", "opscrew-hostkey", LAN_IPV4, "true"]);
+    expect(first).not.toContain("-i");
+    // The throwaway known_hosts files lived in one temporary folder, removed afterwards.
+    const files = ssh.map(
+      (c) =>
+        c.args
+          .find((a) => a.startsWith("UserKnownHostsFile="))
+          ?.slice("UserKnownHostsFile=".length)
+          .replace(/^"|"$/g, "") ?? "",
+    );
+    const folder = dirname(files[0] ?? "");
+    expect(files.every((file) => dirname(file) === folder)).toBe(true);
+    expect(dirname(folder)).toBe(tmpdir());
+    await expect(access(folder)).rejects.toThrow();
+  });
+
+  it("says the key exchange failed when ssh reads no key either, and never runs ssh for silence", async () => {
+    const failing = unsupportedKexRunner();
+    expect(await scanHostKeys({ host: LAN_IPV4, runner: failing })).toEqual({
+      keys: [],
+      keyExchangeFailed: true,
+    });
+    // A server that does not answer: ssh-keyscan prints nothing, and no ssh is tried.
+    const silent = new ScriptedRunner();
+    expect(await scanHostKeys({ host: LAN_IPV4, runner: silent })).toEqual({
+      keys: [],
+      keyExchangeFailed: false,
+    });
+    expect(silent.calls.map((c) => c.command)).toEqual(["ssh-keyscan"]);
   });
 
   it("replaces one server's entry in known_hosts and keeps the others", async () => {
@@ -525,6 +588,29 @@ describe("connectOwnServer's test login", () => {
     const slow = await refused({ ssh: failed("", { exitCode: 1, timedOut: true }) });
     expect(slow.error.code).toBe("COMMAND_FAILED");
     expect(slow.error.message).toContain("could not reach SSH");
+  });
+
+  it("never says it could not reach a server whose key exchange this computer can't run", async () => {
+    const deps = await createTestPhaseDeps({ runner: unsupportedKexRunner() });
+    await recordOwnServer(deps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: "root",
+      agent: true,
+      reachable: true,
+    });
+    const error = (await connectOwnServer(deps, { hostKey: ED25519_FINGERPRINT }).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.code).toBe("COMMAND_FAILED");
+    expect(error.message).toBe(
+      `This computer's SSH client could not agree a key exchange with your server at ${OWN_IPV4} (SSH port 22), so OpsCrew could not read its host key.`,
+    );
+    expect(error.message).not.toContain("could not reach");
+    expect(error.hint).toContain("Git for Windows' OpenSSH");
+    expect(error.hint).toContain("first on PATH");
+    expect((await readOwnServer(deps.paths))?.hostKey).toBeUndefined();
   });
 
   it("redacts what ssh said", async () => {

@@ -29,6 +29,7 @@ import {
   secret,
   workflowStart,
 } from "./shared";
+import { templateOf } from "./template";
 
 /**
  * The GitHub Actions secrets of a Portainer target's deploy workflow in redeploy mode `cloudflare`
@@ -402,5 +403,10 @@ export function renderPortainerWorkflow(
     ...afterDeployJobs(plan),
     "",
   ];
-  return { path: plan.cicd.workflowPath, content: lines.join("\n"), kind: "workflow" };
+  return {
+    path: plan.cicd.workflowPath,
+    content: lines.join("\n"),
+    kind: "workflow",
+    template: templateOf("gha-portainer"),
+  };
 }

@@ -214,7 +214,12 @@ const BrokerLoginSchema = z.boolean().default(false);
 export const POSTGRES_VECTOR_EXTENSION = "vector" as const;
 
 /** PostGIS extensions (`postgis/postgis` pinned image, Alpine, amd64 only). */
-export const POSTGRES_POSTGIS_EXTENSIONS = ["postgis", "postgis_raster", "postgis_sfcgal"] as const;
+export const POSTGRES_POSTGIS_EXTENSIONS = [
+  "postgis",
+  "postgis_topology",
+  "postgis_raster",
+  "postgis_sfcgal",
+] as const;
 
 /** Standard PostgreSQL `contrib` extensions needing no `shared_preload_libraries` (`postgres:*-alpine`). */
 export const POSTGRES_CONTRIB_EXTENSIONS = [
