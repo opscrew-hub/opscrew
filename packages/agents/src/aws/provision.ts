@@ -12,7 +12,6 @@
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { GitClient } from "@opscrew/connector-github";
 import type {
   IacApplyResult,
   IacEngine,
@@ -28,9 +27,7 @@ import type { RenderedFile } from "@opscrew/iac-templates";
 import { type AwsTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
-import type { GitHubSetup } from "../provision/credentials";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
-import { publishDeployment } from "../provision/steps";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -77,12 +74,6 @@ export interface RunAwsProvisionOptions extends AwsPluginOptions {
    * `--plan-only`) is applied instead of planning again.
    */
   readonly approveHashes?: readonly string[];
-  /** When provided (and not `planOnly`), commits and opens the deploy-setup pull request. */
-  readonly publish?: {
-    readonly git: GitClient;
-    readonly github: GitHubSetup;
-    readonly push?: boolean;
-  };
 }
 
 /** One of the app's secret values, by its environment variable name. */
@@ -184,12 +175,6 @@ export interface AwsProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
-  /** Deploy-setup pull request result when `options.publish` ran. */
-  readonly branch?: string;
-  readonly base?: string;
-  readonly prUrl?: string;
-  readonly published?: boolean;
-  readonly pushed?: boolean;
 }
 
 function safeRepoPath(root: string, rel: string): string {
@@ -337,8 +322,23 @@ export async function runAwsProvision(
 
   const renderedFiles: string[] = [];
   const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
-  await mkdir(infraDir, { recursive: true });
+  const infraFiles = [...hclFiles, ...awsHostFiles(target)];
+  for (const file of infraFiles) safeRepoPath(infraDir, file.path);
 
+  // Ask and write the workflow through the shared write path BEFORE writing or removing infra
+  // files, so a refused workflow approval leaves nothing written on disk (061 T6106).
+  safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
+  const workflowRendered: RenderedFile = {
+    path: plan.cicd.workflowPath,
+    content: workflowFile.content,
+    kind: "workflow",
+    ...(plugin.workflowTemplate !== undefined ? { template: plugin.workflowTemplate } : {}),
+  };
+  await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
+    what: "the deploy workflow",
+  });
+
+  await mkdir(infraDir, { recursive: true });
   const writeRendered = async (
     baseDir: string,
     file: ManagedCloudRenderedFile,
@@ -350,8 +350,6 @@ export async function runAwsProvision(
     renderedFiles.push(rel);
     return rel;
   };
-
-  const infraFiles = [...hclFiles, ...awsHostFiles(target)];
   for (const file of infraFiles) {
     await writeRendered(infraDir, file);
   }
@@ -363,18 +361,6 @@ export async function runAwsProvision(
     infraFiles.map((file) => file.path),
   );
   if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
-  // Write the workflow through the shared write path: stamps the OpsCrew marker, carries newer
-  // pins, shows a diff approval for hand-edited copies, and records approved artifacts (061 T6106).
-  safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
-  const workflowRendered: RenderedFile = {
-    path: plan.cicd.workflowPath,
-    content: workflowFile.content,
-    kind: "workflow",
-    ...(plugin.workflowTemplate !== undefined ? { template: plugin.workflowTemplate } : {}),
-  };
-  await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
-    what: "the deploy workflow",
-  });
   renderedFiles.push(plan.cicd.workflowPath);
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
@@ -432,28 +418,6 @@ export async function runAwsProvision(
     };
   }
 
-  const publishIfConfigured = async () => {
-    if (options.publish === undefined) return {};
-    const { published } = await publishDeployment(deps, {
-      git: options.publish.git,
-      github: options.publish.github,
-      plan,
-      files: renderedFiles,
-      push: options.publish.push !== false,
-      secretsStored: true,
-      phase: "provision",
-      branch: undefined,
-      dependabot: undefined,
-    });
-    return {
-      branch: published.branch,
-      base: published.base,
-      ...(published.prUrl === undefined ? {} : { prUrl: published.prUrl }),
-      published: published.published,
-      pushed: published.pushed,
-    };
-  };
-
   // Secret values are written only after an approved apply, so with secrets the plan is asked
   // and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && secretWrites.length === 0) {
@@ -463,7 +427,6 @@ export async function runAwsProvision(
       outputs: await options.engine.output(infraDir, { env: deps.env }),
       planOnly: false,
     });
-    const pr = await publishIfConfigured();
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -472,7 +435,6 @@ export async function runAwsProvision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
-      ...pr,
     };
   }
 
@@ -557,7 +519,6 @@ export async function runAwsProvision(
     outputs: applyResult.outputs,
     planOnly: false,
   });
-  const pr = await publishIfConfigured();
 
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
@@ -568,6 +529,5 @@ export async function runAwsProvision(
     applyResult,
     writtenSecretNames,
     dnsRecords: dns.records,
-    ...pr,
   };
 }

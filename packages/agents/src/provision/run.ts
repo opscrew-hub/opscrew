@@ -2752,6 +2752,50 @@ export async function runProvision(
 }
 
 /**
+ * Commits and opens the deploy-setup pull request for a managed cloud (AWS, Azure, Google Cloud).
+ * When git or GitHub setup fails, warns plainly with the reason and next step rather than
+ * silently skipping the pull request; approval refusals from `publishDeployment` still propagate.
+ */
+export async function publishManagedCloudDeployment(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  renderedFiles: readonly string[],
+  options: Pick<RunProvisionOptions, "push" | "services">,
+): Promise<Partial<Pick<ProvisionResult, "branch" | "base" | "prUrl" | "published" | "pushed">>> {
+  let publishTarget: { git: GitClient; github: GitHubSetup } | undefined;
+  try {
+    const git = await requireGitRepo(deps);
+    const github = await setupGitHub(deps, git, options.services ?? {});
+    publishTarget = { git, github };
+  } catch (error) {
+    const reason = deps.redactor.redact(error instanceof Error ? error.message : String(error));
+    const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    deps.reporter.warn(
+      `The deploy-setup pull request was not opened (${reason}). Commit and push the generated files yourself, or sign in to GitHub (set GITHUB_TOKEN or run \`gh auth login\`) and re-run \`opscrew provision${flag}\`.`,
+    );
+    return {};
+  }
+  const { published } = await publishDeployment(deps, {
+    git: publishTarget.git,
+    github: publishTarget.github,
+    plan,
+    files: renderedFiles,
+    push: options.push !== false,
+    secretsStored: true,
+    phase: "provision",
+    branch: undefined,
+    dependabot: undefined,
+  });
+  return {
+    branch: published.branch,
+    base: published.base,
+    ...(published.prUrl === undefined ? {} : { prUrl: published.prUrl }),
+    published: published.published,
+    pushed: published.pushed,
+  };
+}
+
+/**
  * `opscrew provision` on a managed cloud (AWS, Azure, Google Cloud): the domain's Cloudflare zone
  * found first (a missing token or zone stops before anything changes), then the cloud's own flow,
  * which writes the domain's records through a Cloudflare records plan approved by its hash. With
@@ -2788,33 +2832,22 @@ async function provisionManagedCloud(
     // A hash that names the cloud's saved plan applies it instead of planning again.
     ...(options.approveHashes === undefined ? {} : { approveHashes: options.approveHashes }),
   };
-  let publish: { git: GitClient; github: GitHubSetup; push?: boolean } | undefined;
-  if (options.planOnly !== true && options.services?.github !== null) {
-    const git = await requireGitRepo(deps).catch(() => undefined);
-    if (git !== undefined) {
-      const github = await setupGitHub(deps, git, options.services ?? {}).catch(() => undefined);
-      if (github !== undefined) {
-        publish = { git, github, push: options.push !== false };
-      }
-    }
-  }
-  const withPublish = { ...common, ...(publish === undefined ? {} : { publish }) };
   const result =
     plan.target.provider === "aws"
-      ? await runAwsProvision(deps, { ...withPublish, ...awsSecrets(deps, plan) })
+      ? await runAwsProvision(deps, { ...common, ...awsSecrets(deps, plan) })
       : plan.target.provider === "azure"
-        ? await runAzureProvision(deps, withPublish)
-        : await runGcpProvision(deps, { ...withPublish, ...gcpSecrets(deps, plan) });
+        ? await runAzureProvision(deps, common)
+        : await runGcpProvision(deps, { ...common, ...gcpSecrets(deps, plan) });
+  const pr =
+    options.planOnly !== true && options.services?.github !== null
+      ? await publishManagedCloudDeployment(deps, plan, result.renderedFiles, options)
+      : {};
   return {
     applied: result.applied,
     outputs: result.applyResult?.outputs ?? {},
     planHash: result.planSummary.planHash,
     ...(result.dnsPlanHash === undefined ? {} : { cloudflarePlanHash: result.dnsPlanHash }),
-    ...(result.branch === undefined ? {} : { branch: result.branch }),
-    ...(result.base === undefined ? {} : { base: result.base }),
-    ...(result.prUrl === undefined ? {} : { prUrl: result.prUrl }),
-    ...(result.published === undefined ? {} : { published: result.published }),
-    ...(result.pushed === undefined ? {} : { pushed: result.pushed }),
+    ...pr,
   };
 }
 

@@ -13,7 +13,6 @@
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { GitClient } from "@opscrew/connector-github";
 import type {
   IacApplyResult,
   IacEngine,
@@ -27,9 +26,7 @@ import type { RenderedFile } from "@opscrew/iac-templates";
 import { type AzureTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
-import type { GitHubSetup } from "../provision/credentials";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
-import { publishDeployment } from "../provision/steps";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -63,12 +60,6 @@ export interface RunAzureProvisionOptions extends AzurePluginOptions {
    * `--plan-only`) is applied instead of planning again.
    */
   readonly approveHashes?: readonly string[];
-  /** When provided (and not `planOnly`), commits and opens the deploy-setup pull request. */
-  readonly publish?: {
-    readonly git: GitClient;
-    readonly github: GitHubSetup;
-    readonly push?: boolean;
-  };
 }
 
 export interface AzureProvisionResult {
@@ -92,12 +83,6 @@ export interface AzureProvisionResult {
    * `opscrew provision --approve <hash>` applies that very plan.
    */
   readonly bindingPlanHash?: string;
-  /** Deploy-setup pull request result when `options.publish` ran. */
-  readonly branch?: string;
-  readonly base?: string;
-  readonly prUrl?: string;
-  readonly published?: boolean;
-  readonly pushed?: boolean;
 }
 
 function safeRepoPath(root: string, rel: string): string {
@@ -245,7 +230,6 @@ export async function runAzureProvision(
       (zone !== undefined && (await verifiedEarlier(zone, domain))));
 
   const renderedFiles = new Set<string>();
-  await mkdir(infraDir, { recursive: true });
   const writeRendered = async (baseDir: string, file: ManagedCloudRenderedFile): Promise<void> => {
     const dest = safeRepoPath(baseDir, file.path);
     await mkdir(path.dirname(dest), { recursive: true });
@@ -273,14 +257,7 @@ export async function runAzureProvision(
       branch: plan.cicd.branch,
       imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "acr",
     });
-    for (const file of hclFiles) await writeRendered(infraDir, file);
-    // A file rendered before and not now (a binding whose domain went) leaves the plan with it.
-    const removed = await removeUnrendered(
-      infraDir,
-      AZURE_RENDERED_FILES,
-      hclFiles.map((file) => file.path),
-    );
-    if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
+    for (const file of hclFiles) safeRepoPath(infraDir, file.path);
     safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
     const workflowRendered: RenderedFile = {
       path: plan.cicd.workflowPath,
@@ -291,6 +268,15 @@ export async function runAzureProvision(
     await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
       what: "the deploy workflow",
     });
+    await mkdir(infraDir, { recursive: true });
+    for (const file of hclFiles) await writeRendered(infraDir, file);
+    // A file rendered before and not now (a binding whose domain went) leaves the plan with it.
+    const removed = await removeUnrendered(
+      infraDir,
+      AZURE_RENDERED_FILES,
+      hclFiles.map((file) => file.path),
+    );
+    if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
     renderedFiles.add(plan.cicd.workflowPath);
 
     deps.reporter.step("Running OpenTofu init and plan for Azure");
@@ -470,27 +456,6 @@ export async function runAzureProvision(
     }
   }
 
-  const pr =
-    !planOnly && options.publish !== undefined
-      ? await publishDeployment(deps, {
-          git: options.publish.git,
-          github: options.publish.github,
-          plan,
-          files: [...renderedFiles],
-          push: options.publish.push !== false,
-          secretsStored: true,
-          phase: "provision",
-          branch: undefined,
-          dependabot: undefined,
-        }).then(({ published }) => ({
-          branch: published.branch,
-          base: published.base,
-          ...(published.prUrl === undefined ? {} : { prUrl: published.prUrl }),
-          published: published.published,
-          pushed: published.pushed,
-        }))
-      : {};
-
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
     renderedFiles: [...renderedFiles],
@@ -503,6 +468,5 @@ export async function runAzureProvision(
     ...(dns.pendingHash === undefined ? {} : { dnsPlanHash: dns.pendingHash }),
     domainBound: bound,
     ...(bindingPlanHash === undefined ? {} : { bindingPlanHash }),
-    ...pr,
   };
 }

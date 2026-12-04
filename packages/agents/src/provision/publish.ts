@@ -7,6 +7,7 @@ import {
   exists,
   isUserFacingError,
   OpsCrewError,
+  officialPluginSpec,
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -25,7 +26,12 @@ import {
   runnerLabel,
   runtimeDir,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, isHostingTarget, isServerlessProvider } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isHostingTarget,
+  isManagedCloudTarget,
+  isServerlessProvider,
+} from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { OWN_SERVER_BACKUPS_NOTE } from "../design/own";
@@ -200,11 +206,7 @@ export function deploySetupPullRequestBody(
     return sitePullRequestBody(plan, version, options);
   }
   if (isHostingTarget(plan.target)) return hostingPullRequestBody(plan, version, options);
-  if (
-    plan.target.provider === "aws" ||
-    plan.target.provider === "azure" ||
-    plan.target.provider === "gcp"
-  ) {
+  if (isManagedCloudTarget(plan.target)) {
     return managedCloudPullRequestBody(plan, version, options);
   }
   const profile = providerProfile(planProvider(plan));
@@ -267,12 +269,7 @@ function managedCloudPullRequestBody(
   version: string,
   options: DeploySetupBodyOptions,
 ): string {
-  const providerName =
-    plan.target.provider === "aws"
-      ? "AWS"
-      : plan.target.provider === "azure"
-        ? "Microsoft Azure"
-        : "Google Cloud";
+  const providerName = officialPluginSpec(plan.target.provider).displayName;
   const file = planFile(plan);
   const flag = options.flag ?? "";
   return [
