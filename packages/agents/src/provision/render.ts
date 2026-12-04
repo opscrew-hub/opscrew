@@ -373,6 +373,8 @@ export interface DeploymentPreview {
   files: { path: string; kind: RenderedFileKind }[];
   created: string[];
   changed: string[];
+  /** Generated pipeline files whose marker digest no longer matches their content (edited by hand). */
+  edited?: string[];
   unchanged: string[];
   /** OpsCrew's agent as the files were rendered with it (`previewServerAgent`); absent: off. */
   serverAgent?: RuntimeContext["serverAgent"];
@@ -497,13 +499,15 @@ export async function previewDeploymentFiles(
           host: shared?.plan,
         },
   );
-  const diff = await diffRenderedFiles(deps.paths.root, files);
+  const diff = await diffRenderedFiles(deps.paths.root, files, { version: deps.version });
+  const edited = diff.changed.filter((f) => diff.states?.[f.path] === "edited").map((f) => f.path);
   return {
     plan,
     ...(cloudflare?.foreignRecords ? { foreignDnsRecords: cloudflare.foreignRecords } : {}),
     files: files.map((f) => ({ path: f.path, kind: f.kind })),
     created: diff.created.map((f) => f.path),
     changed: diff.changed.map((f) => f.path),
+    ...(edited.length > 0 ? { edited } : {}),
     unchanged: diff.unchanged.map((f) => f.path),
     ...(serverAgent !== undefined ? { serverAgent } : {}),
   };

@@ -351,6 +351,25 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   const { key } = input;
   const name = key ?? appNameFor(facts);
 
+  // Absolute folders come from the user's own Dockerfile and apply only on a target with volumes
+  // built from that Dockerfile.
+  const canUseAbsoluteStorage =
+    serverless === undefined && hosting === undefined && build?.builder === "own-dockerfile";
+  const plannedStorage = (() => {
+    const raw = components.storage;
+    if (raw === undefined) return undefined;
+    const next: NonNullable<DeployPlan["storage"]> = {
+      ...(raw.objectStorage === undefined ? {} : { objectStorage: raw.objectStorage }),
+    };
+    for (const kind of ["sqlite", "files"] as const) {
+      const entry = raw[kind];
+      if (entry !== undefined && (canUseAbsoluteStorage || !entry.dir.startsWith("/"))) {
+        next[kind] = entry;
+      }
+    }
+    return Object.keys(next).length > 0 ? next : undefined;
+  })();
+
   const plan = DeployPlanSchema.parse({
     schemaVersion: 1,
     createdAt: input.createdAt ?? now,
@@ -373,7 +392,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       ...(build === undefined ? {} : { build: appBuildOf(build, facts) }),
     },
     target: targetFor(option, input, components, name),
-    deploy: deployStrategyFor(option, components.storage?.sqlite !== undefined),
+    deploy: deployStrategyFor(option, plannedStorage?.sqlite !== undefined),
     processes: components.processes,
     // Only a server's vCPUs are known: not a Portainer host's or this computer's. A service placed
     // on another server takes that server's (`designPlacement`).
@@ -385,7 +404,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
         )
       : components.services,
     externalServices: [...components.externalServices],
-    ...(components.storage === undefined ? {} : { storage: components.storage }),
+    ...(plannedStorage === undefined ? {} : { storage: plannedStorage }),
     cost: option.cost,
     codeChanges: input.codeChanges,
     dns,
@@ -407,13 +426,14 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     },
   });
   for (const variable of storageEnv(facts, plan)) env.set(variable.name, variable);
-  // The SQLite and kept folders' volumes are mounted in the folder the app runs in, which OpsCrew
-  // must know (the user's own Dockerfile needs a literal WORKDIR); a hosting account keeps them
-  // beside its releases, with no image. A database moved into a folder of its own: its variable
-  // points the app there.
-  const sqlite = components.storage?.sqlite;
-  const files = components.storage?.files;
+  // SQLite and kept folders' volumes need the folder the app runs in (the user's own Dockerfile
+  // needs a literal WORKDIR): the seal returns to it after creating the volume folders, and
+  // OpsCrew checks that a volume never hides the app's code. A hosting account keeps relative
+  // folders beside its releases, with no image.
+  const sqlite = plannedStorage?.sqlite;
+  const files = plannedStorage?.files;
   const move = sqlite === undefined ? undefined : sqliteMove(facts);
+  const formatDir = (dir: string) => (dir.startsWith("/") ? dir : `${dir}/`);
   if (
     hosting === undefined &&
     (sqlite !== undefined || files !== undefined) &&
@@ -423,10 +443,10 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     throw new OpsCrewError(
       "INVALID_INPUT",
       sqlite === undefined
-        ? `The app keeps the folder ${files?.dir}/ on a persistent volume, but ${unknown}`
+        ? `The app keeps the folder ${formatDir((files as NonNullable<typeof files>).dir)} on a persistent volume, but ${unknown}`
         : move === undefined
-          ? `The app keeps its SQLite database in ${sqlite.dir}/ on a persistent volume, but ${unknown}`
-          : `The app keeps its SQLite database in ${move.from}/, which also holds the app's own files, so OpsCrew would move it to ${sqlite.dir}/ and point ${move.variable} there. It cannot: ${unknown}`,
+          ? `The app keeps its SQLite database in ${formatDir(sqlite.dir)} on a persistent volume, but ${unknown}`
+          : `The app keeps its SQLite database in ${move.from}/, which also holds the app's own files, so OpsCrew would move it to ${formatDir(sqlite.dir)} and point ${move.variable} there. It cannot: ${unknown}`,
       {
         hint: `Add a WORKDIR with an absolute path to the last stage of ${plan.app.dockerfile} (for example WORKDIR /app), then run \`opscrew analyze\` and \`opscrew design\` again.`,
       },

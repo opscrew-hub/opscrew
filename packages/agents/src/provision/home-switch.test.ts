@@ -25,7 +25,7 @@ import {
 import type { ApprovalRequest, ResourceChange } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { renderOutsideCheckWorkflow } from "@opscrew/iac-templates";
+import { renderOutsideCheckWorkflow, stampMarker } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -638,7 +638,11 @@ describe.skipIf(!findExecutable("git"))("coming home on one server", () => {
     const workflow = renderOutsideCheckWorkflow();
     const committed = await s.git(s.root, "show", "--name-only", "--format=", "HEAD");
     expect(committed.split("\n")).toContain(workflow.path);
-    expect(await readFile(join(s.root, workflow.path), "utf8")).toBe(workflow.content);
+    const expectedWorkflow =
+      workflow.template === undefined
+        ? workflow.content
+        : stampMarker({ ...workflow, template: workflow.template }, s.deps.version).content;
+    expect(await readFile(join(s.root, workflow.path), "utf8")).toBe(expectedWorkflow);
     const body = s.github.pulls[0]?.body ?? "";
     expect(body).toContain(
       "- `.github/workflows/opscrew-outside-check.yml`: the outside check, which `opscrew verify` starts.",

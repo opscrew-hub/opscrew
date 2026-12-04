@@ -1050,6 +1050,24 @@ describe.skipIf(!bashWorks())("the build scripts in bash", { timeout: 180_000 },
           "\n",
         ),
       );
+      const abs = withFiles(
+        withSqlite(planFor("own-dockerfile"), {
+          dir: "/var/lib/app/sqlite",
+          workdir: "/srv/app",
+        }),
+        { dir: "/var/lib/app/assets" },
+      );
+      expect(sealOf(abs)).toBe(
+        [
+          from,
+          "WORKDIR /var/lib/app/sqlite",
+          "WORKDIR /var/lib/app/assets",
+          "WORKDIR /srv/app",
+          "",
+        ].join("\n"),
+      );
+      const absNoWorkdir = withFiles(planFor("own-dockerfile"), { dir: "/var/lib/app/assets" });
+      expect(() => rendered(absNoWorkdir)).toThrow("has no WORKDIR with an absolute path");
     });
   });
 

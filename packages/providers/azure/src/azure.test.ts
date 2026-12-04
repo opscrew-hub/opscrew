@@ -175,7 +175,7 @@ describe("@opscrew/provider-azure (Wave 2: T3802, T3803, T3805)", () => {
     });
     expect(wf.content).toContain("id-token: write");
     expect(wf.content).toContain('environment: "prod"');
-    expect(wf.content).toContain("uses: azure/login@v2");
+    expect(wf.content).toMatch(/uses: azure\/login@[0-9a-f]{40} # v\d+\.\d+\.\d+/);
     expect(wf.content).not.toContain("AZURE_CLIENT_SECRET");
   });
 

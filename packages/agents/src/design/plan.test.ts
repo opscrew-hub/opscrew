@@ -970,6 +970,46 @@ describe("detect's php-plain and laravel-sail fixtures: facts → plan → produ
     });
     expect(plan.app.build?.builder).toBe("railpack");
     expect(plan.storage).toEqual({ files: { dir: "uploads" } });
+
+    // Absolute storage folders also need a literal WORKDIR so the seal knows where to return.
+    const absFiles = makeFacts({
+      docker: { dockerfile: "Dockerfile" },
+      files: { dir: "/var/lib/app/assets" },
+    });
+    expect(() =>
+      optionToPlan(option, {
+        facts: absFiles,
+        requirements,
+        now: NOW,
+        codeChanges: [],
+        build: autoBuild(absFiles),
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "INVALID_INPUT",
+        message:
+          "The app keeps the folder /var/lib/app/assets on a persistent volume, but OpsCrew does not know the folder the app runs in, because the last stage of your Dockerfile (Dockerfile) has no WORKDIR with an absolute path. plan.yaml was not changed.",
+      }),
+    );
+    const absSqlite = makeFacts({
+      docker: { dockerfile: "Dockerfile" },
+      sqlite: { paths: [], dir: "/var/lib/app/sqlite" },
+    });
+    expect(() =>
+      optionToPlan(option, {
+        facts: absSqlite,
+        requirements,
+        now: NOW,
+        codeChanges: [],
+        build: autoBuild(absSqlite),
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "INVALID_INPUT",
+        message:
+          "The app keeps its SQLite database in /var/lib/app/sqlite on a persistent volume, but OpsCrew does not know the folder the app runs in, because the last stage of your Dockerfile (Dockerfile) has no WORKDIR with an absolute path. plan.yaml was not changed.",
+      }),
+    );
   });
 
   it("builds a plain PHP app with Railpack from public/, keeps storage/ and runs bin/cron.php", async () => {

@@ -187,8 +187,12 @@ export function renderDriftReport(
   const rules = report.cloudflareRules ?? [];
   const site = report.site ?? [];
   const hosting = report.hosting ?? [];
+  const edited = new Set(report.files.edited ?? []);
   const files = [
-    ...report.files.changed.map((path) => ({ path, label: "changed" })),
+    ...report.files.changed.map((path) => ({
+      path,
+      label: edited.has(path) ? "edited by hand" : "changed",
+    })),
     ...report.files.created.map((path) => ({ path, label: "missing" })),
   ].sort((a, b) => byText(a.path, b.path) || byText(a.label, b.label));
   const notes = (report.notes ?? []).map((note) => `Note: ${note}`);
@@ -330,10 +334,13 @@ export function renderDriftReport(
   }
 
   if (files.length > 0) {
+    const width = Math.max(7, ...files.map((item) => item.label.length));
     lines.push(`Files that differ from what OpsCrew renders from ${file} (${files.length}):`);
-    for (const item of files) lines.push(`  ${item.label.padEnd(7)}  ${item.path}`);
+    for (const item of files) lines.push(`  ${item.label.padEnd(width)}  ${item.path}`);
     lines.push(
-      `OpsCrew regenerates these files: ${provision} would overwrite the edits and add the missing files. To keep an edit, make the same change in ${file} instead.`,
+      edited.size > 0
+        ? `OpsCrew regenerates these files: ${provision} asks per edited file with a diff before replacing it (\`--yes\` keeps hand-edited files), and updates other changed or missing files after approval. To keep an edit across regenerations, make the same change in ${file} instead.`
+        : `OpsCrew regenerates these files: ${provision} updates changed files and adds missing files after approval. To keep an edit, make the same change in ${file} instead.`,
       "",
     );
   }

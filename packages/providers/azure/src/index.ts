@@ -53,7 +53,11 @@ export {
   regionalUsd,
   roundUsd,
 } from "./pricing";
-export { type RenderAzureWorkflowInput, renderAzureDeployWorkflow } from "./workflow";
+export {
+  AZURE_WORKFLOW_ACTIONS,
+  type RenderAzureWorkflowInput,
+  renderAzureDeployWorkflow,
+} from "./workflow";
 
 /** Azure credential specification (names and secret patterns only — never values). */
 export const AZURE_CREDENTIALS_SPEC = {
@@ -166,6 +170,7 @@ export const AZURE_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
         ? {}
         : { subscriptionIdVar: input.subscriptionIdVar }),
     }),
+  workflowTemplate: { id: "azure-deploy", revision: 1 },
 };
 
 export default AZURE_MANAGED_PROVIDER;

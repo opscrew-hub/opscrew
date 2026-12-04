@@ -253,7 +253,9 @@ export async function verifyLocalhost(
   );
 
   const runbookPath = toPosixRelative(paths.root, paths.files.runbook);
-  await writeRenderedFiles(paths.root, [renderLocalRunbook(plan, { address, file: runbookPath })]);
+  await writeRenderedFiles(paths.root, [renderLocalRunbook(plan, { address, file: runbookPath })], {
+    version: deps.version,
+  });
   const passed = checks.every((check) => check.status !== "fail");
   let current = plan;
   if (passed && plan.deployment.firstDeployAt === undefined) {

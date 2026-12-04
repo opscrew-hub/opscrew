@@ -246,9 +246,11 @@ export async function finishDriftReport(
     .map((entry) => ({ ...entry, attributes: [...entry.attributes].sort(byText) }))
     .sort(byAddress);
   const pending = [...found.pending].sort(byAddress);
+  const edited = found.files.edited ? [...found.files.edited].sort(byText) : [];
   const files = {
     changed: [...found.files.changed].sort(byText),
     created: [...found.files.created].sort(byText),
+    ...(edited.length > 0 ? { edited } : {}),
   };
   const foreignDnsRecords = [...found.foreignDnsRecords].sort(
     (a, b) => byText(a.name, b.name) || byText(a.type, b.type) || byText(a.content, b.content),

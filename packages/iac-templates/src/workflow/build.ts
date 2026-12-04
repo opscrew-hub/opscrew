@@ -1,5 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import { posix } from "node:path";
+import { OpsCrewError } from "@opscrew/core";
 import type {
   DeployPlan,
   RuntimeLanguage,
@@ -379,8 +380,19 @@ function keptFoldersSeal(plan: DeployPlan): string[] {
         `RUN mkdir -p ${folders.join(" ")} && chown -R ${BUILDPACKS_RUN_USER} ${folders.join(" ")}`,
         `USER ${BUILDPACKS_RUN_USER}`,
       ];
-    case "own-dockerfile":
-      return [...folders.map((folder) => `WORKDIR ${folder}`), `WORKDIR ${appRoot(plan)}`];
+    case "own-dockerfile": {
+      const root = appRoot(plan);
+      if (root === undefined) {
+        throw new OpsCrewError(
+          "INVALID_INPUT",
+          `OpsCrew does not know the folder the app runs in: the last stage of your Dockerfile (${plan.app.dockerfile}) has no WORKDIR with an absolute path.`,
+          {
+            hint: `Add a WORKDIR with an absolute path to the last stage of ${plan.app.dockerfile} (for example WORKDIR /app), then run \`opscrew analyze\` and \`opscrew design\` again.`,
+          },
+        );
+      }
+      return [...folders.map((folder) => `WORKDIR ${folder}`), `WORKDIR ${root}`];
+    }
     default:
       return [];
   }

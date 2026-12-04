@@ -91,7 +91,11 @@ export async function localDrift(deps: PhaseDeps, plan: DeployPlan): Promise<Dri
   return finishDriftReport(deps, plan, {
     drift: [],
     pending,
-    files: { changed: files.changed, created: files.created },
+    files: {
+      changed: files.changed,
+      created: files.created,
+      ...(files.edited !== undefined ? { edited: files.edited } : {}),
+    },
     foreignDnsRecords: [],
     host: { differences: await stackDifferences(deps, plan, served) },
     provider: "localhost",

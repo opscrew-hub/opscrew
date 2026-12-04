@@ -344,7 +344,7 @@ async function storagePlan(
   const { deps } = session;
   const plan = session.plan;
   const files = renderStorage(plan, storageContext(session), { layout: step.layout });
-  await writeRenderedFiles(deps.paths.root, files);
+  await writeRenderedFiles(deps.paths.root, files, { version: deps.version });
   const deleted = step.deletes;
   // Each step's saved plans end in a name of their own, so `--approve` names one step's plan.
   const suffix = step.creates ? STORAGE_PLAN_SUFFIX : `-bucket-${step.layout}.tfplan`;
@@ -588,6 +588,6 @@ export async function writeStorageFiles(
   plan: DeployPlan,
 ): Promise<RenderedFile[]> {
   const files = renderStorage(plan, storageContext(session));
-  await writeRenderedFiles(session.deps.paths.root, files);
+  await writeRenderedFiles(session.deps.paths.root, files, { version: session.deps.version });
   return files;
 }

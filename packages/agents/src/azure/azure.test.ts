@@ -416,13 +416,14 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
       "CNAME shop.example.com opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
       'TXT asuid.shop.example.com "VERIFICATION-TOKEN-123"',
     ]);
-    // The infrastructure plan, the Cloudflare records plan, then the domain's binding.
+    // The deploy workflow write, the infrastructure plan, the Cloudflare records plan, then the domain's binding (second round writes nothing).
     expect(request.mock.calls.map(([r]) => r.kind)).toEqual([
+      "repo-write",
       "iac-apply",
       "cloudflare-apply",
       "iac-apply",
     ]);
-    expect(request.mock.calls[1]?.[0].details).not.toContain("VERIFICATION-TOKEN-123");
+    expect(request.mock.calls[2]?.[0].details).not.toContain("VERIFICATION-TOKEN-123");
     expect(engine.applyCalls).toBe(2);
     expect(result.domainBound).toBe(true);
     const binding = await readFile(
@@ -437,6 +438,62 @@ describe("Azure core phase orchestration (Feature 038 T3806)", () => {
     expect(JSON.stringify(audit.entries)).not.toContain("super-secret-azure-xyz");
     const iamTf = await readFile(path.join(root, designed.plan.infra.dir, "iam.tf"), "utf8");
     expect(iamTf).toContain("repo:acme/shop:environment:prod");
+  });
+
+  it("asks about a hand-edited deploy workflow only once even when custom-domain binding runs two rounds", async () => {
+    const { deps, root } = await createTestDeps();
+    const designed = await runAzureDesign(deps, {
+      optionId: "azure-lean",
+      allowWorkspaceFallback: true,
+    });
+    const wfPath = path.join(root, designed.plan.cicd.workflowPath);
+    const handEdited = "# my hand-edited azure workflow\nname: custom\n";
+    await mkdir(path.dirname(wfPath), { recursive: true });
+    await writeFile(wfPath, handEdited, "utf8");
+
+    const engine = fakeEngine({
+      outputs: {
+        asuid_validation_records: [
+          { name: "asuid.shop.example.com", value: "VERIFICATION-TOKEN-123" },
+        ],
+        app_fqdn: "opscrew-shop-api-prod.blueriver-1a2b3c.westeurope.azurecontainerapps.io",
+      },
+    });
+    const connector = fakeConnector();
+    const cloudflare = fakeManagedZone();
+    const kinds: string[] = [];
+    const origRequest = deps.approvals.request.bind(deps.approvals);
+    vi.spyOn(deps.approvals, "request").mockImplementation(async (req) => {
+      kinds.push(req.kind);
+      if (req.kind === "repo-write") {
+        return {
+          id: "declined-wf",
+          kind: req.kind,
+          title: req.title,
+          approver: "test",
+          approved: false,
+          reason: "keep hand-edited copy",
+          decidedAt: "2026-04-17T00:00:00.000Z",
+        };
+      }
+      return origRequest(req);
+    });
+
+    const result = await runAzureProvision(deps, {
+      plan: designed.plan,
+      engine,
+      githubRepo: "acme/shop",
+      connector,
+      allowWorkspaceFallback: true,
+      cloudflare: cloudflare.managed,
+    });
+
+    expect(result.applied).toBe(true);
+    expect(result.domainBound).toBe(true);
+    expect(engine.applyCalls).toBe(2);
+    // Only ONE repo-write prompt across both rounds, and the hand-edited workflow is untouched.
+    expect(kinds).toEqual(["repo-write", "iac-apply", "cloudflare-apply", "iac-apply"]);
+    expect(await readFile(wfPath, "utf8")).toBe(handEdited);
   });
 
   it("runs status, logs, verify, drift, snapshot list/take/drill, rotate, advise, retarget, and typed destroy", async () => {
@@ -622,7 +679,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
       cloudflare: cloudflare.managed,
     });
 
-    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write", "iac-apply"]);
     expect(engine.applyCalls).toBe(1);
     expect(cloudflare.writes()).toEqual([]);
     expect(result.domainBound).toBe(true);
@@ -651,7 +708,7 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
       secrets: [{ store: "key-vault", name: "APP-SECRET", value: "changed-value-azure" }],
     });
 
-    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["iac-apply"]);
+    expect(request.mock.calls.map(([r]) => r.kind)).toEqual(["repo-write", "iac-apply"]);
     expect(engine.applyCalls).toBe(1);
     expect(result.writtenSecretNames).toEqual(["APP-SECRET"]);
   });
@@ -1003,7 +1060,9 @@ describe("Azure apply result ok=false fails closed (issue #87)", () => {
     );
     expect(connector.writeSecrets).not.toHaveBeenCalled();
     expect(cloudflare.writes()).toEqual([]);
-    expect(deps.reporter.success).not.toHaveBeenCalled();
+    expect(deps.reporter.success).not.toHaveBeenCalledWith(
+      expect.stringMatching(/Applied Azure plan/),
+    );
     expect(audit.entries.some((e) => e.kind === "secret-set")).toBe(false);
     expect((error as OpsCrewError).message).toMatch(/failed part-way/);
     expect(

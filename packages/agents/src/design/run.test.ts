@@ -2302,6 +2302,35 @@ describe("runDesign: components", () => {
     expect(plan.deploy.reason).toContain("SQLite");
   });
 
+  it("drops absolute Dockerfile storage folders and says Left out when the user chooses railpack", async () => {
+    const facts = makeFacts({
+      languages: ["python"],
+      packageManager: "pip",
+      build: { startCommand: "uvicorn main:app --port 8000", workdir: "/app" },
+      docker: { dockerfile: "Dockerfile" },
+      services: [{ kind: "sqlite", evidence: ["code:sqlite"] }],
+      sqlite: { paths: [], dir: "/var/lib/app/sqlite", extraDirs: ["/var/lib/app/sqlite-2"] },
+      files: { dir: "/var/lib/app/assets", extraDirs: ["/var/lib/app/uploads"] },
+    });
+    const deps = await setup(facts);
+    await writeArtifact("declared", deps.paths.files.declared, {
+      schemaVersion: 1,
+      app: { build: { builder: "railpack" } },
+    });
+    const result = await runDesign(deps, { catalog: euCatalog() });
+    expect(result.plan.app.build?.builder).toBe("railpack");
+    expect(result.plan.storage).toBeUndefined();
+    const text = result.lines.join("\n");
+    expect(text).not.toContain("on a persistent volume");
+    expect(text).not.toContain("Your Dockerfile also names");
+    expect(text).toContain(
+      'Left out storage.sqlite.dir /var/lib/app/sqlite because an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").',
+    );
+    expect(text).toContain(
+      'Left out storage.files.dir /var/lib/app/assets because an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").',
+    );
+  });
+
   it("designs detect's plain PHP app: its web root, kept folder and cron job, said in its summary", async () => {
     const deps = await createTestPhaseDeps();
     await cp(PHP_PLAIN_FIXTURE, deps.paths.root, { recursive: true });

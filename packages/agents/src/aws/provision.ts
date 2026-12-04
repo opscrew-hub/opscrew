@@ -23,10 +23,12 @@ import type {
   PolicyResult,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import type { RenderedFile } from "@opscrew/iac-templates";
 import { type AwsTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
+import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
   type ManagedDnsRecord,
@@ -320,8 +322,23 @@ export async function runAwsProvision(
 
   const renderedFiles: string[] = [];
   const infraDir = safeRepoPath(deps.paths.root, plan.infra.dir);
-  await mkdir(infraDir, { recursive: true });
+  const infraFiles = [...hclFiles, ...awsHostFiles(target)];
+  for (const file of infraFiles) safeRepoPath(infraDir, file.path);
 
+  // Ask and write the workflow through the shared write path BEFORE writing or removing infra
+  // files, so a refused workflow approval leaves nothing written on disk (061 T6106).
+  safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
+  const workflowRendered: RenderedFile = {
+    path: plan.cicd.workflowPath,
+    content: workflowFile.content,
+    kind: "workflow",
+    ...(plugin.workflowTemplate !== undefined ? { template: plugin.workflowTemplate } : {}),
+  };
+  await approveAndWriteRenderedFiles(deps, deps.paths.root, [workflowRendered], {
+    what: "the deploy workflow",
+  });
+
+  await mkdir(infraDir, { recursive: true });
   const writeRendered = async (
     baseDir: string,
     file: ManagedCloudRenderedFile,
@@ -333,8 +350,6 @@ export async function runAwsProvision(
     renderedFiles.push(rel);
     return rel;
   };
-
-  const infraFiles = [...hclFiles, ...awsHostFiles(target)];
   for (const file of infraFiles) {
     await writeRendered(infraDir, file);
   }
@@ -346,10 +361,7 @@ export async function runAwsProvision(
     infraFiles.map((file) => file.path),
   );
   if (removed.length > 0) deps.reporter.info(removedText(plan.infra.dir, removed));
-  await writeRendered(deps.paths.root, {
-    ...workflowFile,
-    path: plan.cicd.workflowPath,
-  });
+  renderedFiles.push(plan.cicd.workflowPath);
 
   deps.reporter.step("Running OpenTofu init and plan for AWS");
   await options.engine.init(infraDir, { env: deps.env });

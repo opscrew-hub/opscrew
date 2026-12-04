@@ -498,14 +498,18 @@ describe("rendered files", () => {
       { path: "opscrew/runtime/Caddyfile", content: ":80 {}\n", kind: "runtime" as const },
       { path: "opscrew/infra/prod/main.tf", content: "# x\n", kind: "infra" as const },
     ];
-    let diff = await diffRenderedFiles(root, files);
+    let diff = await diffRenderedFiles(root, files, { version: "0.2.14" });
     expect(diff.created).toHaveLength(2);
     expect(describeDiff(diff)).toBe("2 new files");
-    await writeRenderedFiles(root, files);
-    diff = await diffRenderedFiles(root, [
-      { ...files[0], content: ":80 {}\r\n" } as (typeof files)[0],
-      { ...files[1], content: "# y\n" } as (typeof files)[1],
-    ]);
+    await writeRenderedFiles(root, files, { version: "0.2.14" });
+    diff = await diffRenderedFiles(
+      root,
+      [
+        { ...files[0], content: ":80 {}\r\n" } as (typeof files)[0],
+        { ...files[1], content: "# y\n" } as (typeof files)[1],
+      ],
+      { version: "0.2.14" },
+    );
     expect(diff.unchanged.map((f) => f.path)).toEqual(["opscrew/runtime/Caddyfile"]);
     expect(diff.changed.map((f) => f.path)).toEqual(["opscrew/infra/prod/main.tf"]);
     expect(describeDiff({ created: [], changed: [], unchanged: [] })).toBe("no changes");
@@ -520,24 +524,34 @@ describe("rendered files", () => {
       `services:\n  db:\n    image: ${postgres}\n  web:\n    image: ${caddy}\n`;
     // Dependabot moved Postgres to a newer digest of the same tag; Caddy's pin is older.
     const committed = compose(`postgres:17-alpine@${digest("b")}`, `caddy:2.10.0@${digest("c")}`);
-    await writeRenderedFiles(root, [{ path, content: committed, kind: "runtime" }]);
+    await writeRenderedFiles(root, [{ path, content: committed, kind: "runtime" }], {
+      version: "0.2.14",
+    });
     const rendered = compose(`postgres:17-alpine@${digest("a")}`, `caddy:2.11.7@${digest("d")}`);
     const kept = compose(`postgres:17-alpine@${digest("b")}`, `caddy:2.11.7@${digest("d")}`);
 
-    const diff = await diffRenderedFiles(root, [{ path, content: rendered, kind: "runtime" }]);
+    const diff = await diffRenderedFiles(root, [{ path, content: rendered, kind: "runtime" }], {
+      version: "0.2.14",
+    });
     expect(diff.changed.map((f) => f.content)).toEqual([kept]);
-    await writeRenderedFiles(root, [{ path, content: rendered, kind: "runtime" }]);
+    await writeRenderedFiles(root, [{ path, content: rendered, kind: "runtime" }], {
+      version: "0.2.14",
+    });
     expect(await readFile(join(root, path), "utf8")).toBe(kept);
 
     // A workflow whose action Dependabot moved to a newer release is unchanged.
     const workflow = ".github/workflows/opscrew-deploy.yml";
     const uses = (sha: string, tag: string) => `- uses: actions/checkout@${sha} # ${tag}\n`;
-    await writeRenderedFiles(root, [
-      { path: workflow, content: uses(commit("e"), "v7.1.0"), kind: "workflow" },
-    ]);
-    const again = await diffRenderedFiles(root, [
-      { path: workflow, content: uses(commit("f"), "v7.0.1"), kind: "workflow" },
-    ]);
+    await writeRenderedFiles(
+      root,
+      [{ path: workflow, content: uses(commit("e"), "v7.1.0"), kind: "workflow" }],
+      { version: "0.2.14" },
+    );
+    const again = await diffRenderedFiles(
+      root,
+      [{ path: workflow, content: uses(commit("f"), "v7.0.1"), kind: "workflow" }],
+      { version: "0.2.14" },
+    );
     expect(again.unchanged.map((f) => f.content)).toEqual([uses(commit("e"), "v7.1.0")]);
   });
 });
