@@ -86,10 +86,10 @@ describe("034 existing-VPC subnets are public or private by their route tables (
 
   it("takes one subnet per availability zone for each list, the lowest id", () => {
     expect(value(vpc, "public_subnets_by_az")).toContain(
-      "s.availability_zone => id... if local.subnet_public[id]",
+      "s.availability_zone => id... if local.subnet_in_zone[id] && local.subnet_public[id]",
     );
     expect(value(vpc, "private_subnets_by_az")).toContain(
-      "s.availability_zone => id... if !local.subnet_public[id]",
+      "s.availability_zone => id... if local.subnet_in_zone[id] && !local.subnet_public[id]",
     );
     expect(value(vpc, "public_subnet_ids")).toBe(
       "[for az in sort(keys(local.public_subnets_by_az)) : sort(local.public_subnets_by_az[az])[0]]",
@@ -97,6 +97,31 @@ describe("034 existing-VPC subnets are public or private by their route tables (
     expect(value(vpc, "private_subnet_ids")).toBe(
       "[for az in sort(keys(local.private_subnets_by_az)) : sort(local.private_subnets_by_az[az])[0]]",
     );
+  });
+
+  it("counts only the region's own availability zones: no Local Zone, Wavelength or Outposts subnet", () => {
+    expect(vpc).toMatch(
+      /data "aws_availability_zones" "standard" \{\n\s+all_availability_zones = true\n\n\s+filter \{\n\s+name\s+= "zone-type"\n\s+values = \["availability-zone"\]/,
+    );
+    expect(value(vpc, "subnet_in_zone")).toBe(
+      '{ for id, s in data.aws_subnet.vpc : id => contains(data.aws_availability_zones.standard.names, s.availability_zone) && coalesce(s.outpost_arn, "") == ""',
+    );
+    expect(value(vpc, "public_subnets_by_az")).toContain(
+      "if local.subnet_in_zone[id] && local.subnet_public[id]",
+    );
+    expect(value(vpc, "private_subnets_by_az")).toContain(
+      "if local.subnet_in_zone[id] && !local.subnet_public[id]",
+    );
+  });
+
+  it("lets the load balancer reach targets in every CIDR block of the VPC, not only its first", () => {
+    expect(value(vpc, "vpc_cidr_blocks")).toBe(
+      'distinct(concat([data.aws_vpc.main.cidr_block], [ for a in data.aws_vpc.main.cidr_block_associations : a.cidr_block if a.state == "associated" ]))',
+    );
+    const compute = files().get("infra/compute.tf") ?? "";
+    const alb = compute.slice(compute.indexOf('resource "aws_security_group" "alb"'));
+    expect(alb.slice(alb.indexOf("egress {"))).toMatch(/cidr_blocks = local\.vpc_cidr_blocks\n/);
+    expect(compute).not.toContain("local.vpc_cidr_block]");
   });
 
   it("stops the plan in plain words when the load balancer would get fewer than two zones", () => {
@@ -196,5 +221,7 @@ describe("034 existing-VPC subnets are public or private by their route tables (
       .map((f) => f.content)
       .join("\n");
     expect(all).not.toContain("precondition");
+    // Its one CIDR block is the list the load balancer's egress allows.
+    expect(all).toMatch(/vpc_cidr_blocks\s+= \[aws_vpc\.main\.cidr_block\]/);
   });
 });
