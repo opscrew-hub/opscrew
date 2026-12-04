@@ -373,6 +373,7 @@ jobs:
           HOST: \${{ secrets.OPSCREW_HOST }}
           OPSCREW_APP_ENV: \${{ secrets.OPSCREW_APP_ENV }}
           OPSCREW_SERVICE_DB_ENV: \${{ secrets.OPSCREW_SERVICE_DB_ENV }}
+          MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
         run: |
           exec bash -e "$GITHUB_WORKSPACE/opscrew/deploy-steps/deploy-upload-runtime-files-and-environment.sh"
       - id: start

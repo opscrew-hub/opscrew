@@ -143,6 +143,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           HOST: \${{ secrets.OPSCREW_STAGING_HOST }}
           OPSCREW_APP_ENV: \${{ secrets.OPSCREW_STAGING_APP_ENV }}
           OPSCREW_SERVICE_DB_ENV: \${{ secrets.OPSCREW_STAGING_SERVICE_DB_ENV }}
+          MODE: \${{ inputs.rollback && 'rollback' || 'deploy' }}
         run: |
           set -euo pipefail
           ssh_opts=(-i "$RUNNER_TEMP/opscrew-ssh/opscrew" -o UserKnownHostsFile="$RUNNER_TEMP/opscrew-ssh/known_hosts" -F "$RUNNER_TEMP/opscrew-ssh/config" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
@@ -150,6 +151,58 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           if [[ "$hold" == held* ]]; then
             case "$hold" in "held rotation "*) printf '::error::OpsCrew changed nothing on the server: a credential rotation holds the app (the rotation of the plan %s), so its services may have new values the app does not use yet: finish the rotation with opscrew rotate --env staging, or put the old values back with opscrew rotate --undo --env staging, then try again.\\n' "\${hold#held rotation }" ;; *) printf '::error::OpsCrew changed nothing on the server: a restore holds the app (.snapshots/.held in its folder), so its data may be partly restored: finish the restore with opscrew restore <copy>, or run sh snapshot.sh resume in the app'\\''s folder as the deploy user, then try again.\\n' ;; esac
             exit 1
+          fi
+          if [[ "\${MODE:-deploy}" != rollback ]]; then
+            _paused="$(ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -f /srv/apps/shop-staging/.controllers/paused ]; then echo paused; dd if=/srv/apps/shop-staging/.controllers/paused bs=4096 count=1 2> /dev/null || true; fi')"
+            case "$_paused" in
+              paused*)
+                _pause_digest() {
+                  case "$1" in
+                    "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;
+                    sha256:* | *@sha256:*) ;;
+                    *) return 1 ;;
+                  esac
+                  _pd_hex="\${1##*sha256:}"
+                  case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac
+                  [ "\${#_pd_hex}" -eq 64 ]
+                }
+                _pause_time() {
+                  case "$1" in
+                    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+                    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)
+                      _pt_frac="\${1#*.}"; _pt_frac="\${_pt_frac%Z}"
+                      case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+                    *) return 1 ;;
+                  esac
+                }
+                _pause_from=""; _pause_to=""; _pause_at=""
+                _pause_raw="\${_paused#paused}"
+                unset _paused
+                _pause_vals="$(printf '%s\\n' "$_pause_raw" | awk 'function pick(pat, s,   m) {   if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }   return "" } { buf = buf "\\n" $0 } END {   f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }   if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }   if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }   printf "%s\\n%s\\n%s\\n", f, t, a }' 2> /dev/null || true)"
+                unset _pause_raw
+                _pause_from="$(printf '%s\\n' "$_pause_vals" | sed -n '1p')"
+                _pause_to="$(printf '%s\\n' "$_pause_vals" | sed -n '2p')"
+                _pause_at="$(printf '%s\\n' "$_pause_vals" | sed -n '3p')"
+                unset _pause_vals
+                _pause_digest "$_pause_from" || _pause_from=""
+                _pause_digest "$_pause_to" || _pause_to=""
+                _pause_time "$_pause_at" || _pause_at=""
+                _pause_detail=""
+                if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then
+                  _pause_detail="from $_pause_from to $_pause_to"
+                elif [ -n "$_pause_to" ]; then
+                  _pause_detail="to $_pause_to"
+                elif [ -n "$_pause_from" ]; then
+                  _pause_detail="from $_pause_from"
+                fi
+                if [ -n "$_pause_at" ]; then
+                  _pause_detail="\${_pause_detail:+$_pause_detail }at $_pause_at"
+                fi
+                if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
+                printf '::error::Deploys of shop-staging are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env staging --resume\` to resume deploys.\\n' "$_pause_detail"
+                exit 1
+                ;;
+            esac
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop-staging'
           scp -r "\${ssh_opts[@]}" opscrew/environments/staging/runtime/compose.yaml opscrew/environments/staging/runtime/edge "deploy@\${HOST}:/srv/apps/shop-staging/"
@@ -1054,7 +1107,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             fi
           }
           running="$(snapshot_running)"
-          if [ "$MODE" = rollback ] && [ -f .rollback-database ]; then
+          if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f .rollback-database ]; then
             approved=""; choice=""; expiry=""; kept=""
             read -r approved choice expiry kept < .rollback-database || true
             rm -f .rollback-database
@@ -1282,38 +1335,41 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null
             edge exec -T kamal-proxy kamal-proxy remove shop-staging < /dev/null > /dev/null 2>&1 || true
           fi
-          _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+          _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
           _rel_at="\${_rel_now% *}"
           _rel_sec="\${_rel_now#* }"
+          case "$_rel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) _rel_sec=0 ;; esac
           case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
-          if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
-          _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
-          _rel_mig=null
-          case "$APP_IMAGE" in *@sha256:*)
-            _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
-            if [ -f "$_rel_schema" ]; then
-              _rel_mig_hex=""
-              if command -v sha256sum > /dev/null 2>&1; then
-                _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
-              elif command -v shasum > /dev/null 2>&1; then
-                _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
-              fi
-              case "$_rel_mig_hex" in
-                "" | *[!0-9a-f]*) ;;
-                *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
-              esac
-            fi ;;
-          esac
-          if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
-          (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+          if [ "$_rel_sec" -gt 0 ]; then
+            _rel_ms="\${_rel_sec}000"
+            _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+            _rel_mig=null
+            case "$APP_IMAGE" in *@sha256:*)
+              _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+              if [ -f "$_rel_schema" ]; then
+                _rel_mig_hex=""
+                if command -v sha256sum > /dev/null 2>&1; then
+                  _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+                elif command -v shasum > /dev/null 2>&1; then
+                  _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+                fi
+                case "$_rel_mig_hex" in
+                  "" | *[!0-9a-f]*) ;;
+                  *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+                esac
+              fi ;;
+            esac
+            if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+            (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+          fi
           echo finished > .start.outcome
           REMOTE
           {
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
-          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/shop-staging/.controllers && cat > /srv/apps/shop-staging/.controllers/start.sh.new && chmod 700 /srv/apps/shop-staging/.controllers/start.sh.new && mv -f /srv/apps/shop-staging/.controllers/start.sh.new /srv/apps/shop-staging/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh"
           if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/shop-staging/.controllers && cat > /srv/apps/shop-staging/.controllers/start.sh.new && chmod 700 /srv/apps/shop-staging/.controllers/start.sh.new && mv -f /srv/apps/shop-staging/.controllers/start.sh.new /srv/apps/shop-staging/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
       - id: health
         name: Check that the app is healthy
         if: steps.start.outputs.waiting != 'true' && steps.start.outputs.moved != 'true'

@@ -334,6 +334,97 @@ const PAUSE_SUMMARY_AWK = [
 ].join(" ");
 
 /**
+ * The sh line that prints, while {@link CONTROLLER_PAUSED_FILE} is in the app's folder `dir`,
+ * `paused` on the first line followed by at most 4 KiB of the marker file (captured into a
+ * variable and strictly validated by {@link pausedRefusalLines}, never printed raw). Uses no
+ * single quotes so it embeds safely inside SSH single-quoted commands.
+ */
+export function pausedProbe(dir: string): string {
+  return `if [ -f ${dir}/${CONTROLLER_PAUSED_FILE} ]; then echo paused; dd if=${dir}/${CONTROLLER_PAUSED_FILE} bs=4096 count=1 2> /dev/null || true; fi`;
+}
+
+/**
+ * The sh lines that print a plain-English refusal when {@link CONTROLLER_PAUSED_FILE} exists after
+ * an automatic crash-loop rollback (ADR 0042 D7), reading only strictly validated digests and UTC
+ * timestamps (never secrets, addresses, or arbitrary text), then exit 1.
+ * - `source: { file }` reads directly from the marker file on disk (inside {@link switchCommands}).
+ * - `source: { variable }` reads from a shell variable holding {@link pausedProbe}'s output (in
+ *   early workflow and pipeline checks before any server mutation).
+ */
+export function pausedRefusalLines(
+  plan: DeployPlan,
+  source: { file: string } | { variable: string },
+  o: { ciAnnotation?: boolean; stderr?: boolean } = {},
+): string[] {
+  const resumeCmd = `npx opscrew rollback${appFlag(plan)} --env ${environmentName(plan)} --resume`;
+  const prefix = o.ciAnnotation === false ? "" : "::error::";
+  const redir = o.stderr === true ? " >&2" : "";
+  const readLines =
+    "file" in source
+      ? [
+          `if [ -r ${source.file} ]; then`,
+          `  _pause_vals="$(awk ${shellQuote(PAUSE_SUMMARY_AWK)} ${source.file} 2> /dev/null || true)"`,
+          "  _pause_from=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '1p')\"",
+          "  _pause_to=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '2p')\"",
+          "  _pause_at=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '3p')\"",
+          '  _pause_digest "$_pause_from" || _pause_from=""',
+          '  _pause_digest "$_pause_to" || _pause_to=""',
+          '  _pause_time "$_pause_at" || _pause_at=""',
+          "fi",
+        ]
+      : [
+          `_pause_raw="\${${source.variable}#paused}"`,
+          `unset ${source.variable}`,
+          `_pause_vals="$(printf '%s\\n' "$_pause_raw" | awk ${shellQuote(PAUSE_SUMMARY_AWK)} 2> /dev/null || true)"`,
+          "unset _pause_raw",
+          "_pause_from=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '1p')\"",
+          "_pause_to=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '2p')\"",
+          "_pause_at=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '3p')\"",
+          "unset _pause_vals",
+          '_pause_digest "$_pause_from" || _pause_from=""',
+          '_pause_digest "$_pause_to" || _pause_to=""',
+          '_pause_time "$_pause_at" || _pause_at=""',
+        ];
+  return [
+    "_pause_digest() {",
+    '  case "$1" in',
+    '    "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;',
+    "    sha256:* | *@sha256:*) ;;",
+    "    *) return 1 ;;",
+    "  esac",
+    '  _pd_hex="${1##*sha256:}"',
+    '  case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac',
+    '  [ "${#_pd_hex}" -eq 64 ]',
+    "}",
+    "_pause_time() {",
+    '  case "$1" in',
+    "    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;",
+    "    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)",
+    '      _pt_frac="${1#*.}"; _pt_frac="${_pt_frac%Z}"',
+    '      case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;',
+    "    *) return 1 ;;",
+    "  esac",
+    "}",
+    '_pause_from=""; _pause_to=""; _pause_at=""',
+    ...readLines,
+    '_pause_detail=""',
+    'if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then',
+    '  _pause_detail="from $_pause_from to $_pause_to"',
+    'elif [ -n "$_pause_to" ]; then',
+    '  _pause_detail="to $_pause_to"',
+    'elif [ -n "$_pause_from" ]; then',
+    '  _pause_detail="from $_pause_from"',
+    "fi",
+    'if [ -n "$_pause_at" ]; then',
+    '  _pause_detail="${_pause_detail:+$_pause_detail }at $_pause_at"',
+    "fi",
+    'if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi',
+    `printf ${printfFormat(`${prefix}Deploys of ${plan.app.name} are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`${resumeCmd}\` to resume deploys.`)} "$_pause_detail"${redir}`,
+    "exit 1",
+  ];
+}
+
+/**
  * Refuses a non-rollback deploy before any mutation (even {@link START_OUTCOME}) while
  * {@link CONTROLLER_PAUSED_FILE} exists after an automatic crash-loop rollback (ADR 0042 D7).
  * Explicit rollbacks (`$2` = `rollback`) are allowed through so recovery is never blocked.
@@ -341,52 +432,9 @@ const PAUSE_SUMMARY_AWK = [
  */
 function controllerPauseRefusal(plan: DeployPlan, o: ScriptOptions): string[] {
   if (o.preview === true) return [];
-  const resumeCmd = `npx opscrew rollback${appFlag(plan)} --env ${environmentName(plan)} --resume`;
   return [
     `if [ "\${2:-deploy}" != rollback ] && [ -f ${CONTROLLER_PAUSED_FILE} ]; then`,
-    "  _pause_digest() {",
-    '    case "$1" in',
-    '      "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;',
-    "      sha256:* | *@sha256:*) ;;",
-    "      *) return 1 ;;",
-    "    esac",
-    '    _pd_hex="${1##*sha256:}"',
-    '    case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac',
-    '    [ "${#_pd_hex}" -eq 64 ]',
-    "  }",
-    "  _pause_time() {",
-    '    case "$1" in',
-    "      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;",
-    "      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)",
-    '        _pt_frac="${1#*.}"; _pt_frac="${_pt_frac%Z}"',
-    '        case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;',
-    "      *) return 1 ;;",
-    "    esac",
-    "  }",
-    '  _pause_from=""; _pause_to=""; _pause_at=""',
-    `  if [ -r ${CONTROLLER_PAUSED_FILE} ]; then`,
-    `    _pause_vals="$(awk ${shellQuote(PAUSE_SUMMARY_AWK)} ${CONTROLLER_PAUSED_FILE} 2> /dev/null || true)"`,
-    "    _pause_from=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '1p')\"",
-    "    _pause_to=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '2p')\"",
-    "    _pause_at=\"$(printf '%s\\n' \"$_pause_vals\" | sed -n '3p')\"",
-    '    _pause_digest "$_pause_from" || _pause_from=""',
-    '    _pause_digest "$_pause_to" || _pause_to=""',
-    '    _pause_time "$_pause_at" || _pause_at=""',
-    "  fi",
-    '  _pause_detail=""',
-    '  if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then',
-    '    _pause_detail="from $_pause_from to $_pause_to"',
-    '  elif [ -n "$_pause_to" ]; then',
-    '    _pause_detail="to $_pause_to"',
-    '  elif [ -n "$_pause_from" ]; then',
-    '    _pause_detail="from $_pause_from"',
-    "  fi",
-    '  if [ -n "$_pause_at" ]; then',
-    '    _pause_detail="${_pause_detail:+$_pause_detail }at $_pause_at"',
-    "  fi",
-    '  if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi',
-    `  printf ${printfFormat(`::error::Deploys of ${plan.app.name} are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`${resumeCmd}\` to resume deploys.`)} "$_pause_detail"`,
-    "  exit 1",
+    ...pausedRefusalLines(plan, { file: CONTROLLER_PAUSED_FILE }).map((line) => `  ${line}`),
     "fi",
   ];
 }
@@ -395,35 +443,39 @@ function controllerPauseRefusal(plan: DeployPlan, o: ScriptOptions): string[] {
  * Atomically writes {@link RELEASE_RECORD} (preserving any prior record as
  * {@link PREVIOUS_RELEASE_RECORD}) once the switch and process checks finish (ADR 0042 D7).
  * Computes `migrationRecord` as the 64-char lowercase SHA-256 hex digest of `.schema/<hex>`
- * contents when present (or `null`), matching `ReleaseSchemaMarkersSchema`.
+ * contents when present (or `null`), matching `ReleaseSchemaMarkersSchema`. Skips writing if
+ * `date` does not produce a valid UTC timestamp and positive epoch seconds (fail closed).
  */
 function writeReleaseRecord(o: ScriptOptions): string[] {
   if (o.preview === true) return [];
   return [
-    "_rel_now=\"$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')\"",
+    "_rel_now=\"$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)\"",
     '_rel_at="${_rel_now% *}"',
     '_rel_sec="${_rel_now#* }"',
+    'case "$_rel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) _rel_sec=0 ;; esac',
     'case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac',
-    'if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="${_rel_sec}000"; fi',
-    '_rel_digest="$(printf \'%s\' "$APP_IMAGE" | tr -d \'"\\134\\012\\015\')"',
-    "_rel_mig=null",
-    'case "$APP_IMAGE" in *@sha256:*)',
-    `  _rel_schema="${SCHEMA_DIR}/\${APP_IMAGE##*@sha256:}"`,
-    '  if [ -f "$_rel_schema" ]; then',
-    '    _rel_mig_hex=""',
-    "    if command -v sha256sum > /dev/null 2>&1; then",
-    '      _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"',
-    "    elif command -v shasum > /dev/null 2>&1; then",
-    '      _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"',
-    "    fi",
-    '    case "$_rel_mig_hex" in',
-    '      "" | *[!0-9a-f]*) ;;',
-    '      *) if [ "${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;',
-    "    esac",
-    "  fi ;;",
-    "esac",
-    `if [ -f ${RELEASE_RECORD} ]; then (umask 077; cat ${RELEASE_RECORD} > ${PREVIOUS_RELEASE_RECORD}.new && mv -f ${PREVIOUS_RELEASE_RECORD}.new ${PREVIOUS_RELEASE_RECORD}); fi`,
-    `(umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`,
+    'if [ "$_rel_sec" -gt 0 ]; then',
+    '  _rel_ms="${_rel_sec}000"',
+    '  _rel_digest="$(printf \'%s\' "$APP_IMAGE" | tr -d \'"\\134\\012\\015\')"',
+    "  _rel_mig=null",
+    '  case "$APP_IMAGE" in *@sha256:*)',
+    `    _rel_schema="${SCHEMA_DIR}/\${APP_IMAGE##*@sha256:}"`,
+    '    if [ -f "$_rel_schema" ]; then',
+    '      _rel_mig_hex=""',
+    "      if command -v sha256sum > /dev/null 2>&1; then",
+    '        _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"',
+    "      elif command -v shasum > /dev/null 2>&1; then",
+    '        _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"',
+    "      fi",
+    '      case "$_rel_mig_hex" in',
+    '        "" | *[!0-9a-f]*) ;;',
+    '        *) if [ "${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;',
+    "      esac",
+    "    fi ;;",
+    "  esac",
+    `  if [ -f ${RELEASE_RECORD} ]; then (umask 077; cat ${RELEASE_RECORD} > ${PREVIOUS_RELEASE_RECORD}.new && mv -f ${PREVIOUS_RELEASE_RECORD}.new ${PREVIOUS_RELEASE_RECORD}); fi`,
+    `  (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > ${RELEASE_RECORD}.new && mv -f ${RELEASE_RECORD}.new ${RELEASE_RECORD})`,
+    "fi",
   ];
 }
 
@@ -1817,7 +1869,7 @@ function approvalCheck(plan: DeployPlan, others: boolean): string[] {
     'target="${1##*@sha256:}"',
     ...snapshotRunning(),
     'running="$(snapshot_running)"',
-    `if [ "$MODE" = rollback ] && [ -f ${file} ]; then`,
+    `if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f ${file} ]; then`,
     ...readApproval(file).map((line) => `  ${line}`),
     '  if [ "$approved" != "$target" ]; then',
     `    echo ${shellQuote(`::warning::The approval to change the database on a rollback (${file} on the server) is for another version, so OpsCrew removed it: this rollback keeps the database as it is.`)}`,

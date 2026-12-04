@@ -114,6 +114,57 @@ pipelines:
                   - image_digest APP_IMAGE "\${APP_IMAGE:-}" "$APP_IMAGE_BASE"
                   - RUNNING_IMAGE="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.env 2> /dev/null || true' | sed -n 's/^APP_IMAGE=//p')"
                   - printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env
+                  - |-
+                    _paused="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.controllers/paused ]; then echo paused; dd if=/srv/apps/shop/.controllers/paused bs=4096 count=1 2> /dev/null || true; fi' )"
+                    case "$_paused" in
+                      paused*)
+                        _pause_digest() {
+                          case "$1" in
+                            "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;
+                            sha256:* | *@sha256:*) ;;
+                            *) return 1 ;;
+                          esac
+                          _pd_hex="\${1##*sha256:}"
+                          case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac
+                          [ "\${#_pd_hex}" -eq 64 ]
+                        }
+                        _pause_time() {
+                          case "$1" in
+                            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+                            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)
+                              _pt_frac="\${1#*.}"; _pt_frac="\${_pt_frac%Z}"
+                              case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+                            *) return 1 ;;
+                          esac
+                        }
+                        _pause_from=""; _pause_to=""; _pause_at=""
+                        _pause_raw="\${_paused#paused}"
+                        unset _paused
+                        _pause_vals="$(printf '%s\\n' "$_pause_raw" | awk 'function pick(pat, s,   m) {   if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }   return "" } { buf = buf "\\n" $0 } END {   f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }   if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }   if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }   printf "%s\\n%s\\n%s\\n", f, t, a }' 2> /dev/null || true)"
+                        unset _pause_raw
+                        _pause_from="$(printf '%s\\n' "$_pause_vals" | sed -n '1p')"
+                        _pause_to="$(printf '%s\\n' "$_pause_vals" | sed -n '2p')"
+                        _pause_at="$(printf '%s\\n' "$_pause_vals" | sed -n '3p')"
+                        unset _pause_vals
+                        _pause_digest "$_pause_from" || _pause_from=""
+                        _pause_digest "$_pause_to" || _pause_to=""
+                        _pause_time "$_pause_at" || _pause_at=""
+                        _pause_detail=""
+                        if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then
+                          _pause_detail="from $_pause_from to $_pause_to"
+                        elif [ -n "$_pause_to" ]; then
+                          _pause_detail="to $_pause_to"
+                        elif [ -n "$_pause_from" ]; then
+                          _pause_detail="from $_pause_from"
+                        fi
+                        if [ -n "$_pause_at" ]; then
+                          _pause_detail="\${_pause_detail:+$_pause_detail }at $_pause_at"
+                        fi
+                        if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
+                        printf 'Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail" >&2
+                        exit 1
+                        ;;
+                    esac
                   - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$BITBUCKET_PACKAGES_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$BITBUCKET_PACKAGES_USERNAME' --password-stdin"
                   - trap cleanup_logout EXIT
@@ -200,7 +251,7 @@ pipelines:
                       fi
                     }
                     running="$(snapshot_running)"
-                    if [ "$MODE" = rollback ] && [ -f .rollback-database ]; then
+                    if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f .rollback-database ]; then
                       approved=""; choice=""; expiry=""; kept=""
                       read -r approved choice expiry kept < .rollback-database || true
                       rm -f .rollback-database
@@ -428,34 +479,37 @@ pipelines:
                       docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
                       edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
                     fi
-                    _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+                    _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
                     _rel_at="\${_rel_now% *}"
                     _rel_sec="\${_rel_now#* }"
+                    case "$_rel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) _rel_sec=0 ;; esac
                     case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
-                    if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
-                    _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
-                    _rel_mig=null
-                    case "$APP_IMAGE" in *@sha256:*)
-                      _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
-                      if [ -f "$_rel_schema" ]; then
-                        _rel_mig_hex=""
-                        if command -v sha256sum > /dev/null 2>&1; then
-                          _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
-                        elif command -v shasum > /dev/null 2>&1; then
-                          _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
-                        fi
-                        case "$_rel_mig_hex" in
-                          "" | *[!0-9a-f]*) ;;
-                          *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
-                        esac
-                      fi ;;
-                    esac
-                    if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
-                    (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                    if [ "$_rel_sec" -gt 0 ]; then
+                      _rel_ms="\${_rel_sec}000"
+                      _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+                      _rel_mig=null
+                      case "$APP_IMAGE" in *@sha256:*)
+                        _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+                        if [ -f "$_rel_schema" ]; then
+                          _rel_mig_hex=""
+                          if command -v sha256sum > /dev/null 2>&1; then
+                            _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+                          elif command -v shasum > /dev/null 2>&1; then
+                            _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+                          fi
+                          case "$_rel_mig_hex" in
+                            "" | *[!0-9a-f]*) ;;
+                            *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+                          esac
+                        fi ;;
+                      esac
+                      if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+                      (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                    fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
                     ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$APP_IMAGE" < "$START_SCRIPT_TMP"
-                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP"
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
                   - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.start.outcome 2> /dev/null || true')"
                   - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> deploy.env; fi
                   - SWITCHED="$(sed -n 's/^SWITCHED=//p' deploy.env)"
@@ -625,7 +679,7 @@ pipelines:
                 fi
               }
               running="$(snapshot_running)"
-              if [ "$MODE" = rollback ] && [ -f .rollback-database ]; then
+              if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f .rollback-database ]; then
                 approved=""; choice=""; expiry=""; kept=""
                 read -r approved choice expiry kept < .rollback-database || true
                 rm -f .rollback-database
@@ -853,34 +907,37 @@ pipelines:
                 docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
                 edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
               fi
-              _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+              _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
               _rel_at="\${_rel_now% *}"
               _rel_sec="\${_rel_now#* }"
+              case "$_rel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) _rel_sec=0 ;; esac
               case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
-              if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
-              _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
-              _rel_mig=null
-              case "$APP_IMAGE" in *@sha256:*)
-                _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
-                if [ -f "$_rel_schema" ]; then
-                  _rel_mig_hex=""
-                  if command -v sha256sum > /dev/null 2>&1; then
-                    _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
-                  elif command -v shasum > /dev/null 2>&1; then
-                    _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
-                  fi
-                  case "$_rel_mig_hex" in
-                    "" | *[!0-9a-f]*) ;;
-                    *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
-                  esac
-                fi ;;
-              esac
-              if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
-              (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              if [ "$_rel_sec" -gt 0 ]; then
+                _rel_ms="\${_rel_sec}000"
+                _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+                _rel_mig=null
+                case "$APP_IMAGE" in *@sha256:*)
+                  _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+                  if [ -f "$_rel_schema" ]; then
+                    _rel_mig_hex=""
+                    if command -v sha256sum > /dev/null 2>&1; then
+                      _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+                    elif command -v shasum > /dev/null 2>&1; then
+                      _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+                    fi
+                    case "$_rel_mig_hex" in
+                      "" | *[!0-9a-f]*) ;;
+                      *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+                    esac
+                  fi ;;
+                esac
+                if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+                (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF
               ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$TARGET_IMAGE" rollback < "$START_SCRIPT_TMP"
-              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP"
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
             - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.start.outcome 2> /dev/null || true')"
             - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> rollback.env; fi
             - SWITCHED="$(sed -n 's/^SWITCHED=//p' rollback.env)"
@@ -1023,6 +1080,57 @@ pipelines:
                   - image_digest APP_IMAGE "\${APP_IMAGE:-}" "$APP_IMAGE_BASE"
                   - RUNNING_IMAGE="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.env 2> /dev/null || true' | sed -n 's/^APP_IMAGE=//p')"
                   - printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env
+                  - |-
+                    _paused="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.controllers/paused ]; then echo paused; dd if=/srv/apps/shop/.controllers/paused bs=4096 count=1 2> /dev/null || true; fi' )"
+                    case "$_paused" in
+                      paused*)
+                        _pause_digest() {
+                          case "$1" in
+                            "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;
+                            sha256:* | *@sha256:*) ;;
+                            *) return 1 ;;
+                          esac
+                          _pd_hex="\${1##*sha256:}"
+                          case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac
+                          [ "\${#_pd_hex}" -eq 64 ]
+                        }
+                        _pause_time() {
+                          case "$1" in
+                            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+                            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)
+                              _pt_frac="\${1#*.}"; _pt_frac="\${_pt_frac%Z}"
+                              case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+                            *) return 1 ;;
+                          esac
+                        }
+                        _pause_from=""; _pause_to=""; _pause_at=""
+                        _pause_raw="\${_paused#paused}"
+                        unset _paused
+                        _pause_vals="$(printf '%s\\n' "$_pause_raw" | awk 'function pick(pat, s,   m) {   if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }   return "" } { buf = buf "\\n" $0 } END {   f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }   if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }   if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }   printf "%s\\n%s\\n%s\\n", f, t, a }' 2> /dev/null || true)"
+                        unset _pause_raw
+                        _pause_from="$(printf '%s\\n' "$_pause_vals" | sed -n '1p')"
+                        _pause_to="$(printf '%s\\n' "$_pause_vals" | sed -n '2p')"
+                        _pause_at="$(printf '%s\\n' "$_pause_vals" | sed -n '3p')"
+                        unset _pause_vals
+                        _pause_digest "$_pause_from" || _pause_from=""
+                        _pause_digest "$_pause_to" || _pause_to=""
+                        _pause_time "$_pause_at" || _pause_at=""
+                        _pause_detail=""
+                        if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then
+                          _pause_detail="from $_pause_from to $_pause_to"
+                        elif [ -n "$_pause_to" ]; then
+                          _pause_detail="to $_pause_to"
+                        elif [ -n "$_pause_from" ]; then
+                          _pause_detail="from $_pause_from"
+                        fi
+                        if [ -n "$_pause_at" ]; then
+                          _pause_detail="\${_pause_detail:+$_pause_detail }at $_pause_at"
+                        fi
+                        if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
+                        printf 'Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail" >&2
+                        exit 1
+                        ;;
+                    esac
                   - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
@@ -1109,7 +1217,7 @@ pipelines:
                       fi
                     }
                     running="$(snapshot_running)"
-                    if [ "$MODE" = rollback ] && [ -f .rollback-database ]; then
+                    if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f .rollback-database ]; then
                       approved=""; choice=""; expiry=""; kept=""
                       read -r approved choice expiry kept < .rollback-database || true
                       rm -f .rollback-database
@@ -1337,34 +1445,37 @@ pipelines:
                       docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
                       edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
                     fi
-                    _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+                    _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
                     _rel_at="\${_rel_now% *}"
                     _rel_sec="\${_rel_now#* }"
+                    case "$_rel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) _rel_sec=0 ;; esac
                     case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
-                    if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
-                    _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
-                    _rel_mig=null
-                    case "$APP_IMAGE" in *@sha256:*)
-                      _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
-                      if [ -f "$_rel_schema" ]; then
-                        _rel_mig_hex=""
-                        if command -v sha256sum > /dev/null 2>&1; then
-                          _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
-                        elif command -v shasum > /dev/null 2>&1; then
-                          _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
-                        fi
-                        case "$_rel_mig_hex" in
-                          "" | *[!0-9a-f]*) ;;
-                          *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
-                        esac
-                      fi ;;
-                    esac
-                    if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
-                    (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                    if [ "$_rel_sec" -gt 0 ]; then
+                      _rel_ms="\${_rel_sec}000"
+                      _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+                      _rel_mig=null
+                      case "$APP_IMAGE" in *@sha256:*)
+                        _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+                        if [ -f "$_rel_schema" ]; then
+                          _rel_mig_hex=""
+                          if command -v sha256sum > /dev/null 2>&1; then
+                            _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+                          elif command -v shasum > /dev/null 2>&1; then
+                            _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+                          fi
+                          case "$_rel_mig_hex" in
+                            "" | *[!0-9a-f]*) ;;
+                            *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+                          esac
+                        fi ;;
+                      esac
+                      if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+                      (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                    fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
                     ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$APP_IMAGE" < "$START_SCRIPT_TMP"
-                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP"
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
                   - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.start.outcome 2> /dev/null || true')"
                   - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> deploy.env; fi
                   - SWITCHED="$(sed -n 's/^SWITCHED=//p' deploy.env)"
@@ -1534,7 +1645,7 @@ pipelines:
                 fi
               }
               running="$(snapshot_running)"
-              if [ "$MODE" = rollback ] && [ -f .rollback-database ]; then
+              if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f .rollback-database ]; then
                 approved=""; choice=""; expiry=""; kept=""
                 read -r approved choice expiry kept < .rollback-database || true
                 rm -f .rollback-database
@@ -1762,34 +1873,37 @@ pipelines:
                 docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
                 edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
               fi
-              _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+              _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
               _rel_at="\${_rel_now% *}"
               _rel_sec="\${_rel_now#* }"
+              case "$_rel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) _rel_sec=0 ;; esac
               case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
-              if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
-              _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
-              _rel_mig=null
-              case "$APP_IMAGE" in *@sha256:*)
-                _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
-                if [ -f "$_rel_schema" ]; then
-                  _rel_mig_hex=""
-                  if command -v sha256sum > /dev/null 2>&1; then
-                    _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
-                  elif command -v shasum > /dev/null 2>&1; then
-                    _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
-                  fi
-                  case "$_rel_mig_hex" in
-                    "" | *[!0-9a-f]*) ;;
-                    *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
-                  esac
-                fi ;;
-              esac
-              if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
-              (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              if [ "$_rel_sec" -gt 0 ]; then
+                _rel_ms="\${_rel_sec}000"
+                _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+                _rel_mig=null
+                case "$APP_IMAGE" in *@sha256:*)
+                  _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+                  if [ -f "$_rel_schema" ]; then
+                    _rel_mig_hex=""
+                    if command -v sha256sum > /dev/null 2>&1; then
+                      _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+                    elif command -v shasum > /dev/null 2>&1; then
+                      _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+                    fi
+                    case "$_rel_mig_hex" in
+                      "" | *[!0-9a-f]*) ;;
+                      *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+                    esac
+                  fi ;;
+                esac
+                if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+                (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF
               ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$TARGET_IMAGE" rollback < "$START_SCRIPT_TMP"
-              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP"
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
             - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.start.outcome 2> /dev/null || true')"
             - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> rollback.env; fi
             - SWITCHED="$(sed -n 's/^SWITCHED=//p' rollback.env)"
@@ -1932,6 +2046,57 @@ pipelines:
                   - image_digest APP_IMAGE "\${APP_IMAGE:-}" "$APP_IMAGE_BASE"
                   - RUNNING_IMAGE="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.env 2> /dev/null || true' | sed -n 's/^APP_IMAGE=//p')"
                   - printf 'PREVIOUS_IMAGE=%s\\n' "$RUNNING_IMAGE" > deploy.env
+                  - |-
+                    _paused="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'if [ -f /srv/apps/shop/.controllers/paused ]; then echo paused; dd if=/srv/apps/shop/.controllers/paused bs=4096 count=1 2> /dev/null || true; fi' )"
+                    case "$_paused" in
+                      paused*)
+                        _pause_digest() {
+                          case "$1" in
+                            "" | *[!A-Za-z0-9./:@_-]* | *@*@*) return 1 ;;
+                            sha256:* | *@sha256:*) ;;
+                            *) return 1 ;;
+                          esac
+                          _pd_hex="\${1##*sha256:}"
+                          case "$_pd_hex" in *[!0-9a-f]*) return 1 ;; esac
+                          [ "\${#_pd_hex}" -eq 64 ]
+                        }
+                        _pause_time() {
+                          case "$1" in
+                            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) return 0 ;;
+                            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z)
+                              _pt_frac="\${1#*.}"; _pt_frac="\${_pt_frac%Z}"
+                              case "$_pt_frac" in "" | *[!0-9]*) return 1 ;; *) return 0 ;; esac ;;
+                            *) return 1 ;;
+                          esac
+                        }
+                        _pause_from=""; _pause_to=""; _pause_at=""
+                        _pause_raw="\${_paused#paused}"
+                        unset _paused
+                        _pause_vals="$(printf '%s\\n' "$_pause_raw" | awk 'function pick(pat, s,   m) {   if (match(s, pat)) { m = substr(s, RSTART, RLENGTH); sub(/^"[^"]+"[ \\t\\r\\n]*:[ \\t\\r\\n]*"/, "", m); sub(/"$/, "", m); sub(/\\r$/, "", m); return m }   return "" } { buf = buf "\\n" $0 } END {   f = pick("\\"(fromDigest|from)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   t = pick("\\"(toDigest|to)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   a = pick("\\"(pausedAt|at|since|time)\\"[ \\t\\r\\n]*:[ \\t\\r\\n]*\\"[^\\"]+\\"", buf);   if (f == "" && match(buf, /\\n(fromDigest|from)=[^\\n]+/)) { f = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", f); sub(/\\r$/, "", f) }   if (t == "" && match(buf, /\\n(toDigest|to)=[^\\n]+/)) { t = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", t); sub(/\\r$/, "", t) }   if (a == "" && match(buf, /\\n(pausedAt|at|since|time)=[^\\n]+/)) { a = substr(buf, RSTART + 1, RLENGTH - 1); sub(/^[^=]+=/, "", a); sub(/\\r$/, "", a) }   printf "%s\\n%s\\n%s\\n", f, t, a }' 2> /dev/null || true)"
+                        unset _pause_raw
+                        _pause_from="$(printf '%s\\n' "$_pause_vals" | sed -n '1p')"
+                        _pause_to="$(printf '%s\\n' "$_pause_vals" | sed -n '2p')"
+                        _pause_at="$(printf '%s\\n' "$_pause_vals" | sed -n '3p')"
+                        unset _pause_vals
+                        _pause_digest "$_pause_from" || _pause_from=""
+                        _pause_digest "$_pause_to" || _pause_to=""
+                        _pause_time "$_pause_at" || _pause_at=""
+                        _pause_detail=""
+                        if [ -n "$_pause_from" ] && [ -n "$_pause_to" ]; then
+                          _pause_detail="from $_pause_from to $_pause_to"
+                        elif [ -n "$_pause_to" ]; then
+                          _pause_detail="to $_pause_to"
+                        elif [ -n "$_pause_from" ]; then
+                          _pause_detail="from $_pause_from"
+                        fi
+                        if [ -n "$_pause_at" ]; then
+                          _pause_detail="\${_pause_detail:+$_pause_detail }at $_pause_at"
+                        fi
+                        if [ -n "$_pause_detail" ]; then _pause_detail=" ($_pause_detail)"; fi
+                        printf 'Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail" >&2
+                        exit 1
+                        ;;
+                    esac
                   - cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=/srv/apps/shop/.docker docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true; remove_ssh_dir; }
                   - printf '%s\\n' "$OPSCREW_REGISTRY_TOKEN" | ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "umask 077 && mkdir -p /srv/apps/shop/.docker && chmod 700 /srv/apps/shop/.docker && DOCKER_CONFIG=/srv/apps/shop/.docker docker login '$REGISTRY_HOST' -u '$OPSCREW_REGISTRY_USER' --password-stdin"
                   - trap cleanup_logout EXIT
@@ -2018,7 +2183,7 @@ pipelines:
                       fi
                     }
                     running="$(snapshot_running)"
-                    if [ "$MODE" = rollback ] && [ -f .rollback-database ]; then
+                    if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f .rollback-database ]; then
                       approved=""; choice=""; expiry=""; kept=""
                       read -r approved choice expiry kept < .rollback-database || true
                       rm -f .rollback-database
@@ -2246,34 +2411,37 @@ pipelines:
                       docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
                       edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
                     fi
-                    _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+                    _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
                     _rel_at="\${_rel_now% *}"
                     _rel_sec="\${_rel_now#* }"
+                    case "$_rel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) _rel_sec=0 ;; esac
                     case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
-                    if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
-                    _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
-                    _rel_mig=null
-                    case "$APP_IMAGE" in *@sha256:*)
-                      _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
-                      if [ -f "$_rel_schema" ]; then
-                        _rel_mig_hex=""
-                        if command -v sha256sum > /dev/null 2>&1; then
-                          _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
-                        elif command -v shasum > /dev/null 2>&1; then
-                          _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
-                        fi
-                        case "$_rel_mig_hex" in
-                          "" | *[!0-9a-f]*) ;;
-                          *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
-                        esac
-                      fi ;;
-                    esac
-                    if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
-                    (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                    if [ "$_rel_sec" -gt 0 ]; then
+                      _rel_ms="\${_rel_sec}000"
+                      _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+                      _rel_mig=null
+                      case "$APP_IMAGE" in *@sha256:*)
+                        _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+                        if [ -f "$_rel_schema" ]; then
+                          _rel_mig_hex=""
+                          if command -v sha256sum > /dev/null 2>&1; then
+                            _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+                          elif command -v shasum > /dev/null 2>&1; then
+                            _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+                          fi
+                          case "$_rel_mig_hex" in
+                            "" | *[!0-9a-f]*) ;;
+                            *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+                          esac
+                        fi ;;
+                      esac
+                      if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+                      (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+                    fi
                     echo finished > .start.outcome
                     OPSCREW_SWITCH_EOF
                     ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$APP_IMAGE" < "$START_SCRIPT_TMP"
-                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP"
+                    ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
                   - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.start.outcome 2> /dev/null || true')"
                   - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> deploy.env; fi
                   - SWITCHED="$(sed -n 's/^SWITCHED=//p' deploy.env)"
@@ -2443,7 +2611,7 @@ pipelines:
                 fi
               }
               running="$(snapshot_running)"
-              if [ "$MODE" = rollback ] && [ -f .rollback-database ]; then
+              if [ "$MODE" = rollback ] && [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] && [ -f .rollback-database ]; then
                 approved=""; choice=""; expiry=""; kept=""
                 read -r approved choice expiry kept < .rollback-database || true
                 rm -f .rollback-database
@@ -2671,34 +2839,37 @@ pipelines:
                 docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
                 edge exec -T kamal-proxy kamal-proxy remove shop < /dev/null > /dev/null 2>&1 || true
               fi
-              _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s')"
+              _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
               _rel_at="\${_rel_now% *}"
               _rel_sec="\${_rel_now#* }"
+              case "$_rel_at" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;; *) _rel_sec=0 ;; esac
               case "$_rel_sec" in "" | *[!0-9]*) _rel_sec=0 ;; esac
-              if [ "$_rel_sec" = 0 ]; then _rel_ms=0; else _rel_ms="\${_rel_sec}000"; fi
-              _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
-              _rel_mig=null
-              case "$APP_IMAGE" in *@sha256:*)
-                _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
-                if [ -f "$_rel_schema" ]; then
-                  _rel_mig_hex=""
-                  if command -v sha256sum > /dev/null 2>&1; then
-                    _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
-                  elif command -v shasum > /dev/null 2>&1; then
-                    _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
-                  fi
-                  case "$_rel_mig_hex" in
-                    "" | *[!0-9a-f]*) ;;
-                    *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
-                  esac
-                fi ;;
-              esac
-              if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
-              (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              if [ "$_rel_sec" -gt 0 ]; then
+                _rel_ms="\${_rel_sec}000"
+                _rel_digest="$(printf '%s' "$APP_IMAGE" | tr -d '"\\134\\012\\015')"
+                _rel_mig=null
+                case "$APP_IMAGE" in *@sha256:*)
+                  _rel_schema=".schema/\${APP_IMAGE##*@sha256:}"
+                  if [ -f "$_rel_schema" ]; then
+                    _rel_mig_hex=""
+                    if command -v sha256sum > /dev/null 2>&1; then
+                      _rel_mig_hex="$(sha256sum < "$_rel_schema" | cut -c 1-64)"
+                    elif command -v shasum > /dev/null 2>&1; then
+                      _rel_mig_hex="$(shasum -a 256 < "$_rel_schema" | cut -c 1-64)"
+                    fi
+                    case "$_rel_mig_hex" in
+                      "" | *[!0-9a-f]*) ;;
+                      *) if [ "\${#_rel_mig_hex}" -eq 64 ]; then _rel_mig="\\"$_rel_mig_hex\\""; fi ;;
+                    esac
+                  fi ;;
+                esac
+                if [ -f .release ]; then (umask 077; cat .release > .release.previous.new && mv -f .release.previous.new .release.previous); fi
+                (umask 077; printf '{"digest":"%s","finishedAt":"%s","finishedAtMs":%s,"outcome":"finished","releaseCommandRan":%s,"migrationRecord":%s}\\n' "$_rel_digest" "$_rel_at" "$_rel_ms" "$_release_ran" "$_rel_mig" > .release.new && mv -f .release.new .release)
+              fi
               echo finished > .start.outcome
               OPSCREW_SWITCH_EOF
               ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- "$TARGET_IMAGE" rollback < "$START_SCRIPT_TMP"
-              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP"
+              ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'umask 077 && mkdir -p /srv/apps/shop/.controllers && cat > /srv/apps/shop/.controllers/start.sh.new && chmod 700 /srv/apps/shop/.controllers/start.sh.new && mv -f /srv/apps/shop/.controllers/start.sh.new /srv/apps/shop/.controllers/start.sh' < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again." >&2
             - OUTCOME="$( ssh $SSH_OPTS "deploy@$DEPLOY_HOST" 'cat /srv/apps/shop/.start.outcome 2> /dev/null || true')"
             - if [ "$OUTCOME" = finished ]; then printf 'SWITCHED=yes\\n' >> rollback.env; fi
             - SWITCHED="$(sed -n 's/^SWITCHED=//p' rollback.env)"

@@ -336,6 +336,7 @@ describe("the deploy job", () => {
       HOST: "${{ secrets.OPSCREW_EU_STAGING_HOST }}",
       OPSCREW_APP_ENV: "${{ secrets.OPSCREW_EU_STAGING_APP_ENV }}",
       OPSCREW_SERVICE_DB_ENV: "${{ secrets.OPSCREW_EU_STAGING_SERVICE_DB_ENV }}",
+      MODE: "${{ inputs.rollback && 'rollback' || 'deploy' }}",
     });
     // The script reads the step's variables, whose names stay today's.
     expect(upload.run).toContain('"${OPSCREW_APP_ENV:-}"');

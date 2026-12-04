@@ -172,6 +172,7 @@ describe("renderWorkflow", () => {
       "OPSCREW_SERVICE_MAIN_DB_ENV",
       "OPSCREW_SERVICE_RABBITMQ_ENV",
       "OPSCREW_SERVICE_KAFKA_ENV",
+      "MODE",
     ]);
     expect(upload?.env?.OPSCREW_SERVICE_MAIN_DB_ENV).toBe(
       "${{ secrets.OPSCREW_SERVICE_MAIN_DB_ENV }}",

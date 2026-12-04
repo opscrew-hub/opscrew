@@ -32,6 +32,8 @@ import {
   dockerConfig,
   type EdgeFiles,
   KEPT_START_SCRIPT,
+  pausedProbe,
+  pausedRefusalLines,
   START_OUTCOME,
   switchCommands,
 } from "./switch";
@@ -374,6 +376,20 @@ export function serverSteps(
   const serverLogoutFunc = onServer
     ? `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; DOCKER_CONFIG=${targetDockerConfig} docker logout "$REGISTRY_HOST" > /dev/null 2>&1 || true;${onExit} }`
     : `cleanup_logout() { rm -f "\${START_SCRIPT_TMP:-}"; ssh $SSH_OPTS "deploy@$DEPLOY_HOST" "DOCKER_CONFIG=${targetDockerConfig} docker logout '$REGISTRY_HOST' > /dev/null 2>&1 || true" || true;${onExit} }`;
+  const pauseCheckLines = [
+    [
+      `_paused="$( ${onTarget(pausedProbe(targetDir))} )"`,
+      'case "$_paused" in',
+      "  paused*)",
+      ...pausedRefusalLines(
+        plan,
+        { variable: "_paused" },
+        { ciAnnotation: false, stderr: true },
+      ).map((line) => `    ${line}`),
+      "    ;;",
+      "esac",
+    ].join("\n"),
+  ];
   const saveStartCmd = `umask 077 && mkdir -p ${targetDir}/${CONTROLLERS_DIR} && cat > ${targetDir}/${KEPT_START_SCRIPT}.new && chmod 700 ${targetDir}/${KEPT_START_SCRIPT}.new && mv -f ${targetDir}/${KEPT_START_SCRIPT}.new ${targetDir}/${KEPT_START_SCRIPT}`;
   const switchLine = (args: string) =>
     [
@@ -382,7 +398,7 @@ export function serverSteps(
       onServer
         ? `sh -s -- ${args} < "$START_SCRIPT_TMP"`
         : `ssh $SSH_OPTS "deploy@$DEPLOY_HOST" sh -s -- ${args} < "$START_SCRIPT_TMP"`,
-      `${onTarget(saveStartCmd)} < "$START_SCRIPT_TMP"`,
+      `${onTarget(saveStartCmd)} < "$START_SCRIPT_TMP" || echo "Warning: The deploy succeeded, but OpsCrew could not save the kept start script (${KEPT_START_SCRIPT}) on the server. The next deploy will try again." >&2`,
     ].join("\n");
   const upload = onServer
     ? [
@@ -410,6 +426,7 @@ export function serverSteps(
       ...releaseDbEnvCheckLines(plan),
       ...guards,
       ...checks,
+      ...(/\brollback\b/.test(args) ? [] : pauseCheckLines),
       serverLogoutFunc,
       serverLoginLine,
       "trap cleanup_logout EXIT",

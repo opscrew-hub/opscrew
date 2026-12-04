@@ -15,7 +15,7 @@ import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { parse, parseAllDocuments } from "yaml";
 import { testContext, testPlan, testServices } from "../__fixtures__/plans";
 import {
   CONTROLLER_PAUSED_FILE,
@@ -30,7 +30,7 @@ import {
 import { type RuntimeContext, renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
 import { runtimeDir } from "../runtime-dir";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
-import { inEnvironment, ofApp, withPlan } from "./__fixtures__/plans";
+import { inEnvironment, ofApp, splitPlan, withPlan } from "./__fixtures__/plans";
 import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { type EdgeFiles, rollbackCommands, START_OUTCOME, switchCommands } from "./switch";
 
@@ -198,7 +198,64 @@ describe("ADR 0042 Follow-up PR 2: constants and pipeline rendering", () => {
       expect(content).toContain("chmod 700");
       expect(content).toContain(".controllers/paused");
       expect(content).toContain(".release.previous");
+      expect(content).toContain("Warning: The deploy succeeded, but OpsCrew could not save");
     }
+
+    // Early pause probe runs BEFORE registry login, upload, env writes and savePrevious in deploy jobs,
+    // and is omitted from rollback jobs.
+    const gitlabDoc = parseAllDocuments(gitlab).at(-1)?.toJSON() as Record<
+      string,
+      { script?: string[] }
+    >;
+    const gitlabDeploy = (gitlabDoc.deploy?.script ?? []).join("\n");
+    const gitlabRollback = (gitlabDoc.rollback?.script ?? []).join("\n");
+    expect(gitlabDeploy.indexOf(".controllers/paused")).toBeGreaterThan(-1);
+    expect(gitlabDeploy.indexOf(".controllers/paused")).toBeLessThan(
+      gitlabDeploy.indexOf("docker login"),
+    );
+    expect(gitlabDeploy.indexOf(".controllers/paused")).toBeLessThan(gitlabDeploy.indexOf("scp "));
+    expect(gitlabDeploy.indexOf(".controllers/paused")).toBeLessThan(
+      gitlabDeploy.indexOf("app.env"),
+    );
+    expect(gitlabRollback.slice(0, gitlabRollback.indexOf("OPSCREW_SWITCH_EOF"))).not.toContain(
+      "dd if=",
+    );
+  });
+
+  it("checks .controllers/paused before mutations and writes waiting/moved outputs before non-fatal saveStart", () => {
+    const singleSteps = parse(workflowWithScripts(BASE_PLAN, testContext()).content).jobs.deploy
+      .steps as Array<{ id?: string; name?: string; env?: Record<string, string>; run?: string }>;
+    const upload = singleSteps.find((s) => s.name === "Upload runtime files and environment");
+    expect(upload?.env?.MODE).toBeDefined();
+    const uploadRun = upload?.run ?? "";
+    expect(uploadRun.indexOf(".controllers/paused")).toBeGreaterThan(-1);
+    expect(uploadRun.indexOf(".controllers/paused")).toBeLessThan(uploadRun.indexOf("mkdir -p"));
+    expect(uploadRun.indexOf(".controllers/paused")).toBeLessThan(uploadRun.indexOf("scp -r"));
+    expect(uploadRun.indexOf(".controllers/paused")).toBeLessThan(uploadRun.indexOf("app.env"));
+
+    const startRun = singleSteps.find((s) => s.id === "start")?.run ?? "";
+    expect(startRun.indexOf('echo "waiting=true"')).toBeLessThan(
+      startRun.indexOf(".controllers/start.sh"),
+    );
+    expect(startRun.indexOf('echo "moved=true"')).toBeLessThan(
+      startRun.indexOf(".controllers/start.sh"),
+    );
+    expect(startRun).toContain("::warning::The deploy succeeded, but OpsCrew could not save");
+
+    // Multi-server: early pause check runs in `outgoing`, before extra-server steps and upload.
+    const multiPlan = splitPlan();
+    const multiSteps = parse(workflowWithScripts(multiPlan, testContext()).content).jobs.deploy
+      .steps as Array<{ id?: string; name?: string; env?: Record<string, string>; run?: string }>;
+    const outgoingIdx = multiSteps.findIndex((s) => s.id === "outgoing");
+    const extraIdx = multiSteps.findIndex((s) =>
+      s.name?.startsWith("Update the services on the server"),
+    );
+    expect(outgoingIdx).toBeGreaterThan(-1);
+    expect(extraIdx).toBeGreaterThan(outgoingIdx);
+    expect(multiSteps[outgoingIdx]?.env?.MODE).toBeDefined();
+    expect(multiSteps[outgoingIdx]?.run).toContain(".controllers/paused");
+    const multiUpload = multiSteps.find((s) => s.name === "Upload runtime files and environment");
+    expect(multiUpload?.run).not.toContain(".controllers/paused");
   });
 
   it("saves the kept start script in localDeploy workflows (server runner)", () => {
@@ -210,6 +267,7 @@ describe("ADR 0042 Follow-up PR 2: constants and pipeline rendering", () => {
     const content = workflowWithScripts(serverRunner, testContext()).content;
     expect(content).toContain('"$dir"/.controllers/start.sh');
     expect(content).toContain("chmod 700");
+    expect(content.indexOf(".controllers/paused")).toBeLessThan(content.indexOf('mkdir -p "$dir"'));
   });
 });
 
@@ -512,6 +570,207 @@ describe.skipIf(!shWorks())(
       expect(relAfterRollback.digest).toBe(IMAGE_A);
       expect(relAfterRollback.outcome).toBe("finished");
       expect(relAfterRollback.releaseCommandRan).toBe(false);
+    });
+
+    it("refuses paused deploys at the job's first server contact before any upload, env write, .env.previous, or extra-server mutation", () => {
+      const secretValue = fakeSecret("github-pat");
+      const sshAndScpHarness = [
+        'export PATH="$(cd "$WORK/bin" && pwd):$PATH"',
+        "ssh() {",
+        '  while [[ "$1" != deploy@* ]]; do shift; done',
+        "  shift",
+        '  sh -c "${*//\\/srv\\//$WORK/srv/}"',
+        "}",
+        "scp() {",
+        '  echo "scp $*" >> "$WORK/scp.log"',
+        '  echo "scp must not run while paused" >&2',
+        "  exit 99",
+        "}",
+      ].join("\n");
+
+      // Single-server: Upload step stops BEFORE mkdir, scp, app.env, db.env, snapshot.sh.
+      seedApp(BASE_PLAN);
+      write(appPath(BASE_PLAN, "compose.yaml"), "ORIGINAL_COMPOSE\n");
+      write(appPath(BASE_PLAN, "app.env"), "APP_SECRET=original\n");
+      write(appPath(BASE_PLAN, ".env"), `APP_IMAGE=${IMAGE_A}\n`);
+      write(appPath(BASE_PLAN, ".env.previous"), `APP_IMAGE=${IMAGE_B}\n`);
+      write(appPath(BASE_PLAN, ".database.changed"), "previous-marker\n");
+      write(
+        appPath(BASE_PLAN, CONTROLLER_PAUSED_FILE),
+        JSON.stringify({
+          fromDigest: IMAGE_B,
+          toDigest: IMAGE_A,
+          pausedAt: "2026-12-04T18:00:00Z",
+          secret: secretValue,
+        }),
+      );
+
+      const singleSteps = parse(workflowWithScripts(BASE_PLAN, testContext()).content).jobs.deploy
+        .steps as Array<{ name?: string; run?: string }>;
+      const uploadRun =
+        singleSteps.find((s) => s.name === "Upload runtime files and environment")?.run ?? "";
+      const uploadFile = `${work}/upload-step.sh`;
+      writeFileSync(uploadFile, `${sshAndScpHarness}\n${uploadRun}\n`);
+
+      for (const mode of ["deploy", "canary"]) {
+        const res = spawnSync("bash", [uploadFile], {
+          env: {
+            ...process.env,
+            WORK: work,
+            HOST: "203.0.113.10",
+            MODE: mode,
+            OPSCREW_APP_ENV: "APP_SECRET=mutated",
+            OPSCREW_DB_ENV: "POSTGRES_PASSWORD=mutated",
+          },
+          encoding: "utf8",
+        });
+        expect(res.status, `${res.stdout}${res.stderr}`).toBe(1);
+        expect(res.stdout).toContain(
+          `::error::Deploys of ${BASE_PLAN.app.name} are paused after an automatic rollback (from ${IMAGE_B} to ${IMAGE_A} at 2026-12-04T18:00:00Z), so OpsCrew refused this deploy and changed nothing.`,
+        );
+        expect(res.stdout).toContain("npx opscrew rollback --env prod --resume");
+        expect(res.stdout).not.toContain(secretValue);
+        expect(res.stderr).not.toContain(secretValue);
+        expect(existsSync(`${work}/scp.log`)).toBe(false);
+        expect(read(appPath(BASE_PLAN, "compose.yaml"))).toBe("ORIGINAL_COMPOSE\n");
+        expect(read(appPath(BASE_PLAN, "app.env"))).toBe("APP_SECRET=original\n");
+        expect(read(appPath(BASE_PLAN, ".env"))).toBe(`APP_IMAGE=${IMAGE_A}\n`);
+        expect(read(appPath(BASE_PLAN, ".env.previous"))).toBe(`APP_IMAGE=${IMAGE_B}\n`);
+        expect(read(appPath(BASE_PLAN, ".database.changed"))).toBe("previous-marker\n");
+      }
+
+      // Multi-server: `outgoing` step stops BEFORE extra-server steps on deploy, and passes on rollback.
+      const multiPlan = splitPlan();
+      const multiSteps = parse(workflowWithScripts(multiPlan, testContext()).content).jobs.deploy
+        .steps as Array<{ id?: string; run?: string }>;
+      const outgoingRun = multiSteps.find((s) => s.id === "outgoing")?.run ?? "";
+      const outgoingFile = `${work}/outgoing-step.sh`;
+      const ghOutput = `${work}/gh-output-multi`;
+      writeFileSync(ghOutput, "");
+      writeFileSync(outgoingFile, `${sshAndScpHarness}\n${outgoingRun}\n`);
+
+      const multiRefused = spawnSync("bash", [outgoingFile], {
+        env: {
+          ...process.env,
+          WORK: work,
+          HOST: "203.0.113.10",
+          MODE: "deploy",
+          GITHUB_OUTPUT: ghOutput,
+        },
+        encoding: "utf8",
+      });
+      expect(multiRefused.status, `${multiRefused.stdout}${multiRefused.stderr}`).toBe(1);
+      expect(multiRefused.stdout).toContain("npx opscrew rollback --env prod --resume");
+      expect(multiRefused.stdout).not.toContain(secretValue);
+
+      const multiRollback = spawnSync("bash", [outgoingFile], {
+        env: {
+          ...process.env,
+          WORK: work,
+          HOST: "203.0.113.10",
+          MODE: "rollback",
+          GITHUB_OUTPUT: ghOutput,
+        },
+        encoding: "utf8",
+      });
+      expect(multiRollback.status, `${multiRollback.stdout}${multiRollback.stderr}`).toBe(0);
+      expect(read(ghOutput)).toContain(`image=${IMAGE_A}`);
+    });
+
+    it("warns without failing a healthy deploy when saving .controllers/start.sh fails", () => {
+      seedApp(BASE_PLAN);
+      write(appPath(BASE_PLAN, ".env"), `APP_IMAGE=${IMAGE_A}\n`);
+      const runnerTemp = `${work}/runner-temp-warn`;
+      mkdirSync(runnerTemp, { recursive: true });
+      const ghOutput = `${work}/gh-output-warn`;
+      writeFileSync(ghOutput, "");
+
+      const steps = parse(workflowWithScripts(BASE_PLAN, testContext()).content).jobs.deploy
+        .steps as Array<{ id?: string; run?: string }>;
+      const startRun = steps.find((s) => s.id === "start")?.run ?? "";
+      const sshHarness = [
+        'export PATH="$(cd "$WORK/bin" && pwd):$PATH"',
+        "ssh() {",
+        '  while [[ "$1" != deploy@* ]]; do shift; done',
+        "  shift",
+        '  if [[ "$1" == sh && "$2" == -s ]]; then',
+        "    shift 3",
+        '    local script; script="$(cat)"',
+        '    printf "%s\\n" "${script//\\/srv\\//$WORK/srv/}" | sh -s -- "$@"',
+        '  elif [[ "$*" == *".controllers/start.sh"* ]]; then',
+        "    cat > /dev/null",
+        '    echo "simulated ssh failure" >&2',
+        "    return 255",
+        "  else",
+        '    sh -c "${*//\\/srv\\//$WORK/srv/}"',
+        "  fi",
+        "}",
+      ].join("\n");
+      const stepFile = `${work}/start-warn.sh`;
+      writeFileSync(stepFile, `${sshHarness}\n${startRun}\n`);
+
+      const res = spawnSync("bash", [stepFile], {
+        env: {
+          ...process.env,
+          WORK: work,
+          HOST: "203.0.113.10",
+          IMAGE: IMAGE_B,
+          TAG: "ghcr.io/acme/shop:bbbbbbb",
+          MODE: "deploy",
+          REGISTRY_TOKEN: fakeSecret("github-pat"),
+          GITHUB_ACTOR: "octocat",
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_OUTPUT: ghOutput,
+        },
+        encoding: "utf8",
+      });
+      expect(res.status, `${res.stdout}${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain(
+        "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again.",
+      );
+      expect(read(appPath(BASE_PLAN, ".env"))).toBe(`APP_IMAGE=${IMAGE_B}\n`);
+    });
+
+    it("unconditionally ignores .rollback-database when OPSCREW_CONTROLLER_ROLLBACK=1", () => {
+      const snapPlan = DeployPlanSchema.parse({
+        ...MIGRATION_PLAN,
+        deploy: { snapshots: true },
+      });
+      seedApp(snapPlan);
+      write(appPath(snapPlan, ".env"), `APP_IMAGE=${IMAGE_B}\n`);
+      // Seed a fake snapshot.sh that explodes if called (proving controller rollback stays keep-only).
+      write(
+        appPath(snapPlan, "snapshot.sh"),
+        '#!/bin/sh\necho "snapshot.sh $*" >> "$WORK/snapshot.log"\nexit 99\n',
+      );
+      // Seed a valid, unexpired .rollback-database approval targeting IMAGE_A with choice=snapshot.
+      const future = Math.floor(Date.now() / 1000) + 3600;
+      const approval = `version=${HEX_A}\nchoice=snapshot\nexpires=${future}\n`;
+      write(appPath(snapPlan, ".rollback-database"), approval);
+
+      const res = runSwitch(snapPlan, [IMAGE_A, "rollback"], {
+        OPSCREW_CONTROLLER_ROLLBACK: "1",
+        LOCAL_IMAGES: IMAGE_A,
+        PULL_FAIL: "1",
+        RELEASE_FORBID: "1",
+      });
+      expect(res.status, res.output).toBe(0);
+      expect(existsSync(`${work}/snapshot.log`)).toBe(false);
+      expect(existsSync(appPath(snapPlan, ".database.changed"))).toBe(false);
+      // The approval file was not even consumed by the controller rollback.
+      expect(read(appPath(snapPlan, ".rollback-database"))).toBe(approval);
+      expect(read(appPath(snapPlan, ".env"))).toBe(`APP_IMAGE=${IMAGE_A}\n`);
+    });
+
+    it("fails closed without writing finishedAtMs: 0 when date +%s is unavailable", () => {
+      seedApp(BASE_PLAN);
+      fakeBin(work, {
+        date: '#!/bin/sh\necho "2026-12-04T17:30:00Z %s"\n',
+      });
+      const res = runSwitch(BASE_PLAN, [IMAGE_A]);
+      expect(res.status, res.output).toBe(0);
+      expect(existsSync(appPath(BASE_PLAN, RELEASE_RECORD))).toBe(false);
+      expect(read(appPath(BASE_PLAN, ".env"))).toBe(`APP_IMAGE=${IMAGE_A}\n`);
     });
   },
 );

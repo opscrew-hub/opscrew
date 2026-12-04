@@ -136,6 +136,8 @@ import {
   MOVE_COPIED_NOTICE,
   MOVE_WAITING_NOTICE,
   OTHERS_HELD,
+  pausedProbe,
+  pausedRefusalLines,
   RESTORE_HELD,
   rollbackCommands,
   runningCommands,
@@ -910,6 +912,8 @@ interface Reach {
   readRunning: string;
   /** The command that prints `held` and its holder while the app is held ({@link heldProbe}). */
   held: string;
+  /** The command that prints `paused` and its bounded summary when deploys are paused ({@link pausedProbe}). */
+  paused: string;
   /** Logs in to GHCR with `$REGISTRY_TOKEN` in the app's own Docker settings (script lines). */
   login: readonly string[];
   /** The shell there, which reads a script on its stdin (`-s`). */
@@ -1003,15 +1007,17 @@ function startStep(
     "    {",
     `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""}${canary ? ' "$CANARY_PERCENT"' : ""} < "$RUNNER_TEMP/opscrew-start.sh"`,
     '    } | tee "$RUNNER_TEMP/opscrew-start.out"',
+    `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
+    `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
     ...(canary
       ? [
           '    if [[ "$MODE" != canary ]]; then',
-          `      ${reach.saveStart} < "$RUNNER_TEMP/opscrew-start.sh"`,
+          `      ${reach.saveStart} < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (${KEPT_START_SCRIPT}) on the server. The next deploy will try again."`,
           "    fi",
         ]
-      : [`    ${reach.saveStart} < "$RUNNER_TEMP/opscrew-start.sh"`]),
-    `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
-    `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
+      : [
+          `    ${reach.saveStart} < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (${KEPT_START_SCRIPT}) on the server. The next deploy will try again."`,
+        ]),
   ];
 }
 
@@ -1329,6 +1335,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
   // The app's folder: OpsCrew's own servers (cloud-init) have only /srv/apps before the first deploy.
   const dir = appDir(plan);
   const held = OVER_SSH(heldProbe(dir));
+  const paused = OVER_SSH(pausedProbe(dir));
   const connect = [
     ...(tunnelHost === undefined ? [] : installCloudflaredStep(machine)),
     ...sshKeySetup(plan, machine),
@@ -1339,11 +1346,12 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     "  env:",
     ...hostEnv,
     ...upload.env,
+    ...(upload.held ? [modeEnv(plan)] : []),
     "  run: |",
     "    set -euo pipefail",
     ...releaseDbEnvCheck(plan),
     sshOpts,
-    ...(upload.held ? heldCheck(plan, held) : []),
+    ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
@@ -1375,6 +1383,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
       ),
       readRunning: OVER_SSH(readRunning(dir)),
       held,
+      paused,
       login: [
         `    printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=${dockerConfig(plan)} docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"`,
       ],
@@ -1536,8 +1545,28 @@ function heldCheck(plan: DeployPlan, held: string): string[] {
 }
 
 /**
+ * The lines that stop a non-rollback deploy on its first contact with the app's server while
+ * `.controllers/paused` exists after an automatic crash-loop rollback (ADR 0042 D7), before any
+ * file upload, credential write, `.env.previous` update, or extra-server mutation. Explicit
+ * rollbacks (`MODE=rollback`) bypass this check.
+ */
+function pauseCheck(plan: DeployPlan, paused: string): string[] {
+  return [
+    '    if [[ "${MODE:-deploy}" != rollback ]]; then',
+    `      _paused="$(${paused})"`,
+    '      case "$_paused" in',
+    "        paused*)",
+    ...pausedRefusalLines(plan, { variable: "_paused" }).map((line) => `          ${line}`),
+    "          ;;",
+    "      esac",
+    "    fi",
+  ];
+}
+
+/**
  * Before the extra servers' steps: the job's first step on the app's server, which stops it while
- * the app is held ({@link heldCheck}), then reads the image the app's server runs (`.env`, through
+ * the app is held ({@link heldCheck}) or paused ({@link pauseCheck}), then reads the image the
+ * app's server runs (`.env`, through
  * `reach`), as the step's output `image`, empty when it names none by digest. When a rollback can
  * change their data (`others`), their steps snapshot their data under it, and a rollback saves
  * their data under it before changing it (plan.md D7).
@@ -1546,11 +1575,14 @@ function outgoingStep(plan: DeployPlan, reach: Reach): string[] {
   return [
     "- id: outgoing",
     "  name: Read the version that runs on the app's server",
-    ...(reach.env.length === 0 ? [] : ["  env:", ...reach.env]),
+    "  env:",
+    ...reach.env,
+    modeEnv(plan),
     "  run: |",
     "    set -euo pipefail",
     ...reach.prelude,
     ...heldCheck(plan, reach.held),
+    ...pauseCheck(plan, reach.paused),
     `    running="$(${reach.readRunning})"`,
     `    if [[ ! "$running" =~ ${DIGEST_REF_PATTERN} ]]; then running=; fi`,
     '    echo "image=$running" >> "$GITHUB_OUTPUT"',
@@ -1986,10 +2018,12 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
   const dir = local ? `    dir="$OPSCREW_APPS_DIR/${app}"` : `    dir=${appDir(plan)}`;
   const tls = local ? `    tls="$OPSCREW_EDGE_DIR/tls/${app}"` : `    tls=${EDGE_DIR}/tls/${app}`;
   const held = heldProbe('"$dir"');
+  const paused = pausedProbe('"$dir"');
   const setup = [
     "- name: Copy the runtime files and environment into the app's folder",
     "  env:",
     ...upload.env,
+    ...(upload.held ? [modeEnv(plan)] : []),
     "  run: |",
     "    set -euo pipefail",
     ...(local
@@ -2002,7 +2036,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
       : []),
     ...releaseDbEnvCheck(plan),
     dir,
-    ...(upload.held ? heldCheck(plan, held) : []),
+    ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     '    mkdir -p "$dir"',
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
@@ -2033,6 +2067,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
       ),
       readRunning: `(${readRunning('"$dir"')})`,
       held,
+      paused,
       // The scripts run here, so they must not inherit the job's token. On this computer the app's
       // Docker settings start with a ghcr.io entry: settings without any make docker log in to the
       // computer's credential store, where the user's own login lives.
