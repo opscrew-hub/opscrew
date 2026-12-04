@@ -70,6 +70,7 @@ import {
   WEB_RULES,
 } from "./constants";
 import { buildCopyControlStep, copyControlInstalledFor } from "./copy-control";
+import { crashLoopStep, crashLoopTeardownStep, crashLoopUndoStep } from "./crash-loop";
 import { dnsUpdaterStep, dnsUpdaterTeardownStep, dnsUpdaterUndoStep } from "./dns-updater";
 import {
   type AppRecord,
@@ -276,6 +277,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "app-dirs",
   "app-record",
   "dns-updater",
+  "crash-loop",
   "drills",
   "github-runner",
   "tunnel-connector",
@@ -2182,6 +2184,7 @@ export function planHost(
     drillsStep(ctx),
     buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     copyControl.step,
+    crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
     ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
     tunnelStep(ctx),
     portainerStep(ctx),
@@ -2702,6 +2705,9 @@ export function planTeardown(
   // The app's uptime reports, and their script and units with the last one.
   const report = uptimeReportTeardownStep(f, app);
   if (report !== undefined) steps.push(report);
+  // The app's crash-loop controller, keeping actions.log.
+  const crashLoop = crashLoopTeardownStep(f, app);
+  if (crashLoop !== undefined) steps.push(crashLoop);
   // The add-ons the app turned on (or left without a record, with the last app); Beszel's
   // history and the monitoring stack's volumes only with the app's data.
   for (const kind of ADDON_KINDS) {
@@ -2987,6 +2993,9 @@ export function planUndo(
   // Each app's teardown removes its uptime reports; what is left goes here.
   const report = uptimeReportUndoStep(f);
   if (report !== undefined) steps.push(report);
+  // Each app's teardown removes its crash-loop controller; what is left goes here.
+  const crashLoop = crashLoopUndoStep(f);
+  if (crashLoop !== undefined) steps.push(crashLoop);
   const ufw = entry("ufw");
   if (ufw) {
     const removeRules = rulesToRemove(f, ufw.previous);

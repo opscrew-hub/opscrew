@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
-import { ENVIRONMENT_NAME_MESSAGE, ENVIRONMENT_NAME_PATTERN, orText } from "@opscrew/core";
+import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema } from "./aws";
@@ -18,6 +18,7 @@ import {
   StorageSchema,
   serviceOf,
 } from "./components";
+import { CrashLoopRollbackPolicySchema } from "./controller-policies";
 import { CostEstimateSchema, CostItemSchema } from "./design";
 import {
   type CloudProvider,
@@ -54,6 +55,7 @@ import { GiteaSchema, giteaOf } from "./gitea";
 import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
+import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "./placement";
 
 /** Services that conflict with a self-hosted Postgres container. */
@@ -103,6 +105,12 @@ export const ScalingSchema = z.strictObject({
       enabled: z.boolean().default(false),
     })
     .optional(),
+  /**
+   * One-time automatic crash-loop rollback controller policy on server targets (ADR 0042 D7, D12).
+   * Rolls back once to the recorded previous digest when a release passes its initial health check
+   * and then crosses `restartThreshold` within `observationWindowSeconds`.
+   */
+  crashLoopRollback: CrashLoopRollbackPolicySchema.optional(),
 });
 export type Scaling = z.output<typeof ScalingSchema>;
 
@@ -179,10 +187,7 @@ export const CloudTargetSchema = z.strictObject({
   edge: EdgeSchema,
 });
 
-/** An app's name (`plan.app.name`): DNS-label safe, as resource names derive from it. */
-export const AppNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/, {
-  message: "must be 1-41 lower-case letters, digits or hyphens and start with a letter or digit",
-});
+export { AppNameSchema, EnvironmentNameSchema };
 
 /** Existing generations use the raw rehearsal hash. New generations name a private workspace. */
 export const PostgresDataGenerationSchema = z.union([
@@ -717,11 +722,6 @@ export function isCloudTarget<T extends { provider: string }>(
 export function targetArch(target: z.output<typeof DeployTargetSchema>): "amd64" | "arm64" {
   return "arch" in target ? target.arch : "amd64";
 }
-
-/** An environment's name: lower-case letters, digits and hyphens, starting with a letter. */
-export const EnvironmentNameSchema = z.string().regex(ENVIRONMENT_NAME_PATTERN, {
-  message: ENVIRONMENT_NAME_MESSAGE,
-});
 
 /** A runner machine's name, unique in the project (`environment.runnerHost.name`). */
 export const RUNNER_HOST_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;

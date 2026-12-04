@@ -423,8 +423,8 @@ export function networkSshInterface(
 
 /** What {@link checkPlacement} reads of a plan. */
 interface PlacementFields {
-  app: { servers?: readonly string[] | undefined };
-  target: { provider: string };
+  app: { name?: string | undefined; servers?: readonly string[] | undefined };
+  target: { provider: string; shares?: unknown };
   dns?:
     | { provider: string; domain?: string | undefined; proxied?: boolean | undefined }
     | undefined;
@@ -456,9 +456,10 @@ interface PlacementFields {
             }
           | undefined;
         canary?: { enabled?: boolean | undefined } | undefined;
+        crashLoopRollback?: { app: string; environment: string } | undefined;
       }
     | undefined;
-  environment?: { previews?: unknown } | undefined;
+  environment?: { name?: string | undefined; previews?: unknown } | undefined;
   network?: Network;
   move?: Move;
   retarget?: unknown;
@@ -638,6 +639,28 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         ["scaling"],
         "is refused in a preview environment: previews run on one server; remove scaling",
       );
+    }
+    const crashLoop = plan.scaling.crashLoopRollback;
+    if (crashLoop !== undefined) {
+      if (plan.target.provider === "own" && plan.target.shares !== undefined) {
+        issue(
+          ["scaling", "crashLoopRollback"],
+          "is refused on a shared server (target.shares): Docker access reaches every container on the host; remove scaling.crashLoopRollback or use a dedicated server",
+        );
+      }
+      if (plan.app.name !== undefined && crashLoop.app !== plan.app.name) {
+        issue(
+          ["scaling", "crashLoopRollback", "app"],
+          `must match plan.app.name ("${plan.app.name}")`,
+        );
+      }
+      const planEnv = plan.environment?.name ?? "prod";
+      if (crashLoop.environment !== planEnv) {
+        issue(
+          ["scaling", "crashLoopRollback", "environment"],
+          `must match the plan's environment ("${planEnv}")`,
+        );
+      }
     }
     const lb = plan.scaling.loadBalancer;
     const lbKind = lb?.kind;

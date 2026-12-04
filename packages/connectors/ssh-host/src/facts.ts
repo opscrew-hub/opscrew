@@ -379,6 +379,31 @@ export const UptimeReportFactsSchema = z.object({
 });
 export type UptimeReportFacts = z.infer<typeof UptimeReportFactsSchema>;
 
+/**
+ * The crash-loop rollback controller on the server (ADR 0042 Follow-up PR 3), as read-only
+ * inspection reads it: shared script/bundle/units mode, owner and SHA-256, script version, and
+ * each app's drop-ins, recipe file, timer state, pause marker, and disarmed flag.
+ */
+export const CrashLoopFactsSchema = z.object({
+  version: z.number().int().positive().nullable(),
+  script: HashedFileSchema.nullable(),
+  bundle: HashedFileSchema.nullable(),
+  service: HashedFileSchema.nullable(),
+  timer: HashedFileSchema.nullable(),
+  instances: z.array(
+    z.object({
+      app: AppNameSchema,
+      dropIn: HashedFileSchema.nullable(),
+      timerDropIn: HashedFileSchema.nullable(),
+      recipe: HashedFileSchema.nullable(),
+      timer: z.object({ enabled: z.boolean(), active: z.boolean() }),
+      paused: z.boolean(),
+      disarmed: z.boolean(),
+    }),
+  ),
+});
+export type CrashLoopFacts = z.infer<typeof CrashLoopFactsSchema>;
+
 /** Facts about the server found by `inspectHost`; read-only, zod-validated. */
 export const HostFactsSchema = z.object({
   /** The admin login OpsCrew connected as. */
@@ -720,6 +745,8 @@ export const HostFactsSchema = z.object({
   dnsUpdaterFiles: DnsUpdaterFilesSchema.optional(),
   /** The uptime report's script, units and instances (read as root: partial without it). */
   uptimeReport: UptimeReportFactsSchema.optional(),
+  /** The crash-loop rollback controller's shared files and per-app instances (ADR 0042 PR 3). */
+  crashLoop: CrashLoopFactsSchema.optional(),
   /** Tailscale/Headscale daemon and self-node state, read without root (feature 056). */
   tailscale: z
     .object({

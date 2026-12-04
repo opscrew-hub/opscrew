@@ -5,6 +5,7 @@
   "description": "Schemas and read/write helpers for OpsCrew artefacts (architecture.json, requirements.yaml, plan.yaml).",
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": "./src/index.ts"
   },

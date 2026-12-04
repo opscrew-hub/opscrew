@@ -1,0 +1,25 @@
+{
+  "name": "@opscrew/controllers",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pure policy evaluators and bundled decision program for OpsCrew's scaling and crash-loop controllers (ADR 0042).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests",
+    "gen:bundle": "tsx scripts/gen-bundle.ts"
+  },
+  "dependencies": {
+    "@opscrew/contracts": "workspace:*",
+    "@opscrew/core": "workspace:*",
+    "@opscrew/plan-schema": "workspace:*",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

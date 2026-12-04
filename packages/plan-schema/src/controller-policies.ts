@@ -1,16 +1,16 @@
 /**
  * Policy input schemas for bounded autoscaling and one-time crash-loop rollback (Feature 058).
  *
- * These schemas are NOT attached to `DeployPlanSchema` yet: `opscrew/plan.yaml` must not accept
- * fields that have no installed controller behind them. They live here as the single source of
- * truth imported by `@opscrew/agents`'s policy evaluators until the controller host-plan
- * installers land (ADR 0042).
+ * `CrashLoopRollbackPolicySchema` is attached to `DeployPlanSchema` at `scaling.crashLoopRollback`
+ * alongside its host-plan installer (ADR 0042 D12). `AutoscalePolicySchema` stays unattached until
+ * the autoscaler host-plan installer lands.
  */
 import { z } from "zod";
 import { APP_SERVER, ServerNameSchema } from "./components";
 import { onOneServer } from "./enums";
+import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { replicasOn, servicesOn } from "./placement";
-import { AppNameSchema, type DeployPlan, EnvironmentNameSchema } from "./plan";
+import type { DeployPlan } from "./plan";
 
 /** Conservative default cooldown (seconds) between scaling actions. */
 export const DEFAULT_AUTOSCALE_COOLDOWN_SECONDS = 300;

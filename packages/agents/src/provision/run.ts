@@ -188,6 +188,7 @@ import {
   showCancelDates,
   shutDownCancelled,
 } from "./cancel";
+import { applyCloudCrashLoop } from "./crash-loop";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
@@ -2016,6 +2017,20 @@ async function provisionFlow(
     if (gameAgentHost?.approval) {
       approvals.push(approvalEntry(gameAgentHost.approval));
       plan = record(gameAgentHost.applied || host?.applied === true);
+      await writePlanIfChanged(deps, persisted(plan));
+    }
+    // 7b-3. Crash-loop auto-rollback controller (ADR 0042 Follow-up PR 3): hash-approved host plan.
+    const crashLoopHost = await applyCloudCrashLoop(deps, {
+      plan,
+      services,
+      phase,
+      command,
+    });
+    if (crashLoopHost?.approval) {
+      approvals.push(approvalEntry(crashLoopHost.approval));
+      plan = record(
+        crashLoopHost.applied || gameAgentHost?.applied === true || host?.applied === true,
+      );
       await writePlanIfChanged(deps, persisted(plan));
     }
   }

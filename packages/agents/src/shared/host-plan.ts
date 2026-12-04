@@ -296,13 +296,14 @@ export async function approveHostPlan(
     return { hash, changes };
   }
   const allowDestroy = step.allowDestroy === true;
-  const phrase = step.confirmPhrase ?? plan.app;
+  const phrase = step.confirmPhrase ?? (allowDestroy ? plan.app : undefined);
   const approval = await deps.approvals.request({
     kind: "host-apply",
     title: step.title,
     details,
     planHash: hash,
-    ...(allowDestroy ? { allowDestroy: true, confirmPhrase: phrase } : {}),
+    ...(allowDestroy ? { allowDestroy: true } : {}),
+    ...(phrase !== undefined ? { confirmPhrase: phrase } : {}),
   });
   if (!approval.approved) {
     if (step.refused !== undefined) {
@@ -316,9 +317,9 @@ export async function approveHostPlan(
       plan: "host plan",
       ...(approval.reason ? { reason: approval.reason } : {}),
       unchanged: `Nothing on ${server} was changed.`,
-      // A plan that deletes data also needs its name typed: in a script, one --confirm per word.
+      // A plan requiring typed confirmation (destroys or standing approvals): one --confirm per word.
       hint: `To apply it later without prompts, run: ${step.command} --approve ${hash}${
-        allowDestroy
+        phrase !== undefined
           ? phrase
               .split(" ")
               .map((word) => ` --confirm ${word}`)

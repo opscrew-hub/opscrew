@@ -4,10 +4,18 @@
  * `--deploy` it also deploys its branch's latest commit now.
  */
 import { posix } from "node:path";
+import {
+  applyHostPlan,
+  type CrashLoopFacts,
+  inspectCrashLoop,
+  planCrashLoopRearm,
+} from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE } from "@opscrew/iac-templates";
+import { checkEnvironmentKey, DEPLOY_PAUSED_VARIABLE, IMAGES } from "@opscrew/iac-templates";
+import { isCloudTarget, onOneServer } from "@opscrew/plan-schema";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { PlanRefusedError } from "../shared";
+import { approveAndApplyHostPlan, PlanRefusedError } from "../shared";
 import {
   clearDeployPause,
   deployPauseOf,
@@ -16,11 +24,66 @@ import {
   rotationPauseRefusal,
 } from "../shared/deploy-pause";
 import { dispatchAndFollow } from "../shared/deploy-run";
+import { deployShell } from "../status/certificates";
 import { deploysOnTheirOwn } from "../status/deploys";
 import type { RollbackResult } from "./index";
 import { readPendingRollback } from "./record";
 import { type RollbackRun, rollbackRepository } from "./run";
 import { commitWords, messageOf } from "./versions";
+
+/**
+ * Checks whether the server holds `.controllers/paused` or a disarmed crash-loop controller and,
+ * if so, clears `.controllers/paused` and re-arms the controller via a hash-approved host plan
+ * (NO typed phrase and NO `allowDestroy` per ADR 0042 D7).
+ */
+async function rearmServerCrashLoop(run: RollbackRun): Promise<boolean> {
+  const { deps, plan, command, services } = run;
+  if (!onOneServer(plan.target.provider)) return false;
+  if (plan.scaling?.crashLoopRollback === undefined && services.crashLoopHost === undefined) {
+    return false;
+  }
+  const remote = await deployShell(deps, plan, services);
+  if (remote === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew could not connect to the server over SSH to clear \`.controllers/paused\` and re-arm the crash-loop controller. ${NOTHING_CHANGED}`,
+      { hint: `Check SSH access to the server, then run \`${command} --resume\` again.` },
+    );
+  }
+  const rootImage = IMAGES.caddy.ref;
+  const privilege = isCloudTarget(plan.target) ? "docker" : "sudo";
+  const inspect =
+    services.crashLoopHost?.inspect ??
+    ((r: RemoteExec) => inspectCrashLoop(r, privilege, rootImage));
+  const facts: CrashLoopFacts = await inspect(remote, plan.app.name);
+  const instance = facts.instances.find((item) => item.app === plan.app.name);
+  if (instance === undefined || (!instance.paused && !instance.disarmed)) {
+    return false;
+  }
+  const rearmPlan = planCrashLoopRearm({ app: plan.app.name, facts });
+  const baseApply = services.crashLoopHost?.apply ?? applyHostPlan;
+  const outcome = await approveAndApplyHostPlan(deps, {
+    plan: rearmPlan,
+    remote,
+    apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+    verifyLogin: async () => true,
+    title: `Clear deploy pause and re-arm crash-loop controller for "${plan.app.name}"`,
+    server: "the server",
+    planOf: "re-arming the crash-loop controller",
+    upToDate: `The crash-loop controller for "${plan.app.name}" is already armed and not paused.`,
+    command: `${command} --resume`,
+    phase: "provision",
+    // ADR 0042 D7: re-arming changes no bound, so it requires hash approval only (no typed phrase, no allowDestroy).
+    secrets: async () => ({}),
+    applying: `Clearing deploy pause and re-arming crash-loop controller for "${plan.app.name}"`,
+  });
+  if (outcome.applied) {
+    deps.reporter.success(
+      `Cleared .controllers/paused and re-armed the crash-loop controller for "${plan.app.name}".`,
+    );
+  }
+  return outcome.applied;
+}
 
 /** How the environment deploys while its deploys are on. */
 function deploysOn(run: RollbackRun): string {
@@ -110,7 +173,11 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
       },
     );
   }
+  const rearmedController = await rearmServerCrashLoop(run);
   if (pause === undefined && !deploy) {
+    if (rearmedController) {
+      return { kind: "resumed", wasPaused: true, rearmedController: true };
+    }
     deps.reporter.info(
       `${environment}'s deploys are not paused: ${deploysOn(run)}. ${NOTHING_CHANGED}`,
     );
@@ -162,7 +229,13 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
     await clearDeployPause(deps, github, plan, "rollback");
     deps.reporter.success(`${environment}'s deploys are on: ${deploysOn(run)} again.`);
   }
-  if (!deploy) return { kind: "resumed", wasPaused: true };
+  if (!deploy) {
+    return {
+      kind: "resumed",
+      wasPaused: true,
+      ...(rearmedController ? { rearmedController: true } : {}),
+    };
+  }
 
   deps.reporter.step(`Starting ${workflowFile} on ${branch}`);
   const { status, runUrl, headSha } = await dispatchAndFollow(deps, github, {
@@ -182,7 +255,8 @@ export async function resumeDeploys(run: RollbackRun): Promise<RollbackResult> {
   }
   return {
     kind: "resumed",
-    wasPaused: pause !== undefined,
+    wasPaused: pause !== undefined || rearmedController,
+    ...(rearmedController ? { rearmedController: true } : {}),
     deployed: { status, runUrl, commit: headSha },
   };
 }

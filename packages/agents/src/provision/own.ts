@@ -114,6 +114,13 @@ import { type FirstApp, firstApp, hostDescription } from "../shares/first-app";
 import { secondAppLogin } from "../shares/login";
 import { readShares } from "../shares/reference";
 import { hasAppInterface } from "../vpn/dashboards";
+import {
+  crashLoopApprovalDetails,
+  crashLoopConfirmPhrase,
+  crashLoopInstallFactsFromHost,
+  desiredCrashLoopOf,
+  requireValidCrashLoopInstall,
+} from "./crash-loop";
 import { type CloudflareSetup, cloudflareTokenMissing } from "./credentials";
 import { desiredDrills, drillEnv } from "./drills";
 import { type PlanAndApplyResult, planAndApply } from "./plan-apply";
@@ -421,6 +428,7 @@ export async function desiredHost(
   const gameAgentCfg = gameServerAgentOf(plan);
   const gameBounds = gameAgentCfg === undefined ? undefined : renderGameAgentBounds(plan);
   const gameBoundsHash = gameAgentCfg === undefined ? undefined : gameAgentBoundsHash(plan);
+  const crashLoop = desiredCrashLoopOf(plan);
   const first =
     run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
   return {
@@ -445,6 +453,7 @@ export async function desiredHost(
           },
         }
       : {}),
+    ...(crashLoop !== undefined ? { crashLoop } : {}),
     ...(first !== undefined ? { shares: { host: hostDescription(first.plan) } } : {}),
   };
 }
@@ -1322,6 +1331,12 @@ export async function applyOwnHostPlan(
       { hint: gameServerBlocking.map((p) => p.message).join(" ") },
     );
   }
+  if (input.plan.scaling?.crashLoopRollback !== undefined) {
+    requireValidCrashLoopInstall(
+      input.plan,
+      crashLoopInstallFactsFromHost(run.facts, input.plan.scaling.crashLoopRollback),
+    );
+  }
   const plan = planHost(
     run.facts,
     input.adjust === undefined ? desired : input.adjust(desired),
@@ -1333,12 +1348,18 @@ export async function applyOwnHostPlan(
   const shares = sharesOf(input.plan);
   const where = serverWords(input.plan);
   const gameAgentNote = gameAgentApprovalNote(input.plan);
+  const crashLoopChange = plan.steps.some(
+    (step) => step.id === "crash-loop" && step.state === "change",
+  );
+  const crashLoopNotes = crashLoopChange ? crashLoopApprovalDetails(input.plan) : [];
   const intro = [
     ...(shares === undefined ? [] : [sharedAccessWarning(shares.app)]),
     ...(gameAgentNote === undefined ? [] : [gameAgentNote]),
+    ...crashLoopNotes,
   ];
   // The scheduled drills delete their copy's data each run (and their removal a kept copy): the
-  // plan is approved as a destroy, with the copy's name typed.
+  // plan is approved as a destroy, with the copy's name typed. Crash-loop controller install/change
+  // requires the typed `<app>-<env>` confirmation WITHOUT `allowDestroy` (ADR 0042 D10).
   const drills = plan.steps.some((step) => step.id === "drills" && step.state === "change");
   const outcome = await approveAndApplyHostPlan(deps, {
     plan,
@@ -1353,11 +1374,15 @@ export async function applyOwnHostPlan(
       (shares === undefined
         ? "Your server is already prepared; nothing on it changes."
         : `"${app}" is already set up on ${where}; nothing on it changes.`),
-    // Said in the approval of a second app (shared deploy user) or enabled game-server agent (ADR 0043 D1 & D7).
+    // Said in the approval of a second app (shared deploy user), game-server agent (ADR 0043), or crash-loop controller (ADR 0042 D4).
     ...(intro.length === 0 ? {} : { intro }),
     command: input.command,
     phase: input.phase,
-    ...(drills ? { allowDestroy: true, confirmPhrase: drillName(input.plan.app.name) } : {}),
+    ...(drills
+      ? { allowDestroy: true, confirmPhrase: drillName(input.plan.app.name) }
+      : crashLoopChange
+        ? { confirmPhrase: crashLoopConfirmPhrase(input.plan) }
+        : {}),
     ...(input.planOnly === true ? { planOnly: true } : {}),
     secrets: async (steps) => {
       const portainerStep = steps.find((step) => step.id === "portainer");
