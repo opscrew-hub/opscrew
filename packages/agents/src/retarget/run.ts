@@ -5,6 +5,7 @@ import {
   isServerlessProvider,
   isServerlessTarget,
   readArtifact,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
@@ -140,6 +141,12 @@ export async function runRetarget(
   options: RetargetOptions = {},
 ): Promise<RetargetResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
+  if (webProcessOf(plan) === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "opscrew retarget can't move an app without a web process yet: its switch and its window check the app's domain. Keep the app on its server, and say in an issue that you need the move.",
+    );
+  }
   if (Object.keys(plan.deployment.postgresDataGenerations ?? {}).length > 0) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",

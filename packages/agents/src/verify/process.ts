@@ -1,0 +1,210 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: Go templates and shell variables are passed to Docker over SSH.
+/**
+ * `verify`'s process check for an app without a web process (feature 068, FR-6810, design 6.):
+ * one read-only `docker inspect` of `app`'s container over the deploy user's shell. Also shared
+ * with `waitAppReady` / `isAppReady` (`retarget/server-ops.ts`, FR-6812).
+ */
+import type { CheckResult, RemoteExec } from "@opscrew/contracts";
+import { errorMessage, OpsCrewError, plural } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { namedEnvironmentFlag } from "../runners/words";
+import { checkResult } from "../shared";
+import { UNKNOWN_ADDRESS_REMEDIATION } from "./checks";
+
+/** `docker inspect`'s format for `app`'s container (plan.md design 6.). */
+export const APP_INSPECT_FORMAT =
+  "{{.State.Status}} {{.State.Restarting}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}";
+
+/** A Compose project name as Compose allows it (checked before it reaches a shell command). */
+const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]*$/;
+
+/** Parsed state from {@link APP_INSPECT_FORMAT}. */
+export interface AppProcessState {
+  /** Docker container status (`running`, `exited`, `restarting`, `created`, `paused`, `dead`). */
+  status: string;
+  /** True when Docker is restarting the container (`State.Restarting`). */
+  restarting: boolean;
+  /** Number of restarts since the container was created (each deploy recreates it). */
+  restartCount: number;
+  /** Docker health status (`healthy`, `unhealthy`, `starting`), absent when disabled or unset. */
+  health?: string;
+}
+
+/** Result of reading `app`'s container state over SSH. */
+export type AppProcessRead =
+  | { ok: true; state: AppProcessState }
+  | { ok: false; missing: boolean; reason: string };
+
+/**
+ * The fixed read-only command that finds `app`'s container in Compose project `app` (running or
+ * exited, never one-off) and inspects it with {@link APP_INSPECT_FORMAT}.
+ */
+export function appInspectCommand(app: string): string {
+  if (!PROJECT_NAME.test(app)) {
+    throw new OpsCrewError("INTERNAL", `Not a Compose project name: ${app}`);
+  }
+  const find = `docker ps -aq --filter label=com.docker.compose.project=${app} --filter label=com.docker.compose.service=app --filter label=com.docker.compose.oneoff=False`;
+  return `id="$(${find} | head -n 1)" && { [ -n "$id" ] || { echo 'no app container' >&2; exit 1; }; } && docker inspect --format '${APP_INSPECT_FORMAT}' "$id"`;
+}
+
+/** Parses one line of {@link APP_INSPECT_FORMAT}; undefined when unreadable. */
+export function parseAppInspect(stdout: string): AppProcessState | undefined {
+  const parts = stdout.trim().split(/\s+/);
+  const [status, restartingRaw, restartsRaw, healthRaw] = parts;
+  if (!status || (restartingRaw !== "true" && restartingRaw !== "false")) return undefined;
+  if (restartsRaw === undefined || !/^\d+$/.test(restartsRaw)) return undefined;
+  const health =
+    healthRaw === undefined || healthRaw === "" || healthRaw === "none" ? undefined : healthRaw;
+  return {
+    status,
+    restarting: restartingRaw === "true",
+    restartCount: Number(restartsRaw),
+    ...(health !== undefined ? { health } : {}),
+  };
+}
+
+/** Reads `app`'s container state over `remote` with one `docker inspect`. */
+export async function readAppProcessState(
+  remote: RemoteExec,
+  app: string,
+  timeoutMs = 30_000,
+): Promise<AppProcessRead> {
+  const command = appInspectCommand(app);
+  let result: Awaited<ReturnType<RemoteExec["run"]>>;
+  try {
+    result = await remote.run(command, { timeoutMs });
+  } catch (error) {
+    return { ok: false, missing: false, reason: errorMessage(error) };
+  }
+  if (result.timedOut) {
+    return { ok: false, missing: false, reason: "the command timed out" };
+  }
+  if (result.exitCode !== 0) {
+    const missing = result.stderr.includes("no app container");
+    return {
+      ok: false,
+      missing,
+      reason: missing ? "no app container" : `exit code ${result.exitCode}`,
+    };
+  }
+  const state = parseAppInspect(result.stdout);
+  if (state === undefined) {
+    return { ok: false, missing: false, reason: "Docker returned an unreadable container state" };
+  }
+  return { ok: true, state };
+}
+
+/**
+ * Checks that `app`'s container runs (and, with `app.healthCheck.kind === "command"`, is healthy)
+ * over the deploy user's shell (`shell`). Fails when not running, restarting or unhealthy; warns
+ * when `restartCount > 0` (FR-6810).
+ */
+export async function appProcessCheck(
+  shell: RemoteExec | undefined,
+  plan: DeployPlan,
+  options: { flag?: string } = {},
+): Promise<CheckResult> {
+  const id = "app-running";
+  const title = "The app's process runs";
+  const flag = options.flag ?? namedEnvironmentFlag(plan);
+  const logs = `opscrew logs${flag}`;
+  const statusCmd = `opscrew status${flag}`;
+  const verifyCmd = `opscrew verify${flag}`;
+
+  if (shell === undefined) {
+    return checkResult(
+      id,
+      title,
+      "high",
+      "fail",
+      "OpsCrew has no SSH login to the server on this computer, so it cannot check the app's container.",
+      { remediation: UNKNOWN_ADDRESS_REMEDIATION },
+    );
+  }
+
+  const read = await readAppProcessState(shell, plan.app.name);
+  if (!read.ok) {
+    if (read.missing) {
+      return checkResult(id, title, "high", "fail", "No app container was found on the server.", {
+        remediation: `Check that the latest deploy run succeeded and look at the server with \`${statusCmd}\`.`,
+      });
+    }
+    return checkResult(
+      id,
+      title,
+      "high",
+      "fail",
+      `Could not check the app's container on the server (${read.reason}).`,
+      {
+        remediation: `Check that the server is on and reachable over SSH (\`${statusCmd}\`), then run \`${verifyCmd}\` again.`,
+      },
+    );
+  }
+
+  const { status, restarting, restartCount, health } = read.state;
+  const check = plan.app.healthCheck;
+  const isCommand = check?.kind === "command";
+
+  if (restarting || status === "restarting") {
+    const suffix =
+      restartCount > 0 ? ` (${plural(restartCount, "restart")} since the last deploy)` : "";
+    return checkResult(id, title, "high", "fail", `The app's container is restarting${suffix}.`, {
+      remediation: `Read its logs (\`${logs}\`) to see why it exits, fix the app, and push a new deploy.`,
+    });
+  }
+
+  if (status !== "running") {
+    const suffix =
+      restartCount > 0 ? ` (${plural(restartCount, "restart")} since the last deploy)` : "";
+    return checkResult(
+      id,
+      title,
+      "high",
+      "fail",
+      `The app's container is ${status} instead of running${suffix}.`,
+      {
+        remediation: `Read its logs (\`${logs}\`) to see why it stopped, fix the app, and push a new deploy.`,
+      },
+    );
+  }
+
+  if (isCommand && health !== "healthy") {
+    const suffix =
+      restartCount > 0 ? ` (${plural(restartCount, "restart")} since the last deploy)` : "";
+    return checkResult(
+      id,
+      title,
+      "high",
+      "fail",
+      `The app's container is running, but its health check (\`${check.command}\`) reports ${health ?? "no health status"} instead of healthy${suffix}.`,
+      {
+        remediation: `Read its logs (\`${logs}\`) and run \`${check.command}\` inside the container to see why the health check fails.`,
+      },
+    );
+  }
+
+  if (restartCount > 0) {
+    return checkResult(
+      id,
+      title,
+      "high",
+      "warn",
+      isCommand
+        ? `The app's container is running and healthy, but it restarted ${plural(restartCount, "time")} since the last deploy.`
+        : `The app's container is running, but it restarted ${plural(restartCount, "time")} since the last deploy.`,
+      {
+        remediation: `Read its logs (\`${logs}\`) to see why it restarted (it may have crashed or run out of memory).`,
+      },
+    );
+  }
+
+  return checkResult(
+    id,
+    title,
+    "high",
+    "pass",
+    isCommand
+      ? `The app's container is running and healthy (\`${check.command}\`), with no restarts since the last deploy.`
+      : "The app's container is running, with no restarts since the last deploy.",
+  );
+}

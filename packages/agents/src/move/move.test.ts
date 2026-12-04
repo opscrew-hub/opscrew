@@ -807,4 +807,46 @@ describe("runMove", () => {
     expect(w.handler.requests).toEqual([]);
     expect(w.servers.app.running.has("app")).toBe(true);
   });
+
+  it("moves a database for a no-web plan using waitAppReady and 'its process check' (FR-6812)", async () => {
+    const w = await moveWorld({ step: "deployed" });
+    const { port: _port, healthPath: _healthPath, ...appRest } = w.plan.app;
+    const noWeb = DeployPlanSchema.parse({
+      ...w.plan,
+      app: { ...appRest, healthCheck: { kind: "command", command: "python -m bot.health" } },
+      deploy: { ...w.plan.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...w.plan.security, httpAllowedFrom: "any" },
+    });
+    const baseRun = w.servers.app.run.bind(w.servers.app);
+    w.servers.app.run = async (command, options) => {
+      if (command.includes("docker inspect")) {
+        w.servers.app.calls.push(command);
+        return {
+          exitCode: 0,
+          stdout: w.servers.app.running.has("app")
+            ? "running false 0 healthy\n"
+            : "exited false 1 \n",
+          stderr: "",
+        };
+      }
+      return baseRun(command, options);
+    };
+
+    const plan = await runMove(w.deps, { plan: noWeb, services: w.services });
+    expect(plan.move?.step).toBe("switched");
+    expect(w.handler.requests[0]?.details).toContain("its process check");
+    expect(w.handler.requests[0]?.details).not.toContain("http://app:");
+    expect(w.servers.app.calls.some((c) => c.includes("docker inspect"))).toBe(true);
+    expect(w.servers.app.calls.some((c) => c.includes("wget"))).toBe(false);
+
+    // At step "switched", runMove checks isAppReady (docker inspect), never wget.
+    w.servers.app.calls.length = 0;
+    const done = await runMove(w.deps, { plan, services: w.services });
+    expect(done).toEqual(plan);
+    expect(w.servers.app.calls).toEqual([
+      "cat /srv/apps/shop/app.env",
+      expect.stringContaining("docker inspect"),
+    ]);
+  });
 });

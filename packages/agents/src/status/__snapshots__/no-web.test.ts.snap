@@ -1,0 +1,47 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`status for an app without a web process (FR-6811) > renders component lines for healthCheck.kind = command with Docker health status (snapshot) 1`] = `
+{
+  "healthy": [
+    "Components:",
+    "  The app's process (app): running (healthy)",
+    "  The worker (worker): running",
+    "  PostgreSQL (db): running",
+  ],
+  "starting": [
+    "Components:",
+    "  The app's process (app): running (starting)",
+    "  The worker (worker): running",
+    "  PostgreSQL (db): running",
+  ],
+  "unhealthy": [
+    "Components:",
+    "  The app's process (app): running (unhealthy)",
+    "  The worker (worker): running",
+    "  PostgreSQL (db): running",
+  ],
+}
+`;
+
+exports[`status for an app without a web process (FR-6811) > renders component lines for healthCheck.kind = process (snapshot) 1`] = `
+{
+  "beforeDeploy": [
+    "Components (from opscrew/plan.yaml):",
+    "  The app's process (app)",
+    "  The worker (worker)",
+    "  PostgreSQL (db)",
+  ],
+  "running": [
+    "Components:",
+    "  The app's process (app): running",
+    "  The worker (worker): running",
+    "  PostgreSQL (db): running",
+  ],
+  "stopped": [
+    "Components:",
+    "  The app's process (app): stopped",
+    "  The worker (worker): running",
+    "  PostgreSQL (db): running",
+  ],
+}
+`;

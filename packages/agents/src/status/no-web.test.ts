@@ -1,0 +1,186 @@
+import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { APP_KAMAL_PROXY_SERVICE, EDGE_PROJECT } from "@opscrew/iac-templates";
+import {
+  type DeployPlan,
+  DeployPlanSchema,
+  type HealthCheck,
+  writeArtifact,
+} from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { recordServerAddress } from "../shared";
+import { createTestPhaseDeps, SERVER_IPV4, testPlan } from "../testing";
+import {
+  componentStatus,
+  componentStatusLines,
+  plannedComponents,
+  serviceContainers,
+} from "./components";
+import { readComponentStatus } from "./run";
+
+/** A deployed no-web plan with a worker and PostgreSQL. */
+function noWebPlan(healthCheck: HealthCheck = { kind: "process" }): DeployPlan {
+  const base = testPlan({ deployed: true });
+  const { port: _port, healthPath: _healthPath, ...appRest } = base.app;
+  return DeployPlanSchema.parse({
+    ...base,
+    app: { ...appRest, name: "bot", healthCheck },
+    deploy: { ...base.deploy, strategy: "recreate" },
+    dns: { provider: "none", proxied: false, www: false },
+    security: { ...base.security, httpAllowedFrom: "any" },
+    deployment: { ...base.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+    processes: {
+      workers: [{ name: "worker", command: "node worker.js", source: "procfile", count: 1 }],
+      cron: [],
+    },
+  });
+}
+
+function fakeDockerPs(stdout: string) {
+  const commands: string[] = [];
+  const remote = (host: string): RemoteExec => ({
+    host,
+    run: async (command: string): Promise<CommandResult> => {
+      commands.push(command);
+      return { exitCode: 0, stdout, stderr: "" };
+    },
+  });
+  return { remote, commands };
+}
+
+describe("status for an app without a web process (FR-6811)", () => {
+  it("names app 'the app's process' in plannedComponents and leaves web plans unchanged", () => {
+    expect(plannedComponents(noWebPlan({ kind: "process" }))[0]).toEqual({
+      service: "app",
+      what: "the app's process",
+    });
+    expect(plannedComponents(testPlan())[0]).toEqual({
+      service: "app",
+      what: "the web process",
+    });
+  });
+
+  it("expects no app-proxy and flags a leftover kamal-proxy as stray", () => {
+    const plan = noWebPlan({ kind: "process" });
+    const clean = componentStatus(
+      plan,
+      serviceContainers("bot", [
+        { name: "bot-app-1", running: true, networks: ["bot_internal"] },
+        { name: "bot-worker-1", running: true, networks: ["bot_internal"] },
+        { name: "bot-db-1", running: true, networks: ["bot_internal"] },
+      ]),
+    );
+    expect(clean.missingAppProxy).toBeUndefined();
+    expect(clean.others).toEqual([]);
+
+    const leftover = componentStatus(
+      plan,
+      serviceContainers("bot", [
+        { name: "bot-app-1", running: true, networks: ["bot_internal"] },
+        {
+          name: `bot-${APP_KAMAL_PROXY_SERVICE}-1`,
+          running: true,
+          networks: ["bot_internal", EDGE_PROJECT],
+        },
+      ]),
+    );
+    expect(leftover.missingAppProxy).toBeUndefined();
+    expect(leftover.others).toEqual([APP_KAMAL_PROXY_SERVICE]);
+  });
+
+  it("renders component lines for healthCheck.kind = process (snapshot)", () => {
+    const plan = noWebPlan({ kind: "process" });
+    const beforeDeploy = componentStatusLines(plan, undefined);
+    const running = componentStatusLines(
+      plan,
+      componentStatus(
+        plan,
+        serviceContainers("bot", [
+          { name: "bot-app-1", running: true, networks: ["bot_internal"] },
+          { name: "bot-worker-1", running: true, networks: ["bot_internal"] },
+          { name: "bot-db-1", running: true, networks: ["bot_internal"] },
+        ]),
+      ),
+    );
+    const stopped = componentStatusLines(
+      plan,
+      componentStatus(
+        plan,
+        serviceContainers("bot", [
+          { name: "bot-app-1", running: false, networks: ["bot_internal"] },
+          { name: "bot-worker-1", running: true, networks: ["bot_internal"] },
+          { name: "bot-db-1", running: true, networks: ["bot_internal"] },
+        ]),
+      ),
+    );
+
+    expect({ beforeDeploy, running, stopped }).toMatchSnapshot();
+  });
+
+  it("renders component lines for healthCheck.kind = command with Docker health status (snapshot)", () => {
+    const plan = noWebPlan({ kind: "command", command: "python -m bot.health" });
+    const healthy = componentStatusLines(
+      plan,
+      componentStatus(
+        plan,
+        serviceContainers("bot", [
+          { name: "bot-app-1", running: true, networks: ["bot_internal"], health: "healthy" },
+          { name: "bot-worker-1", running: true, networks: ["bot_internal"] },
+          { name: "bot-db-1", running: true, networks: ["bot_internal"] },
+        ]),
+      ),
+    );
+    const unhealthy = componentStatusLines(
+      plan,
+      componentStatus(
+        plan,
+        serviceContainers("bot", [
+          { name: "bot-app-1", running: true, networks: ["bot_internal"], health: "unhealthy" },
+          { name: "bot-worker-1", running: true, networks: ["bot_internal"] },
+          { name: "bot-db-1", running: true, networks: ["bot_internal"] },
+        ]),
+      ),
+    );
+    const starting = componentStatusLines(
+      plan,
+      componentStatus(
+        plan,
+        serviceContainers("bot", [
+          { name: "bot-app-1", running: true, networks: ["bot_internal"], health: "starting" },
+          { name: "bot-worker-1", running: true, networks: ["bot_internal"] },
+          { name: "bot-db-1", running: true, networks: ["bot_internal"] },
+        ]),
+      ),
+    );
+
+    expect({ healthy, unhealthy, starting }).toMatchSnapshot();
+  });
+
+  it("reads Docker health status from docker ps when healthCheck.kind = command", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = noWebPlan({ kind: "command", command: "python -m bot.health" });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+
+    const ssh = fakeDockerPs(
+      [
+        "bot-app-1|running|bot_internal|Up 5 minutes (healthy)",
+        "bot-worker-1|running|bot_internal|Up 5 minutes",
+        "bot-db-1|running|bot_internal|Up 5 minutes (healthy)",
+      ].join("\n"),
+    );
+
+    const status = await readComponentStatus(deps, plan, { services: { remote: ssh.remote } });
+    expect(ssh.commands[0]).toContain("{{.Names}}|{{.State}}|{{.Networks}}|{{.Status}}");
+    expect(status.components[0]).toMatchObject({
+      service: "app",
+      what: "the app's process",
+      containers: 1,
+      running: 1,
+      health: "healthy",
+    });
+    expect(status.missingAppProxy).toBeUndefined();
+    expect(componentStatusLines(plan, status)).toContain(
+      "  The app's process (app): running (healthy)",
+    );
+  });
+});

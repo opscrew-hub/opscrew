@@ -16,12 +16,7 @@ import {
   maskFileScript,
   POSTGRES_OWNER,
 } from "@opscrew/iac-templates";
-import {
-  type DeployPlan,
-  type Move,
-  postgresLogins,
-  requireWebProcess,
-} from "@opscrew/plan-schema";
+import { type DeployPlan, type Move, postgresLogins, webProcessOf } from "@opscrew/plan-schema";
 import { type CheckPauseTarget, changeCheckPause } from "../check/pause";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
@@ -40,7 +35,7 @@ import {
   startService,
   stopService,
   verifyDump,
-  waitAppHealthy,
+  waitAppReady,
 } from "../retarget/server-ops";
 import { downtimeMinutes, MAINTENANCE_WINDOW_TITLE, sizeText } from "../retarget/texts";
 import { requireGitRepo, serverWords, writePlanIfChanged } from "../shared";
@@ -303,8 +298,7 @@ async function startOnNewCopy(
   done.appStarted = true;
   await startService(app.remote, "app", ops);
   await audited(deps, "start app", app.name);
-  const web = requireWebProcess(plan, "the service move window");
-  await waitAppHealthy(app.remote, web.port, web.healthPath, {
+  await waitAppReady(app.remote, plan, {
     ...ops,
     app: plan.app.name,
     edge: edgeProxy(plan),
@@ -426,7 +420,12 @@ async function approveWindow(
           ]
         : []),
       `Where the app's server runs OpsCrew's agent for the dashboard (its compose.yaml there says so), the agent is created again with the new app.env, so it masks its values: docker compose up -d --no-deps --force-recreate ${AGENT_PROXY_SERVICE} ${AGENT_SERVICE}`,
-      `On the app's server: docker compose up -d ${processes}, then a health check of http://app:${requireWebProcess(plan, "the service move window").port}${requireWebProcess(plan, "the service move window").healthPath}`,
+      (() => {
+        const web = webProcessOf(plan);
+        return web === undefined
+          ? `On the app's server: docker compose up -d ${processes}, then its process check`
+          : `On the app's server: docker compose up -d ${processes}, then a health check of http://app:${web.port}${web.healthPath}`;
+      })(),
       `On ${serverWords(from.name)}: docker compose stop ${db} (the old copy stays, stopped, until \`${FINISH_COMMAND}\` deletes it)`,
       env.switched
         ? "If the app does not start, OpsCrew stops with the error and keeps the settings: the app's data is on the new copy."

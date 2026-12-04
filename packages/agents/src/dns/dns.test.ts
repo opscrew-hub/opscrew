@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { FAKE_ZONE_ID, FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { previewProject } from "../previews/__fixtures__/plan";
 import { DEPLOY_SETUP_BRANCH } from "../provision/publish";
@@ -378,5 +378,37 @@ describe("opscrew dns in a preview environment", () => {
     expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
     expect(plan.environment?.previews?.domain).toBe("example.net");
     expect((deps.approvalHandler as ScriptedApprovalHandler).requests).toEqual([]);
+  });
+});
+
+describe("opscrew dns for an app without a web process (FR-6812)", () => {
+  it("refuses plainly before any change, with or without --domain", async () => {
+    const base = testPlan({ deployed: true });
+    const { port: _port, healthPath: _healthPath, ...appRest } = base.app;
+    const noWeb = DeployPlanSchema.parse({
+      ...base,
+      app: { ...appRest, name: "bot", healthCheck: { kind: "process" } },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, httpAllowedFrom: "any" },
+    });
+    const project = await createProject(noWeb);
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew") },
+      runner: projectRunner(),
+      approvalHandler: handler,
+    });
+    const before = await readFile(deps.paths.files.plan, "utf8");
+
+    for (const options of [{ domain: "bot.example.com" }, {}]) {
+      await expect(runDns(deps, options)).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("without a web process"),
+      });
+    }
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
+    expect(handler.requests).toEqual([]);
   });
 });

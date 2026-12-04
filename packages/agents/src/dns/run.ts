@@ -1,5 +1,10 @@
 import { OpsCrewError, toPosixRelative } from "@opscrew/core";
-import { type DeployPlan, readArtifact, readOptionalArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  readArtifact,
+  readOptionalArtifact,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { parseHostName } from "../domain/common";
 import { insideDomain, recordRequirements } from "../domain/project";
@@ -24,6 +29,16 @@ export interface DnsOptions extends ProvisionOptions {
 export async function runDns(deps: PhaseDeps, options: DnsOptions = {}): Promise<ProvisionResult> {
   const { domain: requested, ...rest } = options;
   let plan = await readArtifact("plan", deps.paths.files.plan);
+  if (webProcessOf(plan) === undefined) {
+    const planPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "opscrew dns cannot add a domain to an app without a web process: there is no web site to point a domain at. Nothing was changed.",
+      {
+        hint: `If the app serves HTTP, replace app.healthCheck with app.port in ${planPath}, then run \`opscrew dns\` again.`,
+      },
+    );
+  }
   requireNoMoveInProgress(plan);
   const previews = plan.environment?.previews;
   if (previews !== undefined) {

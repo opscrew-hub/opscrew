@@ -388,6 +388,54 @@ describe("opscrew db promote's failures", () => {
     expect(never.message).toContain("has no standby that streams yet");
     expect(fresh.servers.standby.calls).toEqual([]);
   });
+
+  it("promotes a standby for a no-web plan using waitAppReady and 'its process check' (FR-6812)", async () => {
+    const w = await switchWorld();
+    const { port: _port, healthPath: _healthPath, ...appRest } = w.plan.app;
+    const noWeb = DeployPlanSchema.parse({
+      ...w.plan,
+      app: { ...appRest, healthCheck: { kind: "process" } },
+      deploy: { ...w.plan.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...w.plan.security, httpAllowedFrom: "any" },
+    });
+    await writeArtifact("plan", w.deps.paths.files.plan, noWeb);
+    const baseRun = w.servers.app.run.bind(w.servers.app);
+    w.servers.app.run = async (command, options) => {
+      if (command.includes("docker inspect")) {
+        w.servers.app.calls.push({ command });
+        w.log.push("app: inspect");
+        return {
+          exitCode: 0,
+          stdout: w.servers.app.running.has("app") ? "running false 0 \n" : "exited false 1 \n",
+          stderr: "",
+        };
+      }
+      return baseRun(command, options);
+    };
+    let clock = 0;
+    const services = {
+      ...w.services,
+      sleep: async () => undefined,
+      now: () => {
+        clock += 15_000;
+        return clock;
+      },
+    };
+
+    const promoted = await promoteReplica(w.deps, { services });
+    expect(promoted.deployment.placement?.db).toBe("standby");
+    expect(w.handler.requests[0]?.details).toContain("its process check");
+    expect(w.handler.requests[0]?.details).not.toContain("http://app:");
+    expect(w.log).toContain("app: inspect");
+    expect(w.log).not.toContain("app: health");
+    expect(
+      w.deps.audit.entries.some(
+        (entry) =>
+          entry.action === "check the app's health" && entry.detail === "its process check",
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("choosing the database", () => {
