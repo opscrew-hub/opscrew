@@ -225,7 +225,9 @@ describe("the app's site on this computer", () => {
     expect(content).toContain(
       "\nhttp://shop.localhost {\n\tredir https://{host}{uri} 308\n}\n\nshop.localhost {\n\ttls /etc/caddy/tls/shop/local.pem /etc/caddy/tls/shop/local.key\n\tencode zstd gzip\n",
     );
-    expect(content).toContain("\treverse_proxy shop-kamal-proxy:80\n");
+    expect(content).toContain(
+      "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t}\n",
+    );
     // No ACME: the site's email is not used, and there is no other hostname.
     expect(content).not.toContain("ops@example.com");
     expect(content.match(/^\S[^\n]* \{$/gm)).toEqual([

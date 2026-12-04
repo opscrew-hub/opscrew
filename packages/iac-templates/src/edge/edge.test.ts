@@ -338,7 +338,9 @@ describe("the app's site file", () => {
     expect(site.content).toContain(
       "\nwww.example.com {\n\ttls ops@example.com\n\tredir https://example.com{uri} 308\n}\n",
     );
-    expect(site.content).toContain("\treverse_proxy shop-kamal-proxy:80\n");
+    expect(site.content).toContain(
+      "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t}\n",
+    );
     expect(site.content).toContain("Strict-Transport-Security");
     // An imported file cannot have global options, so the email is the site's.
     expect(site.content).not.toContain("email ops@example.com");
@@ -433,7 +435,7 @@ describe("the visitor's address behind Cloudflare's proxy, on Caddy", () => {
     const withRanges = { ...ctx, cloudflareRanges: ranges };
     const content = site(shop, withRanges);
     expect(content).toContain(
-      "\treverse_proxy shop-kamal-proxy:80 {\n\t\theader_up X-Forwarded-For {client_ip}\n\t}\n",
+      "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t\theader_up X-Forwarded-For {client_ip}\n\t}\n",
     );
     expect(content).not.toMatch(/\treverse_proxy shop-kamal-proxy:80\n/);
     // An app Cloudflare does not proxy, or behind a tunnel, keeps today's site.
@@ -447,6 +449,22 @@ describe("the visitor's address behind Cloudflare's proxy, on Caddy", () => {
     expect(renderCaddyfile(shop, { ...ctx, cloudflareRanges: [] })).toEqual(
       renderCaddyfile(shop, ctx),
     );
+  });
+
+  it("sets flush_interval -1 on every reverse_proxy block so SSE and MCP streams are never buffered", () => {
+    const sites = [
+      renderCaddyfile(shop, ctx).content,
+      renderCaddyfile(shop, { ...ctx, cloudflareRanges: ranges }).content,
+      renderCaddyfile(shop, {
+        ...ctx,
+        cloudflareRanges: ranges,
+        originTls: { hostnames: ["example.com"] },
+      }).content,
+      renderCaddyfile(tunnelled, ctx).content,
+    ];
+    for (const content of sites) {
+      expect(content).toContain("\t\tflush_interval -1\n");
+    }
   });
 });
 

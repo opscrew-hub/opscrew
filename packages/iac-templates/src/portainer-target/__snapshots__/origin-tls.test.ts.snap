@@ -71,7 +71,7 @@ services:
     tmpfs:
       - /etc/caddy/tls/shop:mode=0700
     labels:
-      dev.opscrew.caddyfile-sha256: 5704d313605aca436783a729f4a068867f310da28d516c0dc3c2bc70c61c40ec
+      dev.opscrew.caddyfile-sha256: 6cdc9864f34ef21b439533dcc4068e822510f34a56d738adbacc697c4e659bff
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -123,6 +123,7 @@ configs:
       	}
       	encode zstd gzip
       	reverse_proxy app:3000 {
+      		flush_interval -1
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}

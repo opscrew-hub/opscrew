@@ -541,7 +541,7 @@ services:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
     labels:
-      dev.opscrew.caddyfile-sha256: 691a6baa89ea453dfdbb3886faa7be0167973ed80190244915cece31816d1d86
+      dev.opscrew.caddyfile-sha256: 8e9c2a7ee875a12ff597a177425949d4661c83f93ca0056912744b7a3b6f6466
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -611,6 +611,7 @@ configs:
       	}
       	encode zstd gzip
       	reverse_proxy app:3000 {
+      		flush_interval -1
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}
@@ -1501,7 +1502,7 @@ services:
     image: <pin:IMAGES.caddy>
     restart: unless-stopped
     labels:
-      dev.opscrew.caddyfile-sha256: 691a6baa89ea453dfdbb3886faa7be0167973ed80190244915cece31816d1d86
+      dev.opscrew.caddyfile-sha256: 8e9c2a7ee875a12ff597a177425949d4661c83f93ca0056912744b7a3b6f6466
     configs:
       - source: caddyfile
         target: /etc/caddy/Caddyfile
@@ -1570,6 +1571,7 @@ configs:
       	}
       	encode zstd gzip
       	reverse_proxy app:3000 {
+      		flush_interval -1
       		lb_try_duration 30s
       		lb_try_interval 250ms
       	}

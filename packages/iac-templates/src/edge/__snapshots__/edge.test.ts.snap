@@ -6,7 +6,9 @@ exports[`snapshots > a DNS-only app's site 1`] = `
 blog.example.com {
 	tls ops@example.com
 	encode zstd gzip
-	reverse_proxy blog-kamal-proxy:80
+	reverse_proxy blog-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -45,7 +47,9 @@ example.com {
 		}
 	}
 	encode zstd gzip
-	reverse_proxy shop-kamal-proxy:80
+	reverse_proxy shop-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -269,7 +273,9 @@ http://shop.example.com {
 	@http_visitor header Cf-Visitor \`*"http"*\`
 	redir @http_visitor https://{host}{uri} 308
 	encode zstd gzip
-	reverse_proxy shop-kamal-proxy:80
+	reverse_proxy shop-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -482,7 +488,9 @@ volumes:
 example.com {
 	tls ops@example.com
 	encode zstd gzip
-	reverse_proxy shop-kamal-proxy:80
+	reverse_proxy shop-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -622,7 +630,9 @@ volumes:
 blog.example.com {
 	tls ops@example.com
 	encode zstd gzip
-	reverse_proxy blog-kamal-proxy:80
+	reverse_proxy blog-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
@@ -649,7 +659,9 @@ blog.example.com {
 example.com {
 	tls ops@example.com
 	encode zstd gzip
-	reverse_proxy shop-kamal-proxy:80
+	reverse_proxy shop-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server

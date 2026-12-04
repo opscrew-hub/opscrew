@@ -23,7 +23,10 @@ Visitors get the same protections from all three:
   `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and
   `Referrer-Policy: strict-origin-when-cross-origin`, and no server version (see
   [your app's own headers](#your-apps-own-headers));
-- WebSockets and long requests (up to 300 seconds);
+- WebSockets, Server-Sent Events (SSE), MCP Streamable HTTP (`/mcp`), and long requests (up to 300
+  seconds): Caddy sets `flush_interval -1`, nginx sets `proxy_buffering off;`, and OpenLiteSpeed
+  proxies streaming responses directly with page caching off (see
+  [Streaming and MCP endpoints](#streaming-and-mcp-mcp-endpoints));
 - a refusal for hostnames the server does not serve (a 403 page on OpenLiteSpeed);
 - uploads: no limit on Caddy; on nginx up to `app.maxBodyMb` in `opscrew/plan.yaml` (100 MB unless
   you change it); on OpenLiteSpeed up to 2 GB, the same for every app on the server.
@@ -277,6 +280,36 @@ under that prefix — see [Previews](previews.md#password-or-cloudflare-access-p
 > API or mobile clients. Keep it for preview, staging, or private environments, and remove it with
 > `npx opscrew env set <env> --no-basic-auth` followed by `npx opscrew provision --env <env>` when
 > automated callers need access.
+
+## Streaming and MCP (`/mcp`) endpoints
+
+Apps that expose a Server-Sent Events (SSE) stream or a remote **MCP Streamable HTTP** endpoint
+(such as `/mcp`) work through OpsCrew's shared edge proxy with no manual proxy edits:
+
+- **Unbuffered streaming:** Caddy natively flushes `Content-Type: text/event-stream` and responses
+  with an unknown `Content-Length` immediately, and OpsCrew also sets `flush_interval -1` on Caddy
+  `reverse_proxy` blocks (matching nginx's `proxy_buffering off;`) so streamed or chunked responses
+  with other content types flush without buffering too. Note that Caddy's `flush_interval -1`
+  disables cancelling the upstream request when a client disconnects early, so long-running
+  handlers should enforce their own timeouts or watch for write errors.
+- **Headers and TLS preserved:** The proxy forwards `Authorization`, `mcp-session-id`, `Host`,
+  `X-Forwarded-Proto`, `CF-Visitor`, and the real client address (`CF-Connecting-IP` →
+  `X-Forwarded-For` when behind Cloudflare), while keeping Cloudflare Authenticated Origin Pulls
+  (origin mTLS) intact.
+- **Health checks:** Point `app.healthPath` in `opscrew/plan.yaml` at a fast readiness endpoint
+  (for example `/readyz`) so `kamal-proxy` and Docker health checks never block on a stream.
+- **Process layout:** Mount streaming or `/mcp` endpoints on the app's main HTTP server behind
+  `<app>-kamal-proxy` so remote clients connect over HTTPS (`https://<domain>/mcp`). If you run an
+  optional companion process for local-only access, bind it strictly to loopback (`127.0.0.1`) and
+  never publish its port on the public interface or cloud firewall.
+
+### Troubleshooting streaming & MCP
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| Missing token returns an HTML page instead of `401` JSON | Cloudflare Bot Fight Mode or WAF challenged a non-browser client | On paid plans, add a Cloudflare WAF Custom Rule (`Skip`) for `URI Path equals /mcp` to skip Super Bot Fight Mode and managed challenges; on Free plans, turn Bot Fight Mode off (it cannot be skipped with WAF rules). See [Cloudflare streaming and MCP](cloudflare.md#streaming-and-mcp-mcp-endpoints). |
+| Long tool call or idle SSE listener drops with **Cloudflare Error 524** after ~100 s | Origin sent no bytes before Cloudflare's default 100 s read timeout | Emit periodic SSE keepalive comments/pings from the app every 15–30 s. |
+| App rejects HTTPS check or loses `mcp-session-id` | App does not trust private proxy ranges for `X-Forwarded-Proto` / `CF-Visitor` | Configure private-range trusted proxies (see [Trusting OpsCrew's reverse proxy](#trusting-opscrews-reverse-proxy-in-your-app)) and verify `Authorization` and `mcp-session-id` are allowed by the app's CORS/auth middleware. |
 
 ## Known limits
 
