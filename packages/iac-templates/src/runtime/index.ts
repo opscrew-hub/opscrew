@@ -261,6 +261,9 @@ export function renderCompose(
     image,
     ...pull,
     restart: "unless-stopped",
+    ...(gameServerAgentOf(plan)?.allowedActions.includes("console-command") === true
+      ? { stdin_open: true }
+      : {}),
     ...environment(),
     ...appVolumes(plan, gameAgentAppVolumes(plan)),
     ...(healthcheck === undefined ? {} : { healthcheck }),

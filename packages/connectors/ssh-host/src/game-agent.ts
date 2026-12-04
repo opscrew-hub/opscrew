@@ -285,6 +285,9 @@ if [ "$actual" != "$EXPECTED_SHA" ]; then
   rm -f "$tmp"
   fail "Decoded bounds manifest SHA-256 ($actual) did not match approved hash ($EXPECTED_SHA)."
 fi
+if [ -d "$TARGET" ] && [ ! -L "$TARGET" ]; then
+  rmdir "$TARGET"
+fi
 mv -f "$tmp" "$TARGET"`,
     ),
     verify: buildScript(

@@ -1,8 +1,15 @@
-import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { hostPlanHash } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { gameAgentBoundsHash, gameAgentHostBoundsPath, IMAGES } from "@opscrew/iac-templates";
+import {
+  GAME_AGENT_SERVICE,
+  gameAgentBoundsHash,
+  gameAgentHostBoundsPath,
+  IMAGES,
+  runtimeDir,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { ensureDeployKey, recordServerAddress } from "../shared";
@@ -16,8 +23,10 @@ import {
 import {
   applyCloudGameAgent,
   cloudGameAgentPlan,
+  committedHasGameAgent,
   requireValidGameServerPolicies,
 } from "./game-agent";
+import { deploymentRenderContext } from "./render";
 
 function gameCloudPlan(agent: Record<string, unknown>): DeployPlan {
   const base = testPlan();
@@ -139,5 +148,55 @@ describe("cloud game-server standing approval host plan (ADR 0043 D1, N1)", () =
     expect(seen[0]?.details).toContain(gameAgentBoundsHash(plan) ?? "");
     expect(seen[0]?.details).toMatch(/root on the server/i);
     expect(seen[0]?.details).toMatch(/deploy user/i);
+  });
+
+  it("sets gameAgent: removed and removes root-owned bounds when the whole gameServer block is deleted (S-c)", async () => {
+    const plain = testPlan();
+    const project = await createProject(plain);
+    const composePath = join(project.root, runtimeDir(plain), "compose.yaml");
+    await mkdir(dirname(composePath), { recursive: true });
+    await writeFile(composePath, `services:\n  ${GAME_AGENT_SERVICE}:\n    image: node\n`, "utf8");
+
+    expect(await committedHasGameAgent(project.root, plain)).toBe(true);
+
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      env: { ...process.env, OPSCREW_HOME: join(project.root, ".home-opscrew") },
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    const ctx = await deploymentRenderContext(deps, {
+      plan: plain,
+      requirements: undefined,
+      github: { owner: "acme", repo: "shop" },
+      deployPublicKey: "ssh-ed25519 AAAA test",
+      cloudflare: undefined,
+    });
+    expect(ctx.gameAgent).toBe("removed");
+
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await recordServerAddress(deps.paths, { ipv4: SERVER_IPV4 });
+    const removedSteps: string[] = [];
+    const outcome = await applyCloudGameAgent(deps, {
+      plan: plain,
+      services: {
+        remote: (host) => ({
+          host,
+          run: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        }),
+      },
+      phase: "provision",
+      command: "opscrew provision",
+      host: {
+        readBoundsSha256: async () => "a".repeat(64),
+        apply: async (_remote, hostPlan, opts) => {
+          removedSteps.push(
+            ...hostPlan.steps.map((s) => `${s.id}:${String(s.params.remove ?? false)}`),
+          );
+          return { planHash: opts.approvedHash, applied: ["game-agent"], skipped: [] };
+        },
+      },
+    });
+    expect(outcome?.applied).toBe(true);
+    expect(removedSteps).toEqual(["game-agent:true"]);
   });
 });

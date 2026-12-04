@@ -1,7 +1,7 @@
 import { sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
-import { desiredFor } from "./__fixtures__/helpers";
+import { applyApproved, desiredFor } from "./__fixtures__/helpers";
 import {
   GAME_AGENT_HOST_DIR,
   gameAgentHostBoundsPath,
@@ -53,6 +53,7 @@ describe("game-agent root-owned host step (ADR 0043 D1, N1)", () => {
     expect(scripts.apply).toContain(gameAgentHostBoundsPath("mc"));
     expect(scripts.apply).toContain("chown root:root");
     expect(scripts.apply).toContain("chmod 0644");
+    expect(scripts.apply).toContain('rmdir "$TARGET"');
     expect(scripts.apply).toContain(HASH_A);
     expect(scripts.verify).toContain("0:0:644");
     expect(scripts.verify).toContain(HASH_A);
@@ -174,5 +175,53 @@ describe("game-agent root-owned host step (ADR 0043 D1, N1)", () => {
       app: withA.app,
       remove: true,
     });
+  });
+
+  it("inspectHost reads installed root-owned bounds so planHost settles to in-place and plans removal when disabled (M1)", async () => {
+    const fake = new FakeHost();
+    const initialFacts = await inspectHost(fake);
+    expect(initialFacts.gameAgentBounds).toBeUndefined();
+
+    // Install via standalone host plan on FakeHost, then re-inspect without hand-injecting facts.
+    const desired = desiredFor(fake, {
+      gameAgent: {
+        boundsJson: BOUNDS_A,
+        boundsSha256: HASH_A,
+        allowedActions: ["status", "restart"],
+      },
+    });
+    const installPlan = planGameAgent({
+      app: desired.app,
+      enabled: true,
+      boundsJson: BOUNDS_A,
+      boundsSha256: HASH_A,
+      allowedActions: ["status", "restart"],
+    });
+    await applyApproved(fake, installPlan);
+
+    const afterInstall = await inspectHost(fake);
+    expect(afterInstall.gameAgentBounds).toEqual({ [desired.app]: HASH_A });
+
+    const settled = planHost(afterInstall, desired, "opscrew provision");
+    expect(settled.steps.find((s) => s.id === "game-agent")?.state).toBe("in-place");
+
+    // Removing gameAgent from DesiredHost now plans a removal step from inspected facts alone.
+    const removal = planHost(afterInstall, desiredFor(fake), "opscrew provision");
+    const removeStep = removal.steps.find((s) => s.id === "game-agent");
+    expect(removeStep?.state).toBe("change");
+    expect(removeStep?.params).toEqual({ app: desired.app, remove: true });
+
+    // Applying removal clears the host file so re-inspection reports no game-agent step at all.
+    await applyApproved(
+      fake,
+      planGameAgent({ app: desired.app, enabled: false, currentPresent: true }),
+    );
+    const afterRemove = await inspectHost(fake);
+    expect(afterRemove.gameAgentBounds).toBeUndefined();
+    expect(
+      planHost(afterRemove, desiredFor(fake), "opscrew provision").steps.find(
+        (s) => s.id === "game-agent",
+      ),
+    ).toBeUndefined();
   });
 });

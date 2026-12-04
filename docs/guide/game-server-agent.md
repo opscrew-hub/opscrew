@@ -30,9 +30,10 @@ both the agent containers and the root-owned host bounds manifest cleanly.
 
 Every bound is declared explicitly in `opscrew/plan.yaml` and installed by a SHA-256 hash-approved
 host plan to a root-owned manifest at `/etc/opscrew/game-agent/<app>/bounds.json` (`root:root`,
-mode `0644`, mounted `:ro` inside `opscrew-game-agent`). The CI deploy workflow never uploads or
-modifies the bounds manifest, so changing any bound requires a fresh SHA-256 hash-approved host
-plan.
+mode `0644`, mounted `:ro` inside `opscrew-game-agent` with `create_host_path: false`). The CI
+deploy workflow never uploads or modifies the bounds manifest, so changing any bound in the manifest
+requires a fresh SHA-256 hash-approved host plan (the agent script `game-agent/game-agent.mjs` and
+scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
 
 - **`allowedActions`** (non-empty subset):
   - `start`, `stop`, `restart`, `status`
@@ -102,8 +103,10 @@ Everything beyond the declared day-to-day actions still requires a full
 - creating, resizing, or destroying servers;
 - opening or closing firewall ports;
 - changing DNS records or reverse-proxy configuration;
-- installing, upgrading, or removing `opscrew-game-agent`, or changing any bound in
-  `/etc/opscrew/game-agent/<app>/bounds.json` (which changes its SHA-256 digest and host plan hash);
+- installing, updating, or removing the root-owned bounds manifest at
+  `/etc/opscrew/game-agent/<app>/bounds.json` (which changes its SHA-256 digest and host plan hash;
+  the agent's runtime script `game-agent/game-agent.mjs` and proxy `game-agent/Caddyfile` ship with
+  each deploy);
 - restoring a backup over live world data or wiping world data (requires `allowDestroy` and typed
   confirmation);
 - modifying `app.env` or any secret value.
@@ -114,6 +117,8 @@ The game-server action agent's bearer token is scoped to one app and one environ
 token can trigger only the approved actions within the target's root-owned read-only bounds
 manifest.
 
-However, **anything with `root` on the server, access to the `deploy` user, or access to the Docker
+However, **anything with `root` on the server, access to the `deploy` user, access to the Docker
 daemon—including a self-hosted deploy runner running repository code in the `docker` group on that
-server—can alter the game container or compose configuration directly and exceed these bounds.**
+server—or anyone who can push to the deploy branch (whose CI workflow deploys as the `deploy` user
+and uploads `game-agent/game-agent.mjs` and `game-agent/Caddyfile`) can alter the agent, proxy, or
+game container directly and exceed these bounds.**

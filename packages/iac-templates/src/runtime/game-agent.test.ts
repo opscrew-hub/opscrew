@@ -55,10 +55,11 @@ const VERSION = "0.2.14";
 interface Service {
   image?: string;
   command?: string[];
+  stdin_open?: boolean;
   user?: string;
   env_file?: Array<string | { path: string; required?: boolean }>;
   environment?: Record<string, string>;
-  volumes?: string[];
+  volumes?: Array<string | Record<string, unknown>>;
   networks?: string[];
   network_mode?: string;
   ports?: unknown;
@@ -168,9 +169,14 @@ describe("when gameServer.agent is enabled", () => {
       `./${GAME_AGENT_DATA_PREFIX}/${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_CONTAINER_DATA_DIR}`,
     );
     // `app` NEVER mounts the sibling backup folder (N4).
-    expect(doc.services.app?.volumes?.some((v) => v.includes(GAME_AGENT_BACKUP_PREFIX))).toBe(
-      false,
-    );
+    expect(
+      doc.services.app?.volumes?.some((v) =>
+        typeof v === "string" ? v.includes(GAME_AGENT_BACKUP_PREFIX) : false,
+      ),
+    ).toBe(false);
+    // `console-command` enables stdin_open: true on `app` so Docker attach stdin reaches the game (M2).
+    expect(doc.services.app?.stdin_open).toBe(true);
+    expect(before.services.app?.stdin_open).toBeUndefined();
     expect(doc.networks).toEqual({ ...before.networks, [GAME_AGENT_NETWORK]: {} });
     expect(doc.volumes).toEqual({ ...before.volumes, [GAME_AGENT_PROXY_VOLUME]: {} });
 
@@ -201,7 +207,9 @@ describe("when gameServer.agent is enabled", () => {
     expect([agent.mem_limit, agent.memswap_limit]).toEqual(["64m", "64m"]);
 
     // Never raw Docker socket on agent; proxy has network_mode: none
-    expect(agent.volumes?.some((v) => v.includes("docker.sock"))).toBe(false);
+    expect(
+      agent.volumes?.some((v) => (typeof v === "string" ? v.includes("docker.sock") : false)),
+    ).toBe(false);
     expect(agent.volumes).toContain(`${GAME_AGENT_PROXY_VOLUME}:${GAME_AGENT_PROXY_SOCKET_DIR}`);
     expect(agent.environment?.DOCKER_HOST).toBe(GAME_AGENT_PROXY_SOCKET);
 
@@ -217,16 +225,23 @@ describe("when gameServer.agent is enabled", () => {
     // Optional env_file so docker compose up never fails before token delivery; never mounts .env/app.env/agent.env/SSH keys
     expect(agent.env_file).toEqual([{ path: GAME_AGENT_ENV_FILE, required: false }]);
     for (const volume of agent.volumes ?? []) {
-      expect(volume).not.toMatch(/(?:^|\/)\.env(?::|$)/);
-      expect(volume).not.toContain("app.env");
-      expect(volume).not.toContain("agent.env");
-      expect(volume).not.toContain(".ssh");
+      const text = typeof volume === "string" ? volume : JSON.stringify(volume);
+      expect(text).not.toMatch(/(?:^|\/)\.env(?::|$)/);
+      expect(text).not.toContain("app.env");
+      expect(text).not.toContain("agent.env");
+      expect(text).not.toContain(".ssh");
     }
 
-    // Root-owned host bounds manifest :ro (N1), audit log, scoped proxy socket, fixed-prefix data dir (N3), sibling backup dir (N4)
+    // Root-owned host bounds manifest :ro with create_host_path: false (N1, S-a), audit log, scoped proxy socket, fixed-prefix data dir (N3), sibling backup dir (N4)
     expect(agent.volumes).toEqual([
       "./game-agent/game-agent.mjs:/game-agent/game-agent.mjs:ro",
-      `${gameAgentHostBoundsPath(plan)}:${GAME_AGENT_CONTAINER_BOUNDS_PATH}:ro`,
+      {
+        type: "bind",
+        source: gameAgentHostBoundsPath(plan),
+        target: GAME_AGENT_CONTAINER_BOUNDS_PATH,
+        read_only: true,
+        bind: { create_host_path: false },
+      },
       `./${GAME_AGENT_AUDIT_LOG_FILE}:${GAME_AGENT_CONTAINER_AUDIT_LOG_PATH}`,
       `${GAME_AGENT_PROXY_VOLUME}:${GAME_AGENT_PROXY_SOCKET_DIR}`,
       `./${GAME_AGENT_DATA_PREFIX}/${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_CONTAINER_DATA_DIR}`,
@@ -324,7 +339,10 @@ describe("when gameServer.agent is enabled", () => {
     const agent = doc.services[GAME_AGENT_SERVICE] as Service;
     expect(agent.volumes).toContain("./game-data/mc-data:/game-data:ro");
     expect(agent.volumes).toContain("./game-backups/worlds:/game-backups");
-    expect(agent.volumes?.some((v) => v.includes(":/game-data/"))).toBe(false);
+    expect(
+      agent.volumes?.some((v) => (typeof v === "string" ? v.includes(":/game-data/") : false)),
+    ).toBe(false);
+    expect(doc.services.app?.stdin_open).toBeUndefined();
   });
 
   it("reflects staging environment and minimal read-only bounds without data mounts or POST routes", () => {
@@ -349,10 +367,17 @@ describe("when gameServer.agent is enabled", () => {
     expect(bounds?.backupLimits).toBeUndefined();
 
     const doc = parse(renderCompose(plan).content) as Compose;
+    expect(doc.services.app?.stdin_open).toBeUndefined();
     const agent = doc.services[GAME_AGENT_SERVICE] as Service;
     expect(agent.volumes).toEqual([
       "./game-agent/game-agent.mjs:/game-agent/game-agent.mjs:ro",
-      `${gameAgentHostBoundsPath(plan)}:${GAME_AGENT_CONTAINER_BOUNDS_PATH}:ro`,
+      {
+        type: "bind",
+        source: gameAgentHostBoundsPath(plan),
+        target: GAME_AGENT_CONTAINER_BOUNDS_PATH,
+        read_only: true,
+        bind: { create_host_path: false },
+      },
       `./${GAME_AGENT_AUDIT_LOG_FILE}:${GAME_AGENT_CONTAINER_AUDIT_LOG_PATH}`,
       `${GAME_AGENT_PROXY_VOLUME}:${GAME_AGENT_PROXY_SOCKET_DIR}`,
     ]);
@@ -464,6 +489,7 @@ describe("when gameServer.agent is enabled", () => {
     expect(disclosure).toMatch(/deploy user/i);
     expect(disclosure).toMatch(/deploy runner/i);
     expect(disclosure).toMatch(/`docker` group/i);
+    expect(disclosure).toMatch(/push to the deploy branch/i);
 
     const note = gameAgentApprovalNote(plan);
     expect(note).toContain(gameAgentBoundsHash(plan));

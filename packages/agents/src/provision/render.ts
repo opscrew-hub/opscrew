@@ -21,6 +21,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
+  gameServerAgentOf,
   ghcrImageFor,
   isServerlessProvider,
   otherAppDirs,
@@ -52,6 +53,7 @@ import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
 import { previewServerAgent } from "./agent";
 import { type CloudflareSetup, setupCloudflare } from "./credentials";
+import { committedHasGameAgent } from "./game-agent";
 import {
   deployLogin,
   type OriginTlsValues,
@@ -152,6 +154,10 @@ export async function deploymentRenderContext(
   const server = hidesServerAddress(input.plan) || ownServer ? undefined : input.server;
   const others = await otherAppDirs(deps.paths);
   const serverSshPorts = await ownServerSshPorts(deps, input.plan);
+  const gameAgentRemoved =
+    gameServerAgentOf(input.plan) === undefined &&
+    (input.plan.gameServer?.agent?.enabled === false ||
+      (await committedHasGameAgent(deps.paths.root, input.plan)));
   return {
     ...siteContext(edge, cloudflare?.ipRanges),
     opscrewVersion: deps.version,
@@ -168,6 +174,7 @@ export async function deploymentRenderContext(
     ...(Object.keys(serverSshPorts).length > 0 ? { serverSshPorts } : {}),
     ...(input.dashboardsOnNetwork === true ? { dashboardsOnNetwork: true } : {}),
     ...(input.serverAgent !== undefined ? { serverAgent: input.serverAgent } : {}),
+    ...(gameAgentRemoved ? { gameAgent: "removed" as const } : {}),
     ...(input.thirdPartyEdge?.dnsZoneId !== undefined ||
     input.thirdPartyEdge?.dnsZoneName !== undefined
       ? {

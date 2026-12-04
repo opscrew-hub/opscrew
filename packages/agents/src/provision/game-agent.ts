@@ -8,6 +8,7 @@
  * the pinned Caddy image (`IMAGES.caddy.ref`), so CI/deploy can never widen bounds without a new
  * SHA-256 hash-approved host plan.
  */
+import { join } from "node:path";
 import {
   applyHostPlan,
   type HostPlan,
@@ -15,13 +16,15 @@ import {
   readGameAgentBoundsSha256,
 } from "@opscrew/connector-ssh-host";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, readTextIfExists } from "@opscrew/core";
 import {
+  GAME_AGENT_SERVICE,
   gameAgentApprovalNote,
   gameAgentBoundsHash,
   gameAgentHostBoundsPath,
   IMAGES,
   renderGameAgentBounds,
+  runtimeDir,
 } from "@opscrew/iac-templates";
 import { type DeployPlan, gameServerAgentOf, isCloudTarget } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluateGameServerPolicies } from "@opscrew/secops";
@@ -34,6 +37,16 @@ import type { ProvisionServices } from "./types";
 export interface CloudGameAgentHost {
   readBoundsSha256?: (remote: RemoteExec, app: string) => Promise<string | undefined>;
   apply?: HostAdapterApi["apply"];
+}
+
+/**
+ * True when the environment's committed `compose.yaml` currently declares `opscrew-game-agent`
+ * (used to clean up `game-agent.env`, containers, and the root-owned host bounds manifest even if
+ * the user deletes the entire `gameServer` block rather than setting `enabled: false`).
+ */
+export async function committedHasGameAgent(root: string, plan: DeployPlan): Promise<boolean> {
+  const compose = await readTextIfExists(join(root, runtimeDir(plan), "compose.yaml"));
+  return compose?.includes(`${GAME_AGENT_SERVICE}:`) === true;
 }
 
 /**
@@ -53,11 +66,12 @@ export function requireValidGameServerPolicies(plan: DeployPlan): void {
 /**
  * Builds the standalone hash-bindable {@link HostPlan} for a cloud server's root-owned game-server
  * bounds manifest (`/etc/opscrew/game-agent/<app>/bounds.json`), or `undefined` when `plan` has no
- * `gameServer.agent` block at all.
+ * `gameServer.agent` block and `removing` is not set.
  */
 export function cloudGameAgentPlan(
   plan: DeployPlan,
   currentBoundsSha256: string | undefined,
+  options: { removing?: boolean } = {},
 ): HostPlan | undefined {
   const agent = gameServerAgentOf(plan);
   if (agent !== undefined) {
@@ -74,7 +88,7 @@ export function cloudGameAgentPlan(
       currentBoundsSha256,
     });
   }
-  if (plan.gameServer?.agent?.enabled === false) {
+  if (plan.gameServer?.agent?.enabled === false || options.removing === true) {
     return planGameAgent({
       app: plan.app.name,
       enabled: false,
@@ -87,8 +101,8 @@ export function cloudGameAgentPlan(
 /**
  * On a cloud VPS OpsCrew created, installs, updates, or removes the root-owned
  * `/etc/opscrew/game-agent/<app>/bounds.json` manifest via a SHA-256 hash-approved host plan
- * (ADR 0043 D1). Returns `undefined` when `plan` is not a cloud server or has no `gameServer.agent`
- * block.
+ * (ADR 0043 D1). Returns `undefined` when `plan` is not a cloud server or neither enables nor
+ * removes the game-server agent.
  */
 export async function applyCloudGameAgent(
   deps: PhaseDeps,
@@ -104,8 +118,11 @@ export async function applyCloudGameAgent(
   const { plan } = input;
   if (!isCloudTarget(plan.target)) return undefined;
   const enabled = gameServerAgentOf(plan) !== undefined;
-  const disabled = plan.gameServer?.agent?.enabled === false;
-  if (!enabled && !disabled) return undefined;
+  const removing =
+    !enabled &&
+    (plan.gameServer?.agent?.enabled === false ||
+      (await committedHasGameAgent(deps.paths.root, plan)));
+  if (!enabled && !removing) return undefined;
 
   if (enabled) requireValidGameServerPolicies(plan);
 
@@ -137,7 +154,7 @@ export async function applyCloudGameAgent(
     decision: "allow",
   });
 
-  const hostPlan = cloudGameAgentPlan(plan, currentSha);
+  const hostPlan = cloudGameAgentPlan(plan, currentSha, { removing });
   if (hostPlan === undefined) return undefined;
 
   const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;

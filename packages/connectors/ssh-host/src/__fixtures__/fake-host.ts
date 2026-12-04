@@ -49,6 +49,7 @@ import {
   DNS_UPDATER_STATE_DIR,
   DNS_UPDATER_TIMER_UNIT,
 } from "../dns-updater";
+import { GAME_AGENT_HOST_DIR } from "../game-agent";
 import { NETWORK_DROP_IN, networkPort } from "../network";
 import { NETWORK_FILTER_SCRIPT_PREFIX, NETWORK_FILTER_UNIT, networkFilterDropInPath } from "../network-filter";
 import { EXIT_MARK, SECTION_MARK } from "../parse";
@@ -1180,7 +1181,24 @@ export class FakeHost implements RemoteExec {
     add("dns-updaters", this.dnsUpdaterLines());
     add("dns-updater-files", this.dnsUpdaterFileLines());
     add("uptime-report", this.uptimeReportLines(root));
+    add("game-agent-bounds", this.gameAgentBoundsLines());
     return sectionsOutput(sections);
+  }
+
+  /** Root-owned game-server bounds manifests as `GAME_AGENT_BOUNDS_SNIPPET` prints them. */
+  private gameAgentBoundsLines(): string {
+    const prefix = `${GAME_AGENT_HOST_DIR}/`;
+    const suffix = "/bounds.json";
+    return [...this.files.entries()]
+      .filter(([path]) => path.startsWith(prefix) && path.endsWith(suffix))
+      .map(([path, content]) => {
+        const app = path.slice(prefix.length, -suffix.length);
+        const mode = this.fileModes.get(path) ?? "0:0:644";
+        return !app.includes("/") && mode === "0:0:644" ? `${app} ${sha256(content)}` : "";
+      })
+      .filter(Boolean)
+      .sort()
+      .join("\n");
   }
 
   /** The uptime report's instances, by their config files. */
@@ -1919,8 +1937,41 @@ export class FakeHost implements RemoteExec {
             ["ufw-added", this.installed("ufw") ? this.ufwAdded() : "", this.installed("ufw") ? 0 : 127],
             ["apps", this.appRecordLines(), 0],
             ["uptime-report", this.uptimeReportLines(true), 0],
+            ["game-agent-bounds", this.gameAgentBoundsLines(), 0],
           ]),
         );
+      case "game-agent.install.check":
+      case "game-agent.install.verify": {
+        const content = this.files.get(p.TARGET ?? "");
+        const mode = this.fileModes.get(p.TARGET ?? "") ?? "0:0:644";
+        const ok = content !== undefined && sha256(content) === p.EXPECTED_SHA && mode === "0:0:644";
+        return name.endsWith("check") ? this.check(ok) : this.verify(ok, p);
+      }
+      case "game-agent.install.apply": {
+        const decoded = Buffer.from(p.BOUNDS_B64 ?? "", "base64").toString("utf8");
+        if (sha256(decoded) !== p.EXPECTED_SHA) {
+          return fail("Decoded bounds manifest SHA-256 did not match approved hash.");
+        }
+        this.files.set(p.TARGET ?? "", decoded);
+        this.fileModes.set(p.TARGET ?? "", "0:0:644");
+        return result();
+      }
+      case "game-agent.remove.check":
+      case "game-agent.remove.verify": {
+        const prefix = `${p.APP_BOUNDS_DIR ?? ""}/`;
+        const gone = ![...this.files.keys()].some((k) => k === p.TARGET || k.startsWith(prefix));
+        return name.endsWith("check") ? this.check(gone) : this.verify(gone, p);
+      }
+      case "game-agent.remove.apply": {
+        const prefix = `${p.APP_BOUNDS_DIR ?? ""}/`;
+        for (const k of [...this.files.keys()]) {
+          if (k === p.TARGET || k.startsWith(prefix)) {
+            this.files.delete(k);
+            this.fileModes.delete(k);
+          }
+        }
+        return result();
+      }
       case "network.check":
         return this.check(this.networkOk(p));
       case "network.verify":

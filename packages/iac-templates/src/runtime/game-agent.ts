@@ -116,10 +116,12 @@ export function gameServerBoundsDisclosure(plan?: Pick<DeployPlan, "app" | "envi
     `The game-server action agent's bearer token is scoped to ${scope} and enforces the ` +
     `root-owned read-only bounds in ${hostPath} on the server (installed only by a SHA-256 ` +
     `hash-approved host plan and verified against its plan-approved SHA-256 digest at startup). ` +
-    `However, anything with root on the server, access to the deploy user, or access to the ` +
+    `However, anything with root on the server, access to the deploy user, access to the ` +
     `Docker daemon (including a self-hosted deploy runner running repository code in the ` +
-    `\`docker\` group on that server) can alter the game container or compose configuration ` +
-    `directly and exceed these bounds.`
+    `\`docker\` group on that server), or anyone who can push to the deploy branch (whose CI ` +
+    `workflow deploys as the deploy user and uploads \`game-agent/game-agent.mjs\` and ` +
+    `\`game-agent/Caddyfile\`) can alter the agent, proxy, or game container directly and ` +
+    `exceed these bounds.`
   );
 }
 
@@ -355,9 +357,15 @@ export function gameAgentServices(
     return { services: {}, networks: {}, volumes: {} };
   }
 
-  const volumes: string[] = [
+  const volumes: Array<string | object> = [
     "./game-agent/game-agent.mjs:/game-agent/game-agent.mjs:ro",
-    `${gameAgentHostBoundsPath(plan)}:${GAME_AGENT_CONTAINER_BOUNDS_PATH}:ro`,
+    {
+      type: "bind",
+      source: gameAgentHostBoundsPath(plan),
+      target: GAME_AGENT_CONTAINER_BOUNDS_PATH,
+      read_only: true,
+      bind: { create_host_path: false },
+    },
     `./${GAME_AGENT_AUDIT_LOG_FILE}:${GAME_AGENT_CONTAINER_AUDIT_LOG_PATH}`,
     `${GAME_AGENT_PROXY_VOLUME}:${GAME_AGENT_PROXY_SOCKET_DIR}`,
   ];
