@@ -87,9 +87,9 @@ function serverlessMisfit(
   facts: ProjectFacts,
   site: SiteDetection | undefined,
   keep: Requirements["keepExternalServices"],
-  noWeb = false,
+  noWeb?: boolean,
 ): ServerlessMisfit | undefined {
-  if (noWeb || facts.appKind === "worker") {
+  if (noWeb ?? facts.appKind === "worker") {
     return { reason: NO_WEB_TARGET_REASON, fix: CHOOSE_SERVER };
   }
   const name = serverlessName(provider);
@@ -197,9 +197,9 @@ export async function serverlessTargetsFor(
   root: string,
   facts: ProjectFacts,
   keep: Requirements["keepExternalServices"],
-  noWeb = false,
+  noWeb?: boolean,
 ): Promise<ServerlessProvider[]> {
-  if (noWeb || facts.appKind === "worker") return [];
+  if (noWeb ?? facts.appKind === "worker") return [];
   const site = await detectSite(root, facts);
   return (["cloudflare-workers", "github-pages"] as const).filter(
     (provider) => serverlessMisfit(provider, facts, site, keep, noWeb) === undefined,
@@ -248,7 +248,7 @@ export function requireServerlessFit(
   site: SiteDetection | undefined,
   requirements: Requirements,
   pages: PagesAnswer | undefined,
-  noWeb = false,
+  noWeb?: boolean,
 ): asserts site is SiteDetection {
   const misfit =
     serverlessMisfit(provider, facts, site, requirements.keepExternalServices, noWeb) ??

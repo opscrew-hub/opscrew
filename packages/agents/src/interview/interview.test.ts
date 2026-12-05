@@ -919,6 +919,18 @@ describe("apps without a web process (068 T6807)", () => {
     const provider = questions.find((q) => q.id === "provider");
     expect(provider?.options?.map((o) => o.value)).toEqual(CLOUD_AND_OWN);
     expect(provider?.help).toContain(REASON);
+    for (const forbidden of [
+      "Portainer",
+      "Hetzner",
+      "DigitalOcean",
+      "AWS",
+      "Azure",
+      "Google Cloud",
+      "Cloudflare",
+      "GitHub",
+    ]) {
+      expect(provider?.help).not.toContain(forbidden);
+    }
     for (const q of questions) expect(QuestionSchema.safeParse(q).success).toBe(true);
   });
 

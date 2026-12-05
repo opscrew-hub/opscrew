@@ -636,6 +636,7 @@ describe("feature 068 T6806: design without a web process", () => {
         }),
       );
       expect(tunnelErr.code).toBe("PHASE_PRECONDITION");
+      expect(tunnelErr.message).toContain("A server the internet cannot reach");
       expect(tunnelErr.message).toContain(EXPECTED_REASON);
       expect(await exists(tunnelDeps.paths.files.plan)).toBe(false);
 
@@ -671,6 +672,65 @@ describe("feature 068 T6806: design without a web process", () => {
       const err = await expectRefused(previewDesignOptions(deps));
       expect(err.code).toBe("PHASE_PRECONDITION");
       expect(err.message).toContain(EXPECTED_REASON);
+      expect(err.hint).toContain("app.port in opscrew/declared.yaml");
+    });
+
+    it("refuses an HTTP-route cron job on a no-web plan with PHASE_PRECONDITION", async () => {
+      const facts = workerFacts({
+        cronJobs: [{ schedule: "0 5 * * *", route: "/api/cron/cleanup", source: "vercel.json" }],
+      });
+      const requirements = makeRequirements({
+        provider: "hetzner",
+        region: "eu-central",
+        budgetMonthly: { amount: 40, currency: "EUR" },
+      });
+      const { deps } = await setupFacts(facts, requirements);
+
+      const err = await expectRefused(runDesign(deps, { catalog: euCatalog() }));
+      expect(err.code).toBe("PHASE_PRECONDITION");
+      expect(err.message).toContain("/api/cron/cleanup");
+      expect(err.message).toContain("no web process");
+      expect(err.hint).toContain("command");
+      expect(err.hint).toContain("app.port");
+      expect(await exists(deps.paths.files.plan)).toBe(false);
+
+      const [option] = await buildDesignOptions({ facts, requirements, catalog: euCatalog() });
+      if (!option) throw new Error("no option");
+      expect(() =>
+        optionToPlan(option, {
+          facts,
+          requirements,
+          now: NOW,
+          codeChanges: [],
+          build: autoBuild(facts),
+          noWeb: { kind: "process" },
+        }),
+      ).toThrow(OpsCrewError);
+    });
+
+    it("honors explicit noWeb: false over appKind: worker in requireServerlessFit", () => {
+      const facts = workerFacts({ services: [] });
+      const reqs = makeRequirements({
+        provider: "cloudflare-workers",
+        domain: "site.example.com",
+        dnsProvider: "cloudflare",
+      });
+      const site = {
+        dir: ".",
+        render: "static" as const,
+        tool: "node" as const,
+        packageManager: "npm" as const,
+        command: "npm run build",
+        outputDir: "dist",
+        serverNeeds: [],
+        spa: true,
+      };
+      expect(() =>
+        requireServerlessFit("cloudflare-workers", facts, site, reqs, undefined),
+      ).toThrow(EXPECTED_REASON);
+      expect(() =>
+        requireServerlessFit("cloudflare-workers", facts, site, reqs, undefined, false),
+      ).not.toThrow();
     });
   });
 });

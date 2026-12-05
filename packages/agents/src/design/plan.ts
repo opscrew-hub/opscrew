@@ -87,13 +87,30 @@ export function noWebCheckOf(input: {
 export function refuseNoWebTarget(targetLabel: string, declaredFile?: string): OpsCrewError {
   const hint =
     declaredFile === undefined
-      ? "Choose a server OpsCrew creates or your own server in `opscrew interview`, then run `opscrew design` again."
+      ? "Choose a server OpsCrew creates or your own server in `opscrew interview` (or set app.port in opscrew/declared.yaml if the app serves HTTP), then run `opscrew design` again."
       : `Choose a server OpsCrew creates or your own server in \`opscrew interview\`, or remove app.healthCheck from ${declaredFile} and set app.port, then run \`opscrew design\` again.`;
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `${targetLabel} is not offered for this app: ${NO_WEB_TARGET_REASON}. Nothing was written.`,
     { hint },
   );
+}
+
+/**
+ * Stops design (`PHASE_PRECONDITION`, nothing written) when a no-web plan has a cron job that
+ * calls an HTTP route (`route` instead of `command`, e.g. from `vercel.json`).
+ */
+export function requireNoWebCron(cron: readonly { name: string; route?: string }[]): void {
+  const routeCron = cron.find((job) => job.route !== undefined);
+  if (routeCron !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cron job "${routeCron.name}" calls an HTTP route (${routeCron.route}), which cannot run when the app has no web process. Nothing was written.`,
+      {
+        hint: "Give the cron job a `command` instead of a `route` (or set `app.port` in opscrew/declared.yaml if the app serves HTTP), then run `opscrew design` again.",
+      },
+    );
+  }
 }
 
 export interface OptionToPlanInput {
@@ -347,11 +364,15 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   // A value of the app's example that chose a service (`DB_CONNECTION=pgsql`) stays that value,
   // even where the code has a default: without it, the app would not use the service.
   for (const name of choosingSettings(facts, components)) env.set(name, derived(name, false));
+  const { build, serverless, hosting, noWeb } = input;
+  if (noWeb !== undefined) requireNoWebCron(components.processes.cron);
   // Vercel's cron jobs send the generated secret the app checks (FR-1309).
-  if (components.processes.cron.some((job) => job.enabled && job.route !== undefined)) {
+  if (
+    noWeb === undefined &&
+    components.processes.cron.some((job) => job.enabled && job.route !== undefined)
+  ) {
     env.set("CRON_SECRET", { name: "CRON_SECRET", secret: true, source: "generated" });
   }
-  const { build, serverless, hosting, noWeb } = input;
   // A server-less site is published on its domain by Cloudflare (always behind its proxy) or by
   // GitHub (DNS only), and builds no image; so is an app on a hosting account, whose hostname is
   // DNS only (the account serves it with its own certificate).

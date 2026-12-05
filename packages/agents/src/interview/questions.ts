@@ -211,7 +211,7 @@ export function buildQuestions(
       prompt: "Where should OpsCrew run your app?",
       ...(noWeb
         ? {
-            help: `Other targets (Portainer, this computer, hosting accounts, server-less and managed clouds) are not offered: ${NO_WEB_TARGET_REASON}.`,
+            help: `Other targets (a container manager you already run, this computer, hosting accounts, server-less and managed clouds) are not offered: ${NO_WEB_TARGET_REASON}.`,
           }
         : {}),
       kind: "single-select",

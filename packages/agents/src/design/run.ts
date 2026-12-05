@@ -187,7 +187,7 @@ import {
 } from "./own";
 import { designPlacement, onAppServer, type PlacementOptions } from "./placement";
 import { hasPlacement, type PlacementEdits, readPlanWithEdits } from "./placement-edits";
-import { noWebCheckOf, optionToPlan, refuseNoWebTarget } from "./plan";
+import { noWebCheckOf, optionToPlan, refuseNoWebTarget, requireNoWebCron } from "./plan";
 import {
   buildPortainerOption,
   componentsKeepData,
@@ -453,6 +453,20 @@ function warner(deps: PhaseDeps, warnings: string[]): (text: string) => void {
 }
 
 /**
+ * The previous plan that decides whether this environment inherits `app.healthCheck`: the source
+ * plan when another environment holds it, else `prod`'s plan when both deploy the same branch,
+ * else this environment's own earlier plan.
+ */
+function sharedPreviousForNoWeb(
+  source: DeployPlan | undefined,
+  previous: DeployPlan | undefined,
+  prodPlan: DeployPlan | undefined,
+  branch: string,
+): DeployPlan | undefined {
+  return source ?? (prodPlan?.cicd.branch === branch ? prodPlan : previous);
+}
+
+/**
  * Prices the deployment options for the saved requirements without writing anything (no plan, no
  * phase state). `runDesign` builds on it; the MCP server uses it for its read-only preview. When
  * the existing plan has a live deployment on another provider than the one requested, the preview
@@ -465,6 +479,7 @@ export async function previewDesignOptions(
 ): Promise<DesignPreview> {
   const inputs = await readInputs(deps, options.facts);
   const warnings: string[] = [];
+  const prodPlan = deps.paths.environment === "prod" ? undefined : await prodPlanOf(deps);
   const read = await readPlanWithEdits(deps.paths.files.plan).catch(() => undefined);
   const previous = read?.plan;
   const source = await unplacedSource(
@@ -487,9 +502,10 @@ export async function previewDesignOptions(
   }
   // Every preview runs on the preview server, without placement or monitoring.
   const previews = previous?.environment?.previews;
+  const initialBranch = previous?.cicd.branch ?? defaultBranchOf(inputs.facts);
   const noWeb = noWebCheckOf({
     declared: inputs.declared,
-    previous: source?.plan ?? previous,
+    previous: sharedPreviousForNoWeb(source?.plan, previous, prodPlan, initialBranch),
     facts: inputs.rawFacts,
   });
   const declaredPath =
@@ -557,7 +573,7 @@ async function ownServerAccess(
       );
     }
     if (!reachable) {
-      throw refuseNoWebTarget("A server behind a Cloudflare Tunnel", declaredPath);
+      throw refuseNoWebTarget("A server the internet cannot reach", declaredPath);
     }
     return "dns-only";
   }
@@ -883,7 +899,7 @@ async function priceServerless(
   const warn = warner(deps, warnings);
   const site = detectedSite ?? (await detectSite(deps.paths.root, facts));
   const pages = provider === "github-pages" ? await pagesAllowedFor(deps, facts) : undefined;
-  requireServerlessFit(provider, facts, site, requirements, pages);
+  requireServerlessFit(provider, facts, site, requirements, pages, false);
   const recorded =
     previous !== undefined && isServerlessTarget(previous.target)
       ? previous.target.site.nodeVersion
@@ -1008,6 +1024,7 @@ async function priceOptions(
     warner(deps, warnings),
     vcpus,
   );
+  if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);
   if (requirements.provider === "portainer") {
     return pricePortainer(deps, inputs, warnings, designed);
   }
@@ -1260,8 +1277,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     previous ?? newPlanBasis(inputs.requirements, options.environment),
   );
   const initialBranch = previous?.cicd.branch ?? options.branch ?? defaultBranchOf(inputs.facts);
-  const sharedPrevious =
-    basis?.plan ?? (prodPlan?.cicd.branch === initialBranch ? prodPlan : previous);
+  const sharedPrevious = sharedPreviousForNoWeb(basis?.plan, previous, prodPlan, initialBranch);
   const noWeb = noWebCheckOf({
     declared: inputs.declared,
     previous: sharedPrevious,
