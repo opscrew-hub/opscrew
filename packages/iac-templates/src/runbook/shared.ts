@@ -1,4 +1,4 @@
-import { type DeployPlan, ghcrImageFor, requireWebProcess } from "@opscrew/plan-schema";
+import { type DeployPlan, ghcrImageFor, webProcessOf } from "@opscrew/plan-schema";
 import { checkEnvironmentKey } from "../check";
 import { appDir } from "../edge";
 import { appFolder, artefactsFolder, runtimeDir } from "../runtime-dir";
@@ -65,6 +65,18 @@ export function runbookHead(
   ctx: Pick<RunbookContext, "environments">,
   url: string,
 ): string[] {
+  const web = webProcessOf(plan);
+  const healthCheck = plan.app.healthCheck;
+  const appRow =
+    web !== undefined
+      ? `| App | ${cell(url)} |`
+      : `| App | \`${plan.app.name}\` (no web process) |`;
+  const healthRow =
+    web !== undefined
+      ? `| Health check | \`${web.healthPath}\` |`
+      : healthCheck?.kind === "command"
+        ? `| Health check | \`${cell(healthCheck.command)}\` (\`app.healthCheck.kind: command\`) |`
+        : "| Health check | Container keeps running (`app.healthCheck.kind: process`) |";
   return [
     ...runbookTitle(plan, ctx),
     "",
@@ -72,8 +84,8 @@ export function runbookHead(
     "",
     "| | |",
     "|---|---|",
-    `| App | ${cell(url)} |`,
-    `| Health check | \`${requireWebProcess(plan, "the runbook").healthPath}\` |`,
+    appRow,
+    healthRow,
     ...environmentRows(plan, ctx.environments),
   ];
 }
@@ -186,20 +198,41 @@ export function deploySections(
         "   to the server over SSH.",
       ]
     : [];
+  const web = webProcessOf(plan);
+  const check = plan.app.healthCheck;
   return [
     "## How a deploy works",
     "",
     ...first,
     ...(notes.build ?? []),
-    `3. It copies \`${runtimeDir(plan)}/compose.yaml\` (with the services' settings) to \`${appDir(plan)}\` on the server and`,
-    `   the app's site file to the shared edge in \`/srv/edge\`, writes the app's and the services' environment from the`,
-    "   deploy secrets, starts the services, runs the release command if the app has one, switches to the new version,",
-    "   then restarts the workers and cron jobs with it. A worker that does not stay up sends the app back to the",
-    "   previous version.",
-    ...runner,
-    ...(notes.start ?? []),
-    `4. It checks \`${requireWebProcess(plan, "the runbook").healthPath}\`. If the app does not answer within three minutes, it restores the previous`,
-    "   version automatically and the run fails.",
+    ...(web !== undefined
+      ? [
+          `3. It copies \`${runtimeDir(plan)}/compose.yaml\` (with the services' settings) to \`${appDir(plan)}\` on the server and`,
+          `   the app's site file to the shared edge in \`/srv/edge\`, writes the app's and the services' environment from the`,
+          "   deploy secrets, starts the services, runs the release command if the app has one, switches to the new version,",
+          "   then restarts the workers and cron jobs with it. A worker that does not stay up sends the app back to the",
+          "   previous version.",
+          ...runner,
+          ...(notes.start ?? []),
+          `4. It checks \`${web.healthPath}\`. If the app does not answer within three minutes, it restores the previous`,
+          "   version automatically and the run fails.",
+        ]
+      : [
+          `3. It copies \`${runtimeDir(plan)}/compose.yaml\` (with the services' settings) to \`${appDir(plan)}\` on the server,`,
+          "   writes the app's and the services' environment from the deploy secrets, starts the services, runs the release",
+          "   command if the app has one, starts the new version of the app, then restarts any workers and cron jobs with it.",
+          ...runner,
+          ...(notes.start ?? []),
+          ...(check?.kind === "command"
+            ? [
+                `4. It waits for \`${check.command}\` to pass inside the container and for the container to stay up for 30 seconds.`,
+                "   If it fails, OpsCrew restores the previous version automatically and the run fails.",
+              ]
+            : [
+                "4. It checks that the app container keeps running for 30 seconds without restarting. If it exits or restarts,",
+                "   OpsCrew restores the previous version automatically and the run fails.",
+              ]),
+        ]),
     "",
     ...rollbackSection(plan, environments),
   ];
@@ -352,11 +385,14 @@ export function securityHead(
   environments: readonly string[] | undefined,
 ): string[] {
   const { artefacts } = runbookFolders(plan, undefined);
+  const checks =
+    webProcessOf(plan) !== undefined
+      ? "DNS,\n  HTTPS, the health endpoint and security headers."
+      : "that the app's process is running and healthy.";
   return [
     "## Security",
     "",
-    `- Run \`${opscrew(plan, "secure", environments)}\` for a fresh security report (\`${artefacts}/SECURITY_REPORT.md\`) and \`${opscrew(plan, "verify", environments)}\` to check DNS,`,
-    "  HTTPS, the health endpoint and security headers.",
+    `- Run \`${opscrew(plan, "secure", environments)}\` for a fresh security report (\`${artefacts}/SECURITY_REPORT.md\`) and \`${opscrew(plan, "verify", environments)}\` to check ${checks}`,
   ];
 }
 
@@ -365,13 +401,18 @@ export function troubleshooting(
   plan: DeployPlan,
   environments: readonly string[] | undefined,
 ): string[] {
+  const hasWeb = webProcessOf(plan) !== undefined;
   return [
     "## If something is wrong",
     "",
     `1. Open the latest "${workflowName(plan)}" run in GitHub → Actions and read the failed step.`,
-    `2. Run \`${opscrew(plan, "verify", environments)}\` to see which check fails (DNS, certificate, health endpoint …).`,
+    hasWeb
+      ? `2. Run \`${opscrew(plan, "verify", environments)}\` to see which check fails (DNS, certificate, health endpoint …).`
+      : `2. Run \`${opscrew(plan, "verify", environments)}\` to check the app's container and health status.`,
     `3. \`${opscrew(plan, "logs", environments)}\` shows the app's latest log lines, which usually say why it does not start (\`--service <name>\``,
-    `   for a worker, a service or the \`edge\`, \`--follow\` for new lines), and \`${opscrew(plan, "status", environments)}\` its containers' CPU,`,
+    hasWeb
+      ? `   for a worker, a service or the \`edge\`, \`--follow\` for new lines), and \`${opscrew(plan, "status", environments)}\` its containers' CPU,`
+      : `   for a worker or a service, \`--follow\` for new lines), and \`${opscrew(plan, "status", environments)}\` its containers' CPU,`,
     "   memory and restarts.",
     "",
   ];

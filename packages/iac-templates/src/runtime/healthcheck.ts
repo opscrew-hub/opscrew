@@ -4,6 +4,7 @@ import {
   requireWebProcess,
   type WebProcess,
 } from "@opscrew/plan-schema";
+import { plainWords } from "./components";
 import { composeLiteral, scriptLiteral, shellQuote } from "./services";
 
 type Probe = NonNullable<AppBuild["probe"]>;
@@ -59,12 +60,30 @@ const PROBES: Record<Exclude<Probe, "none">, (web: WebProcess) => string[]> = {
 const LAUNCHER = ["/cnb/lifecycle/launcher", "--"];
 
 /**
- * The app service's Compose healthcheck from the probe design recorded (`app.build.probe`),
- * through the launcher for Buildpacks; `undefined` for the probe `none` or a plan without one. A
- * new copy counts as healthy about a second after it answers.
+ * The app service's Compose healthcheck:
+ * - for an app without a web process (`app.healthCheck`, FR-6806): `{ disable: true }` for
+ *   `process`, or the command (plain words in exec form, else `sh -c`, through the Buildpacks
+ *   launcher where it applies) with fixed timings (30s / 10s / 3 / 60s / 2s);
+ * - for a web app: from the probe design recorded (`app.build.probe`), through the launcher for
+ *   Buildpacks; `undefined` for the probe `none` or a plan without one.
  */
 export function appHealthcheck(plan: DeployPlan): object | undefined {
   const build = plan.app.build;
+  const check = plan.app.healthCheck;
+  if (check !== undefined) {
+    if (check.kind === "process") return { disable: true };
+    const words = plainWords(check.command);
+    const args =
+      words !== undefined ? words.map(composeLiteral) : ["sh", "-c", composeLiteral(check.command)];
+    return {
+      test: ["CMD", ...(build?.builder === "buildpacks" ? LAUNCHER : []), ...args],
+      interval: "30s",
+      timeout: "10s",
+      retries: 3,
+      start_period: "60s",
+      start_interval: "2s",
+    };
+  }
   const probe = build?.probe ?? "none";
   if (probe === "none") return undefined;
   const web = requireWebProcess(plan, "the app's HTTP health check");

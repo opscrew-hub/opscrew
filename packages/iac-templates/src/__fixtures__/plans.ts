@@ -181,6 +181,80 @@ export function homePlan(o: HomePlanOptions = {}): DeployPlan {
   });
 }
 
+export interface NoWebPlanOptions {
+  provider?: CloudProvider | "own";
+  healthCheck?: { kind: "process" } | { kind: "command"; command: string };
+  builder?: AppBuild["builder"];
+  postgres?: boolean;
+}
+
+/** A valid deploy plan without a web process (`app.healthCheck`, feature 068). */
+export function noWebPlan(o: NoWebPlanOptions = {}): DeployPlan {
+  const provider = o.provider ?? "hetzner";
+  const t = fixtureTarget(provider === "own" ? "hetzner" : provider);
+  const healthCheck = o.healthCheck ?? { kind: "process" };
+  return DeployPlanSchema.parse({
+    schemaVersion: 1,
+    createdAt: "2026-10-11T12:00:00.000Z",
+    updatedAt: "2026-10-11T12:00:00.000Z",
+    app: {
+      name: "bot",
+      healthCheck,
+      ...(o.builder === undefined
+        ? {}
+        : {
+            build: {
+              builder: o.builder,
+              chosen: "auto",
+              reason: "Test builder",
+              probe: "none",
+              runtime: { language: "python", version: "3.12" },
+            },
+          }),
+      env: [],
+    },
+    target:
+      provider === "own"
+        ? { provider, mode: "vps-compose", arch: "amd64", access: "public" }
+        : {
+            provider,
+            mode: "vps-compose",
+            location: t.location,
+            serverType: t.serverType,
+            image: t.image,
+            backups: cloudProvider(provider).offering.providerBackups,
+          },
+    deploy: { strategy: "recreate", drainSeconds: 30 },
+    services: testServices({ postgres: o.postgres ?? false }),
+    externalServices: [],
+    cost: {
+      monthly: { amount: t.amount, currency: t.currency },
+      breakdown: [{ item: "server", monthly: { amount: t.amount, currency: t.currency } }],
+      pricesIncludeVat: t.pricesIncludeVat,
+      source: "static",
+      asOf: "2026-10-12T00:00:00.000Z",
+    },
+    codeChanges: [],
+    infra: {},
+    dns: { provider: "none", proxied: false },
+    cicd: { provider: "github-actions", registry: "ghcr", branch: "main" },
+    security: {},
+  });
+}
+
+/** Fixture plan without a web process using the `process` health check (T6803). */
+export function noWebProcessPlan(o: Omit<NoWebPlanOptions, "healthCheck"> = {}): DeployPlan {
+  return noWebPlan({ ...o, healthCheck: { kind: "process" } });
+}
+
+/** Fixture plan without a web process using the `command` health check (T6803). */
+export function noWebCommandPlan(
+  command = "python -m bot.health",
+  o: Omit<NoWebPlanOptions, "healthCheck"> = {},
+): DeployPlan {
+  return noWebPlan({ ...o, healthCheck: { kind: "command", command } });
+}
+
 /** Render context with the fixed test deploy key. */
 export function testContext(overrides: Partial<RenderContext> = {}): RenderContext {
   return {

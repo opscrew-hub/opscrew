@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash, not JavaScript templates.
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import {
   additionsPath,
   appProxyAlias,
@@ -92,6 +92,7 @@ function checkerFor(proxy: EdgeProxy, app: string): string {
  * the server.
  */
 export function edgeCheckStep(plan: DeployPlan, o: EdgeFiles): string[] {
+  if (webProcessOf(plan) === undefined) return [];
   const proxy = edgeProxy(plan);
   const { label, site } = EDGE_PROXIES[proxy];
   const additions = additionsPath(plan, proxy);

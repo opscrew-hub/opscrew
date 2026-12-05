@@ -1,5 +1,5 @@
 import { formatMoney, listText } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import { dataDirs, enabledServices, serviceSpec } from "../catalog";
 import { additionsPath, appDir, EDGE_PROXIES, type EdgeProxy, edgeProxy } from "../edge";
 import { CAA_ISSUERS } from "../infra/cloudflare";
@@ -95,7 +95,9 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
         ]
       : [
           `The app runs as the Docker Compose project \`${project}\` in \`${appDir(plan)}\` on the server. Each component is a`,
-          "container with its own memory limit, and none publishes a port: only the edge (below) takes web traffic.",
+          webProcessOf(plan) === undefined
+            ? "container with its own memory limit, and none publishes a port."
+            : "container with its own memory limit, and none publishes a port: only the edge (below) takes web traffic.",
         ]),
     "",
     "| Component | Runs | Memory limit | Data |",

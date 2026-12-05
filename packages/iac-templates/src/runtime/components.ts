@@ -668,7 +668,7 @@ const SHELL_WORDS = new Set([
  * undefined otherwise (`&&`, `|`, `;`, redirections, `$`, backticks, quotes, globs, `~`, a line
  * break, a leading assignment, `exec`, `cd`, `if`…).
  */
-function plainWords(command: string): string[] | undefined {
+export function plainWords(command: string): string[] | undefined {
   const words = command.trim().split(/[ \t]+/);
   if (!words.every((word) => PLAIN_WORD.test(word))) return undefined;
   const first = words[0] ?? "";

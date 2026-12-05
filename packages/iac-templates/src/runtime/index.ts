@@ -10,6 +10,7 @@ import {
   gameServerAgentOf,
   isServerlessTarget,
   requireWebProcess,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import {
@@ -258,10 +259,14 @@ export function renderCompose(
   const backing = renderServices(plan, { kind: "server" });
   // `files`: the env files a container reads after app.env (the release's own with logins, the
   // workers' own beside a pooler).
-  const web = requireWebProcess(plan, "the app's Compose file");
+  const web = webProcessOf(plan);
+  const envMap =
+    web !== undefined
+      ? { PORT: String(web.port), ...imageEnvironment(plan) }
+      : imageEnvironment(plan);
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
-    environment: { PORT: String(web.port), ...imageEnvironment(plan) },
+    ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
   });
   const app: Record<string, unknown> = {
     image,
@@ -292,11 +297,11 @@ export function renderCompose(
       [EDGE_PROJECT]: { aliases: [appProxyAlias(plan.app.name)] },
     },
   };
-  const withCanary = !local && canaryEnabled(plan);
+  const withCanary = !local && web !== undefined && canaryEnabled(plan);
   const services: Record<string, unknown> = {
     app,
     ...(withCanary ? { canary: canaryServiceOf(app, canaryImage) } : {}),
-    [APP_KAMAL_PROXY_SERVICE]: kamalProxy,
+    ...(web !== undefined ? { [APP_KAMAL_PROXY_SERVICE]: kamalProxy } : {}),
   };
   // A one-off container of the app's image, environment and network running `command`; only
   // `docker compose run <name>` starts it (the deploy runs `release` before the app is replaced).
@@ -335,9 +340,15 @@ export function renderCompose(
       : {}),
   };
   const volumes: Record<string, object> = Object.fromEntries(
-    ["kamal-proxy-config", ...backing.volumes].map((volume) => [volume, {}]),
+    [...(web !== undefined ? ["kamal-proxy-config"] : []), ...backing.volumes].map((volume) => [
+      volume,
+      {},
+    ]),
   );
-  const networks: Record<string, object> = { internal: {}, [EDGE_PROJECT]: { external: true } };
+  const networks: Record<string, object> = {
+    internal: {},
+    ...(web !== undefined ? { [EDGE_PROJECT]: { external: true } } : {}),
+  };
   if (o.serverAgent === "on") {
     if (o.opscrewVersion === undefined) {
       throw new OpsCrewError(
@@ -404,14 +415,18 @@ export function renderServerCompose(
   const image = "${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}";
   const canaryImage =
     "${CANARY_IMAGE:-${APP_IMAGE:?APP_IMAGE is not set; deploy with the OpsCrew workflow}}";
-  const web = requireWebProcess(plan, "the app's Compose file");
+  const web = webProcessOf(plan);
+  const envMap =
+    web !== undefined
+      ? { PORT: String(web.port), ...imageEnvironment(plan) }
+      : imageEnvironment(plan);
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
-    environment: { PORT: String(web.port), ...imageEnvironment(plan) },
+    ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
   });
   const services: Record<string, unknown> = {};
   const volumes = [...rendered.volumes];
-  if (isWebCopy) {
+  if (isWebCopy && web !== undefined) {
     const healthcheck = appHealthcheck(plan);
     services.app = {
       image,
@@ -509,7 +524,9 @@ export function renderRuntimeFiles(
     ...(hasCronJobs(plan) && plan.target.provider !== "localhost"
       ? [{ path, content: crontab(plan), kind: "runtime" as const }]
       : []),
-    renderEdgeCompose(plan, ctx.edgeRanges ?? ctx.cloudflareRanges),
+    ...(webProcessOf(plan) !== undefined
+      ? [renderEdgeCompose(plan, ctx.edgeRanges ?? ctx.cloudflareRanges)]
+      : []),
     ...(ctx.serverAgent === "on" ? agentFiles(plan) : []),
     ...(gameServerAgentOf(plan) !== undefined ? renderGameAgentFiles(plan) : []),
   ];
@@ -781,6 +798,7 @@ function openlitespeedSiteFiles(
  * a Portainer target.
  */
 export function renderEdgeSite(plan: DeployPlan, ctx: SiteContext): RenderedFile[] {
+  if (webProcessOf(plan) === undefined) return [];
   const proxy = edgeProxy(plan);
   if (proxy === "caddy") return [renderCaddyfile(plan, ctx)];
   const certbot = certbotHosts(plan, ctx).length > 0;

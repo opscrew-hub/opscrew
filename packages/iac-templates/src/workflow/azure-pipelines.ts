@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Azure Pipelines syntax, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, isCloudTarget } from "@opscrew/plan-schema";
+import { type DeployPlan, isCloudTarget, webProcessOf } from "@opscrew/plan-schema";
 import { stringify } from "yaml";
 import type { RuntimeContext } from "../runtime";
 import { shellQuote } from "../runtime/services";
@@ -336,19 +336,22 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     },
   );
 
+  const verifyTitle = webProcessOf(plan) === undefined ? "Check the app" : "Check the site";
   const verifyJob = {
     job: "verify",
-    displayName: "Check the site",
+    displayName: verifyTitle,
     condition,
     steps: [
       { checkout: "none" },
       scriptStep(
         "verify",
-        "Check the site",
+        verifyTitle,
         [
-          plan.dns.domain
-            ? `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
-            : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
+          webProcessOf(plan) === undefined
+            ? 'echo "The app has no web process: the start step checked it on the server."'
+            : plan.dns.domain
+              ? `curl -fsS --retry 5 --retry-delay 3 "https://${plan.dns.domain}${healthPath(plan)}" > /dev/null`
+              : 'echo "No public domain configured; health check verified by kamal-proxy on the server."',
         ],
         {},
       ),
