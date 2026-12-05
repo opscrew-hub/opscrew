@@ -307,3 +307,45 @@ describe("the preflight before anything is created (#187)", () => {
     expect(foreign.writes).toEqual([]);
   });
 });
+
+describe("the records plan's wave 3 polish (#187)", () => {
+  const plan = dnssrvPlan("app.example.com", { zone: "example.com", www: true });
+  const run = (
+    deps: Awaited<ReturnType<typeof setup>>["deps"],
+    dns: FakeDnssrv,
+    ipv4Only = false,
+  ) =>
+    syncDnssrvRecords(deps, {
+      client: dns,
+      plan,
+      address: ipv4Only ? { ipv4: "203.0.113.10" } : ADDRESS,
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+
+  it("stops on a foreign AAAA even for a server with IPv4 only", async () => {
+    const { deps } = await setup();
+    const dns = new FakeDnssrv();
+    dns.add("app.example.com", "AAAA", "2001:db8::99", "user");
+    await expect(run(deps, dns, true)).rejects.toThrow(/did not create \(AAAA 2001:db8::99\)/);
+  });
+
+  it("audits what it wrote when a later hostname fails half-way", async () => {
+    const { deps } = await setup();
+    const dns = new FakeDnssrv();
+    const replace = dns.replace.bind(dns);
+    dns.replace = async (zone, hostname, records) => {
+      if (hostname.startsWith("www.")) throw new Error("synthetic network failure");
+      return replace(zone, hostname, records);
+    };
+    const append = vi.spyOn(deps.audit, "append");
+    await expect(run(deps, dns)).rejects.toThrow(/synthetic network failure/);
+    expect(append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "dnssrv records partly written",
+        detail: expect.stringContaining("A app.example.com"),
+      }),
+    );
+  });
+});

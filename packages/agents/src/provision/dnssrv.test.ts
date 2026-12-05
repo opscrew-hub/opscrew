@@ -2,8 +2,9 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { DnssrvApiError } from "../dnssrv/client";
 import { FakeDnssrv } from "../dnssrv/testing";
 import {
   createProject,
@@ -93,6 +94,25 @@ describe.skipIf(!findExecutable("git"))("opscrew provision on OpsCrew Managed DN
       /The server is set up; only its records in OpsCrew Managed DNS are not written yet/,
     );
     expect(dns.writes).toEqual([]);
+    // The apply is recorded before the records are asked about, so the refusal never loses it.
+    const recorded = await readArtifact("plan", deps.paths.files.plan);
+    expect(recorded.deployment.lastApplyAt).toBeDefined();
+  });
+
+  it("says once, after a failed write, that the server is set up, never that nothing changed", async () => {
+    const { deps, dns, services } = await setup();
+    dns.replace = async () => {
+      throw new DnssrvApiError(
+        "PROVIDER_ERROR",
+        "OpsCrew Managed DNS is limiting requests right now. Nothing was changed. Try again in a minute.",
+        429,
+        "rate_limited",
+        { hint: "Run the command again." },
+      );
+    };
+    const failure = (await runProvision(deps, { services }).catch((e: unknown) => e)) as Error;
+    expect(failure.message).not.toContain("Nothing was changed");
+    expect(failure.message.match(/The server is set up/g)).toHaveLength(1);
   });
 
   it("says in a plan-only run that the records follow the apply, and writes none", async () => {

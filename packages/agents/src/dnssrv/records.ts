@@ -259,6 +259,11 @@ export async function planDnssrvRecords(
   )) {
     const there = await client.records(input.zone, hostname);
     const needed = TYPES.filter((type) => records.some((r) => r.type === type));
+    // An address of either family the app needs: a foreign A or AAAA beside it splits visitors.
+    if (needed.includes("A") || needed.includes("AAAA")) {
+      for (const family of ["A", "AAAA"] as const)
+        if (!needed.includes(family)) needed.push(family);
+    }
     const foreign = needed.length === 0 ? undefined : foreignRecord(there, needed);
     if (foreign !== undefined) throw foreignStop(hostname, foreign, "Nothing was changed.");
     for (const type of TYPES) {
@@ -381,30 +386,40 @@ export async function syncDnssrvRecords(
     );
   }
   const written: string[] = [];
-  for (const hostname of [...new Set(planned.changes.map((c) => c.hostname))]) {
-    const here = planned.changes.filter((c) => c.hostname === hostname);
-    const puts = here.filter((c) => c.change === "put").map((c) => c.type);
-    const deletes = here.filter((c) => c.change === "delete").map((c) => c.type);
-    if (puts.length > 0) {
-      const wanted = request.wanted.find((w) => w.hostname === hostname)?.records ?? [];
-      await client.replace(
-        planned.zone,
-        hostname,
-        wanted.filter((r) => puts.includes(r.type)),
-      );
+  let failed = false;
+  try {
+    for (const hostname of [...new Set(planned.changes.map((c) => c.hostname))]) {
+      const here = planned.changes.filter((c) => c.hostname === hostname);
+      const puts = here.filter((c) => c.change === "put").map((c) => c.type);
+      const deletes = here.filter((c) => c.change === "delete").map((c) => c.type);
+      if (puts.length > 0) {
+        const wanted = request.wanted.find((w) => w.hostname === hostname)?.records ?? [];
+        await client.replace(
+          planned.zone,
+          hostname,
+          wanted.filter((r) => puts.includes(r.type)),
+        );
+      }
+      if (deletes.length > 0) await client.remove(planned.zone, hostname, deletes);
+      written.push(...here.map((c) => `${c.type} ${hostname}`));
     }
-    if (deletes.length > 0) await client.remove(planned.zone, hostname, deletes);
-    written.push(...here.map((c) => `${c.type} ${hostname}`));
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    // What was written is audited, also when a later hostname failed half-way.
+    if (written.length > 0 || failed) {
+      await deps.audit.append({
+        kind: "provider-call",
+        actor: "opscrew",
+        action: failed ? "dnssrv records partly written" : "dnssrv records written",
+        phase: input.phase,
+        target: planned.planHash,
+        decision: "approved",
+        detail: `zone ${planned.zone}: ${written.length > 0 ? written.join(", ") : "none"}`,
+      });
+    }
   }
-  await deps.audit.append({
-    kind: "provider-call",
-    actor: "opscrew",
-    action: "dnssrv records written",
-    phase: input.phase,
-    target: planned.planHash,
-    decision: "approved",
-    detail: `zone ${planned.zone}: ${written.join(", ")}`,
-  });
   deps.reporter.success(
     `Wrote the OpsCrew Managed DNS records of ${plan.app.name}: ${listText(written)}.`,
   );
