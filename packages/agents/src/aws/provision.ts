@@ -10,7 +10,7 @@
  * 6. The domain's records (ACM's validation CNAMEs and the record pointing the domain at
  *    `app_endpoint`) written in its Cloudflare zone through a records plan approved by its hash.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import type {
@@ -46,7 +46,7 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
-import { ensureDeployKey } from "../shared";
+import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -254,6 +254,100 @@ export function webAllowedCidrs(
   return ranges !== undefined && webOnlyFromCloudflare(plan) ? { webAllowedCidrs: ranges } : {};
 }
 
+/** GitHub Actions' OIDC identity provider, when this app's infrastructure created it. */
+export const OIDC_PROVIDER_ADDRESS = "aws_iam_openid_connect_provider.github";
+
+/**
+ * Whether the app's OpenTofu state (the local `terraform.tfstate` in `infraDir`) holds the GitHub
+ * OIDC provider: this app's infrastructure created it, whatever the plan records (#87).
+ */
+export async function stateHasOidcProvider(
+  engine: Pick<IacEngine, "stateResources">,
+  infraDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<boolean> {
+  return (await oidcProviderInState(engine, infraDir, env)) === true;
+}
+
+/**
+ * Whether the app's local OpenTofu state holds the GitHub OIDC provider: `undefined` when there is
+ * no local `terraform.tfstate` (none yet, or a remote backend), so nothing is known.
+ */
+export async function oidcProviderInState(
+  engine: Pick<IacEngine, "stateResources">,
+  infraDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<boolean | undefined> {
+  const state = path.join(infraDir, "terraform.tfstate");
+  const exists = await stat(state).then(
+    (info) => info.isFile(),
+    () => false,
+  );
+  if (!exists) return undefined;
+  return (await engine.stateResources(state, { env })).includes(OIDC_PROVIDER_ADDRESS);
+}
+
+/**
+ * Whether this app's infrastructure creates the account's GitHub Actions OIDC identity provider
+ * (#87): yes once recorded, or when the app's state already holds it (an apply whose record was
+ * lost); otherwise only when the account has none, which the connector reads. A refused read
+ * stops (the connector names the permission), so an account that has one never tries to create a
+ * second.
+ *
+ * ec2-compose deploys over SSH and uses none, so it never asks. When the app's earlier compute
+ * created one (recorded, or in the state), the answer is still true: for ec2-compose the renderer
+ * then takes the provider out of the state with a `removed` block instead of deleting it in AWS.
+ */
+async function oidcProviderChoice(
+  deps: Pick<PhaseDeps, "env" | "reporter">,
+  input: {
+    target: AwsTarget;
+    connector: ManagedCloudConnector;
+    engine: IacEngine;
+    infraDir: string;
+  },
+): Promise<boolean> {
+  const { target, connector, engine, infraDir } = input;
+  const ours =
+    target.createOidcProvider === true || (await stateHasOidcProvider(engine, infraDir, deps.env));
+  if (target.compute === "ec2-compose") {
+    if (ours) {
+      deps.reporter.info(
+        "ec2-compose deploys over SSH and needs no GitHub OIDC provider, so this plan takes the one this app created out of its state and leaves it in your AWS account, where other apps may sign in through it.",
+      );
+    }
+    return ours;
+  }
+  if (ours) return true;
+  if (connector.githubOidcProviderExists === undefined) return false;
+  if (await connector.githubOidcProviderExists()) return false;
+  deps.reporter.info(
+    "Your AWS account has no GitHub OIDC identity provider yet, so this plan creates it with the app: GitHub Actions signs in to AWS through it. It is shared by the whole account, so `opscrew destroy` keeps it.",
+  );
+  return true;
+}
+
+/**
+ * Records in the plan that this app's infrastructure created the GitHub OIDC provider, once an
+ * apply succeeded (or found it in the state), so later runs and drift render the same file. For
+ * ec2-compose, whose apply took the provider out of the state, the record goes instead.
+ */
+async function recordOidcProvider(
+  deps: Pick<PhaseDeps, "paths" | "clock">,
+  plan: DeployPlan,
+  target: AwsTarget,
+  created: boolean,
+): Promise<void> {
+  if (target.compute === "ec2-compose") {
+    if (target.createOidcProvider === undefined) return;
+    const { createOidcProvider: _forgotten, ...rest } = target;
+    await writePlanIfChanged(deps, { ...plan, target: rest });
+    return;
+  }
+  if (!created || target.createOidcProvider === true) return;
+  await writePlanIfChanged(deps, { ...plan, target: { ...target, createOidcProvider: true } });
+}
+
 /** The host's public address among the outputs, when they name one. */
 function serverHostOf(outputs: Readonly<Record<string, unknown>>): string | undefined {
   const ip = outputs.instance_public_ip;
@@ -436,12 +530,18 @@ export async function runAwsProvision(
     );
   }
   const cloudflareRanges = ec2Compose ? await proxyRanges(deps, plan) : undefined;
+  const createOidcProvider = await oidcProviderChoice(deps, {
+    target,
+    connector,
+    engine: options.engine,
+    infraDir: safeRepoPath(deps.paths.root, plan.infra.dir),
+  });
   // An ec2-compose host gets the project's deploy key at its first boot, as OpsCrew's servers do.
   const deployPublicKey = ec2Compose
     ? (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh
     : "";
   const web = requireWebProcess(plan, "the AWS render");
-  const hclFiles = plugin.renderHcl({
+  const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
     target,
@@ -463,7 +563,9 @@ export async function runAwsProvision(
           ...webAllowedCidrs(plan, cloudflareRanges),
         }
       : {}),
-  });
+    ...(createOidcProvider ? { createOidcProvider: true } : {}),
+  };
+  const hclFiles = plugin.renderHcl(hclInput);
 
   // ec2-compose deploys as OpsCrew's servers do, over SSH: no AWS deploy workflow (#87).
   const workflowFile = ec2Compose
@@ -615,6 +717,7 @@ export async function runAwsProvision(
   // and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && secretWrites.length === 0) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
+    await recordOidcProvider(deps, plan, target, createOidcProvider);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
     const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: false });
     const serverHost = ec2Compose ? serverHostOf(outputs) : undefined;
@@ -680,6 +783,16 @@ export async function runAwsProvision(
     result: applyResult,
   });
   await markManagedPlanApplied(deps, planned, policyResults);
+  await recordOidcProvider(deps, plan, target, createOidcProvider);
+  if (ec2Compose && createOidcProvider) {
+    // The provider has left the state: its `removed` block goes too, so drift sees no change.
+    const forgotten = plugin
+      .renderHcl({ ...hclInput, createOidcProvider: false })
+      .find((file) => file.path.endsWith("iam-oidc.tf"));
+    if (forgotten !== undefined) {
+      await writeFile(safeRepoPath(infraDir, forgotten.path), forgotten.content, "utf8");
+    }
+  }
 
   let writtenSecretNames: readonly string[] = [];
   if (secretWrites.length > 0) {

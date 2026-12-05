@@ -4,7 +4,7 @@
  * advise, destroy (typed confirmation + hash-bound apply), and retarget --to aws (`ec2-compose`).
  */
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
   IacEngine,
@@ -27,6 +27,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { writePlanIfChanged } from "../shared";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -48,6 +49,8 @@ import {
   awsSecretsBundled,
   awsSecretWrites,
   awsWorkers,
+  OIDC_PROVIDER_ADDRESS,
+  oidcProviderInState,
   proxyRanges,
   webAllowedCidrs,
 } from "./provision";
@@ -256,6 +259,7 @@ export async function runAwsDrift(
     ...(ec2Compose
       ? { sshAllowedCidrs: plan.security.sshAllowedCidrs, ...webAllowedCidrs(plan, ranges) }
       : {}),
+    ...(target.createOidcProvider === true ? { createOidcProvider: true } : {}),
   });
 
   const driftedFiles: string[] = [];
@@ -639,13 +643,197 @@ export async function runAwsAdvise(
   return items;
 }
 
+/** The provider's resource block as OpsCrew renders it in `iam-oidc.tf`. */
+const OIDC_PROVIDER_BLOCK =
+  /^resource "aws_iam_openid_connect_provider" "github" \{\r?\n[\s\S]*?\r?\n\}\r?\n/m;
+
+/** The deploy role's dependency on the provider, which a removed provider can't keep. */
+const OIDC_PROVIDER_DEPENDENCY =
+  /\r?\n\r?\n {2}depends_on = \[aws_iam_openid_connect_provider\.github\]/;
+
+/** Takes the provider out of the state without deleting it. */
+const OIDC_PROVIDER_REMOVED = `removed {
+  from = ${OIDC_PROVIDER_ADDRESS}
+
+  lifecycle {
+    destroy = false
+  }
+}
+`;
+
+/**
+ * Before `opscrew destroy` of an app whose infrastructure created the account's GitHub OIDC
+ * provider (#87): takes the provider out of the app's state without deleting it, since other apps
+ * and environments in the account may sign in through it. OpenTofu deletes a resource in a destroy
+ * plan even under a `removed` block with `destroy = false`, so this is an ordinary plan of its own,
+ * which may only forget the provider, approved by its hash with the app's typed name.
+ *
+ * `iam-oidc.tf` is put back as it was when anything fails or is refused before the apply, and
+ * when the plan finds nothing to forget. Once applied, the file keeps no provider block and the plan
+ * no longer records it, so a later provision uses the account's provider.
+ *
+ * When the app's local state is known not to hold the provider, nothing is planned or written.
+ * With no local state (a remote backend), the plan itself says whether there is anything to forget.
+ * Answers whether the plan's record should go once the destroy has applied (nothing was forgotten
+ * here, so nothing approved has cleared it yet).
+ */
+async function keepOidcProvider(
+  deps: PhaseDeps,
+  input: { plan: DeployPlan; target: AwsTarget; infraDir: string; engine: IacEngine },
+): Promise<{ clearRecordAfterDestroy: boolean }> {
+  const { plan, target, infraDir, engine } = input;
+  const recorded = target.createOidcProvider !== undefined;
+  const inState = await oidcProviderInState(engine, infraDir, deps.env);
+  // Known: the destroy can't touch a provider the state doesn't hold.
+  if (inState === false) return { clearRecordAfterDestroy: recorded };
+  const file = path.join(infraDir, "iam-oidc.tf");
+  const original = await readTextIfExists(file);
+  if (original === undefined && inState !== true) return { clearRecordAfterDestroy: recorded };
+  const declared = original !== undefined && OIDC_PROVIDER_BLOCK.test(original);
+  const kept =
+    original === undefined
+      ? undefined
+      : original.replace(OIDC_PROVIDER_BLOCK, "").replace(OIDC_PROVIDER_DEPENDENCY, "");
+  // A file that already forgets it (ec2-compose's) keeps its `removed` block as it is.
+  const forgetsAlready = kept?.includes(`from = ${OIDC_PROVIDER_ADDRESS}`) === true;
+  // The file neither declares nor forgets it (the account's provider through the `data` lookup),
+  // and the state isn't known to hold it: nothing of this app's to keep.
+  if (!declared && !forgetsAlready && inState !== true) {
+    return { clearRecordAfterDestroy: recorded };
+  }
+  // A reference to the resource left after the rewrite; the `data` lookup's is another address.
+  const strayReference =
+    kept !== undefined &&
+    /(?<!data\.)aws_iam_openid_connect_provider\.github/.test(
+      kept.replace(`from = ${OIDC_PROVIDER_ADDRESS}`, ""),
+    );
+  if (
+    original === undefined ||
+    kept === undefined ||
+    strayReference ||
+    (inState === true && !declared && !forgetsAlready)
+  ) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${plan.infra.dir}/iam-oidc.tf no longer holds the GitHub OIDC provider as OpsCrew wrote it, so OpsCrew can't keep the provider in your AWS account while it destroys the app. Nothing was changed.`,
+      {
+        hint: "Run `opscrew provision` to write the file again, then run `opscrew destroy` again.",
+      },
+    );
+  }
+  const detach = forgetsAlready ? kept : `${kept.trimEnd()}\n\n${OIDC_PROVIDER_REMOVED}`;
+  const planFile = path.join(deps.paths.stateDir, `aws-keep-oidc-${deps.paths.environment}.tfplan`);
+  let applied = false;
+  await writeFile(file, detach, "utf8");
+  try {
+    const summary = await engine.plan(infraDir, planFile, { env: deps.env });
+    const read = forgetPlanChanges(summary);
+    // With no local state to read, a plan that forgets and changes nothing says it isn't held.
+    if (read !== "unreadable" && !read.forgets && read.others.length === 0 && inState !== true) {
+      return { clearRecordAfterDestroy: recorded };
+    }
+    if (read === "unreadable" || !read.forgets || read.others.length > 0) {
+      const what =
+        read === "unreadable"
+          ? "OpsCrew could not read what the plan that keeps the GitHub OIDC provider in your AWS account changes"
+          : read.others.length > 0
+            ? `The plan that keeps the GitHub OIDC provider in your AWS account would also change ${read.others.join(", ")}`
+            : "The plan that keeps the GitHub OIDC provider in your AWS account does not take it out of the app's state";
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `${what}, so OpsCrew did not run it and did not destroy anything. Nothing was changed.`,
+        {
+          hint: "Run `opscrew provision` so the infrastructure matches its files, then run `opscrew destroy` again.",
+        },
+      );
+    }
+    const decision = await deps.approvals.request({
+      kind: "iac-apply",
+      title: `Keep the GitHub OIDC provider in your AWS account before destroying ${plan.app.name}`,
+      details: `OpsCrew created the account's GitHub OIDC provider with ${plan.app.name}. Other apps and environments in the account may sign in through it, so this plan only removes it from ${plan.app.name}'s state and leaves it in AWS. The destroy follows with its own approval. Type "${plan.app.name}" to confirm.`,
+      planHash: summary.planHash,
+      allowDestroy: true,
+      confirmPhrase: plan.app.name,
+    });
+    if (!decision.approved) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `Keeping the GitHub OIDC provider was not approved (${decision.reason ?? "declined"}). Nothing was changed.`,
+      );
+    }
+    await deps.approvals.assertApprovedPlan(summary.planHash, { allowDestroy: true });
+    const result = await engine.apply(
+      infraDir,
+      summary.planFile,
+      { approvedPlanHash: summary.planHash, allowDestroy: true },
+      { env: deps.env },
+    );
+    await requireManagedApplySucceeded(deps, {
+      provider: "AWS",
+      auditPrefix: "aws",
+      operation: "destroy",
+      appName: plan.app.name,
+      planHash: summary.planHash,
+      result,
+    });
+    applied = true;
+  } finally {
+    await writeFile(file, applied ? kept : original, "utf8");
+  }
+  // Only after the approved apply took it out of the state.
+  await clearOidcRecord(deps, plan, target);
+  deps.reporter.info(
+    "The GitHub OIDC provider stays in your AWS account: other apps and environments there may sign in through it. Delete it in the IAM console when nothing uses it.",
+  );
+  return { clearRecordAfterDestroy: false };
+}
+
+/** The plan without the record that this app created the GitHub OIDC provider. */
+async function clearOidcRecord(deps: PhaseDeps, plan: DeployPlan, target: AwsTarget) {
+  if (target.createOidcProvider === undefined) return;
+  const { createOidcProvider: _created, ...rest } = target;
+  await writePlanIfChanged(deps, { ...plan, target: rest });
+}
+
+/**
+ * What the forget plan does, read from its plan JSON's raw actions: whether it forgets the GitHub
+ * OIDC provider, and every other change by address. `unreadable` when the plan has changes but no
+ * readable `resource_changes`, so an unexpected change is never let through.
+ */
+function forgetPlanChanges(
+  summary: Pick<PlanSummary, "planJson" | "changes">,
+): { forgets: boolean; others: string[] } | "unreadable" {
+  const changes = (summary.planJson as { resource_changes?: unknown } | undefined)
+    ?.resource_changes;
+  // No plan JSON at all is never read as "nothing to forget".
+  if (summary.planJson === undefined || summary.planJson === null) return "unreadable";
+  if (!Array.isArray(changes)) {
+    return summary.changes.length > 0 ? "unreadable" : { forgets: false, others: [] };
+  }
+  let forgets = false;
+  const others: string[] = [];
+  for (const entry of changes) {
+    const change = entry as { address?: unknown; change?: { actions?: unknown } };
+    const actions = Array.isArray(change.change?.actions) ? change.change.actions : undefined;
+    const address = typeof change.address === "string" ? change.address : "a resource";
+    if (actions === undefined || actions.length === 0) return "unreadable";
+    if (address === OIDC_PROVIDER_ADDRESS && actions.join(",") === "forget") {
+      forgets = true;
+    } else if (!actions.every((action) => action === "no-op" || action === "read")) {
+      others.push(address);
+    }
+  }
+  return { forgets, others };
+}
+
 /**
  * `opscrew destroy` for AWS targets (Constitution I & IV):
  * Plans a destroy via `IacEngine`, requires `allowDestroy: true` + typed confirmation of
  * `plan.app.name` bound to the destroy plan's SHA-256 hash, and applies only after approval.
  * The domain's records OpsCrew wrote go after the apply succeeded, through their own Cloudflare
  * plan approved with the same typed name (`removeManagedDns`); without Cloudflare they are listed
- * for the user to delete by hand.
+ * for the user to delete by hand. An app whose infrastructure created the account's GitHub OIDC
+ * provider first forgets it through a plan of its own ({@link keepOidcProvider}).
  */
 export async function runAwsDestroy(
   deps: PhaseDeps,
@@ -662,6 +850,14 @@ export async function runAwsDestroy(
   await mkdir(path.dirname(planFile), { recursive: true });
 
   await options.engine.init(infraDir, { env: deps.env });
+  // A destroy plan deletes whatever the state holds, so the shared provider is checked for every
+  // app: when the local state can't say, the forget plan does.
+  const { clearRecordAfterDestroy } = await keepOidcProvider(deps, {
+    plan,
+    target,
+    infraDir,
+    engine: options.engine,
+  });
   const planSummary = await options.engine.plan(infraDir, planFile, {
     destroy: true,
     env: deps.env,
@@ -709,6 +905,7 @@ export async function runAwsDestroy(
   });
 
   deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
+  if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
   // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
   const written = writtenRecords(plan, outputs, {

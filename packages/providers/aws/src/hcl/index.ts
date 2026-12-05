@@ -662,9 +662,25 @@ function renderIamOidcTf(ctx: RenderAwsHclContext): string {
   if (ctx.target.compute === "ec2-compose") {
     // OpsCrew's server deploy reaches the host over SSH and its image is on GHCR (#87): no GitHub
     // OIDC role, no ECR repository.
+    // A GitHub OIDC provider this app created under an earlier compute leaves its state, not the
+    // account: other apps may sign in through it (#87).
+    const forget =
+      ctx.createOidcProvider === true
+        ? `
+# The account's GitHub OIDC provider, which this app created before it moved to ec2-compose, leaves
+# this app's state and stays in AWS: other apps and environments may sign in through it.
+removed {
+  from = aws_iam_openid_connect_provider.github
+
+  lifecycle {
+    destroy = false
+  }
+}
+`
+        : "";
     return `# ec2-compose deploys as OpsCrew's servers do, over SSH with the image on GHCR: no AWS deploy
 # role and no ECR repository.
-${IDENTITY_LOCALS}`;
+${IDENTITY_LOCALS}${forget}`;
   }
   const sub = hclString(githubOidcSubject(ctx.github));
   // Default false so existing AWS accounts with GitHub OIDC already configured do not fail with EntityAlreadyExists.
