@@ -30,10 +30,12 @@ Portainer add-on, split placement, private networks, teardown, retargeting, or C
   or feature flag:
   - Call `opscrew_values_list` (or `npx opscrew values list`) to check every declared variable's
     `secret` flag, `source`, set/unset status (from the computer's local record), and current plain
-    value when `secret: false` (secret values are never returned).
-  - For declared **non-secret (`secret: false`)** variables, call `opscrew_values_set` (with
-    `redeploy: true` when the user wants an immediate deploy) — OpsCrew asks the user in a dialog
-    and updates CI secrets without wiping existing secrets.
+    value when `secret: false` and `source: "user"` (secret, generated, and derived values are
+    never returned).
+  - For declared user-sourced **non-secret (`secret: false`)** variables, call `opscrew_values_set`
+    (with `redeploy: true` when the user wants an immediate deploy) — OpsCrew asks the user in a
+    dialog and updates CI secrets without wiping existing secrets. Targets whose values live
+    outside CI secrets (previews, shared hosting, Portainer, localhost) are refused with guidance.
   - For **secret (`secret: true`)** or newly added variables, keep them strictly in the user's
     terminal: `npx opscrew values set <NAME>` (or `--from-file <file> --redeploy`) and
     `npx opscrew values unset <NAME>`.

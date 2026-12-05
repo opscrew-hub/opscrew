@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -11,9 +11,10 @@ import {
   projectRunner,
   testPlan,
 } from "@opscrew/agents/testing";
+import type { GitPlatformClient } from "@opscrew/contracts";
 import { findExecutable, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { DeployPlanSchema, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, setCurrentOpscrewVersion } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
 import { createOpscrewMcpServer } from "../server";
@@ -41,9 +42,12 @@ const textOf = (result: CallToolResult) =>
 // biome-ignore lint/suspicious/noExplicitAny: structured content is loosely typed JSON.
 const dataOf = (result: CallToolResult) => result.structuredContent as Record<string, any>;
 
-function valuesPlan() {
+function valuesPlan(overrides?: {
+  extraEnv?: DeployPlan["app"]["env"];
+  planMutator?: (base: DeployPlan) => DeployPlan;
+}) {
   const base = testPlan({ deployed: true });
-  return DeployPlanSchema.parse({
+  const withEnv = DeployPlanSchema.parse({
     ...base,
     app: {
       ...base.app,
@@ -51,33 +55,48 @@ function valuesPlan() {
         ...base.app.env,
         { name: "FEATURE_FLAG", secret: false, source: "user" },
         { name: "OPTIONAL_MODE", secret: false, source: "user" },
+        { name: "VITE_API_URL", secret: false, source: "user" },
+        ...(overrides?.extraEnv ?? []),
       ],
     },
   });
+  return overrides?.planMutator ? overrides.planMutator(withEnv) : withEnv;
 }
 
 async function connect(
   options: {
+    plan?: DeployPlan;
     dialogs?: boolean;
     approve?: boolean;
     record?: { app: Record<string, string>; build: Record<string, string> } | null;
+    gitPlatform?: GitPlatformClient;
+    remoteUrl?: string;
+    extraEnv?: Record<string, string>;
   } = {},
 ) {
-  const plan = valuesPlan();
+  const plan = options.plan ?? valuesPlan();
   const project = await createProject(plan);
   cleanups.push(() => rm(project.root, { recursive: true, force: true, maxRetries: 3 }));
   cleanups.push(() => rm(project.bare, { recursive: true, force: true, maxRetries: 3 }));
+  const runner = projectRunner();
+  if (options.remoteUrl !== undefined) {
+    await runner.run("git", ["remote", "set-url", "origin", options.remoteUrl], {
+      cwd: project.root,
+    });
+  }
   const env = {
     ...process.env,
     GITHUB_TOKEN: undefined,
     GH_TOKEN: undefined,
     OPSCREW_HOME: await tempDir("opscrew-mcp-values-home-"),
+    ...options.extraEnv,
   };
   const home = resolveProjectPaths(project.root, { env }).projectHomeDir;
+  const recordPath = path.join(home, "app_values.json");
   if (options.record !== null) {
     await mkdir(home, { recursive: true });
     await writeFile(
-      path.join(home, "app_values.json"),
+      recordPath,
       `${JSON.stringify(
         options.record ?? {
           app: {
@@ -85,7 +104,7 @@ async function connect(
             STRIPE_SECRET_KEY: STRIPE_KEY,
             FEATURE_FLAG: "off",
           },
-          build: {},
+          build: { VITE_API_URL: "https://api.example.com" },
         },
       )}\n`,
     );
@@ -94,13 +113,18 @@ async function connect(
     version: "0.2.15",
     env,
     fetch: forbiddenFetch,
-    runner: projectRunner(),
+    runner,
     clock: { now: () => new Date("2026-12-05T12:00:00.000Z") },
     cwd: project.root,
   });
   const github = new FakeGitHub();
   const server = new McpServer({ name: "opscrew", version: "0.2.15" });
-  registerValuesTools(server, deps, { provisionServices: { github } });
+  registerValuesTools(server, deps, {
+    provisionServices: {
+      github,
+      ...(options.gitPlatform !== undefined ? { gitPlatform: options.gitPlatform } : {}),
+    },
+  });
   const client = new Client(
     { name: "opscrew-test-client", version: "0.0.0" },
     options.dialogs === true ? { capabilities: { elicitation: { form: {} } } } : {},
@@ -124,6 +148,7 @@ async function connect(
   });
   return {
     root: project.root,
+    recordPath,
     env,
     github,
     client,
@@ -146,22 +171,67 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     });
   });
 
-  it("opscrew_values_list reports set/unset and plain values ONLY for secret: false, never secrets", async () => {
-    const h = await connect();
+  it("opscrew_values_list reports set/unset and plain values ONLY for user-sourced secret: false, never secrets or server addresses", async () => {
+    const ownServerNoDomain = valuesPlan({
+      extraEnv: [
+        { name: "APP_URL", secret: false, source: "derived" },
+        { name: "DB_HOST", secret: false, source: "derived" },
+        { name: "LEAKY_PLAIN", secret: false, source: "user" },
+      ],
+      planMutator: (base) =>
+        DeployPlanSchema.parse({
+          ...base,
+          target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" },
+          dns: { provider: "none", proxied: false, www: false },
+          security: { ...base.security, wafCustomRules: false, httpAllowedFrom: "any" },
+        }),
+    });
+    const h = await connect({
+      plan: ownServerNoDomain,
+      record: {
+        app: {
+          SESSION_SECRET: SESSION,
+          STRIPE_SECRET_KEY: STRIPE_KEY,
+          APP_URL: "http://198.51.100.42",
+          DB_HOST: "10.0.0.5",
+          FEATURE_FLAG: "off",
+          LEAKY_PLAIN: `copied-${SESSION}`,
+        },
+        build: { VITE_API_URL: "https://api.example.com" },
+      },
+    });
     const result = await h.call("opscrew_values_list");
     expect(result.isError, textOf(result)).toBeFalsy();
     const data = dataOf(result);
     expect(data.hasRecord).toBe(true);
     expect(data.values).toEqual([
+      { name: "APP_URL", secret: false, source: "derived", set: true },
       { name: "DATABASE_URL", secret: true, source: "derived", set: false },
+      { name: "DB_HOST", secret: false, source: "derived", set: true },
       { name: "FEATURE_FLAG", secret: false, source: "user", set: true, value: "off" },
+      {
+        name: "LEAKY_PLAIN",
+        secret: false,
+        source: "user",
+        set: true,
+        value: "copied-[REDACTED:app-env]",
+      },
       { name: "OPTIONAL_MODE", secret: false, source: "user", set: false },
       { name: "SESSION_SECRET", secret: true, source: "generated", set: true },
       { name: "STRIPE_SECRET_KEY", secret: true, source: "user", set: true },
+      {
+        name: "VITE_API_URL",
+        secret: false,
+        source: "user",
+        set: true,
+        value: "https://api.example.com",
+      },
     ]);
     const serialized = `${textOf(result)}\n${JSON.stringify(data)}`;
     expect(serialized).toContain("FEATURE_FLAG");
     expect(serialized).toContain("value: off");
+    expect(serialized).not.toContain("198.51.100.42");
+    expect(serialized).not.toContain("10.0.0.5");
     expect(serialized).not.toContain(SESSION);
     expect(serialized).not.toContain(STRIPE_KEY);
   });
@@ -175,10 +245,14 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(textOf(result)).toContain("opscrew secrets restore");
   });
 
-  it("opscrew_values_set updates declared secret: false keys after dialog approval without wiping secrets", async () => {
+  it("opscrew_values_set updates declared runtime & build-time secret: false keys after dialog approval without wiping secrets", async () => {
     const h = await connect({ dialogs: true });
     const result = await h.call("opscrew_values_set", {
-      values: { FEATURE_FLAG: "on", OPTIONAL_MODE: "canary" },
+      values: {
+        FEATURE_FLAG: "on",
+        OPTIONAL_MODE: "canary",
+        VITE_API_URL: "https://v2.example.com",
+      },
       redeploy: true,
     });
     expect(result.isError, textOf(result)).toBeFalsy();
@@ -188,10 +262,11 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(appEnv).toContain(`STRIPE_SECRET_KEY=${STRIPE_KEY}`);
     expect(appEnv).toContain("FEATURE_FLAG=on");
     expect(appEnv).toContain("OPTIONAL_MODE=canary");
+    expect(h.github.secrets.get("OPSCREW_BUILD_ENV")).toBe("VITE_API_URL=https://v2.example.com\n");
     expect(h.github.dispatches).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
     expect(dataOf(result)).toMatchObject({
       environment: "prod",
-      updated: ["FEATURE_FLAG", "OPTIONAL_MODE"],
+      updated: ["FEATURE_FLAG", "OPTIONAL_MODE", "VITE_API_URL"],
       runUrl: "https://github.com/acme/shop/actions/runs/42",
     });
 
@@ -205,18 +280,96 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
       value: "on",
     });
     expect(dataOf(listed).values).toContainEqual({
-      name: "OPTIONAL_MODE",
+      name: "VITE_API_URL",
       secret: false,
       source: "user",
       set: true,
-      value: "canary",
+      value: "https://v2.example.com",
     });
     const combined = `${textOf(result)}\n${textOf(listed)}\n${await auditText(h.root, h.env)}`;
     expect(combined).not.toContain(SESSION);
     expect(combined).not.toContain(STRIPE_KEY);
   });
 
-  it("refuses secret: true, undeclared, secret-shaped, empty, declined, and headless calls without touching CI", async () => {
+  it("opscrew_values_set updates non-GitHub git platform (GitLab) secrets cleanly through MCP", async () => {
+    const setCalls: Array<{ name: string; value: string }> = [];
+    let triggered = false;
+    const gitlabClient = {
+      whoAmI: async () => "acme",
+      getRepo: async () => ({
+        defaultBranch: "main",
+        visibility: "private",
+        fullPath: "acme/shop",
+      }),
+      findOpenChangeRequest: async () => undefined,
+      createChangeRequest: async () => ({
+        number: 7,
+        url: "https://gitlab.com/acme/shop/-/merge_requests/7",
+      }),
+      updateChangeRequest: async () => ({
+        number: 7,
+        url: "https://gitlab.com/acme/shop/-/merge_requests/7",
+      }),
+      environmentCapability: async () => ({ supported: true, environments: [] }),
+      ensureEnvironment: async () => {},
+      deleteEnvironment: async () => {},
+      restrictPipelineVariables: async () => {},
+      isBranchProtected: async () => true,
+      setSecret: async (_remote: unknown, name: string, value: string) => {
+        setCalls.push({ name, value });
+        return { masked: true };
+      },
+      deleteSecret: async () => {},
+      triggerPipeline: async () => {
+        triggered = true;
+        return { id: 99, status: "running", url: "https://gitlab.com/acme/shop/-/pipelines/99" };
+      },
+    } as unknown as GitPlatformClient;
+
+    const gitlabPlan = valuesPlan({
+      planMutator: (base) =>
+        DeployPlanSchema.parse({
+          ...base,
+          cicd: {
+            provider: "gitlab-ci",
+            registry: "gitlab-registry",
+            branch: "main",
+            workflowPath: ".gitlab-ci.yml",
+          },
+        }),
+    });
+    const h = await connect({
+      plan: gitlabPlan,
+      dialogs: true,
+      gitPlatform: gitlabClient,
+      remoteUrl: "https://gitlab.com/acme/shop.git",
+      extraEnv: { GITLAB_TOKEN: fakeSecret("gitlab-token", "mcp-values-gl") },
+    });
+    const result = await h.call("opscrew_values_set", {
+      values: { FEATURE_FLAG: "gitlab-on" },
+      redeploy: true,
+    });
+    expect(result.isError, textOf(result)).toBeFalsy();
+    // 1: store CI secret; 2: commit/push untracked plan.yaml; 3: open GitLab MR.
+    expect(h.elicited).toHaveLength(3);
+    expect(
+      setCalls.some(
+        (c) => c.name === "OPSCREW_APP_ENV" && c.value.includes("FEATURE_FLAG=gitlab-on"),
+      ),
+    ).toBe(true);
+    expect(triggered).toBe(true);
+    expect(textOf(result)).toContain(
+      "Merge request: https://gitlab.com/acme/shop/-/merge_requests/7",
+    );
+    expect(dataOf(result)).toMatchObject({
+      environment: "prod",
+      updated: ["FEATURE_FLAG"],
+      runUrl: "https://gitlab.com/acme/shop/-/pipelines/99",
+      prUrl: "https://gitlab.com/acme/shop/-/merge_requests/7",
+    });
+  });
+
+  it("refuses invalid names, secret: true, undeclared, secret-shaped, recorded secrets, multi-line build values, mixed maps, empty, declined, and headless calls without touching CI", async () => {
     // Headless client (no dialog capability) is refused with terminal command.
     const headless = await connect({ dialogs: false });
     const noDialog = await headless.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
@@ -225,6 +378,16 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(headless.github.secrets.size).toBe(0);
 
     const h = await connect({ dialogs: true });
+
+    // Refuses invalid env var name without echoing it.
+    const badName = `BAD\`NAME=${LEAKED_KEY}`;
+    const invalidKey = await h.call("opscrew_values_set", {
+      values: { [badName]: "plain" },
+    });
+    expect(invalidKey.isError).toBe(true);
+    expect(textOf(invalidKey)).toContain("not a valid environment variable name");
+    expect(textOf(invalidKey)).not.toContain(badName);
+    expect(textOf(invalidKey)).not.toContain(LEAKED_KEY);
 
     // Refuses secret: true key and never echoes the passed value.
     const secretRefused = await h.call("opscrew_values_set", {
@@ -235,13 +398,21 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(textOf(secretRefused)).toContain("npx opscrew values set STRIPE_SECRET_KEY");
     expect(textOf(secretRefused)).not.toContain(LEAKED_KEY);
 
-    // Refuses undeclared key and never echoes the passed value.
-    const undeclared = await h.call("opscrew_values_set", {
+    // Refuses undeclared key with plain value without polluting the shared session redactor.
+    const undeclaredPlain = await h.call("opscrew_values_set", {
+      values: { UNDECLARED_VAR: "off" },
+    });
+    expect(undeclaredPlain.isError).toBe(true);
+    expect(textOf(undeclaredPlain)).toContain("not declared in app.env");
+    const afterUndeclared = await h.call("opscrew_values_list");
+    expect(textOf(afterUndeclared)).toContain("value: off");
+
+    // Refuses undeclared key with secret-shaped value without echoing it.
+    const undeclaredSecret = await h.call("opscrew_values_set", {
       values: { UNDECLARED_VAR: LEAKED_KEY },
     });
-    expect(undeclared.isError).toBe(true);
-    expect(textOf(undeclared)).toContain("not declared in app.env");
-    expect(textOf(undeclared)).not.toContain(LEAKED_KEY);
+    expect(undeclaredSecret.isError).toBe(true);
+    expect(textOf(undeclaredSecret)).not.toContain(LEAKED_KEY);
 
     // Refuses secret-shaped value passed to a secret: false key.
     const secretShaped = await h.call("opscrew_values_set", {
@@ -251,6 +422,34 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
     expect(textOf(secretShaped)).toContain("looks like a secret");
     expect(textOf(secretShaped)).not.toContain(LEAKED_KEY);
 
+    // Refuses copy of a recorded secret (even without a standard token prefix) passed to a plain key.
+    const recordedSecretCopy = await h.call("opscrew_values_set", {
+      values: { FEATURE_FLAG: SESSION },
+    });
+    expect(recordedSecretCopy.isError).toBe(true);
+    expect(textOf(recordedSecretCopy)).toContain("looks like a secret");
+    expect(textOf(recordedSecretCopy)).not.toContain(SESSION);
+
+    // Refuses multi-line build-time value BEFORE reaching GitHub/CI or dialog.
+    const multilineBuild = await h.call("opscrew_values_set", {
+      values: { VITE_API_URL: "https://a.example.com\nhttps://b.example.com" },
+    });
+    expect(multilineBuild.isError).toBe(true);
+    expect(textOf(multilineBuild)).toContain("build-time variable");
+
+    // Refuses mixed maps (valid + secret, valid + undeclared, valid + secret-shaped) before dialog/CI.
+    const mixedSecret = await h.call("opscrew_values_set", {
+      values: { FEATURE_FLAG: "on", STRIPE_SECRET_KEY: LEAKED_KEY },
+      redeploy: true,
+    });
+    expect(mixedSecret.isError).toBe(true);
+    expect(textOf(mixedSecret)).not.toContain(LEAKED_KEY);
+    const mixedUndeclared = await h.call("opscrew_values_set", {
+      values: { FEATURE_FLAG: "on", NOT_IN_PLAN: "val" },
+      redeploy: true,
+    });
+    expect(mixedUndeclared.isError).toBe(true);
+
     // Refuses empty values map.
     const empty = await h.call("opscrew_values_set", { values: {} });
     expect(empty.isError).toBe(true);
@@ -258,13 +457,25 @@ describe.skipIf(!findExecutable("git"))("app values MCP tools (#175)", () => {
 
     expect(h.elicited).toHaveLength(0);
     expect(h.github.secrets.size).toBe(0);
+    expect(h.github.dispatches).toHaveLength(0);
 
-    // Declined dialog changes nothing.
+    // Declined dialog changes nothing: no dispatch, no record/plan write, value not echoed.
     const declined = await connect({ dialogs: true, approve: false });
-    const res = await declined.call("opscrew_values_set", { values: { FEATURE_FLAG: "on" } });
+    const recordBefore = await readFile(declined.recordPath, "utf8");
+    const planBefore = await readFile(path.join(declined.root, "opscrew", "plan.yaml"), "utf8");
+    const res = await declined.call("opscrew_values_set", {
+      values: { FEATURE_FLAG: "declined-sentinel-value" },
+      redeploy: true,
+    });
     expect(res.isError).toBe(true);
+    expect(textOf(res)).not.toContain("declined-sentinel-value");
     expect(declined.elicited).toHaveLength(1);
     expect(declined.github.secrets.size).toBe(0);
+    expect(declined.github.dispatches).toHaveLength(0);
+    expect(await readFile(declined.recordPath, "utf8")).toBe(recordBefore);
+    expect(await readFile(path.join(declined.root, "opscrew", "plan.yaml"), "utf8")).toBe(
+      planBefore,
+    );
   });
 
   it("surfaces CLI-vs-plan version mismatch guidance when reading a newer plan.yaml via MCP (#175)", async () => {

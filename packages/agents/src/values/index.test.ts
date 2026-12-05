@@ -22,7 +22,13 @@ import {
   withBucket,
 } from "../testing";
 import { sitePlan } from "../testing/serverless";
-import { appValueRows, changeAppValues, checkValueChange } from "./index";
+import {
+  appValueRows,
+  changeAppValues,
+  checkValueChange,
+  formatPlainAppValue,
+  recordedSecretValues,
+} from "./index";
 import { readAppValues, writeAppValues } from "./record";
 
 const KEY = fakeSecret("stripe-live-key", "values-key");
@@ -464,5 +470,60 @@ describe("appValueRows", () => {
     const serialized = JSON.stringify(rows);
     expect(serialized).not.toContain(SESSION);
     expect(serialized).not.toContain(KEY);
+  });
+
+  it("never returns value for derived or generated non-secret rows, extracts recorded secrets, and escapes control chars (#175)", () => {
+    const base = testPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          ...base.app.env,
+          { name: "APP_URL", secret: false, source: "derived" },
+          { name: "DB_HOST", secret: false, source: "derived" },
+          { name: "FEATURE_FLAG", secret: false, source: "user" },
+        ],
+      },
+    });
+    const record = {
+      app: {
+        SESSION_SECRET: SESSION,
+        STRIPE_SECRET_KEY: KEY,
+        APP_URL: "http://198.51.100.42",
+        DB_HOST: "10.0.0.5",
+        FEATURE_FLAG: "on",
+      },
+      build: {},
+    };
+    const rows = appValueRows(plan, record);
+    expect(rows.find((r) => r.name === "APP_URL")).toEqual({
+      name: "APP_URL",
+      secret: false,
+      source: "derived",
+      set: true,
+    });
+    expect(rows.find((r) => r.name === "DB_HOST")).toEqual({
+      name: "DB_HOST",
+      secret: false,
+      source: "derived",
+      set: true,
+    });
+    expect(rows.find((r) => r.name === "FEATURE_FLAG")).toEqual({
+      name: "FEATURE_FLAG",
+      secret: false,
+      source: "user",
+      set: true,
+      value: "on",
+    });
+    expect(JSON.stringify(rows)).not.toContain("198.51.100.42");
+    expect(JSON.stringify(rows)).not.toContain("10.0.0.5");
+
+    const secrets = recordedSecretValues(plan, record);
+    expect(secrets).toContain(SESSION);
+    expect(secrets).toContain(KEY);
+    expect(secrets).not.toContain("on");
+
+    expect(formatPlainAppValue("a\r\nb\tc\x1b[31mred")).toBe("a\\nb\\tc\\x1b[31mred");
   });
 });

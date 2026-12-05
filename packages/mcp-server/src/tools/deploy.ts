@@ -838,7 +838,7 @@ export function registerDeployTools(
         publicImage: PUBLIC_IMAGE_INPUT,
         replaceTokens: REPLACE_TOKENS_INPUT,
         pagesVerification: PAGES_VERIFICATION_INPUT,
-        keyOut: z.string().optional().describe("Recovery age key output path outside repo."),
+        keyOut: z.string().optional().describe("User-chosen recovery age key path outside repo."),
         ...skipOtherAppsCheckInput,
       }),
       annotations: {

@@ -5,16 +5,18 @@ import {
   changePlatformAppValues,
   checkValueChange,
   chooseDeployBranch,
+  formatPlainAppValue,
   parseDotenv,
   publishDeploySetup,
   publishPlatformDeployment,
   readAppValues,
+  recordedSecretValues,
   requireGitRepo,
   setupGitHub,
   setupGitPlatform,
   usesDirectPlatformSecrets,
 } from "@opscrew/agents";
-import { errorText, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { errorText, listText, OpsCrewError, Redactor, toPosixRelative } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
@@ -259,17 +261,16 @@ async function change(
   if (published.prUrl !== undefined) ctx.stdout(`Pull request: ${published.prUrl}\n`);
 }
 
-/** Formats a non-secret plain value onto one table cell (escapes newlines). */
-function formatPlainValue(value: string): string {
-  return value.replace(/\r\n?/g, "\\n").replace(/\n/g, "\\n");
-}
-
 /** `values list`: each name, secret flag, source, set/unset state, and plain value (never secrets). */
 async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
   const { app, name } = await chooseEnvironment(ctx, flags, "values list");
   const deps = createPhaseDeps(ctx, { ai: false, app, environment: name });
   const plan = await readArtifact("plan", deps.paths.files.plan);
   const record = await readAppValues(deps);
+  const listRedactor = new Redactor();
+  for (const secret of recordedSecretValues(plan, record)) {
+    listRedactor.addLiteral(secret, "app-env");
+  }
   const rows = appValueRows(plan, record);
   if (rows.length === 0) {
     ctx.stdout(`The app has no values in ${name}.\n`);
@@ -284,14 +285,15 @@ async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
         row.source,
         row.set === undefined ? "—" : row.set ? "yes" : "no",
         !row.secret && row.value !== undefined
-          ? formatPlainValue(ctx.redactor.redact(row.value))
+          ? formatPlainAppValue(ctx.redactor.redact(listRedactor.redact(row.value)))
           : "—",
       ]),
     ])}\n`,
   );
   if (record === undefined) {
+    const envFlags = givenFlags(flags);
     ctx.stdout(
-      `Set/unset status is only available on a computer with ${name}'s recorded values (\`opscrew provision\` or \`opscrew secrets restore\`).\n`,
+      `Set/unset status is only available on a computer with ${name}'s recorded values (\`opscrew provision${envFlags}\` or \`opscrew secrets restore${envFlags}\`).\n`,
     );
   }
 }

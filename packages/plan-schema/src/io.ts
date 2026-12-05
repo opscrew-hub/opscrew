@@ -157,7 +157,8 @@ function toIssues(error: z.ZodError): ArtifactIssue[] {
   return issues;
 }
 
-const SEMVER_CORE = /^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
+const SEMVER_CORE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const MAX_VERSION_LENGTH = 64;
 
 /** Current running OpsCrew version (set by CLI / MCP at startup for newer-plan error hints). */
 let currentOpscrewVersion: string | undefined;
@@ -171,25 +172,57 @@ export function setCurrentOpscrewVersion(version: string | undefined): void {
   currentOpscrewVersion = version;
 }
 
-/** Parses `(major, minor, patch)` from a semver string; returns `undefined` for `0.0.0` or non-semver. */
-function parseSemverCore(version: string): [number, number, number] | undefined {
-  const match = SEMVER_CORE.exec(version.trim());
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+/** Parses SemVer 2.0.0 core + prerelease; returns `undefined` for `0.0.0`, overly long, or non-semver. */
+function parseSemver(version: string): ParsedSemver | undefined {
+  const trimmed = version.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_VERSION_LENGTH) return undefined;
+  const match = SEMVER_CORE.exec(trimmed);
   if (match === null) return undefined;
   const major = Number(match[1]);
   const minor = Number(match[2]);
   const patch = Number(match[3]);
   if (major === 0 && minor === 0 && patch === 0) return undefined;
-  return [major, minor, patch];
+  const prerelease = match[4] !== undefined ? match[4].split(".") : [];
+  return { major, minor, patch, prerelease };
 }
 
-/** True when `planVersion` has a strictly newer `(major, minor, patch)` than `currentVersion`. */
+/** Compares two SemVer prerelease identifier arrays (>0 if `a` is newer than `b`). */
+function comparePrerelease(a: readonly string[], b: readonly string[]): number {
+  if (a.length === 0 && b.length === 0) return 0;
+  // A stable release (no prerelease) is newer than any prerelease of the same core version.
+  if (a.length === 0) return 1;
+  if (b.length === 0) return -1;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const ai = a[i] ?? "";
+    const bi = b[i] ?? "";
+    if (ai === bi) continue;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) return Number(ai) - Number(bi);
+    if (aNum) return -1;
+    if (bNum) return 1;
+    return ai < bi ? -1 : 1;
+  }
+  return a.length - b.length;
+}
+
+/** True when `planVersion` is strictly newer than `currentVersion` under SemVer 2.0.0 precedence. */
 export function isNewerOpscrewVersion(planVersion: string, currentVersion: string): boolean {
-  const plan = parseSemverCore(planVersion);
-  const current = parseSemverCore(currentVersion);
+  const plan = parseSemver(planVersion);
+  const current = parseSemver(currentVersion);
   if (plan === undefined || current === undefined) return false;
-  if (plan[0] !== current[0]) return plan[0] > current[0];
-  if (plan[1] !== current[1]) return plan[1] > current[1];
-  return plan[2] > current[2];
+  if (plan.major !== current.major) return plan.major > current.major;
+  if (plan.minor !== current.minor) return plan.minor > current.minor;
+  if (plan.patch !== current.patch) return plan.patch > current.patch;
+  return comparePrerelease(plan.prerelease, current.prerelease) > 0;
 }
 
 /** Reads `deployment.generatedBy` from unvalidated parsed YAML when present as a non-empty string. */
