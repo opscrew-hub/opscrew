@@ -85,6 +85,9 @@ export const TOKEN_PATTERNS = {
    * whole.
    */
   "google-api-key": /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_])/g,
+  /** OpsCrew Managed DNS CLI (`dnssrv_cli_…`) and scoped ACME DNS-01 (`dnssrv_acme_…`) bearer tokens (#187). */
+  "dnssrv-token":
+    /(?<![A-Za-z0-9_])dnssrv_(?:cli|acme)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[0-9a-f]{64}(?![0-9a-f])/g,
 } as const satisfies Record<string, RegExp>;
 
 /**
@@ -113,6 +116,7 @@ export const DEFAULT_REDACTION_RULES: readonly RedactionRule[] = [
   { id: "tailscale-key", pattern: TOKEN_PATTERNS["tailscale-key"] },
   { id: "jwt", pattern: TOKEN_PATTERNS.jwt },
   { id: "google-api-key", pattern: TOKEN_PATTERNS["google-api-key"] },
+  { id: "dnssrv-token", pattern: TOKEN_PATTERNS["dnssrv-token"] },
   ...CLOUD_PROVIDER_DECLARATIONS.flatMap((declaration) => declaration.credentials.redaction),
   {
     id: "url-password",

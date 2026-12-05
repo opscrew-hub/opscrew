@@ -339,7 +339,9 @@ function thirdPartyEdgeRoots(
   const effectiveZone = plan.dns.zone ?? ctx.edge?.dnsZoneName;
 
   const dnsId =
-    plan.dns.provider !== "cloudflare" && plan.dns.provider !== "none"
+    plan.dns.provider !== "cloudflare" &&
+    plan.dns.provider !== "dnssrv" &&
+    plan.dns.provider !== "none"
       ? plan.dns.provider
       : undefined;
   const edgeId = thirdPartyEdgeId(plan);

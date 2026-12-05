@@ -1949,22 +1949,23 @@ function checkPreviewDns(
   issue: (path: (string | number)[], message: string) => void,
 ): void {
   const { dns } = plan;
-  if (dns.provider !== "cloudflare") {
+  if (dns.provider !== "cloudflare" && dns.provider !== "dnssrv") {
     issue(
       ["dns", "provider"],
-      `must be "cloudflare" with previews: OpsCrew creates the wildcard record *.${previews.domain} in your Cloudflare zone; move your domain's DNS to Cloudflare (opscrew domain connect), then set dns.provider to "cloudflare" with dns.zone`,
+      `must be "cloudflare" or "dnssrv" with previews: OpsCrew creates the wildcard record *.${previews.domain} in your DNS zone; move your domain's DNS to Cloudflare (opscrew domain connect) or OpsCrew Managed DNS, then set dns.provider to "cloudflare" or "dnssrv" with dns.zone`,
     );
     return;
   }
+  const providerLabel = dns.provider === "dnssrv" ? "OpsCrew Managed DNS" : "Cloudflare";
   if (dns.zone === undefined) {
     issue(
       ["dns", "zone"],
-      `is required with previews: the Cloudflare zone the wildcard record *.${previews.domain} goes in; set dns.zone to it`,
+      `is required with previews: the ${providerLabel} zone the wildcard record *.${previews.domain} goes in; set dns.zone to it`,
     );
   } else if (previews.domain !== dns.zone && !previews.domain.endsWith(`.${dns.zone}`)) {
     issue(
       ["environment", "previews", "domain"],
-      `must be the zone (${dns.zone}) or a name below it, such as previews.${dns.zone}: the wildcard record goes in that Cloudflare zone; set environment.previews.domain to one of them, or dns.zone to the zone it is in`,
+      `must be the zone (${dns.zone}) or a name below it, such as previews.${dns.zone}: the wildcard record goes in that ${providerLabel} zone; set environment.previews.domain to one of them, or dns.zone to the zone it is in`,
     );
   }
   if (dns.domain !== undefined) {
@@ -1973,17 +1974,19 @@ function checkPreviewDns(
       `must be absent with previews: a preview environment serves no hostname of its own, only pr-<number>-<random>.${previews.domain}; remove dns.domain`,
     );
   }
-  if (!dns.proxied) {
-    issue(
-      ["dns", "proxied"],
-      "must be true with previews: behind Cloudflare's proxy a preview's name is in no public certificate, so nobody finds it without the link; set dns.proxied to true",
-    );
-  }
-  if (plan.security.httpAllowedFrom === "any") {
-    issue(
-      ["security", "httpAllowedFrom"],
-      `must be "edge" with previews: the preview server's web ports accept only Cloudflare, so nobody reaches a preview around the proxy; set security.httpAllowedFrom to "edge"`,
-    );
+  if (dns.provider === "cloudflare") {
+    if (!dns.proxied) {
+      issue(
+        ["dns", "proxied"],
+        "must be true with previews: behind Cloudflare's proxy a preview's name is in no public certificate, so nobody finds it without the link; set dns.proxied to true",
+      );
+    }
+    if (plan.security.httpAllowedFrom === "any") {
+      issue(
+        ["security", "httpAllowedFrom"],
+        `must be "edge" with previews: the preview server's web ports accept only Cloudflare, so nobody reaches a preview around the proxy; set security.httpAllowedFrom to "edge"`,
+      );
+    }
   }
   if (dns.www) {
     issue(
@@ -2665,7 +2668,7 @@ const DeployPlanFieldsSchema = z.strictObject({
     })
     .prefault({}),
   dns: z.strictObject({
-    provider: z.enum(["cloudflare", "bunny", "gcore", "none"]),
+    provider: z.enum(["cloudflare", "bunny", "gcore", "dnssrv", "none"]),
     /**
      * Separate edge proxy in front of `dns.provider` (`"bunny" | "gcore" | "fastly"`; no
      * `"cloudflare"` value: absent with `proxied: true` means `dns.provider`'s own proxy). Refused
@@ -2972,9 +2975,42 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
       message: `is required when dns.edge is "${plan.dns.edge}"`,
     });
   }
+  if (plan.dns.provider === "dnssrv" && plan.dns.proxied && plan.dns.edge === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["dns", "proxied"],
+      message:
+        'must be false when dns.provider is "dnssrv" without dns.edge: OpsCrew Managed DNS is authoritative DNS only (no built-in HTTP proxy); set dns.proxied to false, or add dns.edge ("bunny", "gcore", or "fastly")',
+    });
+  }
+  if (plan.dns.provider === "dnssrv" && plan.security.wafCustomRules) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["security", "wafCustomRules"],
+      message:
+        'cannot be true when dns.provider is "dnssrv": WAF custom rules are Cloudflare-only; set security.wafCustomRules to false',
+    });
+  }
+  if (
+    plan.dns.provider === "dnssrv" &&
+    !isCloudProvider(plan.target.provider) &&
+    plan.target.provider !== "own" &&
+    plan.target.provider !== "portainer" &&
+    !isHostingTarget(plan.target) &&
+    !isServerlessTarget(plan.target) &&
+    plan.target.provider !== "localhost"
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["dns", "provider"],
+      message: `"dnssrv" is supported on cloud VPS, own server, and Portainer targets, not "${plan.target.provider}"`,
+    });
+  }
   const thirdPartyEdgeOrDns =
     plan.dns.edge ??
-    (plan.dns.provider !== "none" && plan.dns.provider !== "cloudflare"
+    (plan.dns.provider !== "none" &&
+    plan.dns.provider !== "cloudflare" &&
+    plan.dns.provider !== "dnssrv"
       ? plan.dns.provider
       : undefined);
   if (thirdPartyEdgeOrDns !== undefined && !isCloudProvider(plan.target.provider)) {
@@ -3958,8 +3994,12 @@ export type EdgeProviderId = "cloudflare" | "bunny" | "gcore" | "fastly";
 export function activeEdgeProvider(
   plan: Pick<DeployPlan, "dns" | "environment">,
 ): EdgeProviderId | undefined {
-  if (plan.environment?.previews !== undefined) return "cloudflare";
+  if (plan.environment?.previews !== undefined) {
+    return plan.dns.provider === "cloudflare" ? "cloudflare" : plan.dns.edge;
+  }
   if (plan.dns.edge !== undefined) return plan.dns.edge;
-  if (plan.dns.proxied && plan.dns.provider !== "none") return plan.dns.provider;
+  if (plan.dns.proxied && plan.dns.provider !== "none" && plan.dns.provider !== "dnssrv") {
+    return plan.dns.provider;
+  }
   return undefined;
 }

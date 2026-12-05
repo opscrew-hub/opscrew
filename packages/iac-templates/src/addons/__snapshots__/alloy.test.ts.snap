@@ -185,6 +185,10 @@ loki.process "mask" {
     replace    = "<opscrew:google-api-key>"
   }
   stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_])(dnssrv_(?:cli|acme)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[0-9a-f]{64})"
+    replace    = "<opscrew:dnssrv-token>"
+  }
+  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
     replace    = "<opscrew:digitalocean-token>"
   }
@@ -684,6 +688,10 @@ loki.process "mask" {
     replace    = "<opscrew:google-api-key>"
   }
   stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_])(dnssrv_(?:cli|acme)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[0-9a-f]{64})"
+    replace    = "<opscrew:dnssrv-token>"
+  }
+  stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"
     replace    = "<opscrew:digitalocean-token>"
   }
@@ -1098,6 +1106,10 @@ loki.process "mask" {
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(AIza[0-9A-Za-z_-]{35})"
     replace    = "<opscrew:google-api-key>"
+  }
+  stage.replace {
+    expression = "(?:^|[^A-Za-z0-9_])(dnssrv_(?:cli|acme)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[0-9a-f]{64})"
+    replace    = "<opscrew:dnssrv-token>"
   }
   stage.replace {
     expression = "(?:^|[^A-Za-z0-9_])(do[por]_v1_[0-9a-f]{64})"

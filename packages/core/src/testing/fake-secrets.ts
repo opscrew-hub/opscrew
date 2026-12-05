@@ -37,6 +37,8 @@ export const FAKE_SECRET_KINDS = [
   "porkbun-secret-key",
   "namecheap-api-key",
   "godaddy-token",
+  "dnssrv-cli-token",
+  "dnssrv-acme-token",
   "generic-password",
 ] as const;
 export type FakeSecretKind = (typeof FAKE_SECRET_KINDS)[number];
@@ -152,6 +154,18 @@ export function fakeSecret(kind: FakeSecretKind, seed = "opscrew"): string {
       return filler(s, 32, HEX);
     case "godaddy-token":
       return `gd_pat_${filler(s, 48)}`;
+    case "dnssrv-cli-token":
+    case "dnssrv-acme-token": {
+      const scope = kind === "dnssrv-cli-token" ? "cli" : "acme";
+      const uuid = [
+        filler(`${s}:u1`, 8, HEX),
+        filler(`${s}:u2`, 4, HEX),
+        filler(`${s}:u3`, 4, HEX),
+        filler(`${s}:u4`, 4, HEX),
+        filler(`${s}:u5`, 12, HEX),
+      ].join("-");
+      return `dnssrv_${scope}_${uuid}_${filler(`${s}:tok`, 64, HEX)}`;
+    }
     case "generic-password":
       return `FakeP4ss-${filler(s, 16)}`;
   }

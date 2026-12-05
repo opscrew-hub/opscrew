@@ -857,10 +857,26 @@ describe("registerEnvSecrets", () => {
       "PORKBUN_API_KEY",
       "PORKBUN_SECRET_API_KEY",
       "GODADDY_API_TOKEN",
+      "OPSCREW_DNSSRV_TOKEN",
+      "OPSCREW_DNSSRV_ACME_TOKEN",
       "OPSCREW_STATE_PASSPHRASE",
       "TF_ENCRYPTION",
     ];
     const env = Object.fromEntries(names.map((name) => [name, `FAKE-value-of-${name}`]));
     expect(registerEnvSecrets(new Redactor(), env)).toBe(names.length);
+  });
+
+  it("masks OpsCrew Managed DNS CLI and ACME DNS-01 bearer tokens (#187)", () => {
+    const cli = fakeSecret("dnssrv-cli-token", "redact-test");
+    const acme = fakeSecret("dnssrv-acme-token", "redact-test");
+    const r = new Redactor();
+    expect(r.redact(`Authorization: Bearer ${cli}`)).toBe(
+      "Authorization: Bearer [REDACTED:dnssrv-token]",
+    );
+    expect(r.redact(`OPSCREW_DNSSRV_ACME_TOKEN=${acme}\n`)).toBe(
+      "OPSCREW_DNSSRV_ACME_TOKEN=[REDACTED:dnssrv-token]\n",
+    );
+    // Non-matching short/malformed strings stay untouched.
+    expect(r.redact("dnssrv_cli_not-a-uuid_1234")).toBe("dnssrv_cli_not-a-uuid_1234");
   });
 });

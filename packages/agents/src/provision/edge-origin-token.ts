@@ -185,7 +185,9 @@ export async function setupThirdPartyEdge(
   }
 
   const dnsId =
-    plan.dns.provider !== "cloudflare" && plan.dns.provider !== "none"
+    plan.dns.provider !== "cloudflare" &&
+    plan.dns.provider !== "dnssrv" &&
+    plan.dns.provider !== "none"
       ? plan.dns.provider
       : undefined;
   let dnsProvider: ThirdPartyEdgeSetup["dnsProvider"];
