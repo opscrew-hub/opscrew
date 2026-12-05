@@ -210,7 +210,7 @@ const LISTED: readonly ListedDifference[] = [
     item: "R4: the edge binds to 127.0.0.1, on 443 or 8443 and 80 or 8080 (TCP only: no HTTP/3)",
     server: new RegExp(`^${EDGE}: services\\.[\\w-]+\\.ports\\[\\] = \\d+:\\d+(?:/udp)?$`),
     local: new RegExp(
-      `^(?:${EDGE}: services\\.[\\w-]+\\.ports\\[\\] = 127\\.0\\.0\\.1:\\d+:\\d+$|${EDGE}: configs\\.caddyfile\\.content \\| protocols h1 h2$|${SITE}: (?:http://\\S+ \\{|redir https://\\{host\\}(?::\\d+)?\\{uri\\} 308)$)`,
+      `^(?:${EDGE}: services\\.[\\w-]+\\.ports\\[\\] = 127\\.0\\.0\\.1:\\d+:\\d+$|${EDGE}: configs\\.caddyfile\\.content \\| protocols h1 h2$|${SITE}: (?:http://\\S+ \\{|redir https://\\{host\\}(?::\\d+)?\\{uri\\} 308|\\})$)`,
     ),
   },
   {
