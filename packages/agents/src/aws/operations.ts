@@ -50,8 +50,8 @@ import {
   awsSecretWrites,
   awsWorkers,
   OIDC_PROVIDER_ADDRESS,
+  oidcProviderInState,
   proxyRanges,
-  stateHasOidcProvider,
   webAllowedCidrs,
 } from "./provision";
 
@@ -668,39 +668,42 @@ const OIDC_PROVIDER_REMOVED = `removed {
  * plan even under a `removed` block with `destroy = false`, so this is an ordinary plan of its own,
  * which may only forget the provider, approved by its hash with the app's typed name.
  *
- * `iam-oidc.tf` is put back as it was when anything fails or is refused before the apply. Once
- * applied, the file keeps no provider block and the plan no longer records it, so a later provision
- * uses the account's provider. When the state no longer holds the provider there is nothing to
- * forget: the plan's record and the file's block go, with no plan and no approval.
+ * `iam-oidc.tf` is put back as it was when anything fails or is refused before the apply, and
+ * when the plan finds nothing to forget. Once applied, the file keeps no provider block and the plan
+ * no longer records it, so a later provision uses the account's provider.
+ *
+ * When the app's local state is known not to hold the provider, nothing is planned or written.
+ * With no local state (a remote backend), the plan itself says whether there is anything to forget.
+ * Answers whether the plan's record should go once the destroy has applied (nothing was forgotten
+ * here, so nothing approved has cleared it yet).
  */
 async function keepOidcProvider(
   deps: PhaseDeps,
   input: { plan: DeployPlan; target: AwsTarget; infraDir: string; engine: IacEngine },
-): Promise<void> {
+): Promise<{ clearRecordAfterDestroy: boolean }> {
   const { plan, target, infraDir, engine } = input;
+  const recorded = target.createOidcProvider !== undefined;
+  const inState = await oidcProviderInState(engine, infraDir, deps.env);
+  // Known: the destroy can't touch a provider the state doesn't hold.
+  if (inState === false) return { clearRecordAfterDestroy: recorded };
   const file = path.join(infraDir, "iam-oidc.tf");
   const original = await readTextIfExists(file);
-  const hasBlock = original !== undefined && OIDC_PROVIDER_BLOCK.test(original);
+  if (original === undefined && inState !== true) return { clearRecordAfterDestroy: recorded };
+  const declared = original !== undefined && OIDC_PROVIDER_BLOCK.test(original);
   const kept =
     original === undefined
       ? undefined
       : original.replace(OIDC_PROVIDER_BLOCK, "").replace(OIDC_PROVIDER_DEPENDENCY, "");
-  const forgetRecord = async () => {
-    const { createOidcProvider: _created, ...rest } = target;
-    await writePlanIfChanged(deps, { ...plan, target: rest });
-  };
-
-  if (!(await stateHasOidcProvider(engine, infraDir, deps.env))) {
-    // Nothing to forget: the destroy can't touch a provider the state doesn't hold.
-    if (hasBlock && kept !== undefined) await writeFile(file, kept, "utf8");
-    await forgetRecord();
-    return;
-  }
+  // A file that already forgets it (ec2-compose's) keeps its `removed` block as it is.
+  const forgetsAlready = kept?.includes(`from = ${OIDC_PROVIDER_ADDRESS}`) === true;
+  const strayReference = kept
+    ?.replace(`from = ${OIDC_PROVIDER_ADDRESS}`, "")
+    .includes(OIDC_PROVIDER_ADDRESS);
   if (
     original === undefined ||
     kept === undefined ||
-    !hasBlock ||
-    kept.includes(OIDC_PROVIDER_ADDRESS)
+    strayReference ||
+    (inState === true && !declared && !forgetsAlready)
   ) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
@@ -710,13 +713,17 @@ async function keepOidcProvider(
       },
     );
   }
-  const detach = `${kept.trimEnd()}\n\n${OIDC_PROVIDER_REMOVED}`;
+  const detach = forgetsAlready ? kept : `${kept.trimEnd()}\n\n${OIDC_PROVIDER_REMOVED}`;
   const planFile = path.join(deps.paths.stateDir, `aws-keep-oidc-${deps.paths.environment}.tfplan`);
   let applied = false;
   await writeFile(file, detach, "utf8");
   try {
     const summary = await engine.plan(infraDir, planFile, { env: deps.env });
     const read = forgetPlanChanges(summary);
+    // With no local state to read, a plan that forgets and changes nothing says it isn't held.
+    if (read !== "unreadable" && !read.forgets && read.others.length === 0 && inState !== true) {
+      return { clearRecordAfterDestroy: recorded };
+    }
     if (read === "unreadable" || !read.forgets || read.others.length > 0) {
       const what =
         read === "unreadable"
@@ -765,10 +772,19 @@ async function keepOidcProvider(
   } finally {
     await writeFile(file, applied ? kept : original, "utf8");
   }
-  await forgetRecord();
+  // Only after the approved apply took it out of the state.
+  await clearOidcRecord(deps, plan, target);
   deps.reporter.info(
     "The GitHub OIDC provider stays in your AWS account: other apps and environments there may sign in through it. Delete it in the IAM console when nothing uses it.",
   );
+  return { clearRecordAfterDestroy: false };
+}
+
+/** The plan without the record that this app created the GitHub OIDC provider. */
+async function clearOidcRecord(deps: PhaseDeps, plan: DeployPlan, target: AwsTarget) {
+  if (target.createOidcProvider === undefined) return;
+  const { createOidcProvider: _created, ...rest } = target;
+  await writePlanIfChanged(deps, { ...plan, target: rest });
 }
 
 /**
@@ -790,7 +806,7 @@ function forgetPlanChanges(
     const change = entry as { address?: unknown; change?: { actions?: unknown } };
     const actions = Array.isArray(change.change?.actions) ? change.change.actions : undefined;
     const address = typeof change.address === "string" ? change.address : "a resource";
-    if (actions === undefined) return "unreadable";
+    if (actions === undefined || actions.length === 0) return "unreadable";
     if (address === OIDC_PROVIDER_ADDRESS && actions.join(",") === "forget") {
       forgets = true;
     } else if (!actions.every((action) => action === "no-op" || action === "read")) {
@@ -824,12 +840,14 @@ export async function runAwsDestroy(
   await mkdir(path.dirname(planFile), { recursive: true });
 
   await options.engine.init(infraDir, { env: deps.env });
-  if (
-    target.createOidcProvider === true ||
-    (await stateHasOidcProvider(options.engine, infraDir, deps.env))
-  ) {
-    await keepOidcProvider(deps, { plan, target, infraDir, engine: options.engine });
-  }
+  // A destroy plan deletes whatever the state holds, so the shared provider is checked for every
+  // app: when the local state can't say, the forget plan does.
+  const { clearRecordAfterDestroy } = await keepOidcProvider(deps, {
+    plan,
+    target,
+    infraDir,
+    engine: options.engine,
+  });
   const planSummary = await options.engine.plan(infraDir, planFile, {
     destroy: true,
     env: deps.env,
@@ -877,6 +895,7 @@ export async function runAwsDestroy(
   });
 
   deps.reporter.success(`Destroyed AWS deployment ${plan.app.name} in ${target.region}.`);
+  if (clearRecordAfterDestroy) await clearOidcRecord(deps, plan, target);
   // Only now that the resources are gone: the records OpsCrew wrote for them.
   // As `runAwsProvision` wrote them: ACM's validation CNAMEs and the record to `app_endpoint`.
   const written = writtenRecords(plan, outputs, {

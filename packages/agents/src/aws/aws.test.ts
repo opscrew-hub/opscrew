@@ -27,6 +27,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { DEPLOY_SECRETS, stampMarker } from "@opscrew/iac-templates";
 import {
   type Architecture,
+  AwsTargetSchema,
   type DeployPlan,
   EnvironmentSchema,
   type ProjectFacts,
@@ -2759,6 +2760,53 @@ describe("a new AWS account without GitHub's OIDC provider (#87)", () => {
     expect(exists).not.toHaveBeenCalled();
   });
 
+  it("moving to ec2-compose takes it out of the state instead of deleting it in AWS", async () => {
+    const { deps, oidcFile, provision } = await fargate();
+    const connector = fakeConnector({ githubOidcProviderExists: vi.fn(async () => false) });
+    await provision(connector);
+    const created = await readArtifact("plan", deps.paths.files.plan);
+    if (created.target.provider !== "aws") throw new Error("not an AWS plan");
+    const moved: DeployPlan = {
+      ...created,
+      target: AwsTargetSchema.parse({
+        ...created.target,
+        compute: "ec2-compose",
+        components: {
+          ...created.target.components,
+          compute: {
+            service: "ec2-compose",
+            config: {},
+            monthlyCostUsd: 12,
+            why: "moved",
+          },
+        },
+      }),
+    };
+    await writeArtifact("plan", deps.paths.files.plan, moved);
+    const exists = vi.fn(async () => true);
+    const ec2Connector = fakeConnector({ githubOidcProviderExists: exists });
+
+    // A plan-only run shows the forget and records nothing.
+    await provision(ec2Connector, moved, { planOnly: true });
+    const hcl = await readFile(oidcFile, "utf8");
+    expect(hcl).toContain("removed {");
+    expect(hcl).toContain("from = aws_iam_openid_connect_provider.github");
+    expect(hcl).toContain("destroy = false");
+    expect(hcl).not.toContain('resource "aws_iam_openid_connect_provider"');
+    expect(deps.reporter.info).toHaveBeenCalledWith(
+      expect.stringContaining("takes the one this app created out of its state"),
+    );
+    const afterPlan = (await readArtifact("plan", deps.paths.files.plan)).target;
+    expect(afterPlan.provider === "aws" ? afterPlan.createOidcProvider : undefined).toBe(true);
+
+    // Once applied, the record goes: the provider is no longer in this app's state.
+    await provision(ec2Connector, moved);
+    const applied = (await readArtifact("plan", deps.paths.files.plan)).target;
+    expect(applied.provider === "aws" ? applied.createOidcProvider : "?").toBeUndefined();
+    // ec2-compose never asks AWS whether the account has one.
+    expect(exists).not.toHaveBeenCalled();
+  });
+
   it("drift renders the recorded choice, so it reports no changed file", async () => {
     const { deps, provision } = await fargate();
     const connector = fakeConnector({ githubOidcProviderExists: vi.fn(async () => false) });
@@ -2957,28 +3005,87 @@ describe("opscrew destroy keeps the account's GitHub OIDC provider OpsCrew creat
     expect(engine.applyCalls).toBe(2);
   });
 
-  it("asks nothing when the state no longer holds it: drops the record and destroys the rest", async () => {
-    const { deps, plan, oidcFile } = await created();
+  it("asks nothing when the state no longer holds it, and drops the record only once destroyed", async () => {
+    const { deps, plan, oidcFile, before } = await created();
     const engine = forgetting(undefined, [], { inState: false });
     const request = vi.spyOn(deps.approvals, "request");
+    const filesAtDestroyPlan: string[] = [];
+    const destroyPlan = engine.plan;
+    engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
+      filesAtDestroyPlan.push(await readFile(oidcFile, "utf8"));
+      return destroyPlan(...args);
+    });
 
     const result = await runAwsDestroy(deps, { plan, engine, allowWorkspaceFallback: true });
 
     expect(result.destroyed).toBe(true);
-    // Only the destroy plan, and only its approval.
+    // Only the destroy plan, and only its approval; no file changed before it.
     expect(engine.plan).toHaveBeenCalledTimes(1);
+    expect(filesAtDestroyPlan).toEqual([before]);
     expect(request).toHaveBeenCalledTimes(1);
     expect(request.mock.calls[0]?.[0].title).toContain("Destroy AWS deployment");
     expect((await awsTarget(deps)).createOidcProvider).toBeUndefined();
-    expect(await readFile(oidcFile, "utf8")).not.toContain(
-      'resource "aws_iam_openid_connect_provider"',
-    );
+    await expect(readFile(oidcFile, "utf8")).resolves.toBe(before);
+  });
+
+  it("keeps the record when that destroy is refused", async () => {
+    const { deps, plan } = await created();
+    const engine = forgetting(undefined, [], { inState: false });
+    vi.spyOn(deps.approvals, "request").mockImplementation(async (req) => ({
+      id: "refused",
+      kind: req.kind,
+      title: req.title,
+      approved: false,
+      approver: "tester",
+      decidedAt: "2026-12-05T12:00:00.000Z",
+    }));
+    await expect(
+      runAwsDestroy(deps, { plan, engine, allowWorkspaceFallback: true }),
+    ).rejects.toThrow(/Nothing was deleted/);
+    expect((await awsTarget(deps)).createOidcProvider).toBe(true);
+  });
+
+  it("with no local state (a remote backend), lets the forget plan decide", async () => {
+    // It forgets the provider: the approval to keep it comes first, as with a local state.
+    {
+      const { deps, plan, oidcFile } = await created();
+      await rm(path.join(path.dirname(oidcFile), "terraform.tfstate"));
+      const engine = forgetting();
+      const request = vi.spyOn(deps.approvals, "request");
+      await runAwsDestroy(deps, { plan, engine, allowWorkspaceFallback: true });
+      expect(engine.stateResources).not.toHaveBeenCalled();
+      expect(request.mock.calls[0]?.[0].title).toContain(
+        "Keep the GitHub OIDC provider in your AWS account",
+      );
+      expect(engine.applyCalls).toBe(2);
+    }
+    // It forgets nothing and changes nothing: no approval, the file put back, then the destroy.
+    {
+      const { deps, plan, oidcFile, before } = await created();
+      await rm(path.join(path.dirname(oidcFile), "terraform.tfstate"));
+      const engine = forgetting(undefined, [], { planJson: { resource_changes: [] } });
+      const request = vi.spyOn(deps.approvals, "request");
+      const result = await runAwsDestroy(deps, { plan, engine, allowWorkspaceFallback: true });
+      expect(result.destroyed).toBe(true);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[0].title).toContain("Destroy AWS deployment");
+      expect(engine.applyCalls).toBe(1);
+      await expect(readFile(oidcFile, "utf8")).resolves.toBe(before);
+    }
   });
 
   it("refuses a forget plan it can't read, or one that doesn't forget the provider", async () => {
     for (const engine of [
       // Changes, but no resource_changes to check them against.
       forgetting(undefined, [], { planJson: {} }),
+      // An entry with no actions at all.
+      forgetting(undefined, [], {
+        planJson: {
+          resource_changes: [
+            { address: "aws_iam_openid_connect_provider.github", change: { actions: [] } },
+          ],
+        },
+      }),
       // Readable, but the provider isn't forgotten while the state holds it.
       forgetting(undefined, [], { planJson: { resource_changes: [] } }),
     ]) {

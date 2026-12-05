@@ -10,7 +10,7 @@
  * 6. The domain's records (ACM's validation CNAMEs and the record pointing the domain at
  *    `app_endpoint`) written in its Cloudflare zone through a records plan approved by its hash.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import type {
@@ -266,12 +266,25 @@ export async function stateHasOidcProvider(
   infraDir: string,
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<boolean> {
+  return (await oidcProviderInState(engine, infraDir, env)) === true;
+}
+
+/**
+ * Whether the app's local OpenTofu state holds the GitHub OIDC provider: `undefined` when there is
+ * no local `terraform.tfstate` (none yet, or a remote backend), so nothing is known.
+ */
+export async function oidcProviderInState(
+  engine: Pick<IacEngine, "stateResources">,
+  infraDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<boolean | undefined> {
   const state = path.join(infraDir, "terraform.tfstate");
-  const exists = await readFile(state, "utf8").then(
-    () => true,
+  const exists = await stat(state).then(
+    (info) => info.isFile(),
     () => false,
   );
-  return exists && (await engine.stateResources(state, { env })).includes(OIDC_PROVIDER_ADDRESS);
+  if (!exists) return undefined;
+  return (await engine.stateResources(state, { env })).includes(OIDC_PROVIDER_ADDRESS);
 }
 
 /**
@@ -279,7 +292,11 @@ export async function stateHasOidcProvider(
  * (#87): yes once recorded, or when the app's state already holds it (an apply whose record was
  * lost); otherwise only when the account has none, which the connector reads. A refused read
  * stops (the connector names the permission), so an account that has one never tries to create a
- * second. ec2-compose deploys over SSH and uses none.
+ * second.
+ *
+ * ec2-compose deploys over SSH and uses none, so it never asks. When the app's earlier compute
+ * created one (recorded, or in the state), the answer is still true: for ec2-compose the renderer
+ * then takes the provider out of the state with a `removed` block instead of deleting it in AWS.
  */
 async function oidcProviderChoice(
   deps: Pick<PhaseDeps, "env" | "reporter">,
@@ -291,9 +308,17 @@ async function oidcProviderChoice(
   },
 ): Promise<boolean> {
   const { target, connector, engine, infraDir } = input;
-  if (target.compute === "ec2-compose") return false;
-  if (target.createOidcProvider === true) return true;
-  if (await stateHasOidcProvider(engine, infraDir, deps.env)) return true;
+  const ours =
+    target.createOidcProvider === true || (await stateHasOidcProvider(engine, infraDir, deps.env));
+  if (target.compute === "ec2-compose") {
+    if (ours) {
+      deps.reporter.info(
+        "ec2-compose deploys over SSH and needs no GitHub OIDC provider, so this plan takes the one this app created out of its state and leaves it in your AWS account, where other apps may sign in through it.",
+      );
+    }
+    return ours;
+  }
+  if (ours) return true;
   if (connector.githubOidcProviderExists === undefined) return false;
   if (await connector.githubOidcProviderExists()) return false;
   deps.reporter.info(
@@ -304,7 +329,8 @@ async function oidcProviderChoice(
 
 /**
  * Records in the plan that this app's infrastructure created the GitHub OIDC provider, once an
- * apply succeeded (or found it in the state), so later runs and drift render the same file.
+ * apply succeeded (or found it in the state), so later runs and drift render the same file. For
+ * ec2-compose, whose apply took the provider out of the state, the record goes instead.
  */
 async function recordOidcProvider(
   deps: Pick<PhaseDeps, "paths" | "clock">,
@@ -312,6 +338,12 @@ async function recordOidcProvider(
   target: AwsTarget,
   created: boolean,
 ): Promise<void> {
+  if (target.compute === "ec2-compose") {
+    if (target.createOidcProvider === undefined) return;
+    const { createOidcProvider: _forgotten, ...rest } = target;
+    await writePlanIfChanged(deps, { ...plan, target: rest });
+    return;
+  }
   if (!created || target.createOidcProvider === true) return;
   await writePlanIfChanged(deps, { ...plan, target: { ...target, createOidcProvider: true } });
 }

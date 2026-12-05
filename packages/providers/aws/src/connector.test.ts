@@ -422,3 +422,17 @@ describe("034 AWS GitHub OIDC provider read, ARN whitespace (issue #87)", () => 
     await expect(connector.githubOidcProviderExists?.()).resolves.toBe(true);
   });
 });
+
+describe("034 AWS GitHub OIDC provider read, other failures (issue #87)", () => {
+  it("names the permission only when AWS refused the read", async () => {
+    const connector = createAwsConnector({
+      fetch: async () =>
+        new Response("<Error><Code>ServiceUnavailable</Code></Error>", { status: 503 }),
+      env: { AWS_ACCESS_KEY_ID: "k", AWS_SECRET_ACCESS_KEY: "s" },
+      redactor: makeFakeRedactor(),
+    });
+    const failure = connector.githubOidcProviderExists?.();
+    await expect(failure).rejects.toThrow(/Check your connection to AWS/);
+    await expect(failure).rejects.not.toThrow(/iam:ListOpenIDConnectProviders/);
+  });
+});

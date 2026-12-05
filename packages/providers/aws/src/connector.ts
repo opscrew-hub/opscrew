@@ -330,9 +330,12 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
           params: { Action: "ListOpenIDConnectProviders", Version: "2010-05-08" },
         });
       } catch (error) {
+        const reason = deps.redactor.redact(error instanceof Error ? error.message : String(error));
+        // The permission is named only when AWS refused it; another failure says to try again.
+        const refused = /HTTP 403\b|AccessDenied|UnauthorizedOperation/i.test(reason);
         throw new AwsProviderError(
           "PROVIDER_ERROR",
-          `OpsCrew could not read whether your AWS account already has GitHub's OIDC identity provider (${deps.redactor.redact(error instanceof Error ? error.message : String(error))}). Allow iam:ListOpenIDConnectProviders for the credentials OpsCrew uses, then run the command again.`,
+          `OpsCrew could not read whether your AWS account already has GitHub's OIDC identity provider (${reason}). ${refused ? "Allow iam:ListOpenIDConnectProviders for the credentials OpsCrew uses, then run the command again." : "Check your connection to AWS and run the command again."}`,
         );
       }
       return xmlBlocks(xml, "Arn").some((arn) =>
