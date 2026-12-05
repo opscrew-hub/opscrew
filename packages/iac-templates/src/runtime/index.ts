@@ -266,7 +266,7 @@ export function renderCompose(
       : imageEnvironment(plan);
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
-    ...(Object.keys(envMap).length > 0 ? { environment: envMap } : {}),
+    ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
   });
   const app: Record<string, unknown> = {
     image,
@@ -422,7 +422,7 @@ export function renderServerCompose(
       : imageEnvironment(plan);
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
-    ...(Object.keys(envMap).length > 0 ? { environment: envMap } : {}),
+    ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
   });
   const services: Record<string, unknown> = {};
   const volumes = [...rendered.volumes];
