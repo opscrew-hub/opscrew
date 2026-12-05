@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { type ProjectPaths, type Redactor, sha256Hex } from "@opscrew/core";
 import { appPaths } from "../apps/list";
+import { restrictPrivateKeyPermissions } from "../shared/key-permissions";
 import { ensureSecretFile, readSecretFile, type SecretFile } from "../shared/secret-files";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
 
@@ -89,11 +90,16 @@ export async function ensureCheckKey(
   paths: Pick<ProjectPaths, "root" | "homeDir" | "projectId">,
   redactor: Pick<Redactor, "addLiteral">,
 ): Promise<CheckKey> {
+  const secret = checkKeyFile(paths);
   const existing = await readCheckKey(paths, redactor);
-  if (existing !== undefined) return existing;
-  const value = await ensureSecretFile(checkKeyFile(paths), () =>
+  if (existing !== undefined) {
+    await restrictPrivateKeyPermissions(secret.file);
+    return existing;
+  }
+  const value = await ensureSecretFile(secret, () =>
     generateEd25519KeyPair(`opscrew-check@${paths.projectId}`).privateKeyOpenSsh.trim(),
   );
+  await restrictPrivateKeyPermissions(secret.file);
   return checkKeyOf(value, redactor, true);
 }
 

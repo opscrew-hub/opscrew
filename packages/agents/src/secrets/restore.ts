@@ -12,11 +12,13 @@ import {
 } from "@opscrew/core";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { restrictPrivateKeyPermissions } from "../shared/key-permissions";
 import {
   copyPath,
   differingGeneratedNames,
   fileMode,
   isCopyPath,
+  isPrivateKeyCopyPath,
   localPath,
   registerGeneratedValues,
 } from "./files";
@@ -131,9 +133,13 @@ export async function restoreRecoveryCopy(
   }
   await ensureStateDir(deps.paths);
   for (const path of restored) {
-    await writeFileAtomic(localPath(deps.paths, path), copy[path] as string, {
+    const target = localPath(deps.paths, path);
+    await writeFileAtomic(target, copy[path] as string, {
       mode: fileMode(path),
     });
+    if (isPrivateKeyCopyPath(path)) {
+      await restrictPrivateKeyPermissions(target);
+    }
   }
   await writeRecord(deps.paths, {
     ...(await readRecord(deps.paths)),

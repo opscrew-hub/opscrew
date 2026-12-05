@@ -31,6 +31,7 @@ import {
   providerConsole,
   randomPassword,
   readDeployPublicKey,
+  restrictPrivateKeyPermissions,
   SshRemoteExec,
   sshArgs,
   summarizeChecks,
@@ -101,6 +102,7 @@ describe("Ed25519 deploy keys", () => {
     const pair = generateEd25519KeyPair("opscrew-deploy@test");
     const file = join(dir, "id_ed25519");
     await writeFile(file, pair.privateKeyOpenSsh, { mode: 0o600 });
+    await restrictPrivateKeyPermissions(file);
     const result = await new NodeCommandRunner().run(findExecutable("ssh-keygen") as string, [
       "-y",
       "-f",
@@ -267,6 +269,99 @@ describe("waiting for the server", () => {
     expect(await waitForCloudInit(answering("Permission denied"), { ...options, ...clock() })).toBe(
       "unreachable",
     );
+  });
+
+  it("fails fast on OpenSSH bad private key permissions instead of polling until timeout", async () => {
+    let calls = 0;
+    const remote = {
+      host: "h",
+      async run() {
+        calls++;
+        return {
+          exitCode: 255,
+          stdout: "",
+          stderr: [
+            "WARNING: UNPROTECTED PRIVATE KEY FILE!",
+            "Permissions for 'C:\\Users\\Alice\\.opscrew\\deploy_key' are too open.",
+            'Load key "C:\\Users\\Alice\\.opscrew\\deploy_key": bad permissions',
+            "deploy@h: Permission denied (publickey).",
+          ].join("\r\n"),
+        };
+      },
+    };
+    await expect(
+      waitForCloudInit(remote, {
+        timeoutMs: 480_000,
+        intervalMs: 10_000,
+        keyFile: "C:\\Users\\Alice\\.opscrew\\deploy_key",
+        ...clock(),
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("file permissions are too open"),
+    });
+    expect(calls).toBe(1);
+  });
+
+  it("fails fast when remote.run throws with bad permissions for the deploy key", async () => {
+    let calls = 0;
+    const remote = {
+      host: "h",
+      async run() {
+        calls++;
+        throw new Error(
+          'WARNING: UNPROTECTED PRIVATE KEY FILE!\nLoad key "/home/alice/.opscrew/deploy_key": bad permissions',
+        );
+      },
+    };
+    await expect(
+      waitForCloudInit(remote, {
+        timeoutMs: 480_000,
+        intervalMs: 10_000,
+        keyFile: "/home/alice/.opscrew/deploy_key",
+        ...clock(),
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("/home/alice/.opscrew/deploy_key"),
+    });
+    expect(calls).toBe(1);
+  });
+
+  it("keeps polling when bad-key warnings name an unrelated ~/.ssh/config key or when exit code is 0", async () => {
+    let calls = 0;
+    const remote = {
+      host: "h",
+      async run() {
+        calls++;
+        if (calls === 1) {
+          return {
+            exitCode: 255,
+            stdout: "",
+            stderr: [
+              "WARNING: UNPROTECTED PRIVATE KEY FILE!",
+              "Permissions 0644 for '/home/alice/.ssh/unrelated_key' are too open.",
+              "deploy@h: Permission denied (publickey).",
+            ].join("\n"),
+          };
+        }
+        return {
+          exitCode: 0,
+          stdout: "ready\n",
+          stderr:
+            "WARNING: UNPROTECTED PRIVATE KEY FILE!\nPermissions 0644 for '/home/alice/.opscrew/deploy_key' are too open.\n",
+        };
+      },
+    };
+    await expect(
+      waitForCloudInit(remote, {
+        timeoutMs: 60_000,
+        intervalMs: 10_000,
+        keyFile: "/home/alice/.opscrew/deploy_key",
+        ...clock(),
+      }),
+    ).resolves.toBe("ready");
+    expect(calls).toBe(2);
   });
 
   it("pins a new host key, reuses it, and refuses a changed key without confirmation", async () => {

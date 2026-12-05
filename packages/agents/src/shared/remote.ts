@@ -93,7 +93,8 @@ export function sshArgs(options: Omit<SshRemoteExecOptions, "runner">): string[]
  * given (a server the user owns: the recorded admin login, with a key file or the SSH agent). The
  * host key must already be pinned in `knownHostsFile` (see `pinHostKey` and `connectOwnServer`);
  * unknown or changed keys are refused by ssh. On Windows, OpenSSH requires the key file to be
- * readable only by the current user — files that OpsCrew creates under the user profile satisfy that.
+ * readable only by the current user and SYSTEM — OpsCrew restricts NTFS ACLs on keys it creates or
+ * restores via `restrictPrivateKeyPermissions`.
  */
 export class SshRemoteExec implements RemoteExec {
   readonly host: string;

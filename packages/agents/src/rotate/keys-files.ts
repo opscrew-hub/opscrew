@@ -14,6 +14,7 @@ import {
 } from "@opscrew/core";
 import { appPaths } from "../apps/list";
 import { readCheckKey } from "../check/key";
+import { restrictPrivateKeyPermissions } from "../shared/key-permissions";
 import { ensureKeyPair } from "../shared/ssh-keys";
 
 /** The SSH keys `opscrew rotate` replaces. */
@@ -96,7 +97,10 @@ async function readCurrent(
 /** Moves the files of the new pair over the current ones, those that are still there. */
 async function moveNext(files: KeyFiles): Promise<void> {
   const nextFile = next(files.private);
-  if ((await readTextIfExists(nextFile)) !== undefined) await rename(nextFile, files.private);
+  if ((await readTextIfExists(nextFile)) !== undefined) {
+    await rename(nextFile, files.private);
+    await restrictPrivateKeyPermissions(files.private);
+  }
   if ((await readTextIfExists(`${nextFile}.pub`)) === undefined) return;
   if (files.public === undefined) await rm(`${nextFile}.pub`);
   else await rename(`${nextFile}.pub`, files.public);

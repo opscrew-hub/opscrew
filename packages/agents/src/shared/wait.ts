@@ -26,6 +26,7 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import type { ProviderProfile } from "../providers";
 import type { ProvisionServices } from "../provision/types";
+import { badKeyPermissionsError, isBadKeyPermissionsFor } from "./key-permissions";
 import { providerConsole } from "./provider-text";
 import { SshRemoteExec } from "./remote";
 import type { NetworkReach } from "./server-address";
@@ -96,11 +97,12 @@ export type SetupOutcome = "ready" | "failed" | "running" | "unreachable";
 /**
  * Polls the server until cloud-init wrote `/var/lib/opscrew-ready` (`ready`), or ended without it
  * (`failed`); at the wait's end `running`, or `unreachable` when the deploy user's shell never
- * answered. Connection errors are retried.
+ * answered. Connection errors are retried, except local OpenSSH key-permission rejections which
+ * fail fast with `PHASE_PRECONDITION`.
  */
 export async function waitForCloudInit(
   remote: RemoteExec,
-  options: WaitOptions,
+  options: WaitOptions & { keyFile?: string },
 ): Promise<SetupOutcome> {
   let answered = false;
   const outcome = await pollUntil(async () => {
@@ -109,13 +111,21 @@ export async function waitForCloudInit(
         `if test -f ${READY_FILE}; then echo ready; elif test -f ${ENDED_FILE}; then echo failed; else echo waiting; fi`,
         { timeoutMs: 20_000 },
       );
+      if (result.exitCode !== 0 && isBadKeyPermissionsFor(result.stderr, options.keyFile)) {
+        throw badKeyPermissionsError({ keyFile: options.keyFile, stderr: result.stderr });
+      }
       const answer = result.stdout.trim();
       if (result.exitCode !== 0 || !["ready", "failed", "waiting"].includes(answer)) {
         return undefined;
       }
       answered = true;
       return answer === "ready" || answer === "failed" ? answer : undefined;
-    } catch {
+    } catch (error) {
+      if (error instanceof OpsCrewError) throw error;
+      const text = errorText(error);
+      if (isBadKeyPermissionsFor(text, options.keyFile)) {
+        throw badKeyPermissionsError({ keyFile: options.keyFile, stderr: text });
+      }
       return undefined; // The server may still be booting; try again.
     }
   }, options);
@@ -681,6 +691,7 @@ export async function readyNewServer(
     const outcome = await waitForCloudInit(remote, {
       timeoutMs: CLOUD_INIT_WAIT_MS,
       intervalMs: CLOUD_INIT_INTERVAL_MS,
+      keyFile: input.keyFile,
       ...waits,
     });
     if (outcome === "ready") {

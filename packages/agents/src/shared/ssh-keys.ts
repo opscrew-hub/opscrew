@@ -9,6 +9,7 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import type { PhaseDeps } from "../context";
+import { restrictPrivateKeyPermissions } from "./key-permissions";
 
 export interface Ed25519KeyPair {
   /** `-----BEGIN OPENSSH PRIVATE KEY-----` … (unencrypted openssh-key-v1). */
@@ -105,11 +106,13 @@ export async function ensureKeyPair(
   const publicKeyOpenSsh = await readTextIfExists(files.public);
   let key: KeyPair;
   if (privateKeyOpenSsh && publicKeyOpenSsh) {
+    await restrictPrivateKeyPermissions(files.private);
     key = { privateKeyOpenSsh, publicKeyOpenSsh: publicKeyOpenSsh.trim(), created: false };
   } else {
     const pair = generateEd25519KeyPair(comment);
     await mkdir(dirname(files.private), { recursive: true, mode: 0o700 });
     await writeFileAtomic(files.private, pair.privateKeyOpenSsh, { mode: 0o600 });
+    await restrictPrivateKeyPermissions(files.private);
     await writeFileAtomic(files.public, `${pair.publicKeyOpenSsh}\n`, { mode: 0o644 });
     key = {
       privateKeyOpenSsh: pair.privateKeyOpenSsh,

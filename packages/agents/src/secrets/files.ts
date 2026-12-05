@@ -84,6 +84,11 @@ export function fileMode(path: string): number {
   return path.startsWith("home/") || path.startsWith("state/tfstate/") ? 0o600 : 0o644;
 }
 
+/** True for SSH private key files in the recovery copy, whose Windows NTFS ACLs must be locked down. */
+export function isPrivateKeyCopyPath(path: string): boolean {
+  return path === "home/deploy_key" || path === "home/check_key" || path === "home/preview_key";
+}
+
 /**
  * The copy's files present on this computer, by path (a missing file is absent). Every value
  * inside the generated values is registered with the redactor.
