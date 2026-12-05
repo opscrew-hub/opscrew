@@ -44,8 +44,11 @@ export async function dnssrvDrift(
       attributes: change.current.length === 0 ? [] : ["content"],
     }));
   } catch (error) {
-    if (!(error instanceof OpsCrewError) || error.code !== "PHASE_PRECONDITION") throw error;
-    notes.push(error.message);
+    // A missing or refused token, a limit or a network failure: the rest of the report still comes.
+    if (!(error instanceof OpsCrewError)) throw error;
+    notes.push(
+      `OpsCrew did not compare the domain's records in OpsCrew Managed DNS: ${deps.redactor.redact(error.message)}`,
+    );
     return [];
   }
 }

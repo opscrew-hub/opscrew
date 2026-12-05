@@ -29,7 +29,8 @@ const RecordSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   fqdn: z.string().min(1),
-  type: z.enum(["A", "AAAA", "CAA"]),
+  // Any type the zone holds (TXT, MX, CNAME, …): OpsCrew manages A, AAAA and CAA only.
+  type: z.string().min(1),
   content: z.string(),
   ttl: z.number().int().min(1),
   managedBy: z.string(),
@@ -37,6 +38,54 @@ const RecordSchema = z.object({
 
 /** A record as the API lists it; `managedBy` is `opscrew` for the records OpsCrew may change. */
 export type DnssrvRecord = z.infer<typeof RecordSchema>;
+
+/** A refusal from OpsCrew Managed DNS, with its HTTP status and the API's error code. */
+export class DnssrvApiError extends OpsCrewError {
+  constructor(
+    code: ConstructorParameters<typeof OpsCrewError>[0],
+    message: string,
+    readonly status: number,
+    readonly apiCode: string | undefined,
+    options: { hint: string },
+  ) {
+    super(code, message, options);
+  }
+}
+
+/**
+ * The API's base URL from `OPSCREW_DNSSRV_URL`, checked before the token is ever sent: HTTPS (HTTP
+ * only to this computer), no user name or password, no query or fragment.
+ */
+function dnssrvBase(raw: string | undefined): string {
+  const value = raw?.trim() || DNSSRV_DEFAULT_URL;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw invalidUrl(value);
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (
+    !(url.protocol === "https:" || (url.protocol === "http:" && local)) ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.search !== "" ||
+    url.hash !== ""
+  ) {
+    throw invalidUrl(value);
+  }
+  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+}
+
+function invalidUrl(value: string): OpsCrewError {
+  return new OpsCrewError(
+    "INVALID_INPUT",
+    `OPSCREW_DNSSRV_URL (${value.replace(/\/\/[^/@]*@/, "//…@")}) is not an HTTPS address OpsCrew sends its token to. Nothing was sent.`,
+    {
+      hint: "Set OPSCREW_DNSSRV_URL to an https:// address with no user name, query or fragment (http:// only for localhost), or unset it for the default, then run the command again.",
+    },
+  );
+}
 
 const ZoneSchema = z.object({
   zone: z.string().min(1),
@@ -79,7 +128,6 @@ export function createDnssrvClient(deps: {
   env: Readonly<Record<string, string | undefined>>;
   redactor: Pick<Redactor, "addLiteral" | "redact">;
 }): DnssrvClient {
-  const base = (deps.env.OPSCREW_DNSSRV_URL?.trim() || DNSSRV_DEFAULT_URL).replace(/\/+$/, "");
   const token = deps.env.OPSCREW_DNSSRV_TOKEN?.trim() ?? "";
   if (token !== "") deps.redactor.addLiteral(token, "OPSCREW_DNSSRV_TOKEN");
 
@@ -90,6 +138,7 @@ export function createDnssrvClient(deps: {
     schema: z.ZodType<T>,
     body?: unknown,
   ): Promise<T> {
+    const base = dnssrvBase(deps.env.OPSCREW_DNSSRV_URL);
     if (token === "") {
       throw new OpsCrewError(
         "CREDENTIALS_MISSING",
@@ -171,13 +220,18 @@ function refusal(
   status: number,
   body: unknown,
   redactor: Pick<Redactor, "redact">,
-): OpsCrewError {
+): DnssrvApiError {
   const parsed = ErrorSchema.safeParse(body);
   const said = parsed.success ? redactor.redact(parsed.data.error.message) : undefined;
   const code = parsed.success ? parsed.data.error.code : undefined;
   const because = said === undefined ? "" : ` (${said})`;
+  const fail = (
+    errorCode: ConstructorParameters<typeof OpsCrewError>[0],
+    message: string,
+    options: { hint: string },
+  ) => new DnssrvApiError(errorCode, message, status, code, options);
   if (status === 401) {
-    return new OpsCrewError(
+    return fail(
       "CREDENTIALS_INVALID",
       `OPSCREW_DNSSRV_TOKEN was refused by OpsCrew Managed DNS${because}. Nothing was changed.`,
       {
@@ -186,7 +240,7 @@ function refusal(
     );
   }
   if (status === 403) {
-    return new OpsCrewError(
+    return fail(
       "PHASE_PRECONDITION",
       code === "project_read_only"
         ? `The OpsCrew project that holds ${zone} is read-only, so OpsCrew Managed DNS refused the change${because}. Nothing was changed.`
@@ -200,7 +254,7 @@ function refusal(
     );
   }
   if (status === 404) {
-    return new OpsCrewError(
+    return fail(
       "PHASE_PRECONDITION",
       `${zone} is not in OpsCrew Managed DNS for this token${because}. Nothing was changed.`,
       {
@@ -209,7 +263,7 @@ function refusal(
     );
   }
   if (status === 409) {
-    return new OpsCrewError(
+    return fail(
       "PHASE_PRECONDITION",
       `A record at that name in ${zone} is one OpsCrew did not create, so OpsCrew Managed DNS refused to replace it${because}. Nothing was changed.`,
       {
@@ -217,7 +271,7 @@ function refusal(
       },
     );
   }
-  return new OpsCrewError(
+  return fail(
     "PROVIDER_ERROR",
     status === 429
       ? `OpsCrew Managed DNS is limiting requests right now${because}. Nothing was changed. Try again in a minute.`

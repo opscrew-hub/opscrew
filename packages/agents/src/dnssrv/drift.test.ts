@@ -77,3 +77,13 @@ describe("opscrew drift compares the records in OpsCrew Managed DNS (#187)", () 
     await expect(dnssrvDrift(deps, testPlan(), new FakeDnssrv(), [])).resolves.toEqual([]);
   });
 });
+
+describe("opscrew drift without OpsCrew Managed DNS's token (#187)", () => {
+  it("notes it and goes on, never stopping the report", async () => {
+    const deps = await createTestPhaseDeps({ env: {} });
+    await recordServerAddress(deps.paths, { ipv4: "203.0.113.10" });
+    const notes: string[] = [];
+    await expect(dnssrvDrift(deps, dnssrvPlan(), undefined, notes)).resolves.toEqual([]);
+    expect(notes[0]).toContain("OPSCREW_DNSSRV_TOKEN is not set");
+  });
+});

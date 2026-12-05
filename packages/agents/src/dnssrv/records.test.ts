@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
-import { findDnssrvZone, syncDnssrvRecords, wantedDnssrvRecords } from "./records";
+import { DnssrvApiError } from "./client";
+import { findDnssrvZone, preflightDnssrv, syncDnssrvRecords, wantedDnssrvRecords } from "./records";
 import { FakeDnssrv } from "./testing";
 
 const ADDRESS = { ipv4: "203.0.113.10", ipv6: "2001:db8::10" };
@@ -44,6 +45,8 @@ describe("the records an app needs in OpsCrew Managed DNS (#187)", () => {
           { type: "CAA", content: '0 issue "sectigo.com"', ttl: 300 },
         ],
       },
+      // Without dns.www, nothing is wanted at www., so OpsCrew's own records there go.
+      { hostname: "www.app.example.com", records: [] },
     ]);
   });
 
@@ -68,6 +71,35 @@ describe("finding the app's zone in OpsCrew Managed DNS (#187)", () => {
     await expect(findDnssrvZone(dns, dnssrvPlan("a.b.example.com"))).resolves.toMatchObject({
       zone: "example.com",
     });
+  });
+
+  it("walks past a parent a zone-scoped token may not read, but stops on a read-only project", async () => {
+    const dns = new FakeDnssrv(["example.com"]);
+    const real = dns.zone.bind(dns);
+    dns.zone = async (zone) => {
+      if (zone === "b.example.com") {
+        throw new DnssrvApiError("PHASE_PRECONDITION", "not yours", 403, "forbidden", { hint: "" });
+      }
+      return real(zone);
+    };
+    await expect(findDnssrvZone(dns, dnssrvPlan("a.b.example.com"))).resolves.toMatchObject({
+      zone: "example.com",
+    });
+    dns.zone = async () => {
+      throw new DnssrvApiError("PHASE_PRECONDITION", "read-only", 403, "project_read_only", {
+        hint: "",
+      });
+    };
+    await expect(findDnssrvZone(dns, dnssrvPlan("a.b.example.com"))).rejects.toThrow(/read-only/);
+  });
+
+  it("refuses a dns.zone that does not contain the domain", async () => {
+    await expect(
+      findDnssrvZone(
+        new FakeDnssrv(["other.com"]),
+        dnssrvPlan("app.example.com", { zone: "other.com" }),
+      ),
+    ).rejects.toThrow(/dns\.zone \(other\.com\) does not contain dns\.domain/);
   });
 
   it("stops when no zone holds the domain, or the zone is suspended", async () => {
@@ -197,5 +229,81 @@ describe("the records plan of OpsCrew Managed DNS (#187)", () => {
     expect(append).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "provider-call", action: "dnssrv records written" }),
     );
+  });
+});
+
+describe("the records plan's second round (#187)", () => {
+  const plan = (www: boolean) => dnssrvPlan("app.example.com", { zone: "example.com", www });
+  const sync = (deps: Awaited<ReturnType<typeof setup>>["deps"], dns: FakeDnssrv, www: boolean) =>
+    syncDnssrvRecords(deps, {
+      client: dns,
+      plan: plan(www),
+      address: ADDRESS,
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+
+  it("deletes OpsCrew's www. records once dns.www is turned off, and leaves others' alone", async () => {
+    const { deps } = await setup();
+    const dns = new FakeDnssrv();
+    await sync(deps, dns, true);
+    dns.add("www.app.example.com", "TXT", "someone-else");
+    dns.writes.length = 0;
+    await sync(deps, dns, false);
+    expect(dns.writes).toEqual(["DELETE www.app.example.com A,AAAA"]);
+    expect(dns.stored.filter((r) => r.fqdn === "www.app.example.com").map((r) => r.type)).toEqual([
+      "TXT",
+    ]);
+  });
+
+  it("reads CAA values as the API may spell them, so nothing changes", async () => {
+    const { deps, handler } = await setup();
+    const dns = new FakeDnssrv();
+    dns.add("app.example.com", "A", "203.0.113.10");
+    dns.add("app.example.com", "AAAA", "2001:db8::10");
+    dns.add("app.example.com", "CAA", '0  ISSUE  "LetsEncrypt.org"');
+    dns.add("app.example.com", "CAA", "0 issue sectigo.com");
+    const outcome = await sync(deps, dns, false);
+    expect(outcome.applied).toBe(false);
+    expect(handler.requests).toEqual([]);
+  });
+
+  it("takes a CNAME at the name for a record OpsCrew did not create, and ignores TXT and MX", async () => {
+    const { deps } = await setup();
+    const quiet = new FakeDnssrv();
+    quiet.add("app.example.com", "TXT", "v=spf1 -all", "user");
+    quiet.add("app.example.com", "MX", "10 mail.example.com", "user");
+    await expect(sync(deps, quiet, false)).resolves.toMatchObject({ applied: true });
+
+    const cname = new FakeDnssrv();
+    cname.add("app.example.com", "CNAME", "elsewhere.example.net", "user");
+    await expect(sync(deps, cname, false)).rejects.toThrow(/CNAME elsewhere\.example\.net/);
+  });
+});
+
+describe("the preflight before anything is created (#187)", () => {
+  it("passes with the zone, and stops on dns.edge, the zone or a foreign record, asking nothing", async () => {
+    const { deps } = await setup();
+    const plan = dnssrvPlan("app.example.com", { zone: "example.com" });
+    await expect(preflightDnssrv(deps, { client: new FakeDnssrv(), plan })).resolves.toMatchObject({
+      zone: "example.com",
+    });
+
+    await expect(
+      preflightDnssrv(deps, {
+        client: new FakeDnssrv(),
+        plan: { ...plan, dns: { ...plan.dns, edge: "bunny" as const, proxied: true } },
+      }),
+    ).rejects.toThrow(/dns\.edge/);
+    await expect(
+      preflightDnssrv(deps, { client: new FakeDnssrv(["other.com"]), plan: dnssrvPlan() }),
+    ).rejects.toThrow(/in no zone/);
+    const foreign = new FakeDnssrv();
+    foreign.add("app.example.com", "AAAA", "2001:db8::99", "user");
+    await expect(preflightDnssrv(deps, { client: foreign, plan })).rejects.toThrow(
+      /did not create \(AAAA 2001:db8::99\)/,
+    );
+    expect(foreign.writes).toEqual([]);
   });
 });

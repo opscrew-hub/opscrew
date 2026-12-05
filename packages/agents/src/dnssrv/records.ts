@@ -15,7 +15,9 @@ import { requestApproval } from "../shared/approvals";
 import type { ServerAddress } from "../shared/server-record";
 import {
   DNSSRV_STANDARD_TTL,
+  DnssrvApiError,
   type DnssrvClient,
+  type DnssrvRecord,
   type DnssrvRecordSet,
   type DnssrvRecordType,
   type DnssrvZone,
@@ -78,10 +80,87 @@ export function wantedDnssrvRecords(plan: DeployPlan, address: ServerAddress): D
       ttl: DNSSRV_STANDARD_TTL,
     }),
   );
+  // `www.` is always looked at: without dns.www nothing is wanted there, so OpsCrew's own records
+  // from when it was on are deleted instead of left pointing at an address the app may give up.
+  const www = domain.startsWith("www.") ? [] : [`www.${domain}`];
   return [
     { hostname: domain, records: [...addresses(), ...caa] },
-    ...(plan.dns.www ? [{ hostname: `www.${domain}`, records: addresses() }] : []),
+    ...www.map((hostname) => ({ hostname, records: plan.dns.www ? addresses() : [] })),
   ];
+}
+
+/** The hostnames whose records the app needs, and the types it needs there, without an address. */
+function wantedTypes(plan: DeployPlan): { hostname: string; types: DnssrvRecordType[] }[] {
+  const domain = plan.dns.domain;
+  if (domain === undefined) return [];
+  return [
+    {
+      hostname: domain,
+      types: ["A", "AAAA", ...(caaIssuers(plan).length > 0 ? (["CAA"] as const) : [])],
+    },
+    ...(plan.dns.www
+      ? [{ hostname: `www.${domain}`, types: ["A", "AAAA"] as DnssrvRecordType[] }]
+      : []),
+  ];
+}
+
+/**
+ * A record OpsCrew did not create that stands in the way at `hostname`: of a type the app needs
+ * there, or a CNAME, which can't sit beside any other record.
+ */
+function foreignRecord(
+  there: readonly DnssrvRecord[],
+  types: readonly DnssrvRecordType[],
+): DnssrvRecord | undefined {
+  return there.find(
+    (r) =>
+      r.type === "CNAME" ||
+      ((types as readonly string[]).includes(r.type) && r.managedBy !== "opscrew"),
+  );
+}
+
+/** The stop for a record OpsCrew did not create at a name the app needs. */
+function foreignStop(hostname: string, record: DnssrvRecord, after: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `A record at ${hostname} that OpsCrew did not create (${record.type} ${record.content}) holds the name the app needs, so OpsCrew wrote none of its records. ${after}`,
+    {
+      hint: `Delete that record in the OpsCrew dashboard if ${hostname} should point at this app, then run the command again.`,
+    },
+  );
+}
+
+/**
+ * What can be checked before the server exists, so nothing is created and paid for when the
+ * records can't be written after it (read-only): `dns.edge`, the token, the zone and a record
+ * OpsCrew did not create at a name the app needs. Answers the zone.
+ */
+export async function preflightDnssrv(
+  deps: Pick<PhaseDeps, "reporter">,
+  input: { client: DnssrvClient; plan: DeployPlan },
+): Promise<DnssrvZone | undefined> {
+  const { client, plan } = input;
+  if (plan.dns.domain === undefined) return undefined;
+  refuseEdge(plan);
+  const zone = await findDnssrvZone(client, plan, deps.reporter);
+  const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
+  for (const { hostname, types } of wantedTypes(zoned)) {
+    const foreign = foreignRecord(await client.records(zone.zone, hostname), types);
+    if (foreign !== undefined) throw foreignStop(hostname, foreign, "Nothing was changed.");
+  }
+  return zone;
+}
+
+/** dns.edge in front of OpsCrew Managed DNS isn't supported yet: its records need a CNAME. */
+function refuseEdge(plan: DeployPlan): void {
+  if (plan.dns.edge === undefined) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `dns.edge (${plan.dns.edge}) in front of OpsCrew Managed DNS isn't supported yet: OpsCrew would point ${plan.dns.domain} at the server past the edge. Nothing was changed.`,
+    {
+      hint: "Remove dns.edge from opscrew/plan.yaml to serve the app directly, then run the command again.",
+    },
+  );
 }
 
 /**
@@ -96,20 +175,30 @@ export async function findDnssrvZone(
 ): Promise<DnssrvZone> {
   const domain = plan.dns.domain ?? "";
   const labels = domain.split(".");
+  const explicit = plan.dns.zone;
+  if (explicit !== undefined && domain !== explicit && !domain.endsWith(`.${explicit}`)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `dns.zone (${explicit}) does not contain dns.domain (${domain}), so OpsCrew can't write its records there. Nothing was changed.`,
+      {
+        hint: "Set dns.zone in opscrew/plan.yaml to the apex of the zone that holds the domain, or remove it, then run the command again.",
+      },
+    );
+  }
   const candidates =
-    plan.dns.zone !== undefined
-      ? [plan.dns.zone]
+    explicit !== undefined
+      ? [explicit]
       : labels.slice(0, -1).map((_, i) => labels.slice(i).join("."));
   for (const candidate of candidates) {
     let zone: DnssrvZone;
     try {
       zone = await client.zone(candidate);
     } catch (error) {
-      // Not this zone: the next parent may be. Any other failure stops.
+      // Not this zone (unknown, or outside a token scoped to another): the next parent may be.
       if (
-        plan.dns.zone === undefined &&
-        error instanceof OpsCrewError &&
-        /is not in OpsCrew Managed DNS/.test(error.message)
+        explicit === undefined &&
+        error instanceof DnssrvApiError &&
+        (error.status === 404 || (error.status === 403 && error.apiCode !== "project_read_only"))
       ) {
         continue;
       }
@@ -138,9 +227,21 @@ export async function findDnssrvZone(
   );
 }
 
+/**
+ * A record's content as compared: a CAA value as `<flags> <tag> "<value>"` with the tag and value
+ * in lower case and single spaces, however the API spells it; others trimmed.
+ */
+function comparableContent(type: string, content: string): string {
+  if (type !== "CAA") return content.trim();
+  const match = /^\s*(\d+)\s+([a-z0-9]+)\s+"?([^"]*?)"?\s*$/i.exec(content);
+  if (match === null) return content.trim();
+  const [, flags, tag, value] = match;
+  return `${Number(flags)} ${tag?.toLowerCase()} "${value?.trim().toLowerCase()}"`;
+}
+
 /** A record set's records as the plan compares and shows them: `content ttl`, sorted. */
-function asLines(records: readonly { content: string; ttl: number }[]): string[] {
-  return records.map((r) => `${r.content} ${r.ttl}`).sort();
+function asLines(records: readonly { type: string; content: string; ttl: number }[]): string[] {
+  return records.map((r) => `${comparableContent(r.type, r.content)} ${r.ttl}`).sort();
 }
 
 /**
@@ -157,18 +258,11 @@ export async function planDnssrvRecords(
     a.hostname.localeCompare(b.hostname),
   )) {
     const there = await client.records(input.zone, hostname);
+    const needed = TYPES.filter((type) => records.some((r) => r.type === type));
+    const foreign = needed.length === 0 ? undefined : foreignRecord(there, needed);
+    if (foreign !== undefined) throw foreignStop(hostname, foreign, "Nothing was changed.");
     for (const type of TYPES) {
       const want = records.filter((r) => r.type === type);
-      const foreign = there.find((r) => r.type === type && r.managedBy !== "opscrew");
-      if (foreign !== undefined && want.length > 0) {
-        throw new OpsCrewError(
-          "PHASE_PRECONDITION",
-          `A record at ${hostname} that OpsCrew did not create (${type} ${foreign.content}) holds the name the app needs, so OpsCrew wrote none of its records. Nothing was changed.`,
-          {
-            hint: `Delete that record in the OpsCrew dashboard if ${hostname} should point at this app, then run the command again.`,
-          },
-        );
-      }
       const current = asLines(there.filter((r) => r.type === type && r.managedBy === "opscrew"));
       const wanted = asLines(want);
       if (canonicalJson(current) === canonicalJson(wanted)) continue;
@@ -198,6 +292,31 @@ function describe(plan: DnssrvRecordsPlan): string {
 }
 
 /**
+ * The app's records plan for the server's `address`, read-only: its zone found, the wanted records
+ * computed and compared. Used to show the plan (with its hash) and to tell its hash apart from the
+ * infrastructure plan's among `--approve` hashes.
+ */
+export async function dnssrvRecordsPlan(
+  client: DnssrvClient,
+  plan: DeployPlan,
+  address: ServerAddress,
+  reporter?: Pick<PhaseDeps["reporter"], "warn">,
+): Promise<{
+  request: { app: string; zone: string; wanted: DnssrvHostRecords[] };
+  plan: DnssrvRecordsPlan;
+}> {
+  refuseEdge(plan);
+  const zone = await findDnssrvZone(client, plan, reporter);
+  const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
+  const request = {
+    app: plan.app.name,
+    zone: zone.zone,
+    wanted: wantedDnssrvRecords(zoned, address),
+  };
+  return { request, plan: await planDnssrvRecords(client, request) };
+}
+
+/**
  * Writes the app's records in OpsCrew Managed DNS through a records plan approved by its hash:
  * nothing to change asks nothing; a plan-only run shows the plan and its hash; after the approval
  * the records are planned again and written only when the hash is the same.
@@ -211,27 +330,22 @@ export async function syncDnssrvRecords(
     planOnly: boolean;
     command: string;
     phase: PhaseName;
+    /**
+     * What a refusal or a failure says is unchanged; after the infrastructure apply, the server is
+     * set up and only its records are not written.
+     */
+    unchanged?: string;
   },
 ): Promise<DnssrvRecordsOutcome> {
   const { client, plan, command } = input;
+  const unchanged = input.unchanged ?? "Nothing in OpsCrew Managed DNS was changed.";
   if (plan.dns.domain === undefined) return { applied: false };
-  if (plan.dns.edge !== undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      `dns.edge (${plan.dns.edge}) in front of OpsCrew Managed DNS isn't supported yet: OpsCrew would point ${plan.dns.domain} at the server past the edge. Nothing was changed.`,
-      {
-        hint: "Remove dns.edge from opscrew/plan.yaml to serve the app directly, then run the command again.",
-      },
-    );
-  }
-  const zone = await findDnssrvZone(client, plan, deps.reporter);
-  const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
-  const request = {
-    app: plan.app.name,
-    zone: zone.zone,
-    wanted: wantedDnssrvRecords(zoned, input.address),
-  };
-  const planned = await planDnssrvRecords(client, request);
+  const { request, plan: planned } = await dnssrvRecordsPlan(
+    client,
+    plan,
+    input.address,
+    deps.reporter,
+  );
   if (planned.changes.length === 0) {
     deps.reporter.success(
       `The OpsCrew Managed DNS records of ${plan.app.name} are already in place; nothing changes.`,
@@ -253,7 +367,7 @@ export async function syncDnssrvRecords(
     hash: planned.planHash,
     refused: {
       plan: "OpsCrew Managed DNS records plan",
-      unchanged: "Nothing in OpsCrew Managed DNS was changed.",
+      unchanged,
       again: command,
     },
   });
@@ -262,7 +376,7 @@ export async function syncDnssrvRecords(
   if (again.planHash !== planned.planHash) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",
-      `The records in OpsCrew Managed DNS changed since the records plan of ${plan.app.name} was shown, so OpsCrew wrote none of them. Nothing in OpsCrew Managed DNS was changed.`,
+      `The records in OpsCrew Managed DNS changed since the records plan of ${plan.app.name} was shown, so OpsCrew wrote none of them. ${unchanged}`,
       { hint: `Run \`${command}\` again to see what is there now.` },
     );
   }
@@ -274,12 +388,12 @@ export async function syncDnssrvRecords(
     if (puts.length > 0) {
       const wanted = request.wanted.find((w) => w.hostname === hostname)?.records ?? [];
       await client.replace(
-        zone.zone,
+        planned.zone,
         hostname,
         wanted.filter((r) => puts.includes(r.type)),
       );
     }
-    if (deletes.length > 0) await client.remove(zone.zone, hostname, deletes);
+    if (deletes.length > 0) await client.remove(planned.zone, hostname, deletes);
     written.push(...here.map((c) => `${c.type} ${hostname}`));
   }
   await deps.audit.append({
@@ -289,7 +403,7 @@ export async function syncDnssrvRecords(
     phase: input.phase,
     target: planned.planHash,
     decision: "approved",
-    detail: `zone ${zone.zone}: ${written.join(", ")}`,
+    detail: `zone ${planned.zone}: ${written.join(", ")}`,
   });
   deps.reporter.success(
     `Wrote the OpsCrew Managed DNS records of ${plan.app.name}: ${listText(written)}.`,

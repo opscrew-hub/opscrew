@@ -7,8 +7,9 @@ Let's Encrypt.
 
 > **Note:** This is being built in steps. Today `opscrew provision` writes your domain's records
 > and `opscrew verify` and `opscrew drift` check them. Moving a deployment with `opscrew retarget`
-> (with a short TTL during the move), wildcard certificates for preview environments, and an edge
-> proxy in front (`dns.edge`) follow.
+> (with a short TTL during the move), removing the records with `opscrew destroy`, wildcard
+> certificates for preview environments, and an edge proxy in front (`dns.edge`) follow; until
+> then, `opscrew destroy` leaves the records in place for you to delete in the dashboard.
 
 ## Prerequisites
 
@@ -35,7 +36,8 @@ dns:
   www: false
 ```
 
-OpsCrew Managed DNS works for a cloud server OpsCrew creates, your own server and your Portainer.
+OpsCrew Managed DNS works for a cloud server OpsCrew creates and for your own server. An app in
+your Portainer isn't supported yet: `opscrew provision` stops before anything changes.
 
 ## What `opscrew provision` does
 
@@ -44,14 +46,21 @@ of its own and asks you to approve it by its hash, as for every change OpsCrew m
 
 - an `A` record for the domain (and `AAAA` when the server has IPv6), with a TTL of 300 seconds;
 - the same at `www.<domain>` with `dns.www: true`;
-- `CAA` records naming the certificate authorities Caddy uses (none on the zone's apex, where CAA
-  would bind every name in the zone).
+- `CAA` records naming the certificate authorities Caddy uses, Let's Encrypt and Sectigo (ZeroSSL,
+  Caddy's fallback), none on the zone's apex, where CAA would bind every name in the zone;
+- with `dns.www` turned off, OpsCrew's own records at `www.<domain>` are deleted.
 
-OpsCrew changes only the records it created. If a record someone else created holds a name the app
-needs, provision stops before asking anything and says which record it is. After your approval,
-OpsCrew reads the records again and writes nothing if they changed in the meantime. In a script,
-`opscrew provision --plan-only` shows the infrastructure plan; the records plan and its hash
-follow the apply.
+OpsCrew changes only the records it created, and leaves other types (TXT, MX) alone. Before anything
+is created, provision checks the token, the zone, `dns.edge` and the names the app needs: if a
+record someone else created holds one (or a CNAME sits there), it stops and says which record it
+is. After your approval, OpsCrew reads the records again and writes nothing if they changed in the
+meantime.
+
+In a script, approve both plans by their hashes. For a new server, `opscrew provision --plan-only`
+shows the infrastructure plan's hash, and the records plan follows its apply (`--approve <infra>`;
+the next run shows the records hash). Once the server exists, `--plan-only` shows both hashes:
+`opscrew provision --approve <infra> --approve <records>`. A records hash is never taken for the
+infrastructure plan's.
 
 ## Errors and what they mean
 

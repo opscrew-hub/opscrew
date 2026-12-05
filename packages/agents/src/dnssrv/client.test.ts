@@ -180,3 +180,47 @@ describe("the OpsCrew Managed DNS client (#187)", () => {
     await expect(api.records("example.com")).rejects.toMatchObject({ code: "PROVIDER_ERROR" });
   });
 });
+
+describe("the OpsCrew Managed DNS client's second round (#187)", () => {
+  it("never sends the token to an address that isn't HTTPS, or carries a login, query or fragment", async () => {
+    for (const url of [
+      "http://dns.example.com/m/dnssrv",
+      "https://user:pass@dns.example.com/m/dnssrv",
+      "https://dns.example.com/m/dnssrv?x=1",
+      "https://dns.example.com/m/dnssrv#top",
+      "not a url",
+    ]) {
+      const { api, calls } = client(
+        { status: 200, body: {} },
+        { OPSCREW_DNSSRV_TOKEN: TOKEN, OPSCREW_DNSSRV_URL: url },
+      );
+      await expect(api.zone("example.com"), url).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      expect(calls, url).toEqual([]);
+    }
+    const local = client(
+      { status: 200, body: { zone: "example.com", records: [] } },
+      { OPSCREW_DNSSRV_TOKEN: TOKEN, OPSCREW_DNSSRV_URL: "http://localhost:8787/m/dnssrv" },
+    );
+    await local.api.records("example.com");
+    expect(local.calls[0]?.url).toBe(
+      "http://localhost:8787/m/dnssrv/cli/zones/example.com/records",
+    );
+  });
+
+  it("lists every record type the zone holds", async () => {
+    const txt = { ...RECORD, type: "TXT", content: "v=spf1 -all", managedBy: "user" };
+    const { api } = client({ status: 200, body: { zone: "example.com", records: [RECORD, txt] } });
+    await expect(api.records("example.com")).resolves.toEqual([RECORD, txt]);
+  });
+
+  it("carries the HTTP status and the API's code on a refusal", async () => {
+    const { api } = client({
+      status: 403,
+      body: { error: { code: "project_read_only", message: "read-only" } },
+    });
+    await expect(api.zone("example.com")).rejects.toMatchObject({
+      status: 403,
+      apiCode: "project_read_only",
+    });
+  });
+});

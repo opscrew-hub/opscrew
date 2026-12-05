@@ -3,13 +3,13 @@
  * rules: a replace changes only the OpsCrew-managed records of the types it names and refuses a
  * record OpsCrew did not create (409); a delete removes OpsCrew-managed records only.
  */
-import { OpsCrewError } from "@opscrew/core";
-import type {
-  DnssrvClient,
-  DnssrvRecord,
-  DnssrvRecordSet,
-  DnssrvRecordType,
-  DnssrvZone,
+import {
+  DnssrvApiError,
+  type DnssrvClient,
+  type DnssrvRecord,
+  type DnssrvRecordSet,
+  type DnssrvRecordType,
+  type DnssrvZone,
 } from "./client";
 
 export class FakeDnssrv implements DnssrvClient {
@@ -26,7 +26,7 @@ export class FakeDnssrv implements DnssrvClient {
   }
 
   /** Adds a record as if someone created it, OpsCrew (`managedBy: "opscrew"`) or not. */
-  add(fqdn: string, type: DnssrvRecordType, content: string, managedBy = "opscrew", ttl = 300) {
+  add(fqdn: string, type: string, content: string, managedBy = "opscrew", ttl = 300) {
     const zone = this.zoneOf(fqdn);
     this.stored.push({
       id: `00000000-0000-4000-8000-${String(this.next++).padStart(12, "0")}`,
@@ -42,7 +42,13 @@ export class FakeDnssrv implements DnssrvClient {
   async zone(zone: string): Promise<DnssrvZone> {
     const found = this.zones.get(zone);
     if (found === undefined) {
-      throw new OpsCrewError("PHASE_PRECONDITION", `${zone} is not in OpsCrew Managed DNS.`);
+      throw new DnssrvApiError(
+        "PHASE_PRECONDITION",
+        `${zone} is not in OpsCrew Managed DNS.`,
+        404,
+        "zone_not_found",
+        { hint: "Add the zone." },
+      );
     }
     return found;
   }
@@ -61,12 +67,16 @@ export class FakeDnssrv implements DnssrvClient {
     const types = [...new Set(records.map((r) => r.type))];
     if (
       this.stored.some(
-        (r) => r.fqdn === hostname && types.includes(r.type) && r.managedBy !== "opscrew",
+        (r) =>
+          r.fqdn === hostname && (types as string[]).includes(r.type) && r.managedBy !== "opscrew",
       )
     ) {
-      throw new OpsCrewError(
+      throw new DnssrvApiError(
         "PHASE_PRECONDITION",
         "A record at that name is one OpsCrew did not create.",
+        409,
+        "record_conflict",
+        { hint: "Delete it." },
       );
     }
     this.drop(hostname, types);

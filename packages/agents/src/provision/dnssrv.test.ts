@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findExecutable } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FakeDnssrv } from "../dnssrv/testing";
 import {
@@ -16,6 +17,7 @@ import {
   testPlan,
 } from "../testing";
 import { noOtherApps } from "../testing/other-apps";
+import { portainerPlan } from "../testing/portainer";
 import { runProvision } from "./run";
 
 const HCLOUD = fakeSecret("hcloud-token");
@@ -88,7 +90,7 @@ describe.skipIf(!findExecutable("git"))("opscrew provision on OpsCrew Managed DN
     let iac = 0;
     const { deps, dns, services } = await setup((kind) => kind !== "iac-apply" || ++iac === 1);
     await expect(runProvision(deps, { services })).rejects.toThrow(
-      /Nothing in OpsCrew Managed DNS was changed/,
+      /The server is set up; only its records in OpsCrew Managed DNS are not written yet/,
     );
     expect(dns.writes).toEqual([]);
   });
@@ -102,3 +104,71 @@ describe.skipIf(!findExecutable("git"))("opscrew provision on OpsCrew Managed DN
     expect(dns.writes).toEqual([]);
   });
 });
+
+describe.skipIf(!findExecutable("git"))(
+  "opscrew provision on OpsCrew Managed DNS, second round (#187)",
+  () => {
+    it("stops before the server is created when its records couldn't be written after it", async () => {
+      const { deps, handler, engine, dns, services } = await setup();
+      dns.add("app.example.com", "A", "198.51.100.7", "user");
+      await expect(runProvision(deps, { services })).rejects.toThrow(/OpsCrew did not create/);
+      expect(handler.requests.map((r) => r.kind)).not.toContain("iac-apply");
+      expect(engine.applied).toEqual([]);
+    });
+
+    it("shows the records hash once the server exists, and takes it alone in --approve", async () => {
+      let approved: string[] = [];
+      const { deps, dns, services, plan } = await setup();
+      await runProvision(deps, { services });
+      // Back on main, as a person would be once the deploy-setup branch is pushed.
+      await deps.runner.run("git", ["-C", deps.paths.root, "checkout", "-q", "main"]);
+      // The records change (www. on); a script approves them by hash, without a person.
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...plan,
+        dns: { ...plan.dns, www: true },
+      });
+      const scripted = await createTestPhaseDeps({
+        root: deps.paths.root,
+        env: deps.env,
+        runner: projectRunner(),
+        approvalHandler: new ScriptedApprovalHandler(
+          (request) => request.kind !== "iac-apply" || approved.includes(request.planHash ?? ""),
+        ),
+      });
+      const planned = await runProvision(scripted, { services, planOnly: true });
+      const shown = /OpsCrew Managed DNS records plan \(hash ([0-9a-f]{64})\)/.exec(
+        scripted.reporter.text(),
+      )?.[1] as string;
+      expect(shown).toMatch(/^[0-9a-f]{64}$/);
+      expect(shown).not.toBe(planned.planHash);
+      dns.writes.length = 0;
+
+      // The records hash alone is never taken for the infrastructure plan's: provision plans the
+      // infrastructure afresh and asks for it, and writes nothing.
+      approved = [shown];
+      await expect(runProvision(scripted, { services, approveHashes: [shown] })).rejects.toThrow(
+        /infrastructure plan was not approved/,
+      );
+      expect(dns.writes).toEqual([]);
+
+      // Both hashes: the infrastructure first, then the records.
+      await scripted.runner.run("git", ["-C", deps.paths.root, "checkout", "-q", "main"]);
+      const infra = (await runProvision(scripted, { services, planOnly: true })).planHash as string;
+      approved = [infra, shown];
+      await runProvision(scripted, { services, approveHashes: [infra, shown] });
+      expect(dns.writes).toEqual(["PUT www.app.example.com A,AAAA"]);
+    });
+
+    it("refuses OpsCrew Managed DNS on a Portainer target before anything changes", async () => {
+      const { deps, services, plan } = await setup();
+      const portainer = portainerPlan({ web: { mode: "caddy" } });
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...portainer,
+        dns: { ...portainer.dns, provider: "dnssrv", domain: plan.dns.domain, proxied: false },
+      });
+      await expect(runProvision(deps, { services })).rejects.toThrow(
+        /doesn't write records for an app in your Portainer yet/,
+      );
+    });
+  },
+);

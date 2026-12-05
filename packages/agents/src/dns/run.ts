@@ -59,6 +59,16 @@ export async function runDns(deps: PhaseDeps, options: DnsOptions = {}): Promise
     });
   }
   const domain = parseHostName(raw, "app.example.com");
+  // `opscrew dns` puts a domain on Cloudflare: it never moves one off OpsCrew Managed DNS (#187).
+  if (plan.dns.provider === "dnssrv") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "opscrew dns puts the app behind a Cloudflare domain, and this app's domain is in OpsCrew Managed DNS (dns.provider: dnssrv), so OpsCrew did not change it. Nothing was changed.",
+      {
+        hint: 'To change the domain in OpsCrew Managed DNS, set dns.domain in opscrew/plan.yaml and run `opscrew provision`. To move it to Cloudflare, set dns.provider to "cloudflare" first.',
+      },
+    );
+  }
 
   // A running deployment served on its address, or on a domain without the proxy: the address
   // may already be known, which the flow says once the proxy goes on.
