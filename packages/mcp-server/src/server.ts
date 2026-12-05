@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { setCurrentOpscrewVersion } from "@opscrew/plan-schema";
 import { type OpscrewMcpDeps, resolveMcpDeps } from "./deps";
 import { CLOUD_IDS } from "./providers";
 import { registerAddonTools } from "./tools/addons";
@@ -26,6 +27,7 @@ import { registerScanTool } from "./tools/scan";
 import { registerSecretsTools } from "./tools/secrets";
 import { registerSnapshotsTool } from "./tools/snapshots";
 import { registerStatusTool } from "./tools/status";
+import { registerValuesTools } from "./tools/values";
 
 /**
  * The order of the tools and the hard rules for the model, also for a client without the
@@ -41,7 +43,7 @@ const INSTRUCTIONS = [
   "- Inputs that are the user's choice (passwordLogins, publicImage, replaceTokens, harden, sshFrom, noHarden, skipOtherAppsCheck, onConflict, allowOldSecrets, digest, version, deep, url): only when the user says so; ask, never guess.",
   "- Never read a key file the user names (an age key, an SSH private key), and never pass a token as a tool input: add-on and bucket keys come only from the MCP server's environment or the user's terminal.",
   "- Only the user approves a change, each plan in its own OpsCrew dialog: never approve or claim approval yourself. The user also confirms the SSH host key of their server or runner machine and the certificate fingerprint of their Portainer in a dialog: never confirm one for them or pass one yourself.",
-  "- Never ask the user to paste tokens, passwords, passphrases, private keys or .env values into the chat. Tokens come only from the environment (the user's Portainer: PORTAINER_API_KEY); a server the user has is reached with a key file or the SSH agent, never a password. Never read Portainer's password file into the chat, nor an age key file.",
+  "- Never ask the user to paste tokens, passwords, passphrases, private keys or .env values into the chat. Tokens come only from the environment (the user's Portainer: PORTAINER_API_KEY); a server the user has is reached with a key file or the SSH agent, never a password. Never read Portainer's password file into the chat, nor an age key file. Use opscrew_values_list/set only for declared plain values (`secret: false`); secrets stay in `npx opscrew values set`.",
   '- The address of a server the user has and of their Portainer stays on their computer: results say "your server" and "your Portainer"; never write the address into a file.',
   "- Never run tofu, terraform, hcloud, doctl, cntb, ssh or curl against Portainer yourself.",
   `- Terminal-only, with no tool on purpose (give the user the command): moving the app elsewhere, \`npx opscrew retarget --to <${[...CLOUD_IDS, "own", "portainer"].join("|")}>\`, or to another Cloudflare account, \`npx opscrew cloudflare move --to <account>\` (during a move, pass on the commands the tools name to continue, switch, finish or abort it); buying a domain, \`npx opscrew domain buy <domain> [--registrar <id>]\` (it shows the price and asks the user to type the domain; scripts need --confirm and --max-price); connecting a domain they own, \`npx opscrew domain connect <domain>\`; applying an advise proposal, \`npx opscrew advise --apply <id>\`; removing the app, \`npx opscrew destroy\` (deleting the app's data needs \`--delete-data\` and the app's name typed by the user; \`--undo-host\` also reverses OpsCrew's changes to a server the user has); copying a database's standby again, \`npx opscrew db replica rebuild\`; rotating a credential, \`npx opscrew rotate <name>\` (the recovery key also by opscrew_secrets_rotate).`,
@@ -57,6 +59,7 @@ const INSTRUCTIONS = [
  * `isError: true` results with a plain-English message and next step.
  */
 export function createOpscrewMcpServer(deps: OpscrewMcpDeps): McpServer {
+  setCurrentOpscrewVersion(deps.version);
   const resolved = resolveMcpDeps(deps);
   const server: McpServer = new McpServer(
     { name: "opscrew", title: "OpsCrew", version: deps.version },
@@ -85,6 +88,7 @@ export function createOpscrewMcpServer(deps: OpscrewMcpDeps): McpServer {
   registerPortainerTools(server, resolved);
   registerAddonTools(server, resolved);
   registerSecretsTools(server, resolved);
+  registerValuesTools(server, resolved);
   registerCredentialsTool(server, resolved);
   registerEnvironmentTools(server, resolved);
   registerAppTools(server, resolved);

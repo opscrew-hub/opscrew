@@ -222,51 +222,24 @@ export function registerAddonTools(
         ...appInput,
         ...environmentInput,
         ...kindInput,
-        mode: z.enum(["hub", "agent"]).optional().describe("Beszel: hub (default) or agent."),
-        access: z
-          .enum(["local", "subdomain"])
-          .optional()
-          .describe("Beszel: local (SSH tunnel, default) or subdomain."),
-        hostname: z
-          .string()
-          .optional()
-          .describe("With subdomain: the dashboard's hostname or label."),
-        allowEmails: z
-          .array(z.string())
-          .optional()
-          .describe("With subdomain: the emails Access lets in."),
-        hubUrl: z.string().optional().describe("Beszel agent: the user's hub address."),
-        hubKey: z.string().optional().describe("Beszel agent: the hub's public key."),
-        metricsUrl: z.string().optional().describe("Grafana Cloud: Prometheus remote_write URL."),
-        metricsUser: z.string().optional().describe("Grafana Cloud: Prometheus user id."),
-        logsUrl: z.string().optional().describe("Grafana Cloud: Loki push URL."),
-        logsUser: z.string().optional().describe("Grafana Cloud: Loki user id."),
-        logSampling: z
-          .number()
-          .int()
-          .optional()
-          .describe("Grafana Cloud: percent of log lines sent (default 100)."),
-        on: z
-          .enum(["app", "server"])
-          .optional()
-          .describe("Monitoring: server (default, its own) or app (needs 4 GB)."),
-        newServer: z
-          .boolean()
-          .optional()
-          .describe("Monitoring: a server for this environment alone."),
-        metricsDays: z
-          .number()
-          .int()
-          .optional()
-          .describe("Monitoring: days figures are kept (default 15)."),
-        logsDays: z
-          .number()
-          .int()
-          .optional()
-          .describe("Monitoring: days logs are kept (default 7)."),
-        adminEmail: z.string().optional().describe("Gitea: initial admin email."),
-        database: z.enum(["sqlite", "postgres"]).optional().describe("Gitea: sqlite or postgres."),
-        webhookPath: z.string().optional().describe("Gitea: app webhook path."),
+        mode: z.enum(["hub", "agent"]).optional().describe("Beszel: hub or agent."),
+        access: z.enum(["local", "subdomain"]).optional().describe("Beszel: local or subdomain."),
+        hostname: z.string().optional().describe("Subdomain hostname/label."),
+        allowEmails: z.array(z.string()).optional().describe("Access allowlist emails."),
+        hubUrl: z.string().optional().describe("Beszel hub URL."),
+        hubKey: z.string().optional().describe("Beszel hub public key."),
+        metricsUrl: z.string().optional().describe("Grafana Prometheus URL."),
+        metricsUser: z.string().optional().describe("Grafana Prometheus user."),
+        logsUrl: z.string().optional().describe("Grafana Loki URL."),
+        logsUser: z.string().optional().describe("Grafana Loki user."),
+        logSampling: z.number().int().optional().describe("Grafana log % (default 100)."),
+        on: z.enum(["app", "server"]).optional().describe("Monitoring: server or app (4 GB+)."),
+        newServer: z.boolean().optional().describe("Monitoring: dedicated server."),
+        metricsDays: z.number().int().optional().describe("Metrics retention days (15)."),
+        logsDays: z.number().int().optional().describe("Logs retention days (7)."),
+        adminEmail: z.string().optional().describe("Gitea admin email."),
+        database: z.enum(["sqlite", "postgres"]).optional().describe("Gitea DB."),
+        webhookPath: z.string().optional().describe("Gitea webhook path."),
         ...skipOtherAppsCheckInput,
       }),
       annotations: IDEMPOTENT_WRITE,

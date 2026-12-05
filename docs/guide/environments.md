@@ -250,13 +250,18 @@ npx opscrew values set --env staging STRIPE_SECRET_KEY            # asks for it,
 npx opscrew values set --env staging TLS_KEY < key.pem            # piped in, line ends and all
 npx opscrew values set --env staging --from-file staging.env      # every value of a dotenv file
 npx opscrew values unset --env staging OLD_API_KEY
-npx opscrew values list --env staging                             # names, secret or not, and where each comes from
+npx opscrew values list --env staging                             # names, secret/plain, source, set status, and plain values
 ```
 
 - **Where a value comes from:** standard input or a file, never the command line. OpsCrew refuses
   `values set NAME=value`, so a value never lands in your shell's history. A piped single line
   loses its trailing line end; a value with line ends, such as a PEM key, is kept exactly. In a
   `--from-file` file, write such a value in double quotes with `\n`, as in provision's values file.
+- **From your AI agent (MCP):** `opscrew_values_list` shows each declared variable's `secret` flag,
+  source, whether a value is recorded on this computer, and the plain value for `secret: false`
+  entries (never secret values). `opscrew_values_set` updates already-declared `secret: false`
+  variables after your approval, and refuses secrets, undeclared names, or secret-shaped values so
+  secrets stay in `npx opscrew values set` in your terminal.
 - **What changes:** only the GitHub secret that carries the environment's values
   (`OPSCREW_<ENV>_APP_ENV`, or the build values for a `NEXT_PUBLIC_`, `VITE_` or `buildArg` value),
   the values OpsCrew keeps on this computer and the recovery copy. No infrastructure, Cloudflare,

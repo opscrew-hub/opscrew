@@ -120,11 +120,15 @@ reference file before giving target-specific or day-2 guidance:
 
 ## Before you start and later
 
-- **Preflight, drift, status, and recovery copy.** On a fresh clone call `opscrew_init_check` first
-  (`npx opscrew init --fix` adds `.opscrew/` to `.gitignore`). Call `opscrew_drift` to check
-  outside changes (never prints values), `opscrew_status` for proxy/certificates/components/recovery
-  state, and `opscrew_secrets_status|restore|rotate|folder` for `opscrew/secrets.sops.json` (never
-  read key files). See `references/day2-and-operations.md` for full details.
+- **Preflight, drift, status, app values, and recovery copy.** On a fresh clone call
+  `opscrew_init_check` first (`npx opscrew init --fix` adds `.opscrew/` to `.gitignore`). Call
+  `opscrew_drift` to check outside changes (never prints values), `opscrew_status` for
+  proxy/certificates/components/recovery state, `opscrew_values_list` to inspect declared variables
+  (set/unset status and plain values only — never secrets), `opscrew_values_set` to update declared
+  non-secret (`secret: false`) flags without re-running full `opscrew provision` (secrets still stay
+  in the user's terminal via `npx opscrew values set <NAME>`), and
+  `opscrew_secrets_status|restore|rotate|folder` for `opscrew/secrets.sops.json` (never read key
+  files). See `references/day2-and-operations.md` for full details.
 - **Rolling back.** To undo a release that deploys fine but is wrong, the user runs
   `npx opscrew rollback` in their terminal, never a tool; follow the `opscrew-troubleshoot` skill's
   "A release that deploys fine but is wrong" first. On a server or this computer, rollback asks how

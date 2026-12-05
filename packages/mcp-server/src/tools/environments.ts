@@ -56,9 +56,8 @@ export function registerEnvironmentTools(
   server.registerTool(
     "opscrew_env_list",
     {
-      title: "List the app's environments",
-      description:
-        "List the app's environments: where each runs, how it gets new versions, where its deploy job runs and whether it is deployed. Writes nothing.",
+      title: "List environments",
+      description: "List environments (target, deploy source, runner, deployed). Read-only.",
       inputSchema: z.object({ ...projectDirInput, ...appInput }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -85,7 +84,7 @@ export function registerEnvironmentTools(
     {
       title: "Add an environment",
       description:
-        "Add an environment beside prod (staging, dev, …) from the user's answers that differ from prod's, and design it with its cost; offer promotion first when a branch is named like it. Next: `npx opscrew provision --env <name>` or opscrew_plan with environment.",
+        "Add an environment (staging, dev, …) from answers differing from prod and design it with cost. Next: `npx opscrew provision --env <name>` or opscrew_plan.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
@@ -93,13 +92,8 @@ export function registerEnvironmentTools(
         answers: z
           .record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
           .optional()
-          .describe(
-            "Answers by question id (provider, region, domain, from, branch, runner, build, …).",
-          ),
-        optionId: z
-          .string()
-          .optional()
-          .describe("The user's design option (default the recommended)."),
+          .describe("Answers by question id."),
+        optionId: z.string().optional().describe("Design option (default recommended)."),
       }),
       annotations: {
         readOnlyHint: false,
@@ -144,29 +138,17 @@ export function registerEnvironmentTools(
   server.registerTool(
     "opscrew_env_set",
     {
-      title: "Change how an environment gets new versions",
-      description:
-        "Change an environment's deploy source (main or another environment, never a cycle), branch, runner and build place. It reaches GitHub with the next provision.",
+      title: "Configure environment deploy",
+      description: "Change an environment's deploy source, branch, runner, or build place.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
         name: NAME_INPUT,
-        from: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("main, or the environment it is promoted from."),
-        branch: z.string().min(1).optional().describe("The branch it follows from main."),
+        from: z.string().min(1).optional().describe("main, or source environment."),
+        branch: z.string().min(1).optional().describe("Branch followed from main."),
         runner: z.enum(["github", "server", "local", "host"]).optional(),
-        runnerHost: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("With runner host: the machine (default the only one)."),
-        build: z
-          .enum(["github", "runner"])
-          .optional()
-          .describe("With runner: where the image is built."),
+        runnerHost: z.string().min(1).optional().describe("Runner machine (with runner host)."),
+        build: z.enum(["github", "runner"]).optional().describe("Where the image builds."),
       }),
       annotations: {
         readOnlyHint: false,
@@ -309,37 +291,26 @@ export function registerEnvironmentTools(
     server,
     "opscrew_promote",
     {
-      title: "Promote an image to an environment",
+      title: "Promote to an environment",
       description:
-        "Deploy to a promoted environment exactly the image or build its source runs; the USER approves it in a dialog. To undo a release, the user runs `npx opscrew rollback` in their terminal instead.",
+        "Deploy a source environment's image/build to a promoted environment after user dialog approval. Rollbacks stay in `npx opscrew rollback`.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
-        to: NAME_INPUT.describe("Target environment, e.g. prod."),
-        digest: z
-          .string()
-          .optional()
-          .describe("Only when the user names it: an image digest (sha256:…)."),
-        version: z
-          .string()
-          .optional()
-          .describe("Only when the user names it: an earlier Worker version or Pages run id."),
+        to: NAME_INPUT.describe("Target environment."),
+        digest: z.string().optional().describe("Image digest (sha256:…), user-named."),
+        version: z.string().optional().describe("Worker version / Pages run id, user-named."),
         allowOldSecrets: z
           .array(z.string().regex(WORKER_SECRET_NAME))
           .min(1)
           .optional()
-          .describe(
-            "Only after a refused rollback, once the user confirmed: the secret names listed.",
-          ),
+          .describe("Confirmed secret names after refused rollback."),
         requireChecks: z
           .array(z.string().min(1))
           .min(1)
           .optional()
-          .describe("GitHub Actions check-run names required on the promoted commit."),
-        overrideCheck: z
-          .boolean()
-          .optional()
-          .describe("Only when the user explicitly asked to bypass failing checks."),
+          .describe("Required GitHub check-run names."),
+        overrideCheck: z.boolean().optional().describe("Bypass failing checks (user-requested)."),
       }),
       annotations: {
         readOnlyHint: false,

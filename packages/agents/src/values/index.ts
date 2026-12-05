@@ -653,31 +653,60 @@ export async function changePlatformAppValues(
   return { plan: nextPlan, planChanged, ...(run !== undefined ? { runUrl: run.url } : {}) };
 }
 
-/** One line of `opscrew values list`: a name, whether it is secret, and where its value comes from. */
+export { type RecordedValues, readAppValues } from "./record";
+
+/** One line of `opscrew values list`: name, secret flag, source, optional set state and plain value. */
 export interface AppValueRow {
   name: string;
   secret: boolean;
   source: "user" | "generated" | "derived";
+  /** True when present in the environment's local value record; false when absent; omitted when unknown. */
+  set?: boolean;
+  /** Recorded value, populated ONLY when `secret` is false and `set` is true. Never populated for secrets. */
+  value?: string;
 }
 
 /**
  * The app's values of `plan` by name: each variable of `app.env`, and each value OpsCrew fills from
- * a running service it doesn't list (`serviceFilledNames`), as derived. Sorted by name; no value.
+ * a running service it doesn't list (`serviceFilledNames`), as derived. Sorted by name. When
+ * `record` is given, reports whether each variable is set in the environment's local record and
+ * includes the recorded value ONLY for non-secret (`secret: false`) variables; secret values are
+ * never returned.
  */
-export function appValueRows(plan: DeployPlan): AppValueRow[] {
-  const rows: AppValueRow[] = plan.app.env.map(({ name, secret, source }) => ({
-    name,
-    secret,
-    source,
-  }));
+export function appValueRows(plan: DeployPlan, record?: RecordedValues): AppValueRow[] {
+  const recordedValue = (name: string): string | undefined => {
+    if (record === undefined) return undefined;
+    if (Object.hasOwn(record.app, name)) return record.app[name];
+    if (Object.hasOwn(record.build, name)) return record.build[name];
+    return undefined;
+  };
+  const enrich = (base: {
+    name: string;
+    secret: boolean;
+    source: "user" | "generated" | "derived";
+  }): AppValueRow => {
+    if (record === undefined || bucketKeyVariable(plan, base.name)) return base;
+    const raw = recordedValue(base.name);
+    const isSet = raw !== undefined;
+    return {
+      ...base,
+      set: isSet,
+      ...(!base.secret && isSet ? { value: raw } : {}),
+    };
+  };
+  const rows: AppValueRow[] = plan.app.env.map(({ name, secret, source }) =>
+    enrich({ name, secret, source }),
+  );
   for (const name of serviceFilledNames(plan)) {
     if (variableOf(plan, name) !== undefined) continue;
     const storage = storageVariableKind(name);
-    rows.push({
-      name,
-      secret: storage === undefined ? !publicSplitSetting(name) : storage === "key",
-      source: "derived",
-    });
+    rows.push(
+      enrich({
+        name,
+        secret: storage === undefined ? !publicSplitSetting(name) : storage === "key",
+        source: "derived",
+      }),
+    );
   }
   return rows.sort((a, b) => a.name.localeCompare(b.name));
 }

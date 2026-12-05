@@ -25,6 +25,18 @@ Portainer add-on, split placement, private networks, teardown, retargeting, or C
   Portainer's API (with `PORTAINER_API_KEY`) in the user's Portainer. On the user's own server it
   reads them only after the SSH host key was confirmed once; otherwise ask the user to run
   `npx opscrew status` in a terminal.
+- **App values (without full re-provisioning).** On an already-provisioned server or site
+  deployment, do **not** re-run full `npx opscrew provision` just to change an environment variable
+  or feature flag:
+  - Call `opscrew_values_list` (or `npx opscrew values list`) to check every declared variable's
+    `secret` flag, `source`, set/unset status (from the computer's local record), and current plain
+    value when `secret: false` (secret values are never returned).
+  - For declared **non-secret (`secret: false`)** variables, call `opscrew_values_set` (with
+    `redeploy: true` when the user wants an immediate deploy) — OpsCrew asks the user in a dialog
+    and updates CI secrets without wiping existing secrets.
+  - For **secret (`secret: true`)** or newly added variables, keep them strictly in the user's
+    terminal: `npx opscrew values set <NAME>` (or `--from-file <file> --redeploy`) and
+    `npx opscrew values unset <NAME>`.
 - **The recovery copy.** `opscrew_secrets_status` shows when the copy was last updated, how many
   keys open it and whether it is behind. On a new computer, `opscrew_secrets_restore` rebuilds
   OpsCrew's files from it with the key file the user names (`keyFile`, a full path; never read it

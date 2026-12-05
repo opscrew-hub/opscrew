@@ -182,6 +182,8 @@ export {
   changeAppValues,
   changePlatformAppValues,
   checkValueChange,
+  type RecordedValues,
+  readAppValues,
   type ValueNames,
 } from "./values";
 export * from "./verify";

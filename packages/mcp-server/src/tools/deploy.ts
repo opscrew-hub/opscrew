@@ -824,32 +824,21 @@ export function registerDeployTools(
         postgresRebuildPlanHash: z
           .string()
           .optional()
-          .describe("PostgreSQL maintenance hash. Pass alone."),
-        planHash: z.string().optional().describe("The plan's hash from opscrew_plan."),
-        cloudflarePlanHash: z.string().optional().describe("The Cloudflare plan's hash."),
-        hostPlanHash: z.string().optional().describe("Own server: the host plan's hash."),
-        stackPlanHash: z.string().optional().describe("Portainer: the stack plan's hash."),
-        storagePlanHash: z.string().optional().describe("The bucket plan's hash."),
-        backupsPlanHash: z.string().optional().describe("The snapshot copies' bucket plan hash."),
-        runnerHostPlanHashes: z
-          .array(z.string())
-          .optional()
-          .describe("Each runner machine's host plan hash."),
-        pagesPlanHash: z.string().optional().describe("GitHub Pages: the Pages plan's hash."),
-        pagesVerificationPlanHash: z
-          .string()
-          .optional()
-          .describe("GitHub Pages: the verification plan's hash."),
-        passwordLogins: PASSWORD_LOGINS_INPUT.describe("The same choice given to opscrew_plan."),
+          .describe("Postgres maintenance hash (alone)."),
+        planHash: z.string().optional().describe("IaC plan hash."),
+        cloudflarePlanHash: z.string().optional().describe("Cloudflare plan hash."),
+        hostPlanHash: z.string().optional().describe("Host plan hash."),
+        stackPlanHash: z.string().optional().describe("Portainer stack hash."),
+        storagePlanHash: z.string().optional().describe("Bucket plan hash."),
+        backupsPlanHash: z.string().optional().describe("Backups bucket hash."),
+        runnerHostPlanHashes: z.array(z.string()).optional().describe("Runner host hashes."),
+        pagesPlanHash: z.string().optional().describe("Pages plan hash."),
+        pagesVerificationPlanHash: z.string().optional().describe("Pages verify hash."),
+        passwordLogins: PASSWORD_LOGINS_INPUT,
         publicImage: PUBLIC_IMAGE_INPUT,
         replaceTokens: REPLACE_TOKENS_INPUT,
         pagesVerification: PAGES_VERIFICATION_INPUT,
-        keyOut: z
-          .string()
-          .optional()
-          .describe(
-            "First recovery copy: the new age key's path outside the repo, chosen by the user.",
-          ),
+        keyOut: z.string().optional().describe("Recovery age key output path outside repo."),
         ...skipOtherAppsCheckInput,
       }),
       annotations: {
