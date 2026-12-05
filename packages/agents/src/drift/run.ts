@@ -9,6 +9,7 @@ import {
   readArtifact,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
+import { dnssrvDrift } from "../dnssrv/drift";
 import { commandFlags } from "../environments/choice";
 import { hostingDrift } from "../hosting/drift";
 import { localDrift } from "../localhost/drift";
@@ -203,6 +204,8 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
   drift = [...drift, ...storage.drift];
   pending = [...pending, ...storage.pending];
   notes.push(...storage.notes);
+  // 4b. OpsCrew Managed DNS (#187): the domain's records against the server's recorded address.
+  drift = [...drift, ...(await dnssrvDrift(deps, plan, services.dnssrv, notes))];
 
   // 5. A server the user owns: compare the server with OpsCrew's record and setup (read-only);
   // a server OpsCrew created: the app's components, once it was deployed, and the server's runner

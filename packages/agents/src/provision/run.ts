@@ -71,6 +71,8 @@ import { setupFeeOf } from "../design/cost";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
+import { createDnssrvClient } from "../dnssrv/client";
+import { dnssrvRecordsPlan, preflightDnssrv, syncDnssrvRecords } from "../dnssrv/records";
 import { builderBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
@@ -156,6 +158,7 @@ import {
   generatedValuesFile,
   requireBasicAuthSecret,
 } from "../shared/app-secrets";
+import { PlanRefusedError } from "../shared/approvals";
 import {
   deployPauseOf,
   pinnedText,
@@ -693,6 +696,16 @@ async function provisionFlow(
   }
   await requireDockerfile(deps, git, plan);
   if (plan.target.provider === "portainer") {
+    if (plan.dns.provider === "dnssrv") {
+      // Its records would need the Portainer host's public address, which OpsCrew doesn't record.
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        "OpsCrew Managed DNS (dns.provider: dnssrv) doesn't write records for an app in your Portainer yet, so nothing would point the domain at it. Nothing was changed.",
+        {
+          hint: 'Set dns.provider in opscrew/plan.yaml to "cloudflare" (or "none" and create the records yourself), then run `opscrew provision` again.',
+        },
+      );
+    }
     // The user's Portainer: no server, SSH or deploy key; stacks through Portainer's API.
     const saved = await savedInfrastructureHashes(deps, options, plan, uptimeHashes);
     return provisionPortainer(deps, options, {
@@ -967,10 +980,23 @@ async function provisionFlow(
     await requireNoProxySwitch(deps, rerun);
     edgeNotes.push(switchNote);
   }
+  // OpsCrew Managed DNS (#187): what can stop its records is checked before anything is created
+  // (read-only), and with the server's address known, its records plan is computed, so its hash is
+  // never taken for the infrastructure plan's among `--approve` hashes.
+  const dnssrv =
+    plan.dns.provider === "dnssrv" ? (services.dnssrv ?? createDnssrvClient(deps)) : undefined;
+  let dnssrvHash: string | undefined;
+  if (dnssrv !== undefined) {
+    await preflightDnssrv(deps, { client: dnssrv, plan });
+    const known = (await readServerAddresses(deps.paths)).deployment;
+    if (known !== undefined)
+      dnssrvHash = (await dnssrvRecordsPlan(dnssrv, plan, known)).plan.planHash;
+  }
   // The saved infrastructure plans the `--approve` hashes name (applied instead of planning again).
   const saved = await savedInfrastructureHashes(deps, options, plan, [
     ...cloudflarePlanHashes(shared),
     ...uptimeHashes,
+    ...(dnssrvHash === undefined ? [] : [dnssrvHash]),
   ]);
   const approveHash = saved.apply;
   // `--plan-only` commits nothing.
@@ -1618,6 +1644,24 @@ async function provisionFlow(
     phase,
   };
   if (options.planOnly && approveHash === undefined) {
+    if (dnssrv !== undefined) {
+      const known = (await readServerAddresses(deps.paths)).deployment;
+      if (known !== undefined) {
+        // The server exists: the records plan and its hash, for `--approve` in a script.
+        await syncDnssrvRecords(deps, {
+          client: dnssrv,
+          plan,
+          address: known,
+          planOnly: true,
+          command: rerun,
+          phase,
+        });
+      } else {
+        deps.reporter.info(
+          "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",
+        );
+      }
+    }
     let hostPlanHash: string | undefined;
     /** The app's server the user owns has setup changes to apply first. */
     let appPending = false;
@@ -1832,6 +1876,31 @@ async function provisionFlow(
   }
   // The extra cloud servers' addresses, local only as the app server's.
   await recordExtraServers(deps, plan, applied.outputs);
+  // 6a. OpsCrew Managed DNS (#187): the domain's records, now that the server's address is known,
+  // through a records plan of their own approved by its hash.
+  if (dnssrv !== undefined && address !== undefined) {
+    const notYet =
+      "The server is set up; only its records in OpsCrew Managed DNS are not written yet.";
+    try {
+      await syncDnssrvRecords(deps, {
+        client: dnssrv,
+        plan,
+        address,
+        planOnly: false,
+        command: rerun,
+        phase,
+        unchanged: notYet,
+      });
+    } catch (error) {
+      // After the apply, never "nothing was changed": the server exists.
+      if (!(error instanceof OpsCrewError) || error instanceof PlanRefusedError) throw error;
+      throw new OpsCrewError(
+        error.code,
+        `${error.message.replace(/ Nothing(?: in OpsCrew Managed DNS)? was changed\.$/, "")} ${notYet}`,
+        { hint: error.hint ?? `Run \`${rerun}\` again to write them.` },
+      );
+    }
+  }
   // Without a domain the output is `http://<server IP>`, which is not committed.
   const outputUrl = stringOutput(applied.outputs, "url");
   // An apply whose run stopped before recording it (setting a firewall after it failed, say) is

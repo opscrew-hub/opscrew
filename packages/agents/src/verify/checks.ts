@@ -267,7 +267,10 @@ async function discard(response: Response): Promise<void> {
  */
 export function verifyHosts(plan: DeployPlan): string[] {
   const domain =
-    plan.dns.provider === "cloudflare" || plan.target.provider === "portainer" || homeMode(plan)
+    plan.dns.provider === "cloudflare" ||
+    plan.dns.provider === "dnssrv" ||
+    plan.target.provider === "portainer" ||
+    homeMode(plan)
       ? plan.dns.domain
       : undefined;
   if (!domain) return [];

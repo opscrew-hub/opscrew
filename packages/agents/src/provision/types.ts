@@ -27,6 +27,7 @@ import type {
 import type { EnginePreference } from "@opscrew/iac-engine";
 import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
 import type { TcpConnect } from "@opscrew/secops";
+import type { DnssrvClient } from "../dnssrv/client";
 import type { LocalhostServices } from "../localhost/services";
 import type { CloudRunnerHost } from "../runners/cloud";
 import type { RunnerGitHubApi } from "../runners/github";
@@ -241,6 +242,8 @@ export interface ProvisionServices {
    * `CLOUDFLARE_API_TOKEN`).
    */
   sharedCloudflare?: CloudflareClient;
+  /** OpsCrew Managed DNS (`dns.provider: "dnssrv"`, #187); default: its client over `OPSCREW_DNSSRV_TOKEN`. */
+  dnssrv?: DnssrvClient;
   /** The user's Portainer (`target.provider: portainer`): its client and local randomness (fakes in tests). */
   portainer?: PortainerServices;
   /** Finds an optional tool on `PATH`, such as gixy-ng (default: `findExecutable`). */

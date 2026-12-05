@@ -42,6 +42,7 @@ an app yet.
 - [Your domain on Cloudflare, and several apps in one zone](cloudflare.md)
 - [Bunny.net edge proxy and DNS](bunny.md)
 - [Gcore edge proxy and DNS](gcore.md)
+- [OpsCrew Managed DNS](managed-dns.md)
 - [Fastly edge proxy](fastly.md)
 
 ### The providers, for tools
