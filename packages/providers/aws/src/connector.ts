@@ -177,6 +177,8 @@ function endpointFor(deps: ManagedCloudConnectorDeps, service: string, region: s
   const custom = deps.env.AWS_ENDPOINT_URL?.trim();
   if (custom) return custom.replace(/\/+$/, "");
   if (service === "sts") return `https://sts.${region}.amazonaws.com`;
+  // IAM is global: one endpoint, signed for us-east-1.
+  if (service === "iam") return "https://iam.amazonaws.com";
   // ECR's API host (its signing name stays `ecr`).
   if (service === "ecr") return `https://api.ecr.${region}.amazonaws.com`;
   return `https://${service}.${region}.amazonaws.com`;
@@ -318,6 +320,25 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
 
   return {
     verifyCredentials,
+
+    async githubOidcProviderExists(): Promise<boolean> {
+      let xml: string;
+      try {
+        xml = await callQueryApi({
+          service: "iam",
+          region: "us-east-1",
+          params: { Action: "ListOpenIDConnectProviders", Version: "2010-05-08" },
+        });
+      } catch (error) {
+        throw new AwsProviderError(
+          "PROVIDER_ERROR",
+          `OpsCrew could not read whether your AWS account already has GitHub's OIDC identity provider (${deps.redactor.redact(error instanceof Error ? error.message : String(error))}). Allow iam:ListOpenIDConnectProviders for the credentials OpsCrew uses, then run the command again.`,
+        );
+      }
+      return xmlBlocks(xml, "Arn").some((arn) =>
+        arn.endsWith(":oidc-provider/token.actions.githubusercontent.com"),
+      );
+    },
 
     async readStatus(input): Promise<ManagedCloudStatusSummary> {
       const identity = await verifyCredentials();

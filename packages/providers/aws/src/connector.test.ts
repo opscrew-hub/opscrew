@@ -341,3 +341,68 @@ describe("034 AWS SigV4 connector (T3407)", () => {
     await expect(connector.latestImage?.(input)).rejects.toThrow(/returned HTTP 400/);
   });
 });
+
+describe("034 AWS GitHub OIDC provider read (issue #87)", () => {
+  /** A connector whose IAM answers `answer`, recording each request. */
+  function iam(answer: { status: number; body: string }) {
+    const calls: Array<{ url: string; body: string; authorization: string }> = [];
+    const fetch: FetchLike = async (url, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({
+        url: String(url),
+        body: String(init?.body ?? ""),
+        authorization: headers.authorization ?? "",
+      });
+      return new Response(answer.body, { status: answer.status });
+    };
+    const connector = createAwsConnector({
+      fetch,
+      env: { AWS_ACCESS_KEY_ID: "k", AWS_SECRET_ACCESS_KEY: "s", AWS_REGION: "eu-central-1" },
+      redactor: makeFakeRedactor(),
+      now: () => new Date("2026-12-05T12:00:00.000Z"),
+    });
+    return { connector, calls };
+  }
+
+  const list = (...arns: string[]) =>
+    `<ListOpenIDConnectProvidersResponse><ListOpenIDConnectProvidersResult><OpenIDConnectProviderList>${arns
+      .map((arn) => `<member><Arn>${arn}</Arn></member>`)
+      .join(
+        "",
+      )}</OpenIDConnectProviderList></ListOpenIDConnectProvidersResult></ListOpenIDConnectProvidersResponse>`;
+
+  it("finds GitHub's provider in the account, asking IAM's global endpoint signed for us-east-1", async () => {
+    const { connector, calls } = iam({
+      status: 200,
+      body: list(
+        "arn:aws:iam::123456789012:oidc-provider/accounts.google.com",
+        "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
+      ),
+    });
+    await expect(connector.githubOidcProviderExists?.()).resolves.toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("https://iam.amazonaws.com/");
+    expect(calls[0]?.body).toBe("Action=ListOpenIDConnectProviders&Version=2010-05-08");
+    expect(calls[0]?.authorization).toContain("/us-east-1/iam/aws4_request");
+  });
+
+  it("answers false when the account has no GitHub provider", async () => {
+    for (const body of [
+      list(),
+      list("arn:aws:iam::123456789012:oidc-provider/accounts.google.com"),
+    ]) {
+      const { connector } = iam({ status: 200, body });
+      await expect(connector.githubOidcProviderExists?.()).resolves.toBe(false);
+    }
+  });
+
+  it("never takes a refused read for a missing provider: it names the permission", async () => {
+    const { connector } = iam({
+      status: 403,
+      body: "<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>",
+    });
+    await expect(connector.githubOidcProviderExists?.()).rejects.toThrow(
+      /iam:ListOpenIDConnectProviders/,
+    );
+  });
+});

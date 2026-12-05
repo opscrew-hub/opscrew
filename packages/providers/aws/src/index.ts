@@ -158,6 +158,7 @@ export const AWS_MANAGED_PROVIDER: ManagedCloudProviderDefinition = {
       ...(input.appImage === undefined ? {} : { appImage: input.appImage }),
       ...(input.sshAllowedCidrs === undefined ? {} : { sshAllowedCidrs: input.sshAllowedCidrs }),
       ...(input.webAllowedCidrs === undefined ? {} : { webAllowedCidrs: input.webAllowedCidrs }),
+      ...(input.createOidcProvider === true ? { createOidcProvider: true } : {}),
     });
   },
   renderWorkflow: (input) =>
