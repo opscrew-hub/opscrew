@@ -336,7 +336,7 @@ export function createAwsConnector(deps: ManagedCloudConnectorDeps): ManagedClou
         );
       }
       return xmlBlocks(xml, "Arn").some((arn) =>
-        arn.endsWith(":oidc-provider/token.actions.githubusercontent.com"),
+        arn.trim().endsWith(":oidc-provider/token.actions.githubusercontent.com"),
       );
     },
 

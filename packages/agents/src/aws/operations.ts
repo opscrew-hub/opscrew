@@ -51,6 +51,7 @@ import {
   awsWorkers,
   OIDC_PROVIDER_ADDRESS,
   proxyRanges,
+  stateHasOidcProvider,
   webAllowedCidrs,
 } from "./provision";
 
@@ -644,10 +645,11 @@ export async function runAwsAdvise(
 
 /** The provider's resource block as OpsCrew renders it in `iam-oidc.tf`. */
 const OIDC_PROVIDER_BLOCK =
-  /^resource "aws_iam_openid_connect_provider" "github" \{\n[\s\S]*?\n\}\n/m;
+  /^resource "aws_iam_openid_connect_provider" "github" \{\r?\n[\s\S]*?\r?\n\}\r?\n/m;
 
 /** The deploy role's dependency on the provider, which a removed provider can't keep. */
-const OIDC_PROVIDER_DEPENDENCY = "\n\n  depends_on = [aws_iam_openid_connect_provider.github]";
+const OIDC_PROVIDER_DEPENDENCY =
+  /\r?\n\r?\n {2}depends_on = \[aws_iam_openid_connect_provider\.github\]/;
 
 /** Takes the provider out of the state without deleting it. */
 const OIDC_PROVIDER_REMOVED = `removed {
@@ -668,7 +670,8 @@ const OIDC_PROVIDER_REMOVED = `removed {
  *
  * `iam-oidc.tf` is put back as it was when anything fails or is refused before the apply. Once
  * applied, the file keeps no provider block and the plan no longer records it, so a later provision
- * uses the account's provider.
+ * uses the account's provider. When the state no longer holds the provider there is nothing to
+ * forget: the plan's record and the file's block go, with no plan and no approval.
  */
 async function keepOidcProvider(
   deps: PhaseDeps,
@@ -677,7 +680,28 @@ async function keepOidcProvider(
   const { plan, target, infraDir, engine } = input;
   const file = path.join(infraDir, "iam-oidc.tf");
   const original = await readTextIfExists(file);
-  if (original === undefined || !OIDC_PROVIDER_BLOCK.test(original)) {
+  const hasBlock = original !== undefined && OIDC_PROVIDER_BLOCK.test(original);
+  const kept =
+    original === undefined
+      ? undefined
+      : original.replace(OIDC_PROVIDER_BLOCK, "").replace(OIDC_PROVIDER_DEPENDENCY, "");
+  const forgetRecord = async () => {
+    const { createOidcProvider: _created, ...rest } = target;
+    await writePlanIfChanged(deps, { ...plan, target: rest });
+  };
+
+  if (!(await stateHasOidcProvider(engine, infraDir, deps.env))) {
+    // Nothing to forget: the destroy can't touch a provider the state doesn't hold.
+    if (hasBlock && kept !== undefined) await writeFile(file, kept, "utf8");
+    await forgetRecord();
+    return;
+  }
+  if (
+    original === undefined ||
+    kept === undefined ||
+    !hasBlock ||
+    kept.includes(OIDC_PROVIDER_ADDRESS)
+  ) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `${plan.infra.dir}/iam-oidc.tf no longer holds the GitHub OIDC provider as OpsCrew wrote it, so OpsCrew can't keep the provider in your AWS account while it destroys the app. Nothing was changed.`,
@@ -686,18 +710,23 @@ async function keepOidcProvider(
       },
     );
   }
-  const kept = original.replace(OIDC_PROVIDER_BLOCK, "").replace(OIDC_PROVIDER_DEPENDENCY, "");
   const detach = `${kept.trimEnd()}\n\n${OIDC_PROVIDER_REMOVED}`;
   const planFile = path.join(deps.paths.stateDir, `aws-keep-oidc-${deps.paths.environment}.tfplan`);
   let applied = false;
   await writeFile(file, detach, "utf8");
   try {
     const summary = await engine.plan(infraDir, planFile, { env: deps.env });
-    const others = otherChanges(summary.planJson);
-    if (others.length > 0) {
+    const read = forgetPlanChanges(summary);
+    if (read === "unreadable" || !read.forgets || read.others.length > 0) {
+      const what =
+        read === "unreadable"
+          ? "OpsCrew could not read what the plan that keeps the GitHub OIDC provider in your AWS account changes"
+          : read.others.length > 0
+            ? `The plan that keeps the GitHub OIDC provider in your AWS account would also change ${read.others.join(", ")}`
+            : "The plan that keeps the GitHub OIDC provider in your AWS account does not take it out of the app's state";
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `The plan that keeps the GitHub OIDC provider in your AWS account would also change ${others.join(", ")}, so OpsCrew did not run it. Nothing was changed.`,
+        `${what}, so OpsCrew did not run it and did not destroy anything. Nothing was changed.`,
         {
           hint: "Run `opscrew provision` so the infrastructure matches its files, then run `opscrew destroy` again.",
         },
@@ -736,25 +765,39 @@ async function keepOidcProvider(
   } finally {
     await writeFile(file, applied ? kept : original, "utf8");
   }
-  const { createOidcProvider: _created, ...rest } = target;
-  await writePlanIfChanged(deps, { ...plan, target: rest });
+  await forgetRecord();
   deps.reporter.info(
     "The GitHub OIDC provider stays in your AWS account: other apps and environments there may sign in through it. Delete it in the IAM console when nothing uses it.",
   );
 }
 
-/** The plan's changes other than forgetting the GitHub OIDC provider, by address. */
-function otherChanges(planJson: unknown): string[] {
-  const changes = (planJson as { resource_changes?: unknown } | undefined)?.resource_changes;
-  if (!Array.isArray(changes)) return [];
-  return changes.flatMap((entry) => {
+/**
+ * What the forget plan does, read from its plan JSON's raw actions: whether it forgets the GitHub
+ * OIDC provider, and every other change by address. `unreadable` when the plan has changes but no
+ * readable `resource_changes`, so an unexpected change is never let through.
+ */
+function forgetPlanChanges(
+  summary: Pick<PlanSummary, "planJson" | "changes">,
+): { forgets: boolean; others: string[] } | "unreadable" {
+  const changes = (summary.planJson as { resource_changes?: unknown } | undefined)
+    ?.resource_changes;
+  if (!Array.isArray(changes)) {
+    return summary.changes.length > 0 ? "unreadable" : { forgets: false, others: [] };
+  }
+  let forgets = false;
+  const others: string[] = [];
+  for (const entry of changes) {
     const change = entry as { address?: unknown; change?: { actions?: unknown } };
-    const actions = Array.isArray(change.change?.actions) ? change.change.actions : [];
+    const actions = Array.isArray(change.change?.actions) ? change.change.actions : undefined;
     const address = typeof change.address === "string" ? change.address : "a resource";
-    const quiet = actions.every((action) => action === "no-op" || action === "read");
-    const forget = address === OIDC_PROVIDER_ADDRESS && actions.join(",") === "forget";
-    return quiet || forget ? [] : [address];
-  });
+    if (actions === undefined) return "unreadable";
+    if (address === OIDC_PROVIDER_ADDRESS && actions.join(",") === "forget") {
+      forgets = true;
+    } else if (!actions.every((action) => action === "no-op" || action === "read")) {
+      others.push(address);
+    }
+  }
+  return { forgets, others };
 }
 
 /**
@@ -781,7 +824,10 @@ export async function runAwsDestroy(
   await mkdir(path.dirname(planFile), { recursive: true });
 
   await options.engine.init(infraDir, { env: deps.env });
-  if (target.createOidcProvider === true) {
+  if (
+    target.createOidcProvider === true ||
+    (await stateHasOidcProvider(options.engine, infraDir, deps.env))
+  ) {
     await keepOidcProvider(deps, { plan, target, infraDir, engine: options.engine });
   }
   const planSummary = await options.engine.plan(infraDir, planFile, {

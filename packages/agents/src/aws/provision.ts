@@ -258,6 +258,23 @@ export function webAllowedCidrs(
 export const OIDC_PROVIDER_ADDRESS = "aws_iam_openid_connect_provider.github";
 
 /**
+ * Whether the app's OpenTofu state (the local `terraform.tfstate` in `infraDir`) holds the GitHub
+ * OIDC provider: this app's infrastructure created it, whatever the plan records (#87).
+ */
+export async function stateHasOidcProvider(
+  engine: Pick<IacEngine, "stateResources">,
+  infraDir: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<boolean> {
+  const state = path.join(infraDir, "terraform.tfstate");
+  const exists = await readFile(state, "utf8").then(
+    () => true,
+    () => false,
+  );
+  return exists && (await engine.stateResources(state, { env })).includes(OIDC_PROVIDER_ADDRESS);
+}
+
+/**
  * Whether this app's infrastructure creates the account's GitHub Actions OIDC identity provider
  * (#87): yes once recorded, or when the app's state already holds it (an apply whose record was
  * lost); otherwise only when the account has none, which the connector reads. A refused read
@@ -276,16 +293,7 @@ async function oidcProviderChoice(
   const { target, connector, engine, infraDir } = input;
   if (target.compute === "ec2-compose") return false;
   if (target.createOidcProvider === true) return true;
-  const state = path.join(infraDir, "terraform.tfstate");
-  if (
-    (await readFile(state, "utf8").then(
-      () => true,
-      () => false,
-    )) &&
-    (await engine.stateResources(state, { env: deps.env })).includes(OIDC_PROVIDER_ADDRESS)
-  ) {
-    return true;
-  }
+  if (await stateHasOidcProvider(engine, infraDir, deps.env)) return true;
   if (connector.githubOidcProviderExists === undefined) return false;
   if (await connector.githubOidcProviderExists()) return false;
   deps.reporter.info(

@@ -406,3 +406,19 @@ describe("034 AWS GitHub OIDC provider read (issue #87)", () => {
     );
   });
 });
+
+describe("034 AWS GitHub OIDC provider read, ARN whitespace (issue #87)", () => {
+  it("finds the provider when IAM pads the ARN with whitespace", async () => {
+    const fetch: FetchLike = async () =>
+      new Response(
+        "<ListOpenIDConnectProvidersResponse><ListOpenIDConnectProvidersResult><OpenIDConnectProviderList><member><Arn>\n  arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com\n</Arn></member></OpenIDConnectProviderList></ListOpenIDConnectProvidersResult></ListOpenIDConnectProvidersResponse>",
+        { status: 200 },
+      );
+    const connector = createAwsConnector({
+      fetch,
+      env: { AWS_ACCESS_KEY_ID: "k", AWS_SECRET_ACCESS_KEY: "s" },
+      redactor: makeFakeRedactor(),
+    });
+    await expect(connector.githubOidcProviderExists?.()).resolves.toBe(true);
+  });
+});

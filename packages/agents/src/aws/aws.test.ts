@@ -2794,19 +2794,31 @@ describe("opscrew destroy keeps the account's GitHub OIDC provider OpsCrew creat
     });
     const plan = await readArtifact("plan", deps.paths.files.plan);
     const oidcFile = path.join(root, plan.infra.dir, "iam-oidc.tf");
+    // The app's local OpenTofu state, which the engine below reads.
+    await writeFile(path.join(root, plan.infra.dir, "terraform.tfstate"), "{}", "utf8");
     return { deps, plan, oidcFile, before: await readFile(oidcFile, "utf8") };
   }
 
-  /** An engine whose ordinary plan forgets `forgets` (and changes `others`), its destroy as usual. */
+  /**
+   * An engine whose state holds the provider (unless `inState` is false) and whose ordinary plan
+   * forgets `forgets` and changes `others` (or answers `planJson`); its destroy as usual.
+   */
   function forgetting(
     forgets = "aws_iam_openid_connect_provider.github",
     others: { address: string; actions: string[] }[] = [],
+    options: { inState?: boolean; planJson?: unknown } = {},
   ) {
     const engine = fakeEngine();
+    engine.stateResources = vi.fn(async () =>
+      options.inState === false ? ["aws_vpc.main"] : ["aws_iam_openid_connect_provider.github"],
+    );
     const plan = engine.plan;
     engine.plan = vi.fn(async (...args: Parameters<IacEngine["plan"]>) => {
       const summary = await plan(...args);
       if (args[2]?.destroy === true) return summary;
+      if ("planJson" in options) {
+        return { ...summary, planHash: "c".repeat(64), planJson: options.planJson };
+      }
       return {
         ...summary,
         planHash: "c".repeat(64),
@@ -2919,5 +2931,85 @@ describe("opscrew destroy keeps the account's GitHub OIDC provider OpsCrew creat
     });
     expect(result.destroyed).toBe(true);
     expect(engine.plan).toHaveBeenCalledTimes(1);
+  });
+
+  /** The recorded plan's AWS target. */
+  const awsTarget = async (deps: PhaseDeps) => {
+    const target = (await readArtifact("plan", deps.paths.files.plan)).target;
+    if (target.provider !== "aws") throw new Error("not an AWS plan");
+    return target;
+  };
+
+  it("keeps it when only the state says this app created it (the plan's record was lost)", async () => {
+    const { deps, plan } = await created();
+    const target = await awsTarget(deps);
+    const { createOidcProvider: _lost, ...unrecorded } = target;
+    const lost: DeployPlan = { ...plan, target: unrecorded };
+    await writeArtifact("plan", deps.paths.files.plan, lost);
+    const engine = forgetting();
+    const request = vi.spyOn(deps.approvals, "request");
+
+    await runAwsDestroy(deps, { plan: lost, engine, allowWorkspaceFallback: true });
+
+    expect(request.mock.calls[0]?.[0].title).toContain(
+      "Keep the GitHub OIDC provider in your AWS account",
+    );
+    expect(engine.applyCalls).toBe(2);
+  });
+
+  it("asks nothing when the state no longer holds it: drops the record and destroys the rest", async () => {
+    const { deps, plan, oidcFile } = await created();
+    const engine = forgetting(undefined, [], { inState: false });
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const result = await runAwsDestroy(deps, { plan, engine, allowWorkspaceFallback: true });
+
+    expect(result.destroyed).toBe(true);
+    // Only the destroy plan, and only its approval.
+    expect(engine.plan).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[0].title).toContain("Destroy AWS deployment");
+    expect((await awsTarget(deps)).createOidcProvider).toBeUndefined();
+    expect(await readFile(oidcFile, "utf8")).not.toContain(
+      'resource "aws_iam_openid_connect_provider"',
+    );
+  });
+
+  it("refuses a forget plan it can't read, or one that doesn't forget the provider", async () => {
+    for (const engine of [
+      // Changes, but no resource_changes to check them against.
+      forgetting(undefined, [], { planJson: {} }),
+      // Readable, but the provider isn't forgotten while the state holds it.
+      forgetting(undefined, [], { planJson: { resource_changes: [] } }),
+    ]) {
+      const { deps, plan, oidcFile, before } = await created();
+      await expect(
+        runAwsDestroy(deps, { plan, engine, allowWorkspaceFallback: true }),
+      ).rejects.toThrow(/did not run it and did not destroy anything/);
+      expect(engine.applyCalls).toBe(0);
+      await expect(readFile(oidcFile, "utf8")).resolves.toBe(before);
+    }
+  });
+
+  it("reads an iam-oidc.tf with Windows line endings, and drops the role's dependency too", async () => {
+    const { deps, plan, oidcFile, before } = await created();
+    await writeFile(oidcFile, before.replace(/\n/g, "\r\n"), "utf8");
+    const engine = forgetting();
+    const seen: string[] = [];
+    engine.plan = vi.fn(
+      (
+        (inner) =>
+        async (...args: Parameters<IacEngine["plan"]>) => {
+          seen.push(await readFile(oidcFile, "utf8"));
+          return inner(...args);
+        }
+      )(engine.plan),
+    );
+
+    await runAwsDestroy(deps, { plan, engine, allowWorkspaceFallback: true });
+
+    expect(seen[0]).toContain("removed {");
+    expect(seen[0]).not.toContain('resource "aws_iam_openid_connect_provider"');
+    expect(seen[0]).not.toContain("depends_on = [aws_iam_openid_connect_provider.github]");
   });
 });
