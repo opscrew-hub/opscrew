@@ -71,6 +71,8 @@ import { setupFeeOf } from "../design/cost";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
+import { createDnssrvClient } from "../dnssrv/client";
+import { syncDnssrvRecords } from "../dnssrv/records";
 import { builderBranch, workflowBranch } from "../environments/branches";
 import { commandFlags } from "../environments/choice";
 import { requireOwnHostnames } from "../environments/hostnames";
@@ -1618,6 +1620,11 @@ async function provisionFlow(
     phase,
   };
   if (options.planOnly && approveHash === undefined) {
+    if (plan.dns.provider === "dnssrv") {
+      deps.reporter.info(
+        "The domain's records in OpsCrew Managed DNS follow once this infrastructure plan is applied, because they point at the server's address: `opscrew provision` then shows their plan and asks for its approval separately.",
+      );
+    }
     let hostPlanHash: string | undefined;
     /** The app's server the user owns has setup changes to apply first. */
     let appPending = false;
@@ -1832,6 +1839,18 @@ async function provisionFlow(
   }
   // The extra cloud servers' addresses, local only as the app server's.
   await recordExtraServers(deps, plan, applied.outputs);
+  // 6a. OpsCrew Managed DNS (#187): the domain's records, now that the server's address is known,
+  // through a records plan of their own approved by its hash.
+  if (plan.dns.provider === "dnssrv" && address !== undefined) {
+    await syncDnssrvRecords(deps, {
+      client: services.dnssrv ?? createDnssrvClient(deps),
+      plan,
+      address,
+      planOnly: false,
+      command: rerun,
+      phase,
+    });
+  }
   // Without a domain the output is `http://<server IP>`, which is not committed.
   const outputUrl = stringOutput(applied.outputs, "url");
   // An apply whose run stopped before recording it (setting a firewall after it failed, say) is
