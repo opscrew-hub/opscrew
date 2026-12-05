@@ -4,6 +4,56 @@ What changed in each release of OpsCrew: the `opscrew` CLI on npm and the Claude
 installs the same version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Until 1.0, a release can change the files OpsCrew writes and the commands' flags.
 
+## [0.2.14] - 2026-12-05
+
+This release adds five new cloud server providers, Azure DevOps and Bitbucket support, the Google Antigravity plugin with user-reviewed bug reporting across every plugin, generated workflow security markers with `opscrew workflows check`, environment password protection, Tailscale/Headscale private mesh networking, database read replicas and standby failover, managed load balancers, canary rollouts, crash-loop auto-rollback foundations, and bounded standing approval for day-to-day game server actions.
+
+Generated deploy workflows now carry an OpsCrew revision marker and record release metadata for crash-loop rollback; run `npx opscrew provision` for each environment and merge its pull request to update existing workflows.
+
+### Added
+
+- **Five new cloud server providers:** [IONOS Cloud](docs/guide/ionos.md), [UpCloud](docs/guide/upcloud.md), [Vultr](docs/guide/vultr.md), [Akamai Cloud (Linode)](docs/guide/linode.md), and [Scaleway](docs/guide/scaleway.md), each built on OpsCrew's self-contained provider package contract with pricing, snapshots, and firewall support.
+- **Azure DevOps and Bitbucket Cloud git platforms.** Detect remotes, render `azure-pipelines.yml` and `bitbucket-pipelines.yml`, manage pipeline variables/secrets, and verify environment locks alongside GitHub, GitLab, Forgejo, and Gitea. See [Azure DevOps](docs/guide/azure-devops.md) and [Bitbucket](docs/guide/bitbucket.md).
+- **Google Antigravity plugin and user-reviewed bug reporting across every plugin.** Install OpsCrew's skills and MCP server in Google Antigravity alongside Claude Code and Codex, and prepare redacted, approval-gated GitHub bug reports from any supported plugin with remembered GitHub CLI account selection. See [Google Antigravity plugin](docs/guide/antigravity-plugin.md) and [Bug reports](docs/guide/bug-reports.md).
+- **Gemini and OpenAI-compatible AI runtimes, plus keyless OIDC model sign-in in GitHub Actions.** Run OpsCrew's AI steps against Gemini API / Vertex AI or any OpenAI-compatible endpoint (marking local spend accurately), and authenticate GitHub Actions runs to Claude, OpenAI, or Gemini on Vertex AI without long-lived model API keys via OIDC federation. See [AI models](docs/guide/ai-models.md) and [Actions runs](docs/guide/actions-runs.md).
+- **Generated workflow security updates and `npx opscrew workflows check`.** Every generated workflow now carries an OpsCrew template/revision marker and digest; `opscrew provision` preserves hand-edited files unless you explicitly confirm their path (`--yes` never overwrites them), `opscrew verify` and `opscrew drift` check running workflows against their markers (flagging open deploy-setup PRs as pending rather than failing), and the offline `npx opscrew workflows check` command flags known affected revisions. See [Workflow updates](docs/guide/workflow-updates.md).
+- **Environment password protection.** Protect staging, preview, or private environments with HTTP Basic Auth (across Caddy, nginx, OpenLiteSpeed, and Portainer, with health-route exemption and hashed `OPSCREW_BASIC_AUTH` credentials) or Cloudflare Access (one-time PIN email allowlists across servers, Workers, and previews) via `opscrew env set --basic-auth` / `--access-email`. See [Reverse proxy](docs/guide/reverse-proxy.md) and [Previews](docs/guide/previews.md).
+- **Tailscale and Headscale private mesh networking.** Join servers over Tailscale or a self-hosted Headscale control server as an alternative to raw WireGuard. See [Private network](docs/guide/private-network.md).
+- **Database read replicas and standby failover.** Provision PostgreSQL read replicas and standbys on separate servers, inspect replication lag in `opscrew status` and `opscrew advise`, promote a standby with `npx opscrew db promote` (and `opscrew_db_promote`), and rebuild replicas with `npx opscrew db replica rebuild`. See [Databases](docs/guide/databases.md).
+- **Scaling Phase 2: managed load balancers, canary rollouts, ECS autoscaling, and crash-loop auto-rollback foundations.**
+  - Managed cloud load balancers on Hetzner Cloud and DigitalOcean with Cloudflare Origin CA TLS, two-run zero-downtime cutover (`prepare` -> `active`), and DigitalOcean Cloudflare-only LB firewalling.
+  - Percentage-based canary rollouts (`opscrew canary start|set|promote|abort`) via `kamal-proxy`.
+  - AWS ECS Application Auto Scaling with monthly cost-cap enforcement and SecOps IAM checks.
+  - Crash-loop auto-rollback controller foundation with deploy `.release` records, deploy pause (`.controllers/paused`, resumed with `npx opscrew rollback --env <env> --resume`), copy-control forced commands, target-to-local audit log sync, and alerts through both scheduled checks and Cloudflare uptime reports.
+  - See [Scaling](docs/guide/scaling.md) and [Rollback](docs/guide/rollback.md).
+- **Bounded standing approval for day-to-day game server actions.** Opt in to an outbound-only game server action agent (`gameServer.agent`) whose allowed actions, writable config keys, backup limits, and update cadence are enforced from a root-owned bounds manifest installed through a hash-approved host plan, with SecOps policy checks and append-only redacted audit logs. See [Game server agent](docs/guide/game-server-agent.md).
+- **Declared app input (`opscrew/declared.yaml`).** Supply services, variables, storage, builder, and health checks directly as a validated plan fragment so `analyze`, `interview`, and `design` take your declaration as given and only fill in gaps. See [Declared app](docs/guide/declared-app.md).
+- **Test-gated preview promotion.** Publish preview URL artifacts and gate preview promotion on passing repository check runs. See [Previews](docs/guide/previews.md).
+- **Trusted-proxy adaptation in `opscrew adapt`.** Automatically configure trusted-proxy headers for Laravel, Django, uvicorn, and Express so apps behind OpsCrew's reverse proxy see real client IPs and HTTPS scheme.
+- **PostgreSQL extension follow-ups.** Enable trusted extensions in place, rehearse and cut over populated databases (for example to `pgvector`) with `npx opscrew db retire-source`, and apply `postgis_topology` grants automatically. See [Databases](docs/guide/databases.md).
+- **Server agent 1.0.1 telemetry.** Streams deploy telemetry, deploy output, and Docker container restart and OOM events to the dashboard. See [Server agent](docs/guide/server-agent.md).
+- **CLI `opscrew status --json`** and structured provider capabilities in `opscrew providers --json`.
+
+### Changed
+
+- **MCP server upgraded to TypeScript SDK v2** for protocol revision `2026-07-28`, preserving the existing stdio handshake for older clients, sending progress notifications during long-running tools, and accepting answer names wrapped in quotes by models. See [MCP clients](docs/guide/mcp-clients.md).
+- **Major GitHub Actions pins updated** across generated workflows (`azure/login` v3.1.0, `google-github-actions` v3, `actions/checkout` v7).
+- **Managed-cloud plans now approve by `--plan-only` hash** across AWS, Azure (including custom-domain binding), and Google Cloud for scripted CI runs. *(Note: old saved plan files under `.opscrew/state/` are not cleaned up automatically yet.)*
+- **AWS `ec2-compose` hosts** now keep a stable Elastic IP, match their priced root disk size, open SSH strictly to the plan's allowed networks (or none in tunnel mode), and move off ECR/SSM onto OpsCrew's standard server deploy path. See [AWS](docs/guide/aws.md).
+- **Cloudflare Observability documentation** updated for current storage and shared-allowance limits. See [Cloudflare hosting](docs/guide/cloudflare-hosting.md).
+- **Guide sections** generalized from "From Claude Code" to "From your AI app" across all user guides.
+
+### Fixed
+
+- **Absolute Dockerfile storage folders.** Kept data folders declared outside the app's `WORKDIR` in a custom `Dockerfile` are preserved across deploys, refused if they enclose the app folder or lack a literal `WORKDIR`, and mapped cleanly into SQLite environment variables.
+- **Windows SSH host-key lookup.** Falls back to `ssh` when the built-in `ssh-keyscan` cannot negotiate the server's key exchange algorithm.
+- **AWS existing-VPC and Lambda Web deployments.** Existing-VPC subnet selection filters out Local Zone, Wavelength, and Outposts subnets and allows ALB egress to all associated VPC CIDRs; `lambda-web` defers creating the Lambda function until the app's first image exists in its ECR repository.
+- **GitLab and Forgejo/Gitea Actions runs** write sealed secrets directly to the repository's CI variables instead of requiring a GitHub path.
+
+### Removed
+
+- **Gemini CLI extension removed** following Google's retirement of the Gemini CLI (the Gemini API / Vertex AI runtime in `opscrew` remains supported).
+
 ## [0.2.13] - 2026-11-28
 
 OpsCrew now isolates every app on a shared server behind its own proxy container (`app-proxy`) on its own Docker network, so upgrading from `0.2.12` updates each environment's Compose and deploy workflow. Run `npx opscrew provision` for each environment and merge its pull request.
@@ -1211,6 +1261,7 @@ deployment on your own account:
 - `destroy`, `retarget`, `status` and `drift` after the first deploy.
 - The MCP server (`opscrew mcp`) and the Claude Code plugin.
 
+[0.2.14]: https://github.com/opscrew-hub/opscrew/compare/v0.2.13...v0.2.14
 [0.2.13]: https://github.com/opscrew-hub/opscrew/compare/v0.2.12...v0.2.13
 [0.2.12]: https://github.com/opscrew-hub/opscrew/compare/v0.2.11...v0.2.12
 [0.2.11]: https://github.com/opscrew-hub/opscrew/compare/v0.2.10...v0.2.11
