@@ -149,6 +149,7 @@ describe("appProcessCheck", () => {
     const result = await appProcessCheck(shell.remote, plan);
 
     expect(shell.commands).toEqual([appInspectCommand("bot")]);
+    expect(shell.commands[0]).toContain('ids="$(docker ps -aq');
     expect(shell.commands[0]).toContain(
       "docker inspect --format '{{.State.Status}} {{.State.Restarting}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}'",
     );
@@ -220,7 +221,16 @@ describe("appProcessCheck", () => {
       plan,
     );
     expect(starting.status).toBe("fail");
-    expect(starting.message).toContain("starting");
+    expect(starting.message).toContain("still starting");
+    expect(starting.remediation).toContain("Wait a minute");
+
+    const missingHealth = await appProcessCheck(
+      fakeShell(() => ({ exitCode: 0, stdout: "running false 0 \n", stderr: "" })).remote,
+      plan,
+    );
+    expect(missingHealth.status).toBe("fail");
+    expect(missingHealth.message).toContain("no health status");
+    expect(missingHealth.remediation).toContain("Push a deploy");
   });
 
   it("fails cleanly when the container is missing, SSH fails, or no shell is available", async () => {
@@ -273,7 +283,8 @@ describe("runVerify for an app without a web process (FR-6810)", () => {
     });
 
     expect(result.passed).toBe(true);
-    expect(result.url).toBe("");
+    expect(result.url).toBeUndefined();
+    expect(result.runbookPath).toBe("opscrew/RUNBOOK.md");
     expect(shell.commands).toHaveLength(1);
     expect(github.urls.every((u) => u.startsWith("https://api.github.com/"))).toBe(true);
 

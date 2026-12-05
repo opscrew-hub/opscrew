@@ -44,7 +44,7 @@ export function appInspectCommand(app: string): string {
     throw new OpsCrewError("INTERNAL", `Not a Compose project name: ${app}`);
   }
   const find = `docker ps -aq --filter label=com.docker.compose.project=${app} --filter label=com.docker.compose.service=app --filter label=com.docker.compose.oneoff=False`;
-  return `id="$(${find} | head -n 1)" && { [ -n "$id" ] || { echo 'no app container' >&2; exit 1; }; } && docker inspect --format '${APP_INSPECT_FORMAT}' "$id"`;
+  return `ids="$(${find})" && id="$(printf '%s\n' "$ids" | head -n 1)" && { [ -n "$id" ] || { echo 'no app container' >&2; exit 1; }; } && docker inspect --format '${APP_INSPECT_FORMAT}' "$id"`;
 }
 
 /** Parses one line of {@link APP_INSPECT_FORMAT}; undefined when unreadable. */
@@ -171,12 +171,36 @@ export async function appProcessCheck(
   if (isCommand && health !== "healthy") {
     const suffix =
       restartCount > 0 ? ` (${plural(restartCount, "restart")} since the last deploy)` : "";
+    if (health === "starting") {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "fail",
+        `The app's container is running, and its health check (\`${check.command}\`) is still starting${suffix}.`,
+        {
+          remediation: `Wait a minute and run \`${verifyCmd}\` again; if it stays starting, read its logs (\`${logs}\`).`,
+        },
+      );
+    }
+    if (health === undefined) {
+      return checkResult(
+        id,
+        title,
+        "high",
+        "fail",
+        `The app's container is running, but Docker reports no health status for \`${check.command}\`${suffix}.`,
+        {
+          remediation: `Push a deploy so the container runs with the planned health check, then run \`${verifyCmd}\` again.`,
+        },
+      );
+    }
     return checkResult(
       id,
       title,
       "high",
       "fail",
-      `The app's container is running, but its health check (\`${check.command}\`) reports ${health ?? "no health status"} instead of healthy${suffix}.`,
+      `The app's container is running, but its health check (\`${check.command}\`) reports ${health} instead of healthy${suffix}.`,
       {
         remediation: `Read its logs (\`${logs}\`) and run \`${check.command}\` inside the container to see why the health check fails.`,
       },

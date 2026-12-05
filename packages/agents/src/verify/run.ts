@@ -139,8 +139,8 @@ export interface VerifyResult {
   checks: CheckResult[];
   /** True when no check failed (warnings and skips are allowed). */
   passed: boolean;
-  /** The site address that was checked. */
-  url: string;
+  /** The site address that was checked; omitted for an app without a web process. */
+  url?: string;
   /** Repo-relative path of the runbook that was written; none for a preview environment. */
   runbookPath?: string;
   /** The plan after verification (with `deployment.url`/`firstDeployAt` when passed). */
@@ -275,7 +275,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   const hidden = plan.target.provider === "own" ? await ownServerNames(deps, plan, server) : [];
   const hasWeb = webProcessOf(plan) !== undefined;
   const fetch = options.fetch ?? deps.fetch;
-  const github = await githubContext(deps, fetch);
+  let github: Awaited<ReturnType<typeof githubContext>>;
   const deployRuns = async () => {
     if (!github.client || !github.repo) return undefined;
     const { owner, repo } = github.repo;
@@ -301,7 +301,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     };
   };
 
-  let url = "";
+  let url: string | undefined;
   let route: string[] = [];
   let checked: CheckResult[];
   let latestDeployAt: string | undefined;
@@ -323,6 +323,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
             },
           );
     }
+    github = await githubContext(deps, fetch);
     const processCheck = await appProcessCheck(shell, plan, { flag });
     if (shell !== undefined) {
       await deps.audit.append({
@@ -363,6 +364,7 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
           );
     }
     url = checkedUrl;
+    github = await githubContext(deps, fetch);
 
     const outcome = await runVerifyChecks({
       plan,
@@ -482,7 +484,9 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
         ? plan.dns.domain !== undefined
           ? `https://${plan.dns.domain}`
           : undefined
-        : committableUrl(url);
+        : url === undefined
+          ? undefined
+          : committableUrl(url);
     const firstDeployAt = deployment.firstDeployAt ?? latestDeployAt;
     current = {
       ...plan,
@@ -512,46 +516,38 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   const repo = github.repo ?? { owner: "<owner>", repo: "<repo>" };
   // Beside other environments, prod's runbook names `--env prod` in its commands.
   const environments = await environmentsOf(paths.root, paths.app);
-  let runbookPath: string | undefined;
-  try {
-    const runbook = portainer
-      ? renderPortainerRunbook(current, {
-          opscrewVersion: deps.version,
-          github: repo,
-          projectId: paths.projectId,
-          environments,
-          flag,
-        })
-      : renderRunbook(current, {
-          opscrewVersion: deps.version,
-          github: repo,
-          environments,
-          builderBranch: await builderBranch(paths, current),
-          deploySshPublicKey: (await readTextIfExists(paths.files.deployKeyPub))?.trim() ?? "",
-          projectId: paths.projectId,
-          ...(shown !== undefined ? { serverIpv4: shown.ipv4 } : {}),
-          ...(shown?.ipv6 !== undefined ? { serverIpv6: shown.ipv6 } : {}),
-          ...(sshPort !== undefined ? { sshPort } : {}),
-        });
-    // The environment's own runbook, beside its plan (prod's `opscrew/RUNBOOK.md`).
-    runbookPath = toPosixRelative(paths.root, paths.files.runbook);
-    await writeRenderedFiles(paths.root, [{ ...runbook, path: runbookPath }], {
-      version: deps.version,
-    });
-  } catch (error) {
-    // Until Wave 2 (T6804) updates `renderRunbook` for plans without a web process, it throws
-    // `INTERNAL` via `requireWebProcess`; let no-web verify still finish and commit `firstDeployAt`.
-    if (hasWeb || !(error instanceof OpsCrewError) || error.code !== "INTERNAL") throw error;
-  }
+  const runbook = portainer
+    ? renderPortainerRunbook(current, {
+        opscrewVersion: deps.version,
+        github: repo,
+        projectId: paths.projectId,
+        environments,
+        flag,
+      })
+    : renderRunbook(current, {
+        opscrewVersion: deps.version,
+        github: repo,
+        environments,
+        builderBranch: await builderBranch(paths, current),
+        deploySshPublicKey: (await readTextIfExists(paths.files.deployKeyPub))?.trim() ?? "",
+        projectId: paths.projectId,
+        ...(shown !== undefined ? { serverIpv4: shown.ipv4 } : {}),
+        ...(shown?.ipv6 !== undefined ? { serverIpv6: shown.ipv6 } : {}),
+        ...(sshPort !== undefined ? { sshPort } : {}),
+      });
+  // The environment's own runbook, beside its plan (prod's `opscrew/RUNBOOK.md`).
+  const runbookPath = toPosixRelative(paths.root, paths.files.runbook);
+  await writeRenderedFiles(paths.root, [{ ...runbook, path: runbookPath }], {
+    version: deps.version,
+  });
 
   const summary = summarizeChecks(checks);
-  const runbookSuffix = runbookPath === undefined ? "" : ` Runbook: ${runbookPath}`;
   if (passed) {
     reporter.success(
       say(
         hasWeb
-          ? `${url} is live and healthy (${summary}).${runbookSuffix}`
-          : `${plan.app.name} is running (${summary}).${runbookSuffix}`,
+          ? `${url} is live and healthy (${summary}). Runbook: ${runbookPath}`
+          : `${plan.app.name} is running (${summary}). Runbook: ${runbookPath}`,
       ),
     );
   } else {
@@ -560,14 +556,14 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
         `Verification found problems (${summary}). Fix them and run \`opscrew verify${flag}\` again.`,
       ),
     );
-    if (runbookPath !== undefined) reporter.info(say(`Runbook: ${runbookPath}`));
+    reporter.info(say(`Runbook: ${runbookPath}`));
   }
   await deps.state.markPhase("verify", passed ? "ok" : "failed", say(summary));
   return {
     checks,
     passed,
-    url,
-    ...(runbookPath !== undefined ? { runbookPath } : {}),
+    ...(url !== undefined ? { url } : {}),
+    runbookPath,
     plan: current,
   };
 }

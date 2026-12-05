@@ -153,13 +153,22 @@ export async function readServerContainers(
       }));
     if (includeHealth && mapped.some((c) => c.running && containerService(app, c.name) === "app")) {
       const shell = await deployShell(deps, plan, services).catch(() => undefined);
-      const read = shell === undefined ? undefined : await readAppProcessState(shell, app);
-      const h = read?.ok ? read.state.health : undefined;
-      if (h === "healthy" || h === "unhealthy" || h === "starting") {
-        const health: ContainerHealth = h;
-        return mapped.map((c) =>
-          c.running && containerService(app, c.name) === "app" ? { ...c, health } : c,
-        );
+      if (shell !== undefined) {
+        const read = await readAppProcessState(shell, app);
+        await deps.audit.append({
+          kind: "remote-exec",
+          actor: "opscrew",
+          action: "check the app's container health (read-only)",
+          target: "own server",
+          decision: "allow",
+        });
+        const h = read.ok ? read.state.health : undefined;
+        if (h === "healthy" || h === "unhealthy" || h === "starting") {
+          const health: ContainerHealth = h;
+          return mapped.map((c) =>
+            c.running && containerService(app, c.name) === "app" ? { ...c, health } : c,
+          );
+        }
       }
     }
     return mapped;

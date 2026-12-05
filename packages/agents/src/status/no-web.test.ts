@@ -1,4 +1,5 @@
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
+import { findExecutable } from "@opscrew/core";
 import { APP_KAMAL_PROXY_SERVICE, EDGE_PROJECT } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -7,8 +8,9 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { ED25519_FINGERPRINT, ownProject, provisionOwn } from "../drift/__fixtures__/own-project";
 import { recordServerAddress } from "../shared";
-import { createTestPhaseDeps, SERVER_IPV4, testPlan } from "../testing";
+import { createTestPhaseDeps, ownPlan, SERVER_IPV4, testPlan } from "../testing";
 import {
   componentStatus,
   componentStatusLines,
@@ -183,4 +185,57 @@ describe("status for an app without a web process (FR-6811)", () => {
       "  The app's process (app): running (healthy)",
     );
   });
+
+  it.skipIf(!findExecutable("git"))(
+    "audits the read-only health check SSH call on an own server when healthCheck.kind = command",
+    async () => {
+      const base = ownPlan({ deployed: true });
+      const { port: _port, healthPath: _healthPath, ...appRest } = base.app;
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: {
+          ...appRest,
+          name: "bot",
+          healthCheck: { kind: "command", command: "python -m bot.health" },
+        },
+        deploy: { ...base.deploy, strategy: "recreate" },
+        dns: { provider: "none", proxied: false, www: false },
+        security: { ...base.security, httpAllowedFrom: "any" },
+        deployment: { ...base.deployment, firstDeployAt: "2026-10-12T09:00:00.000Z" },
+      });
+      const s = await ownProject({ plan });
+      await provisionOwn(s);
+      s.host.facts = {
+        ...s.host.facts,
+        containers: [{ name: "bot-app-1", project: "bot", ports: "", running: true }],
+      };
+      const status = await readComponentStatus(s.deps, plan, {
+        hostKey: ED25519_FINGERPRINT,
+        services: {
+          ...s.services,
+          remote: (host: string): RemoteExec => ({
+            host,
+            run: async () => ({
+              exitCode: 0,
+              stdout: "running false 0 healthy\n",
+              stderr: "",
+            }),
+          }),
+        },
+      });
+      expect(status.components[0]).toMatchObject({
+        service: "app",
+        what: "the app's process",
+        health: "healthy",
+      });
+      expect(s.deps.audit.entries).toContainEqual(
+        expect.objectContaining({
+          kind: "remote-exec",
+          action: "check the app's container health (read-only)",
+          target: "own server",
+          decision: "allow",
+        }),
+      );
+    },
+  );
 });

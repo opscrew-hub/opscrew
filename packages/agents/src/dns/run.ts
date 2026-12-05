@@ -31,11 +31,12 @@ export async function runDns(deps: PhaseDeps, options: DnsOptions = {}): Promise
   let plan = await readArtifact("plan", deps.paths.files.plan);
   if (webProcessOf(plan) === undefined) {
     const planPath = toPosixRelative(deps.paths.root, deps.paths.files.plan);
+    const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "opscrew dns cannot add a domain to an app without a web process: there is no web site to point a domain at. Nothing was changed.",
       {
-        hint: `If the app serves HTTP, replace app.healthCheck with app.port in ${planPath}, then run \`opscrew dns\` again.`,
+        hint: `If the app serves HTTP, replace app.healthCheck with app.port in ${planPath}, then run \`opscrew dns${flags}\` again.`,
       },
     );
   }
