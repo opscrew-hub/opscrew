@@ -64,6 +64,8 @@ export interface RetargetServices
     | "otherApps"
     // The firewalls a provider's connector applies (ADR 0029, D8).
     | "firewalls"
+    // OpsCrew Managed DNS (#187): the domain's records at the cutover.
+    | "dnssrv"
   > {
   /** Credential checks per provider (default: `vpsConnector(id).verifyCredentials`). */
   providers?: Partial<

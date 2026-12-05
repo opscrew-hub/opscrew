@@ -15,6 +15,9 @@ export const DNSSRV_DEFAULT_URL = "https://app.opscrew.dev/m/dnssrv";
 /** The TTL of the records OpsCrew writes, in seconds; a retarget's cutover lowers it to 60. */
 export const DNSSRV_STANDARD_TTL = 300;
 
+/** The records' TTL while a move switches the app to another server (`opscrew retarget`). */
+export const DNSSRV_CUTOVER_TTL = 60;
+
 /** A record type OpsCrew manages in OpsCrew Managed DNS. */
 export type DnssrvRecordType = "A" | "AAAA" | "CAA";
 

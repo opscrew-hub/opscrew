@@ -29,12 +29,13 @@ import {
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { movingBucketKeys, removeNewBucket, renameBucketBack, writeStorageFiles } from "./bucket";
+import { dnssrvMove, pointDnssrvBack } from "./dnssrv";
 import { oldSideTarget, previousTarget } from "./layouts";
 import { endMoveKey, networkBeforeMove, undoMoveNetwork } from "./network";
 import { clearPending } from "./pending";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
 import { isAppHealthy } from "./server-ops";
-import { endMoveServers } from "./servers";
+import { endMoveServers, oldServer } from "./servers";
 import {
   auditStep,
   layoutOf,
@@ -166,6 +167,14 @@ async function pointDnsBack(
 ): Promise<RetargetResult | undefined> {
   const { deps, plan } = session;
   const move = moveOf(session);
+  if (dnssrvMove(plan) && !stepBefore(move.step, "deployed")) {
+    // OpsCrew Managed DNS (#187): the records back at the old side with the standard TTL (after
+    // a lowered TTL, or a switch that failed half-way), approved by its hash.
+    const old = sideWords(move.from.target, "old");
+    deps.reporter.step(`Checking that the DNS records of ${plan.dns.domain} point to ${old}`);
+    await pointDnssrvBack(session, oldServer(session), old);
+    return undefined;
+  }
   if (!managedDns(plan) || stepBefore(move.step, "deployed")) return undefined;
   const old = sideWords(move.from.target, "old");
   deps.reporter.step(`Checking that the DNS records of ${plan.dns.domain} point to ${old}`);

@@ -9,6 +9,7 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, isCloudProvider, requireWebProcess } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { DNSSRV_CUTOVER_TTL, DNSSRV_STANDARD_TTL } from "../dnssrv/client";
 import {
   committableUrl,
   pollUntil,
@@ -17,9 +18,11 @@ import {
   sameIp,
 } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import { dnssrvMove, lowerDnssrvTtl, switchDnssrvRecords } from "./dnssrv";
 import { oldSideTarget } from "./layouts";
 import { pointMonitoringAfterWindow } from "./network";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
+import { oldServer } from "./servers";
 import {
   auditMove,
   auditStep,
@@ -411,9 +414,53 @@ export async function switchStep(
   // Stops before the window and the switch when the new side's address is unknown here.
   const next = newServer(session);
   const windowAhead = moveOf(session).step === "deployed" && copiesData(session.plan);
+  if (dnssrvMove(session.plan)) return switchDnssrv(session, options, windowAhead, next);
   return managedDns(session.plan)
     ? switchManagedDns(session, options, windowAhead, next)
     : switchByHand(session, options, windowAhead, next);
+}
+
+/**
+ * Step 6 with the domain in OpsCrew Managed DNS (#187): first the records, still at the old side,
+ * get a 60-second TTL; when that changed them, the move stops so resolvers drop the old TTL (up to
+ * 5 minutes) before anything is switched. Then the window when the move copies data, and the
+ * switch of the records to the new side at 60 seconds, each approved by its hash. A refused or
+ * failed switch rolls back as the other switches do. `--finish` puts the 300-second TTL back.
+ */
+async function switchDnssrv(
+  session: MoveSession,
+  options: Pick<RetargetOptions, "allowDowntime">,
+  windowAhead: boolean,
+  next: ServerAddress,
+): Promise<RetargetResult | undefined> {
+  const { plan } = session;
+  const move = moveOf(session);
+  const fresh = sideWords(plan.target, "new");
+  const old = sideWords(move.from.target, "old");
+  const lowered = await lowerDnssrvTtl(session, oldServer(session), old);
+  if (lowered.applied) {
+    return {
+      step: move.step,
+      done: false,
+      next: [
+        `The records of ${plan.dns.domain} now have a ${DNSSRV_CUTOVER_TTL}-second TTL and still point at ${old}. Resolvers may keep the old ${DNSSRV_STANDARD_TTL}-second TTL for up to 5 minutes, so wait 5 minutes, then run \`${RUN_COMMAND}\` to switch.`,
+      ],
+    };
+  }
+  if (windowAhead) {
+    const window = await maintenanceWindow(session, options);
+    if (window !== "done") return window;
+  }
+  // The other servers' Alloy sends to the new stack from now on.
+  const monitored = await pointMonitoringAfterWindow(session);
+  if (monitored !== undefined) return monitored;
+  try {
+    await switchDnssrvRecords(session, next, fresh);
+  } catch (error) {
+    throw await rollBackSwitch(session, error);
+  }
+  await recordSwitched(session, { url: publicUrl(plan, next.ipv4) });
+  return undefined;
 }
 
 /** Polls `url` until it answers with a 2xx status; false (with the last answer) on timeout. */
@@ -543,7 +590,9 @@ async function settleSwitch(
     if (problem !== undefined) {
       throw refuse({
         problem,
-        hint: `Change the DNS records of ${dnsHosts(plan).join(" and ")} to ${fresh}'s address at your DNS provider (and remove the old addresses), wait until the change reaches this computer, then run \`${RUN_COMMAND}\` to check again.`,
+        hint: dnssrvMove(plan)
+          ? `OpsCrew switched the records in OpsCrew Managed DNS with a ${DNSSRV_CUTOVER_TTL}-second TTL; resolvers may take a few minutes more. Wait, then run \`${RUN_COMMAND}\` to check again.`
+          : `Change the DNS records of ${dnsHosts(plan).join(" and ")} to ${fresh}'s address at your DNS provider (and remove the old addresses), wait until the change reaches this computer, then run \`${RUN_COMMAND}\` to check again.`,
       });
     }
   }

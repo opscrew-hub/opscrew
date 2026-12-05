@@ -64,14 +64,17 @@ export interface DnssrvRecordsOutcome {
  * The records the app's domain needs, pointing at the server's `address`. `plan.dns.zone` must be
  * the zone's apex (the CAA records need it: none on the apex, where CAA would bind every name).
  */
-export function wantedDnssrvRecords(plan: DeployPlan, address: ServerAddress): DnssrvHostRecords[] {
+export function wantedDnssrvRecords(
+  plan: DeployPlan,
+  address: ServerAddress,
+  ttl: number = DNSSRV_STANDARD_TTL,
+): DnssrvHostRecords[] {
   const domain = plan.dns.domain;
   if (domain === undefined) return [];
+  // `ttl` is the addresses' (60 during a move's cutover); CAA keeps the standard TTL.
   const addresses = (): DnssrvRecordSet[] => [
-    { type: "A", content: address.ipv4, ttl: DNSSRV_STANDARD_TTL },
-    ...(address.ipv6 === undefined
-      ? []
-      : [{ type: "AAAA" as const, content: address.ipv6, ttl: DNSSRV_STANDARD_TTL }]),
+    { type: "A", content: address.ipv4, ttl },
+    ...(address.ipv6 === undefined ? [] : [{ type: "AAAA" as const, content: address.ipv6, ttl }]),
   ];
   const caa = caaIssuers(plan).map(
     (issuer): DnssrvRecordSet => ({
@@ -306,6 +309,7 @@ export async function dnssrvRecordsPlan(
   plan: DeployPlan,
   address: ServerAddress,
   reporter?: Pick<PhaseDeps["reporter"], "warn">,
+  ttl?: number,
 ): Promise<{
   request: { app: string; zone: string; wanted: DnssrvHostRecords[] };
   plan: DnssrvRecordsPlan;
@@ -316,7 +320,7 @@ export async function dnssrvRecordsPlan(
   const request = {
     app: plan.app.name,
     zone: zone.zone,
-    wanted: wantedDnssrvRecords(zoned, address),
+    wanted: wantedDnssrvRecords(zoned, address, ttl),
   };
   return { request, plan: await planDnssrvRecords(client, request) };
 }
@@ -340,6 +344,10 @@ export async function syncDnssrvRecords(
      * set up and only its records are not written.
      */
     unchanged?: string;
+    /** The addresses' TTL (default 300; 60 during a move's cutover). */
+    ttl?: number;
+    /** What the approval asks to do, in words (default: write the records). */
+    purpose?: string;
   },
 ): Promise<DnssrvRecordsOutcome> {
   const { client, plan, command } = input;
@@ -350,6 +358,7 @@ export async function syncDnssrvRecords(
     plan,
     input.address,
     deps.reporter,
+    input.ttl,
   );
   if (planned.changes.length === 0) {
     deps.reporter.success(
@@ -367,7 +376,7 @@ export async function syncDnssrvRecords(
   }
   await requestApproval(deps, {
     kind: "iac-apply",
-    title: `Write the OpsCrew Managed DNS records of ${plan.app.name} (${planned.changes.length} to change)`,
+    title: `${input.purpose ?? `Write the OpsCrew Managed DNS records of ${plan.app.name}`} (${planned.changes.length} to change)`,
     details,
     hash: planned.planHash,
     refused: {

@@ -5,12 +5,10 @@ a domain at your app without a Cloudflare account. It is authoritative DNS only:
 in front of your app, so your server answers visitors directly and Caddy gets its certificate from
 Let's Encrypt.
 
-> **Note:** This is being built in steps. Today `opscrew provision` writes your domain's records
-> and `opscrew verify` and `opscrew drift` check them. Moving a deployment with `opscrew retarget`
-> (with a short TTL during the move), wildcard certificates for preview environments, and an edge
-> proxy in front (`dns.edge`) follow. `opscrew destroy` deletes the records OpsCrew wrote, after the
-> server, through a removal plan you approve by typing the app's name; a refused removal leaves
-> them listed for you to delete in the dashboard.
+> **Note:** Wildcard certificates for preview environments and an edge proxy in front (`dns.edge`)
+> follow. `opscrew destroy` deletes the records OpsCrew wrote, after the server, through a removal
+> plan you approve by typing the app's name; a refused removal leaves them listed for you to delete
+> in the dashboard.
 
 ## Prerequisites
 
@@ -72,3 +70,16 @@ infrastructure plan's.
   the name.
 
 To use a different API endpoint (for a staging dashboard, say), set `OPSCREW_DNSSRV_URL`.
+
+## Moving the app with `opscrew retarget`
+
+A move switches your domain's records for you, each step through a records plan you approve by
+its hash:
+
+1. **Before the switch,** the records still point at the old server, with their TTL lowered from
+   300 to 60 seconds. When this changed them, `opscrew retarget` stops: wait 5 minutes, so
+   resolvers that cached the old 300-second TTL have dropped it, then run it again.
+2. **The switch** points the records at the new server, still at 60 seconds (deleting the `AAAA`
+   when the new server has no IPv6), and OpsCrew waits until the domain resolves there.
+3. **`opscrew retarget --finish`** puts the 300-second TTL back once the app answers on the new
+   server. **`opscrew retarget --abort`** points the records back at the old server, at 300.
