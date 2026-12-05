@@ -107,6 +107,14 @@ const TOKEN_RULES: readonly TokenRule[] = [
       "A Slack token is written in this file. It can read or post messages in your workspace.",
   },
   {
+    id: "dnssrv-token",
+    title: "OpsCrew Managed DNS token",
+    severity: "critical",
+    pattern: TOKEN_PATTERNS["dnssrv-token"],
+    description:
+      "An OpsCrew Managed DNS token is written in this file: a CLI token (dnssrv_cli_…) can change the zone's records, an ACME token (dnssrv_acme_…) can get certificates for its names. It belongs only in OPSCREW_DNSSRV_TOKEN, in a CI secret, or (for the ACME token) in the server's root-only env file.",
+  },
+  {
     id: "google-api-key",
     title: "Google API key",
     severity: "medium",
