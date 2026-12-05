@@ -9,6 +9,7 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, isCloudProvider, requireWebProcess } from "@opscrew/plan-schema";
 import { z } from "zod";
+import { DNSSRV_CUTOVER_TTL, DNSSRV_STANDARD_TTL } from "../dnssrv/client";
 import {
   committableUrl,
   pollUntil,
@@ -17,9 +18,17 @@ import {
   sameIp,
 } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
+import {
+  dnssrvMove,
+  lowerDnssrvTtl,
+  previewDnssrvSwitch,
+  switchDnssrvRecords,
+  TTL_DRAIN_MS,
+} from "./dnssrv";
 import { oldSideTarget } from "./layouts";
 import { pointMonitoringAfterWindow } from "./network";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
+import { oldServer } from "./servers";
 import {
   auditMove,
   auditStep,
@@ -145,7 +154,7 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
   // A failed apply may have updated some records before it stopped; they point at the new side,
   // whose web server is stopped. Continuing completes the switch; aborting points them back first.
   const partly =
-    !refused && managedDns(plan)
+    !refused && (managedDns(plan) || dnssrvMove(plan))
       ? ` Some DNS records of ${dnsHosts(plan).join(" and ")} may already point at ${sideWords(plan.target, "new")}, where the web server is stopped, so some visitors may get errors until you continue or abort: \`${RUN_COMMAND}\` completes the switch, \`${ABORT_COMMAND}\` points them back first.`
       : "";
   // The cause's hint (the command that approves the switch) ends as a sentence of its own.
@@ -411,9 +420,76 @@ export async function switchStep(
   // Stops before the window and the switch when the new side's address is unknown here.
   const next = newServer(session);
   const windowAhead = moveOf(session).step === "deployed" && copiesData(session.plan);
+  if (dnssrvMove(session.plan)) return switchDnssrv(session, options, windowAhead, next);
   return managedDns(session.plan)
     ? switchManagedDns(session, options, windowAhead, next)
     : switchByHand(session, options, windowAhead, next);
+}
+
+/**
+ * Step 6 with the domain in OpsCrew Managed DNS (#187): first the records, still at the old side,
+ * get a 60-second TTL; when that changed them, the move stops so resolvers drop the old TTL (up to
+ * 5 minutes) before anything is switched. Then the window when the move copies data, and the
+ * switch of the records to the new side at 60 seconds, each approved by its hash. A refused or
+ * failed switch rolls back as the other switches do. `--finish` puts the 300-second TTL back.
+ */
+async function switchDnssrv(
+  session: MoveSession,
+  options: Pick<RetargetOptions, "allowDowntime">,
+  windowAhead: boolean,
+  next: ServerAddress,
+): Promise<RetargetResult | undefined> {
+  const { deps, plan } = session;
+  const move = moveOf(session);
+  const fresh = sideWords(plan.target, "new");
+  const old = sideWords(move.from.target, "old");
+  const flags = windowAhead ? ["--allow-downtime"] : [];
+  // Only before the window: resumed mid-switch (`migrated`), the old app is stopped and the records
+  // never point back at it here.
+  if (move.step === "deployed") {
+    const lowered = await lowerDnssrvTtl(session, oldServer(session), old, flags);
+    if ("stop" in lowered) return lowered.stop;
+    // Recorded once: every write since the first lowering used the 60-second TTL, so lowering again
+    // (after a switch that failed half-way) never restarts the wait.
+    if (lowered.outcome.applied && moveOf(session).dnsTtlLoweredAt === undefined) {
+      await saveMove(session, {
+        ...moveOf(session),
+        dnsTtlLoweredAt: deps.clock.now().toISOString(),
+      });
+    }
+    // Resolvers keep the old TTL for up to 5 minutes after it was lowered: the switch waits.
+    const loweredAt = moveOf(session).dnsTtlLoweredAt;
+    const waited =
+      loweredAt === undefined ? TTL_DRAIN_MS : deps.clock.now().getTime() - Date.parse(loweredAt);
+    if (waited < TTL_DRAIN_MS) {
+      const seconds = Math.ceil((TTL_DRAIN_MS - waited) / 1000);
+      return {
+        step: moveOf(session).step,
+        done: false,
+        next: [
+          `The records of ${plan.dns.domain} have a ${DNSSRV_CUTOVER_TTL}-second TTL and still point at ${old}. Resolvers may keep the old ${DNSSRV_STANDARD_TTL}-second TTL for ${seconds} more seconds, so OpsCrew switches nothing yet: run \`${RUN_COMMAND}\` again after that.`,
+        ],
+      };
+    }
+  }
+  // A script sees the switch's plan and its hash before the window stops the app.
+  const pending = await previewDnssrvSwitch(session, next, flags);
+  if (pending !== undefined) return pending;
+  if (windowAhead) {
+    const window = await maintenanceWindow(session, options);
+    if (window !== "done") return window;
+  }
+  // The other servers' Alloy sends to the new stack from now on.
+  const monitored = await pointMonitoringAfterWindow(session);
+  if (monitored !== undefined) return monitored;
+  try {
+    const switched = await switchDnssrvRecords(session, next, fresh, flags);
+    if ("stop" in switched) return switched.stop;
+  } catch (error) {
+    throw await rollBackSwitch(session, error);
+  }
+  await recordSwitched(session, { url: publicUrl(plan, next.ipv4) });
+  return undefined;
 }
 
 /** Polls `url` until it answers with a 2xx status; false (with the last answer) on timeout. */
@@ -543,7 +619,9 @@ async function settleSwitch(
     if (problem !== undefined) {
       throw refuse({
         problem,
-        hint: `Change the DNS records of ${dnsHosts(plan).join(" and ")} to ${fresh}'s address at your DNS provider (and remove the old addresses), wait until the change reaches this computer, then run \`${RUN_COMMAND}\` to check again.`,
+        hint: dnssrvMove(plan)
+          ? `OpsCrew switched the records in OpsCrew Managed DNS with a ${DNSSRV_CUTOVER_TTL}-second TTL; resolvers may take a few minutes more. Wait, then run \`${RUN_COMMAND}\` to check again.`
+          : `Change the DNS records of ${dnsHosts(plan).join(" and ")} to ${fresh}'s address at your DNS provider (and remove the old addresses), wait until the change reaches this computer, then run \`${RUN_COMMAND}\` to check again.`,
       });
     }
   }

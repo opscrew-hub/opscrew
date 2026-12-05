@@ -67,6 +67,7 @@ import {
   measureBucket,
   syncMinutes,
 } from "./bucket";
+import { dnssrvMove } from "./dnssrv";
 import { recordMoveKey, startNetwork } from "./network";
 import { endMoveServers, startMoveServers } from "./servers";
 import { auditStep, type MoveSession, openSession, saveMove, userRecords } from "./session";
@@ -258,6 +259,9 @@ function switchSentence(plan: DeployPlan, fresh: string): string {
   const domain = plan.dns.domain;
   if (managedDns(plan) && domain !== undefined) {
     return `Switch the Cloudflare DNS records of ${domain} to ${fresh} and check the app through its domain.`;
+  }
+  if (dnssrvMove(plan) && domain !== undefined) {
+    return `Lower the TTL of ${domain}'s records in OpsCrew Managed DNS to 60 seconds, switch them to ${fresh} and check the app through its domain; \`--finish\` puts the 300-second TTL back.`;
   }
   if (domain !== undefined) {
     return `You change the DNS records of ${domain} to ${fresh} (OpsCrew shows them), then OpsCrew checks the app through its domain.`;

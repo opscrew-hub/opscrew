@@ -64,14 +64,17 @@ export interface DnssrvRecordsOutcome {
  * The records the app's domain needs, pointing at the server's `address`. `plan.dns.zone` must be
  * the zone's apex (the CAA records need it: none on the apex, where CAA would bind every name).
  */
-export function wantedDnssrvRecords(plan: DeployPlan, address: ServerAddress): DnssrvHostRecords[] {
+export function wantedDnssrvRecords(
+  plan: DeployPlan,
+  address: ServerAddress,
+  ttl: number = DNSSRV_STANDARD_TTL,
+): DnssrvHostRecords[] {
   const domain = plan.dns.domain;
   if (domain === undefined) return [];
+  // `ttl` is the addresses' (60 during a move's cutover); CAA keeps the standard TTL.
   const addresses = (): DnssrvRecordSet[] => [
-    { type: "A", content: address.ipv4, ttl: DNSSRV_STANDARD_TTL },
-    ...(address.ipv6 === undefined
-      ? []
-      : [{ type: "AAAA" as const, content: address.ipv6, ttl: DNSSRV_STANDARD_TTL }]),
+    { type: "A", content: address.ipv4, ttl },
+    ...(address.ipv6 === undefined ? [] : [{ type: "AAAA" as const, content: address.ipv6, ttl }]),
   ];
   const caa = caaIssuers(plan).map(
     (issuer): DnssrvRecordSet => ({
@@ -259,6 +262,11 @@ export async function planDnssrvRecords(
   )) {
     const there = await client.records(input.zone, hostname);
     const needed = TYPES.filter((type) => records.some((r) => r.type === type));
+    // An address of either family the app needs: a foreign A or AAAA beside it splits visitors.
+    if (needed.includes("A") || needed.includes("AAAA")) {
+      for (const family of ["A", "AAAA"] as const)
+        if (!needed.includes(family)) needed.push(family);
+    }
     const foreign = needed.length === 0 ? undefined : foreignRecord(there, needed);
     if (foreign !== undefined) throw foreignStop(hostname, foreign, "Nothing was changed.");
     for (const type of TYPES) {
@@ -301,6 +309,7 @@ export async function dnssrvRecordsPlan(
   plan: DeployPlan,
   address: ServerAddress,
   reporter?: Pick<PhaseDeps["reporter"], "warn">,
+  ttl?: number,
 ): Promise<{
   request: { app: string; zone: string; wanted: DnssrvHostRecords[] };
   plan: DnssrvRecordsPlan;
@@ -311,7 +320,7 @@ export async function dnssrvRecordsPlan(
   const request = {
     app: plan.app.name,
     zone: zone.zone,
-    wanted: wantedDnssrvRecords(zoned, address),
+    wanted: wantedDnssrvRecords(zoned, address, ttl),
   };
   return { request, plan: await planDnssrvRecords(client, request) };
 }
@@ -335,6 +344,15 @@ export async function syncDnssrvRecords(
      * set up and only its records are not written.
      */
     unchanged?: string;
+    /** The addresses' TTL (default 300; 60 during a move's cutover). */
+    ttl?: number;
+    /** What the approval asks to do, in words (default: write the records). */
+    purpose?: string;
+    /**
+     * Runs once the plan is approved and found unchanged, right before the first write: never for
+     * nothing to change, a plan-only run or a refusal.
+     */
+    beforeWrite?: () => Promise<void>;
   },
 ): Promise<DnssrvRecordsOutcome> {
   const { client, plan, command } = input;
@@ -345,6 +363,7 @@ export async function syncDnssrvRecords(
     plan,
     input.address,
     deps.reporter,
+    input.ttl,
   );
   if (planned.changes.length === 0) {
     deps.reporter.success(
@@ -362,7 +381,7 @@ export async function syncDnssrvRecords(
   }
   await requestApproval(deps, {
     kind: "iac-apply",
-    title: `Write the OpsCrew Managed DNS records of ${plan.app.name} (${planned.changes.length} to change)`,
+    title: `${input.purpose ?? `Write the OpsCrew Managed DNS records of ${plan.app.name}`} (${planned.changes.length} to change)`,
     details,
     hash: planned.planHash,
     refused: {
@@ -380,33 +399,173 @@ export async function syncDnssrvRecords(
       { hint: `Run \`${command}\` again to see what is there now.` },
     );
   }
+  await input.beforeWrite?.();
   const written: string[] = [];
-  for (const hostname of [...new Set(planned.changes.map((c) => c.hostname))]) {
-    const here = planned.changes.filter((c) => c.hostname === hostname);
-    const puts = here.filter((c) => c.change === "put").map((c) => c.type);
-    const deletes = here.filter((c) => c.change === "delete").map((c) => c.type);
-    if (puts.length > 0) {
-      const wanted = request.wanted.find((w) => w.hostname === hostname)?.records ?? [];
-      await client.replace(
-        planned.zone,
-        hostname,
-        wanted.filter((r) => puts.includes(r.type)),
-      );
+  let failed = false;
+  try {
+    for (const hostname of [...new Set(planned.changes.map((c) => c.hostname))]) {
+      const here = planned.changes.filter((c) => c.hostname === hostname);
+      const puts = here.filter((c) => c.change === "put").map((c) => c.type);
+      const deletes = here.filter((c) => c.change === "delete").map((c) => c.type);
+      if (puts.length > 0) {
+        const wanted = request.wanted.find((w) => w.hostname === hostname)?.records ?? [];
+        await client.replace(
+          planned.zone,
+          hostname,
+          wanted.filter((r) => puts.includes(r.type)),
+        );
+      }
+      if (deletes.length > 0) await client.remove(planned.zone, hostname, deletes);
+      written.push(...here.map((c) => `${c.type} ${hostname}`));
     }
-    if (deletes.length > 0) await client.remove(planned.zone, hostname, deletes);
-    written.push(...here.map((c) => `${c.type} ${hostname}`));
+  } catch (error) {
+    failed = true;
+    if (written.length === 0) throw error;
+    // Some names were written before the failure: never "nothing was changed".
+    const said = (error instanceof OpsCrewError ? error.message : String(error)).replace(
+      /\s*Nothing(?: in OpsCrew Managed DNS)? was changed\./g,
+      "",
+    );
+    throw new OpsCrewError(
+      error instanceof OpsCrewError ? error.code : "PROVIDER_ERROR",
+      `${said} OpsCrew had already written ${listText(written)} in OpsCrew Managed DNS.`,
+      {
+        hint:
+          (error instanceof OpsCrewError ? error.hint : undefined) ??
+          `Run \`${command}\` again to write the rest.`,
+      },
+    );
+  } finally {
+    // What was written is audited, also when a later hostname failed half-way.
+    if (written.length > 0 || failed) {
+      await deps.audit.append({
+        kind: "provider-call",
+        actor: "opscrew",
+        action: failed ? "dnssrv records partly written" : "dnssrv records written",
+        phase: input.phase,
+        target: planned.planHash,
+        decision: "approved",
+        detail: `zone ${planned.zone}: ${written.length > 0 ? written.join(", ") : "none"}`,
+      });
+    }
   }
-  await deps.audit.append({
-    kind: "provider-call",
-    actor: "opscrew",
-    action: "dnssrv records written",
-    phase: input.phase,
-    target: planned.planHash,
-    decision: "approved",
-    detail: `zone ${planned.zone}: ${written.join(", ")}`,
-  });
   deps.reporter.success(
     `Wrote the OpsCrew Managed DNS records of ${plan.app.name}: ${listText(written)}.`,
   );
   return { plan: planned, applied: true };
+}
+
+/**
+ * The removal plan scoped to this deployment: OpsCrew-managed A and AAAA records only where every
+ * address is the deployment's (another OpsCrew deployment may have reused the domain since), and
+ * CAA only at a name whose address records go. Answers the plan, hashed again, and what stays.
+ */
+function scopedRemoval(
+  planned: DnssrvRecordsPlan,
+  address: ServerAddress | undefined,
+): { plan: DnssrvRecordsPlan; left: string[] } {
+  const ours = new Set([address?.ipv4, address?.ipv6].filter((ip) => ip !== undefined));
+  const addressOf = (line: string) => line.slice(0, line.lastIndexOf(" "));
+  const left: string[] = [];
+  const keep = (change: DnssrvRecordChange) =>
+    change.type === "CAA" ||
+    (change.current.length > 0 && change.current.every((line) => ours.has(addressOf(line))));
+  for (const change of planned.changes) {
+    if (!keep(change))
+      left.push(`${change.type} ${change.hostname} (${change.current.join(", ")})`);
+  }
+  const leftHosts = new Set(
+    planned.changes.filter((change) => !keep(change)).map((change) => change.hostname),
+  );
+  const changes = planned.changes.filter(
+    (change) => keep(change) && !(change.type === "CAA" && leftHosts.has(change.hostname)),
+  );
+  const body = { action: planned.action, app: planned.app, zone: planned.zone, changes };
+  return { plan: { ...body, planHash: sha256Hex(canonicalJson(body)) }, left };
+}
+
+/**
+ * `opscrew destroy` (#187): deletes the records OpsCrew wrote for this deployment in OpsCrew Managed
+ * DNS (A and AAAA at its recorded `address`, and CAA, at the domain and at `www.`), never anyone
+ * else's, through a records plan of their own approved by its hash with the app's typed name,
+ * planned again after the approval. Address records of another address are left and named in
+ * `left`. Nothing of OpsCrew's there asks nothing.
+ */
+export async function removeDnssrvRecords(
+  deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter">,
+  input: {
+    client: DnssrvClient;
+    plan: DeployPlan;
+    command: string;
+    phase: PhaseName;
+    /** The deployment's address as recorded before the teardown; unknown: no address records go. */
+    address: ServerAddress | undefined;
+  },
+): Promise<DnssrvRecordsOutcome & { left: string[] }> {
+  const { client, plan, command } = input;
+  const domain = plan.dns.domain;
+  if (domain === undefined) return { applied: false, left: [] };
+  const zone = await findDnssrvZone(client, plan);
+  const request = {
+    app: plan.app.name,
+    zone: zone.zone,
+    wanted: [domain, ...(domain.startsWith("www.") ? [] : [`www.${domain}`])].map((hostname) => ({
+      hostname,
+      records: [] as DnssrvRecordSet[],
+    })),
+  };
+  const { plan: planned, left } = scopedRemoval(
+    await planDnssrvRecords(client, request),
+    input.address,
+  );
+  if (planned.changes.length === 0) return { plan: planned, applied: false, left };
+  const details = describe(planned);
+  deps.reporter.info(details);
+  await requestApproval(deps, {
+    kind: "iac-apply",
+    title: `Delete the OpsCrew Managed DNS records of ${plan.app.name} (${planned.changes.length} to delete)`,
+    details: `${details}\nType "${plan.app.name}" to confirm.`,
+    hash: planned.planHash,
+    guard: { allowDestroy: true, confirmPhrase: plan.app.name },
+    refused: {
+      plan: "OpsCrew Managed DNS records removal",
+      unchanged: "The records in OpsCrew Managed DNS stay.",
+      again: command,
+    },
+  });
+  await deps.approvals.assertApprovedPlan(planned.planHash, { allowDestroy: true });
+  const again = scopedRemoval(await planDnssrvRecords(client, request), input.address);
+  if (again.plan.planHash !== planned.planHash) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      `The records in OpsCrew Managed DNS changed since their removal plan was shown, so OpsCrew deleted none of them. The records stay.`,
+      { hint: `Run \`${command}\` again to see what is there now.` },
+    );
+  }
+  const deleted: string[] = [];
+  let failed = false;
+  try {
+    for (const hostname of [...new Set(planned.changes.map((c) => c.hostname))]) {
+      const types = planned.changes.filter((c) => c.hostname === hostname).map((c) => c.type);
+      await client.remove(planned.zone, hostname, types);
+      deleted.push(...types.map((type) => `${type} ${hostname}`));
+    }
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: failed ? "dnssrv records partly deleted" : "dnssrv records deleted",
+      phase: input.phase,
+      target: planned.planHash,
+      decision: "approved",
+      detail: `zone ${planned.zone}: ${deleted.length > 0 ? deleted.join(", ") : "none"}`,
+    });
+  }
+  deps.reporter.success(
+    `Deleted the OpsCrew Managed DNS records of ${plan.app.name}: ${listText(deleted)}.`,
+  );
+  return { plan: planned, applied: true, left };
 }

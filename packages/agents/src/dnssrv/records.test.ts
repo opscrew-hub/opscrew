@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
 import { DnssrvApiError } from "./client";
-import { findDnssrvZone, preflightDnssrv, syncDnssrvRecords, wantedDnssrvRecords } from "./records";
+import {
+  findDnssrvZone,
+  preflightDnssrv,
+  removeDnssrvRecords,
+  syncDnssrvRecords,
+  wantedDnssrvRecords,
+} from "./records";
 import { FakeDnssrv } from "./testing";
 
 const ADDRESS = { ipv4: "203.0.113.10", ipv6: "2001:db8::10" };
@@ -305,5 +311,144 @@ describe("the preflight before anything is created (#187)", () => {
       /did not create \(AAAA 2001:db8::99\)/,
     );
     expect(foreign.writes).toEqual([]);
+  });
+});
+
+describe("the records plan's wave 3 polish (#187)", () => {
+  const plan = dnssrvPlan("app.example.com", { zone: "example.com", www: true });
+  const run = (
+    deps: Awaited<ReturnType<typeof setup>>["deps"],
+    dns: FakeDnssrv,
+    ipv4Only = false,
+  ) =>
+    syncDnssrvRecords(deps, {
+      client: dns,
+      plan,
+      address: ipv4Only ? { ipv4: "203.0.113.10" } : ADDRESS,
+      planOnly: false,
+      command: "opscrew provision",
+      phase: "provision",
+    });
+
+  it("stops on a foreign AAAA even for a server with IPv4 only", async () => {
+    const { deps } = await setup();
+    const dns = new FakeDnssrv();
+    dns.add("app.example.com", "AAAA", "2001:db8::99", "user");
+    await expect(run(deps, dns, true)).rejects.toThrow(/did not create \(AAAA 2001:db8::99\)/);
+  });
+
+  it("audits what it wrote when a later hostname fails half-way", async () => {
+    const { deps } = await setup();
+    const dns = new FakeDnssrv();
+    const replace = dns.replace.bind(dns);
+    dns.replace = async (zone, hostname, records) => {
+      if (hostname.startsWith("www.")) throw new Error("synthetic network failure");
+      return replace(zone, hostname, records);
+    };
+    const append = vi.spyOn(deps.audit, "append");
+    await expect(run(deps, dns)).rejects.toThrow(/synthetic network failure/);
+    expect(append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "dnssrv records partly written",
+        detail: expect.stringContaining("A app.example.com"),
+      }),
+    );
+  });
+});
+
+describe("removing the app's records in OpsCrew Managed DNS on destroy (#187)", () => {
+  const plan = dnssrvPlan("app.example.com", { zone: "example.com", www: true });
+  const remove = (deps: Awaited<ReturnType<typeof setup>>["deps"], dns: FakeDnssrv) =>
+    removeDnssrvRecords(deps, {
+      client: dns,
+      plan,
+      command: "opscrew destroy",
+      phase: "provision",
+      address: ADDRESS,
+    });
+
+  it("deletes only OpsCrew's records, after an approval with the typed name bound to its hash", async () => {
+    const { deps, handler } = await setup();
+    const dns = new FakeDnssrv();
+    dns.add("app.example.com", "A", "203.0.113.10");
+    dns.add("app.example.com", "CAA", '0 issue "letsencrypt.org"');
+    dns.add("www.app.example.com", "AAAA", "2001:db8::10");
+    dns.add("app.example.com", "TXT", "v=spf1 -all", "user");
+    dns.add("app.example.com", "A", "198.51.100.1", "user");
+    const outcome = await remove(deps, dns);
+
+    expect(outcome.applied).toBe(true);
+    expect(handler.requests[0]).toMatchObject({
+      kind: "iac-apply",
+      planHash: outcome.plan?.planHash,
+      allowDestroy: true,
+      confirmPhrase: plan.app.name,
+    });
+    expect(dns.writes).toEqual(["DELETE app.example.com A,CAA", "DELETE www.app.example.com AAAA"]);
+    expect(dns.stored.map((r) => `${r.type} ${r.content}`)).toEqual([
+      "TXT v=spf1 -all",
+      "A 198.51.100.1",
+    ]);
+  });
+
+  it("asks nothing when OpsCrew has no records there, and keeps them when refused", async () => {
+    const { deps, handler } = await setup();
+    await expect(remove(deps, new FakeDnssrv())).resolves.toMatchObject({ applied: false });
+    expect(handler.requests).toEqual([]);
+
+    const refused = await setup(() => false);
+    const dns = new FakeDnssrv();
+    dns.add("app.example.com", "A", "203.0.113.10");
+    await expect(remove(refused.deps, dns)).rejects.toThrow(/records in OpsCrew Managed DNS stay/);
+    expect(dns.writes).toEqual([]);
+  });
+});
+
+describe("removing only this deployment's records (#187)", () => {
+  it("leaves address records of another address, and the CAA beside them", async () => {
+    const { deps } = await setup();
+    const dns = new FakeDnssrv();
+    // Another deployment reused the domain since: its A, and the CAA at that name.
+    dns.add("app.example.com", "A", "198.51.100.50");
+    dns.add("app.example.com", "CAA", '0 issue "letsencrypt.org"');
+    // This deployment's, at www.
+    dns.add("www.app.example.com", "A", "203.0.113.10");
+    const outcome = await removeDnssrvRecords(deps, {
+      client: dns,
+      plan: dnssrvPlan("app.example.com", { zone: "example.com", www: true }),
+      command: "opscrew destroy",
+      phase: "provision",
+      address: ADDRESS,
+    });
+    expect(dns.writes).toEqual(["DELETE www.app.example.com A"]);
+    expect(outcome.left).toEqual(["A app.example.com (198.51.100.50 300)"]);
+  });
+
+  it("audits a delete that failed half-way as partly deleted", async () => {
+    const { deps } = await setup();
+    const dns = new FakeDnssrv();
+    dns.add("app.example.com", "A", "203.0.113.10");
+    dns.add("www.app.example.com", "A", "203.0.113.10");
+    const remove = dns.remove.bind(dns);
+    dns.remove = async (zone, hostname, types) => {
+      if (hostname.startsWith("www.")) throw new Error("synthetic failure");
+      return remove(zone, hostname, types);
+    };
+    const append = vi.spyOn(deps.audit, "append");
+    await expect(
+      removeDnssrvRecords(deps, {
+        client: dns,
+        plan: dnssrvPlan("app.example.com", { zone: "example.com", www: true }),
+        command: "opscrew destroy",
+        phase: "provision",
+        address: ADDRESS,
+      }),
+    ).rejects.toThrow(/synthetic failure/);
+    expect(append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "dnssrv records partly deleted",
+        detail: expect.stringContaining("A app.example.com"),
+      }),
+    );
   });
 });

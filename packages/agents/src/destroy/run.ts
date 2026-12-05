@@ -99,6 +99,7 @@ import {
   savePlan,
   snapshotKeptNote,
 } from "./deletion";
+import { removeDeploymentRecords } from "./dnssrv";
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
 import { destroyOwnServer, offsiteCopiesStay } from "./own";
 import { destroyPortainer } from "./portainer";
@@ -1005,6 +1006,9 @@ async function destroyDeployment(
     forgetAddress: true,
   });
   await removeSnapshotRecord(deps, "destroy");
+  // 8b. OpsCrew Managed DNS (#187): the records OpsCrew wrote, now that the server is gone, through
+  // their own removal plan. A refusal or failure leaves them listed: the teardown stands.
+  const dnsLeft = await removeDeploymentRecords(deps, plan, services.dnssrv, address);
   const snapshotNames = new Set([
     ...extras.map((server) => server.resource),
     ...snapshots.flatMap((s) => (s.server !== APP_SERVER && s.name !== undefined ? [s.name] : [])),
@@ -1034,6 +1038,7 @@ async function destroyDeployment(
   // The extra servers' snapshots and kept backups, each by its name at the provider.
   remaining.push(...extraServersRemaining(plan, snapshotIds, earlier, snapshots));
   remaining.push(...bucketStillListed(bucketDeleted));
+  remaining.push(...dnsLeft);
   // The cancelled servers, billed until their contracts end.
   remaining.unshift(...(cancelled ?? []));
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));

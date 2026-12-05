@@ -56,6 +56,7 @@ import {
   hostPlanFile,
   type ProjectEngine,
   readOwnServer,
+  readServerAddresses,
   readValidJson,
   recordOwnServer,
   writePlan,
@@ -111,6 +112,7 @@ import {
   liftProtection,
   removeSnapshotRecord,
 } from "./deletion";
+import { removeDeploymentRecords } from "./dnssrv";
 import { deleteHomeRecords, proposeOutsideCheckRemoval, updaterTokenLeft } from "./home";
 import { leaveSharedMonitoring } from "./monitoring";
 import {
@@ -587,6 +589,11 @@ export async function destroyOwnServer(
   let plan = given;
   const services = options.services ?? {};
   const own = services.own ?? {};
+  // The address the domain's records point at, read before the teardown forgets it (#187).
+  const recordedAddress =
+    given.dns.provider === "dnssrv"
+      ? (await readServerAddresses(deps.paths)).deployment
+      : undefined;
   const name = plan.app.name;
   const deleteData = options.deleteData === true;
   // A second app on a server OpsCrew created for another app: only its own parts go.
@@ -1225,6 +1232,12 @@ export async function destroyOwnServer(
     }
   }
 
+  // 8b. OpsCrew Managed DNS (#187): the records OpsCrew wrote for the app, once it is removed from
+  // the server, through their own removal plan; a refusal leaves them listed.
+  const dnsLeft = removeApp
+    ? await removeDeploymentRecords(deps, plan, services.dnssrv, recordedAddress)
+    : [];
+
   // 9. What remains
   const remaining = remainingOnOwnServer({
     plan,
@@ -1253,7 +1266,7 @@ export async function destroyOwnServer(
     ]);
     for (const resource of snapshotNames) await removeSnapshotRecord(deps, "destroy", resource);
   }
-  remaining.push(...bucketStillListed(bucketDeleted), ...homeLeft);
+  remaining.push(...bucketStillListed(bucketDeleted), ...homeLeft, ...dnsLeft);
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));
   failIfBucketListed(bucketDeleted);
   return {

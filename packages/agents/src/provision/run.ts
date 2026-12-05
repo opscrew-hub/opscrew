@@ -1876,31 +1876,6 @@ async function provisionFlow(
   }
   // The extra cloud servers' addresses, local only as the app server's.
   await recordExtraServers(deps, plan, applied.outputs);
-  // 6a. OpsCrew Managed DNS (#187): the domain's records, now that the server's address is known,
-  // through a records plan of their own approved by its hash.
-  if (dnssrv !== undefined && address !== undefined) {
-    const notYet =
-      "The server is set up; only its records in OpsCrew Managed DNS are not written yet.";
-    try {
-      await syncDnssrvRecords(deps, {
-        client: dnssrv,
-        plan,
-        address,
-        planOnly: false,
-        command: rerun,
-        phase,
-        unchanged: notYet,
-      });
-    } catch (error) {
-      // After the apply, never "nothing was changed": the server exists.
-      if (!(error instanceof OpsCrewError) || error instanceof PlanRefusedError) throw error;
-      throw new OpsCrewError(
-        error.code,
-        `${error.message.replace(/ Nothing(?: in OpsCrew Managed DNS)? was changed\.$/, "")} ${notYet}`,
-        { hint: error.hint ?? `Run \`${rerun}\` again to write them.` },
-      );
-    }
-  }
   // Without a domain the output is `http://<server IP>`, which is not committed.
   const outputUrl = stringOutput(applied.outputs, "url");
   // An apply whose run stopped before recording it (setting a firewall after it failed, say) is
@@ -1933,6 +1908,35 @@ async function provisionFlow(
   });
   plan = record(applyUnrecorded);
   await writePlanIfChanged(deps, persisted(plan));
+
+  // 6a. OpsCrew Managed DNS (#187): the domain's records, now that the server's address is known
+  // and the apply is recorded (a refused or failed records plan never loses that record), through
+  // a records plan of their own approved by its hash.
+  if (dnssrv !== undefined && address !== undefined) {
+    const notYet =
+      "The server is set up; only its records in OpsCrew Managed DNS are not written yet.";
+    try {
+      await syncDnssrvRecords(deps, {
+        client: dnssrv,
+        plan,
+        address,
+        planOnly: false,
+        command: rerun,
+        phase,
+        unchanged: notYet,
+      });
+    } catch (error) {
+      // After the apply, never "nothing was changed": the server exists.
+      if (!(error instanceof OpsCrewError) || error instanceof PlanRefusedError) throw error;
+      const said = error.message.replace(
+        /\s*Nothing(?: in OpsCrew Managed DNS)? was changed\./g,
+        "",
+      );
+      throw new OpsCrewError(error.code, said.includes(notYet) ? said : `${said} ${notYet}`, {
+        hint: error.hint ?? `Run \`${rerun}\` again to write them.`,
+      });
+    }
+  }
 
   // 6b. Shared-header edge origin-verification token (ADR 0038 D6): generate once (0600 locally),
   // approve by hash, and sync via the edge provider's API connector (never in Terraform state).

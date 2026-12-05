@@ -32,6 +32,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, WEBHOOK_URL } from "../check/uptime.fakes";
+import { FakeDnssrv } from "../dnssrv/testing";
 import { applyMarkerFile } from "../provision/takeover";
 import { ensureStatePassphrase, readServerAddresses, recordServerAddress } from "../shared";
 import {
@@ -2551,3 +2552,57 @@ async function expectError(promise: Promise<unknown>): Promise<OpsCrewError> {
   expect(error).toBeInstanceOf(OpsCrewError);
   return error as OpsCrewError;
 }
+
+describe("opscrew destroy with the domain in OpsCrew Managed DNS (#187)", () => {
+  /** A deployed plan whose domain OpsCrew wrote in OpsCrew Managed DNS. */
+  function dnssrvDeployed(): DeployPlan {
+    const plan = deployedPlan();
+    return {
+      ...plan,
+      dns: {
+        ...plan.dns,
+        provider: "dnssrv",
+        domain: "app.example.com",
+        zone: "example.com",
+        proxied: false,
+      },
+    };
+  }
+  /** Types every name asked for, as a person confirming each step would. */
+  const typesEveryName: Answer = (request) =>
+    request.confirmPhrase === undefined
+      ? true
+      : { approved: true, confirmation: request.confirmPhrase };
+
+  it("deletes the records OpsCrew wrote once the server is gone, with their own approval", async () => {
+    const dns = new FakeDnssrv(["example.com"]);
+    dns.add("app.example.com", "A", SERVER_IPV4);
+    dns.add("app.example.com", "TXT", "v=spf1 -all", "user");
+    const { deps, services } = await setup({
+      plan: dnssrvDeployed(),
+      answer: typesEveryName,
+      services: { dnssrv: dns },
+    });
+    await runDestroy(deps, { services });
+    expect(dns.writes).toEqual(["DELETE app.example.com A"]);
+    expect(dns.stored.map((r) => r.type)).toEqual(["TXT"]);
+  });
+
+  it("lists the records as left when their removal is refused, and the teardown stands", async () => {
+    const dns = new FakeDnssrv(["example.com"]);
+    dns.add("app.example.com", "A", SERVER_IPV4);
+    const { deps, services } = await setup({
+      plan: dnssrvDeployed(),
+      answer: (request) =>
+        request.title.startsWith("Delete the OpsCrew Managed DNS records")
+          ? false
+          : typesEveryName(request),
+      services: { dnssrv: dns },
+    });
+    const result = await runDestroy(deps, { services });
+    expect(dns.writes).toEqual([]);
+    expect(result.remaining).toContain(
+      "the records OpsCrew wrote for app.example.com in OpsCrew Managed DNS: delete them in the OpsCrew dashboard",
+    );
+  });
+});

@@ -61,6 +61,7 @@ export interface DestroyServices
     | "otherApps"
     | "firewalls"
     | "objectStorage"
+    | "dnssrv"
   > {
   /** Cloudflare API (default: client from `CLOUDFLARE_API_TOKEN`); `null` means no token. */
   cloudflare?: DestroyCloudflareApi | null;

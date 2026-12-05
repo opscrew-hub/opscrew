@@ -25,6 +25,7 @@ import { deployBranchOf, endBilling, readOldOwnServer, trackedFiles } from "../s
 import { reasonOf } from "../shared/errors";
 import { runPhase } from "../shared/phase-status";
 import { deleteOldBucket, movingBucketKeys, writeStorageFiles } from "./bucket";
+import { dnssrvMove, restoreDnssrvTtl } from "./dnssrv";
 import { previousCloud, previousTarget } from "./layouts";
 import { endMoveKey, leaveMoveNetwork } from "./network";
 import { clearPending } from "./pending";
@@ -34,6 +35,7 @@ import {
   layoutOf,
   type MoveSession,
   moveOf,
+  newServer,
   openSession,
   planFilePath,
   savePlan,
@@ -144,6 +146,12 @@ async function finish(
   // 0. The new side must answer through the app's URL (edge started, URL checked); else the old
   // side is kept. `switched` is recorded right after the DNS switch, before this check.
   await requireSwitchSettled(session);
+  // 0a. OpsCrew Managed DNS (#187): the switch is settled, so the records get their 300-second TTL
+  // back, approved by its hash.
+  if (dnssrvMove(session.plan)) {
+    const restored = await restoreDnssrvTtl(session, newServer(session));
+    if ("stop" in restored) return restored.stop;
+  }
   // Both buckets' keys when the move took the bucket along, before anything is deleted.
   const keys = await movingBucketKeys(session);
 
