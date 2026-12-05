@@ -346,14 +346,60 @@ async function ownMarkRecords(
 }
 
 /**
+ * Merges an existing mark in B's zone (`prior`) with this run's mark (`current`) when `prior`
+ * records other environments of the same app not covered by this run (for example when `prod` and
+ * `demo` are prepared separately on the same zone). When `current` already covers every
+ * environment in `prior`, `current` replaces `prior` cleanly so removed hostnames do not linger.
+ */
+export function mergeMark(prior: MoveMark | undefined, current: MoveMark): MoveMark {
+  if (prior === undefined || prior.app !== current.app) return current;
+  const currentEnvs = new Set(current.envs);
+  const keptEnvs = prior.envs.filter((env) => !currentEnvs.has(env));
+  if (keptEnvs.length === 0) return current;
+
+  const siteDomains = new Map<string, Set<string>>();
+  for (const site of [...prior.sites, ...current.sites]) {
+    const domains = siteDomains.get(site.worker) ?? new Set<string>();
+    for (const domain of site.domains) domains.add(domain);
+    siteDomains.set(site.worker, domains);
+  }
+  const sites = [...siteDomains.entries()].map(([worker, domains]) => ({
+    worker,
+    domains: [...domains].sort(),
+  }));
+
+  const accessMap = new Map<string, MoveMark["access"][number]>();
+  for (const one of prior.access) {
+    if (!currentEnvs.has(one.environment)) {
+      accessMap.set(`${one.kind}:${one.environment}:${one.hostname}`, one);
+    }
+  }
+  for (const one of current.access) {
+    accessMap.set(`${one.kind}:${one.environment}:${one.hostname}`, one);
+  }
+
+  return MoveMarkSchema.parse({
+    app: current.app,
+    envs: [...keptEnvs, ...current.envs],
+    hosts: [...new Set([...prior.hosts, ...current.hosts])].sort(),
+    sites,
+    access: [...accessMap.values()],
+  });
+}
+
+/**
  * Writes the app's mark into B's zone through one zone plan (`planZone`, `applyZone`): its records
  * not there yet created, the app's records there that it no longer has deleted; nothing when the
- * mark there says it already. A run that doesn't apply the plan now stops with it.
+ * mark there says it already. When B's zone already holds a valid mark for other environments of
+ * the same app, merges their environments, hostnames, sites and Access entries instead of
+ * overwriting them. A run that doesn't apply the plan now stops with it.
  */
 export async function writeMark(session: MoveSession): Promise<StepStop | undefined> {
   const name = await markName(session);
-  const contents = markContents(await appMark(session));
   const { inB, own: existing } = await ownMarkRecords(session, name);
+  const prior =
+    existing.length > 0 ? parseMark(existing.map((record) => record.content)) : undefined;
+  const contents = markContents(mergeMark(prior, await appMark(session)));
   const have = new Set(existing.map((record) => unquoteTxt(record.content)));
   const want = new Set(contents.map(unquoteTxt));
   const marks = {
@@ -366,13 +412,35 @@ export async function writeMark(session: MoveSession): Promise<StepStop | undefi
 }
 
 /**
- * Deletes the app's mark from B's zone through a zone plan of its own (each app's finish and abort
- * delete their own); other apps' marks stay. A run that doesn't apply the plan now stops with it.
+ * Deletes this session's environments from the app's mark in B's zone through a zone plan of its
+ * own (each app's finish and abort delete their own): when other environments of the same app
+ * remain in the mark, rewrites it without this session's environments; otherwise deletes the mark
+ * records. Other apps' marks stay. A run that doesn't apply the plan now stops with it.
  */
 export async function deleteMark(session: MoveSession): Promise<StepStop | undefined> {
   const name = await markName(session);
   const { inB, own } = await ownMarkRecords(session, name);
   if (own.length === 0) return undefined;
+  const prior = parseMark(own.map((record) => record.content));
+  const currentEnvs = new Set(session.environments.map((env) => env.environment));
+  const remainingEnvs = prior?.envs.filter((env) => !currentEnvs.has(env)) ?? [];
+  if (prior !== undefined && remainingEnvs.length > 0) {
+    const kept = MoveMarkSchema.parse({
+      ...prior,
+      envs: remainingEnvs,
+      access: prior.access.filter((one) => !currentEnvs.has(one.environment)),
+    });
+    const contents = markContents(kept);
+    const have = new Set(own.map((record) => unquoteTxt(record.content)));
+    const want = new Set(contents.map(unquoteTxt));
+    const marks = {
+      name,
+      create: contents.filter((content) => !have.has(unquoteTxt(content))),
+      delete: own.filter((record) => !want.has(unquoteTxt(record.content))).map((r) => r.id),
+    };
+    if (marks.create.length === 0 && marks.delete.length === 0) return undefined;
+    return applyZone(session, await planZone(session, { marks, listed: { b: inB } }));
+  }
   const marks = { name, create: [], delete: own.map((record) => record.id) };
   return applyZone(session, await planZone(session, { marks, listed: { b: inB } }));
 }

@@ -322,13 +322,13 @@ export async function openMoveSession(
     deps,
     A_TOKEN_VAR,
     "the move reads the app's zone with the token of the account that holds it now",
-    `Set ${A_TOKEN_VAR} to the token OpsCrew deployed the app with, ${again}.`,
+    `Set ${A_TOKEN_VAR} to the token of the current Cloudflare account (with Zone → DNS → Read, Zone → Config Rules → Read, Zone → Zone WAF → Read, and Zone → Single Redirect → Read, plus account permissions for any pieces being removed at finish), ${again}.`,
   );
   const bToken = requireToken(
     deps,
     B_TOKEN_VAR,
     "the move builds the app's pieces in the new account with a token of that account's own",
-    `Create a token in the new account at ${CLOUDFLARE_TOKEN_PAGE} with the permissions ${A_TOKEN_VAR} has, and Zone → Zone → Edit so OpsCrew can add the zone there; set ${B_TOKEN_VAR} to it, ${again}.`,
+    `Create a token in the new account at ${CLOUDFLARE_TOKEN_PAGE} with Zone → Zone → Edit, Zone → DNS → Edit, Zone → SSL and Certificates → Edit, Zone → Zone Settings → Edit, Zone → Config Rules → Edit, Zone → Zone WAF → Edit (plus Zone → Single Redirect → Edit for redirects, and Account permissions for Tunnel/Access/R2/Workers if used); set ${B_TOKEN_VAR} to it, ${again}.`,
   );
   deps.reporter.step("Checking both Cloudflare accounts and GitHub");
   const aClient = await verifiedClient(

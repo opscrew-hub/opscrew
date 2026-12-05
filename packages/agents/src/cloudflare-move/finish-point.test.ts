@@ -164,6 +164,93 @@ describe.skipIf(!findExecutable("git"))("pointAtB on a server", () => {
     expect(w.leaks((error as OpsCrewError).message)).toBe(false);
   });
 
+  it("refuses when /srv/apps/<app>/app.env is missing and no local app_values.json exists, or when a container is still running", async () => {
+    const w = await serverPointWorld();
+    const inner = w.session.services.remote as (host: string) => {
+      host: string;
+      run: (
+        cmd: string,
+        opts?: unknown,
+      ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+    };
+    let runningContainers = "";
+    w.session.services.remote = (host) => ({
+      host,
+      run: async (command, options) => {
+        if (command === "cat /srv/apps/shop/app.env") {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: "cat: /srv/apps/shop/app.env: No such file or directory\n",
+          };
+        }
+        if (command === "docker ps -q --filter label=com.docker.compose.project=shop") {
+          return { exitCode: 0, stdout: runningContainers, stderr: "" };
+        }
+        return inner(host).run(command, options);
+      },
+    });
+    // Without app_values.json, refusing prevents leaving OPSCREW_APP_ENV pointing at A's deleted bucket.
+    await expect(pointAtB(w.session, w.environment)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("app_values.json"),
+    });
+    // When a container is running despite missing app.env, fail instead of skipping the bucket window.
+    runningContainers = "deadbeef1234\n";
+    await expect(pointAtB(w.session, w.environment)).rejects.toMatchObject({
+      code: "COMMAND_FAILED",
+      message: expect.stringContaining("No such file or directory"),
+    });
+  });
+
+  it("reconstructs OPSCREW_APP_ENV from recorded app_values.json when /srv/apps/<app>/app.env is missing and no container is running", async () => {
+    const w = await serverPointWorld();
+    const deps = environmentDeps(w.session, w.environment);
+    await writeAppValues(deps, w.environment.plan, {
+      app: {
+        APP_KEY,
+        AWS_ENDPOINT_URL_S3: r2Endpoint(w.old.id),
+        AWS_REGION: "auto",
+        S3_BUCKET: "shop-uploads",
+      },
+      build: {},
+    });
+    const inner = w.session.services.remote as (host: string) => {
+      host: string;
+      run: (
+        cmd: string,
+        opts?: unknown,
+      ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+    };
+    w.session.services.remote = (host) => ({
+      host,
+      run: async (command, options) => {
+        if (command === "cat /srv/apps/shop/app.env") {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: "cat: /srv/apps/shop/app.env: No such file or directory\n",
+          };
+        }
+        if (command === "docker ps -q --filter label=com.docker.compose.project=shop") {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return inner(host).run(command, options);
+      },
+    });
+    const point = await pointAtB(w.session, w.environment);
+    expect(point).toMatchObject({ done: false, pointing: true });
+    await point.approve();
+    await point.secrets();
+    expect(w.github.secrets.get("OPSCREW_APP_ENV")).toBe(appEnv(w.b.storage, w.fresh.id));
+    expect(w.github.secrets.has("OPSCREW_ORIGIN_TLS")).toBe(true);
+    expect(w.github.secrets.has("OPSCREW_OFFSITE_ENV")).toBe(true);
+    await point.deploy();
+    expect(w.github.dispatches).toEqual([]);
+    const again = await pointAtB(w.session, w.environment);
+    expect(again).toMatchObject({ done: true, pointing: true });
+  });
+
   it("copies the snapshots' copies once more after the deploy, then never again", async () => {
     const w = await serverPointWorld();
     const point = await pointAtB(w.session, w.environment);

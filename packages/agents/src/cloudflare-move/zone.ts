@@ -29,6 +29,7 @@ import { recordsMissingFromZone, sameRecordContent } from "../domain";
 import { recordText } from "../domain/connect-plan";
 import { hosts, sameHosts } from "../domain/switch";
 import { UPDATER_RECORD_COMMENT } from "../home/records";
+import { originTlsHostnames } from "../provision/origin-tls";
 import { sharedDesired } from "../provision/shared-cloudflare";
 import { appliesNow } from "../retarget/steps";
 import { readServerAddresses, requestApproval } from "../shared";
@@ -554,7 +555,7 @@ function describeZone(
 }
 
 /** The zone permissions B's token needs for the app's pieces: DNS, their rules' phases, SSL. */
-function zoneNeeds(session: MoveSession): ZonePermissionNeed[] {
+export function zoneNeeds(session: MoveSession): ZonePermissionNeed[] {
   const needs = new Set<ZonePermissionNeed>(["dns"]);
   for (const env of session.environments) {
     const { hostnames } = sharedDesired(env.plan, session.zone);
@@ -562,7 +563,12 @@ function zoneNeeds(session: MoveSession): ZonePermissionNeed[] {
       if ((hosts ?? []).length > 0) needs.add(SHARED_RULES[ref as SharedRuleRef].phase);
     }
     // Origin TLS (the client certificate, AOP, the Origin CA certificate) goes with strict TLS.
-    if ((hostnames["opscrew-strict-tls"] ?? []).length > 0) needs.add("ssl");
+    if (
+      (hostnames["opscrew-strict-tls"] ?? []).length > 0 ||
+      originTlsHostnames(env.plan).length > 0
+    ) {
+      needs.add("ssl");
+    }
   }
   return [...needs];
 }

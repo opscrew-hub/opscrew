@@ -138,7 +138,7 @@ const KEY_STEPS: Readonly<
   r2: (app, bucket) => [
     "Open R2 Object Storage in the Cloudflare dashboard (https://dash.cloudflare.com), choose Manage API tokens, then Create Account API token.",
     `Name it opscrew-${app}, give it the Object Read & Write permission, apply it to specific buckets only and pick ${bucket}.`,
-    "Create it and copy the Access Key ID and the Secret Access Key (not the token value): Cloudflare shows the secret only once.",
+    "Create it and copy the 32-character hex Access Key ID and 64-character hex Secret Access Key (not the Cloudflare API token value): Cloudflare shows the secret only once.",
   ],
   s3: (app, bucket) => [
     `In your storage provider's console, create an access key named opscrew-${app} that can list, read, write and delete objects in the bucket ${bucket}, and only there where the provider allows it.`,
@@ -197,7 +197,10 @@ function keyHint(
 }
 
 /** The key the variables `vars` hold, or undefined when neither is set. */
-function keyFromEnv(env: PhaseDeps["env"], vars: KeyVars): StorageLogin | undefined {
+export function keyFromEnv(
+  env: PhaseDeps["env"],
+  vars: { readonly accessKeyId: string; readonly secretAccessKey: string },
+): StorageLogin | undefined {
   const accessKeyId = env[vars.accessKeyId]?.trim() ?? "";
   const secretAccessKey = env[vars.secretAccessKey]?.trim() ?? "";
   if (accessKeyId === "" && secretAccessKey === "") return undefined;
@@ -218,6 +221,59 @@ function checkedKey(key: StorageLogin, what: string): StorageLogin {
     `${what} does not look like an access key ID and its secret (16 to 256 letters, digits or +/=_.-).`,
     { hint: "Copy both from the provider's console again, without spaces, then try again." },
   );
+}
+
+const R2_HEX_32 = /^[0-9a-f]{32}$/i;
+const R2_HEX_64 = /^[0-9a-f]{64}$/i;
+
+/**
+ * Checks an R2 S3 key pair against common mistakes (pasting a Cloudflare API token value, swapping
+ * the 32-char Access Key ID and 64-char Secret Access Key, or pasting the same value twice). Never
+ * echoes any credential value.
+ */
+export function checkR2Key(key: StorageLogin, env: PhaseDeps["env"], what: string): StorageLogin {
+  checkedKey(key, what);
+  const hint =
+    "R2 S3 access requires the 32-character hex Access Key ID and 64-character hex Secret Access Key from Cloudflare R2 → Manage API tokens (not the Cloudflare API token value). Copy both again, then try again.";
+  const cfTokens = [
+    env.CLOUDFLARE_API_TOKEN?.trim(),
+    env.OPSCREW_NEW_CLOUDFLARE_API_TOKEN?.trim(),
+  ].filter((token): token is string => Boolean(token));
+  if (cfTokens.includes(key.accessKeyId) || cfTokens.includes(key.secretAccessKey)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${what} matches your Cloudflare API token instead of an R2 S3 Access Key ID and Secret Access Key.`,
+      { hint },
+    );
+  }
+  if (key.accessKeyId === key.secretAccessKey) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${what} uses the same value for both the Access Key ID and the Secret Access Key.`,
+      { hint },
+    );
+  }
+  if (R2_HEX_64.test(key.accessKeyId) && R2_HEX_32.test(key.secretAccessKey)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${what} has the 64-character Secret Access Key and 32-character Access Key ID swapped.`,
+      { hint },
+    );
+  }
+  if (
+    key.accessKeyId.length > 32 ||
+    key.secretAccessKey.length > 64 ||
+    R2_HEX_32.test(key.secretAccessKey) ||
+    (R2_HEX_32.test(key.accessKeyId) && !R2_HEX_64.test(key.secretAccessKey)) ||
+    (key.secretAccessKey.length > 40 && !R2_HEX_64.test(key.secretAccessKey))
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${what} does not match Cloudflare R2 S3 key format (expected a 32-character hex Access Key ID and 64-character hex Secret Access Key, not a Cloudflare API token).`,
+      { hint },
+    );
+  }
+  return key;
 }
 
 type StoredKey = z.infer<typeof StoredKeySchema>;
@@ -532,7 +588,13 @@ async function bucketKey(
 ): Promise<StorageLogin> {
   const { bucket, vars, noun, account } = what;
   const name = keyedStorageName(bucket);
-  let key = keyFromEnv(deps.env, vars) ?? (await storedKey(deps, what));
+  const envKey = keyFromEnv(deps.env, vars);
+  let key =
+    envKey !== undefined
+      ? bucket.provider === "r2"
+        ? checkR2Key(envKey, deps.env, "The R2 key in the environment")
+        : envKey
+      : await storedKey(deps, what);
   if (key === undefined && deps.interactive && services.askStorageKey !== undefined) {
     deps.reporter.info(
       `${noun} ${bucket.bucket} on ${name} needs a key that you create, so OpsCrew never holds one in infrastructure state.`,
@@ -542,10 +604,14 @@ async function bucketKey(
       bucket: bucket.bucket,
       steps: KEY_STEPS[bucket.provider](what.keyName, bucket.bucket),
     });
-    key = checkedKey(
-      { accessKeyId: answer.accessKeyId.trim(), secretAccessKey: answer.secretAccessKey.trim() },
-      "The key you entered",
-    );
+    const entered = {
+      accessKeyId: answer.accessKeyId.trim(),
+      secretAccessKey: answer.secretAccessKey.trim(),
+    };
+    key =
+      bucket.provider === "r2"
+        ? checkR2Key(entered, deps.env, "The R2 key you entered")
+        : checkedKey(entered, "The key you entered");
     const others = (await keptKeys(deps)).filter((kept) => !keyOf(kept, what));
     const kept = {
       provider: bucket.provider,

@@ -12,6 +12,7 @@ import {
   markContents,
   markLabel,
   markName,
+  mergeMark,
   parseMarks,
   readMarks,
   writeMark,
@@ -207,7 +208,7 @@ describe.skipIf(!findExecutable("git"))("the marks in B's zone", () => {
   it("rewrites a mark that says something else in one plan", async () => {
     const { h, session } = await prepared();
     const name = await markName(session);
-    const earlier = markContents({ ...SHOP, hosts: [`old.shop.${ZONE}`] });
+    const earlier = markContents({ ...SHOP, envs: ["prod"], hosts: [`old.shop.${ZONE}`] });
     await applyZone(
       session,
       await planZone(session, { marks: { name, create: earlier, delete: [] } }),
@@ -218,6 +219,62 @@ describe.skipIf(!findExecutable("git"))("the marks in B's zone", () => {
     expect(asked(h).at(-1)?.details).toContain("Delete the mark's earlier records");
     const records = h.cloudflare.zone(ZONE, "New").records.filter((r) => r.name === name);
     expect(records.map((r) => r.content)).toEqual(markContents(await appMark(session)));
+  });
+
+  it("merges environments, hosts, sites, and access when another environment is already marked on the same zone", async () => {
+    const prodMark: MoveMark = {
+      app: "shop",
+      envs: ["prod"],
+      hosts: [ZONE, `www.${ZONE}`],
+      sites: [{ worker: "shop-site", domains: [ZONE] }],
+      access: [{ hostname: `ssh-shop.${ZONE}`, kind: "service", environment: "prod" }],
+    };
+    const demoMark: MoveMark = {
+      app: "shop",
+      envs: ["demo"],
+      hosts: [`demo.${ZONE}`],
+      sites: [{ worker: "shop-site", domains: [`demo.${ZONE}`] }],
+      access: [{ hostname: `ssh-demo.${ZONE}`, kind: "service", environment: "demo" }],
+    };
+    expect(mergeMark(prodMark, demoMark)).toEqual({
+      app: "shop",
+      envs: ["prod", "demo"],
+      hosts: [`demo.${ZONE}`, ZONE, `www.${ZONE}`],
+      sites: [{ worker: "shop-site", domains: [`demo.${ZONE}`, ZONE] }],
+      access: [
+        { hostname: `ssh-shop.${ZONE}`, kind: "service", environment: "prod" },
+        { hostname: `ssh-demo.${ZONE}`, kind: "service", environment: "demo" },
+      ],
+    });
+    // Replacing all already-marked environments drops stale hosts cleanly.
+    expect(
+      mergeMark({ ...prodMark, hosts: [`stale.${ZONE}`] }, { ...prodMark, hosts: [ZONE] }),
+    ).toEqual({ ...prodMark, hosts: [ZONE] });
+
+    // End-to-end through writeMark: an existing demo mark in B's zone is preserved when prod writes.
+    const { h, session } = await prepared();
+    const name = await markName(session);
+    const existingDemo = markContents({
+      app: "shop",
+      envs: ["demo"],
+      hosts: [`demo.shop.${ZONE}`],
+      sites: [],
+      access: [],
+    });
+    await applyZone(
+      session,
+      await planZone(session, { marks: { name, create: existingDemo, delete: [] } }),
+    );
+    await writeMark(session);
+    const read = (await readMarks(session)).marks.find((m) => m.name === name);
+    expect(read?.mark.envs).toEqual(["demo", "prod"]);
+    expect(read?.mark.hosts).toContain(`demo.shop.${ZONE}`);
+    expect(read?.mark.hosts).toContain(`shop.${ZONE}`);
+
+    // Deleting prod's mark keeps demo's environment marked rather than wiping the whole mark.
+    await deleteMark(session);
+    const afterDelete = (await readMarks(session)).marks.find((m) => m.name === name);
+    expect(afterDelete?.mark.envs).toEqual(["demo"]);
   });
 
   it("stops a run that doesn't apply the mark's plan now, recorded as the mark's", async () => {

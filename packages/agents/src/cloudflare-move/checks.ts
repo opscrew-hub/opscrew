@@ -10,12 +10,21 @@ import {
   type CloudflareClient,
   type CloudflareDnsRecord,
   OPSCREW_MANAGED_COMMENT,
+  type ZonePermissionNeed,
 } from "@opscrew/connector-cloudflare";
 import { listText, type ProjectPaths } from "@opscrew/core";
 import { isMoveReady, opscrewRecordNames, tunnelMode, usesTunnel } from "@opscrew/iac-templates";
 import { type DeployPlan, previewEnvironmentOf, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { UPDATER_RECORD_COMMENT } from "../home/records";
 import { portainerCloudflare } from "../provision/credentials";
+import {
+  checkR2Key,
+  keyFromEnv,
+  NEW_OFFSITE_KEY_VARS,
+  NEW_STORAGE_KEY_VARS,
+  OFFSITE_KEY_VARS,
+  STORAGE_KEY_VARS,
+} from "../provision/storage";
 import { planWhere } from "../runners/words";
 import { hasState, stateCopyPaths, stateNotHere } from "../shared";
 import { otherAppMoves, readMoveRecords } from "./record";
@@ -28,6 +37,7 @@ import {
   refusal,
 } from "./texts";
 import type { MoveEnvironment, MoveSession } from "./types";
+import { zoneNeeds } from "./zone";
 
 /**
  * Stops when the app has a preview environment: previews per pull request don't move with it
@@ -59,14 +69,19 @@ export async function requireNoRetarget(
 /**
  * Every check of the move's start that reads Cloudflare or the repository, before any change: each
  * covered environment's infrastructure state on this computer, A's zone active and without a zone
- * hold, no other app of the repository moving the zone to another account, B's account permissions
- * for the app's pieces, and committed files the move can use.
+ * hold, no other app of the repository moving the zone to another account, A's zone read
+ * permissions (DNS and all OpsCrew rule phases including Single Redirect), B's account and (when
+ * B's zone exists) zone permissions for the app's pieces, any R2 S3 keys already set in the
+ * environment, and committed files the move can use.
  */
 export async function checkMoveStart(session: MoveSession): Promise<void> {
   await requireStates(session);
   await requireActiveZone(session);
   await requireNoOtherMove(session);
+  await requireOldZonePermissions(session);
   await requireAccountPermissions(session);
+  await requireNewZonePermissions(session);
+  requirePreflightR2Keys(session);
   await requireMoveReady(session);
 }
 
@@ -168,6 +183,30 @@ export function accountNeeds(plan: DeployPlan): AccountPermissionNeed[] {
   return needs.flatMap(([needed, names]) => (needed ? names : []));
 }
 
+/** Zone read permissions A's token needs for prepare and switch coverage checks. */
+const A_ZONE_NEEDS: readonly ZonePermissionNeed[] = [
+  "dns",
+  "http_config_settings",
+  "http_request_firewall_custom",
+  "http_request_dynamic_redirect",
+];
+
+/**
+ * Stops naming each zone read permission A's token lacks for reading A's zone during prepare and
+ * switch (including `Zone → Single Redirect → Read`), before any change.
+ */
+async function requireOldZonePermissions(session: MoveSession): Promise<void> {
+  const { a } = session.accounts;
+  const { missing } = await a.client.zonePermissions(a.zoneId, A_ZONE_NEEDS);
+  if (missing.length === 0) return;
+  const readable = missing.map((permission) => permission.replace(/→ Edit$/, "→ Read"));
+  throw refusal(
+    `${A_TOKEN_VAR} lacks ${listText(readable)} for ${session.zone} in the account ${accountName(a)}, which the move needs to read the zone and verify switch coverage.`,
+    `Add ${readable.length === 1 ? "it" : "them"} to the token at ${CLOUDFLARE_TOKEN_PAGE}, then run \`${session.command}\` again.`,
+    "CREDENTIALS_INVALID",
+  );
+}
+
 /** Stops naming each account permission B's token lacks for the app's pieces. */
 async function requireAccountPermissions(session: MoveSession): Promise<void> {
   const needs = [...new Set(session.environments.flatMap((env) => accountNeeds(env.plan)))];
@@ -180,6 +219,46 @@ async function requireAccountPermissions(session: MoveSession): Promise<void> {
     `Add ${missing.length === 1 ? "it" : "them"} to the token at ${CLOUDFLARE_TOKEN_PAGE}, then run \`${session.command}\` again.`,
     "CREDENTIALS_INVALID",
   );
+}
+
+/**
+ * Stops naming each zone permission B's token lacks when B's zone already exists (including
+ * `Zone → SSL and Certificates → Edit` for Origin TLS), before any move record or DNS change.
+ */
+async function requireNewZonePermissions(session: MoveSession): Promise<void> {
+  const { b } = session.accounts;
+  if (b.zone === undefined) return;
+  const { missing } = await b.client.zonePermissions(b.zone.id, zoneNeeds(session));
+  if (missing.length === 0) return;
+  throw refusal(
+    `${B_TOKEN_VAR} lacks ${listText(missing)} for ${session.zone} in the account ${accountName(b)}, which the app's pieces need there.`,
+    `Add ${missing.length === 1 ? "it" : "them"} to the token at ${CLOUDFLARE_TOKEN_PAGE} (for this zone, or all zones of the account), then run \`${session.command}\` again.`,
+    "CREDENTIALS_INVALID",
+  );
+}
+
+/**
+ * Validates any R2 S3 key environment variables already set before mutating DNS or state, catching
+ * pasted Cloudflare API tokens or swapped Access Key ID / Secret Access Key upfront.
+ */
+function requirePreflightR2Keys(session: MoveSession): void {
+  const hasStorage = session.environments.some((env) => accountPieces(env.plan).storage);
+  const hasBackups = session.environments.some((env) => accountPieces(env.plan).backups);
+  const pairs: Array<{
+    needed: boolean;
+    vars: { accessKeyId: string; secretAccessKey: string };
+  }> = [
+    { needed: hasStorage, vars: STORAGE_KEY_VARS },
+    { needed: hasStorage, vars: NEW_STORAGE_KEY_VARS },
+    { needed: hasBackups, vars: OFFSITE_KEY_VARS },
+    { needed: hasBackups, vars: NEW_OFFSITE_KEY_VARS },
+  ];
+  for (const { needed, vars } of pairs) {
+    if (!needed) continue;
+    const key = keyFromEnv(session.deps.env, vars);
+    if (key === undefined) continue;
+    checkR2Key(key, session.deps.env, `${vars.accessKeyId} / ${vars.secretAccessKey}`);
+  }
 }
 
 /** Stops when an environment's committed files can't deploy to both accounts yet (`isMoveReady`). */

@@ -48,9 +48,15 @@ import { runDeployWorkflow } from "../retarget/site-steps";
 import { type AppValues, withAppEnv } from "../rotate/app-values";
 import { knownRecipients } from "../secrets/store";
 import { r2Endpoint, readValidJson, requestApproval, type StorageLogin } from "../shared";
-import { dotenvLine, parseDotenv, storageLoginValue, storageVariableKind } from "../shared/app-env";
+import {
+  appEnvText,
+  dotenvLine,
+  parseDotenv,
+  storageLoginValue,
+  storageVariableKind,
+} from "../shared/app-env";
 import { reasonOf } from "../shared/errors";
-import { recordAppEnvText } from "../values/record";
+import { readAppValues, recordAppEnvText } from "../values/record";
 import { bucketKey, lastBackupsCopy, moveBuckets, type PointAtB } from "./buckets";
 import { serverWords } from "./connector";
 import { SEALED, type StoredSecret, secretPlace, storeSecrets } from "./deploy-secrets";
@@ -178,9 +184,13 @@ function registerValues(
 
 /**
  * The app's settings on its server (`app.env` in the app's folder, as the last deploy wrote it),
- * read over SSH as `deploy`; never shown. The server's address is never said.
+ * read over SSH as `deploy`; `undefined` when no `app.env` exists there yet (the server was
+ * provisioned before its first deploy ran). Never shown; the server's address is never said.
  */
-async function serverAppEnv(session: MoveSession, environment: MoveEnvironment): Promise<string> {
+async function serverAppEnv(
+  session: MoveSession,
+  environment: MoveEnvironment,
+): Promise<string | undefined> {
   const deps = environmentDeps(session, environment);
   const { plan } = environment;
   const words = serverWords(plan);
@@ -204,6 +214,21 @@ async function serverAppEnv(session: MoveSession, environment: MoveEnvironment):
     throw failed(reasonOf(error));
   }
   if (result.exitCode !== 0) {
+    const missing =
+      result.exitCode === 1 &&
+      result.stderr.includes(`${appDir(plan)}/app.env`) &&
+      /no such file or directory/i.test(result.stderr);
+    if (missing) {
+      // Confirm no container of this app is running before treating the server as not yet deployed.
+      const running = await remote
+        .run(`docker ps -q --filter label=com.docker.compose.project=${plan.app.name}`, {
+          timeoutMs: 30_000,
+        })
+        .catch(() => undefined);
+      if (running !== undefined && running.exitCode === 0 && running.stdout.trim() === "") {
+        return undefined;
+      }
+    }
     throw failed(result.stderr.trim() || `exit code ${result.exitCode}`);
   }
   registerValues(deps, plan, parseDotenv(result.stdout));
@@ -211,17 +236,41 @@ async function serverAppEnv(session: MoveSession, environment: MoveEnvironment):
 }
 
 /**
- * The deploy secrets `side`'s values take on a server, and whether its `app.env` holds that side's
- * bucket settings already: B's origin certificate (`OPSCREW_ORIGIN_TLS`, B's only: A's is replaced
- * on this computer once B's is issued), the off-server copies' settings (`OPSCREW_OFFSITE_ENV`)
- * with that account's bucket key and endpoint, and the app's settings (`OPSCREW_APP_ENV`, the
- * server's `app.env` with its bucket's keys and endpoint on that side).
+ * Reconstructs `OPSCREW_APP_ENV` from OpsCrew's local recorded app values (`app_values.json`) with
+ * `login`'s bucket settings when no deploy has written `/srv/apps/<app>/app.env` on the server
+ * yet; `undefined` when this computer has no recorded values either.
+ */
+async function recordedAppEnvForSide(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  storage: ProviderBucket,
+  login: StorageLogin,
+): Promise<string | undefined> {
+  const recorded = await readAppValues(deps);
+  if (recorded === undefined || Object.keys(recorded.app).length === 0) return undefined;
+  const values: Record<string, string> = { ...recorded.app };
+  const names = new Set([
+    ...Object.keys(values),
+    ...plan.app.env.filter((v) => v.source === "derived").map((v) => v.name),
+  ]);
+  for (const name of names) {
+    const next = storageLoginValue(name, storage, login);
+    if (next !== undefined) values[name] = next;
+  }
+  registerValues(deps, plan, new Map(Object.entries(values)));
+  return appEnvText(values);
+}
+
+/**
+ * The deploy secrets `side`'s values take on a server, whether its `app.env` holds that side's
+ * bucket settings already, and whether `/srv/apps/<app>/app.env` does not exist on the server yet
+ * (no deploy has run there).
  */
 async function serverSecrets(
   session: MoveSession,
   environment: MoveEnvironment,
   side: MoveSide,
-): Promise<{ set: StoredSecret[]; onSide: boolean }> {
+): Promise<{ set: StoredSecret[]; onSide: boolean; serverMissingAppEnv: boolean }> {
   const deps = environmentDeps(session, environment);
   const { plan } = environment;
   const place = (name: string, value: string): StoredSecret => ({
@@ -259,21 +308,37 @@ async function serverSecrets(
     set.push(place(OFFSITE_ENV_SECRET, value));
   }
   let onSide = false;
+  let serverMissingAppEnv = false;
   const a = await bucketLogin(session, environment, "storage", "a");
   const b = await bucketLogin(session, environment, "storage", "b");
   const storage = providerBucket(plan);
   if (storage !== undefined && a !== undefined && b !== undefined) {
     const text = await serverAppEnv(session, environment);
-    const lines = text.split(/\r?\n/);
-    const pairs = storagePairs([...parseDotenv(text).keys()], storage, a, b);
-    const to = side === "a" ? "old" : "new";
-    // Each of its bucket's variables on the server already holds this side's value.
-    onSide =
-      Object.keys(pairs).length > 0 &&
-      Object.entries(pairs).every(([name, pair]) => lines.includes(dotenvLine(name, pair[to])));
-    set.push(place(DEPLOY_SECRETS.appEnv, withAppEnv(text, pairs, to)));
+    if (text === undefined) {
+      serverMissingAppEnv = true;
+      const reconstructed = await recordedAppEnvForSide(deps, plan, storage, side === "a" ? a : b);
+      if (reconstructed === undefined) {
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `No ${appDir(plan)}/app.env exists on ${serverWords(plan)} yet, and this computer has no recorded app values (app_values.json), so OpsCrew cannot update ${DEPLOY_SECRETS.appEnv} to point at ${accountWords(session.accounts[side])}'s R2 bucket. Nothing was changed.`,
+          {
+            hint: `Restore the recovery copy (\`opscrew secrets restore\`) or run \`opscrew provision\` on this computer first so OpsCrew can update ${DEPLOY_SECRETS.appEnv}, then run \`${session.command}\` again.`,
+          },
+        );
+      }
+      set.push(place(DEPLOY_SECRETS.appEnv, reconstructed));
+    } else {
+      const lines = text.split(/\r?\n/);
+      const pairs = storagePairs([...parseDotenv(text).keys()], storage, a, b);
+      const to = side === "a" ? "old" : "new";
+      // Each of its bucket's variables on the server already holds this side's value.
+      onSide =
+        Object.keys(pairs).length > 0 &&
+        Object.entries(pairs).every(([name, pair]) => lines.includes(dotenvLine(name, pair[to])));
+      set.push(place(DEPLOY_SECRETS.appEnv, withAppEnv(text, pairs, to)));
+    }
   }
-  return { set, onSide };
+  return { set, onSide, serverMissingAppEnv };
 }
 
 /** The hash of a change of the deploy secrets: their places and their values' digests. */
@@ -321,7 +386,7 @@ async function serverPointAtB(
   environment: MoveEnvironment,
 ): Promise<PointingAtB> {
   const deps = environmentDeps(session, environment);
-  const { set, onSide } = await serverSecrets(session, environment, "b");
+  const { set, onSide, serverMissingAppEnv } = await serverSecrets(session, environment, "b");
   if (set.length === 0) return nothingLeft(false);
   const hash = changeHash(session, environment, set);
   const applied = await readApplied(environment);
@@ -329,14 +394,17 @@ async function serverPointAtB(
   const name = environment.environment;
   const title = `Give the deploy secrets of ${name} their values for ${accountWords(session.accounts.b)}`;
   const details = [
-    `These deploy secrets name the account the app runs on; they take their values for ${accountWords(session.accounts.b)}, and the deploy that follows writes them on the server and starts the app on them:`,
+    serverMissingAppEnv
+      ? `These deploy secrets name the account the app runs on; they take their values for ${accountWords(session.accounts.b)} (no ${appDir(environment.plan)}/app.env exists on ${serverWords(environment.plan)} yet, so the upcoming first deploy will write them on the server):`
+      : `These deploy secrets name the account the app runs on; they take their values for ${accountWords(session.accounts.b)}, and the deploy that follows writes them on the server and starts the app on them:`,
     ...set.map((stored) => `  ${placeText(stored)}`),
     SEALED,
   ].join("\n");
   let approved = false;
   return {
     done,
-    pointing: onSide,
+    // When no deploy has ever run on the server yet, there is no running app to stop for a window.
+    pointing: onSide || serverMissingAppEnv,
     ...(applied?.sha256 === hash ? {} : { asks: { hash, details: `${title}\n${details}` } }),
     approve: async () => {
       if ((await readApplied(environment))?.sha256 === hash) return;
@@ -380,6 +448,13 @@ async function serverPointAtB(
     deploy: async () => {
       const now = await readApplied(environment);
       if (now?.sha256 === hash && now.deployed === true) return;
+      if (serverMissingAppEnv) {
+        deps.reporter.info(
+          `No ${appDir(environment.plan)}/app.env exists on ${serverWords(environment.plan)} yet (no deploy has run there), so OpsCrew skipped triggering a deploy; your first deploy will write the new account's settings.`,
+        );
+        await writeApplied(environment, { sha256: hash, deployed: true });
+        return;
+      }
       await runDeploy(session, environment);
       await writeApplied(environment, { sha256: hash, deployed: true });
     },

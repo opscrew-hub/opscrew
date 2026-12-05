@@ -71,20 +71,27 @@ to a different account.
 
 ### The token for the new account
 
-Create it in the new account at
+Make sure `CLOUDFLARE_API_TOKEN` (the old account's token) can read the zone's DNS records and all
+OpsCrew rule phases — **Zone → DNS → Read**, **Zone → Config Rules → Read**, **Zone → Zone WAF →
+Read**, and **Zone → Single Redirect → Read** (Edit includes Read), plus account permissions for any
+pieces being removed at finish.
+
+Create `OPSCREW_NEW_CLOUDFLARE_API_TOKEN` in the new account at
 [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens) with the
-permissions your `CLOUDFLARE_API_TOKEN` has (see
-[Cloudflare token permissions](cloudflare.md#cloudflare-token-permissions)), plus
-**Zone → Zone → Edit**, so OpsCrew can add the domain there. Since the zone isn't in the new
-account yet, give every zone permission of the token all zones of the account. Then add the account
-permissions of the pieces the app uses:
+zone permissions in
+[Cloudflare token permissions](cloudflare.md#cloudflare-token-permissions) — **Zone → Zone → Edit**
+(to add the zone), **Zone → DNS → Edit**, **Zone → SSL and Certificates → Edit** (for Origin CA and
+Authenticated Origin Pulls), **Zone → Zone Settings → Edit**, **Zone → Config Rules → Edit**,
+**Zone → Zone WAF → Edit** (and **Zone → Single Redirect → Edit** when redirects are used). Since
+the zone isn't in the new account yet, give every zone permission of the token all zones of the
+account. Then add the account permissions of the pieces the app uses:
 
 | The app has | Account permission |
 |---|---|
 | A Cloudflare Tunnel (tunnel mode, Portainer or Beszel on a subdomain, Portainer's tunnels) | Cloudflare Tunnel → Edit |
 | Cloudflare Access (a tunnel's hostnames, Portainer's Cloudflare redeploys) | Access: Apps and Policies → Edit, and Access: Organizations, Identity Providers, and Groups → Edit |
 | Deploys through Access (tunnel mode, Portainer's webhook) | Access: Service Tokens → Edit |
-| An R2 bucket, or the snapshots' copies on R2 | Workers R2 Storage → Edit |
+| An R2 bucket, or the snapshots' copies on R2 | Workers R2 Storage → Edit (plus S3 credentials per bucket: the **32-character hex Access Key ID** and **64-character hex Secret Access Key** from R2 → Manage API tokens, not the Cloudflare API token value) |
 | A site on [Cloudflare's hosting](cloudflare-hosting.md) | Workers Scripts → Edit |
 
 ```bash
@@ -92,9 +99,10 @@ export OPSCREW_NEW_CLOUDFLARE_API_TOKEN=...      # the new account's token
 export OPSCREW_NEW_CLOUDFLARE_DEPLOY_TOKEN=...   # a site on Cloudflare's hosting only
 ```
 
-OpsCrew checks both accounts' API tokens before anything changes, and names each missing account
-permission. It checks the zone permissions right after it adds the zone to the new account, before
-anything else changes there.
+OpsCrew checks both accounts' API tokens, the old zone's read permissions, the new account's
+permissions (and the new zone's permissions when the zone already exists there), and any R2 S3 key
+variables already set before anything changes. When it adds a new zone, it checks the new zone's
+permissions right after adding it, before anything else changes there.
 
 A site on Cloudflare's hosting also needs a deploy token for the new account, in
 `OPSCREW_NEW_CLOUDFLARE_DEPLOY_TOKEN`: a token of its own with only Account → Workers Scripts →

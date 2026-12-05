@@ -1,9 +1,12 @@
 import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { appPlan } from "../apps/__fixtures__/sites";
+import { checkR2Key, NEW_STORAGE_KEY_VARS } from "../provision/storage";
 import { projectEngine } from "../shared";
 import { ownPlan, portainerPlan, previewTestPlan, testPlan } from "../testing";
+import { withBucket } from "../testing/storage";
 import { accountNeeds, checkMoveStart, otherAppHostnames } from "./checks";
 import { bSetup } from "./session";
 import {
@@ -364,5 +367,62 @@ describe.skipIf(!findExecutable("git"))("the move's refusals before any change",
     expect(error.hint).toBe(
       "Run `opscrew provision` to bring the app's files up to date and commit them, then start the move.",
     );
+  });
+
+  it("preflight-checks A's zone read permissions including Single Redirect before any change", async () => {
+    const h = await moveHarness();
+    h.cloudflare.tokens.get(h.tokens.a)?.denied.add("http_request_dynamic_redirect");
+    const session = await h.open({ to: "New" });
+    const error = await refused(h, checkMoveStart(session));
+    expect(error.code).toBe("CREDENTIALS_INVALID");
+    expect(error.message).toContain("Zone → Single Redirect → Read");
+  });
+
+  it("preflight-checks B's zone permissions including SSL and Certificates when B's zone already exists", async () => {
+    const h = await moveHarness({ bZone: true, bDenied: ["ssl"] });
+    const session = await h.open({ to: "New" });
+    const error = await refused(h, checkMoveStart(session));
+    expect(error.code).toBe("CREDENTIALS_INVALID");
+    expect(error.message).toContain("Zone → SSL and Certificates → Edit");
+  });
+
+  it("preflight-validates R2 S3 key format and rejects Cloudflare API tokens or swapped keys", async () => {
+    const validId = "0123456789abcdef0123456789abcdef";
+    const validSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const cfToken = fakeSecret("cloudflare-token", "r2-mismatch");
+
+    expect(checkR2Key({ accessKeyId: validId, secretAccessKey: validSecret }, {}, "test")).toEqual({
+      accessKeyId: validId,
+      secretAccessKey: validSecret,
+    });
+    expect(() =>
+      checkR2Key(
+        { accessKeyId: cfToken, secretAccessKey: validSecret },
+        { CLOUDFLARE_API_TOKEN: cfToken },
+        "test",
+      ),
+    ).toThrow(/matches your Cloudflare API token/);
+    expect(() =>
+      checkR2Key({ accessKeyId: cfToken, secretAccessKey: validSecret }, {}, "test"),
+    ).toThrow(/32-character hex Access Key ID and 64-character hex Secret Access Key/);
+    expect(() =>
+      checkR2Key({ accessKeyId: validId, secretAccessKey: cfToken.slice(0, 40) }, {}, "test"),
+    ).toThrow(/32-character hex Access Key ID and 64-character hex Secret Access Key/);
+    expect(() =>
+      checkR2Key({ accessKeyId: validSecret, secretAccessKey: validId }, {}, "test"),
+    ).toThrow(/swapped/);
+
+    const h = await moveHarness({
+      plans: () => ({ prod: withBucket(serverPlan(), "r2") }),
+      env: {
+        [NEW_STORAGE_KEY_VARS.accessKeyId]: cfToken,
+        [NEW_STORAGE_KEY_VARS.secretAccessKey]: validSecret,
+      },
+    });
+    const session = await h.open({ to: "New" });
+    const error = (await checkMoveStart(session).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error).toBeInstanceOf(OpsCrewError);
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).not.toContain(cfToken);
   });
 });
