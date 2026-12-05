@@ -425,3 +425,74 @@ export async function syncDnssrvRecords(
   );
   return { plan: planned, applied: true };
 }
+
+/**
+ * `opscrew destroy` (#187): deletes the records OpsCrew wrote for the app in OpsCrew Managed DNS
+ * (A, AAAA and CAA at the domain and at `www.`), never anyone else's, through a records plan of
+ * their own approved by its hash with the app's typed name, planned again after the approval.
+ * Nothing of OpsCrew's there asks nothing. Answers what was deleted.
+ */
+export async function removeDnssrvRecords(
+  deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter">,
+  input: { client: DnssrvClient; plan: DeployPlan; command: string; phase: PhaseName },
+): Promise<DnssrvRecordsOutcome> {
+  const { client, plan, command } = input;
+  const domain = plan.dns.domain;
+  if (domain === undefined) return { applied: false };
+  const zone = await findDnssrvZone(client, plan);
+  const request = {
+    app: plan.app.name,
+    zone: zone.zone,
+    wanted: [domain, ...(domain.startsWith("www.") ? [] : [`www.${domain}`])].map((hostname) => ({
+      hostname,
+      records: [] as DnssrvRecordSet[],
+    })),
+  };
+  const planned = await planDnssrvRecords(client, request);
+  if (planned.changes.length === 0) return { plan: planned, applied: false };
+  const details = describe(planned);
+  deps.reporter.info(details);
+  await requestApproval(deps, {
+    kind: "iac-apply",
+    title: `Delete the OpsCrew Managed DNS records of ${plan.app.name} (${planned.changes.length} to delete)`,
+    details: `${details}\nType "${plan.app.name}" to confirm.`,
+    hash: planned.planHash,
+    guard: { allowDestroy: true, confirmPhrase: plan.app.name },
+    refused: {
+      plan: "OpsCrew Managed DNS records removal",
+      unchanged: "The records in OpsCrew Managed DNS stay.",
+      again: command,
+    },
+  });
+  await deps.approvals.assertApprovedPlan(planned.planHash, { allowDestroy: true });
+  const again = await planDnssrvRecords(client, request);
+  if (again.planHash !== planned.planHash) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      `The records in OpsCrew Managed DNS changed since their removal plan was shown, so OpsCrew deleted none of them. The records stay.`,
+      { hint: `Run \`${command}\` again to see what is there now.` },
+    );
+  }
+  const deleted: string[] = [];
+  try {
+    for (const hostname of [...new Set(planned.changes.map((c) => c.hostname))]) {
+      const types = planned.changes.filter((c) => c.hostname === hostname).map((c) => c.type);
+      await client.remove(planned.zone, hostname, types);
+      deleted.push(...types.map((type) => `${type} ${hostname}`));
+    }
+  } finally {
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: "dnssrv records deleted",
+      phase: input.phase,
+      target: planned.planHash,
+      decision: "approved",
+      detail: `zone ${planned.zone}: ${deleted.length > 0 ? deleted.join(", ") : "none"}`,
+    });
+  }
+  deps.reporter.success(
+    `Deleted the OpsCrew Managed DNS records of ${plan.app.name}: ${listText(deleted)}.`,
+  );
+  return { plan: planned, applied: true };
+}

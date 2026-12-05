@@ -13,6 +13,8 @@ import { runAwsDestroy } from "../aws";
 import { runAzureDestroy } from "../azure";
 import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
+import { createDnssrvClient } from "../dnssrv/client";
+import { removeDnssrvRecords } from "../dnssrv/records";
 import { runGcpDestroy } from "../gcp";
 import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
@@ -1005,6 +1007,25 @@ async function destroyDeployment(
     forgetAddress: true,
   });
   await removeSnapshotRecord(deps, "destroy");
+  // 8b. OpsCrew Managed DNS (#187): the records OpsCrew wrote, now that the server is gone, through
+  // their own removal plan. A refusal or failure leaves them listed: the teardown stands.
+  const dnsLeft: string[] = [];
+  if (plan.dns.provider === "dnssrv" && plan.dns.domain !== undefined) {
+    try {
+      await removeDnssrvRecords(deps, {
+        client: services.dnssrv ?? createDnssrvClient(deps),
+        plan,
+        command: "opscrew destroy",
+        phase: "provision",
+      });
+    } catch (error) {
+      if (!(error instanceof OpsCrewError)) throw error;
+      deps.reporter.warn(error.message);
+      dnsLeft.push(
+        `the records OpsCrew wrote for ${plan.dns.domain} in OpsCrew Managed DNS: delete them in the OpsCrew dashboard`,
+      );
+    }
+  }
   const snapshotNames = new Set([
     ...extras.map((server) => server.resource),
     ...snapshots.flatMap((s) => (s.server !== APP_SERVER && s.name !== undefined ? [s.name] : [])),
@@ -1034,6 +1055,7 @@ async function destroyDeployment(
   // The extra servers' snapshots and kept backups, each by its name at the provider.
   remaining.push(...extraServersRemaining(plan, snapshotIds, earlier, snapshots));
   remaining.push(...bucketStillListed(bucketDeleted));
+  remaining.push(...dnsLeft);
   // The cancelled servers, billed until their contracts end.
   remaining.unshift(...(cancelled ?? []));
   deps.reporter.info(["What remains:", ...remaining.map((item) => `  - ${item}`)].join("\n"));

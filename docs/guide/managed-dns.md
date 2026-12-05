@@ -7,9 +7,10 @@ Let's Encrypt.
 
 > **Note:** This is being built in steps. Today `opscrew provision` writes your domain's records
 > and `opscrew verify` and `opscrew drift` check them. Moving a deployment with `opscrew retarget`
-> (with a short TTL during the move), removing the records with `opscrew destroy`, wildcard
-> certificates for preview environments, and an edge proxy in front (`dns.edge`) follow; until
-> then, `opscrew destroy` leaves the records in place for you to delete in the dashboard.
+> (with a short TTL during the move), wildcard certificates for preview environments, and an edge
+> proxy in front (`dns.edge`) follow. `opscrew destroy` deletes the records OpsCrew wrote, after the
+> server, through a removal plan you approve by typing the app's name; a refused removal leaves
+> them listed for you to delete in the dashboard.
 
 ## Prerequisites
 
