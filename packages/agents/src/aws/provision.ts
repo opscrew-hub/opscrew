@@ -46,7 +46,7 @@ import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
-import { ensureDeployKey } from "../shared";
+import { ensureDeployKey, writePlanIfChanged } from "../shared";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -254,6 +254,60 @@ export function webAllowedCidrs(
   return ranges !== undefined && webOnlyFromCloudflare(plan) ? { webAllowedCidrs: ranges } : {};
 }
 
+/** GitHub Actions' OIDC identity provider, when this app's infrastructure created it. */
+export const OIDC_PROVIDER_ADDRESS = "aws_iam_openid_connect_provider.github";
+
+/**
+ * Whether this app's infrastructure creates the account's GitHub Actions OIDC identity provider
+ * (#87): yes once recorded, or when the app's state already holds it (an apply whose record was
+ * lost); otherwise only when the account has none, which the connector reads. A refused read
+ * stops (the connector names the permission), so an account that has one never tries to create a
+ * second. ec2-compose deploys over SSH and uses none.
+ */
+async function oidcProviderChoice(
+  deps: Pick<PhaseDeps, "env" | "reporter">,
+  input: {
+    target: AwsTarget;
+    connector: ManagedCloudConnector;
+    engine: IacEngine;
+    infraDir: string;
+  },
+): Promise<boolean> {
+  const { target, connector, engine, infraDir } = input;
+  if (target.compute === "ec2-compose") return false;
+  if (target.createOidcProvider === true) return true;
+  const state = path.join(infraDir, "terraform.tfstate");
+  if (
+    (await readFile(state, "utf8").then(
+      () => true,
+      () => false,
+    )) &&
+    (await engine.stateResources(state, { env: deps.env })).includes(OIDC_PROVIDER_ADDRESS)
+  ) {
+    return true;
+  }
+  if (connector.githubOidcProviderExists === undefined) return false;
+  if (await connector.githubOidcProviderExists()) return false;
+  deps.reporter.info(
+    "Your AWS account has no GitHub OIDC identity provider yet, so this plan creates it with the app: GitHub Actions signs in to AWS through it. It is shared by the whole account, so `opscrew destroy` keeps it.",
+  );
+  return true;
+}
+
+/**
+ * Records in the plan that this app's infrastructure created the GitHub OIDC provider, once an
+ * apply succeeded (or found it in the state), so later runs and drift render the same file.
+ */
+async function recordOidcProvider(
+  deps: Pick<PhaseDeps, "paths" | "clock">,
+  plan: DeployPlan,
+  target: AwsTarget,
+  created: boolean,
+): Promise<void> {
+  if (!created || target.createOidcProvider === true) return;
+  await writePlanIfChanged(deps, { ...plan, target: { ...target, createOidcProvider: true } });
+}
+
 /** The host's public address among the outputs, when they name one. */
 function serverHostOf(outputs: Readonly<Record<string, unknown>>): string | undefined {
   const ip = outputs.instance_public_ip;
@@ -436,6 +490,12 @@ export async function runAwsProvision(
     );
   }
   const cloudflareRanges = ec2Compose ? await proxyRanges(deps, plan) : undefined;
+  const createOidcProvider = await oidcProviderChoice(deps, {
+    target,
+    connector,
+    engine: options.engine,
+    infraDir: safeRepoPath(deps.paths.root, plan.infra.dir),
+  });
   // An ec2-compose host gets the project's deploy key at its first boot, as OpsCrew's servers do.
   const deployPublicKey = ec2Compose
     ? (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh
@@ -463,6 +523,7 @@ export async function runAwsProvision(
           ...webAllowedCidrs(plan, cloudflareRanges),
         }
       : {}),
+    ...(createOidcProvider ? { createOidcProvider: true } : {}),
   });
 
   // ec2-compose deploys as OpsCrew's servers do, over SSH: no AWS deploy workflow (#87).
@@ -615,6 +676,7 @@ export async function runAwsProvision(
   // and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && secretWrites.length === 0) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
+    await recordOidcProvider(deps, plan, target, createOidcProvider);
     const outputs = await options.engine.output(infraDir, { env: deps.env });
     const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: false });
     const serverHost = ec2Compose ? serverHostOf(outputs) : undefined;
@@ -680,6 +742,7 @@ export async function runAwsProvision(
     result: applyResult,
   });
   await markManagedPlanApplied(deps, planned, policyResults);
+  await recordOidcProvider(deps, plan, target, createOidcProvider);
 
   let writtenSecretNames: readonly string[] = [];
   if (secretWrites.length > 0) {

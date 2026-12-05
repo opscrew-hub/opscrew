@@ -40,6 +40,16 @@ For CI/CD deployments from GitHub Actions, OpsCrew provisions a **keyless GitHub
 pinned to your exact repository and branch (`StringEquals` on `sub`, plus immutable GitHub
 organization/repository IDs when provided). Zero static AWS keys are stored in GitHub.
 
+The role trusts your account's GitHub OIDC identity provider (`token.actions.githubusercontent.com`).
+Provision checks whether the account has one, which needs `iam:ListOpenIDConnectProviders` for
+the credentials OpsCrew uses; if AWS refuses that read, provision stops and says so. In an account
+without one, the plan creates it with your app, and `opscrew/plan.yaml` records that once the
+apply succeeds (`createOidcProvider: true` on the target). The provider is shared by the whole
+account, so `opscrew destroy` keeps it: before the destroy it removes the provider from your app's
+OpenTofu state through a plan of its own, which you approve by typing the app's name, and leaves it
+in AWS. Delete it in the IAM console once nothing uses it. EC2 + Compose deploys over SSH and
+needs no provider.
+
 ## 3. Choose a preset and customize with `--set`
 
 Run `npx opscrew interview` and select **Amazon Web Services (AWS)**, then run:

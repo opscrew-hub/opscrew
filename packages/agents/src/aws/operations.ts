@@ -4,7 +4,7 @@
  * advise, destroy (typed confirmation + hash-bound apply), and retarget --to aws (`ec2-compose`).
  */
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
   IacEngine,
@@ -27,6 +27,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { writePlanIfChanged } from "../shared";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
 import {
@@ -48,6 +49,7 @@ import {
   awsSecretsBundled,
   awsSecretWrites,
   awsWorkers,
+  OIDC_PROVIDER_ADDRESS,
   proxyRanges,
   webAllowedCidrs,
 } from "./provision";
@@ -256,6 +258,7 @@ export async function runAwsDrift(
     ...(ec2Compose
       ? { sshAllowedCidrs: plan.security.sshAllowedCidrs, ...webAllowedCidrs(plan, ranges) }
       : {}),
+    ...(target.createOidcProvider === true ? { createOidcProvider: true } : {}),
   });
 
   const driftedFiles: string[] = [];
@@ -639,13 +642,129 @@ export async function runAwsAdvise(
   return items;
 }
 
+/** The provider's resource block as OpsCrew renders it in `iam-oidc.tf`. */
+const OIDC_PROVIDER_BLOCK =
+  /^resource "aws_iam_openid_connect_provider" "github" \{\n[\s\S]*?\n\}\n/m;
+
+/** The deploy role's dependency on the provider, which a removed provider can't keep. */
+const OIDC_PROVIDER_DEPENDENCY = "\n\n  depends_on = [aws_iam_openid_connect_provider.github]";
+
+/** Takes the provider out of the state without deleting it. */
+const OIDC_PROVIDER_REMOVED = `removed {
+  from = ${OIDC_PROVIDER_ADDRESS}
+
+  lifecycle {
+    destroy = false
+  }
+}
+`;
+
+/**
+ * Before `opscrew destroy` of an app whose infrastructure created the account's GitHub OIDC
+ * provider (#87): takes the provider out of the app's state without deleting it, since other apps
+ * and environments in the account may sign in through it. OpenTofu deletes a resource in a destroy
+ * plan even under a `removed` block with `destroy = false`, so this is an ordinary plan of its own,
+ * which may only forget the provider, approved by its hash with the app's typed name.
+ *
+ * `iam-oidc.tf` is put back as it was when anything fails or is refused before the apply. Once
+ * applied, the file keeps no provider block and the plan no longer records it, so a later provision
+ * uses the account's provider.
+ */
+async function keepOidcProvider(
+  deps: PhaseDeps,
+  input: { plan: DeployPlan; target: AwsTarget; infraDir: string; engine: IacEngine },
+): Promise<void> {
+  const { plan, target, infraDir, engine } = input;
+  const file = path.join(infraDir, "iam-oidc.tf");
+  const original = await readTextIfExists(file);
+  if (original === undefined || !OIDC_PROVIDER_BLOCK.test(original)) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `${plan.infra.dir}/iam-oidc.tf no longer holds the GitHub OIDC provider as OpsCrew wrote it, so OpsCrew can't keep the provider in your AWS account while it destroys the app. Nothing was changed.`,
+      {
+        hint: "Run `opscrew provision` to write the file again, then run `opscrew destroy` again.",
+      },
+    );
+  }
+  const kept = original.replace(OIDC_PROVIDER_BLOCK, "").replace(OIDC_PROVIDER_DEPENDENCY, "");
+  const detach = `${kept.trimEnd()}\n\n${OIDC_PROVIDER_REMOVED}`;
+  const planFile = path.join(deps.paths.stateDir, `aws-keep-oidc-${deps.paths.environment}.tfplan`);
+  let applied = false;
+  await writeFile(file, detach, "utf8");
+  try {
+    const summary = await engine.plan(infraDir, planFile, { env: deps.env });
+    const others = otherChanges(summary.planJson);
+    if (others.length > 0) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `The plan that keeps the GitHub OIDC provider in your AWS account would also change ${others.join(", ")}, so OpsCrew did not run it. Nothing was changed.`,
+        {
+          hint: "Run `opscrew provision` so the infrastructure matches its files, then run `opscrew destroy` again.",
+        },
+      );
+    }
+    const decision = await deps.approvals.request({
+      kind: "iac-apply",
+      title: `Keep the GitHub OIDC provider in your AWS account before destroying ${plan.app.name}`,
+      details: `OpsCrew created the account's GitHub OIDC provider with ${plan.app.name}. Other apps and environments in the account may sign in through it, so this plan only removes it from ${plan.app.name}'s state and leaves it in AWS. The destroy follows with its own approval. Type "${plan.app.name}" to confirm.`,
+      planHash: summary.planHash,
+      allowDestroy: true,
+      confirmPhrase: plan.app.name,
+    });
+    if (!decision.approved) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `Keeping the GitHub OIDC provider was not approved (${decision.reason ?? "declined"}). Nothing was changed.`,
+      );
+    }
+    await deps.approvals.assertApprovedPlan(summary.planHash, { allowDestroy: true });
+    const result = await engine.apply(
+      infraDir,
+      summary.planFile,
+      { approvedPlanHash: summary.planHash, allowDestroy: true },
+      { env: deps.env },
+    );
+    await requireManagedApplySucceeded(deps, {
+      provider: "AWS",
+      auditPrefix: "aws",
+      operation: "destroy",
+      appName: plan.app.name,
+      planHash: summary.planHash,
+      result,
+    });
+    applied = true;
+  } finally {
+    await writeFile(file, applied ? kept : original, "utf8");
+  }
+  const { createOidcProvider: _created, ...rest } = target;
+  await writePlanIfChanged(deps, { ...plan, target: rest });
+  deps.reporter.info(
+    "The GitHub OIDC provider stays in your AWS account: other apps and environments there may sign in through it. Delete it in the IAM console when nothing uses it.",
+  );
+}
+
+/** The plan's changes other than forgetting the GitHub OIDC provider, by address. */
+function otherChanges(planJson: unknown): string[] {
+  const changes = (planJson as { resource_changes?: unknown } | undefined)?.resource_changes;
+  if (!Array.isArray(changes)) return [];
+  return changes.flatMap((entry) => {
+    const change = entry as { address?: unknown; change?: { actions?: unknown } };
+    const actions = Array.isArray(change.change?.actions) ? change.change.actions : [];
+    const address = typeof change.address === "string" ? change.address : "a resource";
+    const quiet = actions.every((action) => action === "no-op" || action === "read");
+    const forget = address === OIDC_PROVIDER_ADDRESS && actions.join(",") === "forget";
+    return quiet || forget ? [] : [address];
+  });
+}
+
 /**
  * `opscrew destroy` for AWS targets (Constitution I & IV):
  * Plans a destroy via `IacEngine`, requires `allowDestroy: true` + typed confirmation of
  * `plan.app.name` bound to the destroy plan's SHA-256 hash, and applies only after approval.
  * The domain's records OpsCrew wrote go after the apply succeeded, through their own Cloudflare
  * plan approved with the same typed name (`removeManagedDns`); without Cloudflare they are listed
- * for the user to delete by hand.
+ * for the user to delete by hand. An app whose infrastructure created the account's GitHub OIDC
+ * provider first forgets it through a plan of its own ({@link keepOidcProvider}).
  */
 export async function runAwsDestroy(
   deps: PhaseDeps,
@@ -662,6 +781,9 @@ export async function runAwsDestroy(
   await mkdir(path.dirname(planFile), { recursive: true });
 
   await options.engine.init(infraDir, { env: deps.env });
+  if (target.createOidcProvider === true) {
+    await keepOidcProvider(deps, { plan, target, infraDir, engine: options.engine });
+  }
   const planSummary = await options.engine.plan(infraDir, planFile, {
     destroy: true,
     env: deps.env,
