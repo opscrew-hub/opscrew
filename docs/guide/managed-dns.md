@@ -105,27 +105,21 @@ Records at another address (another deployment that reused the domain) and anyon
 stay. A refused or failed removal leaves the teardown in place and lists the records under "What
 remains", for you to delete in the dashboard.
 
-## Certificates by DNS-01: the ACME helper
+## Certificates and the ACME token
 
-Caddy gets your app's certificate by answering Let's Encrypt over HTTP, which needs nothing more.
-For a certificate HTTP can't prove (a wildcard such as `*.preview.example.com`), OpsCrew ships a
-DNS-01 helper, `opscrew-acme-dns01`, in the runtime folder (`opscrew/runtime/acme/`). It sets and
-clears the `_acme-challenge` TXT record through OpsCrew Managed DNS:
+Caddy gets your app's certificate by answering Let's Encrypt over HTTP, which needs nothing more
+from OpsCrew Managed DNS. A certificate HTTP can't prove (a wildcard such as
+`*.preview.example.com`, for preview environments) needs a DNS-01 challenge instead. OpsCrew
+includes a helper for it, which sets and clears the `_acme-challenge` TXT record through OpsCrew
+Managed DNS with the host-scoped ACME token (`dnssrv_acme_…`) from the dashboard. Nothing deploys
+it in this release: preview environments on OpsCrew Managed DNS, which will use it, follow in a
+later one.
 
-```bash
-sudo opscrew-acme-dns01 set app.example.com <challenge-value>
-sudo opscrew-acme-dns01 clear app.example.com <challenge-value>
-```
+When it is deployed, the helper reads the ACME token only from `/etc/opscrew/dnssrv-acme.env`, which
+must be owned by root with mode 0600, in a folder only root can write to. Put the token there
+without it reaching your shell history or the process list, for example by pasting it into
+`sudoedit /etc/opscrew/dnssrv-acme.env` as `OPSCREW_DNSSRV_ACME_TOKEN=dnssrv_acme_…`. The token
+never goes into a Compose file, a Caddyfile, a plan, a workflow or a log, and only over HTTPS.
 
-It also works as certbot's `--manual-auth-hook` and `--manual-cleanup-hook`. It reads the
-host-scoped ACME token (`dnssrv_acme_…`, from the dashboard) and, optionally, `OPSCREW_DNSSRV_URL`
-only from `/etc/opscrew/dnssrv-acme.env`, which must be owned by root with mode 0600:
-
-```bash
-sudo install -d -m 0755 /etc/opscrew
-sudo sh -c 'umask 077; printf "OPSCREW_DNSSRV_ACME_TOKEN=%s\n" "dnssrv_acme_..." > /etc/opscrew/dnssrv-acme.env'
-```
-
-The token never goes into a Compose file, a Caddyfile, a plan, a workflow or a log, and only over
-HTTPS. `opscrew scan` flags either Managed DNS token (`dnssrv_cli_…` or `dnssrv_acme_…`) wherever it
-appears in your repository, as a critical finding.
+`opscrew scan` flags either Managed DNS token (`dnssrv_cli_…` or `dnssrv_acme_…`) wherever it
+appears in your repository (generated files, plans and workflows included), as a critical finding.

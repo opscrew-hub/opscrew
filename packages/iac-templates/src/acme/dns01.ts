@@ -24,6 +24,9 @@ const SCRIPT = `#!/bin/sh
 # CERTBOT_VALIDATION; the cleanup hook also has CERTBOT_AUTH_OUTPUT).
 # The token and the URL come only from ${ACME_DNS01_ENV_FILE} (root's own, mode 0600).
 set -eu
+# Character ranges below are ASCII whatever the locale.
+LC_ALL=C
+export LC_ALL
 
 env_file="\${OPSCREW_DNSSRV_ACME_ENV:-${ACME_DNS01_ENV_FILE}}"
 
@@ -32,18 +35,40 @@ fail() {
   exit 1
 }
 
+# The file and its folder are root's alone, so no one else can read or swap the token.
+env_dir=$(dirname "$env_file")
 [ -f "$env_file" ] || fail "$env_file is missing: write OPSCREW_DNSSRV_ACME_TOKEN=<token> into it, owned by root with mode 0600."
+[ "$(stat -c %u "$env_dir")" = 0 ] || fail "$env_dir must be owned by root."
+case "$(stat -c %a "$env_dir")" in
+  *[2367][0-7] | *[2367]) fail "$env_dir must not be writable by its group or by others." ;;
+esac
 [ "$(stat -c %u "$env_file")" = 0 ] && [ "$(stat -c %a "$env_file")" = 600 ] ||
   fail "$env_file must be owned by root with mode 0600 (chown root:root and chmod 600 it), so no one else reads the token."
 
-token=$(sed -n 's/^OPSCREW_DNSSRV_ACME_TOKEN=//p' "$env_file" | head -n 1)
-base=$(sed -n 's/^OPSCREW_DNSSRV_URL=//p' "$env_file" | head -n 1)
+# A value from the file: its first line for the name, without a CR (a file saved with CRLF) or
+# surrounding quotes.
+read_value() {
+  sed -n "s/^$1=//p" "$env_file" | head -n 1 | tr -d '\\r' | sed -e 's/^"\\(.*\\)"$/\\1/' -e "s/^'\\(.*\\)'$/\\1/"
+}
+token=$(read_value OPSCREW_DNSSRV_ACME_TOKEN)
+base=$(read_value OPSCREW_DNSSRV_URL)
 base=\${base:-https://app.opscrew.dev/m/dnssrv}
 base=\${base%/}
 [ -n "$token" ] || fail "OPSCREW_DNSSRV_ACME_TOKEN is not set in $env_file."
+# Only a token's characters: nothing that could change curl's config below.
+case "$token" in
+  dnssrv_acme_*) ;;
+  *) fail "OPSCREW_DNSSRV_ACME_TOKEN in $env_file is not an ACME token (dnssrv_acme_...)." ;;
+esac
+case "$token" in
+  *[!0-9A-Za-z_-]*) fail "OPSCREW_DNSSRV_ACME_TOKEN in $env_file has characters a token never has." ;;
+esac
 case "$base" in
   https://*) ;;
   *) fail "OPSCREW_DNSSRV_URL must be an https:// address: the token is never sent in clear." ;;
+esac
+case "$base" in
+  *[!0-9A-Za-z.:/_~%-]*) fail "OPSCREW_DNSSRV_URL in $env_file has characters an address never has." ;;
 esac
 
 action=\${1:-}
@@ -58,15 +83,17 @@ case "$action" in
   clear) method=DELETE ;;
   *) fail "unknown action $action: use set or clear." ;;
 esac
-# A wildcard's challenge is at its base name.
+# A wildcard's challenge is at its base name; a fully qualified name's dot goes.
 host=\${host#\\*.}
+host=\${host%.}
 case "$host" in
-  "" | *[!A-Za-z0-9.-]*) fail "the hostname is empty or not a DNS name." ;;
+  "" | *[!A-Za-z0-9.-]* | .* | *. | -* | *- | *..*) fail "the hostname is empty or not a DNS name." ;;
 esac
 case "$value" in
   "" | *[!A-Za-z0-9_-]*) fail "the challenge value is empty or not an ACME token." ;;
 esac
 
+command -v curl >/dev/null 2>&1 || fail "curl is required: install it (apt-get install curl), then run this again."
 body=$(printf '{"fqdn":"_acme-challenge.%s","value":"%s"}' "$host" "$value")
 printf 'header = "Authorization: Bearer %s"\\n' "$token" |
   curl --silent --show-error --fail --proto =https --max-time 30 -K - \\

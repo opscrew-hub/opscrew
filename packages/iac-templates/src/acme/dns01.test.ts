@@ -43,7 +43,15 @@ describe.skipIf(!shWorks())("opscrew-acme-dns01 in sh (#187)", { timeout: 60_000
    * records its arguments and its config on stdin, then answers `status`.
    */
   async function setup(
-    options: { owner?: string; mode?: string; env?: string; status?: number } = {},
+    options: {
+      owner?: string;
+      mode?: string;
+      dirOwner?: string;
+      dirMode?: string;
+      env?: string;
+      status?: number;
+      curl?: boolean;
+    } = {},
   ) {
     dir = await mkdtemp(join(tmpdir(), "opscrew-acme-"));
     const bin = join(dir, "bin");
@@ -56,9 +64,18 @@ describe.skipIf(!shWorks())("opscrew-acme-dns01 in sh (#187)", { timeout: 60_000
       options.env ??
         `OPSCREW_DNSSRV_ACME_TOKEN=${TOKEN}\nOPSCREW_DNSSRV_URL=https://dns.test.example/m/dnssrv/\n`,
     );
+    // `stat -c <format> <path>`: the env file's owner and mode, or its folder's.
     await writeFile(
       join(bin, "stat"),
-      `#!/bin/sh\ncase "$2" in %u) echo ${options.owner ?? "0"};; %a) echo ${options.mode ?? "600"};; esac\n`,
+      [
+        "#!/bin/sh",
+        'case "$3" in',
+        "  *.env) owner=" + (options.owner ?? "0") + "; mode=" + (options.mode ?? "600") + " ;;",
+        "  *) owner=" + (options.dirOwner ?? "0") + "; mode=" + (options.dirMode ?? "755") + " ;;",
+        "esac",
+        'case "$2" in %u) echo "$owner" ;; %a) echo "$mode" ;; esac',
+        "",
+      ].join("\n"),
     );
     await writeFile(
       join(bin, "curl"),
@@ -124,7 +141,7 @@ describe.skipIf(!shWorks())("opscrew-acme-dns01 in sh (#187)", { timeout: 60_000
       const { run, read } = await setup({ owner, mode });
       const result = run(["set", "app.example.com", "v"]);
       expect(result.status).not.toBe(0);
-      expect(result.stderr).toMatch(/owned by root.*0600|0600/);
+      expect(result.stderr).toContain("must be owned by root with mode 0600");
       expect(await read("args")).toBe("");
     }
   });
@@ -152,6 +169,60 @@ describe.skipIf(!shWorks())("opscrew-acme-dns01 in sh (#187)", { timeout: 60_000
       expect(run(["set", host, value]).status, `${host} ${value}`).not.toBe(0);
     }
     expect(await read("args")).toBe("");
+  });
+
+  it("refuses a folder that isn't root's, or that others may write to, before any call", async () => {
+    for (const [dirOwner, dirMode, said] of [
+      ["1000", "755", "must be owned by root"],
+      ["0", "775", "must not be writable by its group or by others"],
+      ["0", "757", "must not be writable by its group or by others"],
+    ] as const) {
+      const { run, read } = await setup({ dirOwner, dirMode });
+      const result = run(["set", "app.example.com", "v"]);
+      expect(result.status, `${dirOwner} ${dirMode}`).not.toBe(0);
+      expect(result.stderr).toContain(said);
+      expect(await read("args")).toBe("");
+    }
+  });
+
+  it("reads a CRLF env file and a quoted token, and refuses a token or URL with characters to inject", async () => {
+    for (const env of [
+      `OPSCREW_DNSSRV_ACME_TOKEN=${TOKEN}\r\nOPSCREW_DNSSRV_URL=https://dns.test.example/m/dnssrv\r\n`,
+      `OPSCREW_DNSSRV_ACME_TOKEN="${TOKEN}"\nOPSCREW_DNSSRV_URL='https://dns.test.example/m/dnssrv'\n`,
+    ]) {
+      const { run, read } = await setup({ env });
+      const result = run(["set", "app.example.com", "v"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(await read("config")).toBe(`header = "Authorization: Bearer ${TOKEN}"\n`);
+      expect(await read("args")).toContain("https://dns.test.example/m/dnssrv/acme-dns01");
+    }
+    for (const env of [
+      `OPSCREW_DNSSRV_ACME_TOKEN=${TOKEN}"\nurl = "https://evil.example\n`,
+      `OPSCREW_DNSSRV_ACME_TOKEN=${TOKEN} x\n`,
+      "OPSCREW_DNSSRV_ACME_TOKEN=dnssrv_cli_abc\n",
+      `OPSCREW_DNSSRV_ACME_TOKEN=${TOKEN}\nOPSCREW_DNSSRV_URL=https://dns.test.example/a b\n`,
+    ]) {
+      const { run, read } = await setup({ env });
+      expect(run(["set", "app.example.com", "v"]).status, env).not.toBe(0);
+      expect(await read("args")).toBe("");
+    }
+  });
+
+  it("takes a fully qualified name without its dot, and refuses names a DNS label can't be", async () => {
+    const { run, read } = await setup();
+    expect(run(["set", "app.example.com.", "v"]).status).toBe(0);
+    expect(await read("args")).toContain('"fqdn":"_acme-challenge.app.example.com"');
+    for (const host of [
+      "app..example.com",
+      ".example.com",
+      "app-.",
+      "-app.example.com",
+      "app.example.com-",
+    ]) {
+      const before = await read("args");
+      expect(run(["set", host, "v"]).status, host).not.toBe(0);
+      expect(await read("args"), host).toBe(before);
+    }
   });
 
   it("fails plainly when the API refuses, never printing the token", async () => {
