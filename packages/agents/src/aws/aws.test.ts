@@ -1085,6 +1085,7 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     );
     const workflow = await readFile(workflowFile, "utf8");
     expect(workflow).toMatch(/^# opscrew: generator=\S+ template=gha-deploy@\d+ /);
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the workflow's shell variable, not JavaScript.
     expect(workflow).toContain("deploy@${HOST}");
     expect(workflow).toContain("secrets.OPSCREW_SSH_KNOWN_HOSTS");
     // Built for the host's Graviton CPU.
