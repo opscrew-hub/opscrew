@@ -208,6 +208,14 @@ workflow. Each deploy builds your image on a runner of the instance's CPU (an Ar
 Graviton), pushes it to GitHub's container registry and starts it over SSH as the `deploy` user,
 behind Caddy, which gets your domain's certificate.
 
+With your domain proxied by Cloudflare, Caddy takes the visitor's address only from requests that
+come from Cloudflare's IP ranges, which provision reads from Cloudflare on each run. With
+`security.httpAllowedFrom: edge` as well, the instance's security group admits HTTP and HTTPS only
+from those ranges, as OpsCrew's servers do, so nobody reaches the app around Cloudflare. The
+instance has no IPv6 address, so only Cloudflare's IPv4 ranges are listed. AWS allows 60 inbound
+rules in a security group by default; provision stops before the plan when Cloudflare's ranges and
+your SSH networks would need more.
+
 That workflow takes the place of the AWS deploy workflow an earlier OpsCrew wrote at the same path.
 If you edited that one, provision says so and asks before replacing it; you type its path to
 confirm. If you keep it, its runs fail, since provision removes the deploy role and image repository

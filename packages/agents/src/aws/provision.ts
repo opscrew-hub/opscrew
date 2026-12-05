@@ -12,6 +12,7 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { CloudflareClient } from "@opscrew/connector-cloudflare";
 import type {
   IacApplyResult,
   IacEngine,
@@ -32,6 +33,7 @@ import {
   renderEdgeSite,
   renderRuntimeFiles,
   renderWorkflowFiles,
+  webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
 import {
   type AwsTarget,
@@ -216,6 +218,36 @@ function ec2ComposeServerFiles(plan: DeployPlan, ctx: RuntimeContext): RenderedF
   ];
 }
 
+/**
+ * Cloudflare's current IP ranges when its proxy serves an ec2-compose host's domain, as OpsCrew's
+ * servers read them (#87): the site's Caddy trusts the visitor's address only from them. None for
+ * DNS only or another DNS provider, and nothing is read then.
+ */
+export async function proxyRanges(
+  deps: Pick<PhaseDeps, "fetch" | "version">,
+  plan: DeployPlan,
+): Promise<string[] | undefined> {
+  if (plan.dns.provider !== "cloudflare" || plan.dns.domain === undefined || !plan.dns.proxied) {
+    return undefined;
+  }
+  const ranges = await new CloudflareClient({
+    fetch: deps.fetch,
+    version: deps.version,
+  }).getIpRanges();
+  return [...ranges.ipv4, ...ranges.ipv6];
+}
+
+/**
+ * The input that limits an ec2-compose host's web ports to Cloudflare's `ranges`, as OpsCrew's
+ * servers are limited (#87): only behind Cloudflare's proxy with `security.httpAllowedFrom: edge`.
+ */
+export function webAllowedCidrs(
+  plan: DeployPlan,
+  ranges: readonly string[] | undefined,
+): { webAllowedCidrs?: readonly string[] } {
+  return ranges !== undefined && webOnlyFromCloudflare(plan) ? { webAllowedCidrs: ranges } : {};
+}
+
 /** The host's public address among the outputs, when they name one. */
 function serverHostOf(outputs: Readonly<Record<string, unknown>>): string | undefined {
   const ip = outputs.instance_public_ip;
@@ -396,6 +428,7 @@ export async function runAwsProvision(
       "The Lambda function isn't planned yet: Lambda takes an image only from the app's own ECR repository, which is still empty. Push the first deploy's image (merge the deploy setup pull request, or run its workflow), then run `npx opscrew provision` again.",
     );
   }
+  const cloudflareRanges = ec2Compose ? await proxyRanges(deps, plan) : undefined;
   // An ec2-compose host gets the project's deploy key at its first boot, as OpsCrew's servers do.
   const deployPublicKey = ec2Compose
     ? (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh
@@ -417,7 +450,12 @@ export async function runAwsProvision(
     workers: awsWorkers(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
-    ...(ec2Compose ? { sshAllowedCidrs: plan.security.sshAllowedCidrs } : {}),
+    ...(ec2Compose
+      ? {
+          sshAllowedCidrs: plan.security.sshAllowedCidrs,
+          ...webAllowedCidrs(plan, cloudflareRanges),
+        }
+      : {}),
   });
 
   // ec2-compose deploys as OpsCrew's servers do, over SSH: no AWS deploy workflow (#87).
@@ -464,7 +502,10 @@ export async function runAwsProvision(
       deployPublicKey,
       cloudflare: undefined,
     });
-    const serverFiles = ec2ComposeServerFiles(plan, ctx);
+    const serverFiles = ec2ComposeServerFiles(plan, {
+      ...ctx,
+      ...(cloudflareRanges === undefined ? {} : { cloudflareRanges }),
+    });
     for (const file of serverFiles) safeRepoPath(deps.paths.root, file.path);
     await approveAndWriteRenderedFiles(deps, deps.paths.root, serverFiles, {
       what: "the server deploy files",
