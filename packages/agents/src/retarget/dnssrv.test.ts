@@ -151,3 +151,68 @@ describe.skipIf(!findExecutable("git"))("opscrew retarget with OpsCrew Managed D
     expect(downtimeUntilDnsChange(plan as never, true)).toBe(false);
   });
 });
+
+describe.skipIf(!findExecutable("git"))(
+  "--abort and a retried switch with OpsCrew Managed DNS (#187)",
+  () => {
+    it("records the abort only once its records plan is approved, and never for nothing to change", async () => {
+      // Nothing to change: the records already point at the old side at 300, CAA included.
+      const quiet = await dnssrvMove();
+      await pointDnssrvBack(
+        quiet.h.session,
+        oldServer(quiet.h.session),
+        "the old server",
+        [],
+        async () => {},
+      );
+      let recorded = false;
+      await pointDnssrvBack(
+        quiet.h.session,
+        oldServer(quiet.h.session),
+        "the old server",
+        [],
+        async () => {
+          recorded = true;
+        },
+      );
+      expect(recorded).toBe(false);
+
+      // A change, refused.
+      const refused = await dnssrvMove();
+      await switchStep(refused.h.session, {});
+      refused.h.handler.answer = (request) => !request.title.startsWith("Point the records of");
+      await expect(
+        pointDnssrvBack(
+          refused.h.session,
+          oldServer(refused.h.session),
+          "the old server",
+          [],
+          async () => {
+            recorded = true;
+          },
+        ),
+      ).rejects.toThrow();
+      expect(recorded).toBe(false);
+    });
+
+    it("keeps the first lowering's time after a switch that failed half-way, so no second wait", async () => {
+      const { h, dns, later } = await dnssrvMove({ www: true });
+      await switchStep(h.session, {});
+      const loweredAt = moveOf(h.session).dnsTtlLoweredAt;
+      later(FIVE_MINUTES);
+      const replace = dns.replace.bind(dns);
+      dns.replace = async (zone, hostname, records) => {
+        if (hostname.startsWith("www.") && records.some((r) => r.content === NEW_IPV4)) {
+          throw new Error("synthetic failure");
+        }
+        return replace(zone, hostname, records);
+      };
+      await expect(switchStep(h.session, {})).rejects.toThrow();
+      dns.replace = replace;
+      // The retry lowers the apex back at the old side, keeps the first time, and switches at once.
+      expect(await switchStep(h.session, {})).toBeUndefined();
+      expect(moveOf(h.session).dnsTtlLoweredAt).toBe(loweredAt);
+      expect(aRecord(dns)).toEqual([`${NEW_IPV4} 60`]);
+    });
+  },
+);

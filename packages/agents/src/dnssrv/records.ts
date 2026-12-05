@@ -348,6 +348,11 @@ export async function syncDnssrvRecords(
     ttl?: number;
     /** What the approval asks to do, in words (default: write the records). */
     purpose?: string;
+    /**
+     * Runs once the plan is approved and found unchanged, right before the first write: never for
+     * nothing to change, a plan-only run or a refusal.
+     */
+    beforeWrite?: () => Promise<void>;
   },
 ): Promise<DnssrvRecordsOutcome> {
   const { client, plan, command } = input;
@@ -394,6 +399,7 @@ export async function syncDnssrvRecords(
       { hint: `Run \`${command}\` again to see what is there now.` },
     );
   }
+  await input.beforeWrite?.();
   const written: string[] = [];
   let failed = false;
   try {

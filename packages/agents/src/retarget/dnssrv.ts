@@ -35,7 +35,7 @@ interface StepInput {
   unchanged: string;
   /** Flags the command needs again with `--approve` (`--allow-downtime`, `--confirm <app>`). */
   flags?: readonly string[];
-  /** Runs right before the records are asked for and written (never for a pending stop). */
+  /** Runs once the records plan is approved, right before its first write (never otherwise). */
   beforeWrite?: () => Promise<void>;
 }
 
@@ -56,6 +56,7 @@ async function step(session: MoveSession, input: StepInput): Promise<DnssrvStep>
       ttl: input.ttl,
       purpose: input.purpose,
       unchanged: input.unchanged,
+      ...(planOnly || input.beforeWrite === undefined ? {} : { beforeWrite: input.beforeWrite }),
     });
   if (!deps.interactive) {
     const shown = await sync(true);
@@ -64,7 +65,6 @@ async function step(session: MoveSession, input: StepInput): Promise<DnssrvStep>
       return { stop: pendingStop(session, shown.pendingHash, input.flags ?? []) };
     }
   }
-  await input.beforeWrite?.();
   return { outcome: await sync(false) };
 }
 

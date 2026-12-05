@@ -449,7 +449,9 @@ async function switchDnssrv(
   if (move.step === "deployed") {
     const lowered = await lowerDnssrvTtl(session, oldServer(session), old, flags);
     if ("stop" in lowered) return lowered.stop;
-    if (lowered.outcome.applied) {
+    // Recorded once: every write since the first lowering used the 60-second TTL, so lowering again
+    // (after a switch that failed half-way) never restarts the wait.
+    if (lowered.outcome.applied && moveOf(session).dnsTtlLoweredAt === undefined) {
       await saveMove(session, {
         ...moveOf(session),
         dnsTtlLoweredAt: deps.clock.now().toISOString(),
@@ -481,7 +483,7 @@ async function switchDnssrv(
   const monitored = await pointMonitoringAfterWindow(session);
   if (monitored !== undefined) return monitored;
   try {
-    const switched = await switchDnssrvRecords(session, next, fresh, []);
+    const switched = await switchDnssrvRecords(session, next, fresh, flags);
     if ("stop" in switched) return switched.stop;
   } catch (error) {
     throw await rollBackSwitch(session, error);

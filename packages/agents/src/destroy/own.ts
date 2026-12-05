@@ -590,7 +590,10 @@ export async function destroyOwnServer(
   const services = options.services ?? {};
   const own = services.own ?? {};
   // The address the domain's records point at, read before the teardown forgets it (#187).
-  const recordedAddress = (await readServerAddresses(deps.paths)).deployment;
+  const recordedAddress =
+    given.dns.provider === "dnssrv"
+      ? (await readServerAddresses(deps.paths)).deployment
+      : undefined;
   const name = plan.app.name;
   const deleteData = options.deleteData === true;
   // A second app on a server OpsCrew created for another app: only its own parts go.
