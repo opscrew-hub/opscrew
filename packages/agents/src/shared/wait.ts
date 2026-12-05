@@ -380,7 +380,10 @@ type ReadyDeps = Pick<
   PhaseDeps,
   "reporter" | "approvals" | "audit" | "paths" | "runner" | "redactor"
 >;
-type ReadyProfile = Pick<ProviderProfile, "id" | "serverNoun" | "displayName" | "consoleUrl">;
+// `id` is a string: an ec2-compose host (`aws`) is made ready the same way (#87).
+type ReadyProfile = Pick<ProviderProfile, "serverNoun" | "displayName" | "consoleUrl"> & {
+  id: string;
+};
 
 /**
  * Asks for a repair of the new server with the app's name typed (and, for the install, bound to

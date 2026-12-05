@@ -23,7 +23,16 @@ import type {
   PolicyResult,
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
-import { contentDigest, parseMarker, type RenderedFile } from "@opscrew/iac-templates";
+import {
+  contentDigest,
+  parseMarker,
+  type RenderedFile,
+  type RuntimeContext,
+  renderCompose,
+  renderEdgeSite,
+  renderRuntimeFiles,
+  renderWorkflowFiles,
+} from "@opscrew/iac-templates";
 import {
   type AwsTarget,
   type DeployPlan,
@@ -33,6 +42,7 @@ import {
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
+import { deploymentRenderContext, readRequirements } from "../provision/render";
 import { ensureDeployKey } from "../shared";
 import { approveAndWriteRenderedFiles } from "../shared/files";
 import { requireManagedApplySucceeded } from "../shared/managed-apply";
@@ -181,6 +191,35 @@ export interface AwsProvisionResult {
   readonly dnsRecords: readonly ManagedDnsRecord[];
   /** The Cloudflare records plan's hash while it waits for approval (`planOnly`). */
   readonly dnsPlanHash?: string;
+  /**
+   * An ec2-compose host's public address (`instance_public_ip`), once applied or up to date: where
+   * provision pins its SSH host key and the deploy reaches it (#87).
+   */
+  readonly serverHost?: string;
+}
+
+/**
+ * The files OpsCrew's server deploy workflow deploys an ec2-compose host with (#87), as on its own
+ * servers: the app's Compose file, the edge's (Caddy) Compose file and site, and the workflow with
+ * the files of its deploy steps.
+ */
+function ec2ComposeServerFiles(plan: DeployPlan, ctx: RuntimeContext): RenderedFile[] {
+  return [
+    renderCompose(plan, {
+      serverAgent: ctx.serverAgent,
+      opscrewVersion: ctx.opscrewVersion,
+      loadBalancerStage: ctx.loadBalancerStage,
+    }),
+    ...renderRuntimeFiles(plan, ctx),
+    ...renderEdgeSite(plan, ctx),
+    ...renderWorkflowFiles(plan, ctx),
+  ];
+}
+
+/** The host's public address among the outputs, when they name one. */
+function serverHostOf(outputs: Readonly<Record<string, unknown>>): string | undefined {
+  const ip = outputs.instance_public_ip;
+  return typeof ip === "string" && ip.length > 0 ? ip : undefined;
 }
 
 function safeRepoPath(root: string, rel: string): string {
@@ -283,7 +322,7 @@ async function removeAwsWorkflow(deps: PhaseDeps, plan: DeployPlan): Promise<voi
   if (copy === "other") return;
   if (copy === "edited") {
     deps.reporter.warn(
-      `Kept ${plan.cicd.workflowPath}: it is OpsCrew's AWS deploy workflow, edited since OpsCrew wrote it. ec2-compose no longer deploys through AWS, and this provision removes the deploy role and image repository it uses, so its runs will fail. Delete it, or keep only the steps you added.`,
+      `${plan.cicd.workflowPath} is OpsCrew's AWS deploy workflow, edited since OpsCrew wrote it. ec2-compose now deploys over SSH with OpsCrew's server deploy workflow at the same path, so OpsCrew asks before replacing it. If you keep it, its runs fail: this provision removes the deploy role and image repository it uses.`,
     );
     return;
   }
@@ -327,12 +366,15 @@ export async function runAwsProvision(
   const plan = options.plan ?? (await readArtifact("plan", deps.paths.files.plan));
   const target = requireAwsTarget(plan);
   requireManagedZone(plan, options.cloudflare, "AWS");
-  const secretValues = options.secrets ?? [];
+  const ec2Compose = target.compute === "ec2-compose";
+  // An ec2-compose host gets the app's settings with each deploy (OPSCREW_APP_ENV), as OpsCrew's
+  // servers do, so nothing goes to SSM or Secrets Manager for it (#87).
+  const secretValues = ec2Compose ? [] : (options.secrets ?? []);
   // Each value is hidden from anything OpsCrew prints from here on.
   for (const secret of secretValues) deps.redactor.addLiteral(secret.value, secret.name);
   const secretWrites = awsSecretWrites(plan, target, deps.paths.environment, secretValues);
   const unset = awsSecretNames(plan).filter((name) => !secretValues.some((v) => v.name === name));
-  if (unset.length > 0 && options.planOnly !== true) {
+  if (unset.length > 0 && options.planOnly !== true && !ec2Compose) {
     deps.reporter.info(
       `No value given for ${unset.join(", ")} (from the environment variable of the same name), so OpsCrew writes none: AWS keeps any value stored before, and the app needs one before it starts.`,
     );
@@ -357,7 +399,6 @@ export async function runAwsProvision(
       "The Lambda function isn't planned yet: Lambda takes an image only from the app's own ECR repository, which is still empty. Push the first deploy's image (merge the deploy setup pull request, or run its workflow), then run `npx opscrew provision` again.",
     );
   }
-  const ec2Compose = target.compute === "ec2-compose";
   // An ec2-compose host gets the project's deploy key at its first boot, as OpsCrew's servers do.
   const deployPublicKey = ec2Compose
     ? (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh
@@ -416,7 +457,22 @@ export async function runAwsProvision(
       what: "the deploy workflow",
     });
   } else {
+    // OpsCrew's server deploy files, its workflow at the same path as the AWS one it replaces.
     await removeAwsWorkflow(deps, plan);
+    const [owner = "", repo = ""] = options.githubRepo.split("/");
+    const ctx = await deploymentRenderContext(deps, {
+      plan,
+      requirements: await readRequirements(deps),
+      github: { owner, repo },
+      deployPublicKey,
+      cloudflare: undefined,
+    });
+    const serverFiles = ec2ComposeServerFiles(plan, ctx);
+    for (const file of serverFiles) safeRepoPath(deps.paths.root, file.path);
+    await approveAndWriteRenderedFiles(deps, deps.paths.root, serverFiles, {
+      what: "the server deploy files",
+    });
+    renderedFiles.push(...serverFiles.map((file) => file.path));
   }
 
   await mkdir(infraDir, { recursive: true });
@@ -513,11 +569,9 @@ export async function runAwsProvision(
   // and applied even when it changes nothing.
   if (planChangesNothing(planSummary) && secretWrites.length === 0) {
     deps.reporter.success(`The AWS infrastructure of ${plan.app.name} is up to date.`);
-    const dns = await syncAwsDns(deps, {
-      ...dnsInput,
-      outputs: await options.engine.output(infraDir, { env: deps.env }),
-      planOnly: false,
-    });
+    const outputs = await options.engine.output(infraDir, { env: deps.env });
+    const dns = await syncAwsDns(deps, { ...dnsInput, outputs, planOnly: false });
+    const serverHost = ec2Compose ? serverHostOf(outputs) : undefined;
     return {
       ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
       renderedFiles,
@@ -526,6 +580,7 @@ export async function runAwsProvision(
       applied: false,
       writtenSecretNames: [],
       dnsRecords: dns.records,
+      ...(serverHost === undefined ? {} : { serverHost }),
     };
   }
 
@@ -611,6 +666,7 @@ export async function runAwsProvision(
     planOnly: false,
   });
 
+  const serverHost = ec2Compose ? serverHostOf(applyResult.outputs) : undefined;
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
     renderedFiles,
@@ -620,5 +676,6 @@ export async function runAwsProvision(
     applyResult,
     writtenSecretNames,
     dnsRecords: dns.records,
+    ...(serverHost === undefined ? {} : { serverHost }),
   };
 }

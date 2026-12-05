@@ -51,6 +51,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
+import { readyEc2ComposeHost, storeEc2ComposeDeploySecrets } from "../aws/server";
 import { runAzureProvision } from "../azure";
 import { hasCheckKey } from "../check/host";
 import type { CheckKey } from "../check/key";
@@ -3004,25 +3005,27 @@ export async function runProvision(
   );
 }
 
+/** The repository and GitHub a managed cloud's deploy setup is stored in and published to. */
+interface ManagedGitHubTarget {
+  git: GitClient;
+  github: GitHubSetup;
+}
+
 /**
- * Commits and opens the deploy-setup pull request for a managed cloud (AWS, Azure, Google Cloud).
- * When git or GitHub setup fails, warns plainly with the reason and next step rather than
- * silently skipping the pull request; approval refusals from `publishDeployment` still propagate.
+ * The repository and GitHub of a managed cloud's deploy setup. When git or GitHub setup fails,
+ * warns plainly with the reason and next step and gives none.
  */
-export async function publishManagedCloudDeployment(
+async function managedGitHubTarget(
   deps: PhaseDeps,
-  plan: DeployPlan,
-  renderedFiles: readonly string[],
-  options: Pick<RunProvisionOptions, "push" | "services">,
-): Promise<Partial<Pick<ProvisionResult, "branch" | "base" | "prUrl" | "published" | "pushed">>> {
-  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
-  let publishTarget: { git: GitClient; github: GitHubSetup } | undefined;
+  options: Pick<RunProvisionOptions, "services">,
+): Promise<ManagedGitHubTarget | undefined> {
   try {
     const git = await requireGitRepo(deps);
     const github = await setupGitHub(deps, git, options.services ?? {});
-    publishTarget = { git, github };
+    return { git, github };
   } catch (error) {
     if (!isUserFacingError(error)) throw error;
+    const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     const reason = deps.redactor.redact(error.message);
     const rawHint = error instanceof OpsCrewError ? error.hint : undefined;
     const nextStep =
@@ -3030,15 +3033,36 @@ export async function publishManagedCloudDeployment(
         ? `${deps.redactor.redact(rawHint)} You can also commit and push the generated files yourself, or re-run \`opscrew provision${flag}\` once resolved.`
         : `Commit and push the generated files yourself, or fix the issue above and re-run \`opscrew provision${flag}\`.`;
     deps.reporter.warn(`The deploy-setup pull request was not opened (${reason}). ${nextStep}`);
-    return {};
+    return undefined;
   }
+}
+
+/**
+ * Commits and opens the deploy-setup pull request for a managed cloud (AWS, Azure, Google Cloud).
+ * When git or GitHub setup fails, warns plainly with the reason and next step rather than
+ * silently skipping the pull request; approval refusals from `publishDeployment` still propagate.
+ * `stored.target` is the repository and GitHub already set up (`null`: that setup failed and
+ * warned), and `stored.secretsStored` whether the deploy secrets are in GitHub.
+ */
+export async function publishManagedCloudDeployment(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  renderedFiles: readonly string[],
+  options: Pick<RunProvisionOptions, "push" | "services">,
+  stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } = {},
+): Promise<Partial<Pick<ProvisionResult, "branch" | "base" | "prUrl" | "published" | "pushed">>> {
+  const publishTarget =
+    stored.target === undefined
+      ? await managedGitHubTarget(deps, options)
+      : (stored.target ?? undefined);
+  if (publishTarget === undefined) return {};
   const { published } = await publishDeployment(deps, {
     git: publishTarget.git,
     github: publishTarget.github,
     plan,
     files: renderedFiles,
     push: options.push !== false,
-    secretsStored: false,
+    secretsStored: stored.secretsStored === true,
     phase: "provision",
     branch: undefined,
     dependabot: undefined,
@@ -3095,9 +3119,48 @@ async function provisionManagedCloud(
       : plan.target.provider === "azure"
         ? await runAzureProvision(deps, common)
         : await runGcpProvision(deps, { ...common, ...gcpSecrets(deps, plan) });
+  // An ec2-compose host deploys as OpsCrew's servers do (#87): its SSH host key pinned, then the
+  // deploy secrets stored in GitHub, before the pull request.
+  const serverHost =
+    "serverHost" in result && typeof result.serverHost === "string" ? result.serverHost : undefined;
+  let stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } = {};
+  if (serverHost !== undefined && options.planOnly !== true) {
+    const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+    const services = options.services ?? {};
+    const reach = await readyEc2ComposeHost(deps, {
+      host: serverHost,
+      again: continuesHint(`opscrew provision${flag}`),
+      services,
+      infraDir: plan.infra.dir,
+    });
+    const target = await managedGitHubTarget(deps, options);
+    if (target === undefined) {
+      deps.reporter.warn(
+        `The deploy secrets were not stored in GitHub either, so a deploy would fail. Fix the issue above and re-run \`opscrew provision${flag}\`.`,
+      );
+    }
+    const secretsStored =
+      target === undefined
+        ? false
+        : await deploySecretsStep(deps, {
+            store: options.secrets !== false,
+            plan,
+            save: () =>
+              storeEc2ComposeDeploySecrets(deps, {
+                plan,
+                github: target.github,
+                host: reach.host,
+                knownHosts: reach.knownHosts,
+                services,
+              }),
+            where: { host: reach.host, owner: target.github.owner, repo: target.github.repo },
+            noun: "server",
+          });
+    stored = { target: target ?? null, secretsStored };
+  }
   const pr =
     options.planOnly !== true
-      ? await publishManagedCloudDeployment(deps, plan, result.renderedFiles, options)
+      ? await publishManagedCloudDeployment(deps, plan, result.renderedFiles, options, stored)
       : {};
   return {
     applied: result.applied,
