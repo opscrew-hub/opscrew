@@ -3166,4 +3166,40 @@ describe("opscrew destroy keeps the account's GitHub OIDC provider OpsCrew creat
     expect(seen[0]).not.toContain('resource "aws_iam_openid_connect_provider"');
     expect(seen[0]).not.toContain("depends_on = [aws_iam_openid_connect_provider.github]");
   });
+
+  it("still runs the forget plan on remote state when createOidcProvider is recorded even if the resource block was hand-removed", async () => {
+    const { deps, plan, oidcFile, before } = await created();
+    await rm(path.join(path.dirname(oidcFile), "terraform.tfstate"));
+    // Hand-remove the provider block and its depends_on while plan.yaml still records createOidcProvider: true.
+    const edited = before
+      .replace(
+        /^resource "aws_iam_openid_connect_provider" "github" \{\r?\n[\s\S]*?\r?\n\}\r?\n/m,
+        "",
+      )
+      .replace(/\r?\n\r?\n {2}depends_on = \[aws_iam_openid_connect_provider\.github\]/, "");
+    await writeFile(oidcFile, edited, "utf8");
+    const seen: string[] = [];
+    const engine = forgetting();
+    engine.plan = vi.fn(
+      (
+        (inner) =>
+        async (...args: Parameters<IacEngine["plan"]>) => {
+          seen.push(await readFile(oidcFile, "utf8"));
+          return inner(...args);
+        }
+      )(engine.plan),
+    );
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const result = await runAwsDestroy(deps, { plan, engine, allowWorkspaceFallback: true });
+
+    expect(result.destroyed).toBe(true);
+    expect(seen[0]).toContain("removed {");
+    expect(seen[0]).toContain("from = aws_iam_openid_connect_provider.github");
+    expect(request).toHaveBeenCalledTimes(2);
+    const saved = await readArtifact("plan", deps.paths.files.plan);
+    expect(
+      saved.target.provider === "aws" ? saved.target.createOidcProvider : undefined,
+    ).toBeUndefined();
+  });
 });

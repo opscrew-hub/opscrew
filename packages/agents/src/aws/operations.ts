@@ -697,9 +697,9 @@ async function keepOidcProvider(
   // A file that already forgets it (ec2-compose's) keeps its `removed` block as it is.
   const forgetsAlready = kept?.includes(`from = ${OIDC_PROVIDER_ADDRESS}`) === true;
   // The file neither declares nor forgets it (the account's provider through the `data` lookup),
-  // and the state isn't known to hold it: nothing of this app's to keep.
-  if (!declared && !forgetsAlready && inState !== true) {
-    return { clearRecordAfterDestroy: recorded };
+  // the plan doesn't record creating it, and the state isn't known to hold it: nothing to keep.
+  if (!declared && !forgetsAlready && inState !== true && !recorded) {
+    return { clearRecordAfterDestroy: false };
   }
   // A reference to the resource left after the rewrite; the `data` lookup's is another address.
   const strayReference =
