@@ -552,4 +552,62 @@ describe("GitHub CLI bug-report adapter (@opscrew/connector-github)", () => {
     expect(sent).not.toContain("2001:db8:stage::7");
     expect(sent).toContain("opscrew_plan crash");
   });
+
+  it("refuses publishBugReport when an open duplicate issue already exists (restoring active gh account), allows closed issues, and honors allowDuplicate", async () => {
+    const draft = sampleDraft();
+    const prepared = prepareBugReport(draft);
+    const hash = computeReviewHash("bob", prepared.title, prepared.body);
+
+    const openState = makeState({
+      accounts: [
+        { username: "alice", active: true },
+        { username: "bob", active: false },
+      ],
+      issues: [
+        {
+          number: 42,
+          title: "[Bug] opscrew_plan crashes on empty portainer env",
+          url: `https://github.com/${BUG_REPORT_REPO}/issues/42`,
+          state: "OPEN",
+        },
+      ],
+    });
+    const blocked = await publishBugReport(
+      { draft, account: "bob", approveHash: hash },
+      { runner: fakeGhRunner(openState), env: { OPSCREW_HOME: homeDir }, cwd: homeDir },
+    );
+    expect(blocked).toMatchObject({
+      outcome: "duplicate-found",
+      keepDraft: true,
+    });
+    expect(openState.createdIssues).toHaveLength(0);
+    // Previously active @alice must be restored even when duplicate-found aborts publish.
+    expect(openState.accounts.find((a) => a.active)?.username).toBe("alice");
+
+    // Explicit allowDuplicate: true proceeds and creates the issue.
+    const allowed = await publishBugReport(
+      { draft, account: "bob", approveHash: hash, allowDuplicate: true },
+      { runner: fakeGhRunner(openState), env: { OPSCREW_HOME: homeDir }, cwd: homeDir },
+    );
+    expect(allowed.outcome).toBe("published");
+    expect(openState.createdIssues).toHaveLength(1);
+
+    // Closed issues do not block a fresh report.
+    const closedState = makeState({
+      accounts: [{ username: "bob", active: true }],
+      issues: [
+        {
+          number: 41,
+          title: "[Bug] opscrew_plan crashes on empty portainer env",
+          url: `https://github.com/${BUG_REPORT_REPO}/issues/41`,
+          state: "CLOSED",
+        },
+      ],
+    });
+    const reopened = await publishBugReport(
+      { draft, account: "bob", approveHash: hash },
+      { runner: fakeGhRunner(closedState), env: { OPSCREW_HOME: homeDir }, cwd: homeDir },
+    );
+    expect(reopened.outcome).toBe("published");
+  });
 });

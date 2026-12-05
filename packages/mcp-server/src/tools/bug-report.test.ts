@@ -28,6 +28,7 @@ const textOf = (result: CallToolResult) =>
 
 interface FakeGh {
   accounts: Array<{ username: string; active: boolean }>;
+  issues?: Array<{ number: number; title: string; url: string; state: string }>;
   created: Array<{ args: readonly string[]; body: string }>;
   calls: string[];
 }
@@ -68,6 +69,9 @@ function fakeGh(state: FakeGh): CommandRunner {
         return active
           ? { exitCode: 0, stdout: `${active}\n`, stderr: "" }
           : { exitCode: 1, stdout: "", stderr: "401" };
+      }
+      if (args[0] === "issue" && args[1] === "list") {
+        return { exitCode: 0, stdout: JSON.stringify(state.issues ?? []), stderr: "" };
       }
       if (args[0] === "issue" && args[1] === "create") {
         state.created.push({ args, body: options?.input ?? "" });
@@ -207,5 +211,58 @@ describe("opscrew_bug_report_publish", () => {
       schemaVersion: 1,
       bugReport: { githubAccount: "personal-user" },
     });
+
+    // 4. Open duplicate issue blocks publication unless every matching issue number is acknowledged.
+    ghState.issues = [
+      {
+        number: 901,
+        title: prepared.title,
+        url: `https://github.com/${BUG_REPORT_REPO}/issues/901`,
+        state: "OPEN",
+      },
+    ];
+    const dupRes = (await client.callTool({
+      name: "opscrew_bug_report_publish",
+      arguments: {
+        projectDir: dir,
+        account: "personal-user",
+        title: prepared.title,
+        reviewHash: goodHash,
+        draft,
+      },
+    })) as CallToolResult;
+    expect(dupRes.isError).toBe(true);
+    expect(textOf(dupRes)).toContain("#901");
+    expect(ghState.created).toHaveLength(1);
+    expect(ghState.accounts.find((acc) => acc.active)?.username).toBe("work-user");
+
+    // Acknowledging a different issue number still refuses.
+    const wrongAckRes = (await client.callTool({
+      name: "opscrew_bug_report_publish",
+      arguments: {
+        projectDir: dir,
+        account: "personal-user",
+        title: prepared.title,
+        reviewHash: goodHash,
+        draft,
+        acknowledgedDuplicates: [123],
+      },
+    })) as CallToolResult;
+    expect(wrongAckRes.isError).toBe(true);
+    expect(ghState.created).toHaveLength(1);
+
+    const forcedRes = (await client.callTool({
+      name: "opscrew_bug_report_publish",
+      arguments: {
+        projectDir: dir,
+        account: "personal-user",
+        title: prepared.title,
+        reviewHash: goodHash,
+        draft,
+        acknowledgedDuplicates: [901],
+      },
+    })) as CallToolResult;
+    expect(forcedRes.isError).not.toBe(true);
+    expect(ghState.created).toHaveLength(2);
   });
 });

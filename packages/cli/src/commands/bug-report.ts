@@ -9,6 +9,7 @@ import {
 import {
   BUG_REPORT_REPO,
   BugReportDraftSchema,
+  buildDuplicateSearchQuery,
   collectBugReportPersonalRedactions,
   computeReviewHash,
   formatBugReportApproval,
@@ -180,6 +181,16 @@ export function register(program: Command, ctx: CliContext): void {
           redactor: ctx.redactor,
           personal,
         });
+        const duplicateQuery = buildDuplicateSearchQuery(prepared.title);
+        const possibleDuplicates = duplicateQuery
+          ? await searchDuplicateIssues(duplicateQuery, {
+              ...deps,
+              redactOptions: {
+                privateValues: options.private,
+                redactor: ctx.redactor,
+              },
+            })
+          : [];
         const reviewHash = options.account
           ? computeReviewHash(options.account, prepared.title, prepared.body)
           : undefined;
@@ -188,6 +199,7 @@ export function register(program: Command, ctx: CliContext): void {
               prepared,
               account: options.account,
               reusedSavedAccount: options.reused === true,
+              possibleDuplicates,
             })
           : undefined;
         if (options.json) {
@@ -195,6 +207,7 @@ export function register(program: Command, ctx: CliContext): void {
             `${JSON.stringify(
               {
                 ...prepared,
+                possibleDuplicates,
                 ...(reviewHash === undefined ? {} : { reviewHash }),
                 ...(approvalText === undefined ? {} : { approvalText }),
               },
@@ -223,6 +236,7 @@ export function register(program: Command, ctx: CliContext): void {
       "SHA-256 reviewHash from `opscrew bug-report prepare` confirming the exact reviewed report",
     )
     .option("--private <value>", "Private string to redact from all fields", collectOption, [])
+    .option("--allow-duplicate", "Publish even if a matching open issue was found")
     .option("--json", "Print machine-readable JSON")
     .action(
       async (options: {
@@ -230,6 +244,7 @@ export function register(program: Command, ctx: CliContext): void {
         account: string;
         approve?: string;
         private: string[];
+        allowDuplicate?: boolean;
         json?: boolean;
       }) => {
         if (options.input === "-") {
@@ -324,6 +339,7 @@ export function register(program: Command, ctx: CliContext): void {
             draft,
             account: options.account,
             approveHash: expectedHash,
+            ...(options.allowDuplicate === true ? { allowDuplicate: true } : {}),
             redactOptions: {
               privateValues: options.private,
               redactor: ctx.redactor,
@@ -343,7 +359,8 @@ export function register(program: Command, ctx: CliContext): void {
         if (
           result.outcome === "declined" ||
           result.outcome === "changed-since-review" ||
-          result.outcome === "identity-mismatch"
+          result.outcome === "identity-mismatch" ||
+          result.outcome === "duplicate-found"
         ) {
           throw new CliExit(1);
         }

@@ -10,9 +10,11 @@ import {
   BUG_REPORT_LABEL,
   BUG_REPORT_TITLE_PREFIX,
   type BugReportDraft,
+  buildDuplicateSearchQuery,
   collectBugReportPersonalRedactions,
   computeReviewHash,
   formatBugReportApproval,
+  isLikelyDuplicateTitle,
   prepareBugReport,
   readSavedBugReportAccount,
   readUserSettings,
@@ -378,5 +380,48 @@ describe("bug-report user settings persistence", () => {
     );
     expect(prepared.hadRedactions).toBe(false);
     expect(prepared.body).toContain("compiler error in std::string abc::def Foo::bar");
+  });
+
+  it("builds redacted duplicate search queries, matches likely duplicate titles, and shows possible duplicates in approvalText", () => {
+    expect(
+      buildDuplicateSearchQuery(
+        "[Bug] opscrew_plan --private crashes with [REDACTED:hcloud-token] on <ip> for empty portainer env",
+      ),
+    ).toBe("opscrew_plan private crashes empty portainer env");
+
+    expect(
+      isLikelyDuplicateTitle(
+        "[Bug] opscrew_plan crashes on empty portainer env",
+        "opscrew_plan crashes on empty portainer env!",
+      ),
+    ).toBe(true);
+    expect(
+      isLikelyDuplicateTitle(
+        "[Bug] aws provision fails on empty cloudflare ipv4 ranges",
+        "[Bug] aws provision fails with empty cloudflare ipv4 ranges",
+      ),
+    ).toBe(true);
+    expect(
+      isLikelyDuplicateTitle(
+        "[Bug] aws provision fails on OIDC provider",
+        "[Bug] aws destroy fails on S3 bucket deletion",
+      ),
+    ).toBe(false);
+
+    const prepared = prepareBugReport(sampleDraft());
+    const approval = formatBugReportApproval({
+      prepared,
+      account: "alice",
+      possibleDuplicates: [
+        {
+          number: 42,
+          title: "[Bug] opscrew_plan crashes on empty portainer env",
+          url: "https://github.com/opscrew-hub/opscrew/issues/42",
+          state: "OPEN",
+        },
+      ],
+    });
+    expect(approval).toContain("Possible existing issues");
+    expect(approval).toContain("#42 [OPEN]");
   });
 });

@@ -4,9 +4,11 @@ import {
   BUG_REPORT_LABEL,
   BUG_REPORT_REPO,
   type BugReportDraft,
+  buildDuplicateSearchQuery,
   collectBugReportPersonalRedactions,
   computeReviewHash,
   GITHUB_USERNAME_PATTERN,
+  isLikelyDuplicateTitle,
   NodeCommandRunner,
   OpsCrewError,
   type PreparedBugReport,
@@ -14,6 +16,7 @@ import {
   type RedactBugReportOptions,
   readSavedBugReportAccount,
   redactBugReportQuery,
+  sanitizeExternalIssueTitle,
   saveBugReportAccount,
   type UserSettingsOptions,
 } from "@opscrew/core";
@@ -116,6 +119,12 @@ export type PublishBugReportResult =
       expectedUsername: string;
       effectiveUsername?: string;
       envTokenVar?: GitHubEnvTokenVar;
+      reason: string;
+      keepDraft: true;
+    }
+  | {
+      outcome: "duplicate-found";
+      duplicates: readonly DuplicateIssueMatch[];
       reason: string;
       keepDraft: true;
     }
@@ -436,7 +445,10 @@ export async function checkBugReportAccountStatus(deps: BugReportRunnerDeps = {}
  */
 export async function searchDuplicateIssues(
   query: string,
-  deps: BugReportRunnerDeps & { redactOptions?: RedactBugReportOptions } = {},
+  deps: BugReportRunnerDeps & {
+    redactOptions?: RedactBugReportOptions;
+    state?: "open" | "closed" | "all";
+  } = {},
 ): Promise<DuplicateIssueMatch[]> {
   const personal = await collectBugReportPersonalRedactions({
     ...(deps.cwd ? { cwd: deps.cwd } : {}),
@@ -450,24 +462,29 @@ export async function searchDuplicateIssues(
   const runner = deps.runner ?? new NodeCommandRunner();
   const env = deps.env ?? process.env;
   const runOpts = { ...(deps.cwd ? { cwd: deps.cwd } : {}), env, timeoutMs: 20_000 };
-  const result = await runner.run(
-    "gh",
-    [
-      "issue",
-      "list",
-      "--repo",
-      BUG_REPORT_REPO,
-      "--search",
-      redactedQuery,
-      "--state",
-      "all",
-      "--limit",
-      "5",
-      "--json",
-      "number,title,url,state",
-    ],
-    runOpts,
-  );
+  let result: { exitCode: number; stdout: string };
+  try {
+    result = await runner.run(
+      "gh",
+      [
+        "issue",
+        "list",
+        "--repo",
+        BUG_REPORT_REPO,
+        "--search",
+        redactedQuery,
+        "--state",
+        deps.state ?? "all",
+        "--limit",
+        "5",
+        "--json",
+        "number,title,url,state",
+      ],
+      runOpts,
+    );
+  } catch {
+    return [];
+  }
   if (result.exitCode !== 0) return [];
   try {
     const parsed = JSON.parse(result.stdout) as Array<Partial<DuplicateIssueMatch>>;
@@ -607,6 +624,10 @@ export interface PublishBugReportInput {
   /** Exact SHA-256 reviewHash shown by `opscrew bug-report prepare`; omit/empty to decline. */
   approveHash?: string;
   redactOptions?: RedactBugReportOptions;
+  /** Skip the pre-publish open-duplicate refusal after the user explicitly confirms this is a separate bug. */
+  allowDuplicate?: boolean;
+  /** Specific open issue numbers the user reviewed and confirmed are not duplicates of this report. */
+  acknowledgedDuplicates?: readonly number[];
 }
 
 /**
@@ -669,6 +690,38 @@ export async function publishBugReport(
   const switchRunOpts = { ...(deps.cwd ? { cwd: deps.cwd } : {}), env, timeoutMs: 20_000 };
 
   try {
+    if (input.allowDuplicate !== true) {
+      const searchQuery = buildDuplicateSearchQuery(prepared.title);
+      if (searchQuery) {
+        const matches = await searchDuplicateIssues(searchQuery, {
+          ...deps,
+          state: "open",
+          ...(input.redactOptions ? { redactOptions: input.redactOptions } : {}),
+        });
+        const acknowledged = new Set(input.acknowledgedDuplicates ?? []);
+        const duplicates = matches.filter(
+          (issue) =>
+            issue.state.toUpperCase() === "OPEN" &&
+            !acknowledged.has(issue.number) &&
+            isLikelyDuplicateTitle(prepared.title, issue.title),
+        );
+        if (duplicates.length > 0) {
+          const list = duplicates
+            .map(
+              (issue) =>
+                `#${issue.number} (${sanitizeExternalIssueTitle(issue.title)} — ${issue.url})`,
+            )
+            .join(", ");
+          return {
+            outcome: "duplicate-found",
+            duplicates,
+            reason: `An open issue in ${BUG_REPORT_REPO} already looks like the same bug: ${list}. Link that issue instead of filing a duplicate, or confirm with the user that this is a separate defect and acknowledge those issue number(s).`,
+            keepDraft: true,
+          };
+        }
+      }
+    }
+
     const created = await runner.run(
       "gh",
       [

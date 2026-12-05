@@ -100,8 +100,10 @@ Do **not** offer to publish a public issue when:
    npx opscrew bug-report prepare --input - --account <username> [--reused] [--private <value>] --json
    ```
 
-   `prepare` returns `reviewHash` (the SHA-256 hash of `account`, redacted `title`, and redacted
-   `body`) and `approvalText`.
+   `prepare` automatically runs a redacted duplicate-issue search against `opscrew-hub/opscrew` and
+   returns `possibleDuplicates`, `reviewHash` (the SHA-256 hash of `account`, redacted `title`, and
+   redacted `body`), and `approvalText` (which lists any matching existing issues). If
+   `possibleDuplicates` already covers the bug, stop and share that link instead of asking to file.
 
 4. **Ask for explicit user approval before publishing:**
 
@@ -135,8 +137,11 @@ Do **not** offer to publish a public issue when:
      draft unposted.
    - It switches `gh` only when needed, rechecks the effective `github.com` identity via
      `gh api user --hostname github.com --jq .login` right before submission (catching `GH_TOKEN` /
-     `GITHUB_TOKEN` overrides), and restores the user's previously active `gh` account afterwards
-     even if publishing fails. On any identity mismatch, it refuses and leaves the draft unposted.
+     `GITHUB_TOKEN` overrides), rechecks `opscrew-hub/opscrew` for open duplicate issues (refusing
+     with `duplicate-found` unless every matching open issue number is explicitly confirmed by the
+     user in `acknowledgedDuplicates`), and restores the user's previously active `gh` account
+     afterwards even if publishing fails. On any identity mismatch or duplicate refusal, it leaves
+     the draft unposted.
    - If the account cannot apply the `bug` label through `gh` (`outcome: "manual-form-fallback"`),
      give the user the returned `formUrl` (or, if `formUrlTooLong` is true, instruct them to open
      `https://github.com/opscrew-hub/opscrew/issues/new?template=bug-report.yml` and paste the

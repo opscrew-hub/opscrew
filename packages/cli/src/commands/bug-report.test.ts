@@ -45,6 +45,7 @@ interface CliGhFixture {
   installed?: boolean;
   accounts: Array<{ username: string; active: boolean }>;
   effectiveLogin?: string;
+  issues?: Array<{ number: number; title: string; url: string; state: string }>;
   searchQueries: string[];
   created: Array<{ args: readonly string[]; body: string }>;
 }
@@ -104,7 +105,7 @@ function ghRunner(fixture: CliGhFixture): CommandRunner {
         if (idx >= 0 && args[idx + 1] !== undefined) {
           fixture.searchQueries.push(args[idx + 1] as string);
         }
-        return { exitCode: 0, stdout: "[]", stderr: "" };
+        return { exitCode: 0, stdout: JSON.stringify(fixture.issues ?? []), stderr: "" };
       }
       throw new Error(`unhandled gh ${args.join(" ")}`);
     },
@@ -417,5 +418,80 @@ describe("opscrew bug-report CLI", () => {
       reason: "saved-account-unavailable",
       unavailableAccount: "bob",
     });
+  });
+
+  it("automatically checks for duplicates in prepare and blocks open duplicates in publish unless --allow-duplicate is passed", async () => {
+    const draftPath = path.join(homeDir, "dup-draft.json");
+    await writeFile(
+      draftPath,
+      JSON.stringify({
+        title: "opscrew_verify fails on IPv6-only home server",
+        opscrewVersion: "0.2.14",
+        commandOrTool: "opscrew_verify",
+        harness: "Google Antigravity",
+        environment: "Windows 11, Node.js 22",
+        expected: "opscrew_verify succeeds.",
+        actual: "opscrew_verify failed on IPv6-only home server.",
+        reproduction: "Run opscrew_verify.",
+        redactedOutput: "Error: ENODATA",
+      }),
+    );
+    const fixture: CliGhFixture = {
+      accounts: [{ username: "alice", active: true }],
+      issues: [
+        {
+          number: 99,
+          title: "[Bug] opscrew_verify fails on IPv6-only home server",
+          url: `https://github.com/${BUG_REPORT_REPO}/issues/99`,
+          state: "OPEN",
+        },
+      ],
+      searchQueries: [],
+      created: [],
+    };
+    const runner = ghRunner(fixture);
+    const env = { OPSCREW_HOME: homeDir };
+
+    const prepCtx = withServices(createTestContext({ cwd: dir, env }), {
+      runner,
+      homedir: homeDir,
+    });
+    expect(
+      await main(
+        argv("bug-report", "prepare", "--input", draftPath, "--account", "alice", "--json"),
+        prepCtx,
+      ),
+    ).toBe(0);
+    const prepared = JSON.parse(prepCtx.output);
+    expect(prepared.possibleDuplicates).toHaveLength(1);
+    expect(prepared.approvalText).toContain("Possible existing issues");
+    expect(prepared.approvalText).toContain("#99 [OPEN]");
+
+    const pubCtx = withServices(createTestContext({ cwd: dir, env, isInteractive: true }), {
+      runner,
+      homedir: homeDir,
+      prompts: fakeConfirmPrompts(true),
+    });
+    expect(
+      await main(
+        argv(
+          "bug-report",
+          "publish",
+          "--input",
+          draftPath,
+          "--account",
+          "alice",
+          "--approve",
+          prepared.reviewHash,
+          "--json",
+        ),
+        pubCtx,
+      ),
+    ).toBe(1);
+    expect(JSON.parse(pubCtx.output)).toMatchObject({
+      outcome: "duplicate-found",
+      keepDraft: true,
+    });
+    expect(fixture.created).toHaveLength(0);
   });
 });

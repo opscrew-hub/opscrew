@@ -9,10 +9,13 @@ export {
   BUG_REPORT_TITLE_PREFIX,
   type BugReportDraft,
   BugReportDraftSchema,
+  buildDuplicateSearchQuery,
   type CollectedPersonalRedactions,
   collectBugReportPersonalRedactions,
   computeReviewHash,
+  type DuplicateIssueSummary,
   formatBugReportApproval,
+  isLikelyDuplicateTitle,
   MAX_FORM_URL_LENGTH,
   MAX_REDACTED_OUTPUT_CHARS,
   normalizeTitle,
@@ -22,6 +25,7 @@ export {
   type RedactBugReportOptions,
   redactBugReportQuery,
   registerBugReportPrivateValues,
+  sanitizeExternalIssueTitle,
 } from "./form";
 export {
   GITHUB_USERNAME_PATTERN,

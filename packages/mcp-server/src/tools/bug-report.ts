@@ -21,6 +21,7 @@ const publishArgsSchema = z.object({
   title: z.string().trim().min(1, "Bug report title is required."),
   reviewHash: z.string().trim().min(1, "reviewHash is required."),
   privateValues: z.array(z.string().min(1)).optional(),
+  acknowledgedDuplicates: z.array(z.number().int().positive()).optional(),
 });
 
 /**
@@ -33,7 +34,7 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
     "opscrew_bug_report_publish",
     {
       title: "Publish bug report",
-      description: `Public write to ${BUG_REPORT_REPO} (bug): publish reviewed report with prepare reviewHash.`,
+      description: `Public write to ${BUG_REPORT_REPO} (bug) with prepare reviewHash.`,
       inputSchema: z.object({
         ...projectDirInput,
         account: z.string(),
@@ -41,6 +42,7 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
         reviewHash: z.string(),
         draft: z.object({}).passthrough(),
         privateValues: z.array(z.string()).optional(),
+        acknowledgedDuplicates: z.array(z.number()).optional(),
       }),
       annotations: {
         readOnlyHint: false,
@@ -49,13 +51,25 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
         openWorldHint: true,
       },
     },
-    ({ projectDir, account, title, reviewHash, draft: rawDraft, privateValues }, ctx) =>
+    (
+      {
+        projectDir,
+        account,
+        title,
+        reviewHash,
+        draft: rawDraft,
+        privateValues,
+        acknowledgedDuplicates,
+      },
+      ctx,
+    ) =>
       runTool(deps, ctx, "opscrew_bug_report_publish", projectDir, async (call) => {
         const parsedArgs = publishArgsSchema.safeParse({
           account,
           title,
           reviewHash,
           privateValues,
+          acknowledgedDuplicates,
         });
         if (!parsedArgs.success) {
           const issues = parsedArgs.error.issues
@@ -87,6 +101,7 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
         const cleanTitle = parsedArgs.data.title;
         const cleanReviewHash = parsedArgs.data.reviewHash;
         const cleanPrivateValues = parsedArgs.data.privateValues;
+        const cleanAcknowledgedDuplicates = parsedArgs.data.acknowledgedDuplicates;
         if (
           draft.title !== undefined &&
           normalizeTitle(draft.title) !== normalizeTitle(cleanTitle)
@@ -106,6 +121,9 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
             draft: { ...draft, title: cleanTitle },
             account: cleanAccount,
             approveHash: cleanReviewHash,
+            ...(cleanAcknowledgedDuplicates === undefined
+              ? {}
+              : { acknowledgedDuplicates: cleanAcknowledgedDuplicates }),
             redactOptions: {
               ...(cleanPrivateValues === undefined ? {} : { privateValues: cleanPrivateValues }),
               redactor,
@@ -128,6 +146,11 @@ export function registerBugReportTool(server: McpServer, deps: ResolvedMcpDeps):
             text: `${result.reason}\nForm URL: ${result.formUrl}`,
             data: { ...result },
           };
+        }
+        if (result.outcome === "duplicate-found") {
+          throw new OpsCrewError("APPROVAL_REFUSED", result.reason, {
+            hint: "Share the existing issue link with the user instead of filing a duplicate. Only pass those exact issue number(s) in acknowledgedDuplicates if the user explicitly confirms this is a separate bug.",
+          });
         }
         throw new OpsCrewError("APPROVAL_REFUSED", result.reason, {
           hint: "Keep the draft unposted, resolve the mismatch or re-run `opscrew bug-report prepare` for a fresh reviewHash, and ask the user to approve again.",

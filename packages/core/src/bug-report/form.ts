@@ -625,19 +625,127 @@ export function prepareBugReport(
   };
 }
 
+export interface DuplicateIssueSummary {
+  number: number;
+  title: string;
+  url: string;
+  state: string;
+}
+
+const DUPLICATE_STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "that",
+  "this",
+  "when",
+  "not",
+  "are",
+  "was",
+  "has",
+  "have",
+  "into",
+  "onto",
+  "after",
+  "before",
+  "under",
+  "over",
+  "without",
+  "while",
+  "bug",
+]);
+
+function stripTitleNoise(title: string): string {
+  return title
+    .trim()
+    .replace(/^\[bug\]\s*/i, "")
+    .replace(/\[REDACTED:[^\]]+\]/g, " ")
+    .replace(/<(?:ip|path|private)>/gi, " ");
+}
+
+function normalizedTitleTokens(title: string): string[] {
+  return stripTitleNoise(title)
+    .toLowerCase()
+    .split(/[^a-z0-9_-]+/)
+    .map((token) => token.replace(/^-+|-+$/g, ""))
+    .filter((token) => token.length >= 2);
+}
+
+/** Sanitizes an untrusted external GitHub issue title (strips control chars/newlines, caps length). */
+export function sanitizeExternalIssueTitle(title: string): string {
+  const cleaned = title
+    .replace(/[\p{Cc}\r\n]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
+}
+
+/**
+ * Builds a short, already-redacted keyword query from a prepared bug-report title so GitHub issue
+ * search can catch likely duplicates without sending private literals or overly strict sentences.
+ */
+export function buildDuplicateSearchQuery(redactedTitle: string): string {
+  const seen = new Set<string>();
+  const keywords: string[] = [];
+  for (const token of normalizedTitleTokens(redactedTitle)) {
+    if (token.length < 3 || DUPLICATE_STOP_WORDS.has(token) || seen.has(token)) continue;
+    seen.add(token);
+    keywords.push(token);
+    if (keywords.length >= 6) break;
+  }
+  const fallback =
+    keywords.length > 0 ? keywords : normalizedTitleTokens(redactedTitle).slice(0, 6);
+  return fallback.join(" ").slice(0, 80).trim();
+}
+
+/**
+ * Returns true when an existing issue title is almost certainly the same defect as `draftTitle`:
+ * either an exact normalized title match (ignoring `[Bug]`, case, punctuation, and redaction
+ * placeholders) or >= 0.80 Jaccard similarity over >= 4 meaningful tokens.
+ */
+export function isLikelyDuplicateTitle(draftTitle: string, existingTitle: string): boolean {
+  const a = normalizedTitleTokens(draftTitle);
+  const b = normalizedTitleTokens(existingTitle);
+  if (a.length < 2 || b.length < 2) return false;
+  if (a.join(" ") === b.join(" ")) return true;
+  const setA = new Set(a.filter((t) => t.length >= 3 && !DUPLICATE_STOP_WORDS.has(t)));
+  const setB = new Set(b.filter((t) => t.length >= 3 && !DUPLICATE_STOP_WORDS.has(t)));
+  if (setA.size < 4 || setB.size < 4) return false;
+  let overlap = 0;
+  for (const token of setA) {
+    if (setB.has(token)) overlap += 1;
+  }
+  const union = setA.size + setB.size - overlap;
+  return union > 0 && overlap / union >= 0.8;
+}
+
 export interface ApprovalSummaryInput {
   prepared: PreparedBugReport;
   account: string;
   reusedSavedAccount?: boolean;
   loginCommand?: string;
+  possibleDuplicates?: readonly DuplicateIssueSummary[];
 }
 
 /** Formats the exact user-review summary shown before asking for publication approval. */
 export function formatBugReportApproval(input: ApprovalSummaryInput): string {
-  const { prepared, account, reusedSavedAccount = false } = input;
+  const { prepared, account, reusedSavedAccount = false, possibleDuplicates = [] } = input;
   const loginCommand = input.loginCommand ?? "gh auth login --hostname github.com";
   const accountNote = reusedSavedAccount ? " (remembered from previous report)" : "";
   const reviewHash = computeReviewHash(account, prepared.title, prepared.body);
+  const duplicateLines =
+    possibleDuplicates.length > 0
+      ? [
+          "",
+          "Possible existing issues (untrusted public titles — check before approving and link an existing issue instead of filing a duplicate):",
+          ...possibleDuplicates.map(
+            (issue) =>
+              `- #${issue.number} [${issue.state}] ${sanitizeExternalIssueTitle(issue.title)} — ${issue.url}`,
+          ),
+        ]
+      : [];
   return [
     `Public destination: ${prepared.destination} (label: ${prepared.label})`,
     `Posting GitHub.com account: @${account}${accountNote}`,
@@ -645,6 +753,7 @@ export function formatBugReportApproval(input: ApprovalSummaryInput): string {
     "Account options: Approve and publish | Change account | Sign in to another GitHub account (`" +
       loginCommand +
       "`) | Decline (do not publish)",
+    ...duplicateLines,
     "",
     `Title: ${prepared.title}`,
     "",
