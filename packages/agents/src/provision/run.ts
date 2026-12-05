@@ -3147,6 +3147,7 @@ async function provisionManagedCloud(
   // (status, logs, verify), and the deploy secrets stored in GitHub, before the pull request.
   const serverHost =
     "serverHost" in result && typeof result.serverHost === "string" ? result.serverHost : undefined;
+  const serverCreated = "serverCreated" in result && result.serverCreated === true;
   let stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } =
     github === undefined ? {} : { target: github };
   if (serverHost !== undefined && options.planOnly !== true) {
@@ -3156,6 +3157,7 @@ async function provisionManagedCloud(
       again: continuesHint(`opscrew provision${flag}`),
       services,
       infraDir: plan.infra.dir,
+      ...(serverCreated ? { created: true } : {}),
     });
     await recordServerAddress(deps.paths, { ipv4: serverHost });
     const target = github ?? undefined;

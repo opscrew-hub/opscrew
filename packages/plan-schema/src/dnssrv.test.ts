@@ -67,7 +67,7 @@ describe('OpsCrew Managed DNS (dns.provider: "dnssrv") (#187)', () => {
     expect(portainer.dns.provider).toBe("dnssrv");
   });
 
-  it("accepts dnssrv paired with explicit dns.edge (bunny, gcore, fastly) when proxied: true", () => {
+  it("accepts dnssrv paired with explicit dns.edge (bunny, gcore, fastly) when proxied: true, including default wafCustomRules", () => {
     for (const edge of ["bunny", "gcore", "fastly"] as const) {
       const plan = DeployPlanSchema.parse(
         basePlan({
@@ -79,13 +79,20 @@ describe('OpsCrew Managed DNS (dns.provider: "dnssrv") (#187)', () => {
             proxied: true,
             www: false,
           },
-          security: { wafCustomRules: false, httpAllowedFrom: "edge" },
+          security: { wafCustomRules: true, httpAllowedFrom: "edge" },
         }),
       );
       expect(plan.dns.provider).toBe("dnssrv");
       expect(plan.dns.edge).toBe(edge);
+      expect(plan.security.wafCustomRules).toBe(true);
       expect(activeEdgeProvider(plan)).toBe(edge);
     }
+  });
+
+  it("accepts a minimal dnssrv plan when security.wafCustomRules uses its default (true)", () => {
+    const plan = DeployPlanSchema.parse(basePlan({ security: { httpAllowedFrom: "any" } }));
+    expect(plan.dns.provider).toBe("dnssrv");
+    expect(plan.security.wafCustomRules).toBe(true);
   });
 
   it("refuses proxied: true without dns.edge and missing dns.domain", () => {
@@ -126,12 +133,7 @@ describe('OpsCrew Managed DNS (dns.provider: "dnssrv") (#187)', () => {
     );
   });
 
-  it("refuses Cloudflare-only options (wafCustomRules, Cloudflare Tunnel, Cloudflare Access) with dnssrv", () => {
-    const waf = DeployPlanSchema.safeParse(
-      basePlan({ security: { wafCustomRules: true, httpAllowedFrom: "any" } }),
-    );
-    expect(waf.success).toBe(false);
-
+  it("refuses Cloudflare-only options (Cloudflare Tunnel, Cloudflare Access), unsupported targets (hosting), and previews until Wave 4", () => {
     const tunnel = DeployPlanSchema.safeParse(
       basePlan({
         target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" },
@@ -150,10 +152,28 @@ describe('OpsCrew Managed DNS (dns.provider: "dnssrv") (#187)', () => {
       }),
     );
     expect(access.success).toBe(false);
-  });
 
-  it("accepts dnssrv for preview environments with wildcard DNS-01 (no dns.domain, dns.zone set)", () => {
-    const preview = DeployPlanSchema.parse(
+    const hosting = DeployPlanSchema.safeParse(
+      basePlan({
+        target: {
+          provider: "hosting",
+          panel: "cpanel",
+          app: "static",
+          webRoot: ".",
+        },
+      }),
+    );
+    expect(hosting.success).toBe(false);
+    expect(hosting.error?.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: ["dns", "provider"],
+          message: expect.stringContaining('not "hosting"'),
+        }),
+      ]),
+    );
+
+    const preview = DeployPlanSchema.safeParse(
       basePlan({
         app: { name: "shop-preview", port: 3000, healthPath: "/health", env: [] },
         environment: {
@@ -163,7 +183,14 @@ describe('OpsCrew Managed DNS (dns.provider: "dnssrv") (#187)', () => {
         dns: { provider: "dnssrv", zone: "example.com", proxied: false, www: false },
       }),
     );
-    expect(preview.dns.provider).toBe("dnssrv");
-    expect(activeEdgeProvider(preview)).toBeUndefined();
+    expect(preview.success).toBe(false);
+    expect(preview.error?.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: ["dns", "provider"],
+          message: expect.stringContaining('must be "cloudflare" with previews'),
+        }),
+      ]),
+    );
   });
 });

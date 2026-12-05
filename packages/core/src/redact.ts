@@ -87,7 +87,7 @@ export const TOKEN_PATTERNS = {
   "google-api-key": /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_])/g,
   /** OpsCrew Managed DNS CLI (`dnssrv_cli_…`) and scoped ACME DNS-01 (`dnssrv_acme_…`) bearer tokens (#187). */
   "dnssrv-token":
-    /(?<![A-Za-z0-9_])dnssrv_(?:cli|acme)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[0-9a-f]{64}(?![0-9a-f])/g,
+    /(?<![A-Za-z0-9_])dnssrv_(?:cli|acme)_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}_[0-9a-fA-F]{64}(?![0-9a-fA-F])/g,
 } as const satisfies Record<string, RegExp>;
 
 /**

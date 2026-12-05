@@ -779,12 +779,20 @@ const EC2_WEB_PORTS = [
   ["HTTP/3", 443, "udp"],
 ] as const;
 
+/** Behind Cloudflare's proxy, origin connections use HTTP/HTTPS over TCP only (no QUIC/UDP 443). */
+const EC2_PROXIED_WEB_PORTS = [
+  ["HTTP", 80, "tcp"],
+  ["HTTPS", 443, "tcp"],
+] as const;
+
 /** AWS's default quota of inbound rules per security group (each CIDR of each rule is one). */
 const SECURITY_GROUP_INBOUND_RULES = 60;
 
 /**
  * The ec2-compose host's web ingress: from the internet, or behind Cloudflare's proxy only from
- * its IPv4 ranges in `webAllowedCidrs` (the host has no IPv6 address, so IPv6 ranges are left out).
+ * its IPv4 ranges in `webAllowedCidrs` (the host has no IPv6 address, so IPv6 ranges are left out;
+ * HTTP/3 UDP 443 is omitted behind Cloudflare since its proxy reaches origins over TCP only).
+ * Fails closed when `webAllowedCidrs` is provided but contains no IPv4 ranges.
  * Refuses ranges that, with the SSH rule's `sshCidrs`, would pass AWS's 60 inbound rules, since the
  * apply would then fail with RulesPerSecurityGroupLimitExceeded.
  */
@@ -792,10 +800,17 @@ function ec2WebIngress(
   webAllowedCidrs: readonly string[] | undefined,
   sshCidrs: readonly string[] | undefined,
 ): string {
+  const proxied = webAllowedCidrs !== undefined;
   const sources = (webAllowedCidrs ?? []).filter((cidr) => !cidr.includes(":"));
-  const proxied = sources.length > 0;
+  if (proxied && sources.length === 0) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      "Cloudflare returned no IPv4 ranges for security.httpAllowedFrom: edge, so OpsCrew refused to fall back to opening ports 80 and 443 to the internet. Re-run when Cloudflare's IP list is reachable, or set security.httpAllowedFrom to any.",
+    );
+  }
   const blocks = proxied ? sources : ["0.0.0.0/0"];
-  const rules = blocks.length * EC2_WEB_PORTS.length + (sshCidrs?.length ?? 0);
+  const ports = proxied ? EC2_PROXIED_WEB_PORTS : EC2_WEB_PORTS;
+  const rules = blocks.length * ports.length + (sshCidrs?.length ?? 0);
   if (rules > SECURITY_GROUP_INBOUND_RULES) {
     throw new AwsProviderError(
       "INVALID_INPUT",
@@ -803,8 +818,9 @@ function ec2WebIngress(
     );
   }
   const list = `[${blocks.map((cidr) => `"${hclString(cidr)}"`).join(", ")}]`;
-  return EC2_WEB_PORTS.map(
-    ([what, port, protocol]) => `
+  return ports
+    .map(
+      ([what, port, protocol]) => `
   ingress {
     description = "${what} ${proxied ? "from Cloudflare's proxy" : "from the internet"} to Caddy"
     from_port   = ${port}
@@ -813,7 +829,8 @@ function ec2WebIngress(
     cidr_blocks = ${list}
   }
 `,
-  ).join("");
+    )
+    .join("");
 }
 
 /**

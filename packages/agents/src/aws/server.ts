@@ -10,7 +10,7 @@ import type { GitHubSetup } from "../provision/credentials";
 import { buildAppEnvironment, deploySecrets, setDeploySecrets } from "../provision/secrets";
 import type { ProvisionServices } from "../provision/types";
 import { ensureDeployKey } from "../shared";
-import { readyNewServer } from "../shared/wait";
+import { isDeployLoginTimeout, readyNewServer } from "../shared/wait";
 
 /** How the host is named in what provision says, and where its console is. */
 const EC2_PROFILE = {
@@ -22,14 +22,15 @@ const EC2_PROFILE = {
 
 /** How to replace a host whose first boot never added the deploy key, in `infraDir`. */
 export function replaceHostHint(infraDir: string): string {
-  return `Replace it so its first boot adds the key: in ${infraDir}, run \`tofu apply -replace=aws_instance.app\` (or \`terraform\`). Its address stays (the Elastic IP moves to the new host); nothing on the old host is kept, and the next deploy puts the app back.`;
+  return `Back up any data on the host first (including any on-host database). Then replace it so its first boot adds the key: in ${infraDir}, run \`tofu apply -replace=aws_instance.app\` (or \`terraform\`). Note that running OpenTofu/Terraform directly bypasses OpsCrew's plan-hash approval and audit log, and permanently deletes everything stored on the old instance (the Elastic IP moves to the new host, and the next deploy puts the app back).`;
 }
 
 /**
  * Waits until the host at `host` accepts SSH and its first boot is done, and pins its SSH host key.
- * A host that answers SSH but never lets the deploy user in booted without the deploy key (one an
- * earlier OpsCrew created, which reached it through Systems Manager): the stop says to replace it,
- * on every run until it is.
+ * An existing host (`created !== true`) that answers SSH but never lets the deploy user in booted
+ * without the deploy key (one an earlier OpsCrew created, which reached it through Systems
+ * Manager): the stop says to replace it, on every run until it is. A host created in this run keeps
+ * its original first-boot timeout error instead of advising a destructive replacement.
  */
 export async function readyEc2ComposeHost(
   deps: PhaseDeps,
@@ -38,6 +39,8 @@ export async function readyEc2ComposeHost(
     again: string;
     services: Pick<ProvisionServices, "tcpConnect" | "remote" | "sleep" | "now">;
     infraDir?: string;
+    /** True when this provision run just created or replaced `aws_instance.app`. */
+    created?: boolean;
   },
 ): Promise<{ host: string; knownHosts: string }> {
   const key = await ensureDeployKey(deps.paths, deps.redactor);
@@ -52,7 +55,7 @@ export async function readyEc2ComposeHost(
     });
     return { host: input.host, knownHosts: pinned.knownHostsLines };
   } catch (error) {
-    if (error instanceof OpsCrewError && error.message.includes("did not let the deploy user in")) {
+    if (input.created !== true && isDeployLoginTimeout(error)) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
         `The EC2 instance at ${input.host} answers SSH but doesn't let OpsCrew's deploy key in, so a deploy can't reach it. It was most likely created before OpsCrew deployed ec2-compose over SSH, and booted without the key.`,

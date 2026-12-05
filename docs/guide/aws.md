@@ -229,10 +229,11 @@ Provision warns before you approve: delete the images first, in the ECR console 
 An instance created by an earlier OpsCrew (which reached it through AWS Systems Manager) booted
 without the deploy key, and a later apply never changes its first-boot file. Provision says so on
 every run until it's replaced: the instance answers SSH but doesn't let the deploy key in. To fix
-it, replace the instance so its first boot adds the key: in your infrastructure folder, run
-`tofu apply -replace=aws_instance.app` (or `terraform`). Its address stays, since the Elastic IP
-moves to the new instance; nothing on the old instance is kept, and the next deploy puts your app
-back.
+it, back up any data on the instance first (including any on-host database), then replace the
+instance so its first boot adds the key: in your infrastructure folder, run
+`tofu apply -replace=aws_instance.app` (or `terraform`). Running OpenTofu/Terraform directly
+bypasses OpsCrew's plan-hash approval and audit log, and permanently deletes everything stored on
+the old instance (the Elastic IP moves to the new instance, and the next deploy puts your app back).
 
 On ECS, the first apply creates the ACM certificate and the load balancer serves your app over
 HTTP while AWS validates it. Once ACM shows the certificate as issued, turn on HTTPS:

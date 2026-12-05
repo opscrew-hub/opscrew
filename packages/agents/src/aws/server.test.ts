@@ -18,8 +18,8 @@ const HOST = "203.0.113.10";
 const AGAIN = "run `opscrew provision` again; it continues where it stopped.";
 
 /** The host's first boot as a test scripts it, waited for with the test's clock. */
-async function ready(options: { login?: boolean } = {}) {
-  const server = new FakeFirstBoot({ setup: "ready", ...options });
+async function ready(options: { login?: boolean; created?: boolean } = {}) {
+  const server = new FakeFirstBoot({ setup: "ready", login: options.login });
   const deps = await createTestPhaseDeps({
     approvalHandler: new ScriptedApprovalHandler(() => true),
     runner: server.runner(),
@@ -29,6 +29,7 @@ async function ready(options: { login?: boolean } = {}) {
   const result = await readyEc2ComposeHost(deps, {
     host: HOST,
     again: AGAIN,
+    ...(options.created === undefined ? {} : { created: options.created }),
     services: {
       tcpConnect: server.tcpConnect,
       remote: server.remote,
@@ -47,12 +48,21 @@ describe("an ec2-compose host made ready for its deploy (#87)", () => {
     expect(result).toEqual({ host: HOST, knownHosts: `${HOST} ${HOST_KEY}\n` });
   });
 
-  it("tells the user to replace a host whose first boot never added the deploy key", async () => {
+  it("tells the user to replace an existing host whose first boot never added the deploy key", async () => {
     const { result } = await ready({ login: false });
     expect(result).toBeInstanceOf(OpsCrewError);
     const error = result as OpsCrewError;
     expect(error.message).toContain("doesn't let OpsCrew's deploy key in");
     expect(error.hint).toContain("tofu apply -replace=aws_instance.app");
+    expect(error.hint).toContain("bypasses OpsCrew's plan-hash approval");
+  });
+
+  it("keeps the first-boot timeout error for a brand-new host instead of advising a legacy replace", async () => {
+    const { result } = await ready({ login: false, created: true });
+    expect(result).toBeInstanceOf(OpsCrewError);
+    const error = result as OpsCrewError;
+    expect(error.message).toContain("did not let the deploy user in");
+    expect(error.hint).not.toContain("tofu apply -replace=aws_instance.app");
   });
 });
 

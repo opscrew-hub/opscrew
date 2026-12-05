@@ -1201,12 +1201,21 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     );
   }
 
-  it("replaces the AWS deploy workflow an earlier run wrote, from before markers (#87)", async () => {
+  it("asks with typed path confirmation before replacing an unmarked pre-marker AWS deploy workflow (#87)", async () => {
     const { deps, plan, workflowFile } = await ec2ComposeWith(PRE_MARKER_AWS_WORKFLOW);
     const request = vi.spyOn(deps.approvals, "request");
     await provisionEc2(deps, plan);
-    expectReplacedInSharedApproval(request, plan.cicd.workflowPath);
-    expect(await readFile(workflowFile, "utf8")).toContain("template=gha-deploy@");
+    expect(deps.reporter.warn).toHaveBeenCalledWith(
+      expect.stringContaining("OpsCrew asks before replacing it"),
+    );
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: `Replace ${plan.cicd.workflowPath} (unknown (no OpsCrew marker))`,
+        confirmPhrase: plan.cicd.workflowPath,
+      }),
+    );
+    // Without typing the path, the unmarked file (which may have been edited) stays untouched.
+    await expect(readFile(workflowFile, "utf8")).resolves.toBe(PRE_MARKER_AWS_WORKFLOW);
   });
 
   /** An AWS deploy workflow as OpsCrew writes it since #166, with its marker on the first line. */
@@ -1229,19 +1238,18 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
   });
 
   it("leaves an untouched AWS deploy workflow on disk when the server files are refused (#87)", async () => {
-    for (const existing of [PRE_MARKER_AWS_WORKFLOW, markedAwsWorkflow("name: old\n")]) {
-      const { deps, plan, workflowFile } = await ec2ComposeWith(existing);
-      vi.spyOn(deps.approvals, "request").mockImplementation(async (req) => ({
-        id: "refused",
-        kind: req.kind,
-        title: req.title,
-        approved: false,
-        approver: "tester",
-        decidedAt: "2026-12-05T12:00:00.000Z",
-      }));
-      await expect(provisionEc2(deps, plan)).rejects.toThrow("Nothing was written");
-      await expect(readFile(workflowFile, "utf8")).resolves.toBe(existing);
-    }
+    const existing = markedAwsWorkflow("name: old\n");
+    const { deps, plan, workflowFile } = await ec2ComposeWith(existing);
+    vi.spyOn(deps.approvals, "request").mockImplementation(async (req) => ({
+      id: "refused",
+      kind: req.kind,
+      title: req.title,
+      approved: false,
+      approver: "tester",
+      decidedAt: "2026-12-05T12:00:00.000Z",
+    }));
+    await expect(provisionEc2(deps, plan)).rejects.toThrow("Nothing was written");
+    await expect(readFile(workflowFile, "utf8")).resolves.toBe(existing);
   });
 
   it("asks before replacing a hand-edited marked AWS deploy workflow, and keeps it unless told (#87)", async () => {

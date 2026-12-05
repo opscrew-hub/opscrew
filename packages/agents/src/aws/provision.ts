@@ -42,6 +42,7 @@ import {
   requireWebProcess,
 } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
 import { deploymentRenderContext, readRequirements } from "../provision/render";
@@ -64,6 +65,7 @@ import {
   requireAwsTarget,
   resolveAwsConnector,
 } from "./loader";
+import { replaceHostHint } from "./server";
 
 export interface RunAwsProvisionOptions extends AwsPluginOptions {
   /** Injected IaC engine (`tofu` / `terraform`). */
@@ -198,6 +200,8 @@ export interface AwsProvisionResult {
    * provision pins its SSH host key and the deploy reaches it (#87).
    */
   readonly serverHost?: string;
+  /** True when this apply created or replaced `aws_instance.app` (new host, not a legacy one). */
+  readonly serverCreated?: boolean;
 }
 
 /**
@@ -234,7 +238,9 @@ export async function proxyRanges(
     fetch: deps.fetch,
     version: deps.version,
   }).getIpRanges();
-  return [...ranges.ipv4, ...ranges.ipv6];
+  const ipv4 = z.array(z.cidrv4()).parse(ranges.ipv4);
+  const ipv6 = z.array(z.cidrv6()).parse(ranges.ipv6);
+  return [...ipv4, ...ipv6];
 }
 
 /**
@@ -331,12 +337,13 @@ const AWS_MANAGED_WORKFLOW_TEMPLATE = "aws-deploy";
 
 /**
  * What the file at the workflow path is: an untouched AWS deploy workflow OpsCrew wrote
- * (`untouched`), one edited since (`edited`), or anything else (`other`). A marked file is judged
- * by its marker's template and digest; an unmarked one, from before markers, by its first line.
+ * (`untouched`), one edited since or from before markers (`edited`, guarded with typed
+ * confirmation because without a marker digest OpsCrew cannot verify it was not edited by hand),
+ * or anything else (`other`).
  */
 function awsWorkflowCopy(text: string): "untouched" | "edited" | "other" {
   const marker = parseMarker(text);
-  if (marker === undefined) return text.startsWith(AWS_WORKFLOW_MARK) ? "untouched" : "other";
+  if (marker === undefined) return text.startsWith(AWS_WORKFLOW_MARK) ? "edited" : "other";
   if (marker.template !== AWS_MANAGED_WORKFLOW_TEMPLATE) return "other";
   return marker.digest === contentDigest(text) ? "untouched" : "edited";
 }
@@ -550,7 +557,7 @@ export async function runAwsProvision(
   const planSummary = planned.summary;
   if (ec2Compose && createdBeforeServerDeploy(planSummary)) {
     deps.reporter.warn(
-      `The ec2-compose host was created before OpsCrew deployed it over SSH, so it has no deploy key and a deploy can't reach it. Replace it so its first boot adds the key: in ${plan.infra.dir}, run \`tofu apply -replace=aws_instance.app\` (or \`terraform\`). Its address stays (the Elastic IP moves to the new host); nothing on the old host is kept, and the next deploy puts the app back.`,
+      `The ec2-compose host was created before OpsCrew deployed it over SSH, so it has no deploy key and a deploy can't reach it. ${replaceHostHint(plan.infra.dir)}`,
     );
   }
   if (ec2Compose && deletesEcrRepository(planSummary)) {
@@ -706,6 +713,13 @@ export async function runAwsProvision(
   });
 
   const serverHost = ec2Compose ? serverHostOf(applyResult.outputs) : undefined;
+  const serverCreated =
+    ec2Compose &&
+    planSummary.changes.some(
+      (change) =>
+        change.address === "aws_instance.app" &&
+        (change.action === "create" || change.action === "replace"),
+    );
   return {
     ...(identity.accountId === undefined ? {} : { accountId: identity.accountId }),
     renderedFiles,
@@ -716,5 +730,6 @@ export async function runAwsProvision(
     writtenSecretNames,
     dnsRecords: dns.records,
     ...(serverHost === undefined ? {} : { serverHost }),
+    ...(serverCreated ? { serverCreated: true } : {}),
   };
 }

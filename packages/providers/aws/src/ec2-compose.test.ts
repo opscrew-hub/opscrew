@@ -143,17 +143,15 @@ const cidrsOf = (rule: string): string[] =>
   [...rule.matchAll(/"([0-9a-f.:]+\/\d+)"/g)].map((match) => match[1] ?? "");
 
 describe("034 AWS ec2-compose behind Cloudflare's proxy admits only Cloudflare (issue #87)", () => {
-  it("keeps 80 and 443 open to the internet without webAllowedCidrs, or with none", () => {
-    for (const given of [undefined, []]) {
-      const rules = webRules(given);
-      expect(rules).toHaveLength(3);
-      for (const rule of rules) expect(cidrsOf(rule)).toEqual(["0.0.0.0/0"]);
-    }
+  it("keeps 80, 443 and HTTP/3 open to the internet without webAllowedCidrs", () => {
+    const rules = webRules(undefined);
+    expect(rules).toHaveLength(3);
+    for (const rule of rules) expect(cidrsOf(rule)).toEqual(["0.0.0.0/0"]);
   });
 
-  it("admits HTTP, HTTPS and HTTP/3 only from Cloudflare's IPv4 ranges: the host has no IPv6 address", () => {
+  it("admits HTTP and HTTPS (TCP) only from Cloudflare's IPv4 ranges: the host has no IPv6 address", () => {
     const rules = webRules([...CLOUDFLARE_V4, ...CLOUDFLARE_V6]);
-    expect(rules).toHaveLength(3);
+    expect(rules).toHaveLength(2);
     for (const rule of rules) {
       expect(rule).toContain("from Cloudflare's proxy");
       expect(cidrsOf(rule)).toEqual(CLOUDFLARE_V4);
@@ -161,16 +159,22 @@ describe("034 AWS ec2-compose behind Cloudflare's proxy admits only Cloudflare (
     }
   });
 
-  it("stays within AWS's 60 inbound rules a security group takes, SSH included", () => {
+  it("stays within AWS's 60 inbound rules a security group takes, SSH included, omitting unused UDP 443 behind Cloudflare", () => {
     const rules = webRules([...CLOUDFLARE_V4, ...CLOUDFLARE_V6]);
-    // Each CIDR of each rule is one of the security group's rules; SSH adds 0.0.0.0/0 and ::/0.
+    expect(rules.every((rule) => !rule.includes('protocol    = "udp"'))).toBe(true);
+    // Each CIDR of each TCP 80/443 rule is one of the security group's rules; SSH adds 0.0.0.0/0 and ::/0.
     const count = rules.reduce((sum, rule) => sum + cidrsOf(rule).length, 0) + 2;
-    expect(count).toBe(47);
+    expect(count).toBe(32);
     expect(count).toBeLessThanOrEqual(60);
   });
 
+  it("refuses an empty or IPv6-only webAllowedCidrs list instead of opening web ports to the internet", () => {
+    expect(() => webRules([])).toThrow(/no IPv4 ranges/i);
+    expect(() => webRules(CLOUDFLARE_V6)).toThrow(/no IPv4 ranges/i);
+  });
+
   it("refuses a list that would pass AWS's 60 inbound rules, in plain words", () => {
-    const many = Array.from({ length: 20 }, (_, i) => `198.51.${i}.0/24`);
+    const many = Array.from({ length: 30 }, (_, i) => `198.51.${i}.0/24`);
     expect(() => webRules(many)).toThrow(/at most 60 inbound rules/);
   });
 

@@ -155,6 +155,10 @@ const EDGE = String.raw`opscrew/runtime/edge/compose\.yaml`;
 const SITE = String.raw`opscrew/runtime/edge/sites/[\w-]+\.(?:caddy|conf)`;
 const SCRIPT = "(?:switch|rollback) script";
 const SNAPSHOT = String.raw`opscrew/runtime/snapshot\.sh`;
+const LOCAL_HTTP_REDIRECT_OPEN = new RegExp(`^${SITE}: http://\\S+ \\{$`);
+const LOCAL_SITE_CLOSE_BRACE = new RegExp(`^${SITE}: \\}$`);
+const LOCAL_HTTP_REDIRECT_ITEM =
+  "R4: the edge binds to 127.0.0.1, on 443 or 8443 and 80 or 8080 (TCP only: no HTTP/3)";
 
 /** The local differences FR-1504 and research.md R4 list, as the lines they change. */
 const LISTED: readonly ListedDifference[] = [
@@ -207,10 +211,10 @@ const LISTED: readonly ListedDifference[] = [
     local: new RegExp(`^${COMPOSE}: (?:services\\.[\\w-]+\\.configs\\[\\]\\.|configs\\.)`),
   },
   {
-    item: "R4: the edge binds to 127.0.0.1, on 443 or 8443 and 80 or 8080 (TCP only: no HTTP/3)",
+    item: LOCAL_HTTP_REDIRECT_ITEM,
     server: new RegExp(`^${EDGE}: services\\.[\\w-]+\\.ports\\[\\] = \\d+:\\d+(?:/udp)?$`),
     local: new RegExp(
-      `^(?:${EDGE}: services\\.[\\w-]+\\.ports\\[\\] = 127\\.0\\.0\\.1:\\d+:\\d+$|${EDGE}: configs\\.caddyfile\\.content \\| protocols h1 h2$|${SITE}: (?:http://\\S+ \\{|redir https://\\{host\\}(?::\\d+)?\\{uri\\} 308|\\})$)`,
+      `^(?:${EDGE}: services\\.[\\w-]+\\.ports\\[\\] = 127\\.0\\.0\\.1:\\d+:\\d+$|${EDGE}: configs\\.caddyfile\\.content \\| protocols h1 h2$|${SITE}: (?:http://\\S+ \\{|redir https://\\{host\\}(?::\\d+)?\\{uri\\} 308))$`,
     ),
   },
   {
@@ -296,9 +300,19 @@ export function compareStacks(
       ["server", onlyServer],
       ["local", onlyLocal],
     ] as const) {
+      let redirectBracesLeft =
+        side === "local"
+          ? lines.filter((line) => LOCAL_HTTP_REDIRECT_OPEN.test(`${file}: ${line}`)).length
+          : 0;
       for (const line of lines) {
         const shown = side === "server" ? line.replaceAll(hostname, SERVER_DOMAIN) : line;
-        const item = LISTED.find((difference) => difference[side]?.test(`${file}: ${shown}`));
+        const qualified = `${file}: ${shown}`;
+        if (side === "local" && redirectBracesLeft > 0 && LOCAL_SITE_CLOSE_BRACE.test(qualified)) {
+          redirectBracesLeft -= 1;
+          record(LOCAL_HTTP_REDIRECT_ITEM, { file, side, line: shown });
+          continue;
+        }
+        const item = LISTED.find((difference) => difference[side]?.test(qualified));
         record(item?.item, { file, side, line: shown });
       }
     }

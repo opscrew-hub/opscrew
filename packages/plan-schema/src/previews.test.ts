@@ -274,7 +274,7 @@ describe("environment.previews", () => {
       p.dns = { provider: "none", proxied: true, www: false };
     });
     expect(none.path).toBe("dns.provider");
-    expect(none.message).toContain('must be "cloudflare" or "dnssrv" with previews');
+    expect(none.message).toContain('must be "cloudflare" with previews');
     const noZone = await refused((p) => {
       delete p.dns.zone;
     });

@@ -876,6 +876,10 @@ describe("registerEnvSecrets", () => {
     expect(r.redact(`OPSCREW_DNSSRV_ACME_TOKEN=${acme}\n`)).toBe(
       "OPSCREW_DNSSRV_ACME_TOKEN=[REDACTED:dnssrv-token]\n",
     );
+    // Uppercase hex UUIDs/suffixes are redacted too.
+    expect(r.redact(`Bearer dnssrv_cli_${cli.slice("dnssrv_cli_".length).toUpperCase()}`)).toBe(
+      "Bearer [REDACTED:dnssrv-token]",
+    );
     // Non-matching short/malformed strings stay untouched.
     expect(r.redact("dnssrv_cli_not-a-uuid_1234")).toBe("dnssrv_cli_not-a-uuid_1234");
   });

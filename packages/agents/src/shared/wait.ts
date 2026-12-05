@@ -177,6 +177,14 @@ export async function failedSetupSteps(remote: RemoteExec): Promise<string[]> {
   return [...new Set(steps)];
 }
 
+/** Cause marker attached when the server answers SSH but never lets OpsCrew's deploy user in. */
+export const DEPLOY_LOGIN_TIMEOUT = Symbol("opscrew.deploy-login-timeout");
+
+/** True when `error` came from {@link readyNewServer} timing out on the deploy user's SSH login. */
+export function isDeployLoginTimeout(error: unknown): boolean {
+  return error instanceof OpsCrewError && error.cause === DEPLOY_LOGIN_TIMEOUT;
+}
+
 /** `host keytype key` lines from `ssh-keyscan`, without comments. */
 export function parseKeyscan(output: string): string[] {
   return output
@@ -687,7 +695,10 @@ export async function readyNewServer(
       throw new OpsCrewError(
         "PROVIDER_ERROR",
         `${subject} did not let the deploy user in to check its first-boot setup within ${durationText(CLOUD_INIT_WAIT_MS)}.`,
-        { hint: script ? consoleHint(profile, input.again) : checkHint },
+        {
+          hint: script ? consoleHint(profile, input.again) : checkHint,
+          cause: DEPLOY_LOGIN_TIMEOUT,
+        },
       );
     }
     const failure = setupFailure(subject, outcome, await failedSetupSteps(remote));

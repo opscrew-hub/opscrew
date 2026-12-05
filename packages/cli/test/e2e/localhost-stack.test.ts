@@ -53,7 +53,9 @@ describe("localhost-stack FR-1504 parity comparison", () => {
       deploySshPublicKey: "",
       localhost: { hostname },
     };
-    const root = await mkdtemp(path.join(tmpdir(), "opscrew-localhost-stack-"));
+    const baseTmp = process.env.OPSCREW_TEST_TMP || tmpdir();
+    await mkdir(baseTmp, { recursive: true });
+    const root = await mkdtemp(path.join(baseTmp, "opscrew-localhost-stack-"));
     try {
       const snapshot = snapshotScript(localPlan);
       const rendered = [
@@ -71,12 +73,20 @@ describe("localhost-stack FR-1504 parity comparison", () => {
         await mkdir(path.dirname(dest), { recursive: true });
         await writeFile(dest, file.content, "utf8");
       }
-      const comparison = compareStacks(
-        serverStack(onServer(localPlan), "0.2.15"),
-        await localStack(root, localPlan, { hostname }),
-        hostname,
-      );
+      const server = serverStack(onServer(localPlan), "0.2.15");
+      const local = await localStack(root, localPlan, { hostname });
+      const comparison = compareStacks(server, local, hostname);
       expect(comparison.unlisted, comparisonText(comparison)).toEqual([]);
+
+      // An extra unrelated closing brace on the local site must still be flagged as unlisted.
+      const siteFile = [...local.keys()].find((k) => k.endsWith(".caddy"));
+      expect(siteFile).toBeDefined();
+      if (siteFile !== undefined) {
+        const mutated = new Map(local);
+        mutated.set(siteFile, `${local.get(siteFile) ?? ""}\n}\n`);
+        const extra = compareStacks(server, mutated, hostname);
+        expect(extra.unlisted).toEqual([{ file: siteFile, side: "local", line: "}" }]);
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }
