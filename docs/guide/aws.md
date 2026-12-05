@@ -197,10 +197,12 @@ in the Lightsail console (Containers, your service, Deployments), or run
 the first deploy, the default domain answers "404 No Such Service".
 
 On EC2 + Compose, `npx opscrew provision` sets up the deploy as on OpsCrew's servers. After the
-apply it waits for the instance to accept SSH and finish its first boot, and pins its SSH host key.
-It then stores the deploy secrets in GitHub Actions after you approve them: `OPSCREW_HOST` (the
-Elastic IP), `OPSCREW_SSH_PRIVATE_KEY`, `OPSCREW_SSH_KNOWN_HOSTS` and `OPSCREW_APP_ENV`, your app's
-settings. It writes the server's files to the deploy setup pull request: your app's Compose file,
+apply it waits for the instance to accept SSH and finish its first boot, pins its SSH host key and
+records its address on this computer for `opscrew status`, `logs` and `verify`. It then stores the
+deploy secrets in GitHub Actions after you approve them: `OPSCREW_HOST` (the Elastic IP),
+`OPSCREW_SSH_PRIVATE_KEY`, `OPSCREW_SSH_KNOWN_HOSTS` and `OPSCREW_APP_ENV`, your app's settings.
+With more than one environment, they go into the environment's GitHub environment, which provision
+creates when missing, as on OpsCrew's servers. It writes the server's files to the deploy setup pull request: your app's Compose file,
 Caddy's Compose file and your app's Caddy site in `opscrew/runtime/`, and OpsCrew's server deploy
 workflow. Each deploy builds your image on a runner of the instance's CPU (an Arm runner for
 Graviton), pushes it to GitHub's container registry and starts it over SSH as the `deploy` user,

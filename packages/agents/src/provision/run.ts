@@ -3084,9 +3084,10 @@ export async function publishManagedCloudDeployment(
  */
 async function provisionManagedCloud(
   deps: PhaseDeps,
-  plan: DeployPlan,
+  designed: DeployPlan,
   options: RunProvisionOptions,
 ): Promise<ProvisionResult> {
+  let plan = designed;
   const arch = await readArtifact("architecture", deps.paths.files.architecture).catch(
     () => undefined,
   );
@@ -3104,6 +3105,29 @@ async function provisionManagedCloud(
   const githubRepo = owner && repo ? `${owner}/${repo}` : `owner/${plan.app.name}`;
   const zone = await managedCloudflareZone(deps, plan, options.services ?? {});
   const engine = await chooseEngine(deps, plan.infra.engine, options.services?.engine);
+  const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  // An ec2-compose host deploys as OpsCrew's servers do (#87): where its deploy secrets live (a
+  // GitHub environment, created when missing, or repository secrets) is settled before anything is
+  // rendered, since the deploy workflow reads them from there. A plan-only run asks GitHub nothing.
+  let github: ManagedGitHubTarget | null | undefined;
+  if (
+    plan.target.provider === "aws" &&
+    plan.target.compute === "ec2-compose" &&
+    options.planOnly !== true
+  ) {
+    github = (await managedGitHubTarget(deps, options)) ?? null;
+    if (github !== null) {
+      const placed = await placeDeploySecrets(deps, github.github, plan, {
+        command: `opscrew provision${flag}`,
+        phase: "provision",
+        planOnly: false,
+      });
+      if (placed.plan !== plan) {
+        plan = placed.plan;
+        await writePlanIfChanged(deps, plan);
+      }
+    }
+  }
   const common = {
     plan,
     engine,
@@ -3119,13 +3143,13 @@ async function provisionManagedCloud(
       : plan.target.provider === "azure"
         ? await runAzureProvision(deps, common)
         : await runGcpProvision(deps, { ...common, ...gcpSecrets(deps, plan) });
-  // An ec2-compose host deploys as OpsCrew's servers do (#87): its SSH host key pinned, then the
-  // deploy secrets stored in GitHub, before the pull request.
+  // Then its SSH host key is pinned, its address recorded for the commands that reach it later
+  // (status, logs, verify), and the deploy secrets stored in GitHub, before the pull request.
   const serverHost =
     "serverHost" in result && typeof result.serverHost === "string" ? result.serverHost : undefined;
-  let stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } = {};
+  let stored: { target?: ManagedGitHubTarget | null; secretsStored?: boolean } =
+    github === undefined ? {} : { target: github };
   if (serverHost !== undefined && options.planOnly !== true) {
-    const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
     const services = options.services ?? {};
     const reach = await readyEc2ComposeHost(deps, {
       host: serverHost,
@@ -3133,7 +3157,8 @@ async function provisionManagedCloud(
       services,
       infraDir: plan.infra.dir,
     });
-    const target = await managedGitHubTarget(deps, options);
+    await recordServerAddress(deps.paths, { ipv4: serverHost });
+    const target = github ?? undefined;
     if (target === undefined) {
       deps.reporter.warn(
         `The deploy secrets were not stored in GitHub either, so a deploy would fail. Fix the issue above and re-run \`opscrew provision${flag}\`.`,
