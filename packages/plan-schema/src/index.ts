@@ -63,10 +63,13 @@ export {
   ArtifactError,
   type ArtifactKind,
   type ArtifactOf,
+  isNewerOpscrewVersion,
+  type ParseArtifactOptions,
   parseArtifact,
   readArtifact,
   readOptionalArtifact,
   serializeArtifact,
+  setCurrentOpscrewVersion,
   writeArtifact,
 } from "./io";
 export {

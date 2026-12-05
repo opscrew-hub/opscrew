@@ -5,15 +5,18 @@ import {
   changePlatformAppValues,
   checkValueChange,
   chooseDeployBranch,
+  formatPlainAppValue,
   parseDotenv,
   publishDeploySetup,
   publishPlatformDeployment,
+  readAppValues,
+  recordedSecretValues,
   requireGitRepo,
   setupGitHub,
   setupGitPlatform,
   usesDirectPlatformSecrets,
 } from "@opscrew/agents";
-import { errorText, listText, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { errorText, listText, OpsCrewError, Redactor, toPosixRelative } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
@@ -258,22 +261,41 @@ async function change(
   if (published.prUrl !== undefined) ctx.stdout(`Pull request: ${published.prUrl}\n`);
 }
 
-/** `values list`: each name, whether it is secret and where its value comes from; no value. */
+/** `values list`: each name, secret flag, source, set/unset state, and plain value (never secrets). */
 async function list(ctx: CliContext, flags: AppEnvFlags): Promise<void> {
   const { app, name } = await chooseEnvironment(ctx, flags, "values list");
   const deps = createPhaseDeps(ctx, { ai: false, app, environment: name });
   const plan = await readArtifact("plan", deps.paths.files.plan);
-  const rows = appValueRows(plan);
+  const record = await readAppValues(deps);
+  const listRedactor = new Redactor();
+  for (const secret of recordedSecretValues(plan, record)) {
+    listRedactor.addLiteral(secret, "app-env");
+  }
+  const rows = appValueRows(plan, record);
   if (rows.length === 0) {
     ctx.stdout(`The app has no values in ${name}.\n`);
     return;
   }
   ctx.stdout(
     `${textTable([
-      ["Name", "Secret", "From"],
-      ...rows.map((row) => [row.name, row.secret ? "yes" : "no", row.source]),
+      ["Name", "Secret", "From", "Set", "Value"],
+      ...rows.map((row) => [
+        row.name,
+        row.secret ? "yes" : "no",
+        row.source,
+        row.set === undefined ? "—" : row.set ? "yes" : "no",
+        !row.secret && row.value !== undefined
+          ? formatPlainAppValue(ctx.redactor.redact(listRedactor.redact(row.value)))
+          : "—",
+      ]),
     ])}\n`,
   );
+  if (record === undefined) {
+    const envFlags = givenFlags(flags);
+    ctx.stdout(
+      `Set/unset status is only available on a computer with ${name}'s recorded values (\`opscrew provision${envFlags}\` or \`opscrew secrets restore${envFlags}\`).\n`,
+    );
+  }
 }
 
 /** Adds `--redeploy` and `--yes` to `command`. */
@@ -295,8 +317,9 @@ function addChangeOptions(command: Command): Command {
 
 /**
  * `opscrew values set|unset|list`: an environment's app values, changed without a full provision.
- * A value comes only from standard input or a file, never from the command line, and no output
- * shows one. No MCP tool: values stay in the terminal.
+ * A value comes only from standard input or a file, never from the command line, and no secret
+ * value is ever shown. Non-secret (`secret: false`) declared values also have MCP parity
+ * (`opscrew_values_list` / `opscrew_values_set`), while secrets stay in the terminal.
  */
 export function register(program: Command, ctx: CliContext): void {
   const values = program

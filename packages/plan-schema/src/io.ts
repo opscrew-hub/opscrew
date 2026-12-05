@@ -157,6 +157,91 @@ function toIssues(error: z.ZodError): ArtifactIssue[] {
   return issues;
 }
 
+const SEMVER_CORE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+const MAX_VERSION_LENGTH = 64;
+
+/** Current running OpsCrew version (set by CLI / MCP at startup for newer-plan error hints). */
+let currentOpscrewVersion: string | undefined;
+
+/**
+ * Sets the running OpsCrew version used when `plan.yaml` validation fails, so an older CLI reading
+ * a plan written by a newer OpsCrew release explains the version mismatch before listing schema
+ * errors (#175). Pass `undefined` to clear.
+ */
+export function setCurrentOpscrewVersion(version: string | undefined): void {
+  currentOpscrewVersion = version;
+}
+
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+/** Parses SemVer 2.0.0 core + prerelease; returns `undefined` for `0.0.0`, overly long, or non-semver. */
+function parseSemver(version: string): ParsedSemver | undefined {
+  const trimmed = version.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_VERSION_LENGTH) return undefined;
+  const match = SEMVER_CORE.exec(trimmed);
+  if (match === null) return undefined;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major === 0 && minor === 0 && patch === 0) return undefined;
+  const prerelease = match[4] !== undefined ? match[4].split(".") : [];
+  return { major, minor, patch, prerelease };
+}
+
+/** Compares two SemVer prerelease identifier arrays (>0 if `a` is newer than `b`). */
+function comparePrerelease(a: readonly string[], b: readonly string[]): number {
+  if (a.length === 0 && b.length === 0) return 0;
+  // A stable release (no prerelease) is newer than any prerelease of the same core version.
+  if (a.length === 0) return 1;
+  if (b.length === 0) return -1;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const ai = a[i] ?? "";
+    const bi = b[i] ?? "";
+    if (ai === bi) continue;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) return Number(ai) - Number(bi);
+    if (aNum) return -1;
+    if (bNum) return 1;
+    return ai < bi ? -1 : 1;
+  }
+  return a.length - b.length;
+}
+
+/** True when `planVersion` is strictly newer than `currentVersion` under SemVer 2.0.0 precedence. */
+export function isNewerOpscrewVersion(planVersion: string, currentVersion: string): boolean {
+  const plan = parseSemver(planVersion);
+  const current = parseSemver(currentVersion);
+  if (plan === undefined || current === undefined) return false;
+  if (plan.major !== current.major) return plan.major > current.major;
+  if (plan.minor !== current.minor) return plan.minor > current.minor;
+  if (plan.patch !== current.patch) return plan.patch > current.patch;
+  return comparePrerelease(plan.prerelease, current.prerelease) > 0;
+}
+
+/** Reads `deployment.generatedBy` from unvalidated parsed YAML when present as a non-empty string. */
+function rawPlanGeneratedBy(data: unknown): string | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const deployment = (data as Record<string, unknown>).deployment;
+  if (typeof deployment !== "object" || deployment === null) return undefined;
+  const generatedBy = (deployment as Record<string, unknown>).generatedBy;
+  return typeof generatedBy === "string" && generatedBy.trim() !== ""
+    ? generatedBy.trim()
+    : undefined;
+}
+
+/** Options for reading or parsing artefacts. */
+export interface ParseArtifactOptions {
+  /** Override the running OpsCrew version used to detect plans written by a newer release. */
+  currentVersion?: string;
+}
+
 function invalid(kind: ArtifactKind, file: string, issues: ArtifactIssue[], cause?: unknown) {
   return new ArtifactError({
     code: "ARTIFACT_INVALID",
@@ -167,10 +252,40 @@ function invalid(kind: ArtifactKind, file: string, issues: ArtifactIssue[], caus
   });
 }
 
-function validate<K extends ArtifactKind>(kind: K, data: unknown, file: string): ArtifactOf<K> {
+function validate<K extends ArtifactKind>(
+  kind: K,
+  data: unknown,
+  file: string,
+  options?: ParseArtifactOptions,
+): ArtifactOf<K> {
   const schema = ARTIFACT_SCHEMAS[kind] as unknown as z.ZodType<ArtifactOf<K>>;
   const result = schema.safeParse(data, { error: errorMap });
-  if (!result.success) throw invalid(kind, file, toIssues(result.error));
+  if (!result.success) {
+    const issues = toIssues(result.error);
+    if (kind === "plan") {
+      const planVersion = rawPlanGeneratedBy(data);
+      const runningVersion = options?.currentVersion ?? currentOpscrewVersion;
+      if (
+        planVersion !== undefined &&
+        runningVersion !== undefined &&
+        isNewerOpscrewVersion(planVersion, runningVersion)
+      ) {
+        const hint = `Upgrade OpsCrew (\`npm i -g opscrew@latest\` or \`npx opscrew@latest\`) so it matches ${planVersion}, then run the command again.`;
+        throw new ArtifactError({
+          code: "ARTIFACT_INVALID",
+          file,
+          issues,
+          hint,
+          message: [
+            `${file} was generated by OpsCrew ${planVersion}, which is newer than this OpsCrew (${runningVersion}).`,
+            ...issues.map((issue) => `  - ${issue.path}: ${issue.message}`),
+            hint,
+          ].join("\n"),
+        });
+      }
+    }
+    throw invalid(kind, file, issues);
+  }
   return result.data;
 }
 
@@ -218,8 +333,9 @@ export function parseArtifact<K extends ArtifactKind>(
   kind: K,
   text: string,
   file: string,
+  options?: ParseArtifactOptions,
 ): ArtifactOf<K> {
-  return validate(kind, decode(kind, normalizeText(text), file), file);
+  return validate(kind, decode(kind, normalizeText(text), file), file, options);
 }
 
 function encode(kind: ArtifactKind, value: unknown): string {
@@ -250,8 +366,9 @@ export function serializeArtifact<K extends ArtifactKind>(kind: K, value: Artifa
 export async function readArtifact<K extends ArtifactKind>(
   kind: K,
   file: string,
+  options?: ParseArtifactOptions,
 ): Promise<ArtifactOf<K>> {
-  const value = await readOptionalArtifact(kind, file);
+  const value = await readOptionalArtifact(kind, file, options);
   if (value === undefined) {
     throw new ArtifactError({ code: "ARTIFACT_MISSING", file, hint: ARTIFACT_MISSING_HINTS[kind] });
   }
@@ -266,9 +383,10 @@ export async function readArtifact<K extends ArtifactKind>(
 export async function readOptionalArtifact<K extends ArtifactKind>(
   kind: K,
   file: string,
+  options?: ParseArtifactOptions,
 ): Promise<ArtifactOf<K> | undefined> {
   const text = await readTextIfExists(file);
-  return text === undefined ? undefined : parseArtifact(kind, text, file);
+  return text === undefined ? undefined : parseArtifact(kind, text, file, options);
 }
 
 /**

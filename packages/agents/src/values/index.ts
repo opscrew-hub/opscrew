@@ -653,31 +653,97 @@ export async function changePlatformAppValues(
   return { plan: nextPlan, planChanged, ...(run !== undefined ? { runUrl: run.url } : {}) };
 }
 
-/** One line of `opscrew values list`: a name, whether it is secret, and where its value comes from. */
+export { isBuildValue } from "@opscrew/iac-templates";
+export { type RecordedValues, readAppValues } from "./record";
+
+/** One line of `opscrew values list`: name, secret flag, source, optional set state and plain value. */
 export interface AppValueRow {
   name: string;
   secret: boolean;
   source: "user" | "generated" | "derived";
+  /** True when present in the environment's local value record; false when absent; omitted when unknown. */
+  set?: boolean;
+  /**
+   * Recorded value, populated ONLY when `secret` is false, `source` is `"user"`, and `set` is
+   * true. Never populated for secrets or derived/generated values (such as `APP_URL`, `DB_HOST`,
+   * or server addresses).
+   */
+  value?: string;
+}
+
+/**
+ * Escapes line breaks, tabs, and ASCII control characters (including ANSI escape sequences) in a
+ * non-secret plain value so it renders safely on a single terminal or chat line.
+ */
+export function formatPlainAppValue(value: string): string {
+  return value
+    .replace(/\r\n?/g, "\\n")
+    .replace(/\n/g, "\\n")
+    .replace(/\t/g, "\\t")
+    .replace(/\p{Cc}/gu, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, "0")}`);
 }
 
 /**
  * The app's values of `plan` by name: each variable of `app.env`, and each value OpsCrew fills from
- * a running service it doesn't list (`serviceFilledNames`), as derived. Sorted by name; no value.
+ * a running service it doesn't list (`serviceFilledNames`), as derived. Sorted by name. When
+ * `record` is given, reports whether each variable is set in the environment's local record and
+ * includes the recorded value ONLY for user-sourced non-secret (`secret: false`, `source: "user"`)
+ * variables; secret, generated, and derived values are never returned.
  */
-export function appValueRows(plan: DeployPlan): AppValueRow[] {
-  const rows: AppValueRow[] = plan.app.env.map(({ name, secret, source }) => ({
-    name,
-    secret,
-    source,
-  }));
+export function appValueRows(plan: DeployPlan, record?: RecordedValues): AppValueRow[] {
+  const recordedValue = (name: string): string | undefined => {
+    if (record === undefined) return undefined;
+    if (Object.hasOwn(record.app, name)) return record.app[name];
+    if (Object.hasOwn(record.build, name)) return record.build[name];
+    return undefined;
+  };
+  const enrich = (base: {
+    name: string;
+    secret: boolean;
+    source: "user" | "generated" | "derived";
+  }): AppValueRow => {
+    if (record === undefined || bucketKeyVariable(plan, base.name)) return base;
+    const raw = recordedValue(base.name);
+    const isSet = raw !== undefined;
+    return {
+      ...base,
+      set: isSet,
+      ...(!base.secret && base.source === "user" && isSet ? { value: raw } : {}),
+    };
+  };
+  const rows: AppValueRow[] = plan.app.env.map(({ name, secret, source }) =>
+    enrich({ name, secret, source }),
+  );
   for (const name of serviceFilledNames(plan)) {
     if (variableOf(plan, name) !== undefined) continue;
     const storage = storageVariableKind(name);
-    rows.push({
-      name,
-      secret: storage === undefined ? !publicSplitSetting(name) : storage === "key",
-      source: "derived",
-    });
+    rows.push(
+      enrich({
+        name,
+        secret: storage === undefined ? !publicSplitSetting(name) : storage === "key",
+        source: "derived",
+      }),
+    );
   }
   return rows.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Non-empty recorded values for every variable `plan` treats as secret (`secret: true`), used to
+ * seed a per-call redactor so a recorded secret can never leak through a plain variable or slip
+ * past secret-shaped checks.
+ */
+export function recordedSecretValues(plan: DeployPlan, record?: RecordedValues): string[] {
+  if (record === undefined) return [];
+  const secrets: string[] = [];
+  for (const row of appValueRows(plan)) {
+    if (!row.secret) continue;
+    const val = Object.hasOwn(record.app, row.name)
+      ? record.app[row.name]
+      : Object.hasOwn(record.build, row.name)
+        ? record.build[row.name]
+        : undefined;
+    if (val !== undefined && val !== "") secrets.push(val);
+  }
+  return secrets;
 }

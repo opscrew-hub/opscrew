@@ -22,7 +22,13 @@ import {
   withBucket,
 } from "../testing";
 import { sitePlan } from "../testing/serverless";
-import { appValueRows, changeAppValues, checkValueChange } from "./index";
+import {
+  appValueRows,
+  changeAppValues,
+  checkValueChange,
+  formatPlainAppValue,
+  recordedSecretValues,
+} from "./index";
 import { readAppValues, writeAppValues } from "./record";
 
 const KEY = fakeSecret("stripe-live-key", "values-key");
@@ -421,5 +427,103 @@ describe("appValueRows", () => {
       { name: "SESSION_SECRET", secret: true, source: "generated" },
       { name: "STRIPE_SECRET_KEY", secret: true, source: "user" },
     ]);
+  });
+
+  it("reports set/unset status and exposes values ONLY for secret: false variables (#175)", () => {
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          ...base.app.env,
+          { name: "FEATURE_FLAG", secret: false, source: "user" },
+          { name: "OPTIONAL_MODE", secret: false, source: "user" },
+          { name: "VITE_API_URL", secret: false, source: "user" },
+        ],
+      },
+    });
+    const rows = appValueRows(plan, {
+      app: {
+        SESSION_SECRET: SESSION,
+        STRIPE_SECRET_KEY: KEY,
+        FEATURE_FLAG: "enabled",
+      },
+      build: {
+        VITE_API_URL: "https://api.example.com",
+      },
+    });
+    expect(rows).toEqual([
+      { name: "DATABASE_URL", secret: true, source: "derived", set: false },
+      { name: "FEATURE_FLAG", secret: false, source: "user", set: true, value: "enabled" },
+      { name: "OPTIONAL_MODE", secret: false, source: "user", set: false },
+      { name: "SESSION_SECRET", secret: true, source: "generated", set: true },
+      { name: "STRIPE_SECRET_KEY", secret: true, source: "user", set: true },
+      {
+        name: "VITE_API_URL",
+        secret: false,
+        source: "user",
+        set: true,
+        value: "https://api.example.com",
+      },
+    ]);
+    const serialized = JSON.stringify(rows);
+    expect(serialized).not.toContain(SESSION);
+    expect(serialized).not.toContain(KEY);
+  });
+
+  it("never returns value for derived or generated non-secret rows, extracts recorded secrets, and escapes control chars (#175)", () => {
+    const base = testPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          ...base.app.env,
+          { name: "APP_URL", secret: false, source: "derived" },
+          { name: "DB_HOST", secret: false, source: "derived" },
+          { name: "FEATURE_FLAG", secret: false, source: "user" },
+        ],
+      },
+    });
+    const record = {
+      app: {
+        SESSION_SECRET: SESSION,
+        STRIPE_SECRET_KEY: KEY,
+        APP_URL: "http://198.51.100.42",
+        DB_HOST: "10.0.0.5",
+        FEATURE_FLAG: "on",
+      },
+      build: {},
+    };
+    const rows = appValueRows(plan, record);
+    expect(rows.find((r) => r.name === "APP_URL")).toEqual({
+      name: "APP_URL",
+      secret: false,
+      source: "derived",
+      set: true,
+    });
+    expect(rows.find((r) => r.name === "DB_HOST")).toEqual({
+      name: "DB_HOST",
+      secret: false,
+      source: "derived",
+      set: true,
+    });
+    expect(rows.find((r) => r.name === "FEATURE_FLAG")).toEqual({
+      name: "FEATURE_FLAG",
+      secret: false,
+      source: "user",
+      set: true,
+      value: "on",
+    });
+    expect(JSON.stringify(rows)).not.toContain("198.51.100.42");
+    expect(JSON.stringify(rows)).not.toContain("10.0.0.5");
+
+    const secrets = recordedSecretValues(plan, record);
+    expect(secrets).toContain(SESSION);
+    expect(secrets).toContain(KEY);
+    expect(secrets).not.toContain("on");
+
+    expect(formatPlainAppValue("a\r\nb\tc\x1b[31mred")).toBe("a\\nb\\tc\\x1b[31mred");
   });
 });

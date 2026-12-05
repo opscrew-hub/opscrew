@@ -48,6 +48,13 @@ Cloudflare. Secrets in log lines arrive masked; never try to recover them.
    - **High load against the CPUs, or slow requests:** a bigger server type, or the slow code path the
      lines show.
    - **Errors in the lines:** point to the code, and offer a fix the user approves.
+   - **Missing or wrong non-secret config flag:** call `opscrew_values_list` (read-only) to see
+     which declared variables are set or unset and inspect plain (`secret: false`) values (secret
+     values are never returned). To change a declared `secret: false` flag without re-running full
+     `npx opscrew provision`, use `opscrew_values_set` (user-approved in a dialog, optionally with
+     `redeploy: true`) or `npx opscrew values set --from-file <file> --redeploy`; for any
+     `secret: true` variable, tell the user to run `npx opscrew values set <NAME>` in their own
+     terminal so the secret never enters chat.
    - **It started with the latest release:** see "A release that deploys fine but is wrong" below.
 4. If the server does not answer, say so and suggest `npx opscrew verify` in a terminal; it checks
    the app from the outside.
