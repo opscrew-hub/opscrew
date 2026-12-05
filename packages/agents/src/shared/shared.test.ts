@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -269,6 +270,51 @@ describe("waiting for the server", () => {
     expect(await waitForCloudInit(answering("Permission denied"), { ...options, ...clock() })).toBe(
       "unreachable",
     );
+  });
+
+  it("waits through the first boot's one reboot, and never for an old server's pending reboot (#200)", async () => {
+    // The probe as the server's shell runs it, `test -f` answered from the files there now.
+    const server = (steps: readonly (readonly string[])[]) => {
+      let n = 0;
+      return {
+        host: "h",
+        async run(command: string) {
+          const files = new Set(steps[Math.min(n++, steps.length - 1)]);
+          const script = command.replace(/test -f ([^\s;]+)/g, (_m, path: string) =>
+            files.has(path) ? "true" : "false",
+          );
+          const result = spawnSync("sh", ["-c", script], { encoding: "utf8" });
+          return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+        },
+      };
+    };
+    const ready = "/var/lib/opscrew-ready";
+    const ended = "/run/cloud-init/result.json";
+    const pending = "/run/opscrew-reboot-pending";
+    const options = { timeoutMs: 60_000, intervalMs: 10_000 };
+    // Ready, a reboot pending, then back up: ready only once the reboot emptied /run.
+    const rebooting = server([[ready, ended, pending], [ready, ended, pending], [ready]]);
+    let probes = 0;
+    const counted = {
+      ...rebooting,
+      run: (command: string) => {
+        probes++;
+        return rebooting.run(command);
+      },
+    };
+    expect(await waitForCloudInit(counted, { ...options, ...clock() })).toBe("ready");
+    expect(probes).toBe(3);
+    // A reboot that never comes: still running at the wait's end, never ready.
+    expect(
+      await waitForCloudInit(server([[ready, ended, pending]]), { ...options, ...clock() }),
+    ).toBe("running");
+    // A server from before this change, with updates of its own waiting: ready as before.
+    expect(
+      await waitForCloudInit(server([[ready, ended, "/var/run/reboot-required"]]), {
+        ...options,
+        ...clock(),
+      }),
+    ).toBe("ready");
   });
 
   it("fails fast on OpenSSH bad private key permissions instead of polling until timeout", async () => {

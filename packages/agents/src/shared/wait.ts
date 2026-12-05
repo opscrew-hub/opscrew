@@ -87,6 +87,11 @@ const RESULT_FILE = "/var/lib/cloud/data/result.json";
  * last stage ended: there without {@link READY_FILE}, the setup ended without succeeding.
  */
 const ENDED_FILE = "/run/cloud-init/result.json";
+/**
+ * The first boot's mark that it ends with one reboot, for updates that need a restart (#200): in
+ * `/run`, which the restart empties, so the server is ready only once it is back.
+ */
+const REBOOT_PENDING_FILE = "/run/opscrew-reboot-pending";
 
 /**
  * How a first-boot setup came out: `ready`, `failed` (cloud-init ended without OpsCrew's mark),
@@ -95,7 +100,8 @@ const ENDED_FILE = "/run/cloud-init/result.json";
 export type SetupOutcome = "ready" | "failed" | "running" | "unreachable";
 
 /**
- * Polls the server until cloud-init wrote `/var/lib/opscrew-ready` (`ready`), or ended without it
+ * Polls the server until cloud-init wrote `/var/lib/opscrew-ready` and any first-boot reboot is
+ * done (`ready`), or ended without it
  * (`failed`); at the wait's end `running`, or `unreachable` when the deploy user's shell never
  * answered. Connection errors are retried, except local OpenSSH key-permission rejections which
  * fail fast with `PHASE_PRECONDITION`.
@@ -108,7 +114,7 @@ export async function waitForCloudInit(
   const outcome = await pollUntil(async () => {
     try {
       const result = await remote.run(
-        `if test -f ${READY_FILE}; then echo ready; elif test -f ${ENDED_FILE}; then echo failed; else echo waiting; fi`,
+        `if test -f ${REBOOT_PENDING_FILE}; then echo waiting; elif test -f ${READY_FILE}; then echo ready; elif test -f ${ENDED_FILE}; then echo failed; else echo waiting; fi`,
         { timeoutMs: 20_000 },
       );
       if (result.exitCode !== 0 && isBadKeyPermissionsFor(result.stderr, options.keyFile)) {
