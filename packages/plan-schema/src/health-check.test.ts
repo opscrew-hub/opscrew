@@ -126,7 +126,7 @@ describe("DeployPlan app.healthCheck rules (FR-6802, FR-6803)", () => {
     expect(bothIssues).toContainEqual({
       path: "app.healthCheck",
       message:
-        "app.healthCheck is for an app without a web process; remove it, or remove app.port and app.healthPath",
+        "is for an app without a web process; remove it, or remove app.port and app.healthPath",
     });
 
     const healthPathWithCheck = issuesOf(
@@ -421,6 +421,16 @@ describe("DeployPlan app.healthCheck rules (FR-6802, FR-6803)", () => {
         },
         "security.cloudflareAccess",
         "remove security.cloudflareAccess",
+      ],
+      [
+        "processes.cron[].route",
+        {
+          processes: {
+            cron: [{ name: "heartbeat", schedule: "*/5 * * * *", route: "/internal/tick" }],
+          },
+        },
+        "processes.cron.0.route",
+        "give the job a command instead",
       ],
     ];
 

@@ -18,7 +18,12 @@ import {
 } from "@opscrew/core";
 import { materializeFixture } from "@opscrew/core/testing";
 import { selectEngine, stateKeyName, tofuEncryptionEnv } from "@opscrew/iac-engine";
-import { type DeployPlan, type Region, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  type Region,
+  readArtifact,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { afterAll, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
@@ -1086,7 +1091,8 @@ export class LiveRun {
 
   /** The app's health URL on its hostname: `https://<appHost><the plan's health path>`. */
   async healthUrl(): Promise<string> {
-    return `https://${this.appHost}${(await this.readPlan()).app.healthPath}`;
+    const plan = await this.readPlan();
+    return `https://${this.appHost}${requireWebProcess(plan, "the live test harness").healthPath}`;
   }
 
   /**

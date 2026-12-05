@@ -362,6 +362,7 @@ export async function runAwsProvision(
   const deployPublicKey = ec2Compose
     ? (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh
     : "";
+  const web = requireWebProcess(plan, "the AWS render");
   const hclFiles = plugin.renderHcl({
     appName: plan.app.name,
     environment: deps.paths.environment,
@@ -372,8 +373,8 @@ export async function runAwsProvision(
     ...(options.githubOrgId === undefined ? {} : { githubOrgId: options.githubOrgId }),
     ...(options.githubRepoId === undefined ? {} : { githubRepoId: options.githubRepoId }),
     branch: plan.cicd.branch,
-    containerPort: requireWebProcess(plan, "the AWS render").port,
-    healthPath: requireWebProcess(plan, "the AWS render").healthPath,
+    containerPort: web.port,
+    healthPath: web.healthPath,
     secretNames: awsSecretNames(plan),
     workers: awsWorkers(plan),
     ...(endpointUrl === undefined ? {} : { endpointUrl }),
@@ -389,8 +390,8 @@ export async function runAwsProvision(
         environment: deps.paths.environment,
         target,
         branch: plan.cicd.branch,
-        containerPort: requireWebProcess(plan, "the AWS render").port,
-        healthPath: requireWebProcess(plan, "the AWS render").healthPath,
+        containerPort: web.port,
+        healthPath: web.healthPath,
         secretNames: awsSecretNames(plan),
         workers: awsWorkers(plan),
         imageRegistry: plan.cicd.registry === "ghcr" ? "ghcr" : "ecr",

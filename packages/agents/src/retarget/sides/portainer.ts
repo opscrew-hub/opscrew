@@ -284,19 +284,12 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
   async function healthy(session: MoveBase): Promise<boolean> {
     const plan = sidePlan(session);
     const { client } = await sideDocker(session);
+    const web = requireWebProcess(plan, "the Portainer move");
     // A one-off busybox on the stack's network, as the carrier runs: it works whether the stack's
     // Caddy runs or not.
     const result = await runOneOff(client, {
       image: IMAGES.busybox.ref,
-      cmd: [
-        "wget",
-        "-q",
-        "-O",
-        "/dev/null",
-        "-T",
-        "5",
-        `http://app:${requireWebProcess(plan, "the Portainer move").port}${requireWebProcess(plan, "the Portainer move").healthPath}`,
-      ],
+      cmd: ["wget", "-q", "-O", "/dev/null", "-T", "5", `http://app:${web.port}${web.healthPath}`],
       network: `${portainerStackName(plan)}_internal`,
     });
     return result.exitCode === 0;

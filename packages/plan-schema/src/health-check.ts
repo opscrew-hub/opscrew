@@ -8,6 +8,7 @@
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
 import { CommandLineSchema, isManagedCloudProvider, onOneServer } from "./enums";
+import { targetName } from "./placement";
 
 /**
  * Health check for an app without a web process (`app.healthCheck`):
@@ -79,20 +80,7 @@ export function requireWebProcess(
 /** How a refusal names a target that cannot run an app without a web process. */
 function refusedTargetName(provider: string): string {
   if (isManagedCloudProvider(provider)) return "a managed cloud target";
-  switch (provider) {
-    case "portainer":
-      return "a Portainer target";
-    case "localhost":
-      return "the localhost target";
-    case "cloudflare-workers":
-      return "Cloudflare hosting";
-    case "github-pages":
-      return "GitHub Pages";
-    case "hosting":
-      return "a hosting account";
-    default:
-      return provider;
-  }
+  return targetName(provider);
 }
 
 /** What {@link checkHealthCheck} reads of a plan. */
@@ -125,6 +113,11 @@ export interface HealthCheckPlanFields {
         readonly cloudflareAccess?: unknown;
       }
     | undefined;
+  readonly processes?:
+    | {
+        readonly cron?: readonly { readonly route?: string | undefined }[] | undefined;
+      }
+    | undefined;
 }
 
 /**
@@ -155,7 +148,7 @@ export function checkHealthCheck(plan: HealthCheckPlanFields, ctx: z.RefinementC
   if (port !== undefined && healthCheck !== undefined) {
     issue(
       ["app", "healthCheck"],
-      "app.healthCheck is for an app without a web process; remove it, or remove app.port and app.healthPath",
+      "is for an app without a web process; remove it, or remove app.port and app.healthPath",
     );
     return;
   }
@@ -252,5 +245,14 @@ export function checkHealthCheck(plan: HealthCheckPlanFields, ctx: z.RefinementC
       ["security", "cloudflareAccess"],
       "is refused for an app without a web process: there is no web site to protect; remove security.cloudflareAccess, or remove app.healthCheck",
     );
+  }
+  const cron = plan.processes?.cron ?? [];
+  for (let i = 0; i < cron.length; i += 1) {
+    if (cron[i]?.route !== undefined) {
+      issue(
+        ["processes", "cron", i, "route"],
+        "is refused for an app without a web process: a route job calls the app over HTTP; give the job a command instead, or remove app.healthCheck",
+      );
+    }
   }
 }

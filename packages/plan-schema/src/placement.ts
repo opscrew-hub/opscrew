@@ -467,7 +467,7 @@ interface PlacementFields {
   observability?: { monitoring?: MonitoringSettings | undefined } | undefined;
 }
 
-/** How a refusal names a target that has no place for extra servers. */
+/** How a refusal names a target that cannot run extra servers or a non-web app. */
 const TARGET_NAMES: Record<string, string> = {
   portainer: "a Portainer target",
   localhost: "the localhost target",
@@ -475,6 +475,11 @@ const TARGET_NAMES: Record<string, string> = {
   "github-pages": "GitHub Pages",
   hosting: "a hosting account",
 };
+
+/** Human-readable name for a non-single-server target provider, used in schema refusal messages. */
+export function targetName(provider: string): string {
+  return TARGET_NAMES[provider] ?? provider;
+}
 
 /**
  * The plan's rules across `servers`, `services[].server`, `network` and `move`: extra servers and

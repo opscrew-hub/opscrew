@@ -678,7 +678,7 @@ export async function verifyLoadBalancerHealthy(
         "PHASE_PRECONDITION",
         `Managed load balancer ${loadBalancerId} is not ready for DNS cutover (${detail}). DNS remains on the front server.`,
         {
-          hint: `Ensure the app has finished deploying so app-proxy serves ${plan.app.healthPath} on port ${APP_COPY_PROXY_PORT} on every web server, wait for health checks to pass, and run \`${command}\` again.`,
+          hint: `Ensure the app has finished deploying so app-proxy serves ${requireWebProcess(plan, "the managed load balancer").healthPath} on port ${APP_COPY_PROXY_PORT} on every web server, wait for health checks to pass, and run \`${command}\` again.`,
         },
       );
     }

@@ -162,7 +162,8 @@
         },
         "healthPath": {
           "type": "string",
-          "pattern": "^\\/\\S*$"
+          "pattern": "^\\/\\S*$",
+          "description": "HTTP health check path for an app with a web process (defaults to \"/health\" when app.port is set)."
         },
         "healthCheck": {
           "oneOf": [

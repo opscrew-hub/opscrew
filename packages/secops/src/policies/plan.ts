@@ -7,7 +7,7 @@ import type {
 } from "@opscrew/contracts";
 import { isRecord, listText } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
-import { activeEdgeProvider, type DeployPlan } from "@opscrew/plan-schema";
+import { activeEdgeProvider, type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import { evaluateAwsPlanPolicies } from "./aws";
@@ -911,7 +911,8 @@ function environmentProtectionPolicies(
   const { basicAuth, cloudflareAccess } = deployPlan.security;
 
   if (basicAuth !== undefined) {
-    const rootHealth = deployPlan.app.healthPath === "/";
+    const healthPath = requireWebProcess(deployPlan, "HTTP Basic Auth policy check").healthPath;
+    const rootHealth = healthPath === "/";
     results.push(
       result(
         "basic-auth-root-health-path",
@@ -920,7 +921,7 @@ function environmentProtectionPolicies(
         !rootHealth,
         rootHealth
           ? 'app.healthPath is "/", so leaving the health route open exposes the root path without HTTP Basic Auth. Point app.healthPath to a dedicated route such as /health or /healthz.'
-          : `Only ${deployPlan.app.healthPath} is left open for deploy and uptime health probes; all other routes require HTTP Basic Auth.`,
+          : `Only ${healthPath} is left open for deploy and uptime health probes; all other routes require HTTP Basic Auth.`,
       ),
     );
   }

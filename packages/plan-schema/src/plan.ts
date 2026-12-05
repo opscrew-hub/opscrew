@@ -2580,7 +2580,9 @@ const DeployPlanFieldsSchema = z.strictObject({
      * The health route (defaults to `/health` when `port` is set). Design sets it from what
      * analyze detects; a later design keeps yours and names what analyze found.
      */
-    healthPath: UrlPathSchema.optional(),
+    healthPath: UrlPathSchema.describe(
+      'HTTP health check path for an app with a web process (defaults to "/health" when app.port is set).',
+    ).optional(),
     /**
      * Health check for an app without a web process (`process` or `command`, 068); mutually
      * exclusive with `port` and `healthPath`.

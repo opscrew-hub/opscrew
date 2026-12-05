@@ -460,7 +460,10 @@ export async function builderChecks(
     expect(await runningImage(), "the server still runs the previous version").toBe(second);
     const answer = await fetch(health, { signal: AbortSignal.timeout(15_000) });
     await answer.arrayBuffer();
-    expect(answer.status, `GET ${plan.app.healthPath} after the broken release`).toBe(200);
+    expect(
+      answer.status,
+      `GET ${requireWebProcess(plan, "the builder live check").healthPath} after the broken release`,
+    ).toBe(200);
     log("the broken release failed with the builder hint, and the previous version still answers");
 
     await writeFile(file, original);

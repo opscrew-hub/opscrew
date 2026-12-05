@@ -281,20 +281,23 @@ export async function reportAborted(
   const app = plan.app.name;
   const words = sideWords(target, "old");
   const cloud = isCloudProvider(target.provider);
-  const check = async (): Promise<boolean> =>
-    cloud
-      ? oldAddress !== undefined &&
-        (await isAppHealthy(
-          remoteFor(deps, session.services, session.deployKey.privateKeyFile, oldAddress.ipv4),
-          requireWebProcess(plan, "retarget abort").port,
-          requireWebProcess(plan, "retarget abort").healthPath,
-          edgeProxy(plan),
-          app,
-        ).catch(() => false))
-      : // `new` is the plan's target: with the move cleared, that is the old side.
-        await moveSide(session, "new")
-          .healthy(session)
-          .catch(() => false);
+  const check = async (): Promise<boolean> => {
+    if (cloud) {
+      if (oldAddress === undefined) return false;
+      const web = requireWebProcess(plan, "retarget abort");
+      return isAppHealthy(
+        remoteFor(deps, session.services, session.deployKey.privateKeyFile, oldAddress.ipv4),
+        web.port,
+        web.healthPath,
+        edgeProxy(plan),
+        app,
+      ).catch(() => false);
+    }
+    // `new` is the plan's target: with the move cleared, that is the old side.
+    return moveSide(session, "new")
+      .healthy(session)
+      .catch(() => false);
+  };
   // The old app may have just been started again: it gets the time a start takes (found live: a
   // single check right after the restart warned about a healthy app).
   const healthy =

@@ -26,7 +26,12 @@ import {
   shellQuote,
   usesTunnel,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, PlanServiceSchema, type Region } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  PlanServiceSchema,
+  type Region,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { afterAll, beforeAll, it } from "vitest";
 import { z } from "zod";
 import {
@@ -618,7 +623,8 @@ export class HomePass {
 
   /** The app's health URL on its recorded hostname. */
   async healthUrl(): Promise<string> {
-    return `https://${this.app().hostname}${(await this.run.readPlan()).app.healthPath}`;
+    const plan = await this.run.readPlan();
+    return `https://${this.app().hostname}${requireWebProcess(plan, "the home server live check").healthPath}`;
   }
 
   /** `.opscrew/server.json`'s path. */

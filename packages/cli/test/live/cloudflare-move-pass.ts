@@ -24,7 +24,7 @@ import {
   registryNsLookup,
 } from "@opscrew/agents";
 import { sshHostname } from "@opscrew/iac-templates";
-import { backupsBucketOf, type DeployPlan } from "@opscrew/plan-schema";
+import { backupsBucketOf, type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, it } from "vitest";
 import { Cloudflare, type CloudflareZone, minutes, retryDelete, sleep } from "./cloud";
 import {
@@ -398,7 +398,8 @@ export class MovePass {
   /** The app's health URL on its recorded hostname. */
   async healthUrl(which: "p" | "q"): Promise<string> {
     const run = which === "p" ? this.p : this.q;
-    return `https://${this.app(which).hostname}${(await run.readPlan()).app.healthPath}`;
+    const plan = await run.readPlan();
+    return `https://${this.app(which).hostname}${requireWebProcess(plan, "the Cloudflare move live check").healthPath}`;
   }
 
   /**

@@ -10,7 +10,12 @@ import {
   setEnvironment,
 } from "@opscrew/agents";
 import { hashBasicAuthPassword, listText, OpsCrewError } from "@opscrew/core";
-import { type DeployPlan, DeployProviderSchema, readArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  DeployProviderSchema,
+  readArtifact,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { type Command, Option } from "commander";
 import type { CliContext } from "../context";
@@ -430,7 +435,7 @@ async function set(ctx: CliContext, name: string, flags: SetFlags) {
     ...(flags.from === undefined ? [] : [settingLine(name, plan, "from", app.flag)]),
     ...(hasBasicAuthUser
       ? [
-          `HTTP Basic Auth is enabled on ${name} for "${plan.security.basicAuth?.username}" (username and realm stored in plan.yaml; bcrypt hash saved in OpsCrew's private secrets for OPSCREW_BASIC_AUTH, never committed to git; ${plan.app.healthPath} stays open for health probes).`,
+          `HTTP Basic Auth is enabled on ${name} for "${plan.security.basicAuth?.username}" (username and realm stored in plan.yaml; bcrypt hash saved in OpsCrew's private secrets for OPSCREW_BASIC_AUTH, never committed to git; ${requireWebProcess(plan, "HTTP Basic Auth").healthPath} stays open for health probes).`,
           PROTECTION_CALLBACK_WARNING,
         ]
       : []),
