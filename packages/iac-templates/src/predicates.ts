@@ -13,7 +13,13 @@ export function usesCloudflare(plan: DeployPlan): boolean {
 export function thirdPartyEdgeId(plan: DeployPlan): string | undefined {
   if (plan.dns.domain === undefined) return undefined;
   if (plan.dns.edge !== undefined) return plan.dns.edge;
-  if (plan.dns.provider !== "cloudflare" && plan.dns.provider !== "none") return plan.dns.provider;
+  if (
+    plan.dns.provider !== "cloudflare" &&
+    plan.dns.provider !== "dnssrv" &&
+    plan.dns.provider !== "none"
+  ) {
+    return plan.dns.provider;
+  }
   return undefined;
 }
 

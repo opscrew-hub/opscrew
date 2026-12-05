@@ -2958,7 +2958,7 @@
       "properties": {
         "provider": {
           "type": "string",
-          "enum": ["cloudflare", "bunny", "gcore", "none"]
+          "enum": ["cloudflare", "bunny", "gcore", "dnssrv", "none"]
         },
         "edge": {
           "type": "string",
