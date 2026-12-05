@@ -4,7 +4,7 @@
   "plugins": [
     {
       "name": "opscrew",
-      "version": "0.2.13",
+      "version": "0.2.14",
       "source": { "source": "local", "path": "./plugin" },
       "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
       "category": "Developer Tools"

@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "opscrew",
   "displayName": "OpsCrew",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "description": "Scan your app for security issues, compare cloud costs, prepare code, and deploy to your own cloud with OpenTofu or Terraform and approval at every step.",
   "logo": "assets/logo.png",
   "skills": "./skills/",

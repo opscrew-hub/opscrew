@@ -1,12 +1,12 @@
 {
   "name": "opscrew",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "description": "OpsCrew: the ops crew you didn't hire. Scan your app for security problems, plan a deployment that fits your budget, prepare the code and deploy to your own cloud with Terraform or OpenTofu, with your approval at every step.",
   "skills": "./skills/",
   "mcpServers": {
     "opscrew": {
       "command": "npx",
-      "args": ["-y", "opscrew@0.2.13", "mcp"],
+      "args": ["-y", "opscrew@0.2.14", "mcp"],
       "startup_timeout_sec": 120,
       "tool_timeout_sec": 1800,
       "env": { "OPSCREW_MCP_CLIENT": "codex" },
