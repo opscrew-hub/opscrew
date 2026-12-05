@@ -1,0 +1,51 @@
+/**
+ * `opscrew drift` for OpsCrew Managed DNS (#187): the domain's records there against what
+ * provision writes for the server's recorded address, read-only. Each record set that differs is
+ * a drifted resource (`delete` when it is gone, `update` when it changed or one is extra); what
+ * can't be compared is a note, so the rest of the report still comes.
+ */
+import { OpsCrewError } from "@opscrew/core";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import type { DriftedResource } from "../drift/types";
+import { readServerAddresses } from "../shared/server-record";
+import { createDnssrvClient, type DnssrvClient } from "./client";
+import { findDnssrvZone, planDnssrvRecords, wantedDnssrvRecords } from "./records";
+
+export async function dnssrvDrift(
+  deps: Pick<PhaseDeps, "paths" | "fetch" | "env" | "redactor">,
+  plan: DeployPlan,
+  client: DnssrvClient | undefined,
+  notes: string[],
+): Promise<DriftedResource[]> {
+  if (plan.dns.provider !== "dnssrv" || plan.dns.domain === undefined) return [];
+  const address = (await readServerAddresses(deps.paths)).deployment;
+  if (address === undefined) {
+    notes.push(
+      "OpsCrew has no record of the server's address on this computer, so it did not compare the domain's records in OpsCrew Managed DNS. Run `opscrew provision` here first.",
+    );
+    return [];
+  }
+  const api = client ?? createDnssrvClient(deps);
+  try {
+    const zone = await findDnssrvZone(api, plan);
+    const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
+    const planned = await planDnssrvRecords(api, {
+      app: plan.app.name,
+      zone: zone.zone,
+      wanted: wantedDnssrvRecords(zoned, address),
+    });
+    return planned.changes.map((change) => ({
+      address: `dnssrv_record.${change.type}.${change.hostname}`,
+      type: "dnssrv_record",
+      name: `${change.type} ${change.hostname}`,
+      provider: "dnssrv",
+      action: change.current.length === 0 ? "delete" : "update",
+      attributes: change.current.length === 0 ? [] : ["content"],
+    }));
+  } catch (error) {
+    if (!(error instanceof OpsCrewError) || error.code !== "PHASE_PRECONDITION") throw error;
+    notes.push(error.message);
+    return [];
+  }
+}
