@@ -148,7 +148,10 @@ async function finish(
   await requireSwitchSettled(session);
   // 0a. OpsCrew Managed DNS (#187): the switch is settled, so the records get their 300-second TTL
   // back, approved by its hash.
-  if (dnssrvMove(session.plan)) await restoreDnssrvTtl(session, newServer(session));
+  if (dnssrvMove(session.plan)) {
+    const restored = await restoreDnssrvTtl(session, newServer(session));
+    if ("stop" in restored) return restored.stop;
+  }
   // Both buckets' keys when the move took the bucket along, before anything is deleted.
   const keys = await movingBucketKeys(session);
 

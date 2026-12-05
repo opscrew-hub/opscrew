@@ -16,6 +16,7 @@ import { renderWorkflowFiles, TOOLS } from "@opscrew/iac-templates";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { fakeUptimeAccount, provisionedUptime, withUptimeAccount } from "../check/uptime.fakes";
+import { FakeDnssrv } from "../dnssrv/testing";
 import {
   everythingPrinted,
   LAN_IPV4,
@@ -1133,3 +1134,37 @@ describe.skipIf(!findExecutable("git"))("runDestroy on a server the user owns", 
     expect(said).not.toContain("and removes from your server:");
   });
 });
+
+describe.skipIf(!findExecutable("git"))(
+  "runDestroy on a server the user owns, with OpsCrew Managed DNS (#187)",
+  () => {
+    it("deletes the records OpsCrew wrote at the server's address once the app is removed", async () => {
+      const s = await deployed();
+      const plan = await readArtifact("plan", s.deps.paths.files.plan);
+      await writeArtifact("plan", s.deps.paths.files.plan, {
+        ...plan,
+        dns: {
+          ...plan.dns,
+          provider: "dnssrv",
+          domain: "shop.example.com",
+          zone: "example.com",
+          proxied: false,
+        },
+      });
+      const recorded = (await readServerAddresses(s.deps.paths)).deployment;
+      expect(recorded).toBeDefined();
+      const dns = new FakeDnssrv(["example.com"]);
+      dns.add("shop.example.com", "A", recorded?.ipv4 ?? "");
+      s.answer((request) =>
+        request.confirmPhrase === undefined
+          ? true
+          : { approved: true, confirmation: request.confirmPhrase },
+      );
+      await runDestroy(s.deps, {
+        services: { ...services(s), dnssrv: dns },
+        confirm: async () => true,
+      });
+      expect(dns.writes).toEqual(["DELETE shop.example.com A"]);
+    });
+  },
+);

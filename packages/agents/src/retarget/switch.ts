@@ -18,7 +18,13 @@ import {
   sameIp,
 } from "../shared";
 import { codeOf, hintOf, reasonOf } from "../shared/errors";
-import { dnssrvMove, lowerDnssrvTtl, switchDnssrvRecords } from "./dnssrv";
+import {
+  dnssrvMove,
+  lowerDnssrvTtl,
+  previewDnssrvSwitch,
+  switchDnssrvRecords,
+  TTL_DRAIN_MS,
+} from "./dnssrv";
 import { oldSideTarget } from "./layouts";
 import { pointMonitoringAfterWindow } from "./network";
 import { applyInfraPlan, type InfraPlanInput, planBounded, prepareInfraPlan } from "./plans";
@@ -148,7 +154,7 @@ async function rollBackSwitch(session: MoveSession, cause: unknown): Promise<Ops
   // A failed apply may have updated some records before it stopped; they point at the new side,
   // whose web server is stopped. Continuing completes the switch; aborting points them back first.
   const partly =
-    !refused && managedDns(plan)
+    !refused && (managedDns(plan) || dnssrvMove(plan))
       ? ` Some DNS records of ${dnsHosts(plan).join(" and ")} may already point at ${sideWords(plan.target, "new")}, where the web server is stopped, so some visitors may get errors until you continue or abort: \`${RUN_COMMAND}\` completes the switch, \`${ABORT_COMMAND}\` points them back first.`
       : "";
   // The cause's hint (the command that approves the switch) ends as a sentence of its own.
@@ -433,20 +439,40 @@ async function switchDnssrv(
   windowAhead: boolean,
   next: ServerAddress,
 ): Promise<RetargetResult | undefined> {
-  const { plan } = session;
+  const { deps, plan } = session;
   const move = moveOf(session);
   const fresh = sideWords(plan.target, "new");
   const old = sideWords(move.from.target, "old");
-  const lowered = await lowerDnssrvTtl(session, oldServer(session), old);
-  if (lowered.applied) {
-    return {
-      step: move.step,
-      done: false,
-      next: [
-        `The records of ${plan.dns.domain} now have a ${DNSSRV_CUTOVER_TTL}-second TTL and still point at ${old}. Resolvers may keep the old ${DNSSRV_STANDARD_TTL}-second TTL for up to 5 minutes, so wait 5 minutes, then run \`${RUN_COMMAND}\` to switch.`,
-      ],
-    };
+  const flags = windowAhead ? ["--allow-downtime"] : [];
+  // Only before the window: resumed mid-switch (`migrated`), the old app is stopped and the records
+  // never point back at it here.
+  if (move.step === "deployed") {
+    const lowered = await lowerDnssrvTtl(session, oldServer(session), old, flags);
+    if ("stop" in lowered) return lowered.stop;
+    if (lowered.outcome.applied) {
+      await saveMove(session, {
+        ...moveOf(session),
+        dnsTtlLoweredAt: deps.clock.now().toISOString(),
+      });
+    }
+    // Resolvers keep the old TTL for up to 5 minutes after it was lowered: the switch waits.
+    const loweredAt = moveOf(session).dnsTtlLoweredAt;
+    const waited =
+      loweredAt === undefined ? TTL_DRAIN_MS : deps.clock.now().getTime() - Date.parse(loweredAt);
+    if (waited < TTL_DRAIN_MS) {
+      const seconds = Math.ceil((TTL_DRAIN_MS - waited) / 1000);
+      return {
+        step: moveOf(session).step,
+        done: false,
+        next: [
+          `The records of ${plan.dns.domain} have a ${DNSSRV_CUTOVER_TTL}-second TTL and still point at ${old}. Resolvers may keep the old ${DNSSRV_STANDARD_TTL}-second TTL for ${seconds} more seconds, so OpsCrew switches nothing yet: run \`${RUN_COMMAND}\` again after that.`,
+        ],
+      };
+    }
   }
+  // A script sees the switch's plan and its hash before the window stops the app.
+  const pending = await previewDnssrvSwitch(session, next, flags);
+  if (pending !== undefined) return pending;
   if (windowAhead) {
     const window = await maintenanceWindow(session, options);
     if (window !== "done") return window;
@@ -455,7 +481,8 @@ async function switchDnssrv(
   const monitored = await pointMonitoringAfterWindow(session);
   if (monitored !== undefined) return monitored;
   try {
-    await switchDnssrvRecords(session, next, fresh);
+    const switched = await switchDnssrvRecords(session, next, fresh, []);
+    if ("stop" in switched) return switched.stop;
   } catch (error) {
     throw await rollBackSwitch(session, error);
   }

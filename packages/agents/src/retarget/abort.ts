@@ -172,8 +172,11 @@ async function pointDnsBack(
     // a lowered TTL, or a switch that failed half-way), approved by its hash.
     const old = sideWords(move.from.target, "old");
     deps.reporter.step(`Checking that the DNS records of ${plan.dns.domain} point to ${old}`);
-    await pointDnssrvBack(session, oldServer(session), old);
-    return undefined;
+    // The abort is recorded before anything is written, as for the Cloudflare records.
+    const back = await pointDnssrvBack(session, oldServer(session), old, flags, () =>
+      recordAbort(session),
+    );
+    return "stop" in back ? back.stop : undefined;
   }
   if (!managedDns(plan) || stepBefore(move.step, "deployed")) return undefined;
   const old = sideWords(move.from.target, "old");

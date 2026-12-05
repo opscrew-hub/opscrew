@@ -13,8 +13,6 @@ import { runAwsDestroy } from "../aws";
 import { runAzureDestroy } from "../azure";
 import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
-import { createDnssrvClient } from "../dnssrv/client";
-import { removeDnssrvRecords } from "../dnssrv/records";
 import { runGcpDestroy } from "../gcp";
 import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
@@ -101,6 +99,7 @@ import {
   savePlan,
   snapshotKeptNote,
 } from "./deletion";
+import { removeDeploymentRecords } from "./dnssrv";
 import { leaveSharedMonitoring, requireNoMonitoringSenders } from "./monitoring";
 import { destroyOwnServer, offsiteCopiesStay } from "./own";
 import { destroyPortainer } from "./portainer";
@@ -1009,23 +1008,7 @@ async function destroyDeployment(
   await removeSnapshotRecord(deps, "destroy");
   // 8b. OpsCrew Managed DNS (#187): the records OpsCrew wrote, now that the server is gone, through
   // their own removal plan. A refusal or failure leaves them listed: the teardown stands.
-  const dnsLeft: string[] = [];
-  if (plan.dns.provider === "dnssrv" && plan.dns.domain !== undefined) {
-    try {
-      await removeDnssrvRecords(deps, {
-        client: services.dnssrv ?? createDnssrvClient(deps),
-        plan,
-        command: "opscrew destroy",
-        phase: "provision",
-      });
-    } catch (error) {
-      if (!(error instanceof OpsCrewError)) throw error;
-      deps.reporter.warn(error.message);
-      dnsLeft.push(
-        `the records OpsCrew wrote for ${plan.dns.domain} in OpsCrew Managed DNS: delete them in the OpsCrew dashboard`,
-      );
-    }
-  }
+  const dnsLeft = await removeDeploymentRecords(deps, plan, services.dnssrv, address);
   const snapshotNames = new Set([
     ...extras.map((server) => server.resource),
     ...snapshots.flatMap((s) => (s.server !== APP_SERVER && s.name !== undefined ? [s.name] : [])),

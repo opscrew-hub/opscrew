@@ -2465,6 +2465,11 @@ export const RetargetSchema = z.strictObject({
   empty: z.array(z.string()).default(() => []),
   /** Set while OpsCrew keeps the old server's app stopped (maintenance window, after the switch). */
   oldAppStoppedAt: IsoDateTimeSchema.optional(),
+  /**
+   * When the move lowered the TTL of the domain's records in OpsCrew Managed DNS to 60 seconds
+   * (#187): the switch waits until resolvers dropped the old 300-second TTL.
+   */
+  dnsTtlLoweredAt: IsoDateTimeSchema.optional(),
   /** Present once `opscrew retarget --abort` began: its last completed step. */
   abort: z
     .strictObject({ step: z.enum(["started", "new-removed", "secrets-restored"]) })

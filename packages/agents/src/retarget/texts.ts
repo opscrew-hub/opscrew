@@ -60,11 +60,14 @@ export function managedDns(plan: Pick<DeployPlan, "dns">): boolean {
 
 /**
  * True when the old app stays stopped beyond the maintenance window: data is copied (`copies`)
- * and OpsCrew does not manage DNS, so the app is offline until the user's own DNS change (or,
- * without a domain, the users' move to the new address) has taken effect.
+ * and OpsCrew does not switch the records (Cloudflare, or OpsCrew Managed DNS, #187), so the app
+ * is offline until the user's own DNS change (or, without a domain, the users' move to the new
+ * address) has taken effect.
  */
 export function downtimeUntilDnsChange(plan: Pick<DeployPlan, "dns">, copies: boolean): boolean {
-  return copies && !managedDns(plan);
+  const switchedByOpsCrew =
+    managedDns(plan) || (plan.dns.provider === "dnssrv" && plan.dns.domain !== undefined);
+  return copies && !switchedByOpsCrew;
 }
 
 /** `until your DNS change has reached your users` (or, without a domain, the new address). */

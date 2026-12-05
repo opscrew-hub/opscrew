@@ -414,7 +414,21 @@ export async function syncDnssrvRecords(
     }
   } catch (error) {
     failed = true;
-    throw error;
+    if (written.length === 0) throw error;
+    // Some names were written before the failure: never "nothing was changed".
+    const said = (error instanceof OpsCrewError ? error.message : String(error)).replace(
+      /\s*Nothing(?: in OpsCrew Managed DNS)? was changed\./g,
+      "",
+    );
+    throw new OpsCrewError(
+      error instanceof OpsCrewError ? error.code : "PROVIDER_ERROR",
+      `${said} OpsCrew had already written ${listText(written)} in OpsCrew Managed DNS.`,
+      {
+        hint:
+          (error instanceof OpsCrewError ? error.hint : undefined) ??
+          `Run \`${command}\` again to write the rest.`,
+      },
+    );
   } finally {
     // What was written is audited, also when a later hostname failed half-way.
     if (written.length > 0 || failed) {
@@ -436,18 +450,55 @@ export async function syncDnssrvRecords(
 }
 
 /**
- * `opscrew destroy` (#187): deletes the records OpsCrew wrote for the app in OpsCrew Managed DNS
- * (A, AAAA and CAA at the domain and at `www.`), never anyone else's, through a records plan of
- * their own approved by its hash with the app's typed name, planned again after the approval.
- * Nothing of OpsCrew's there asks nothing. Answers what was deleted.
+ * The removal plan scoped to this deployment: OpsCrew-managed A and AAAA records only where every
+ * address is the deployment's (another OpsCrew deployment may have reused the domain since), and
+ * CAA only at a name whose address records go. Answers the plan, hashed again, and what stays.
+ */
+function scopedRemoval(
+  planned: DnssrvRecordsPlan,
+  address: ServerAddress | undefined,
+): { plan: DnssrvRecordsPlan; left: string[] } {
+  const ours = new Set([address?.ipv4, address?.ipv6].filter((ip) => ip !== undefined));
+  const addressOf = (line: string) => line.slice(0, line.lastIndexOf(" "));
+  const left: string[] = [];
+  const keep = (change: DnssrvRecordChange) =>
+    change.type === "CAA" ||
+    (change.current.length > 0 && change.current.every((line) => ours.has(addressOf(line))));
+  for (const change of planned.changes) {
+    if (!keep(change))
+      left.push(`${change.type} ${change.hostname} (${change.current.join(", ")})`);
+  }
+  const leftHosts = new Set(
+    planned.changes.filter((change) => !keep(change)).map((change) => change.hostname),
+  );
+  const changes = planned.changes.filter(
+    (change) => keep(change) && !(change.type === "CAA" && leftHosts.has(change.hostname)),
+  );
+  const body = { action: planned.action, app: planned.app, zone: planned.zone, changes };
+  return { plan: { ...body, planHash: sha256Hex(canonicalJson(body)) }, left };
+}
+
+/**
+ * `opscrew destroy` (#187): deletes the records OpsCrew wrote for this deployment in OpsCrew Managed
+ * DNS (A and AAAA at its recorded `address`, and CAA, at the domain and at `www.`), never anyone
+ * else's, through a records plan of their own approved by its hash with the app's typed name,
+ * planned again after the approval. Address records of another address are left and named in
+ * `left`. Nothing of OpsCrew's there asks nothing.
  */
 export async function removeDnssrvRecords(
   deps: Pick<PhaseDeps, "approvals" | "audit" | "reporter">,
-  input: { client: DnssrvClient; plan: DeployPlan; command: string; phase: PhaseName },
-): Promise<DnssrvRecordsOutcome> {
+  input: {
+    client: DnssrvClient;
+    plan: DeployPlan;
+    command: string;
+    phase: PhaseName;
+    /** The deployment's address as recorded before the teardown; unknown: no address records go. */
+    address: ServerAddress | undefined;
+  },
+): Promise<DnssrvRecordsOutcome & { left: string[] }> {
   const { client, plan, command } = input;
   const domain = plan.dns.domain;
-  if (domain === undefined) return { applied: false };
+  if (domain === undefined) return { applied: false, left: [] };
   const zone = await findDnssrvZone(client, plan);
   const request = {
     app: plan.app.name,
@@ -457,8 +508,11 @@ export async function removeDnssrvRecords(
       records: [] as DnssrvRecordSet[],
     })),
   };
-  const planned = await planDnssrvRecords(client, request);
-  if (planned.changes.length === 0) return { plan: planned, applied: false };
+  const { plan: planned, left } = scopedRemoval(
+    await planDnssrvRecords(client, request),
+    input.address,
+  );
+  if (planned.changes.length === 0) return { plan: planned, applied: false, left };
   const details = describe(planned);
   deps.reporter.info(details);
   await requestApproval(deps, {
@@ -474,8 +528,8 @@ export async function removeDnssrvRecords(
     },
   });
   await deps.approvals.assertApprovedPlan(planned.planHash, { allowDestroy: true });
-  const again = await planDnssrvRecords(client, request);
-  if (again.planHash !== planned.planHash) {
+  const again = scopedRemoval(await planDnssrvRecords(client, request), input.address);
+  if (again.plan.planHash !== planned.planHash) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",
       `The records in OpsCrew Managed DNS changed since their removal plan was shown, so OpsCrew deleted none of them. The records stay.`,
@@ -483,17 +537,21 @@ export async function removeDnssrvRecords(
     );
   }
   const deleted: string[] = [];
+  let failed = false;
   try {
     for (const hostname of [...new Set(planned.changes.map((c) => c.hostname))]) {
       const types = planned.changes.filter((c) => c.hostname === hostname).map((c) => c.type);
       await client.remove(planned.zone, hostname, types);
       deleted.push(...types.map((type) => `${type} ${hostname}`));
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     await deps.audit.append({
       kind: "provider-call",
       actor: "opscrew",
-      action: "dnssrv records deleted",
+      action: failed ? "dnssrv records partly deleted" : "dnssrv records deleted",
       phase: input.phase,
       target: planned.planHash,
       decision: "approved",
@@ -503,5 +561,5 @@ export async function removeDnssrvRecords(
   deps.reporter.success(
     `Deleted the OpsCrew Managed DNS records of ${plan.app.name}: ${listText(deleted)}.`,
   );
-  return { plan: planned, applied: true };
+  return { plan: planned, applied: true, left };
 }
