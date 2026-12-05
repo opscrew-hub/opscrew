@@ -69,6 +69,7 @@ catalogue. Its schema is
 ## How your app is built and shipped
 
 - [Declaring your app: `opscrew/declared.yaml`](declared-app.md)
+- [Apps without a web process](apps-without-web.md)
 - [How OpsCrew builds your app's image](builders.md)
 - [When a push deploys your app](when-deploys-run.md)
 - [Deploys without downtime](zero-downtime.md)
