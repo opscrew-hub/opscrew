@@ -34,6 +34,7 @@ export const BUILTIN_RULE_IDS: readonly string[] = [
   "secrets/aws-secret-access-key",
   "secrets/cloudflare-api-token",
   "secrets/committed-env",
+  "secrets/dnssrv-token",
   "secrets/env-not-ignored",
   "secrets/generic-high-entropy",
   ...GIT_PLATFORMS.flatMap((platform) =>

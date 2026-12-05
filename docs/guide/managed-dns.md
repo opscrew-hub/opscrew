@@ -5,10 +5,9 @@ a domain at your app without a Cloudflare account. It is authoritative DNS only:
 in front of your app, so your server answers visitors directly and Caddy gets its certificate from
 Let's Encrypt.
 
-> **Note:** Wildcard certificates for preview environments and an edge proxy in front (`dns.edge`)
-> follow. `opscrew destroy` deletes the records OpsCrew wrote, after the server, through a removal
-> plan you approve by typing the app's name; a refused removal leaves them listed for you to delete
-> in the dashboard.
+> **Note:** Preview environments (one site per pull request) still need your domain on Cloudflare;
+> OpsCrew Managed DNS for them follows in a later release. An edge proxy in front (`dns.edge`) isn't
+> supported with OpsCrew Managed DNS yet either: provision stops before anything changes.
 
 ## Prerequisites
 
@@ -83,3 +82,44 @@ its hash:
    when the new server has no IPv6), and OpsCrew waits until the domain resolves there.
 3. **`opscrew retarget --finish`** puts the 300-second TTL back once the app answers on the new
    server. **`opscrew retarget --abort`** points the records back at the old server, at 300.
+
+In a script, each of these steps shows its plan and hash and stops; run the same command again with
+`--approve <hash>` (plus the flags it names, such as `--allow-downtime`). The switch's plan is shown
+before the maintenance window, so a script never stops the app for a switch it hasn't approved.
+
+## Checking the records: `opscrew verify` and `opscrew drift`
+
+- **`opscrew verify`** checks the app at `https://<domain>` (and `www.` with `dns.www`), as for a
+  domain on Cloudflare.
+- **`opscrew drift`** compares the domain's records in OpsCrew Managed DNS with what provision
+  writes for the server's address recorded on this computer. A record set that was deleted or
+  changed elsewhere is reported; run `opscrew provision` to put it back. Without the token, or when
+  the API can't be reached, drift says so in a note and still checks everything else.
+
+## Removing the app: `opscrew destroy`
+
+Once the server (or, on your own server, the app) is gone, destroy deletes the records OpsCrew
+wrote for this deployment: the `A` and `AAAA` records at the addresses it recorded, and the `CAA`
+beside them, at the domain and at `www.`. You approve their removal by typing the app's name.
+Records at another address (another deployment that reused the domain) and anyone else's records
+stay. A refused or failed removal leaves the teardown in place and lists the records under "What
+remains", for you to delete in the dashboard.
+
+## Certificates and the ACME token
+
+Caddy gets your app's certificate by answering Let's Encrypt over HTTP, which needs nothing more
+from OpsCrew Managed DNS. A certificate HTTP can't prove (a wildcard such as
+`*.preview.example.com`, for preview environments) needs a DNS-01 challenge instead. OpsCrew
+includes a helper for it, which sets and clears the `_acme-challenge` TXT record through OpsCrew
+Managed DNS with the host-scoped ACME token (`dnssrv_acme_…`) from the dashboard. Nothing deploys
+it in this release: preview environments on OpsCrew Managed DNS, which will use it, follow in a
+later one.
+
+When it is deployed, the helper reads the ACME token only from `/etc/opscrew/dnssrv-acme.env`, which
+must be owned by root with mode 0600, in a folder only root can write to. Put the token there
+without it reaching your shell history or the process list, for example by pasting it into
+`sudoedit /etc/opscrew/dnssrv-acme.env` as `OPSCREW_DNSSRV_ACME_TOKEN=dnssrv_acme_…`. The token
+never goes into a Compose file, a Caddyfile, a plan, a workflow or a log, and only over HTTPS.
+
+`opscrew scan` flags either Managed DNS token (`dnssrv_cli_…` or `dnssrv_acme_…`) wherever it
+appears in your repository (generated files, plans and workflows included), as a critical finding.

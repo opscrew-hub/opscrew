@@ -199,6 +199,38 @@ describe("createSecretsScanner", () => {
     expectNoFakeValues(findings, [token, oauth, refresh]);
   });
 
+  it("flags both OpsCrew Managed DNS tokens in rendered files, plans and workflows, masked (#187)", async () => {
+    fixture = await materialize("secrets/app");
+    const cli = fakeSecret("dnssrv-cli-token", "scan");
+    const acme = fakeSecret("dnssrv-acme-token", "scan");
+    await mkdir(path.join(fixture.dir, "opscrew/runtime"), { recursive: true });
+    await mkdir(path.join(fixture.dir, ".github/workflows"), { recursive: true });
+    await writeFile(
+      path.join(fixture.dir, "opscrew/runtime/compose.yaml"),
+      `services:\n  app:\n    environment:\n      OPSCREW_DNSSRV_ACME_TOKEN: ${acme}\n`,
+    );
+    await writeFile(
+      path.join(fixture.dir, "opscrew/plan.yaml"),
+      `dns:\n  provider: dnssrv\n  token: "${cli}"\n`,
+    );
+    await writeFile(
+      path.join(fixture.dir, ".github/workflows/opscrew-deploy.yml"),
+      `env:\n  OPSCREW_DNSSRV_TOKEN: ${cli}\n  OPSCREW_DNSSRV_URL: https://app.opscrew.dev/m/dnssrv\n`,
+    );
+    const findings = (await scanWith(createSecretsScanner(), await contextFor(fixture.dir))).filter(
+      (f) => f.ruleId === "secrets/dnssrv-token",
+    );
+    expect(keys(findings).sort()).toEqual(
+      [
+        "secrets/dnssrv-token@.github/workflows/opscrew-deploy.yml:2",
+        "secrets/dnssrv-token@opscrew/plan.yaml:3",
+        "secrets/dnssrv-token@opscrew/runtime/compose.yaml:4",
+      ].sort(),
+    );
+    for (const finding of findings) expect(finding.severity).toBe("critical");
+    expectNoFakeValues(findings, [cli, acme]);
+  });
+
   it("flags an Azure DevOps PAT through the git platforms' rules, masked", async () => {
     fixture = await materialize("secrets/app");
     const token = fakeSecret("azure-devops-token", "scan");
