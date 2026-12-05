@@ -3,7 +3,7 @@ import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
-import { AwsTargetSchema } from "./aws";
+import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
 import {
   APP_SERVER,
@@ -717,10 +717,21 @@ export function isCloudTarget<T extends { provider: string }>(
 }
 
 /**
- * The CPU architecture the app runs on, and its image is built for: the target's `arch`, or
- * `amd64` on a server OpsCrew creates (design offers x86 server types only).
+ * The CPU architecture the app runs on, and its image is built for: the target's `arch`; on an
+ * ec2-compose host, which OpsCrew's server deploy builds for (#87), its `compute.architecture`, or
+ * else its instance type's (Graviton types and the default t4g are arm64); else `amd64` (design
+ * offers x86 server types only).
  */
 export function targetArch(target: z.output<typeof DeployTargetSchema>): "amd64" | "arm64" {
+  if (target.provider === "aws" && target.compute === "ec2-compose") {
+    const config = target.components.compute?.config ?? {};
+    if (config.architecture === "x86_64") return "amd64";
+    if (config.architecture === "arm64") return "arm64";
+    return typeof config.instanceType === "string" &&
+      !isAwsGravitonInstanceType(config.instanceType)
+      ? "amd64"
+      : "arm64";
+  }
   return "arch" in target ? target.arch : "amd64";
 }
 

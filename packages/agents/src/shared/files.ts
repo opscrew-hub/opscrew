@@ -289,19 +289,22 @@ function describeCopyState(state: Exclude<CopyState, "recognized">, current: str
  * - Every `repo-write` approval carries `artifacts` for the files it covers, and the written
  *   artifacts are remembered on `deps.approvals` so the commit audit entry carries them with the
  *   approval id.
+ * - `wording.recognized` names paths whose existing copy the caller knows is OpsCrew's own and
+ *   untouched (a copy from before the marker, such as an earlier AWS deploy workflow): they join
+ *   the shared approval as recognized copies.
  * Once anything is written, the plan records OpsCrew's version ({@link recordGeneratedBy}).
  */
 export async function approveAndWriteRenderedFiles(
   deps: Pick<PhaseDeps, "approvals" | "reporter" | "paths" | "clock" | "version">,
   root: string,
   files: readonly RenderedFile[],
-  wording: { what?: string; refused?: string } = {},
+  wording: { what?: string; refused?: string; recognized?: readonly string[] } = {},
 ): Promise<RenderedFile[]> {
   const diff = await diffRenderedFiles(root, files, { version: deps.version });
   const recognizedChanged: RenderedFile[] = [];
   const guardedChanged: { file: RenderedFile; state: Exclude<CopyState, "recognized"> }[] = [];
   for (const file of diff.changed) {
-    const state = diff.states?.[file.path];
+    const state = wording.recognized?.includes(file.path) ? "recognized" : diff.states?.[file.path];
     if (state === undefined || state === "recognized") {
       recognizedChanged.push(file);
     } else {

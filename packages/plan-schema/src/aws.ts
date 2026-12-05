@@ -7,6 +7,14 @@
  */
 import { z } from "zod";
 
+/** Graviton (arm64) EC2 instance types: `a1`, or a `g` in the family's suffix (t4g, m7gd, c6gn). */
+const GRAVITON_INSTANCE_TYPE = /^(?:a1|[a-z]+\d+[a-z]*g[a-z]*)\./;
+
+/** Whether the EC2 instance type `instanceType` is a Graviton (arm64) one. */
+export function isAwsGravitonInstanceType(instanceType: string): boolean {
+  return GRAVITON_INSTANCE_TYPE.test(instanceType);
+}
+
 /** AWS architecture presets balancing cost, operational simplicity, and high availability. */
 export const AwsPresetSchema = z.enum(["lean", "balanced", "production-ha"]);
 export type AwsPreset = z.infer<typeof AwsPresetSchema>;

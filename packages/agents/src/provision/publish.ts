@@ -207,6 +207,7 @@ export function deploySetupPullRequestBody(
     return sitePullRequestBody(plan, version, options);
   }
   if (isHostingTarget(plan.target)) return hostingPullRequestBody(plan, version, options);
+  if (deploysOverSsh(plan)) return ec2ComposePullRequestBody(plan, version, options);
   if (isManagedCloudTarget(plan.target)) {
     return managedCloudPullRequestBody(plan, plan.target.provider, version, options);
   }
@@ -291,6 +292,52 @@ function managedCloudVariableLines(provider: ManagedCloudProvider): string[] {
     "**Before merging, add these GitHub Actions repository variables** (Settings → Secrets and variables → Actions → Variables) so the deploy workflow can sign in with OIDC:",
     ...MANAGED_CLOUD_VARIABLES[provider].map((v) => `- \`${v.name}\`: from ${v.source}.`),
   ];
+}
+
+/**
+ * A managed cloud's host that OpsCrew deploys over SSH, as its own servers (an AWS ec2-compose
+ * host, #87): its pull request needs no OIDC variables, only the deploy secrets.
+ */
+function deploysOverSsh(plan: DeployPlan): boolean {
+  return plan.target.provider === "aws" && plan.target.compute === "ec2-compose";
+}
+
+/**
+ * The pull request body for an ec2-compose host: the infrastructure code, the server's runtime
+ * files, the SSH deploy workflow and the plan, then what is left before merging (the deploy
+ * secrets, when OpsCrew has no record of them). Names the domain or "the EC2 instance", never its
+ * address.
+ */
+function ec2ComposePullRequestBody(
+  plan: DeployPlan,
+  version: string,
+  options: DeploySetupBodyOptions,
+): string {
+  const file = planFile(plan);
+  const flag = options.flag ?? "";
+  return [
+    `This pull request adds the deployment setup that OpsCrew generated from \`${file}\` for **${plan.app.name}** on AWS:`,
+    "",
+    `- \`${plan.infra.dir}/\`: infrastructure code for the EC2 instance${plan.dns.provider === "cloudflare" ? " and the Cloudflare DNS records" : ""} (works with OpenTofu and Terraform).`,
+    `- \`${runtimeDir(plan)}/\`: Docker Compose and Caddy configuration for the EC2 instance.`,
+    `- \`${plan.cicd.workflowPath}\`: builds the image, pushes it to GitHub Container Registry and deploys it over SSH on every push to \`${plan.cicd.branch}\`, rolling back when the health check fails.`,
+    `- \`${file}\`: the deployment plan. The instance's IP address is not in the repository; \`opscrew status${flag}\` shows it on the computer that ran \`opscrew provision${flag}\`.`,
+    ...(options.recoveryCopy === undefined ? [] : [recoveryCopyLine(options.recoveryCopy)]),
+    ...dependabotPullRequestLines(options.dependabot),
+    "",
+    ...nextStepLines(
+      options.secretsStored,
+      "The EC2 instance is already running",
+      plan.dns.domain ?? "the EC2 instance",
+      flag,
+    ),
+    ...deployReviewLines(
+      options.checks,
+      "The security group rules in the infrastructure code match what you expect.",
+    ),
+    "",
+    `Opened by OpsCrew ${version}.`,
+  ].join("\n");
 }
 
 /**
@@ -1156,7 +1203,7 @@ function deploymentUpdate(
     "",
     ...router,
     ...(options.agentNote !== undefined ? [options.agentNote, ""] : []),
-    isManagedCloudTarget(plan.target)
+    isManagedCloudTarget(plan.target) && !deploysOverSsh(plan)
       ? `Before merging, confirm that the GitHub Actions OIDC repository variables (${MANAGED_CLOUD_VARIABLES[plan.target.provider].map((v) => `\`${v.name}\``).join(", ")}) are set in this repository (Settings → Secrets and variables → Actions → Variables).`
       : options.secretsStored
         ? "Nothing else is needed before merging: the deploy secrets are stored in GitHub Actions."

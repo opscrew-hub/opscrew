@@ -196,11 +196,22 @@ in the Lightsail console (Containers, your service, Deployments), or run
 `aws lightsail get-container-service-deployments --service-name opscrew-<app>-<environment>`. Until
 the first deploy, the default domain answers "404 No Such Service".
 
-**The EC2 + Compose deploy isn't finished yet.** OpsCrew is moving it to its server deploy path:
-`npx opscrew provision` already gives the instance its deploy key and SSH, and removes the AWS
-deploy workflow an earlier OpsCrew wrote (if you edited it, provision keeps it and warns, since its
-runs will fail: delete it yourself). The server deploy workflow and its secrets come next, so there
-is no deploy workflow for EC2 + Compose until then.
+On EC2 + Compose, `npx opscrew provision` sets up the deploy as on OpsCrew's servers. After the
+apply it waits for the instance to accept SSH and finish its first boot, pins its SSH host key and
+records its address on this computer for `opscrew status`, `logs` and `verify`. It then stores the
+deploy secrets in GitHub Actions after you approve them: `OPSCREW_HOST` (the Elastic IP),
+`OPSCREW_SSH_PRIVATE_KEY`, `OPSCREW_SSH_KNOWN_HOSTS` and `OPSCREW_APP_ENV`, your app's settings.
+With more than one environment, they go into the environment's GitHub environment, which provision
+creates when missing, as on OpsCrew's servers. It writes the server's files to the deploy setup pull request: your app's Compose file,
+Caddy's Compose file and your app's Caddy site in `opscrew/runtime/`, and OpsCrew's server deploy
+workflow. Each deploy builds your image on a runner of the instance's CPU (an Arm runner for
+Graviton), pushes it to GitHub's container registry and starts it over SSH as the `deploy` user,
+behind Caddy, which gets your domain's certificate.
+
+That workflow takes the place of the AWS deploy workflow an earlier OpsCrew wrote at the same path.
+If you edited that one, provision says so and asks before replacing it; you type its path to
+confirm. If you keep it, its runs fail, since provision removes the deploy role and image repository
+it used.
 
 The same provision deletes the ECR repository an earlier OpsCrew made for the instance. AWS refuses
 to delete a repository that still holds images, so the apply fails if the old workflow pushed any.
@@ -208,8 +219,9 @@ Provision warns before you approve: delete the images first, in the ECR console 
 `aws ecr batch-delete-image`, then approve.
 
 An instance created by an earlier OpsCrew (which reached it through AWS Systems Manager) booted
-without the deploy key, and a later apply never changes its first-boot file. Provision says so; to
-fix it, replace the instance so its first boot adds the key: in your infrastructure folder, run
+without the deploy key, and a later apply never changes its first-boot file. Provision says so on
+every run until it's replaced: the instance answers SSH but doesn't let the deploy key in. To fix
+it, replace the instance so its first boot adds the key: in your infrastructure folder, run
 `tofu apply -replace=aws_instance.app` (or `terraform`). Its address stays, since the Elastic IP
 moves to the new instance; nothing on the old instance is kept, and the next deploy puts your app
 back.
@@ -337,7 +349,7 @@ compute receives them in its own way:
 | ECS Fargate, ECS on EC2 | As environment variables. The task definition names each parameter, or each key of the secret, and ECS reads the values with the task's execution role as each task starts. Only that role can read them, and only these. |
 | Lambda | Lambda can't fill environment variables from a store, and values there would be readable to anyone who can read the function's settings. So the function reads its secrets itself when it starts, with an AWS SDK call or AWS's Parameters and Secrets Lambda extension. Its environment says where: `OPSCREW_SSM_PARAMETER_PATH` (add `/<NAME>`) or `OPSCREW_SECRETS_MANAGER_SECRET_ID`. Only the function's role can read them. |
 | Lightsail Containers | A Lightsail deployment takes its environment as values. The deploy job reads them with the deploy role, which can read only the app's secrets, hides them in the job's log and deletes its copy afterwards. Lightsail keeps them in the deployment, where anyone who can read your container service's deployments can see them. |
-| EC2 + Compose | Not yet. As on OpsCrew's servers, the deploy will write the app's environment file on the instance; that comes with the server deploy workflow (see section 5). |
+| EC2 + Compose | As on OpsCrew's servers: not through SSM or Secrets Manager. Provision reads the values from `.env` (or asks for them in a terminal) and stores them in the GitHub Actions secret `OPSCREW_APP_ENV`; each deploy writes them to the app's environment file on the instance, readable only by the `deploy` user (see section 5). |
 
 **Every declared secret needs a value before the app can start.** On ECS a task whose secret has
 no value doesn't start: it stops with an error naming the missing parameter or key, and the
