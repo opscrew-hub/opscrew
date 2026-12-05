@@ -9,7 +9,13 @@ import {
   sqliteFolder,
   supercronicArch,
 } from "@opscrew/iac-templates";
-import type { DeployPlan, ImageBuilder, ProjectFacts, RuntimeLanguage } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  type ImageBuilder,
+  type ProjectFacts,
+  type RuntimeLanguage,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { BUILDER_NAMES } from "../design/builder";
 import { appDirOf, under } from "../design/code-changes";
@@ -55,9 +61,10 @@ export async function renderDockerFiles(
   { dockerfile, warn }: { dockerfile: boolean; warn: (text: string) => void },
 ): Promise<RenderedFile[]> {
   const supercronic = supercronicArch(plan);
+  const web = requireWebProcess(plan, "the Dockerfile template");
   const options: DockerAssetOptions = {
-    appPort: plan.app.port,
-    healthPath: plan.app.healthPath,
+    appPort: web.port,
+    healthPath: web.healthPath,
     app: plan.app,
     dockerfile,
     // The cron service runs supercronic from the app's image.

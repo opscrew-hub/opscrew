@@ -28,6 +28,7 @@ import {
   isServerlessTarget,
   type ProjectFacts,
   readArtifact,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import { scanDockerfile } from "@opscrew/secops";
 import { phaseBudget, type RunPricing, runPricing, warnOnRuntimeWarning } from "../analyze/run";
@@ -526,11 +527,12 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     }
     if (change.kind === "health-endpoint") {
       // The health route for every stack OpsCrew knows (FR-816), before the Code-change agent.
+      const web = requireWebProcess(plan, "the health-route edit");
       const edit = await healthRouteEdit({
         facts,
         stack: playbook.id,
         path: change.path,
-        healthPath: plan.app.healthPath,
+        healthPath: web.healthPath,
         repo: {
           files: () => {
             projectFiles ??= listProjectFiles(paths.root).then((list) => list.files);
@@ -699,7 +701,7 @@ async function adapt(deps: PhaseDeps, options: RunAdaptOptions): Promise<AdaptRe
     for (const item of manual) reporter.info(`- ${item.instructions}`);
   }
   if (manual.some((item) => item.change.kind === "health-endpoint")) {
-    warn(healthCheckWarning(plan.app.healthPath));
+    warn(healthCheckWarning(requireWebProcess(plan, "the health-route warning").healthPath));
   }
 
   // 7 (before the commit, so the committed plan carries the statuses). Update the plan.
@@ -932,7 +934,10 @@ async function pushAndOpen(ctx: PushContext): Promise<AdaptResult> {
         reports: await existingFiles(paths.root, artefactPaths(deps)),
         repo,
         branch,
-        app: { name: plan.app.name, port: plan.app.port, healthPath: plan.app.healthPath },
+        app: {
+          name: plan.app.name,
+          ...requireWebProcess(plan, "the adapt pull request"),
+        },
         addedDependencies,
         byOpsCrew: ctx.byOpsCrew,
         paths: ctx.paths,

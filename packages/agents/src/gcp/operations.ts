@@ -23,6 +23,7 @@ import {
   GcpTargetSchema,
   type ProjectFacts,
   readArtifact,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -148,7 +149,7 @@ export async function runGcpVerify(
     detail: `${status.compute.kind}: ${status.compute.status}`,
   });
 
-  const healthPath = plan.app.healthPath ?? "/";
+  const healthPath = requireWebProcess(plan, "Google Cloud verify").healthPath;
   const address =
     (options.url ?? status.compute.endpoint ?? plan.dns.domain) !== undefined
       ? undefined
@@ -207,7 +208,7 @@ export async function runGcpDrift(
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
-    containerPort: plan.app.port,
+    containerPort: requireWebProcess(plan, "the Google Cloud render").port,
     ...(secretNames.length > 0 ? { secretNames } : {}),
   });
 

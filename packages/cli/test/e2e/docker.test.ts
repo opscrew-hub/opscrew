@@ -114,7 +114,12 @@ import {
   renderPortainerStack,
   serviceEnvSecret,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  readArtifact,
+  requireWebProcess,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import {
@@ -893,7 +898,10 @@ describe.skipIf(SKIP !== undefined)(
         await mkdir(dir, { recursive: true });
         const file = path.join(dir, "compose.yaml");
         const stack = renderPortainerStack(plan, STACK_CONTEXT).content;
-        await writeFile(file, localStack(stack, tag, plan.app.port));
+        await writeFile(
+          file,
+          localStack(stack, tag, requireWebProcess(plan, "the Docker test").port),
+        );
         const keys = portainerStackEnvKeys(plan);
         const opscrewValues: Record<string, string | undefined> = {
           [PORTAINER_STACK_VARIABLES.dbUser]: all.values.db?.user,
@@ -1128,7 +1136,8 @@ describe.skipIf(SKIP !== undefined)(
             throw new Error(`${example}: there is no image to start (see the tests above).`);
           }
           const { plan, appKind, exampleValues } = prepared;
-          const port = plan.app.port;
+          const web = requireWebProcess(plan, "the Docker test");
+          const port = web.port;
           // Like opscrew/runtime/compose.yaml: PORT, the derived connection URLs, the user's
           // variables, all capabilities dropped and no privilege escalation. The generated keys
           // and fixed production settings (RAILS_ENV, APP_KEY) are the ones provision assembles,
@@ -1201,7 +1210,7 @@ describe.skipIf(SKIP !== undefined)(
           const databaseRoute = release ? DATABASE_ROUTES[example] : undefined;
           const paths = [
             ...new Set([
-              plan.app.healthPath,
+              web.healthPath,
               ...(appKind === "static-spa" ? ["/"] : []),
               ...(databaseRoute !== undefined ? [databaseRoute] : []),
             ]),
@@ -1211,7 +1220,7 @@ describe.skipIf(SKIP !== undefined)(
           const deadline = Date.now() + TWO_MINUTES;
           let healthRoute = true;
           for (const urlPath of paths) {
-            const anyStatus = leftToModel && urlPath === plan.app.healthPath;
+            const anyStatus = leftToModel && urlPath === web.healthPath;
             try {
               const answer = await untilAnswer(
                 name,
@@ -1272,7 +1281,7 @@ describe.skipIf(SKIP !== undefined)(
           const shown = await docker(["exec", name, "cat", file]);
           const answer = await untilAnswer(
             name,
-            plan.app.port,
+            requireWebProcess(plan, "the Docker test").port,
             { path: `/${file}` },
             30_000,
             () => true,
@@ -1452,7 +1461,7 @@ describe.skipIf(SKIP !== undefined)(
           expect(found.exitCode, `${example}: ${file} in the sealed image`).toBe(0);
           await untilAnswer(
             name,
-            prepared.plan.app.port,
+            requireWebProcess(prepared.plan, "the Docker test").port,
             { path: "/js/filament/filament/app.js" },
             30_000,
             (a) => a.status === 200,
@@ -1477,7 +1486,7 @@ describe.skipIf(SKIP !== undefined)(
         async () => {
           if (prepared === undefined) throw new Error("not prepared");
           const { container: name } = app();
-          const port = prepared.plan.app.port;
+          const port = requireWebProcess(prepared.plan, "the Docker test").port;
           // Queuing writes to the jobs table, which only the release command made in PostgreSQL.
           const id = `job-${randomBytes(4).toString("hex")}`;
           await untilAnswer(
@@ -1583,7 +1592,7 @@ ${tail(logs.stdout, 40)}`,
           const workers = prepared?.plan.processes.workers.filter((worker) => worker.enabled);
           if (prepared?.components === undefined || !workers?.length) return ctx.skip();
           const { container: name } = app();
-          const port = prepared.plan.app.port;
+          const port = requireWebProcess(prepared.plan, "the Docker test").port;
           const processes = new Set([...workers.map((worker) => worker.name), "cron"]);
           const processStates = async () =>
             (await projectContainers(container))
@@ -1682,7 +1691,7 @@ ${tail(logs.stdout, 40)}`,
           // And the job did its work: the app counted the run.
           const answer = await untilAnswer(
             name,
-            prepared.plan.app.port,
+            requireWebProcess(prepared.plan, "the Docker test").port,
             { path: "/cron" },
             10_000,
             (a) => a.status === 200,
@@ -1698,7 +1707,7 @@ ${tail(logs.stdout, 40)}`,
           if (prepared?.components === undefined) return ctx.skip();
           const { container: name } = app();
           const { plan } = prepared;
-          const port = plan.app.port;
+          const port = requireWebProcess(plan, "the Docker test").port;
           const at = deployed();
           const write = async (value: string) => {
             await untilAnswer(

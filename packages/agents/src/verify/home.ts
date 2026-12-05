@@ -19,7 +19,7 @@ import {
 import type { CheckResult } from "@opscrew/contracts";
 import { isUserFacingError, upperFirst } from "@opscrew/core";
 import { homeIpv4 } from "@opscrew/iac-templates";
-import type { DeployPlan, OwnDeployTarget } from "@opscrew/plan-schema";
+import { type DeployPlan, type OwnDeployTarget, requireWebProcess } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { type HomeForwardsInput, homeForwardsInput } from "../home/forwards";
@@ -354,7 +354,7 @@ async function outsideCheck(
       { api: client, owner: repo.owner, repo: repo.repo, defaultBranch },
       {
         host,
-        path: plan.app.healthPath,
+        path: requireWebProcess(plan, "the home-server outside check").healthPath,
         mode: plan.dns.provider === "cloudflare" && plan.dns.proxied ? "proxied" : "direct",
       },
     );

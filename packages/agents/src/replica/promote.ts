@@ -31,6 +31,7 @@ import {
   postgresPooler,
   type ReplicaRecord,
   readArtifact,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
@@ -398,7 +399,8 @@ export async function promoteReplica(
     ...(appServerDown ? { appServer: "unreachable" } : {}),
   };
   const hash = sha256Hex(canonicalJson(binding));
-  const health = `http://app:${plan.app.port}${plan.app.healthPath}`;
+  const web = requireWebProcess(plan, "the database promotion");
+  const health = `http://app:${web.port}${web.healthPath}`;
   const lines = [
     `${db} switches to its standby on ${newWords}, which becomes the primary; ${db} on ${oldWords} is stopped for good.`,
     ...(promoted
@@ -566,7 +568,8 @@ export async function promoteReplica(
     }
     if (!appServerDown) {
       deps.reporter.step("Checking that the app answers (up to 5 minutes)");
-      await waitAppHealthy((await shell(APP_SERVER)).remote, plan.app.port, plan.app.healthPath, {
+      const web = requireWebProcess(plan, "the database promotion");
+      await waitAppHealthy((await shell(APP_SERVER)).remote, web.port, web.healthPath, {
         ...serverOps(plan, deps.redactor),
         edge: edgeProxy(plan),
         sleep,

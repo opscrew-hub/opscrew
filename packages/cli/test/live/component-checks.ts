@@ -15,7 +15,7 @@ import { type ProviderBucket, readServerAddresses, storageS3Client } from "@opsc
 import type { CommandResult } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
 import { appDir, EDGE_PROJECT, hostSysctl, serviceSpec } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
 import { expect } from "vitest";
 import { type BuilderRun, knownSecrets } from "./builder-checks";
 import {
@@ -191,7 +191,7 @@ export async function openPorts(
   plan: DeployPlan,
 ): Promise<string[]> {
   const ports = [
-    { what: "the app", port: plan.app.port },
+    { what: "the app", port: requireWebProcess(plan, "the component checks").port },
     ...plan.services
       .filter((service) => service.enabled)
       .map((service) => ({ what: service.name, port: serviceSpec(service.kind).port })),
@@ -562,7 +562,12 @@ export async function componentChecks(
   await waitFor("the server back with a new boot id", minutes(10), async () =>
     (await exec(bootId)) !== boot ? true : undefined,
   );
-  await untilAnswer(base, { path: plan.app.healthPath }, minutes(10), (a) => a.status === 200);
+  await untilAnswer(
+    base,
+    { path: requireWebProcess(plan, "the component checks").healthPath },
+    minutes(10),
+    (a) => a.status === 200,
+  );
   const readyAt = await serverNow(exec);
   await readValue(base, value);
   log("the value written through the app is read back after a reboot");

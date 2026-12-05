@@ -121,8 +121,8 @@ describe.skipIf(reason !== undefined)("snapshot.sh drill on Docker", { timeout: 
       join(context, "Dockerfile"),
       [
         `FROM ${IMAGES.busybox.ref}`,
-        `RUN mkdir -p /www${plan.app.healthPath.replace(/\/[^/]*$/, "")} && echo ok > /www${plan.app.healthPath}`,
-        `CMD ["httpd", "-f", "-p", "${plan.app.port}", "-h", "/www"]`,
+        `RUN mkdir -p /www${(plan.app.healthPath ?? "/health").replace(/\/[^/]*$/, "")} && echo ok > /www${plan.app.healthPath ?? "/health"}`,
+        `CMD ["httpd", "-f", "-p", "${plan.app.port ?? 3000}", "-h", "/www"]`,
         "",
       ].join("\n"),
     );

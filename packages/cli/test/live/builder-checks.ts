@@ -18,6 +18,7 @@ import {
   type ImageBuilder,
   ImageBuilderSchema,
   readArtifact,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import { expect } from "vitest";
 import { type GitHubRepo, ghcrMissingBlobs, minutes } from "./cloud";
@@ -409,7 +410,10 @@ export async function builderChecks(
     const steady = steadyServices(plan);
     const startedAt = () => run.ssh(ipv4, startedAtCommand(steady));
     const startedBefore = await startedAt();
-    const health = new URL(plan.app.healthPath, plan.deployment.url ?? `http://${ipv4}`).toString();
+    const health = new URL(
+      requireWebProcess(plan, "the builder checks").healthPath,
+      plan.deployment.url ?? `http://${ipv4}`,
+    ).toString();
     await writeFile(
       join(run.repo, CHANGE_FILE),
       `Deployed under load (${new Date().toISOString()}).\n`,
@@ -456,7 +460,10 @@ export async function builderChecks(
     expect(await runningImage(), "the server still runs the previous version").toBe(second);
     const answer = await fetch(health, { signal: AbortSignal.timeout(15_000) });
     await answer.arrayBuffer();
-    expect(answer.status, `GET ${plan.app.healthPath} after the broken release`).toBe(200);
+    expect(
+      answer.status,
+      `GET ${requireWebProcess(plan, "the builder live check").healthPath} after the broken release`,
+    ).toBe(200);
     log("the broken release failed with the builder hint, and the previous version still answers");
 
     await writeFile(file, original);

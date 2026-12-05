@@ -25,7 +25,12 @@ import { NodeCommandRunner, readTextIfExists, resolveProjectPaths } from "@opscr
 import { materializeFixture } from "@opscrew/core/testing";
 import { selectEngine, stateKeyName, tofuEncryptionEnv } from "@opscrew/iac-engine";
 import { appDir, storageRootDir } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  readArtifact,
+  requireWebProcess,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { builderChecks, builderPreflight, builderSettings } from "./builder-checks";
 import {
@@ -548,7 +553,10 @@ describe.skipIf(!(HETZNER.token && DIGITALOCEAN.token && withGitHub && isDefault
           // SC-501: the row written before the move is in the new server's database …
           expect(await run.ssh(newIp, psql("select v from opscrew_e2e"))).toContain(marker);
           // … and the app answers through its URL on the new server.
-          const health = new URL(moved.app.healthPath, moved.deployment.url ?? `http://${newIp}`);
+          const health = new URL(
+            requireWebProcess(moved, "the live test").healthPath,
+            moved.deployment.url ?? `http://${newIp}`,
+          );
           expect((await fetch(health)).status, `GET ${health}`).toBe(200);
           // Feature 017 (FR-1709): until --finish the move keeps the scheduled check paused.
           if (process.env[OBSERVABILITY_GATE] === "1" && withDns) {
@@ -820,7 +828,7 @@ async function deployAndTearDown(
     const deployedPlan = await readArtifact("plan", join(repo, "opscrew/plan.yaml"));
     const ipv4 = (await readServerAddresses(resolveProjectPaths(repo, { env }))).deployment?.ipv4;
     const health = new URL(
-      deployedPlan.app.healthPath,
+      requireWebProcess(deployedPlan, "the live test").healthPath,
       deployedPlan.deployment.url ?? `http://${ipv4}`,
     );
     const answered = await fetch(health);

@@ -1,6 +1,10 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import type { CloudflareWorkersDeployTarget, DeployPlan } from "@opscrew/plan-schema";
+import {
+  type CloudflareWorkersDeployTarget,
+  type DeployPlan,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { wrongTarget } from "../providers";
 import type { RenderContext, RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
@@ -270,10 +274,8 @@ function workerAccessHost(plan: DeployPlan, ctx: RenderContext): SiteHost {
       },
     );
   }
-  const healthPath =
-    plan.app.healthPath.startsWith("/") && plan.app.healthPath !== "/"
-      ? plan.app.healthPath
-      : undefined;
+  const rawHealth = requireWebProcess(plan, "Cloudflare Access").healthPath;
+  const healthPath = rawHealth.startsWith("/") && rawHealth !== "/" ? rawHealth : undefined;
   return {
     name: "access",
     source: "cloudflare-access",

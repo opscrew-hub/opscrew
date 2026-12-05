@@ -24,7 +24,7 @@ import {
   CHECK_WORKFLOW_FILE,
   checkEnvironmentKey,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
 import {
   type CheckIssue,
   canConnect,
@@ -753,7 +753,10 @@ async function checkPass(
     throw new Error(`check.json does not check ${key}'s hostnames and disk with the ntfy webhook.`);
   }
   const hosts = environment.hosts.map((host) => host.hostname);
-  const health = new URL(plan.app.healthPath, ctx.base).toString();
+  const health = new URL(
+    requireWebProcess(plan, "the observability checks").healthPath,
+    ctx.base,
+  ).toString();
   const check = (what: string) => dispatchCheck(run.github, run.git, what, log);
   const ours = () => issuesOf(run.github, run.startedAt, key);
   const ntfySince = Math.floor(run.startedAt.getTime() / 1000);

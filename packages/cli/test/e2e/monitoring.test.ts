@@ -70,6 +70,7 @@ import {
   DeployPlanSchema,
   MONITORING_PUSH_PORT,
   MONITORING_SERVER,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -420,7 +421,7 @@ describe.skipIf(SKIP !== undefined)("self-hosted monitoring on Docker (020)", ()
         "--host",
         HOST,
         "--health-check-path",
-        plan.app.healthPath,
+        requireWebProcess(plan, "the monitoring test").healthPath,
       ],
       TWO_MINUTES,
     );

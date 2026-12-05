@@ -14,7 +14,7 @@
  *   deploy and uptime probes pass without credentials.
  */
 import { isBcryptHash, OpsCrewError } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import type { EdgeProxy } from "./index";
 
 /** File name inside `/srv/edge/tls/<app>/` for each reverse proxy. */
@@ -59,7 +59,7 @@ export function basicAuthSiteFor(
 ): BasicAuthSite | undefined {
   const auth = plan.security.basicAuth;
   if (auth === undefined) return undefined;
-  const rawHealth = plan.app.healthPath;
+  const rawHealth = requireWebProcess(plan, "HTTP Basic Auth").healthPath;
   return {
     realm: auth.realm,
     healthPath: rawHealth.startsWith("/") ? rawHealth : `/${rawHealth}`,

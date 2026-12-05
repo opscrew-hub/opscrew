@@ -33,6 +33,7 @@ import {
   ghcrImageFor,
   isCloudProvider,
   readArtifact,
+  requireWebProcess,
   webServers,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
@@ -506,7 +507,7 @@ export async function runCanary(
         ...(hostAction === "promote" && promotedImage !== undefined
           ? { image: promotedImage.image }
           : {}),
-        port: plan.app.port,
+        port: requireWebProcess(plan, "the canary rollout").port,
         drainSeconds: plan.deploy.drainSeconds,
         ...(runAs !== undefined ? { runAs } : {}),
       });

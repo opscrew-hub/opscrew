@@ -34,7 +34,7 @@ import { caFiles } from "@opscrew/agents";
 import type { CommandOptions, CommandResult, CommandRunner } from "@opscrew/contracts";
 import { NodeCommandRunner, resolveProjectPaths } from "@opscrew/core";
 import { EDGE_PROJECT } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   GIT,
@@ -347,9 +347,10 @@ describe.skipIf(SKIP !== undefined)("the localhost target with real Docker", () 
   it("answers at https://<app>.localhost through 127.0.0.1, trusted only with the local CA", async () => {
     if (prod.target.provider !== "localhost") throw new Error("not a localhost plan");
     const site = { hostname: `${APP}.localhost`, port: prod.target.ports.https };
-    const trusted = await answers(site, prod.app.healthPath, ca);
+    const healthPath = requireWebProcess(prod, "the localhost test").healthPath;
+    const trusted = await answers(site, healthPath, ca);
     expect(trusted).toEqual({ status: 200, names: `DNS:${site.hostname}` });
-    const untrusted = await probe(site, prod.app.healthPath, undefined);
+    const untrusted = await probe(site, healthPath, undefined);
     expect(untrusted).toMatchObject({ error: expect.stringMatching(/CERT|SIGNATURE|ISSUER/) });
   });
 
@@ -395,8 +396,9 @@ describe.skipIf(SKIP !== undefined)("the localhost target with real Docker", () 
       expect(apply).toContain(`https://dev.${APP}.localhost`);
 
       const port = dev.target.provider === "localhost" ? dev.target.ports.https : 0;
+      const healthPath = requireWebProcess(prod, "the localhost test").healthPath;
       for (const hostname of [`dev.${APP}.localhost`, `${APP}.localhost`]) {
-        expect(await answers({ hostname, port }, prod.app.healthPath, ca), hostname).toEqual({
+        expect(await answers({ hostname, port }, healthPath, ca), hostname).toEqual({
           status: 200,
           names: `DNS:${hostname}`,
         });
@@ -423,7 +425,11 @@ describe.skipIf(SKIP !== undefined)("the localhost target with real Docker", () 
       });
       // prod still answers on the edge it shares.
       expect(
-        await answers({ hostname: `${APP}.localhost`, port }, prod.app.healthPath, ca),
+        await answers(
+          { hostname: `${APP}.localhost`, port },
+          requireWebProcess(prod, "the localhost test").healthPath,
+          ca,
+        ),
       ).toEqual({ status: 200, names: `DNS:${APP}.localhost` });
 
       await opscrew("destroy", "--env", "prod", "--confirm", APP, "--delete-data");

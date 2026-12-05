@@ -18,7 +18,7 @@ import { type SharedRecord, SharedRecordSchema } from "@opscrew/connector-cloudf
 import type { CommandResult } from "@opscrew/contracts";
 import { NodeCommandRunner, resolveProjectPaths } from "@opscrew/core";
 import { appDir, CAA_ISSUERS, type EdgeProxy, IMAGES, siteHosts } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import { type DeployPlan, readArtifact, requireWebProcess } from "@opscrew/plan-schema";
 import { type DeepTool, originHostChecks } from "@opscrew/secops";
 import { expect } from "vitest";
 import { knownSecrets, LOAD_RPS, underLoad } from "./builder-checks";
@@ -383,7 +383,7 @@ export function tlsPass(
       const plan = await readArtifact("plan", join(run.repo, "opscrew/plan.yaml"));
       const ipv4 = (await readServerAddresses(paths())).deployment?.ipv4 as string;
       const exec: ServerRun = (command) => run.sshRun(ipv4, command);
-      const health = `https://${plan.dns.domain}${plan.app.healthPath}`;
+      const health = `https://${plan.dns.domain}${requireWebProcess(plan, "the TLS live check").healthPath}`;
       const findings: string[] = [];
 
       if (settings.pass === "proxied") {

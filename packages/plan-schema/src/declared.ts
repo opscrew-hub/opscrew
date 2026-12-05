@@ -24,6 +24,7 @@ import {
   RepoPathSchema,
   UrlPathSchema,
 } from "./enums";
+import { HealthCheckSchema } from "./health-check";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 
 /** The message for a field of the plan that only design sets. */
@@ -134,30 +135,49 @@ const DeclaredBuildSchema = z.strictObject({
   ),
 });
 
-/** The web process. */
-const DeclaredWebSchema = z.strictObject({
-  port: PortSchema.optional().describe("The port the app listens on in its container."),
-  healthPath: UrlPathSchema.optional().describe("The route that answers when the app is healthy."),
-  buildContext: RepoPathSchema.optional().describe(
-    "The folder the image is built from, relative to the repository.",
-  ),
-  dockerfile: RepoPathSchema.optional().describe(
-    "The app's own Dockerfile, relative to the repository.",
-  ),
-  releaseCommand: CommandLineSchema.optional().describe(
-    "Runs before each new version takes traffic, such as the database migrations.",
-  ),
-  memoryMb: MemoryMbSchema.optional().describe("The web process's memory limit, in MB."),
-  maxBodyMb: MaxBodyMbSchema.optional().describe(
-    "The largest request body the proxy accepts, in MB, such as the upload limit.",
-  ),
-  env: z
-    .array(DeclaredVariableSchema)
-    .optional()
-    .describe("The app's variables, merged by name with the ones detection finds."),
-  build: DeclaredBuildSchema.optional().describe("How the app's image is built."),
-  ...byDesign("name", "key", "sharedPaths", "migrations", "servers"),
-});
+/** The app process (web process or process without HTTP). */
+const DeclaredWebSchema = z
+  .strictObject({
+    port: PortSchema.optional().describe("The port the app listens on in its container."),
+    healthPath: UrlPathSchema.optional().describe(
+      "The route that answers when the app is healthy.",
+    ),
+    healthCheck: HealthCheckSchema.optional().describe(
+      "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
+    ),
+    buildContext: RepoPathSchema.optional().describe(
+      "The folder the image is built from, relative to the repository.",
+    ),
+    dockerfile: RepoPathSchema.optional().describe(
+      "The app's own Dockerfile, relative to the repository.",
+    ),
+    releaseCommand: CommandLineSchema.optional().describe(
+      "Runs before each new version takes traffic, such as the database migrations.",
+    ),
+    memoryMb: MemoryMbSchema.optional().describe("The web process's memory limit, in MB."),
+    maxBodyMb: MaxBodyMbSchema.optional().describe(
+      "The largest request body the proxy accepts, in MB, such as the upload limit.",
+    ),
+    env: z
+      .array(DeclaredVariableSchema)
+      .optional()
+      .describe("The app's variables, merged by name with the ones detection finds."),
+    build: DeclaredBuildSchema.optional().describe("How the app's image is built."),
+    ...byDesign("name", "key", "sharedPaths", "migrations", "servers"),
+  })
+  .superRefine((app, ctx) => {
+    if (
+      app.healthCheck !== undefined &&
+      (app.port !== undefined || app.healthPath !== undefined || app.maxBodyMb !== undefined)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["healthCheck"],
+        message:
+          "is for an app without a web process; remove app.port, app.healthPath and app.maxBodyMb, or remove app.healthCheck",
+      });
+    }
+  });
 
 /** A cron job: the plan's. */
 const DeclaredCronJobSchema = z

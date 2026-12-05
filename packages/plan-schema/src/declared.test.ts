@@ -393,4 +393,36 @@ processes:
     });
     expect(result.error?.issues ?? []).toEqual([]);
   });
+
+  it("accepts app.healthCheck and refuses it together with port, healthPath or maxBodyMb (FR-6805)", () => {
+    expect(
+      parseArtifact(
+        "declared",
+        "schemaVersion: 1\napp:\n  healthCheck:\n    kind: process\n",
+        FILE,
+      ),
+    ).toEqual({
+      schemaVersion: 1,
+      app: { healthCheck: { kind: "process" } },
+    });
+    expect(
+      parseArtifact(
+        "declared",
+        "schemaVersion: 1\napp:\n  healthCheck:\n    kind: command\n    command: python -m bot.health\n",
+        FILE,
+      ),
+    ).toEqual({
+      schemaVersion: 1,
+      app: { healthCheck: { kind: "command", command: "python -m bot.health" } },
+    });
+
+    const expected =
+      "is for an app without a web process; remove app.port, app.healthPath and app.maxBodyMb, or remove app.healthCheck";
+    for (const conflict of ["port: 3000", "healthPath: /health", "maxBodyMb: 50"]) {
+      expect(
+        issuesOf(`schemaVersion: 1\napp:\n  healthCheck:\n    kind: process\n  ${conflict}\n`),
+        conflict,
+      ).toEqual([{ path: "app.healthCheck", message: expected }]);
+    }
+  });
 });

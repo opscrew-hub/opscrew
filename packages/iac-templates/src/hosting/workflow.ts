@@ -453,7 +453,7 @@ export function renderHostingWorkflow(
       "  timeout-minutes: 12",
       "  env:",
       // The path the agent's health check asks (R13: the site's root may answer otherwise).
-      `    URL: https://${domain}${healthPath(plan)}`,
+      `    URL: https://${domain}${healthPath(plan, "the hosting release")}`,
       // The release the publish job made, also after "Re-run failed jobs" of this job.
       "    RELEASE: ${{ needs.publish.outputs.release }}",
       ...run(waitScript(plan)),

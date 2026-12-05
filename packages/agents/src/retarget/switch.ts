@@ -7,8 +7,7 @@ import {
   moveAaaaRecord,
   portainerStackName,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
-import { isCloudProvider } from "@opscrew/plan-schema";
+import { type DeployPlan, isCloudProvider, requireWebProcess } from "@opscrew/plan-schema";
 import { z } from "zod";
 import {
   committableUrl,
@@ -519,7 +518,7 @@ async function settleSwitch(
   const old = sideWords(move.from.target, "old");
   const label = edgeWords(plan);
   const site = publicUrl(plan, next.ipv4);
-  const check = `${site}${plan.app.healthPath}`;
+  const check = `${site}${requireWebProcess(plan, "the move cutover").healthPath}`;
   const logs = logsHint(session);
   deps.reporter.step(`Starting ${label} on ${fresh}`);
   try {

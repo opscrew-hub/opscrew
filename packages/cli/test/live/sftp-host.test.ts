@@ -16,7 +16,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { readArtifact, requireWebProcess, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect } from "vitest";
 import { type CloudflareZone, httpRequest, minutes, resolveIpv4, waitFor } from "./cloud";
 import {
@@ -301,7 +301,9 @@ describe.skipIf(MISSING.length > 0)(
           if (sha === undefined) throw new Error("provision opened no deploy-setup pull request.");
           await deployed(app, sha, `${leg.key}: the first deploy`);
           const health = await waitFor(`${app.appHost} answering 200`, minutes(5), async () => {
-            const answer = await request(url((await app.readPlan()).app.healthPath));
+            const answer = await request(
+              url(requireWebProcess(await app.readPlan(), "the SFTP host test").healthPath),
+            );
             if (answer.status !== 200) throw new Error(`it answered ${answer.status}.`);
             return answer;
           });

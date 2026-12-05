@@ -51,6 +51,13 @@ export {
   type GiteaWebhookSettings,
   giteaOf,
 } from "./gitea";
+export {
+  type HealthCheck,
+  HealthCheckSchema,
+  requireWebProcess,
+  type WebProcess,
+  webProcessOf,
+} from "./health-check";
 export * from "./interview";
 export {
   ArtifactError,

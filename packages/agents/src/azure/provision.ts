@@ -23,7 +23,12 @@ import type {
 } from "@opscrew/contracts";
 import { normalizeHostName, OpsCrewError } from "@opscrew/core";
 import type { RenderedFile } from "@opscrew/iac-templates";
-import { type AzureTarget, type DeployPlan, readArtifact } from "@opscrew/plan-schema";
+import {
+  type AzureTarget,
+  type DeployPlan,
+  readArtifact,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluatePlanPolicies } from "@opscrew/secops";
 import type { PhaseDeps } from "../context";
 import { managedPlan, markManagedPlanApplied, saveManagedPlan } from "../provision/managed-plan";
@@ -270,7 +275,7 @@ export async function runAzureProvision(
       dnsProvider: plan.dns.provider,
       githubRepo: options.githubRepo,
       branch: plan.cicd.branch,
-      containerPort: plan.app.port,
+      containerPort: requireWebProcess(plan, "the Azure render").port,
     });
     for (const file of hclFiles) safeRepoPath(infraDir, file.path);
     await mkdir(infraDir, { recursive: true });

@@ -24,6 +24,7 @@ import {
   type DeployPlan,
   type ProjectFacts,
   readArtifact,
+  requireWebProcess,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { addressUrl, readManagedAddress } from "../shared/managed-address";
@@ -158,7 +159,7 @@ export async function runAzureVerify(
     detail: `${status.compute.kind}: ${status.compute.status}`,
   });
 
-  const healthPath = plan.app.healthPath ?? "/";
+  const healthPath = requireWebProcess(plan, "Azure verify").healthPath;
   const address =
     (options.url ?? status.compute.endpoint ?? plan.dns.domain) !== undefined
       ? undefined
@@ -217,7 +218,7 @@ export async function runAzureDrift(
     dnsProvider: plan.dns.provider,
     githubRepo: options.githubRepo,
     branch: plan.cicd.branch,
-    containerPort: plan.app.port,
+    containerPort: requireWebProcess(plan, "the Azure render").port,
   });
 
   const driftedFiles: string[] = [];

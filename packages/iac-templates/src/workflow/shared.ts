@@ -10,6 +10,7 @@ import {
   githubEnvironmentFor,
   postgresLogins,
   postgresPooler,
+  requireWebProcess,
   targetArch,
 } from "@opscrew/plan-schema";
 import { appRoot } from "../app-root";
@@ -275,8 +276,8 @@ export function buildsOnRunner(plan: DeployPlan): boolean {
 }
 
 /** The plan's health path with a leading `/`. */
-export function healthPath(plan: DeployPlan): string {
-  const path = plan.app.healthPath;
+export function healthPath(plan: DeployPlan, what = "the health route"): string {
+  const path = requireWebProcess(plan, what).healthPath;
   return path.startsWith("/") ? path : `/${path}`;
 }
 

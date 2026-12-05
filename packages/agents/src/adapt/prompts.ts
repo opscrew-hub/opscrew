@@ -1,4 +1,9 @@
-import { type DeployPlan, isServerlessTarget, type ProjectFacts } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isServerlessTarget,
+  type ProjectFacts,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { CodeChange } from "../design/code-changes";
 import { appDirOf } from "../design/code-changes";
@@ -86,10 +91,13 @@ export function buildCodeChangePrompt(input: CodeChangePromptInput): string {
     `- App kind: ${facts.appKind}`,
     ...(serverless
       ? []
-      : [
-          `- Container port: ${plan.app.port} (read from the PORT environment variable)`,
-          `- Health check path: ${plan.app.healthPath}`,
-        ]),
+      : (() => {
+          const web = requireWebProcess(plan, "the Code-change prompt");
+          return [
+            `- Container port: ${web.port} (read from the PORT environment variable)`,
+            `- Health check path: ${web.healthPath}`,
+          ];
+        })()),
     `- Environment variable names (values are never shown): ${envNames.join(", ") || "none"}`,
     "",
     `## Playbook: ${playbook.title}`,

@@ -20,7 +20,12 @@ import {
   startLocalRunner,
 } from "@opscrew/agents";
 import { EDGE_PROJECT, runnerLabel, runtimeDir, TOOLS } from "@opscrew/iac-templates";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  readArtifact,
+  requireWebProcess,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterAll, describe, expect } from "vitest";
 import { createPhaseDeps } from "../../src/deps";
 import { createTestContext, type TestContext } from "../../src/test-context";
@@ -166,7 +171,7 @@ describe.skipIf(MISSING.length > 0)(
     /** Waits up to 10 minutes until dev's health route answers 200, trusted with the local CA. */
     async function waitForSite(): Promise<void> {
       const { site, ca } = await devSite();
-      const path = devPlan().app.healthPath;
+      const path = requireWebProcess(devPlan(), "the local runner test").healthPath;
       await waitFor(
         "dev's health route answering 200 at its .localhost address",
         minutes(10),

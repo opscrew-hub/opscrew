@@ -19,7 +19,12 @@ import {
   IMAGES,
   MONITORING_PROJECT,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, monitoringServerName, servicesOn } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  monitoringServerName,
+  requireWebProcess,
+  servicesOn,
+} from "@opscrew/plan-schema";
 import { sshArgs } from "../../shared";
 import type { MoveServer } from "../removal";
 import {
@@ -321,8 +326,9 @@ export function sshSide(input: SshSideInput): SshSideParts {
         await inWords(session, () => requireServicesUp(remote, services, ops));
       } else {
         deps.reporter.step(`Checking the app on ${words} over SSH`);
+        const web = requireWebProcess(plan, "the server move");
         await inWords(session, () =>
-          waitAppHealthy(remote, plan.app.port, plan.app.healthPath, {
+          waitAppHealthy(remote, web.port, web.healthPath, {
             ...ops,
             edge,
             ...waitsOf(session.services),
@@ -369,10 +375,11 @@ export function sshSide(input: SshSideInput): SshSideParts {
     async healthy(session) {
       const { plan } = session;
       const remote = await remoteOf(session);
+      const web = requireWebProcess(plan, "the server move");
       return isAppHealthy(
         remote,
-        plan.app.port,
-        plan.app.healthPath,
+        web.port,
+        web.healthPath,
         edgeProxy({ ...session.plan, target: sideTarget(session, input.which) }),
         plan.app.name,
       );

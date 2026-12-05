@@ -24,7 +24,12 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseDotenv } from "@opscrew/agents";
 import type { HostingPanelAccess } from "@opscrew/contracts";
-import { type DeployPlan, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  readArtifact,
+  requireWebProcess,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect } from "vitest";
 import { httpRequest, minutes, waitFor } from "./cloud";
 import {
@@ -544,7 +549,9 @@ describe.skipIf(MISSING.length > 0)(
             if (sha === undefined)
               throw new Error("provision opened no deploy-setup pull request.");
             await deployed(sha, `${leg.key}: the first deploy`, folder);
-            const health = await answering(url((plan as DeployPlan).app.healthPath));
+            const health = await answering(
+              url(requireWebProcess(plan as DeployPlan, "the cPanel test").healthPath),
+            );
             first = releaseOf(health) ?? "";
             if (first === "")
               throw new Error("The app answered without its X-OpsCrew-Release header.");

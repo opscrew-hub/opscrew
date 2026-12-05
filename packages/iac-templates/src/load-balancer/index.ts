@@ -8,7 +8,13 @@
  */
 import { CLOUD_PROVIDER_DECLARATIONS, type Currency } from "@opscrew/contracts";
 import { OpsCrewError, orText } from "@opscrew/core";
-import { APP_SERVER, type DeployPlan, isCloudProvider, webServers } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  isCloudProvider,
+  requireWebProcess,
+  webServers,
+} from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { APP_COPY_PROXY_PORT } from "../edge";
 import { besideInfraDir, moduleBlock, output, type VariableSpec } from "../infra/hcl";
@@ -368,7 +374,7 @@ export function managedLoadBalancerRoot(
         webServerModules,
         policy,
         size,
-        healthPath: plan.app.healthPath,
+        healthPath: requireWebProcess(plan, "the managed load balancer").healthPath,
         healthIntervalSeconds: interval,
         domains,
         certificateName,

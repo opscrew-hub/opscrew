@@ -34,7 +34,7 @@ import {
   portainerStackName,
   renderPortainerStack,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { GIT, git, type TempProject } from "../../src/ui/__fixtures__/harness";
@@ -168,7 +168,7 @@ describe.skipIf(SKIP !== undefined)("Portainer's redeploy under load (014, T1416
    */
   async function pushVersion(body: string) {
     const tag = `127.0.0.1:${registryPort}/opscrew-test/app:${body}`;
-    const server = standInScript(body, plan.app.port);
+    const server = standInScript(body, requireWebProcess(plan, "the Portainer redeploy test").port);
     const built = await runner.run("docker", ["build", "-q", "--label", LABEL, "-t", tag, "-"], {
       input: `FROM ${IMAGES.nodeAlpine.ref}\nUSER node\nCMD ["node", "-e", ${JSON.stringify(server)}]\n`,
       timeoutMs: TEN_MINUTES,

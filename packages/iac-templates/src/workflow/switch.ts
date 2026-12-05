@@ -8,6 +8,7 @@ import {
   type ImageBuilder,
   poolerName,
   postgresPooler,
+  requireWebProcess,
   servicesOn,
 } from "@opscrew/plan-schema";
 import { standbyStart } from "../catalog/replica";
@@ -997,6 +998,7 @@ function canaryPercentCheck(): string[] {
  */
 function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
   const app = plan.app.name;
+  const web = requireWebProcess(plan, "the canary rollout");
   const drain = `${plan.deploy.drainSeconds}s`;
   const cleanup = [
     `${kamalProxy(`rollout disable ${app}`)} > /dev/null 2>&1 || true`,
@@ -1018,9 +1020,9 @@ function canaryStartLines(plan: DeployPlan, agent: boolean): string[] {
     "    exit 1",
     "  fi",
     '  _canary_name="$(docker inspect --format \'{{.Name}}\' "$_canary_id")"',
-    `  if ! ${kamalProxy(`rollout deploy ${app} --target "\${_canary_name#/}:${plan.app.port}" --drain-timeout ${drain}`)}; then`,
+    `  if ! ${kamalProxy(`rollout deploy ${app} --target "\${_canary_name#/}:${web.port}" --drain-timeout ${drain}`)}; then`,
     '    keep_failed canary "$_canary_id" health',
-    `    echo ${shellQuote(`::error::The canary container did not pass its health check (GET ${healthPath(plan)} on port ${plan.app.port}), so OpsCrew removed it and left production traffic unchanged.`)}`,
+    `    echo ${shellQuote(`::error::The canary container did not pass its health check (GET ${healthPath(plan, "the canary rollout")} on port ${web.port}), so OpsCrew removed it and left production traffic unchanged.`)}`,
     ...cleanup.map((line) => `    ${line}`),
     "    exit 1",
     "  fi",
@@ -1201,7 +1203,7 @@ function switchLines(
     `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
   const kamal = [
     'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
-    `if ! ${kamalProxy(deployArgs(`"\${name#/}:${plan.app.port}"`))}; then`,
+    `if ! ${kamalProxy(deployArgs(`"\${name#/}:${requireWebProcess(plan, "the deploy switch").port}"`))}; then`,
     ...failed.map((line) => `  ${line}`),
     '  docker rm -f "$new" > /dev/null',
     "  exit 1",
@@ -1272,7 +1274,8 @@ function healthFailed(plan: DeployPlan): string {
     plan.deploy.strategy === "rolling"
       ? " It received no traffic: the previous version keeps serving."
       : "";
-  return `::error::The new version did not pass its health check (GET ${path} on port ${plan.app.port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it.${traffic} Its last lines are kept on the server: \`${failedLogs(plan)}\`. Check that the app listens on port ${plan.app.port} (app.port in ${planFilePath(plan)}, passed to the app as PORT) and answers ${path}. ${builderHint(plan)}`;
+  const { port } = requireWebProcess(plan, "the deploy switch");
+  return `::error::The new version did not pass its health check (GET ${path} on port ${port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it.${traffic} Its last lines are kept on the server: \`${failedLogs(plan)}\`. Check that the app listens on port ${port} (app.port in ${planFilePath(plan)}, passed to the app as PORT) and answers ${path}. ${builderHint(plan)}`;
 }
 
 /** The app's site as the server had it before this deploy, while the edge takes the new one. */
@@ -1485,7 +1488,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
     "    _old_first=\"$(printf '%s' \"$old\" | awk '{print $1}')\"",
     '    _old_name="$(docker inspect --format \'{{.Name}}\' "$_old_first" 2> /dev/null || true)"',
     '    if [ -n "$_old_name" ]; then',
-    `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${plan.app.port}"${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${plan.deploy.drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`)} > /dev/null 2>&1 || true`,
+    `      ${kamalProxy(`deploy ${app} --target "\${_old_name#/}:${requireWebProcess(plan, "the deploy switch").port}"${hosts} --health-check-path ${shellQuote(healthPath(plan, "the deploy switch"))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${plan.deploy.drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`)} > /dev/null 2>&1 || true`,
     "    fi",
     "  else",
     `    ${kamalProxy(`remove ${app}`)} > /dev/null 2>&1 || true`,
@@ -2902,7 +2905,7 @@ export function switchCopyApp(
     `deploy ${app} --target ${target}${hosts} --health-check-path ${shellQuote(healthPath(plan))} --deploy-timeout ${DEPLOY_TIMEOUT_SECONDS}s --drain-timeout ${drainSeconds}s --target-timeout ${TARGET_TIMEOUT_SECONDS}s`;
   const kamal = [
     'name="$(docker inspect --format \'{{.Name}}\' "$new")"',
-    `if ! ${kamalProxy(deployArgs(`"\${name#/}:${plan.app.port}"`))}; then`,
+    `if ! ${kamalProxy(deployArgs(`"\${name#/}:${requireWebProcess(plan, "the deploy switch").port}"`))}; then`,
     ...failed.map((line) => `  ${line}`),
     '  docker rm -f "$new" > /dev/null',
     "  exit 1",
@@ -3032,7 +3035,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...(isWebCopy
       ? switchCopyApp(plan, server, hosts, [
           'keep_failed app "$new" health',
-          `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan)} on port ${plan.app.port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
+          `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan, "the copy server deploy")} on port ${requireWebProcess(plan, "the copy server deploy").port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
         ])
       : [writeEnvFor(plan, server)]),
     ...copyHealthCheck,

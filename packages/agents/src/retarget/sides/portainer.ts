@@ -32,7 +32,12 @@ import {
   portainerVersionVolume,
   processServices,
 } from "@opscrew/iac-templates";
-import type { DeployPlan, PortainerDeployTarget, Retarget } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  type PortainerDeployTarget,
+  type Retarget,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { confirmDeletion } from "../../destroy/deletion";
 import { applyTeardown, approveTeardown, describeTeardown } from "../../destroy/portainer";
 import type { DestroyPreview } from "../../destroy/types";
@@ -279,19 +284,12 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
   async function healthy(session: MoveBase): Promise<boolean> {
     const plan = sidePlan(session);
     const { client } = await sideDocker(session);
+    const web = requireWebProcess(plan, "the Portainer move");
     // A one-off busybox on the stack's network, as the carrier runs: it works whether the stack's
     // Caddy runs or not.
     const result = await runOneOff(client, {
       image: IMAGES.busybox.ref,
-      cmd: [
-        "wget",
-        "-q",
-        "-O",
-        "/dev/null",
-        "-T",
-        "5",
-        `http://app:${plan.app.port}${plan.app.healthPath}`,
-      ],
+      cmd: ["wget", "-q", "-O", "/dev/null", "-T", "5", `http://app:${web.port}${web.healthPath}`],
       network: `${portainerStackName(plan)}_internal`,
     });
     return result.exitCode === 0;
@@ -408,9 +406,10 @@ export function portainerSide(input: PortainerSideInput): MoveSide {
         ...waitsOf(session.services),
       });
       if (answered === undefined) {
+        const web = requireWebProcess(plan, "the Portainer move");
         throw new OpsCrewError(
           "COMMAND_FAILED",
-          `The app in your Portainer did not answer on http://app:${plan.app.port}${plan.app.healthPath} within 5 minutes. The old side still serves your users.`,
+          `The app in your Portainer did not answer on http://app:${web.port}${web.healthPath} within 5 minutes. The old side still serves your users.`,
           {
             hint: `See why in Portainer (the stack ${portainerStackName(plan)}, the app container's logs), push a fix, then run \`${session.command}\` again.`,
           },
