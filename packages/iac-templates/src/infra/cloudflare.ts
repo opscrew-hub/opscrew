@@ -107,7 +107,7 @@ export const CAA_ISSUERS: Record<EdgeProxy, string[]> = {
  * Portainer target in web mode `caddy`). None for an app on the zone apex (or a zone not yet
  * known), since CAA there would bind every name in the zone (FR-1430).
  */
-function caaIssuers(plan: DeployPlan): string[] {
+export function caaIssuers(plan: DeployPlan): string[] {
   const { dns, target } = plan;
   if (dns.zone === undefined || dns.domain === dns.zone) return [];
   if ("edge" in target) return CAA_ISSUERS[target.edge];
