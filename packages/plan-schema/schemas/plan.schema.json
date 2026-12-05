@@ -1035,6 +1035,9 @@
                 "additionalProperties": false
               }
             },
+            "createOidcProvider": {
+              "type": "boolean"
+            },
             "observability": {
               "default": {
                 "logsRetentionDays": 30,

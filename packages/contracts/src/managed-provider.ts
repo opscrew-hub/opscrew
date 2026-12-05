@@ -161,6 +161,12 @@ export interface ManagedCloudConnector {
     readonly principalArn?: string;
     readonly error?: string;
   }>;
+  /**
+   * Whether the account already has GitHub Actions' OIDC identity provider
+   * (`token.actions.githubusercontent.com`). Read-only. Throws, naming the missing permission,
+   * when the cloud refuses the read: an unreadable answer is never taken as "missing".
+   */
+  githubOidcProviderExists?(): Promise<boolean>;
   readStatus(input: {
     readonly appName: string;
     readonly environment: string;
@@ -299,6 +305,11 @@ export interface ManagedCloudProviderDefinition {
      * Ignored by every other compute.
      */
     readonly webAllowedCidrs?: readonly string[];
+    /**
+     * Create GitHub Actions' OIDC identity provider with the app's infrastructure, for an account
+     * that has none yet. Absent or false: the deploy role uses the account's existing one.
+     */
+    readonly createOidcProvider?: boolean;
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

@@ -160,6 +160,12 @@ export const AwsTargetSchema = z
     })),
     /** Explicit exceptions required whenever any guardrail in `guardrails` is set to `false`. */
     exceptions: z.array(AwsGuardrailExceptionSchema).default(() => []),
+    /**
+     * OpsCrew created the account's GitHub Actions OIDC identity provider with this app (the
+     * account had none), recorded once that apply succeeded. Absent: the deploy role uses the
+     * account's existing provider. `opscrew destroy` keeps the provider in the account.
+     */
+    createOidcProvider: z.boolean().optional(),
     /** Observability layers and retention settings. */
     observability: AwsObservabilitySchema.default(() => ({
       logsRetentionDays: 30,

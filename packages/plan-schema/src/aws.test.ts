@@ -167,3 +167,17 @@ describe("the CPU architecture of an AWS target (#87)", () => {
     expect(targetArch(target("lightsail-containers", {}))).toBe("amd64");
   });
 });
+
+describe("an AWS target records the GitHub OIDC provider OpsCrew created (#87)", () => {
+  it("leaves it out by default, and keeps true or false when recorded", () => {
+    expect(AwsTargetSchema.parse(baseAwsTarget()).createOidcProvider).toBeUndefined();
+    for (const value of [true, false]) {
+      expect(
+        AwsTargetSchema.parse(baseAwsTarget({ createOidcProvider: value })).createOidcProvider,
+      ).toBe(value);
+    }
+    expect(AwsTargetSchema.safeParse(baseAwsTarget({ createOidcProvider: "yes" })).success).toBe(
+      false,
+    );
+  });
+});
