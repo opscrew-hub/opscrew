@@ -2805,6 +2805,16 @@ describe("a new AWS account without GitHub's OIDC provider (#87)", () => {
     expect(applied.provider === "aws" ? applied.createOidcProvider : "?").toBeUndefined();
     // ec2-compose never asks AWS whether the account has one.
     expect(exists).not.toHaveBeenCalled();
+    // The removed block left with the provider, so drift sees the files provision renders now.
+    expect(await readFile(oidcFile, "utf8")).not.toContain("removed {");
+    const drift = await runAwsDrift(deps, {
+      plan: await readArtifact("plan", deps.paths.files.plan),
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: ec2Connector,
+      allowWorkspaceFallback: true,
+    });
+    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
   });
 
   it("drift renders the recorded choice, so it reports no changed file", async () => {
@@ -3074,8 +3084,45 @@ describe("opscrew destroy keeps the account's GitHub OIDC provider OpsCrew creat
     }
   });
 
+  it("destroys an app on the account's own provider with one approval, on a remote backend too", async () => {
+    const { deps, root } = await createTestDeps({ confirmText: "shop-api" });
+    const designed = await runAwsDesign(deps, {
+      optionId: "aws-lean",
+      setFlags: ["compute.service=ecs-fargate"],
+      allowWorkspaceFallback: true,
+    });
+    await writeArtifact("plan", deps.paths.files.plan, designed.plan);
+    await runAwsProvision(deps, {
+      plan: designed.plan,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector({ githubOidcProviderExists: vi.fn(async () => true) }),
+      allowWorkspaceFallback: true,
+      cloudflare: fakeManagedZone().managed,
+    });
+    const oidcFile = path.join(root, designed.plan.infra.dir, "iam-oidc.tf");
+    const before = await readFile(oidcFile, "utf8");
+    // The account's provider, through the `data` lookup; no local state (a remote backend).
+    expect(before).toContain("data.aws_iam_openid_connect_provider.github.arn");
+    const engine = fakeEngine();
+    const request = vi.spyOn(deps.approvals, "request");
+
+    const result = await runAwsDestroy(deps, {
+      plan: designed.plan,
+      engine,
+      allowWorkspaceFallback: true,
+    });
+
+    expect(result.destroyed).toBe(true);
+    expect(engine.plan).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(readFile(oidcFile, "utf8")).resolves.toBe(before);
+  });
+
   it("refuses a forget plan it can't read, or one that doesn't forget the provider", async () => {
     for (const engine of [
+      // No plan JSON at all.
+      forgetting(undefined, [], { planJson: undefined }),
       // Changes, but no resource_changes to check them against.
       forgetting(undefined, [], { planJson: {} }),
       // An entry with no actions at all.

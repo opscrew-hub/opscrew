@@ -696,9 +696,17 @@ async function keepOidcProvider(
       : original.replace(OIDC_PROVIDER_BLOCK, "").replace(OIDC_PROVIDER_DEPENDENCY, "");
   // A file that already forgets it (ec2-compose's) keeps its `removed` block as it is.
   const forgetsAlready = kept?.includes(`from = ${OIDC_PROVIDER_ADDRESS}`) === true;
-  const strayReference = kept
-    ?.replace(`from = ${OIDC_PROVIDER_ADDRESS}`, "")
-    .includes(OIDC_PROVIDER_ADDRESS);
+  // The file neither declares nor forgets it (the account's provider through the `data` lookup),
+  // and the state isn't known to hold it: nothing of this app's to keep.
+  if (!declared && !forgetsAlready && inState !== true) {
+    return { clearRecordAfterDestroy: recorded };
+  }
+  // A reference to the resource left after the rewrite; the `data` lookup's is another address.
+  const strayReference =
+    kept !== undefined &&
+    /(?<!data\.)aws_iam_openid_connect_provider\.github/.test(
+      kept.replace(`from = ${OIDC_PROVIDER_ADDRESS}`, ""),
+    );
   if (
     original === undefined ||
     kept === undefined ||
@@ -797,6 +805,8 @@ function forgetPlanChanges(
 ): { forgets: boolean; others: string[] } | "unreadable" {
   const changes = (summary.planJson as { resource_changes?: unknown } | undefined)
     ?.resource_changes;
+  // No plan JSON at all is never read as "nothing to forget".
+  if (summary.planJson === undefined || summary.planJson === null) return "unreadable";
   if (!Array.isArray(changes)) {
     return summary.changes.length > 0 ? "unreadable" : { forgets: false, others: [] };
   }

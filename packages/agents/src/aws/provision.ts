@@ -541,7 +541,7 @@ export async function runAwsProvision(
     ? (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh
     : "";
   const web = requireWebProcess(plan, "the AWS render");
-  const hclFiles = plugin.renderHcl({
+  const hclInput = {
     appName: plan.app.name,
     environment: deps.paths.environment,
     target,
@@ -564,7 +564,8 @@ export async function runAwsProvision(
         }
       : {}),
     ...(createOidcProvider ? { createOidcProvider: true } : {}),
-  });
+  };
+  const hclFiles = plugin.renderHcl(hclInput);
 
   // ec2-compose deploys as OpsCrew's servers do, over SSH: no AWS deploy workflow (#87).
   const workflowFile = ec2Compose
@@ -783,6 +784,15 @@ export async function runAwsProvision(
   });
   await markManagedPlanApplied(deps, planned, policyResults);
   await recordOidcProvider(deps, plan, target, createOidcProvider);
+  if (ec2Compose && createOidcProvider) {
+    // The provider has left the state: its `removed` block goes too, so drift sees no change.
+    const forgotten = plugin
+      .renderHcl({ ...hclInput, createOidcProvider: false })
+      .find((file) => file.path.endsWith("iam-oidc.tf"));
+    if (forgotten !== undefined) {
+      await writeFile(safeRepoPath(infraDir, forgotten.path), forgotten.content, "utf8");
+    }
+  }
 
   let writtenSecretNames: readonly string[] = [];
   if (secretWrites.length > 0) {
