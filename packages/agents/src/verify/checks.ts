@@ -1027,7 +1027,9 @@ export async function checkOriginBlocked(ctx: VerifyCheckContext): Promise<Check
 }
 
 /** The latest run of the deploy workflow on the deploy branch succeeded. */
-export async function checkDeployRun(ctx: VerifyCheckContext): Promise<{
+export async function checkDeployRun(
+  ctx: Pick<VerifyCheckContext, "plan" | "deployRuns">,
+): Promise<{
   check: CheckResult;
   latestDeployAt?: string;
 }> {
@@ -1113,6 +1115,30 @@ export interface VerifyChecksOutcome {
   latestDeployAt?: string;
   /** This computer couldn't reach the site at all (its request to `/` got no answer). */
   siteUnreachable: boolean;
+}
+
+/**
+ * The site checks skipped when a plan has no web process (FR-6810, research Q4), each with the
+ * same reason: DNS, TLS, redirect, HTTP health, headers, sensitive files and the origin check.
+ */
+export function skippedSiteChecks(): CheckResult[] {
+  const reason = "Skipped: the app has no web process.";
+  return [
+    checkResult("dns-records", "DNS points to the right place", "medium", "skip", reason),
+    checkResult("tls-certificate", "HTTPS certificate is valid", "medium", "skip", reason),
+    checkResult("http-redirect", "HTTP redirects to HTTPS", "medium", "skip", reason),
+    checkResult("health-endpoint", "Health endpoint answers 200", "high", "skip", reason),
+    checkResult("security-headers", "Security headers are set", "medium", "skip", reason),
+    checkResult("env-file-not-served", "/.env is not served", "critical", "skip", reason),
+    checkResult("git-config-not-served", "/.git/config is not served", "critical", "skip", reason),
+    checkResult(
+      "origin-not-direct",
+      "The server is not reachable around Cloudflare",
+      "medium",
+      "skip",
+      reason,
+    ),
+  ];
 }
 
 /**

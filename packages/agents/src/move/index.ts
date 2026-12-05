@@ -1,10 +1,10 @@
 import { OpsCrewError } from "@opscrew/core";
-import { DEPLOY_SECRETS, deploySecretName, edgeProxy } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
+import { DEPLOY_SECRETS, deploySecretName } from "@opscrew/iac-templates";
+import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { setupGitHub } from "../provision/credentials";
 import type { ProvisionServices } from "../provision/types";
-import { isAppHealthy } from "../retarget/server-ops";
+import { isAppReady } from "../retarget/server-ops";
 import { requireGitRepo, serverWords } from "../shared";
 import { switchedEnv } from "./app-env";
 import { resumeDeploys } from "./deploys";
@@ -53,8 +53,7 @@ export async function runMove(
         },
       );
     }
-    const web = requireWebProcess(plan, "the service move health check");
-    if (await isAppHealthy(app.remote, web.port, web.healthPath, edgeProxy(plan), plan.app.name)) {
+    if (await isAppReady(app.remote, plan)) {
       // A window an earlier run was stopped in must not leave the deploys paused.
       const github = await setupGitHub(deps, await requireGitRepo(deps), services);
       await resumeDeploys(deps, github, plan);

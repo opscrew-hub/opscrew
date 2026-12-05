@@ -5,6 +5,7 @@ import {
   EDGE_DIR,
   EDGE_PROXIES,
   type EdgeProxy,
+  edgeProxy,
   IMAGES,
   loginsLoad,
   MOVE_COPIED,
@@ -13,8 +14,9 @@ import {
   processServices,
   shellQuote,
 } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
 import { pollUntil, sshArgs } from "../shared";
+import { readAppProcessState } from "../verify/process";
 
 /**
  * Typed server operations for moving a deployment between servers (feature 005), and a service
@@ -384,6 +386,118 @@ export async function waitAppHealthy(
   throw new OpsCrewError(
     "COMMAND_FAILED",
     `The app on ${remote.host} did not answer on http://${appHost(options.app)}:${port}${healthPath} within ${durationText(timeoutMs)}${last ? ` (last check: ${last})` : ""}.`,
+    {
+      hint: `See why on the server: \`ssh deploy@${remote.host}\`, then \`cd ${options.folder} && docker compose logs --tail 200 app\`.`,
+    },
+  );
+}
+
+/** Stability window for a no-web process check (plan.md design 4.: 30 seconds). */
+const PROCESS_STABLE_MS = 30_000;
+
+export interface WaitAppReadyOptions extends ServerOpOptions {
+  /** The server's proxy, whose image runs the HTTP check for a web app (default `edgeProxy(plan)`). */
+  edge?: EdgeProxy;
+  /** Default 5 minutes. */
+  timeoutMs?: number;
+  /** Pause between checks; default 5 seconds. */
+  intervalMs?: number;
+  /** How long a no-web container must stay running without restarting; default 30 seconds. */
+  stableMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  /** Monotonic milliseconds. */
+  now?: () => number;
+}
+
+/**
+ * True when the app is ready right now: answers its HTTP health route for a web app
+ * ({@link isAppHealthy}), or its container is running, not restarting and (for `command`)
+ * `healthy` via `docker inspect` for a plan without a web process (FR-6812).
+ */
+export async function isAppReady(remote: RemoteExec, plan: DeployPlan): Promise<boolean> {
+  const web = webProcessOf(plan);
+  if (web !== undefined) {
+    return isAppHealthy(remote, web.port, web.healthPath, edgeProxy(plan), plan.app.name);
+  }
+  const read = await readAppProcessState(remote, plan.app.name, MINUTE);
+  if (!read.ok) return false;
+  const { status, restarting, health } = read.state;
+  if (status !== "running" || restarting) return false;
+  return plan.app.healthCheck?.kind !== "command" || health === "healthy";
+}
+
+/**
+ * Waits until the app is ready (FR-6812, design 7.): calls {@link waitAppHealthy} for a web app,
+ * and without one polls the same `docker inspect` as verify until the container stays running
+ * without restarting (and `healthy` for `app.healthCheck.kind === "command"`) for 30 seconds.
+ */
+export async function waitAppReady(
+  remote: RemoteExec,
+  plan: DeployPlan,
+  options: WaitAppReadyOptions,
+): Promise<void> {
+  const web = webProcessOf(plan);
+  if (web !== undefined) {
+    return waitAppHealthy(remote, web.port, web.healthPath, {
+      ...options,
+      app: options.app ?? plan.app.name,
+      edge: options.edge ?? edgeProxy(plan),
+    });
+  }
+  const app = options.app ?? plan.app.name;
+  const timeoutMs = options.timeoutMs ?? 5 * MINUTE;
+  const stableMs = options.stableMs ?? PROCESS_STABLE_MS;
+  const now = options.now ?? Date.now;
+  const isCommand = plan.app.healthCheck?.kind === "command";
+  let detail = "";
+  let baseline: { restartCount: number; since: number } | undefined;
+
+  const ready = await pollUntil(
+    async () => {
+      const read = await readAppProcessState(remote, app, MINUTE);
+      if (!read.ok) {
+        baseline = undefined;
+        detail = read.reason;
+        return undefined;
+      }
+      const { status, restarting, restartCount, health } = read.state;
+      if (restarting || status === "restarting") {
+        baseline = undefined;
+        detail = `container is restarting (${restartCount} restart${restartCount === 1 ? "" : "s"})`;
+        return undefined;
+      }
+      if (status !== "running") {
+        baseline = undefined;
+        detail = `container is ${status}`;
+        return undefined;
+      }
+      if (isCommand && health !== "healthy") {
+        baseline = undefined;
+        detail = `health check reported ${health ?? "no health status"}`;
+        return undefined;
+      }
+      const current = now();
+      if (baseline === undefined) {
+        baseline = { restartCount, since: current };
+        detail = "waiting for container to stay running without restarting";
+      } else if (restartCount !== baseline.restartCount) {
+        baseline = { restartCount, since: current };
+        detail = `container restarted (${restartCount} restart${restartCount === 1 ? "" : "s"})`;
+      }
+      return current - baseline.since >= stableMs ? true : undefined;
+    },
+    {
+      timeoutMs,
+      intervalMs: options.intervalMs ?? 5000,
+      ...(options.sleep ? { sleep: options.sleep } : {}),
+      now,
+    },
+  );
+  if (ready) return;
+  const last = excerpt(detail, options.redact);
+  throw new OpsCrewError(
+    "COMMAND_FAILED",
+    `The app on ${remote.host} did not pass its process check within ${durationText(timeoutMs)}${last ? ` (last check: ${last})` : ""}.`,
     {
       hint: `See why on the server: \`ssh deploy@${remote.host}\`, then \`cd ${options.folder} && docker compose logs --tail 200 app\`.`,
     },

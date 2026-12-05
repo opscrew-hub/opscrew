@@ -1924,4 +1924,27 @@ describe.skipIf(!findExecutable("git"))("runRetarget: the app's origin TLS", () 
     expect(everythingPrinted(h)).not.toContain(origin.key);
     expect(everythingPrinted(h)).not.toContain(client.key);
   });
+
+  it("refuses a plan without a web process before any change with research L3's message (FR-6812)", async () => {
+    const h = await moveHarness();
+    const base = await readArtifact("plan", h.paths.files.plan);
+    const { port: _port, healthPath: _healthPath, ...appRest } = base.app;
+    const noWeb = DeployPlanSchema.parse({
+      ...base,
+      app: { ...appRest, healthCheck: { kind: "process" } },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      dns: { provider: "none", proxied: false, www: false },
+      security: { ...base.security, httpAllowedFrom: "any" },
+    });
+    await writeArtifact("plan", h.paths.files.plan, noWeb);
+    const before = await readFile(h.paths.files.plan, "utf8");
+
+    const error = await caught(run(h));
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toBe(
+      "opscrew retarget can't move an app without a web process yet: its switch and its window check the app's domain. Keep the app on its server, and say in an issue that you need the move.",
+    );
+    expect(await readFile(h.paths.files.plan, "utf8")).toBe(before);
+    expect(h.events).toEqual([]);
+  });
 });

@@ -31,14 +31,14 @@ import {
   postgresPooler,
   type ReplicaRecord,
   readArtifact,
-  requireWebProcess,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { failureReason } from "../destroy/deletion";
 import { failureDetail, reloadAgent, writeMask } from "../move/app-env";
 import { type MoveShell, moveShell } from "../move/shells";
 import { setupGitHub } from "../provision/credentials";
-import { serverOps, waitAppHealthy } from "../retarget/server-ops";
+import { serverOps, waitAppReady } from "../retarget/server-ops";
 import { sizeText } from "../retarget/texts";
 import {
   copyServerAppEnv,
@@ -399,8 +399,9 @@ export async function promoteReplica(
     ...(appServerDown ? { appServer: "unreachable" } : {}),
   };
   const hash = sha256Hex(canonicalJson(binding));
-  const web = requireWebProcess(plan, "the database promotion");
-  const health = `http://app:${web.port}${web.healthPath}`;
+  const web = webProcessOf(plan);
+  const health =
+    web === undefined ? "its process check" : `http://app:${web.port}${web.healthPath}`;
   const lines = [
     `${db} switches to its standby on ${newWords}, which becomes the primary; ${db} on ${oldWords} is stopped for good.`,
     ...(promoted
@@ -437,7 +438,9 @@ export async function promoteReplica(
     ]),
     appServerDown
       ? `The app's server, where ${db}'s old primary ran, can't be reached, so OpsCrew neither points the app there at ${db} on ${newWords} nor checks its health. The app has no server until you move it with \`${RETARGET_COMMAND}\` (${RETARGET_GUIDE}).`
-      : `On the app's server: a health check of ${health}.`,
+      : web === undefined
+        ? `On the app's server: ${health}.`
+        : `On the app's server: a health check of ${health}.`,
     `Then opscrew/plan.yaml is rewritten: ${db}'s server is ${to}, its replica.server ${from}, deployment.replicas.${db} records ${from} as the old primary, stopped (fencedAt), and deployment.placement.${db} is ${to}.`,
     `Run \`npx opscrew provision\` afterwards: it publishes the files and resumes the deploys. \`${REBUILD_COMMAND}\` then makes ${oldWords} the standby again.`,
     `If a step fails, OpsCrew stops, says what it did, and \`${again}\` goes on from there; opscrew/plan.yaml changes only at the end.`,
@@ -567,9 +570,12 @@ export async function promoteReplica(
       done.push(`the app on ${serverWords(server)} pointed at ${db} on ${newWords}`);
     }
     if (!appServerDown) {
-      deps.reporter.step("Checking that the app answers (up to 5 minutes)");
-      const web = requireWebProcess(plan, "the database promotion");
-      await waitAppHealthy((await shell(APP_SERVER)).remote, web.port, web.healthPath, {
+      deps.reporter.step(
+        web === undefined
+          ? "Checking that the app passes its process check (up to 5 minutes)"
+          : "Checking that the app answers (up to 5 minutes)",
+      );
+      await waitAppReady((await shell(APP_SERVER)).remote, plan, {
         ...serverOps(plan, deps.redactor),
         edge: edgeProxy(plan),
         sleep,

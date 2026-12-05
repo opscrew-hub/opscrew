@@ -1342,13 +1342,16 @@ export function registerDeployTools(
           ...(route === undefined || route === "" ? {} : { url: route }),
         });
         // Portainer's address is never shown, not even inside the route the user gave.
-        const checked = phase.redactor.redact(result.url);
+        const checked = result.url === undefined ? undefined : phase.redactor.redact(result.url);
+        const subject = checked ?? result.plan.app.name;
         const checks = phase.redactor.redactDeep(result.checks);
         const summary = summarizeChecks(checks);
         const text = [
           result.passed
-            ? `${checked} is live and healthy (${summary}).`
-            : `Verification of ${checked} found problems (${summary}). Fix them and call opscrew_verify again.`,
+            ? checked === undefined
+              ? `${subject} is running (${summary}).`
+              : `${checked} is live and healthy (${summary}).`
+            : `Verification of ${subject} found problems (${summary}). Fix them and call opscrew_verify again.`,
           ...checkLines(checks),
           // A preview environment has no runbook.
           ...(result.runbookPath === undefined ? [] : ["", `Runbook: ${result.runbookPath}`]),
@@ -1357,7 +1360,7 @@ export function registerDeployTools(
           text,
           data: {
             passed: result.passed,
-            url: checked,
+            ...(checked === undefined ? {} : { url: checked }),
             summary,
             checks,
             runbookPath: result.runbookPath,

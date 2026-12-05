@@ -34,13 +34,17 @@ import {
 } from "../shared";
 import { connectAndInspectOwnServer, readOwnServerRecord } from "../shared/own-server";
 import { appServers, extraServers } from "../shared/servers";
+import { readAppProcessState } from "../verify/process";
 import { type AgentState, agentState, agentStatusLines } from "./agent";
+import { deployShell } from "./certificates";
 import { type CheckState, checkStateReport } from "./check-state";
 import {
   type AppContainer,
   type ComponentStatus,
+  type ContainerHealth,
   componentStatus,
   componentStatusLines,
+  containerService,
   plannedComponents,
   readAppContainers,
   type ServiceContainer,
@@ -129,6 +133,7 @@ export async function readServerContainers(
   if (isServerlessProvider(plan.target.provider)) {
     throw serverlessNotSupported("Reading the app's containers", plan.target.provider);
   }
+  const includeHealth = plan.app.healthCheck?.kind === "command";
   if (plan.target.provider === "own") {
     const facts =
       options.inspected ??
@@ -139,13 +144,34 @@ export async function readServerContainers(
           detail: "the app's components",
         })
       ).facts;
-    return facts.containers
+    const mapped: AppContainer[] = facts.containers
       .filter((container) => container.project === app)
       .map(({ name, running, networks }) => ({
         name,
         running,
         ...(networks !== undefined ? { networks } : {}),
       }));
+    if (includeHealth && mapped.some((c) => c.running && containerService(app, c.name) === "app")) {
+      const shell = await deployShell(deps, plan, services).catch(() => undefined);
+      if (shell !== undefined) {
+        const read = await readAppProcessState(shell, app);
+        await deps.audit.append({
+          kind: "remote-exec",
+          actor: "opscrew",
+          action: "check the app's container health (read-only)",
+          target: "own server",
+          decision: "allow",
+        });
+        const h = read.ok ? read.state.health : undefined;
+        if (h === "healthy" || h === "unhealthy" || h === "starting") {
+          const health: ContainerHealth = h;
+          return mapped.map((c) =>
+            c.running && containerService(app, c.name) === "app" ? { ...c, health } : c,
+          );
+        }
+      }
+    }
+    return mapped;
   }
   const address = await serverAddress(deps, plan);
   if (address === undefined) {
@@ -159,7 +185,7 @@ export async function readServerContainers(
   }
   const remote = await appServerShell(deps, plan, { host: address.ipv4, port: 22 }, services);
   deps.reporter.step("Reading the app's containers on the server (read-only)");
-  const containers = await readAppContainers(remote, app);
+  const containers = await readAppContainers(remote, app, { includeHealth });
   await deps.audit.append({
     kind: "remote-exec",
     actor: "opscrew",

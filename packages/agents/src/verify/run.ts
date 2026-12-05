@@ -15,6 +15,7 @@ import {
   environmentsOf,
   isServerlessProvider,
   readArtifact,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { defaultTcpConnect, type TcpConnect } from "@opscrew/secops";
 import { runAwsVerify } from "../aws";
@@ -32,6 +33,7 @@ import { committedTfvars, ownRenderFromTfvars } from "../provision/render";
 import { withPlacement } from "../provision/servers";
 import { readCloudflareRecord } from "../provision/shared-cloudflare";
 import {
+  appServerShell,
   checkResult,
   committableUrl,
   editCheckText,
@@ -55,10 +57,12 @@ import {
 } from "../status/certificates";
 import {
   type CloudflareRanges,
+  checkDeployRun,
   type DeployRunInfo,
   reportChecks,
   runVerifyChecks,
   siteUrl,
+  skippedSiteChecks,
   UNKNOWN_ADDRESS_REMEDIATION,
 } from "./checks";
 import { homeChecks } from "./home";
@@ -79,6 +83,7 @@ import {
   withoutRoute,
 } from "./portainer";
 import { verifyPreviews } from "./previews";
+import { appProcessCheck } from "./process";
 import { verifySite } from "./serverless";
 import { serverChecks } from "./servers";
 import { checkWorkflowMatches } from "./workflow";
@@ -134,8 +139,8 @@ export interface VerifyResult {
   checks: CheckResult[];
   /** True when no check failed (warnings and skips are allowed). */
   passed: boolean;
-  /** The site address that was checked. */
-  url: string;
+  /** The site address that was checked; omitted for an app without a web process. */
+  url?: string;
   /** Repo-relative path of the runbook that was written; none for a preview environment. */
   runbookPath?: string;
   /** The plan after verification (with `deployment.url`/`firstDeployAt` when passed). */
@@ -268,108 +273,153 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   const server = tunnelMode(plan) || portainer ? undefined : await serverAddress(deps, plan);
   // A server the user owns: terminal lines say "your server", never its addresses or login host.
   const hidden = plan.target.provider === "own" ? await ownServerNames(deps, plan, server) : [];
-  const url = portainer ? portainerVerifyUrl(plan, options.url, flag) : siteUrl(plan, server);
-  // The user's own route (`--url`): registered before any check, so no output or result shows
-  // it; messages call it "your route".
-  const route =
-    portainer && options.url !== undefined && url !== undefined
-      ? hideRoute(deps.redactor, url, plan.dns.domain)
-      : [];
+  const hasWeb = webProcessOf(plan) !== undefined;
+  const fetch = options.fetch ?? deps.fetch;
+  let github: Awaited<ReturnType<typeof githubContext>>;
+  const deployRuns = async () => {
+    if (!github.client || !github.repo) return undefined;
+    const { owner, repo } = github.repo;
+    // `workflowBranch`, reading the default branch only for a promoted plan, which runs there.
+    const branch = followsBranch(plan)
+      ? plan.cicd.branch
+      : (await github.client.getRepo(owner, repo)).defaultBranch;
+    const runs = await github.client.listWorkflowRuns(owner, repo, {
+      workflowFile: plan.cicd.workflowPath,
+      branch,
+      perPage: 1,
+    });
+    return {
+      branch,
+      runs: runs.map(
+        (run): DeployRunInfo => ({
+          status: run.status,
+          conclusion: run.conclusion,
+          htmlUrl: run.htmlUrl,
+          createdAt: run.createdAt,
+        }),
+      ),
+    };
+  };
+
+  let url: string | undefined;
+  let route: string[] = [];
+  let checked: CheckResult[];
+  let latestDeployAt: string | undefined;
+
+  if (!hasWeb) {
+    const shell = await processShell(deps, plan, server, options);
+    if (server === undefined && shell === undefined) {
+      throw hasDeployment(plan)
+        ? new OpsCrewError(
+            "PHASE_PRECONDITION",
+            "OpsCrew does not know the server's address on this computer, so it cannot check the app's process.",
+            { hint: UNKNOWN_ADDRESS_REMEDIATION },
+          )
+        : new OpsCrewError(
+            "PHASE_PRECONDITION",
+            "OpsCrew does not know the server's address on this computer yet, so there is nothing to verify.",
+            {
+              hint: `Run \`opscrew provision${flag}\` first (on this computer, it records the address), merge its pull request, then run \`opscrew verify${flag}\`.`,
+            },
+          );
+    }
+    github = await githubContext(deps, fetch);
+    const processCheck = await appProcessCheck(shell, plan, { flag });
+    if (shell !== undefined) {
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: "check the app's container (read-only)",
+        target: plan.target.provider === "own" ? "own server" : "server",
+        decision: "allow",
+      });
+    }
+    const deploy = await checkDeployRun({ plan, deployRuns });
+    checked = [...skippedSiteChecks(), processCheck, deploy.check];
+    latestDeployAt = deploy.latestDeployAt;
+  } else {
+    const checkedUrl = portainer
+      ? portainerVerifyUrl(plan, options.url, flag)
+      : siteUrl(plan, server);
+    // The user's own route (`--url`): registered before any check, so no output or result shows
+    // it; messages call it "your route".
+    route =
+      portainer && options.url !== undefined && checkedUrl !== undefined
+        ? hideRoute(deps.redactor, checkedUrl, plan.dns.domain)
+        : [];
+    if (checkedUrl === undefined) {
+      // Deployed, but not from here (a fresh clone): provisioning here would create a second server.
+      throw hasDeployment(plan)
+        ? new OpsCrewError(
+            "PHASE_PRECONDITION",
+            "OpsCrew does not know the server's address on this computer, and without a domain there is nothing else to verify.",
+            { hint: UNKNOWN_ADDRESS_REMEDIATION },
+          )
+        : new OpsCrewError(
+            "PHASE_PRECONDITION",
+            "OpsCrew does not know the server's address on this computer yet, so there is nothing to verify.",
+            {
+              hint: `Run \`opscrew provision${flag}\` first (on this computer, it records the address), merge its pull request, then run \`opscrew verify${flag}\`.`,
+            },
+          );
+    }
+    url = checkedUrl;
+    github = await githubContext(deps, fetch);
+
+    const outcome = await runVerifyChecks({
+      plan,
+      flag,
+      ...(server !== undefined ? { server } : {}),
+      resolver: options.resolver ?? defaultDnsResolver,
+      fetch,
+      tlsConnect: options.tlsConnect ?? defaultTlsConnect,
+      tcpConnect: options.tcpConnect ?? defaultTcpConnect,
+      ...(options.ipv6Route !== undefined ? { ipv6Route: options.ipv6Route } : {}),
+      now: deps.clock.now(),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(portainer ? { url } : {}),
+      // The user's Portainer: a host this computer cannot find yet is looked up publicly (read-only
+      // DNS over HTTPS), and the checks reach the site through that answer. Its addresses are
+      // registered with the redactor, so no output or result names them.
+      ...(portainer
+        ? {
+            publicDns: async (host: string) => {
+              const answer = await lookupPublicAddresses(fetch, host);
+              if (answer.state === "found") {
+                for (const address of [...(answer.ipv4 ?? []), ...(answer.ipv6 ?? [])]) {
+                  deps.redactor.addName(address, "public-address");
+                }
+              }
+              return answer;
+            },
+            fetchWithLookup: options.fetchWithLookup ?? nodeFetchWithLookup,
+            ...(options.lookup !== undefined ? { lookup: options.lookup } : {}),
+          }
+        : {}),
+      ...(await cloudflareRanges(deps, plan, fetch, options)),
+      renewalFailure: async () =>
+        readRenewalFailure(
+          deps,
+          plan,
+          await deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
+        ),
+      deployRuns,
+    });
+    latestDeployAt = outcome.latestDeployAt;
+    // A server at home: the outside check, and over SSH the updater and the power (plan 13.).
+    checked = homeMode(plan)
+      ? await homeChecks(deps, plan, {
+          checks: outcome.checks,
+          siteUnreachable: outcome.siteUnreachable,
+          resolver: options.resolver ?? defaultDnsResolver,
+          github,
+          services: options.own,
+          flag,
+        })
+      : outcome.checks;
+  }
   const say = (text: string) =>
     deps.redactor.redact(withoutRoute(replaceNames(text, hidden, "your server"), route));
-  if (url === undefined) {
-    // Deployed, but not from here (a fresh clone): provisioning here would create a second server.
-    throw hasDeployment(plan)
-      ? new OpsCrewError(
-          "PHASE_PRECONDITION",
-          "OpsCrew does not know the server's address on this computer, and without a domain there is nothing else to verify.",
-          { hint: UNKNOWN_ADDRESS_REMEDIATION },
-        )
-      : new OpsCrewError(
-          "PHASE_PRECONDITION",
-          "OpsCrew does not know the server's address on this computer yet, so there is nothing to verify.",
-          {
-            hint: `Run \`opscrew provision${flag}\` first (on this computer, it records the address), merge its pull request, then run \`opscrew verify${flag}\`.`,
-          },
-        );
-  }
-  const fetch = options.fetch ?? deps.fetch;
-  const github = await githubContext(deps, fetch);
-
-  const outcome = await runVerifyChecks({
-    plan,
-    flag,
-    ...(server !== undefined ? { server } : {}),
-    resolver: options.resolver ?? defaultDnsResolver,
-    fetch,
-    tlsConnect: options.tlsConnect ?? defaultTlsConnect,
-    tcpConnect: options.tcpConnect ?? defaultTcpConnect,
-    ...(options.ipv6Route !== undefined ? { ipv6Route: options.ipv6Route } : {}),
-    now: deps.clock.now(),
-    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    ...(portainer && url !== undefined ? { url } : {}),
-    // The user's Portainer: a host this computer cannot find yet is looked up publicly (read-only
-    // DNS over HTTPS), and the checks reach the site through that answer. Its addresses are
-    // registered with the redactor, so no output or result names them.
-    ...(portainer
-      ? {
-          publicDns: async (host: string) => {
-            const answer = await lookupPublicAddresses(fetch, host);
-            if (answer.state === "found") {
-              for (const address of [...(answer.ipv4 ?? []), ...(answer.ipv6 ?? [])]) {
-                deps.redactor.addName(address, "public-address");
-              }
-            }
-            return answer;
-          },
-          fetchWithLookup: options.fetchWithLookup ?? nodeFetchWithLookup,
-          ...(options.lookup !== undefined ? { lookup: options.lookup } : {}),
-        }
-      : {}),
-    ...(await cloudflareRanges(deps, plan, fetch, options)),
-    renewalFailure: async () =>
-      readRenewalFailure(
-        deps,
-        plan,
-        await deployShell(deps, plan, options.remote ? { remote: options.remote } : {}),
-      ),
-    deployRuns: async () => {
-      if (!github.client || !github.repo) return undefined;
-      const { owner, repo } = github.repo;
-      // `workflowBranch`, reading the default branch only for a promoted plan, which runs there.
-      const branch = followsBranch(plan)
-        ? plan.cicd.branch
-        : (await github.client.getRepo(owner, repo)).defaultBranch;
-      const runs = await github.client.listWorkflowRuns(owner, repo, {
-        workflowFile: plan.cicd.workflowPath,
-        branch,
-        perPage: 1,
-      });
-      return {
-        branch,
-        runs: runs.map(
-          (run): DeployRunInfo => ({
-            status: run.status,
-            conclusion: run.conclusion,
-            htmlUrl: run.htmlUrl,
-            createdAt: run.createdAt,
-          }),
-        ),
-      };
-    },
-  });
-  const { latestDeployAt } = outcome;
-  // A server at home: the outside check, and over SSH the updater and the power (plan 13.).
-  const checked = homeMode(plan)
-    ? await homeChecks(deps, plan, {
-        checks: outcome.checks,
-        siteUnreachable: outcome.siteUnreachable,
-        resolver: options.resolver ?? defaultDnsResolver,
-        github,
-        services: options.own,
-        flag,
-      })
-    : outcome.checks;
 
   // The app's Cloudflare record: its certificates, or how to fix it when it is damaged.
   try {
@@ -425,13 +475,18 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   let current = plan;
   if (passed) {
     // Only a domain URL is committed; without a domain the URL is the server's IP address (or, in
-    // the user's Portainer, their own route, which is never committed).
+    // the user's Portainer, their own route, which is never committed). An app without a web
+    // process commits no URL (FR-6810).
     const { url: _url, ...deployment } = plan.deployment;
-    const committed = portainer
-      ? plan.dns.domain !== undefined
-        ? `https://${plan.dns.domain}`
-        : undefined
-      : committableUrl(url);
+    const committed = !hasWeb
+      ? undefined
+      : portainer
+        ? plan.dns.domain !== undefined
+          ? `https://${plan.dns.domain}`
+          : undefined
+        : url === undefined
+          ? undefined
+          : committableUrl(url);
     const firstDeployAt = deployment.firstDeployAt ?? latestDeployAt;
     current = {
       ...plan,
@@ -488,7 +543,13 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
 
   const summary = summarizeChecks(checks);
   if (passed) {
-    reporter.success(say(`${url} is live and healthy (${summary}). Runbook: ${runbookPath}`));
+    reporter.success(
+      say(
+        hasWeb
+          ? `${url} is live and healthy (${summary}). Runbook: ${runbookPath}`
+          : `${plan.app.name} is running (${summary}). Runbook: ${runbookPath}`,
+      ),
+    );
   } else {
     reporter.error(
       say(
@@ -498,7 +559,31 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     reporter.info(say(`Runbook: ${runbookPath}`));
   }
   await deps.state.markPhase("verify", passed ? "ok" : "failed", say(summary));
-  return { checks, passed, url, runbookPath, plan: current };
+  return {
+    checks,
+    passed,
+    ...(url !== undefined ? { url } : {}),
+    runbookPath,
+    plan: current,
+  };
+}
+
+/**
+ * Deploy user's shell for `appProcessCheck`: prefers `deployShell`, and when a caller injects
+ * `options.remote` alongside a recorded server address, connects through `appServerShell`.
+ */
+async function processShell(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  server: ServerAddress | undefined,
+  options: RunVerifyOptions,
+): Promise<RemoteExec | undefined> {
+  const shell = await deployShell(deps, plan, options.remote ? { remote: options.remote } : {});
+  if (shell !== undefined) return shell;
+  if (options.remote !== undefined && server !== undefined) {
+    return appServerShell(deps, plan, { host: server.ipv4, port: 22 }, { remote: options.remote });
+  }
+  return undefined;
 }
 
 /** Appends the running-workflow integrity check (FR-6105) to early-return verify results. */

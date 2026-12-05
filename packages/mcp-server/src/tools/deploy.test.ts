@@ -613,6 +613,51 @@ describe.skipIf(!findExecutable("git"))(
       const named = await h.call("opscrew_verify", { environment: "prod" });
       expect(textOf(named)).toContain("re-run `opscrew provision --env prod` to regenerate it");
     });
+
+    it("opscrew_verify formats a no-web app by app name and omits url", async () => {
+      const base = testPlan({ deployed: true });
+      const { port: _port, healthPath: _healthPath, ...appRest } = base.app;
+      const plan = DeployPlanSchema.parse({
+        ...base,
+        app: { ...appRest, name: "bot", healthCheck: { kind: "process" } },
+        deploy: { ...base.deploy, strategy: "recreate" },
+        dns: { provider: "none", proxied: false, www: false },
+        security: { ...base.security, httpAllowedFrom: "any" },
+      });
+      const passing = await connect({
+        plan,
+        tools: {
+          verify: {
+            remote: (host) => ({
+              host,
+              run: async () => ({ exitCode: 0, stdout: "running false 0 \n", stderr: "" }),
+            }),
+          },
+        },
+      });
+      const ok = await passing.call("opscrew_verify");
+      expect(ok.isError, textOf(ok)).toBeFalsy();
+      expect(textOf(ok)).toContain("bot is running (");
+      expect(textOf(ok)).not.toContain(" is live and healthy");
+      expect(dataOf(ok).passed).toBe(true);
+      expect(dataOf(ok).url).toBeUndefined();
+
+      const failing = await connect({
+        plan,
+        tools: {
+          verify: {
+            remote: (host) => ({
+              host,
+              run: async () => ({ exitCode: 0, stdout: "exited false 1 \n", stderr: "" }),
+            }),
+          },
+        },
+      });
+      const bad = await failing.call("opscrew_verify");
+      expect(textOf(bad)).toContain("Verification of bot found problems (");
+      expect(dataOf(bad).passed).toBe(false);
+      expect(dataOf(bad).url).toBeUndefined();
+    });
   },
   120_000,
 );

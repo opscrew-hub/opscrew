@@ -12,6 +12,7 @@ import {
   poolerName,
   postgresPooler,
   replicasOn,
+  webProcessOf,
 } from "@opscrew/plan-schema";
 import { hasExtraServers } from "../shared/servers";
 import { AGENT_SERVICES } from "./agent";
@@ -31,7 +32,10 @@ export interface PlannedComponent {
  */
 export function plannedComponents(plan: DeployPlan): PlannedComponent[] {
   return [
-    { service: "app", what: "the web process" },
+    {
+      service: "app",
+      what: webProcessOf(plan) === undefined ? "the app's process" : "the web process",
+    },
     ...plan.processes.workers
       .filter((worker) => worker.enabled)
       .map((worker) => ({ service: worker.name, what: "the worker" })),
@@ -101,12 +105,17 @@ export function onServer(plan: Pick<DeployPlan, "servers">, server: string): str
   return hasExtraServers(plan) ? ` on server ${server}` : "";
 }
 
+/** Docker's container health status, when a container has a health check. */
+export type ContainerHealth = "healthy" | "unhealthy" | "starting";
+
 /** One container of the app's Compose project: its name, whether it runs, and its Docker networks. */
 export interface AppContainer {
   name: string;
   running: boolean;
   /** Docker networks the container is attached to, when read from `docker ps`. */
   networks?: readonly string[];
+  /** Docker health status (`healthy`, `unhealthy`, `starting`), when read from `docker ps`. */
+  health?: ContainerHealth;
 }
 
 /**
@@ -130,6 +139,8 @@ export function oneShotServices(plan: DeployPlan): Set<string> {
 export interface ComponentState extends PlannedComponent {
   containers: number;
   running: number;
+  /** Docker health status shown for `app` when `app.healthCheck.kind === "command"` (FR-6811). */
+  health?: ContainerHealth;
 }
 
 /**
@@ -158,6 +169,8 @@ export interface ServiceContainer {
   running: boolean;
   /** Docker networks the container is attached to, when read from `docker ps`. */
   networks?: readonly string[];
+  /** Docker health status (`healthy`, `unhealthy`, `starting`), when read from `docker ps`. */
+  health?: ContainerHealth;
 }
 
 /** The app's containers `containers` by their Compose service, one-off containers left out. */
@@ -165,11 +178,18 @@ export function serviceContainers(
   app: string,
   containers: readonly AppContainer[],
 ): ServiceContainer[] {
-  return containers.flatMap(({ name, running, networks }) => {
+  return containers.flatMap(({ name, running, networks, health }) => {
     const service = containerService(app, name);
     return service === undefined
       ? []
-      : [{ service, running, ...(networks !== undefined ? { networks } : {}) }];
+      : [
+          {
+            service,
+            running,
+            ...(networks !== undefined ? { networks } : {}),
+            ...(health !== undefined ? { health } : {}),
+          },
+        ];
   });
 }
 
@@ -179,13 +199,19 @@ export function componentStatus(
   containers: readonly ServiceContainer[],
   server = APP_SERVER,
 ): ComponentStatus {
-  const counts = new Map<string, { containers: number; running: number }>();
+  const counts = new Map<
+    string,
+    { containers: number; running: number; health?: ContainerHealth }
+  >();
   const onEdge = new Set<string>();
   let hasNetworkFacts = false;
-  for (const { service, running, networks } of containers) {
+  for (const { service, running, networks, health } of containers) {
     const count = counts.get(service) ?? { containers: 0, running: 0 };
     count.containers += 1;
-    if (running) count.running += 1;
+    if (running) {
+      count.running += 1;
+      if (health !== undefined) count.health = health;
+    }
     counts.set(service, count);
     if (networks !== undefined && networks.length > 0) {
       hasNetworkFacts = true;
@@ -194,13 +220,24 @@ export function componentStatus(
       }
     }
   }
-  const components = componentsOn(plan, server).map((component) => ({
-    ...component,
-    ...(counts.get(component.service) ?? { containers: 0, running: 0 }),
-  }));
+  const showAppHealth = plan.app.healthCheck?.kind === "command";
+  const components = componentsOn(plan, server).map((component) => {
+    const found = counts.get(component.service) ?? { containers: 0, running: 0 };
+    const includeHealth =
+      found.running > 0 &&
+      found.health !== undefined &&
+      (component.service === "app" ? showAppHealth : false);
+    return {
+      ...component,
+      containers: found.containers,
+      running: found.running,
+      ...(includeHealth ? { health: found.health } : {}),
+    };
+  });
   const planned = new Set(components.map((component) => component.service));
   const oneShot = oneShotServices(plan);
   const expectsAppProxy =
+    webProcessOf(plan) !== undefined &&
     (server === APP_SERVER || (plan.app.servers?.includes(server) ?? false)) &&
     plan.target.provider !== "portainer";
   // OpsCrew's agent and its proxy are no component of the plan, and no stray service either.
@@ -236,7 +273,12 @@ function stateText(state: ComponentState): string {
   if (state.running < state.containers) {
     return `${state.running} of ${state.containers} copies running`;
   }
-  return state.containers === 1 ? "running" : `running (${state.containers} copies)`;
+  if (state.containers === 1) {
+    return state.health !== undefined ? `running (${state.health})` : "running";
+  }
+  return state.health !== undefined
+    ? `running (${state.containers} copies, ${state.health})`
+    : `running (${state.containers} copies)`;
 }
 
 /**
@@ -290,14 +332,26 @@ export function componentStatusLines(
 /** A container name as Docker allows it. */
 export const CONTAINER_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
+/** Docker's health status inside `docker ps`'s `{{.Status}}` (e.g. `Up 5 minutes (healthy)`). */
+const DOCKER_STATUS_HEALTH = /\((?:health:\s*)?(healthy|unhealthy|starting)\)/;
+
 /**
  * The app's containers on a server, read over `remote` with `docker ps` (read-only): every
- * container of the app's Compose project `app`, running or not, except one-off ones.
+ * container of the app's Compose project `app`, running or not, except one-off ones. With
+ * `includeHealth`, also reads `{{.Status}}` so Docker's health status is extracted (FR-6811).
  * @throws OpsCrewError `COMMAND_FAILED` when the command fails.
  */
-export async function readAppContainers(remote: RemoteExec, app: string): Promise<AppContainer[]> {
+export async function readAppContainers(
+  remote: RemoteExec,
+  app: string,
+  options: { includeHealth?: boolean } = {},
+): Promise<AppContainer[]> {
+  const format =
+    options.includeHealth === true
+      ? "{{.Names}}|{{.State}}|{{.Networks}}|{{.Status}}"
+      : "{{.Names}}|{{.State}}|{{.Networks}}";
   const result = await remote.run(
-    `docker ps -a --filter label=com.docker.compose.project=${app} --filter label=com.docker.compose.oneoff=False --format '{{.Names}}|{{.State}}|{{.Networks}}'`,
+    `docker ps -a --filter label=com.docker.compose.project=${app} --filter label=com.docker.compose.oneoff=False --format '${format}'`,
     { timeoutMs: 30_000 },
   );
   if (result.exitCode !== 0) {
@@ -310,7 +364,7 @@ export async function readAppContainers(remote: RemoteExec, app: string): Promis
     );
   }
   return result.stdout.split(/\r?\n/).flatMap((line) => {
-    const [name, state, networksRaw] = line.trim().split("|");
+    const [name, state, networksRaw, statusRaw] = line.trim().split("|");
     if (name === undefined || !CONTAINER_NAME.test(name)) return [];
     const networks =
       networksRaw === undefined
@@ -319,8 +373,17 @@ export async function readAppContainers(remote: RemoteExec, app: string): Promis
             .split(",")
             .map((network) => network.trim())
             .filter((network) => network !== "");
+    const health =
+      statusRaw === undefined
+        ? undefined
+        : (DOCKER_STATUS_HEALTH.exec(statusRaw)?.[1] as ContainerHealth | undefined);
     return [
-      { name, running: state === "running", ...(networks !== undefined ? { networks } : {}) },
+      {
+        name,
+        running: state === "running",
+        ...(networks !== undefined ? { networks } : {}),
+        ...(health !== undefined ? { health } : {}),
+      },
     ];
   });
 }

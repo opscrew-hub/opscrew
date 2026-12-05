@@ -2,9 +2,10 @@ import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { loginsLoad, shellQuote } from "@opscrew/iac-templates";
+import { type DeployPlan, DeployPlanSchema, type HealthCheck } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { sshArgs } from "../shared";
-import { ScriptedRunner } from "../testing";
+import { ScriptedRunner, testPlan } from "../testing";
 import {
   PRISMA_P3018,
   RELEASE_OUTPUT_FRAGMENTS,
@@ -17,6 +18,7 @@ import {
   dumpPath,
   hasReleaseService,
   isAppHealthy,
+  isAppReady,
   markMove,
   moveTimeoutMs,
   readDeployed,
@@ -30,6 +32,7 @@ import {
   stopService,
   verifyDump,
   waitAppHealthy,
+  waitAppReady,
 } from "./server-ops";
 
 const ok = (stdout = ""): CommandResult => ({ exitCode: 0, stdout, stderr: "" });
@@ -807,5 +810,119 @@ describe("the release command in the maintenance window", () => {
     for (const fragment of RELEASE_OUTPUT_FRAGMENTS) {
       expect(`${late.message}${late.hint}${lost.message}${lost.hint}`).not.toContain(fragment);
     }
+  });
+});
+
+function noWebPlan(healthCheck: HealthCheck): DeployPlan {
+  const base = testPlan({ deployed: true });
+  const { port: _port, healthPath: _healthPath, ...appRest } = base.app;
+  return DeployPlanSchema.parse({
+    ...base,
+    app: { ...appRest, name: "bot", healthCheck },
+    deploy: { ...base.deploy, strategy: "recreate" },
+    dns: { provider: "none", proxied: false, www: false },
+    security: { ...base.security, httpAllowedFrom: "any" },
+  });
+}
+
+describe("waitAppReady and isAppReady (FR-6812)", () => {
+  it("delegates to waitAppHealthy for a web plan without changing its HTTP probe", async () => {
+    const plan = testPlan({ deployed: true });
+    const remote = new FakeRemote("203.0.113.10");
+    await waitAppReady(remote, plan, {
+      redact: identity,
+      folder: FOLDER,
+      sleep: async () => {},
+    });
+    expect(remote.calls).toHaveLength(1);
+    expect(remote.calls[0]?.command).toContain("--entrypoint wget");
+    expect(remote.calls[0]?.command).toContain("http://$name:3000/api/health");
+    expect(await isAppReady(remote, plan)).toBe(true);
+  });
+
+  it("polls docker inspect until a process-check app stays running without restarting for 30s", async () => {
+    const plan = noWebPlan({ kind: "process" });
+    let t = 0;
+    let poll = 0;
+    const remote = new FakeRemote("203.0.113.10", () => {
+      poll++;
+      // Starts exited, then runs steadily with restartCount=0.
+      return ok(poll === 1 ? "exited false 0 \n" : "running false 0 \n");
+    });
+    await waitAppReady(remote, plan, {
+      redact: identity,
+      folder: "/srv/apps/bot",
+      now: () => t,
+      sleep: async (ms) => {
+        t += ms;
+      },
+    });
+    expect(remote.calls.every((c) => c.command.includes("docker inspect"))).toBe(true);
+    expect(remote.calls.some((c) => c.command.includes("wget"))).toBe(false);
+    // Poll 1: exited (t=0); Poll 2: running baseline (t=5s); Polls 3..8: running up to t=35s (30s elapsed).
+    expect(t).toBe(35_000);
+    expect(await isAppReady(remote, plan)).toBe(true);
+  });
+
+  it("resets stability on restart and fails when a process-check app keeps restarting or exits", async () => {
+    const plan = noWebPlan({ kind: "process" });
+    let t = 0;
+    let restarts = 0;
+    const remote = new FakeRemote("203.0.113.10", () => ok(`running false ${++restarts} \n`));
+    const error = await caught(
+      waitAppReady(remote, plan, {
+        redact: identity,
+        folder: "/srv/apps/bot",
+        timeoutMs: 25_000,
+        now: () => t,
+        sleep: async (ms) => {
+          t += ms;
+        },
+      }),
+    );
+    expect(error.code).toBe("COMMAND_FAILED");
+    expect(error.message).toContain("did not pass its process check");
+    expect(error.message).toContain("restarted");
+
+    const exited = new FakeRemote("203.0.113.10", () => ok("exited false 1 \n"));
+    expect(await isAppReady(exited, plan)).toBe(false);
+  });
+
+  it("for kind=command, waits until healthy and stable, and fails when unhealthy", async () => {
+    const plan = noWebPlan({ kind: "command", command: "python -m bot.health" });
+    let t = 0;
+    let poll = 0;
+    const remote = new FakeRemote("203.0.113.10", () => {
+      poll++;
+      return ok(poll <= 2 ? "running false 0 starting\n" : "running false 0 healthy\n");
+    });
+    await waitAppReady(remote, plan, {
+      redact: identity,
+      folder: "/srv/apps/bot",
+      now: () => t,
+      sleep: async (ms) => {
+        t += ms;
+      },
+    });
+    // Poll 1..2 starting (t=0, 5s); Poll 3 healthy baseline (t=10s); healthy for 30s -> t=40s.
+    expect(t).toBe(40_000);
+    expect(await isAppReady(remote, plan)).toBe(true);
+
+    let t2 = 0;
+    const unhealthy = new FakeRemote("203.0.113.10", () => ok("running false 0 unhealthy\n"));
+    expect(await isAppReady(unhealthy, plan)).toBe(false);
+    const error = await caught(
+      waitAppReady(unhealthy, plan, {
+        redact: identity,
+        folder: "/srv/apps/bot",
+        timeoutMs: 10_000,
+        now: () => t2,
+        sleep: async (ms) => {
+          t2 += ms;
+        },
+      }),
+    );
+    expect(error.code).toBe("COMMAND_FAILED");
+    expect(error.message).toContain("unhealthy");
   });
 });

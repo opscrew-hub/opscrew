@@ -692,4 +692,53 @@ describe("opscrew status and the server's address", () => {
     expect(await main(argv("status", "--json", "--ip"), bad)).toBe(2);
     expect(bad.errors).toContain("--json does not go with --ip.");
   });
+
+  it("reports 'the app's process' and Docker health status in --json for a no-web plan", async () => {
+    const env = { OPSCREW_HOME: path.join(dir, "home-noweb") };
+    const paths = resolveProjectPaths(dir, { env });
+    const base = testPlan({ deployed: true, userSecret: false });
+    const { port: _port, healthPath: _healthPath, ...appRest } = base.app;
+    await writeArtifact(
+      "plan",
+      paths.files.plan,
+      DeployPlanSchema.parse({
+        ...base,
+        app: {
+          ...appRest,
+          name: "bot",
+          healthCheck: { kind: "command", command: "python -m bot.health" },
+        },
+        deploy: { ...base.deploy, strategy: "recreate" },
+        dns: { provider: "none", proxied: false, www: false },
+        security: { ...base.security, httpAllowedFrom: "any" },
+        deployment: { ...base.deployment, firstDeployAt: "2026-12-01T09:00:00.000Z" },
+      }),
+    );
+    await recordServerAddress(paths, { ipv4: SERVER_IPV4 });
+    await mkdir(path.dirname(paths.files.deployKey), { recursive: true });
+    await writeFile(paths.files.deployKey, "placeholder deploy key\n");
+
+    const remote = (host: string): RemoteExec => ({
+      host,
+      run: async (command) => ({
+        exitCode: 0,
+        stdout: command.includes("==opscrew-deploys:")
+          ? ""
+          : "bot-app-1|running|bot_internal|Up 5 minutes (healthy)\n",
+        stderr: "",
+      }),
+    });
+
+    const jsonCtx = withServices(createTestContext({ cwd: dir, env }), {
+      runner: new ScriptedRunner(),
+      provision: { remote },
+    });
+    expect(await main(argv("status", "--json"), jsonCtx), jsonCtx.errors).toBe(0);
+    const parsed = JSON.parse(jsonCtx.output);
+    expect(parsed.components?.components?.[0]).toMatchObject({
+      service: "app",
+      what: "the app's process",
+      health: "healthy",
+    });
+  });
 });
