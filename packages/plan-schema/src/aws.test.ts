@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { AwsTargetSchema } from "./aws";
+import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { DeployProviderSchema, isManagedCloudProvider } from "./enums";
-import { isAwsTarget, isManagedCloudTarget } from "./plan";
+import { isAwsTarget, isManagedCloudTarget, targetArch } from "./plan";
 
 function baseAwsTarget(overrides: Record<string, unknown> = {}) {
   return {
@@ -130,5 +130,40 @@ describe("034 AWS target schema (T3403)", () => {
     if (!badNatPin.success) {
       expect(badNatPin.error.issues[0]?.message).toContain("conflicts with pins.noNat");
     }
+  });
+});
+
+describe("the CPU architecture of an AWS target (#87)", () => {
+  /** An AWS target with `compute` and its compute `config`. */
+  const target = (compute: string, config: Record<string, unknown>) =>
+    AwsTargetSchema.parse(
+      baseAwsTarget({
+        compute,
+        components: {
+          compute: { service: compute, config, monthlyCostUsd: 12, why: "fixture" },
+        },
+      }),
+    );
+
+  it("names Graviton instance types arm64", () => {
+    for (const type of ["t4g.small", "m7gd.large", "c6gn.xlarge", "a1.medium"]) {
+      expect(isAwsGravitonInstanceType(type), type).toBe(true);
+    }
+    for (const type of ["t3.small", "m7i.large", "c5n.xlarge"]) {
+      expect(isAwsGravitonInstanceType(type), type).toBe(false);
+    }
+  });
+
+  it("builds an ec2-compose host's image for its instance type, or its set architecture", () => {
+    expect(targetArch(target("ec2-compose", {}))).toBe("arm64");
+    expect(targetArch(target("ec2-compose", { instanceType: "t4g.small" }))).toBe("arm64");
+    expect(targetArch(target("ec2-compose", { instanceType: "t3.small" }))).toBe("amd64");
+    expect(targetArch(target("ec2-compose", { architecture: "x86_64" }))).toBe("amd64");
+    expect(targetArch(target("ec2-compose", { architecture: "arm64" }))).toBe("arm64");
+  });
+
+  it("leaves every other AWS compute as it was", () => {
+    expect(targetArch(target("ecs-fargate", { architecture: "arm64" }))).toBe("amd64");
+    expect(targetArch(target("lightsail-containers", {}))).toBe("amd64");
   });
 });

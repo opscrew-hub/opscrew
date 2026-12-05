@@ -2,7 +2,11 @@
  * The CPU architecture each AWS compute runs (#87): the one source the design prices, the HCL runs
  * and the deploy workflow builds the image for.
  */
-import type { AwsComponentDecision, AwsTarget } from "@opscrew/plan-schema";
+import {
+  type AwsComponentDecision,
+  type AwsTarget,
+  isAwsGravitonInstanceType,
+} from "@opscrew/plan-schema";
 import { AwsProviderError } from "./connector";
 
 /** A CPU architecture AWS compute runs (Lambda's and ECS's names for them). */
@@ -12,9 +16,6 @@ export type AwsCpuArchitecture = "arm64" | "x86_64";
 export type AwsComputeShape = Pick<AwsTarget, "compute"> & {
   readonly components: { readonly compute?: Pick<AwsComponentDecision, "config"> };
 };
-
-/** Graviton (arm64) EC2 instance types: `a1`, or a `g` in the family's suffix (t4g, m7gd, c6gn). */
-const GRAVITON_INSTANCE_TYPE = /^(?:a1|[a-z]+\d+[a-z]*g[a-z]*)\./;
 
 /** The computes whose architecture follows their hardware, not `compute.architecture`. */
 export const FIXED_ARCHITECTURE_COMPUTES: readonly string[] = [
@@ -57,7 +58,7 @@ export function awsComputeArchitecture(target: AwsComputeShape): AwsCpuArchitect
   const runs: AwsCpuArchitecture =
     target.compute === "lightsail-containers"
       ? "x86_64"
-      : typeof cfg.instanceType !== "string" || GRAVITON_INSTANCE_TYPE.test(cfg.instanceType)
+      : typeof cfg.instanceType !== "string" || isAwsGravitonInstanceType(cfg.instanceType)
         ? "arm64"
         : "x86_64";
   if (set !== undefined && set !== runs) {
