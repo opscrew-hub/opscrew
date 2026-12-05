@@ -219,7 +219,10 @@ export function registerValuesTools(
               },
             );
           }
-          if (valueRedactor.redact(val) !== val || phase.redactor.redact(val) !== val) {
+          if (
+            valueRedactor.redactSecrets(val) !== val ||
+            phase.redactor.redactSecrets(val) !== val
+          ) {
             phase.redactor.addLiteral(val, "app-env");
             throw new OpsCrewError(
               "INVALID_INPUT",
