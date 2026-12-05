@@ -125,5 +125,5 @@
     how an advisory names `template@revisions` and adds an `AFFECTED_REVISIONS` entry; running
     `update-pins.mjs --from-workflow` after Dependabot's pull request.
 
-- [ ] T6110 (lead) Review, `/simplify` and the gate
+- [x] T6110 (lead) Review, `/simplify` and the gate
   - **Accept:** a fresh Opus review of the whole feature; findings fixed; `pnpm check` green.

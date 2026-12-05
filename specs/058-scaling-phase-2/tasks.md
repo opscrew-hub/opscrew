@@ -36,5 +36,5 @@ Canonical numbering follows `specs/058-scaling-phase-2/`:
   - Update `docs/guide/scaling.md` with `scaling.canary.enabled`, expand-only migrations requirement, and workflow-backed `start`.
 
 - [ ] T5806 Bounded scaling controllers (Wave B — ADR 0042 follow-up PRs 1–6)
-  - Follow `docs/adr/0042-scaling-controllers.md` follow-up pull requests 1–6 (`@opscrew/controllers`, deploy `.release`/pause records, crash-loop rollback controller, records/alerts/status, copy control, kept-pool autoscaler v1).
-  - Do not add `scaling.autoscale` or `scaling.crashLoopRollback` plan fields until their respective installer PRs land (ADR 0042 D12).
+  - PRs 1–5 merged for `0.2.14` (`@opscrew/controllers`, deploy `.release`/pause records, crash-loop rollback controller, records/alerts/status, copy control: #181, #183, #184, #185).
+  - Remaining for post-`0.2.14`: PR 6 (kept-pool autoscaler v1). Do not add `scaling.autoscale` until its installer PR lands (ADR 0042 D12).
