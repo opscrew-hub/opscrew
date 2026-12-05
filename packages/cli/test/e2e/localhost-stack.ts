@@ -227,9 +227,8 @@ const LISTED: readonly ListedDifference[] = [
   {
     item: "FR-1504: no Cloudflare (the visitor's address is not read from Cloudflare's header)",
     server: new RegExp(
-      `^(?:${EDGE}: configs\\.caddyfile\\.content \\| (?:trusted_proxies static|client_ip_headers CF-Connecting-IP)|${SITE}: (?:reverse_proxy \\S+ \\{|header_up X-Forwarded-For \\{client_ip\\})$)`,
+      `^(?:${EDGE}: configs\\.caddyfile\\.content \\| (?:trusted_proxies static|client_ip_headers CF-Connecting-IP)|${SITE}: header_up X-Forwarded-For \\{client_ip\\}$)`,
     ),
-    local: new RegExp(`^${SITE}: reverse_proxy \\S+$`),
   },
   {
     item: "FR-1504: the Compose project is opscrew-<app>, apart from the user's own projects",

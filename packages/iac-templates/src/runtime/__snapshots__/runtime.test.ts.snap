@@ -6,7 +6,9 @@ exports[`renderCaddyfile (the app's site on the shared edge) > serves the domain
 example.com {
 	tls ops@example.com
 	encode zstd gzip
-	reverse_proxy shop-kamal-proxy:80
+	reverse_proxy shop-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server

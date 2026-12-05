@@ -195,7 +195,9 @@ http://shop.localhost {
 shop.localhost {
 	tls /etc/caddy/tls/shop/local.pem /etc/caddy/tls/shop/local.key
 	encode zstd gzip
-	reverse_proxy shop-kamal-proxy:80
+	reverse_proxy shop-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		-Server
 		-X-Powered-By
@@ -611,7 +613,9 @@ http://staging.shop.localhost {
 staging.shop.localhost {
 	tls /etc/caddy/tls/shop-staging/local.pem /etc/caddy/tls/shop-staging/local.key
 	encode zstd gzip
-	reverse_proxy shop-staging-kamal-proxy:80
+	reverse_proxy shop-staging-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		-Server
 		-X-Powered-By
@@ -640,7 +644,9 @@ http://prod.shop.localhost {
 prod.shop.localhost {
 	tls /etc/caddy/tls/shop/local.pem /etc/caddy/tls/shop/local.key
 	encode zstd gzip
-	reverse_proxy shop-kamal-proxy:80
+	reverse_proxy shop-kamal-proxy:80 {
+		flush_interval -1
+	}
 	header {
 		-Server
 		-X-Powered-By

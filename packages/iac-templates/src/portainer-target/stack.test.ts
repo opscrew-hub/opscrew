@@ -86,6 +86,7 @@ const VERSION_BLOCK = [
 /** The stack Caddy's proxy, which holds requests while the app restarts. */
 const HOLDING_PROXY = [
   "\treverse_proxy app:3000 {",
+  "\t\tflush_interval -1",
   "\t\tlb_try_duration 30s",
   "\t\tlb_try_interval 250ms",
   "\t}",
@@ -358,7 +359,7 @@ describe("renderPortainerStack", () => {
     const site = (text: string) =>
       text
         .replace(VERSION_BLOCK, "")
-        .replace(HOLDING_PROXY, "\treverse_proxy app:3000\n")
+        .replace(HOLDING_PROXY, "\treverse_proxy app:3000 {\n\t\tflush_interval -1\n\t}\n")
         .split("\n")
         .filter((line) => line.startsWith("\t"))
         .map((line) => line.replace(/^\treverse_proxy .*$/, "\treverse_proxy <upstream>"));

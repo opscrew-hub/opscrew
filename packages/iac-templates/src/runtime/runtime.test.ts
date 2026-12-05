@@ -414,7 +414,9 @@ describe("the switch between app copies", () => {
       testContext(),
     ).content;
     for (const content of [direct, tunnel]) {
-      expect(content).toContain("\treverse_proxy shop-kamal-proxy:80\n");
+      expect(content).toContain(
+        "\treverse_proxy shop-kamal-proxy:80 {\n\t\tflush_interval -1\n\t}\n",
+      );
       expect(content).not.toContain("app:3000");
     }
   });

@@ -143,6 +143,35 @@ app already uses, and the Cloudflare plan one that another app has
 hostnames, and prod keeps its protection. An environment [on your computer](localhost.md) uses no
 Cloudflare at all.
 
+## Streaming and MCP (`/mcp`) endpoints
+
+When an app serves a remote **MCP Streamable HTTP** or Server-Sent Events (SSE) endpoint behind
+Cloudflare (for example `https://<domain>/mcp`):
+
+- **SSL/TLS Full (strict):** Already enforced by OpsCrew's `opscrew-strict-tls` configuration rule
+  and origin mTLS; keep the DNS record proxied (orange cloud) and never downgrade TLS.
+- **Avoid Bot Fight / WAF HTML challenges:** Non-browser MCP clients expect JSON/SSE (and a `401`
+  JSON response when unauthenticated), not a Cloudflare HTML challenge page.
+  - On **paid plans**, **Super Bot Fight Mode** and managed challenges can be skipped via a
+    user-owned rule in **Security → WAF → Custom rules**: add a **Skip** rule matching your
+    hostname and `http.request.uri.path eq "/mcp"` (or a dedicated service-token path). OpsCrew
+    never touches your own custom rules.
+  - On **Free plans**, **Bot Fight Mode** does not run on the Ruleset Engine and **cannot** be
+    bypassed or skipped with WAF custom rules or Page Rules — turn Bot Fight Mode off if it
+    challenges API or MCP clients.
+- **No buffering or HTML rewriting:** Keep HTML-rewriting features (Email Obfuscation, Rocket
+  Loader, Automatic HTTPS Rewrites) off for `/mcp`, and ensure any custom rate-limit rules allow
+  MCP `initialize` handshakes and SSE reconnects.
+- **100 s origin read timeout (Error 524):** Cloudflare's default origin read timeout closes an
+  idle proxied connection with
+  [Error 524](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/)
+  if the origin sends no bytes for **100 seconds** (Enterprise plans can configure a longer
+  timeout). Your application should send periodic SSE keepalive frames during long-running tool
+  calls and idle listeners.
+- **Proxy headers and flushing:** See
+  [Streaming and MCP endpoints](reverse-proxy.md#streaming-and-mcp-mcp-endpoints) for the headers
+  and streaming behavior OpsCrew's edge proxy preserves between Cloudflare and your app.
+
 ## Cloudflare token permissions
 
 Give your `CLOUDFLARE_API_TOKEN` these permissions for the zone:

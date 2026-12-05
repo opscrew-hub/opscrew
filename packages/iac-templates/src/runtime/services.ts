@@ -400,6 +400,7 @@ function siteBlock(site: CaddySite, hosts: readonly string[], first: readonly st
         ]
       : [];
   const proxy = [
+    "\t\tflush_interval -1",
     ...lbLines,
     ...(sharedHeader !== undefined
       ? [
