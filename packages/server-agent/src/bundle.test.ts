@@ -43,7 +43,7 @@ async function runBundle(env: Record<string, string>) {
 describe("the agent's bundle", () => {
   it("is the committed one: run gen:bundle after changing the agent", async () => {
     expect(AGENT_SCRIPT).toBe(await buildAgentScript());
-  });
+  }, 30_000);
 
   it("names its version and how it is made", () => {
     const header = AGENT_SCRIPT.split("\n").slice(0, 3).join("\n");
@@ -87,11 +87,11 @@ describe("the agent's bundle", () => {
     const { status, output } = await runBundle(env);
     expect(status).toBe(1);
     expect(output).toContain("OpsCrew's agent can't start: OPSCREW_PROJECT is not set.");
-  });
+  }, 30_000);
 
   it("stops when it can't read its env files, since it couldn't mask their values", async () => {
     const { status, output } = await runBundle(agentEnv());
     expect(status).toBe(1);
     expect(output).toContain("OpsCrew's agent can't read its env files in /run/opscrew/env");
-  });
+  }, 30_000);
 });

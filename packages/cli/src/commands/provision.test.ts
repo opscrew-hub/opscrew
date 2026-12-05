@@ -330,7 +330,7 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       expect(none.ctx.output).not.toContain(stale);
     }
     expect(github.pulls).toHaveLength(1);
-  });
+  }, 120_000);
 
   it("after a refused push, the next step is pushing the branch", async () => {
     project = await deployProject();

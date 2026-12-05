@@ -38,7 +38,7 @@ import { generatesValues } from "./support";
 /** Just enough of a plan for the helpers under test. */
 function plan(fields: Record<string, unknown>): DeployPlan {
   return {
-    app: { name: "shop", env: [] },
+    app: { name: "shop", port: 3000, env: [] },
     processes: { workers: [], cron: [] },
     services: [],
     target: { provider: "hetzner", location: "nbg1" },

@@ -8,7 +8,7 @@
  * access tokens past the 10-minute mark, and removes the file when the phase ends or fails.
  */
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { FetchLike } from "@opscrew/contracts";
@@ -19,6 +19,7 @@ import {
   errorMessage,
   fetchGitHubOidcToken,
   OpsCrewError,
+  renameWithRetry,
   type SecretRegistrar,
 } from "@opscrew/core";
 
@@ -100,7 +101,7 @@ async function writeTokenAtomically(filePath: string, token: string, seq: number
     await chmod(tmpPath, 0o600).catch(() => {
       // Windows does not support POSIX chmod bits.
     });
-    await rename(tmpPath, filePath);
+    await renameWithRetry(tmpPath, filePath);
     await chmod(filePath, 0o600).catch(() => {
       // Windows does not support POSIX chmod bits.
     });
