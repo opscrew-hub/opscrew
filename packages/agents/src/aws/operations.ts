@@ -48,6 +48,8 @@ import {
   awsSecretsBundled,
   awsSecretWrites,
   awsWorkers,
+  proxyRanges,
+  webAllowedCidrs,
 } from "./provision";
 
 export interface AwsPlanInput extends AwsPluginOptions {
@@ -233,6 +235,9 @@ export async function runAwsDrift(
   // As provision renders it: lambda-web's function once the app's image exists.
   const connector = resolveAwsConnector(plugin, deps, options);
   const appImage = await awsAppImage(connector, plan, target, deps.paths.environment);
+  // An ec2-compose host behind Cloudflare's proxy admits only Cloudflare's current ranges.
+  const ec2Compose = target.compute === "ec2-compose";
+  const ranges = ec2Compose ? await proxyRanges(deps, plan) : undefined;
 
   const expectedFiles = plugin.renderHcl({
     appName: plan.app.name,
@@ -248,7 +253,9 @@ export async function runAwsDrift(
     workers: awsWorkers(plan),
     ...(options.endpointUrl === undefined ? {} : { endpointUrl: options.endpointUrl }),
     ...(appImage === undefined ? {} : { appImage }),
-    ...(target.compute === "ec2-compose" ? { sshAllowedCidrs: plan.security.sshAllowedCidrs } : {}),
+    ...(ec2Compose
+      ? { sshAllowedCidrs: plan.security.sshAllowedCidrs, ...webAllowedCidrs(plan, ranges) }
+      : {}),
   });
 
   const driftedFiles: string[] = [];

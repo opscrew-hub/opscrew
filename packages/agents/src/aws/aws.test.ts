@@ -1110,6 +1110,64 @@ describe("AWS core phase orchestration (Feature 034 T3408 & T3409)", () => {
     expect(result.serverHost).toBe("3.120.0.10");
   });
 
+  it("has Caddy trust the visitor's address only from Cloudflare's ranges behind its proxy (#87)", async () => {
+    const { deps, root, plan } = await ec2ComposeWith();
+    const asked: string[] = [];
+    deps.fetch = (async (input: string | URL | Request) => {
+      asked.push(String(input));
+      return new Response(
+        JSON.stringify({
+          success: true,
+          errors: [],
+          result: { ipv4_cidrs: ["173.245.48.0/20"], ipv6_cidrs: ["2400:cb00::/32"] },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as PhaseDeps["fetch"];
+    // The shared edge's Caddy configuration, in its Compose file, holds the trusted ranges.
+    const edge = path.join(root, "opscrew/runtime/edge/compose.yaml");
+    const compute = path.join(root, plan.infra.dir, "compute.tf");
+
+    // DNS only: no proxy in front, so the site trusts no forwarded address and nothing is read.
+    await provisionEc2(deps, plan);
+    expect(await readFile(edge, "utf8")).not.toContain("trusted_proxies");
+    expect(await readFile(compute, "utf8")).toContain("HTTPS from the internet to Caddy");
+    expect(asked).toEqual([]);
+
+    // Behind Cloudflare's proxy: Cloudflare's current ranges, as on OpsCrew's servers. With
+    // `httpAllowedFrom: edge` the security group admits only them on the web ports (IPv4: the
+    // host has no IPv6 address).
+    const proxied: DeployPlan = {
+      ...plan,
+      dns: { ...plan.dns, proxied: true },
+      security: { ...plan.security, httpAllowedFrom: "edge" },
+    };
+    await provisionEc2(deps, proxied);
+    expect(await readFile(edge, "utf8")).toContain(
+      "trusted_proxies static 173.245.48.0/20 2400:cb00::/32",
+    );
+    const hcl = await readFile(compute, "utf8");
+    expect(hcl).toContain("HTTPS from Cloudflare's proxy to Caddy");
+    expect(hcl).not.toContain("from the internet to Caddy");
+    expect(hcl).toContain('cidr_blocks = ["173.245.48.0/20"]');
+    expect(asked).toEqual(["https://api.cloudflare.com/client/v4/ips"]);
+
+    // Drift renders the same security group, so it reports no changed file.
+    const drift = await runAwsDrift(deps, {
+      plan: proxied,
+      engine: fakeEngine(),
+      githubRepo: "acme/shop",
+      connector: fakeConnector(),
+      allowWorkspaceFallback: true,
+    });
+    expect(drift.driftedFiles.filter((f) => f.endsWith(".tf"))).toEqual([]);
+
+    // Proxied, but open to anyone (`httpAllowedFrom: any`): Caddy still trusts Cloudflare,
+    // and the web ports stay open.
+    await provisionEc2(deps, { ...proxied, security: { ...plan.security } });
+    expect(await readFile(compute, "utf8")).toContain("HTTPS from the internet to Caddy");
+  });
+
   it("writes nothing to SSM or Secrets Manager for ec2-compose: the deploy brings the app its settings (#87)", async () => {
     const { deps, plan } = await ec2ComposeWith();
     const withSecret = withSecrets(plan, ["APP_SECRET"]);

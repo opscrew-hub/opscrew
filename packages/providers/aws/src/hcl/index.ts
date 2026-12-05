@@ -159,6 +159,11 @@ export interface RenderAwsHclContext {
    * (the plan's `security.sshAllowedCidrs`). Absent or empty: the host admits no SSH.
    */
   readonly sshAllowedCidrs?: readonly string[];
+  /**
+   * The networks that reach an `ec2-compose` host's web ports behind Cloudflare's proxy
+   * (Cloudflare's ranges). Absent or empty: 80 and 443 are open to the internet.
+   */
+  readonly webAllowedCidrs?: readonly string[];
   /** Optional `floci` / custom endpoint URL (e.g., `http://localhost:4566`) for local emulator tests. */
   readonly endpointUrl?: string;
   /**
@@ -767,24 +772,49 @@ ${ingress}
 `;
 }
 
-/** The ec2-compose host's web ingress: Caddy's HTTP, HTTPS and HTTP/3 from the internet. */
-const EC2_WEB_INGRESS = [
+/** The ec2-compose host's web ports, which Caddy answers: HTTP, HTTPS and HTTP/3. */
+const EC2_WEB_PORTS = [
   ["HTTP", 80, "tcp"],
   ["HTTPS", 443, "tcp"],
   ["HTTP/3", 443, "udp"],
-]
-  .map(
+] as const;
+
+/** AWS's default quota of inbound rules per security group (each CIDR of each rule is one). */
+const SECURITY_GROUP_INBOUND_RULES = 60;
+
+/**
+ * The ec2-compose host's web ingress: from the internet, or behind Cloudflare's proxy only from
+ * its IPv4 ranges in `webAllowedCidrs` (the host has no IPv6 address, so IPv6 ranges are left out).
+ * Refuses ranges that, with the SSH rule's `sshCidrs`, would pass AWS's 60 inbound rules, since the
+ * apply would then fail with RulesPerSecurityGroupLimitExceeded.
+ */
+function ec2WebIngress(
+  webAllowedCidrs: readonly string[] | undefined,
+  sshCidrs: readonly string[] | undefined,
+): string {
+  const sources = (webAllowedCidrs ?? []).filter((cidr) => !cidr.includes(":"));
+  const proxied = sources.length > 0;
+  const blocks = proxied ? sources : ["0.0.0.0/0"];
+  const rules = blocks.length * EC2_WEB_PORTS.length + (sshCidrs?.length ?? 0);
+  if (rules > SECURITY_GROUP_INBOUND_RULES) {
+    throw new AwsProviderError(
+      "INVALID_INPUT",
+      `The ec2-compose host's security group would need ${rules} inbound rules for ${blocks.length} proxy ranges and ${sshCidrs?.length ?? 0} SSH networks, and AWS allows at most ${SECURITY_GROUP_INBOUND_RULES} inbound rules in one by default. List fewer networks in security.sshAllowedCidrs, or set security.httpAllowedFrom to any, then run the command again.`,
+    );
+  }
+  const list = `[${blocks.map((cidr) => `"${hclString(cidr)}"`).join(", ")}]`;
+  return EC2_WEB_PORTS.map(
     ([what, port, protocol]) => `
   ingress {
-    description = "${what} from the internet to Caddy"
+    description = "${what} ${proxied ? "from Cloudflare's proxy" : "from the internet"} to Caddy"
     from_port   = ${port}
     to_port     = ${port}
     protocol    = "${protocol}"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = ${list}
   }
 `,
-  )
-  .join("");
+  ).join("");
+}
 
 /**
  * The ec2-compose host's SSH ingress, for OpsCrew's server deploy: from the given networks only
@@ -1404,7 +1434,7 @@ resource "aws_ecr_repository_policy" "lightsail_pull" {
     return `# One host (Graviton by default) running the app with Docker Compose behind Caddy, as on
 # OpsCrew's servers, and deployed as they are: over SSH (from the plan's allowed networks only),
 # with the image pulled from GHCR. Caddy answers HTTP and HTTPS (HTTP/3 too).
-${renderAppSecurityGroupBlock(EC2_WEB_INGRESS + ec2SshIngress(ctx.sshAllowedCidrs))}
+${renderAppSecurityGroupBlock(ec2WebIngress(ctx.webAllowedCidrs, ctx.sshAllowedCidrs) + ec2SshIngress(ctx.sshAllowedCidrs))}
 # Ubuntu 24.04, which OpsCrew's first-boot file (cloud-init.yaml) is written for.
 data "aws_ssm_parameter" "ubuntu" {
   name = "/aws/service/canonical/ubuntu/server/24.04/stable/current/${amiArch}/hvm/ebs-gp3/ami-id"
