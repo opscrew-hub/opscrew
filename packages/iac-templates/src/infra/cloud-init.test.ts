@@ -58,6 +58,7 @@ interface CloudConfig {
   packages: string[];
   write_files: WriteFile[];
   runcmd: (string | string[])[];
+  power_state?: Record<string, unknown>;
   users: { name: string; ssh_authorized_keys: string[] }[];
 }
 
@@ -313,13 +314,29 @@ describe("cloud-init template", () => {
   it("installs Docker first and marks the server ready only when the install succeeded", () => {
     const first = config.runcmd[0];
     expect(first).toEqual(["/usr/local/sbin/opscrew-install-docker"]);
-    const last = config.runcmd.at(-1);
-    expect(last).toEqual([
+    // The ready mark, then only the reboot's own mark (#200).
+    expect(config.runcmd.at(-2)).toEqual([
       "sh",
       "-c",
       "/usr/local/sbin/opscrew-install-docker --check && test -f /etc/ssh/sshd_config.d/10-opscrew.conf && touch /var/lib/opscrew-ready",
     ]);
     expect(rendered.match(/touch \/var\/lib\/opscrew-ready/g)).toHaveLength(1);
+  });
+
+  it("reboots once at the end of the first boot when its updates need a restart (#200)", () => {
+    // The mark in /run, which the restart empties: OpsCrew's wait sees the reboot coming.
+    expect(config.runcmd.at(-1)).toEqual([
+      "sh",
+      "-c",
+      "test ! -f /var/run/reboot-required || touch /run/opscrew-reboot-pending",
+    ]);
+    expect(config.power_state).toEqual({
+      mode: "reboot",
+      delay: "now",
+      message: "OpsCrew: one reboot so the first boot's security updates take effect",
+      timeout: 300,
+      condition: "test -f /run/opscrew-reboot-pending",
+    });
   });
 
   it("prepares what a GitHub Actions runner needs from root on every server: its libraries, deploy's lingering and /srv/runners", () => {
