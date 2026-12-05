@@ -294,7 +294,7 @@ async function bash(prelude: string, script: string, env: Record<string, string>
   try {
     await writeFile(`${dir}/output`, "");
     const result = await new NodeCommandRunner().run("bash", ["-s"], {
-      env: { ...process.env, ...env, FAKE: dir, GITHUB_OUTPUT: `${dir}/output` },
+      env: { ...process.env, LC_ALL: "C", ...env, FAKE: dir, GITHUB_OUTPUT: `${dir}/output` },
       // On standard input: Git Bash on Windows splits a multi-line `-c` argument wrongly.
       input: `${prelude}\n${script}`,
     });

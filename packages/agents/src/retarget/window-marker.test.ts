@@ -19,7 +19,7 @@ async function earlierWorkflowOnGitHub(h: PairHarness): Promise<void> {
   const files = (await renderFiles(h.session))
     .filter((file) => file.kind !== "infra")
     .map((file) =>
-      file.path === h.plan.cicd.workflowPath
+      file.content.includes(MOVE_WAITING)
         ? {
             ...file,
             content: file.content

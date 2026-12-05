@@ -127,6 +127,7 @@ describe.skipIf(!bashWorks())("the outside check's probe in bash", { timeout: 12
       {
         env: {
           ...process.env,
+          LC_ALL: "C",
           HOST: "shop.example.com",
           CHECK_PATH: "/api/health",
           MODE: "proxied",

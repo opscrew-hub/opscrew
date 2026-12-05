@@ -102,7 +102,13 @@ describe("checkWorkflows (T6108 / FR-6106)", () => {
     expect(result.affectedCount).toBe(0);
     expect(result.files.map((f) => [f.path, f.state, f.template, f.revision, f.generator])).toEqual(
       [
-        [".github/workflows/opscrew-check.yml", "edited", "gha-check", 1, "0.2.14"],
+        [
+          ".github/workflows/opscrew-check.yml",
+          "edited",
+          "gha-check",
+          TEMPLATE_REVISIONS["gha-check"],
+          "0.2.14",
+        ],
         [
           ".github/workflows/opscrew-deploy-staging.yml",
           "unknown",
@@ -110,8 +116,20 @@ describe("checkWorkflows (T6108 / FR-6106)", () => {
           undefined,
           undefined,
         ],
-        [".github/workflows/opscrew-deploy.yml", "recognized", "gha-deploy", 1, "0.2.14"],
-        [".github/workflows/opscrew-preview.yml", "newer", "gha-preview", 1, "9.0.0"],
+        [
+          ".github/workflows/opscrew-deploy.yml",
+          "recognized",
+          "gha-deploy",
+          TEMPLATE_REVISIONS["gha-deploy"],
+          "0.2.14",
+        ],
+        [
+          ".github/workflows/opscrew-preview.yml",
+          "newer",
+          "gha-preview",
+          TEMPLATE_REVISIONS["gha-preview"],
+          "9.0.0",
+        ],
       ],
     );
   });

@@ -40,10 +40,14 @@ const DATA = "203.0.113.20";
 const REPOSITORY = "acme/shop";
 const RUN_URL = "https://github.com/acme/shop/actions/runs/7";
 
-/** `command` in a real `sh` with `home` as the deploy user's home. */
+/**
+ * `command` in a real `sh` with `home` as the deploy user's home, sent on standard input (`sh -s`)
+ * as `SshRemoteExec` does for multi-line scripts so Windows MSYS `argv` parsing never unescapes
+ * backslashes in the script.
+ */
 function sh(command: string, home: string, input?: string): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn("sh", ["-c", command], { env: { ...process.env, HOME: home } });
+    const child = spawn("sh", ["-s"], { env: { ...process.env, HOME: home } });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => {
@@ -54,7 +58,11 @@ function sh(command: string, home: string, input?: string): Promise<CommandResul
     });
     child.on("error", reject);
     child.on("close", (code) => resolve({ exitCode: code ?? 1, stdout, stderr }));
-    child.stdin.end(input ?? "");
+    const script =
+      input === undefined
+        ? `${command}\n`
+        : `printf '%s' '${input.replaceAll("'", "'\\''")}' | {\n${command}\n}; exit $?\n`;
+    child.stdin.end(script);
   });
 }
 

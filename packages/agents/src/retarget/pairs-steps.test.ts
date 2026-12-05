@@ -247,10 +247,10 @@ describe.skipIf(!findExecutable("git"))(
         // GitHub's branch holds the deploy files; an earlier OpsCrew's start script has no
         // marker check.
         const committed = (await renderFiles(h.session)).filter((file) => file.kind !== "infra");
-        const workflow = committed.find((file) => file.path === h.plan.cicd.workflowPath);
-        expect(workflow?.content).toContain(MOVE_WAITING);
+        const markerFile = committed.find((file) => file.content.includes(MOVE_WAITING));
+        expect(markerFile?.content).toContain(MOVE_WAITING);
         const files = committed.map((file) =>
-          file === workflow && !supports
+          file === markerFile && !supports
             ? {
                 ...file,
                 content: file.content
@@ -279,7 +279,7 @@ describe.skipIf(!findExecutable("git"))(
         );
         expect(h.handler.requests.some((r) => r.kind === "pull-request")).toBe(true);
         expect(h.github.runs).toEqual([]);
-        const proposed = await h.git(h.root, "show", `HEAD:${h.plan.cicd.workflowPath}`);
+        const proposed = await h.git(h.root, "show", `HEAD:${markerFile?.path ?? ""}`);
         expect(proposed).toContain(MOVE_WAITING);
 
         // Merged on GitHub: the deploy runs, the app's image and services wait there.

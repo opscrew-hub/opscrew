@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { findExecutable, NodeCommandRunner } from "@opscrew/core";
 import { APP_SERVER, type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
@@ -483,7 +483,9 @@ const NETWORK_ERROR = /failed to query available provider packages|could not con
 describe.skipIf(!tofuBin)(
   "Feature 058 Wave A: tofu validate on rendered Hetzner and DigitalOcean load balancer roots",
   () => {
-    for (const provider of ["hetzner", "digitalocean"] as const) {
+    for (const provider of CLOUD_PROVIDERS.filter(
+      (p) => p.terraform.loadBalancerModule !== undefined,
+    ).map((p) => p.id as CloudProvider)) {
       for (const stage of ["prepare", "active", "rollback"] as const) {
         it(`validates ${provider} root at stage "${stage}" with tofu validate & fmt`, {
           timeout: 120_000,

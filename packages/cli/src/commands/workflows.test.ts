@@ -109,33 +109,41 @@ describe("opscrew workflows check (T6108 / FR-6106)", () => {
     expect(ctx.output).toContain("Template");
     expect(ctx.output).toContain("Generator");
     expect(ctx.output).toMatch(
-      /\.github\/workflows\/opscrew-deploy\.yml\s+recognized\s+gha-deploy@1\s+0\.2\.14/,
+      new RegExp(
+        `\\.github/workflows/opscrew-deploy\\.yml\\s+recognized\\s+gha-deploy@${TEMPLATE_REVISIONS["gha-deploy"]}\\s+0\\.2\\.14`,
+      ),
     );
     expect(ctx.output).toMatch(
-      /\.github\/workflows\/opscrew-check\.yml\s+edited\s+gha-check@1\s+0\.2\.14/,
+      new RegExp(
+        `\\.github/workflows/opscrew-check\\.yml\\s+edited\\s+gha-check@${TEMPLATE_REVISIONS["gha-check"]}\\s+0\\.2\\.14`,
+      ),
     );
     expect(ctx.output).toMatch(
       /\.github\/workflows\/opscrew-deploy-staging\.yml\s+unknown\s+-\s+-/,
     );
     expect(ctx.output).toMatch(
-      /\.github\/workflows\/opscrew-preview\.yml\s+newer\s+gha-preview@1\s+9\.0\.0/,
+      new RegExp(
+        `\\.github/workflows/opscrew-preview\\.yml\\s+newer\\s+gha-preview@${TEMPLATE_REVISIONS["gha-preview"]}\\s+9\\.0\\.0`,
+      ),
     );
   });
 
   it("flags affected revisions with fixed release + provision repair, exits 1, supports --json, and passes after re-render", async () => {
     const { cwd, prod, checkPath } = await createFixtureRepo();
+    const deployRev = TEMPLATE_REVISIONS["gha-deploy"];
+    const checkRev = TEMPLATE_REVISIONS["gha-check"];
     const advisories: AffectedRevision[] = [
       {
         id: "GHSA-0000-0000-0001",
         template: "gha-deploy",
-        revisions: [1],
+        revisions: [deployRev],
         fixedIn: "0.2.15",
         summary: "Deploy workflow needed tighter permissions.",
       },
       {
         id: "GHSA-0000-0000-0002",
         template: "gha-check",
-        revisions: [1],
+        revisions: [checkRev],
         fixedIn: "0.2.15",
         summary: "Check workflow needed quoting fix.",
       },
@@ -167,7 +175,7 @@ describe("opscrew workflows check (T6108 / FR-6106)", () => {
     expect(parsed.files.find((f) => f.path === prod.cicd.workflowPath)?.affected).toBe(true);
     expect(parsed.files.find((f) => f.path === checkPath)?.affected).toBe(true);
 
-    // 3. Re-render both affected files at revision 2 (as provision with 0.2.15 does) -> exits 0!
+    // 3. Re-render both affected files at the next revision (as provision with 0.2.15 does) -> exits 0!
     await writeProjectFile(
       cwd,
       prod.cicd.workflowPath,
@@ -175,7 +183,7 @@ describe("opscrew workflows check (T6108 / FR-6106)", () => {
         {
           path: prod.cicd.workflowPath,
           content: WORKFLOW_BODY,
-          template: { id: "gha-deploy", revision: 2 },
+          template: { id: "gha-deploy", revision: deployRev + 1 },
         },
         "0.2.15",
       ).content,
@@ -187,7 +195,7 @@ describe("opscrew workflows check (T6108 / FR-6106)", () => {
         {
           path: checkPath,
           content: "name: Check\non: workflow_dispatch\n",
-          template: { id: "gha-check", revision: 2 },
+          template: { id: "gha-check", revision: checkRev + 1 },
         },
         "0.2.15",
       ).content,

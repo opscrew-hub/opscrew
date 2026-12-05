@@ -123,7 +123,9 @@ describe("serverRuns", () => {
   it("keeps OpsCrew's agent's ids in the app's .env as the server has them, asking nothing here", () => {
     const plan = stagingPlan([{ kind: "postgres", name: "db" }]);
     const [run] = serverRuns(plan, serviceSteps(plan, plan.services));
-    expect(run?.script).toContain(`rot_ids="$(sed -n '/^OPSCREW_DEPLOY_[UG]ID=/p' .env)"`);
+    expect(run?.script).toContain(
+      `{ printf 'APP_IMAGE=%s\\n' "$APP_IMAGE"; sed '/^APP_IMAGE=/d' .env 2> /dev/null || true; } > .env.tmp && mv -f .env.tmp .env`,
+    );
     expect(run?.script).not.toContain("id -u");
   });
 });

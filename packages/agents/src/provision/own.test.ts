@@ -11,7 +11,7 @@ import {
   hostPlanHash,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest } from "@opscrew/contracts";
-import { findExecutable, OpsCrewError } from "@opscrew/core";
+import { findExecutable, OpsCrewError, readTextIfExists } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { IMAGES, renderTunnelConnectorCompose } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, readArtifact } from "@opscrew/plan-schema";
@@ -32,6 +32,7 @@ import {
   updateServerAddresses,
 } from "../shared";
 import { ensureDeployKey } from "../shared/ssh-keys";
+import { readWorkflowScripts } from "../shared/workflow-scripts";
 import {
   ACCOUNT_ID,
   createProject,
@@ -780,7 +781,8 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
     });
 
     it("sets up only this app's own items; the shared parts and the other app stay as they are", async () => {
-      const s = await setup({ plan: direct(), facts: withOtherApp() });
+      const deployPlan = direct();
+      const s = await setup({ plan: deployPlan, facts: withOtherApp() });
       // The shared edge runs Caddy, the plan's proxy.
       s.deps.runner = ownRunner(undefined, (args) =>
         String(args.at(-1)).includes("opscrew-edge-read 1")
@@ -809,7 +811,9 @@ describe.skipIf(!findExecutable("git"))("runProvision on a server the user owns"
       expect(s.host.facts.apps.map((app) => app.name)).toEqual(["blog", "shop"]);
       expect(s.host.facts.containers.map((c) => c.name)).toEqual(["blog-app-1"]);
       // The deploy works in this app's folder only, and brings its own site to the shared edge.
-      const workflow = await readFile(join(s.root, ".github/workflows/opscrew-deploy.yml"), "utf8");
+      const workflow = await readWorkflowScripts(deployPlan, (path) =>
+        readTextIfExists(join(s.root, path)),
+      );
       expect(workflow).toContain("cd /srv/apps/shop");
       expect(workflow).not.toContain("/srv/apps/blog");
       expect(workflow).toContain('cp edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy');

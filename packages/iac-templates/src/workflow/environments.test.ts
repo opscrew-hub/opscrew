@@ -444,6 +444,7 @@ function runScript(script: string, fakes: string, env: Record<string, string>, c
     cwd,
     env: {
       ...process.env,
+      LC_ALL: "C",
       WORK: work,
       GITHUB_REPOSITORY: "Acme/Shop",
       RUNNER_TEMP: work,

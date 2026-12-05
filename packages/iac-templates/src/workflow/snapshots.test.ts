@@ -2073,7 +2073,7 @@ describe("the start script's database lines", () => {
     const site = { hostname: "shop.localhost" };
     const local = localhostPlan();
     expect(
-      switchCommands(local, [], { originTls: false, additions: false, localhost: site }),
+      switchCommands(local, [], { originTls: false, additions: false, localhost: site }).join("\n"),
     ).toContain("if command -v flock > /dev/null 2>&1; then flock 7; fi");
     expect(rollbackCommands(local, site).join("\n")).toContain(
       "if command -v flock > /dev/null 2>&1; then flock -w 900 7 || { echo '::error::",

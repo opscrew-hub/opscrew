@@ -13,7 +13,13 @@ import {
   selfSignedClientCertificate,
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { APP_SERVER, DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type CloudProvider,
+  DeployPlanSchema,
+  readArtifact,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { generatedValuesFile, recordGeneratedEntries } from "../shared/app-secrets";
 import {
@@ -45,7 +51,7 @@ const WG_KEY = (n: number) => `${String(n).repeat(42)}A=`;
 
 function lbPlan(options: {
   kind: "provider" | "edge";
-  provider?: "hetzner" | "digitalocean";
+  provider?: CloudProvider;
   httpAllowedFrom?: "edge" | "any";
   deploymentLb?: {
     id?: string;
