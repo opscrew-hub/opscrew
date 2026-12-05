@@ -292,6 +292,13 @@ export interface ManagedCloudProviderDefinition {
      * deployed over SSH (the plan's `security.sshAllowedCidrs`). Absent or empty: no SSH rule.
      */
     readonly sshAllowedCidrs?: readonly string[];
+    /**
+     * The networks (IPv4 or IPv6 CIDR blocks) that may reach a host's web ports, for a compute
+     * deployed over SSH behind a proxy that publishes its ranges (Cloudflare's, with the plan's
+     * `security.httpAllowedFrom: edge`). Absent or empty: the web ports are open to everyone.
+     * Ignored by every other compute.
+     */
+    readonly webAllowedCidrs?: readonly string[];
   }) => readonly ManagedCloudRenderedFile[];
   /** Pure keyless OIDC GitHub Actions deploy workflow renderer. */
   readonly renderWorkflow?: (input: {

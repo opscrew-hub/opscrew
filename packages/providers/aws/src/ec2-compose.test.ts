@@ -87,6 +87,92 @@ describe("034 AWS ec2-compose host deploys like OpsCrew's servers (issue #87)", 
       expect(sg).not.toMatch(/from_port\s+= 22\b/);
     }
   });
+});
+
+/** Cloudflare's published ranges (15 IPv4, 7 IPv6), as `https://api.cloudflare.com/client/v4/ips` lists them. */
+const CLOUDFLARE_V4 = [
+  "173.245.48.0/20",
+  "103.21.244.0/22",
+  "103.22.200.0/22",
+  "103.31.4.0/22",
+  "141.101.64.0/18",
+  "108.162.192.0/18",
+  "190.93.240.0/20",
+  "188.114.96.0/20",
+  "197.234.240.0/22",
+  "198.41.128.0/17",
+  "162.158.0.0/15",
+  "104.16.0.0/13",
+  "104.24.0.0/14",
+  "172.64.0.0/13",
+  "131.0.72.0/22",
+];
+const CLOUDFLARE_V6 = [
+  "2400:cb00::/32",
+  "2606:4700::/32",
+  "2803:f800::/32",
+  "2405:b500::/32",
+  "2405:8100::/32",
+  "2a06:98c0::/29",
+  "2c0f:f248::/32",
+];
+
+/** The security group's web rules (80, 443, 443/udp), in the given input. */
+function webRules(webAllowedCidrs: readonly string[] | undefined): string[] {
+  const hcl = new Map(
+    renderAwsHcl({
+      appName: "shop",
+      environment: "prod",
+      infraDir: "infra",
+      target: ec2Target(),
+      domain: "shop.example.com",
+      github: { owner: "acme", repo: "shop", environmentName: "prod" },
+      sshAllowedCidrs: ["0.0.0.0/0", "::/0"],
+      ...(webAllowedCidrs === undefined ? {} : { webAllowedCidrs }),
+    }).map((f) => [f.path, f.content]),
+  );
+  const sg = block(hcl.get("infra/compute.tf") ?? "", 'resource "aws_security_group" "app"');
+  return sg
+    .split("ingress {")
+    .slice(1)
+    .filter((rule) => !/from_port\s+= 22\b/.test(rule));
+}
+
+/** The CIDRs of one ingress rule, IPv4 and IPv6 together. */
+const cidrsOf = (rule: string): string[] =>
+  [...rule.matchAll(/"([0-9a-f.:]+\/\d+)"/g)].map((match) => match[1] ?? "");
+
+describe("034 AWS ec2-compose behind Cloudflare's proxy admits only Cloudflare (issue #87)", () => {
+  it("keeps 80 and 443 open to the internet without webAllowedCidrs, or with none", () => {
+    for (const given of [undefined, []]) {
+      const rules = webRules(given);
+      expect(rules).toHaveLength(3);
+      for (const rule of rules) expect(cidrsOf(rule)).toEqual(["0.0.0.0/0"]);
+    }
+  });
+
+  it("admits HTTP, HTTPS and HTTP/3 only from Cloudflare's IPv4 ranges: the host has no IPv6 address", () => {
+    const rules = webRules([...CLOUDFLARE_V4, ...CLOUDFLARE_V6]);
+    expect(rules).toHaveLength(3);
+    for (const rule of rules) {
+      expect(rule).toContain("from Cloudflare's proxy");
+      expect(cidrsOf(rule)).toEqual(CLOUDFLARE_V4);
+      expect(rule).not.toContain("ipv6_cidr_blocks");
+    }
+  });
+
+  it("stays within AWS's 60 inbound rules a security group takes, SSH included", () => {
+    const rules = webRules([...CLOUDFLARE_V4, ...CLOUDFLARE_V6]);
+    // Each CIDR of each rule is one of the security group's rules; SSH adds 0.0.0.0/0 and ::/0.
+    const count = rules.reduce((sum, rule) => sum + cidrsOf(rule).length, 0) + 2;
+    expect(count).toBe(47);
+    expect(count).toBeLessThanOrEqual(60);
+  });
+
+  it("refuses a list that would pass AWS's 60 inbound rules, in plain words", () => {
+    const many = Array.from({ length: 20 }, (_, i) => `198.51.${i}.0/24`);
+    expect(() => webRules(many)).toThrow(/at most 60 inbound rules/);
+  });
 
   it("boots Ubuntu 24.04 (arm64) with OpsCrew's cloud-init and no role, and a later apply keeps the host", () => {
     const compute = render().get("infra/compute.tf") ?? "";
