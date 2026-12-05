@@ -400,6 +400,28 @@ describe("DeployPlan app.healthCheck rules (FR-6802, FR-6803)", () => {
         "environment.previews",
         "remove environment.previews",
       ],
+      [
+        "security.basicAuth",
+        {
+          security: {
+            ...base.security,
+            basicAuth: { username: "staging", realm: "Staging" },
+          },
+        },
+        "security.basicAuth",
+        "remove security.basicAuth",
+      ],
+      [
+        "security.cloudflareAccess",
+        {
+          security: {
+            ...base.security,
+            cloudflareAccess: { allowedEmails: ["ops@example.com"] },
+          },
+        },
+        "security.cloudflareAccess",
+        "remove security.cloudflareAccess",
+      ],
     ];
 
     for (const [label, patch, expectedPath, expectedSnippet] of cases) {

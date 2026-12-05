@@ -48,7 +48,12 @@ import {
   siteHosts,
   usesManagedLoadBalancer,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, isCloudProvider, webServers } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  isCloudProvider,
+  requireWebProcess,
+  webServers,
+} from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { vpsConnector } from "../providers";
@@ -705,14 +710,15 @@ export async function verifyLoadBalancerHealthy(
       "Managed cloud load balancers require dns.domain before DNS cutover.",
     );
   }
+  const { healthPath } = requireWebProcess(plan, "the managed load balancer");
   deps.reporter.step(
-    `Verifying ${LB_HTTPS_PROBE_SUCCESSES} consecutive HTTPS responses from load balancer ${lbIpv4} (${domain}${plan.app.healthPath})`,
+    `Verifying ${LB_HTTPS_PROBE_SUCCESSES} consecutive HTTPS responses from load balancer ${lbIpv4} (${domain}${healthPath})`,
   );
   const probe = services.probeLoadBalancerHttps ?? probeLoadBalancerHttps;
   await probe({
     ip: lbIpv4,
     domain,
-    healthPath: plan.app.healthPath,
+    healthPath,
     expectedCertPem: tlsValues.ORIGIN_TLS_CERT,
     requiredSuccesses: LB_HTTPS_PROBE_SUCCESSES,
     timeoutMs,

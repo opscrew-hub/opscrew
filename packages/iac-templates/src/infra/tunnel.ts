@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import { OpsCrewError } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
 import {
   BESZEL_PORT,
   beszelHostname,
@@ -72,7 +72,7 @@ function appAccessHostnamesExpr(plan: DeployPlan): string {
 /** Exact health path to bypass in Cloudflare Access, or undefined when previews or root `/`. */
 function appAccessHealthPath(plan: DeployPlan): string | undefined {
   if (plan.environment?.previews !== undefined) return undefined;
-  const path = plan.app.healthPath;
+  const path = requireWebProcess(plan, "Cloudflare Access").healthPath;
   return path.startsWith("/") && path !== "/" ? path : undefined;
 }
 

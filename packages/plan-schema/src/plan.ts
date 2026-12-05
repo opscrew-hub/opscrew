@@ -3070,6 +3070,7 @@ function checkEnvironmentProtection(plan: DeployPlanFields, ctx: z.RefinementCtx
     target.provider === "portainer";
   if (
     (security.basicAuth !== undefined || security.cloudflareAccess !== undefined) &&
+    plan.app.healthPath !== undefined &&
     !SAFE_PROTECTION_HEALTH_PATH.test(plan.app.healthPath)
   ) {
     ctx.addIssue({

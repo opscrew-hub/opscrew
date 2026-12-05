@@ -119,6 +119,12 @@ export interface HealthCheckPlanFields {
   };
   readonly scaling?: unknown;
   readonly environment?: { readonly previews?: unknown } | undefined;
+  readonly security?:
+    | {
+        readonly basicAuth?: unknown;
+        readonly cloudflareAccess?: unknown;
+      }
+    | undefined;
 }
 
 /**
@@ -233,6 +239,18 @@ export function checkHealthCheck(plan: HealthCheckPlanFields, ctx: z.RefinementC
     issue(
       ["environment", "previews"],
       "is refused for an app without a web process: previews need a URL per pull request; remove environment.previews, or remove app.healthCheck",
+    );
+  }
+  if (plan.security?.basicAuth !== undefined) {
+    issue(
+      ["security", "basicAuth"],
+      "is refused for an app without a web process: there is no reverse proxy or web site to protect; remove security.basicAuth, or remove app.healthCheck",
+    );
+  }
+  if (plan.security?.cloudflareAccess !== undefined) {
+    issue(
+      ["security", "cloudflareAccess"],
+      "is refused for an app without a web process: there is no web site to protect; remove security.cloudflareAccess, or remove app.healthCheck",
     );
   }
 }
