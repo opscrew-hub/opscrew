@@ -211,6 +211,8 @@ export function edgeProxy(plan: DeployPlan): EdgeProxy {
   if (isHostingTarget(plan.target)) {
     throw wrongTarget("OpsCrew's reverse proxy isn't available for a hosting account.");
   }
+  // An ec2-compose host deploys as OpsCrew's servers do, behind Caddy (#87).
+  if (plan.target.provider === "aws" && plan.target.compute === "ec2-compose") return "caddy";
   if (
     plan.target.provider === "aws" ||
     plan.target.provider === "azure" ||
