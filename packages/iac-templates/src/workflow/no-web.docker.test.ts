@@ -32,7 +32,7 @@ if (reason) console.warn(`[iac-templates] skipping the no-web deploy test on Doc
 
 const RUN = randomBytes(3).toString("hex");
 const APP = `noweb${RUN}`;
-const EDGE_PROJECT = `opscrew-edge`;
+const EDGE_PROJECT = `opscrew-noweb-edge-${RUN}`;
 const IMAGE_GOOD = `opscrew-noweb-good-${RUN}:v1`;
 const IMAGE_EXIT = `opscrew-noweb-exit-${RUN}:v2`;
 const IMAGE_UNHEALTHY = `opscrew-noweb-bad-${RUN}:v3`;
@@ -133,12 +133,17 @@ describe.skipIf(Boolean(reason))("no-web start and rollback scripts on Docker (T
     writeFileSync(join(appDir, "app.env"), "BOT_MODE=test\n");
 
     const realDocker = realDockerPath();
-    // Pass through every real Docker command except `compose pull` and `logout` (test images are local).
+    // Pass through every real Docker command except `compose pull` and `logout` (test images are local),
+    // and rewrite `-p opscrew-edge` to this test's isolated EDGE_PROJECT so a local opscrew-edge stack
+    // on the host is never touched or removed.
     fakeBin(workDir, {
       docker: [
         "#!/bin/sh",
         'if [ "$1" = compose ] && [ "$2" = pull ]; then exit 0; fi',
         'if [ "$1" = logout ]; then exit 0; fi',
+        'if [ "$1" = compose ] && [ "$2" = -p ] && [ "$3" = opscrew-edge ]; then',
+        `  shift 3; exec "${realDocker}" compose -p ${EDGE_PROJECT} "$@"`,
+        "fi",
         `exec "${realDocker}" "$@"`,
       ].join("\n"),
       // Provide a minimal flock shim for Windows/macOS Git Bash hosts without flock.
@@ -153,9 +158,12 @@ describe.skipIf(Boolean(reason))("no-web start and rollback scripts on Docker (T
       MSYS2_ARG_CONV_EXCL: "*",
     };
 
-    // 4a. Plant an earlier site file + running stub edge proxy (FR-6808) before the first no-web deploy.
+    // 4a. Plant an earlier site file + another app's site file + running stub edge proxy (FR-6808)
+    // before the first no-web deploy.
     const earlierSite = join(edgeDir, "sites", `${APP}.caddy`);
+    const otherSite = join(edgeDir, "sites", "other-app.caddy");
     writeFileSync(earlierSite, `${APP}.example.com {\n  reverse_proxy app-proxy:80\n}\n`);
+    writeFileSync(otherSite, "other.example.com {\n  reverse_proxy other-kamal-proxy:80\n}\n");
     edgeComposeFile = join(edgeDir, "compose.yaml");
     writeFileSync(
       edgeComposeFile,
@@ -179,6 +187,7 @@ describe.skipIf(Boolean(reason))("no-web start and rollback scripts on Docker (T
     const deployGood = runSh(switchCommands(processPlan, []), [IMAGE_GOOD], env);
     expect(deployGood.status, deployGood.output).toBe(0);
     expect(existsSync(earlierSite)).toBe(false);
+    expect(existsSync(otherSite)).toBe(true);
     expect(readFileSync(join(reloadDir, "log"), "utf8")).toContain("reloaded reload");
     const runningGood = docker(["compose", "-f", join(appDir, "compose.yaml"), "ps", "-q", "app"]);
     expect(docker(["inspect", "--format", "{{.Config.Image}}", runningGood])).toBe(IMAGE_GOOD);
@@ -188,6 +197,7 @@ describe.skipIf(Boolean(reason))("no-web start and rollback scripts on Docker (T
     const deployExit = runSh(switchCommands(processPlan, []), [IMAGE_EXIT], env);
     expect(deployExit.status).not.toBe(0);
     expect(deployExit.output).toContain("did not keep running for 30 seconds");
+    expect(existsSync(join(appDir, ".failed-deploy", "app.log"))).toBe(true);
 
     const rolledBack = runSh(rollbackCommands(processPlan), [IMAGE_EXIT], env);
     expect(rolledBack.status, rolledBack.output).toBe(0);
@@ -204,14 +214,38 @@ describe.skipIf(Boolean(reason))("no-web start and rollback scripts on Docker (T
       IMAGE_GOOD,
     );
 
-    // 3. Command check: fails with its message when the command never exits 0.
+    // 3a. Command check: passes when the command exits 0.
     const commandPlan = planFor({ kind: "command", command: "test -f /tmp/healthy" });
     writeFileSync(join(appDir, "compose.yaml"), renderCompose(commandPlan).content);
+    const deployCmdGood = runSh(switchCommands(commandPlan, []), [IMAGE_GOOD], env);
+    expect(deployCmdGood.status, deployCmdGood.output).toBe(0);
+
+    // 3b. Command check: fails with its message when the command never exits 0, removes the failed
+    // container, keeps its log, and rollback restores IMAGE_GOOD.
     writeFileSync(join(appDir, ".env.previous"), readFileSync(join(appDir, ".env"), "utf8"));
     const deployUnhealthy = runSh(switchCommands(commandPlan, []), [IMAGE_UNHEALTHY], env);
     expect(deployUnhealthy.status).not.toBe(0);
     expect(deployUnhealthy.output).toContain("did not pass its health check");
     expect(deployUnhealthy.output).toContain("test -f /tmp/healthy");
     expect(deployUnhealthy.output).toContain("app.healthCheck");
+    expect(existsSync(join(appDir, ".failed-deploy", "app.log"))).toBe(true);
+    expect(docker(["compose", "-f", join(appDir, "compose.yaml"), "ps", "-aq", "app"]).trim()).toBe(
+      "",
+    );
+
+    const rolledBackCmd = runSh(rollbackCommands(commandPlan), [IMAGE_UNHEALTHY], env);
+    expect(rolledBackCmd.status, rolledBackCmd.output).toBe(0);
+    expect(rolledBackCmd.stdout).toBe("restored");
+    const runningAfterCmdRollback = docker([
+      "compose",
+      "-f",
+      join(appDir, "compose.yaml"),
+      "ps",
+      "-q",
+      "app",
+    ]);
+    expect(docker(["inspect", "--format", "{{.Config.Image}}", runningAfterCmdRollback])).toBe(
+      IMAGE_GOOD,
+    );
   }, 300_000);
 });

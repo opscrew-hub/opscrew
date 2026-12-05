@@ -336,15 +336,16 @@ export function renderAzurePipeline(plan: DeployPlan, ctx: RuntimeContext): Rend
     },
   );
 
+  const verifyTitle = webProcessOf(plan) === undefined ? "Check the app" : "Check the site";
   const verifyJob = {
     job: "verify",
-    displayName: "Check the site",
+    displayName: verifyTitle,
     condition,
     steps: [
       { checkout: "none" },
       scriptStep(
         "verify",
-        "Check the site",
+        verifyTitle,
         [
           webProcessOf(plan) === undefined
             ? 'echo "The app has no web process: the start step checked it on the server."'

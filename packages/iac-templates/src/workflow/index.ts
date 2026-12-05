@@ -1008,8 +1008,12 @@ function startStep(
     "    {",
     `      ${scriptShell(reach, ctx)} -s -- "$IMAGE" "$MODE"${restored ? ' "$RESTORED"' : ""}${canary ? ' "$CANARY_PERCENT"' : ""} < "$RUNNER_TEMP/opscrew-start.sh"`,
     '    } | tee "$RUNNER_TEMP/opscrew-start.out"',
-    `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
-    `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
+    ...(webProcessOf(plan) === undefined
+      ? []
+      : [
+          `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
+          `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
+        ]),
     ...(canary
       ? [
           '    if [[ "$MODE" != canary ]]; then',
@@ -1195,9 +1199,11 @@ function rollbackStep(
         "      exit 1",
         "    fi",
       ];
+  const healthOutcome =
+    webProcessOf(plan) === undefined ? "" : " || steps.health.outcome == 'failure'";
   return [
     "- name: Roll back to the previous version",
-    `  if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure'${otherOutcomes}${copyOutcomes})`,
+    `  if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled'${healthOutcome}${otherOutcomes}${copyOutcomes})`,
     "  env:",
     ...reach.env,
     ...(allExtra.length === 0 ? [] : otherServersEnv(plan, allExtra)),

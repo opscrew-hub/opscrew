@@ -1213,6 +1213,10 @@ function switchLines(
       healthCheck.kind === "command"
         ? [
             'id="$(docker compose ps -aq app | head -n 1)"',
+            'if [ -z "$id" ]; then',
+            ...failed.map((line) => `  ${line}`),
+            "  exit 1",
+            "fi",
             'start_restarts="$(docker inspect --format \'{{.RestartCount}}\' "$id")"',
             `_deadline=$(( $(date +%s) + ${DEPLOY_TIMEOUT_SECONDS} ))`,
             "_healthy=0",
@@ -1225,7 +1229,6 @@ function switchLines(
             "  esac",
             "done",
             'if [ "$_healthy" -ne 1 ]; then',
-            '  keep_failed app "$id" health',
             ...failed.map((line) => `  ${line}`),
             '  docker rm -f "$id" > /dev/null 2>&1 || true',
             "  exit 1",
@@ -1238,11 +1241,14 @@ function switchLines(
       "docker compose up -d --no-deps --remove-orphans app",
       ...waitCommand,
       'id="$(docker compose ps -aq app | head -n 1)"',
+      'if [ -z "$id" ]; then',
+      ...processLines.map((line) => `  ${line}`),
+      "  exit 1",
+      "fi",
       'started="$id=running:$(docker inspect --format \'{{.RestartCount}}\' "$id")"',
       `sleep ${PROCESS_CHECK_SECONDS}`,
       'now="$id=$(docker inspect --format \'{{.State.Status}}:{{.RestartCount}}\' "$id")"',
       'if [ "$now" != "$started" ]; then',
-      '  keep_failed app "$id" process',
       ...processLines.map((line) => `  ${line}`),
       "  exit 1",
       "fi",
@@ -1522,8 +1528,8 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       `    ${takeEdgeLock(plan)}`,
       "    _had_site=0",
       `    for _ext in ${exts}; do`,
-      `      if [ -f "${EDGE}/sites/${app}.$_ext" ]; then`,
-      `        rm -f "${EDGE}/sites/${app}.$_ext"`,
+      `      if [ -f ${EDGE}/sites/${app}.$_ext ]; then`,
+      `        rm -f ${EDGE}/sites/${app}.$_ext`,
       "        _had_site=1",
       "      fi",
       "    done",
@@ -2267,13 +2273,19 @@ export function switchCommands(
     const noWebCheck = webProcessOf(p) === undefined ? p.app.healthCheck : undefined;
     if (noWebCheck !== undefined) {
       const procMsg = `echo ${shellQuote(appProcessFailed(p))}`;
+      const keepCmd = 'if [ -n "$id" ]; then keep_failed app "$id" health; fi';
+      const keepProc = 'if [ -n "$id" ]; then keep_failed app "$id" process; fi';
+      // Break any `${{` in the user's health command into adjacent POSIX single-quoted strings
+      // (`'$''{{'`) so GitHub/Forgejo Actions never parses it as an expression inside `run:`.
+      const cmdQuote = (text: string) => shellQuote(text).replaceAll("${{", "$''{{");
       const failedLines =
         noWebCheck.kind === "command"
-          ? [`echo ${shellQuote(appCommandFailed(p, noWebCheck.command))}`]
-          : [procMsg];
+          ? [keepCmd, `echo ${cmdQuote(appCommandFailed(p, noWebCheck.command))}`]
+          : [keepProc, procMsg];
       return switchApp(p, "", failedLines, exitCommands(agent), {
-        processFailed: [procMsg],
-        ...(agent ? { writeEnv: WRITE_ENV_WITH_IDS, switched: ["progress switch running"] } : {}),
+        processFailed: [keepProc, procMsg],
+        ...(keepIds ? { writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS) } : {}),
+        ...(agent ? { switched: ["progress switch running"] } : {}),
       });
     }
     return switchApp(
@@ -2368,12 +2380,7 @@ export function switchCommands(
                 "install_edge",
               ])),
         ]
-      : [
-          // FR-6808: if this app previously ran with a web process on the same server, remove its
-          // earlier site files from the shared edge under the edge lock and drop its shared route.
-          ...edgeCommands(plan, edgeFiles),
-          ...(o.preview === true ? [] : moveWaiting(plan, agent, [])),
-        ]),
+      : []),
     ...(o.preview === true
       ? []
       : canary
@@ -2401,6 +2408,10 @@ export function switchCommands(
     ...(data ? databaseStep(plan, others, agent) : []),
     ...(agent ? ["progress start running"] : []),
     ...switching,
+    // FR-6808: only once the no-web container passes its checks, remove any earlier web site files
+    // from the shared edge under the edge lock and drop its shared route (so a failed migration
+    // deploy leaves the previous web app serving).
+    ...(hasWeb ? [] : edgeCommands(plan, edgeFiles)),
     ...(agent ? agentRestart(appFolder(plan)) : []),
     ...(gameAgent ? gameAgentRestart(appFolder(plan)) : []),
     ...startProcesses(processServices(plan), [

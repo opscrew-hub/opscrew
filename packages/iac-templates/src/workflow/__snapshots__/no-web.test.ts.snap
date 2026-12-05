@@ -318,13 +318,53 @@ stages:
                         if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                           docker compose pull
                         fi
+                        if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                        docker compose up -d --no-deps --remove-orphans app
+                        id="$(docker compose ps -aq app | head -n 1)"
+                        if [ -z "$id" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" health; fi
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          exit 1
+                        fi
+                        start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+                        _deadline=$(( $(date +%s) + 60 ))
+                        _healthy=0
+                        while [ "$(date +%s)" -lt "$_deadline" ]; do
+                          _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+                          case "$_state" in
+                            running:"$start_restarts":healthy) _healthy=1; break ;;
+                            running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+                            *) break ;;
+                          esac
+                        done
+                        if [ "$_healthy" -ne 1 ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" health; fi
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          docker rm -f "$id" > /dev/null 2>&1 || true
+                          exit 1
+                        fi
+                        id="$(docker compose ps -aq app | head -n 1)"
+                        if [ -z "$id" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                          exit 1
+                        fi
+                        started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+                        sleep 30
+                        now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+                        if [ "$now" != "$started" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                          exit 1
+                        fi
                         if [ -d "$EDGE_DIR"/sites ]; then
                           (
                             flock 9
                             _had_site=0
                             for _ext in caddy conf vhconf vhost map additions; do
-                              if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                                rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                              if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                                rm -f "$EDGE_DIR"/sites/bot.$_ext
                                 _had_site=1
                               fi
                             done
@@ -338,44 +378,6 @@ stages:
                               edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
                             fi
                           ) 9> "$EDGE_DIR"/.lock
-                        fi
-                        if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-                          docker compose up --no-start --no-deps app
-                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                          echo "waiting $APP_IMAGE" > .start.outcome
-                          echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-                          exit 0
-                        fi
-                        if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-                        if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                        docker compose up -d --no-deps --remove-orphans app
-                        id="$(docker compose ps -aq app | head -n 1)"
-                        start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        _deadline=$(( $(date +%s) + 60 ))
-                        _healthy=0
-                        while [ "$(date +%s)" -lt "$_deadline" ]; do
-                          _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
-                          case "$_state" in
-                            running:"$start_restarts":healthy) _healthy=1; break ;;
-                            running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
-                            *) break ;;
-                          esac
-                        done
-                        if [ "$_healthy" -ne 1 ]; then
-                          keep_failed app "$id" health
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
-                          docker rm -f "$id" > /dev/null 2>&1 || true
-                          exit 1
-                        fi
-                        id="$(docker compose ps -aq app | head -n 1)"
-                        started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        sleep 30
-                        now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-                        if [ "$now" != "$started" ]; then
-                          keep_failed app "$id" process
-                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-                          exit 1
                         fi
                         _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
                         _rel_at="\${_rel_now% *}"
@@ -468,13 +470,13 @@ stages:
         dependsOn: deploy
         jobs:
           - job: verify
-            displayName: Check the site
+            displayName: Check the app
             condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
             steps:
               - checkout: none
               - script: 'echo "The app has no web process: the start step checked it on the server."'
                 name: verify
-                displayName: Check the site
+                displayName: Check the app
                 target:
                   commands: restricted
                   settableVariables: none
@@ -634,13 +636,53 @@ stages:
                         if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                           docker compose pull
                         fi
+                        if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                        docker compose up -d --no-deps --remove-orphans app
+                        id="$(docker compose ps -aq app | head -n 1)"
+                        if [ -z "$id" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" health; fi
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          exit 1
+                        fi
+                        start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+                        _deadline=$(( $(date +%s) + 60 ))
+                        _healthy=0
+                        while [ "$(date +%s)" -lt "$_deadline" ]; do
+                          _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+                          case "$_state" in
+                            running:"$start_restarts":healthy) _healthy=1; break ;;
+                            running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+                            *) break ;;
+                          esac
+                        done
+                        if [ "$_healthy" -ne 1 ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" health; fi
+                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                          docker rm -f "$id" > /dev/null 2>&1 || true
+                          exit 1
+                        fi
+                        id="$(docker compose ps -aq app | head -n 1)"
+                        if [ -z "$id" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                          exit 1
+                        fi
+                        started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+                        sleep 30
+                        now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+                        if [ "$now" != "$started" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                          exit 1
+                        fi
                         if [ -d "$EDGE_DIR"/sites ]; then
                           (
                             flock 9
                             _had_site=0
                             for _ext in caddy conf vhconf vhost map additions; do
-                              if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                                rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                              if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                                rm -f "$EDGE_DIR"/sites/bot.$_ext
                                 _had_site=1
                               fi
                             done
@@ -654,44 +696,6 @@ stages:
                               edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
                             fi
                           ) 9> "$EDGE_DIR"/.lock
-                        fi
-                        if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-                          docker compose up --no-start --no-deps app
-                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                          echo "waiting $APP_IMAGE" > .start.outcome
-                          echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-                          exit 0
-                        fi
-                        if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-                        if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                        docker compose up -d --no-deps --remove-orphans app
-                        id="$(docker compose ps -aq app | head -n 1)"
-                        start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        _deadline=$(( $(date +%s) + 60 ))
-                        _healthy=0
-                        while [ "$(date +%s)" -lt "$_deadline" ]; do
-                          _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
-                          case "$_state" in
-                            running:"$start_restarts":healthy) _healthy=1; break ;;
-                            running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
-                            *) break ;;
-                          esac
-                        done
-                        if [ "$_healthy" -ne 1 ]; then
-                          keep_failed app "$id" health
-                          echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
-                          docker rm -f "$id" > /dev/null 2>&1 || true
-                          exit 1
-                        fi
-                        id="$(docker compose ps -aq app | head -n 1)"
-                        started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        sleep 30
-                        now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-                        if [ "$now" != "$started" ]; then
-                          keep_failed app "$id" process
-                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-                          exit 1
                         fi
                         _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
                         _rel_at="\${_rel_now% *}"
@@ -1100,13 +1104,30 @@ stages:
                         if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                           docker compose pull
                         fi
+                        if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                        docker compose up -d --no-deps --remove-orphans app
+                        id="$(docker compose ps -aq app | head -n 1)"
+                        if [ -z "$id" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                          exit 1
+                        fi
+                        started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+                        sleep 30
+                        now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+                        if [ "$now" != "$started" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                          exit 1
+                        fi
                         if [ -d "$EDGE_DIR"/sites ]; then
                           (
                             flock 9
                             _had_site=0
                             for _ext in caddy conf vhconf vhost map additions; do
-                              if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                                rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                              if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                                rm -f "$EDGE_DIR"/sites/bot.$_ext
                                 _had_site=1
                               fi
                             done
@@ -1120,26 +1141,6 @@ stages:
                               edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
                             fi
                           ) 9> "$EDGE_DIR"/.lock
-                        fi
-                        if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-                          docker compose up --no-start --no-deps app
-                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                          echo "waiting $APP_IMAGE" > .start.outcome
-                          echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-                          exit 0
-                        fi
-                        if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-                        if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                        docker compose up -d --no-deps --remove-orphans app
-                        id="$(docker compose ps -aq app | head -n 1)"
-                        started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        sleep 30
-                        now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-                        if [ "$now" != "$started" ]; then
-                          keep_failed app "$id" process
-                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-                          exit 1
                         fi
                         _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
                         _rel_at="\${_rel_now% *}"
@@ -1232,13 +1233,13 @@ stages:
         dependsOn: deploy
         jobs:
           - job: verify
-            displayName: Check the site
+            displayName: Check the app
             condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
             steps:
               - checkout: none
               - script: 'echo "The app has no web process: the start step checked it on the server."'
                 name: verify
-                displayName: Check the site
+                displayName: Check the app
                 target:
                   commands: restricted
                   settableVariables: none
@@ -1398,13 +1399,30 @@ stages:
                         if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                           docker compose pull
                         fi
+                        if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                        docker compose up -d --no-deps --remove-orphans app
+                        id="$(docker compose ps -aq app | head -n 1)"
+                        if [ -z "$id" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                          exit 1
+                        fi
+                        started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+                        sleep 30
+                        now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+                        if [ "$now" != "$started" ]; then
+                          if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                          exit 1
+                        fi
                         if [ -d "$EDGE_DIR"/sites ]; then
                           (
                             flock 9
                             _had_site=0
                             for _ext in caddy conf vhconf vhost map additions; do
-                              if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                                rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                              if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                                rm -f "$EDGE_DIR"/sites/bot.$_ext
                                 _had_site=1
                               fi
                             done
@@ -1418,26 +1436,6 @@ stages:
                               edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
                             fi
                           ) 9> "$EDGE_DIR"/.lock
-                        fi
-                        if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-                          docker compose up --no-start --no-deps app
-                          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                          echo "waiting $APP_IMAGE" > .start.outcome
-                          echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-                          exit 0
-                        fi
-                        if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-                        if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                        docker compose up -d --no-deps --remove-orphans app
-                        id="$(docker compose ps -aq app | head -n 1)"
-                        started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-                        sleep 30
-                        now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-                        if [ "$now" != "$started" ]; then
-                          keep_failed app "$id" process
-                          echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-                          exit 1
                         fi
                         _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
                         _rel_at="\${_rel_now% *}"
@@ -1772,13 +1770,53 @@ pipelines:
                     if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                       docker compose pull
                     fi
+                    if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                    docker compose up -d --no-deps --remove-orphans app
+                    id="$(docker compose ps -aq app | head -n 1)"
+                    if [ -z "$id" ]; then
+                      if [ -n "$id" ]; then keep_failed app "$id" health; fi
+                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                      exit 1
+                    fi
+                    start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+                    _deadline=$(( $(date +%s) + 60 ))
+                    _healthy=0
+                    while [ "$(date +%s)" -lt "$_deadline" ]; do
+                      _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+                      case "$_state" in
+                        running:"$start_restarts":healthy) _healthy=1; break ;;
+                        running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+                        *) break ;;
+                      esac
+                    done
+                    if [ "$_healthy" -ne 1 ]; then
+                      if [ -n "$id" ]; then keep_failed app "$id" health; fi
+                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                      docker rm -f "$id" > /dev/null 2>&1 || true
+                      exit 1
+                    fi
+                    id="$(docker compose ps -aq app | head -n 1)"
+                    if [ -z "$id" ]; then
+                      if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                      echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                      exit 1
+                    fi
+                    started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+                    sleep 30
+                    now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+                    if [ "$now" != "$started" ]; then
+                      if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                      echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                      exit 1
+                    fi
                     if [ -d "$EDGE_DIR"/sites ]; then
                       (
                         flock 9
                         _had_site=0
                         for _ext in caddy conf vhconf vhost map additions; do
-                          if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                            rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                          if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                            rm -f "$EDGE_DIR"/sites/bot.$_ext
                             _had_site=1
                           fi
                         done
@@ -1792,44 +1830,6 @@ pipelines:
                           edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
                         fi
                       ) 9> "$EDGE_DIR"/.lock
-                    fi
-                    if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-                      docker compose up --no-start --no-deps app
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                      echo "waiting $APP_IMAGE" > .start.outcome
-                      echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-                      exit 0
-                    fi
-                    if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-                    if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                    docker compose up -d --no-deps --remove-orphans app
-                    id="$(docker compose ps -aq app | head -n 1)"
-                    start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-                    _deadline=$(( $(date +%s) + 60 ))
-                    _healthy=0
-                    while [ "$(date +%s)" -lt "$_deadline" ]; do
-                      _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
-                      case "$_state" in
-                        running:"$start_restarts":healthy) _healthy=1; break ;;
-                        running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
-                        *) break ;;
-                      esac
-                    done
-                    if [ "$_healthy" -ne 1 ]; then
-                      keep_failed app "$id" health
-                      echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
-                      docker rm -f "$id" > /dev/null 2>&1 || true
-                      exit 1
-                    fi
-                    id="$(docker compose ps -aq app | head -n 1)"
-                    started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-                    sleep 30
-                    now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-                    if [ "$now" != "$started" ]; then
-                      keep_failed app "$id" process
-                      echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-                      exit 1
                     fi
                     _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
                     _rel_at="\${_rel_now% *}"
@@ -2025,13 +2025,53 @@ pipelines:
               if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                 docker compose pull
               fi
+              if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+              docker compose up -d --no-deps --remove-orphans app
+              id="$(docker compose ps -aq app | head -n 1)"
+              if [ -z "$id" ]; then
+                if [ -n "$id" ]; then keep_failed app "$id" health; fi
+                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                exit 1
+              fi
+              start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+              _deadline=$(( $(date +%s) + 60 ))
+              _healthy=0
+              while [ "$(date +%s)" -lt "$_deadline" ]; do
+                _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+                case "$_state" in
+                  running:"$start_restarts":healthy) _healthy=1; break ;;
+                  running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+                  *) break ;;
+                esac
+              done
+              if [ "$_healthy" -ne 1 ]; then
+                if [ -n "$id" ]; then keep_failed app "$id" health; fi
+                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+                docker rm -f "$id" > /dev/null 2>&1 || true
+                exit 1
+              fi
+              id="$(docker compose ps -aq app | head -n 1)"
+              if [ -z "$id" ]; then
+                if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                exit 1
+              fi
+              started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+              sleep 30
+              now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+              if [ "$now" != "$started" ]; then
+                if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                exit 1
+              fi
               if [ -d "$EDGE_DIR"/sites ]; then
                 (
                   flock 9
                   _had_site=0
                   for _ext in caddy conf vhconf vhost map additions; do
-                    if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                      rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                    if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                      rm -f "$EDGE_DIR"/sites/bot.$_ext
                       _had_site=1
                     fi
                   done
@@ -2045,44 +2085,6 @@ pipelines:
                     edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
                   fi
                 ) 9> "$EDGE_DIR"/.lock
-              fi
-              if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-                docker compose up --no-start --no-deps app
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                echo "waiting $APP_IMAGE" > .start.outcome
-                echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-                exit 0
-              fi
-              if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-              if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-              docker compose up -d --no-deps --remove-orphans app
-              id="$(docker compose ps -aq app | head -n 1)"
-              start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-              _deadline=$(( $(date +%s) + 60 ))
-              _healthy=0
-              while [ "$(date +%s)" -lt "$_deadline" ]; do
-                _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
-                case "$_state" in
-                  running:"$start_restarts":healthy) _healthy=1; break ;;
-                  running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
-                  *) break ;;
-                esac
-              done
-              if [ "$_healthy" -ne 1 ]; then
-                keep_failed app "$id" health
-                echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
-                docker rm -f "$id" > /dev/null 2>&1 || true
-                exit 1
-              fi
-              id="$(docker compose ps -aq app | head -n 1)"
-              started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-              sleep 30
-              now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-              if [ "$now" != "$started" ]; then
-                keep_failed app "$id" process
-                echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-                exit 1
               fi
               _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
               _rel_at="\${_rel_now% *}"
@@ -2387,13 +2389,30 @@ pipelines:
                     if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                       docker compose pull
                     fi
+                    if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                    docker compose up -d --no-deps --remove-orphans app
+                    id="$(docker compose ps -aq app | head -n 1)"
+                    if [ -z "$id" ]; then
+                      if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                      echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                      exit 1
+                    fi
+                    started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+                    sleep 30
+                    now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+                    if [ "$now" != "$started" ]; then
+                      if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                      echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                      exit 1
+                    fi
                     if [ -d "$EDGE_DIR"/sites ]; then
                       (
                         flock 9
                         _had_site=0
                         for _ext in caddy conf vhconf vhost map additions; do
-                          if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                            rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                          if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                            rm -f "$EDGE_DIR"/sites/bot.$_ext
                             _had_site=1
                           fi
                         done
@@ -2407,26 +2426,6 @@ pipelines:
                           edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
                         fi
                       ) 9> "$EDGE_DIR"/.lock
-                    fi
-                    if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-                      docker compose up --no-start --no-deps app
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                      echo "waiting $APP_IMAGE" > .start.outcome
-                      echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-                      exit 0
-                    fi
-                    if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-                    if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                    docker compose up -d --no-deps --remove-orphans app
-                    id="$(docker compose ps -aq app | head -n 1)"
-                    started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-                    sleep 30
-                    now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-                    if [ "$now" != "$started" ]; then
-                      keep_failed app "$id" process
-                      echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-                      exit 1
                     fi
                     _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
                     _rel_at="\${_rel_now% *}"
@@ -2622,13 +2621,30 @@ pipelines:
               if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
                 docker compose pull
               fi
+              if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+              docker compose up -d --no-deps --remove-orphans app
+              id="$(docker compose ps -aq app | head -n 1)"
+              if [ -z "$id" ]; then
+                if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                exit 1
+              fi
+              started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+              sleep 30
+              now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+              if [ "$now" != "$started" ]; then
+                if [ -n "$id" ]; then keep_failed app "$id" process; fi
+                echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+                exit 1
+              fi
               if [ -d "$EDGE_DIR"/sites ]; then
                 (
                   flock 9
                   _had_site=0
                   for _ext in caddy conf vhconf vhost map additions; do
-                    if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                      rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                    if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                      rm -f "$EDGE_DIR"/sites/bot.$_ext
                       _had_site=1
                     fi
                   done
@@ -2642,26 +2658,6 @@ pipelines:
                     edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
                   fi
                 ) 9> "$EDGE_DIR"/.lock
-              fi
-              if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-                docker compose up --no-start --no-deps app
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-                echo "waiting $APP_IMAGE" > .start.outcome
-                echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-                exit 0
-              fi
-              if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-              if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-              docker compose up -d --no-deps --remove-orphans app
-              id="$(docker compose ps -aq app | head -n 1)"
-              started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-              sleep 30
-              now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-              if [ "$now" != "$started" ]; then
-                keep_failed app "$id" process
-                echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-                exit 1
               fi
               _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
               _rel_at="\${_rel_now% *}"
@@ -3162,13 +3158,53 @@ jobs:
           if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
             docker compose pull
           fi
+          if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+          docker compose up -d --no-deps --remove-orphans app
+          id="$(docker compose ps -aq app | head -n 1)"
+          if [ -z "$id" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" health; fi
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            exit 1
+          fi
+          start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+          _deadline=$(( $(date +%s) + 60 ))
+          _healthy=0
+          while [ "$(date +%s)" -lt "$_deadline" ]; do
+            _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+            case "$_state" in
+              running:"$start_restarts":healthy) _healthy=1; break ;;
+              running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+              *) break ;;
+            esac
+          done
+          if [ "$_healthy" -ne 1 ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" health; fi
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            docker rm -f "$id" > /dev/null 2>&1 || true
+            exit 1
+          fi
+          id="$(docker compose ps -aq app | head -n 1)"
+          if [ -z "$id" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" process; fi
+            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+            exit 1
+          fi
+          started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+          sleep 30
+          now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+          if [ "$now" != "$started" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" process; fi
+            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+            exit 1
+          fi
           if [ -d "$EDGE_DIR"/sites ]; then
             (
               flock 9
               _had_site=0
               for _ext in caddy conf vhconf vhost map additions; do
-                if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                  rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                  rm -f "$EDGE_DIR"/sites/bot.$_ext
                   _had_site=1
                 fi
               done
@@ -3182,44 +3218,6 @@ jobs:
                 edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
               fi
             ) 9> "$EDGE_DIR"/.lock
-          fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-            docker compose up --no-start --no-deps app
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-            echo "waiting $APP_IMAGE" > .start.outcome
-            echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-            exit 0
-          fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-          if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-          docker compose up -d --no-deps --remove-orphans app
-          id="$(docker compose ps -aq app | head -n 1)"
-          start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-          _deadline=$(( $(date +%s) + 60 ))
-          _healthy=0
-          while [ "$(date +%s)" -lt "$_deadline" ]; do
-            _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
-            case "$_state" in
-              running:"$start_restarts":healthy) _healthy=1; break ;;
-              running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
-              *) break ;;
-            esac
-          done
-          if [ "$_healthy" -ne 1 ]; then
-            keep_failed app "$id" health
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
-            docker rm -f "$id" > /dev/null 2>&1 || true
-            exit 1
-          fi
-          id="$(docker compose ps -aq app | head -n 1)"
-          started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-          sleep 30
-          now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-          if [ "$now" != "$started" ]; then
-            keep_failed app "$id" process
-            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-            exit 1
           fi
           _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
           _rel_at="\${_rel_now% *}"
@@ -3253,8 +3251,6 @@ jobs:
           {
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
-          if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
-          if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
       - name: Say what the rollback went back to
         if: inputs.rollback
@@ -3267,7 +3263,7 @@ jobs:
           commit="\${TAG##*:}"
           echo "Rolled back to \\\`$IMAGE\\\` (built from \\\`\${commit%%-*}\\\`): no build, no release command." >> "$GITHUB_STEP_SUMMARY"
       - name: Roll back to the previous version
-        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure')
+        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled')
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
@@ -3309,6 +3305,10 @@ jobs:
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
             docker compose up -d --no-deps --remove-orphans app
             id="$(docker compose ps -aq app | head -n 1)"
+            if [ -z "$id" ]; then
+              echo '::error::The previous version did not pass its health check either.'
+              exit 1
+            fi
             start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
             _deadline=$(( $(date +%s) + 60 ))
             _healthy=0
@@ -3321,17 +3321,19 @@ jobs:
               esac
             done
             if [ "$_healthy" -ne 1 ]; then
-              keep_failed app "$id" health
               echo '::error::The previous version did not pass its health check either.'
               docker rm -f "$id" > /dev/null 2>&1 || true
               exit 1
             fi
             id="$(docker compose ps -aq app | head -n 1)"
+            if [ -z "$id" ]; then
+              echo '::error::The previous version did not pass its health check either.'
+              exit 1
+            fi
             started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
             sleep 30
             now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
             if [ "$now" != "$started" ]; then
-              keep_failed app "$id" process
               echo '::error::The previous version did not pass its health check either.'
               exit 1
             fi
@@ -4093,13 +4095,30 @@ jobs:
           if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
             docker compose pull
           fi
+          if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+          docker compose up -d --no-deps --remove-orphans app
+          id="$(docker compose ps -aq app | head -n 1)"
+          if [ -z "$id" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" process; fi
+            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+            exit 1
+          fi
+          started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+          sleep 30
+          now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+          if [ "$now" != "$started" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" process; fi
+            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+            exit 1
+          fi
           if [ -d "$EDGE_DIR"/sites ]; then
             (
               flock 9
               _had_site=0
               for _ext in caddy conf vhconf vhost map additions; do
-                if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                  rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                  rm -f "$EDGE_DIR"/sites/bot.$_ext
                   _had_site=1
                 fi
               done
@@ -4113,26 +4132,6 @@ jobs:
                 edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
               fi
             ) 9> "$EDGE_DIR"/.lock
-          fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-            docker compose up --no-start --no-deps app
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-            echo "waiting $APP_IMAGE" > .start.outcome
-            echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-            exit 0
-          fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-          if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-          docker compose up -d --no-deps --remove-orphans app
-          id="$(docker compose ps -aq app | head -n 1)"
-          started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-          sleep 30
-          now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-          if [ "$now" != "$started" ]; then
-            keep_failed app "$id" process
-            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-            exit 1
           fi
           _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
           _rel_at="\${_rel_now% *}"
@@ -4166,8 +4165,6 @@ jobs:
           {
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
-          if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
-          if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
       - name: Say what the rollback went back to
         if: inputs.rollback
@@ -4180,7 +4177,7 @@ jobs:
           commit="\${TAG##*:}"
           echo "Rolled back to \\\`$IMAGE\\\` (built from \\\`\${commit%%-*}\\\`): no build, no release command." >> "$GITHUB_STEP_SUMMARY"
       - name: Roll back to the previous version
-        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure')
+        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled')
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
@@ -4222,11 +4219,14 @@ jobs:
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
             docker compose up -d --no-deps --remove-orphans app
             id="$(docker compose ps -aq app | head -n 1)"
+            if [ -z "$id" ]; then
+              echo '::error::The previous version did not pass its health check either.'
+              exit 1
+            fi
             started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
             sleep 30
             now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
             if [ "$now" != "$started" ]; then
-              keep_failed app "$id" process
               echo '::error::The previous version did not pass its health check either.'
               exit 1
             fi
@@ -4989,13 +4989,53 @@ jobs:
           if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
             docker compose pull
           fi
+          if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+          docker compose up -d --no-deps --remove-orphans app
+          id="$(docker compose ps -aq app | head -n 1)"
+          if [ -z "$id" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" health; fi
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            exit 1
+          fi
+          start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+          _deadline=$(( $(date +%s) + 60 ))
+          _healthy=0
+          while [ "$(date +%s)" -lt "$_deadline" ]; do
+            _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+            case "$_state" in
+              running:"$start_restarts":healthy) _healthy=1; break ;;
+              running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+              *) break ;;
+            esac
+          done
+          if [ "$_healthy" -ne 1 ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" health; fi
+            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+            docker rm -f "$id" > /dev/null 2>&1 || true
+            exit 1
+          fi
+          id="$(docker compose ps -aq app | head -n 1)"
+          if [ -z "$id" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" process; fi
+            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+            exit 1
+          fi
+          started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+          sleep 30
+          now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+          if [ "$now" != "$started" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" process; fi
+            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+            exit 1
+          fi
           if [ -d "$EDGE_DIR"/sites ]; then
             (
               flock 9
               _had_site=0
               for _ext in caddy conf vhconf vhost map additions; do
-                if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                  rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                  rm -f "$EDGE_DIR"/sites/bot.$_ext
                   _had_site=1
                 fi
               done
@@ -5009,44 +5049,6 @@ jobs:
                 edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
               fi
             ) 9> "$EDGE_DIR"/.lock
-          fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-            docker compose up --no-start --no-deps app
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-            echo "waiting $APP_IMAGE" > .start.outcome
-            echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-            exit 0
-          fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-          if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-          docker compose up -d --no-deps --remove-orphans app
-          id="$(docker compose ps -aq app | head -n 1)"
-          start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-          _deadline=$(( $(date +%s) + 60 ))
-          _healthy=0
-          while [ "$(date +%s)" -lt "$_deadline" ]; do
-            _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
-            case "$_state" in
-              running:"$start_restarts":healthy) _healthy=1; break ;;
-              running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
-              *) break ;;
-            esac
-          done
-          if [ "$_healthy" -ne 1 ]; then
-            keep_failed app "$id" health
-            echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
-            docker rm -f "$id" > /dev/null 2>&1 || true
-            exit 1
-          fi
-          id="$(docker compose ps -aq app | head -n 1)"
-          started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-          sleep 30
-          now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-          if [ "$now" != "$started" ]; then
-            keep_failed app "$id" process
-            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-            exit 1
           fi
           _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
           _rel_at="\${_rel_now% *}"
@@ -5080,8 +5082,6 @@ jobs:
           {
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
-          if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
-          if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
       - name: Say what the rollback went back to
         if: inputs.rollback
@@ -5094,7 +5094,7 @@ jobs:
           commit="\${TAG##*:}"
           echo "Rolled back to \\\`$IMAGE\\\` (built from \\\`\${commit%%-*}\\\`): no build, no release command." >> "$GITHUB_STEP_SUMMARY"
       - name: Roll back to the previous version
-        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure')
+        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled')
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
@@ -5136,6 +5136,10 @@ jobs:
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
             docker compose up -d --no-deps --remove-orphans app
             id="$(docker compose ps -aq app | head -n 1)"
+            if [ -z "$id" ]; then
+              echo '::error::The previous version did not pass its health check either.'
+              exit 1
+            fi
             start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
             _deadline=$(( $(date +%s) + 60 ))
             _healthy=0
@@ -5148,17 +5152,19 @@ jobs:
               esac
             done
             if [ "$_healthy" -ne 1 ]; then
-              keep_failed app "$id" health
               echo '::error::The previous version did not pass its health check either.'
               docker rm -f "$id" > /dev/null 2>&1 || true
               exit 1
             fi
             id="$(docker compose ps -aq app | head -n 1)"
+            if [ -z "$id" ]; then
+              echo '::error::The previous version did not pass its health check either.'
+              exit 1
+            fi
             started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
             sleep 30
             now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
             if [ "$now" != "$started" ]; then
-              keep_failed app "$id" process
               echo '::error::The previous version did not pass its health check either.'
               exit 1
             fi
@@ -5921,13 +5927,30 @@ jobs:
           if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
             docker compose pull
           fi
+          if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+          docker compose up -d --no-deps --remove-orphans app
+          id="$(docker compose ps -aq app | head -n 1)"
+          if [ -z "$id" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" process; fi
+            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+            exit 1
+          fi
+          started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+          sleep 30
+          now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+          if [ "$now" != "$started" ]; then
+            if [ -n "$id" ]; then keep_failed app "$id" process; fi
+            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+            exit 1
+          fi
           if [ -d "$EDGE_DIR"/sites ]; then
             (
               flock 9
               _had_site=0
               for _ext in caddy conf vhconf vhost map additions; do
-                if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-                  rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+                if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+                  rm -f "$EDGE_DIR"/sites/bot.$_ext
                   _had_site=1
                 fi
               done
@@ -5941,26 +5964,6 @@ jobs:
                 edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
               fi
             ) 9> "$EDGE_DIR"/.lock
-          fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-            docker compose up --no-start --no-deps app
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-            echo "waiting $APP_IMAGE" > .start.outcome
-            echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-            exit 0
-          fi
-          if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-          if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-          docker compose up -d --no-deps --remove-orphans app
-          id="$(docker compose ps -aq app | head -n 1)"
-          started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-          sleep 30
-          now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-          if [ "$now" != "$started" ]; then
-            keep_failed app "$id" process
-            echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-            exit 1
           fi
           _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
           _rel_at="\${_rel_now% *}"
@@ -5994,8 +5997,6 @@ jobs:
           {
             ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"
           } | tee "$RUNNER_TEMP/opscrew-start.out"
-          if grep -qxF '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.' "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi
-          if grep -qxF '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.' "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && mkdir -p /srv/apps/bot/.controllers && cat > /srv/apps/bot/.controllers/start.sh.new && chmod 700 /srv/apps/bot/.controllers/start.sh.new && mv -f /srv/apps/bot/.controllers/start.sh.new /srv/apps/bot/.controllers/start.sh' < "$RUNNER_TEMP/opscrew-start.sh" || echo "::warning::The deploy succeeded, but OpsCrew could not save the kept start script (.controllers/start.sh) on the server. The next deploy will try again."
       - name: Say what the rollback went back to
         if: inputs.rollback
@@ -6008,7 +6009,7 @@ jobs:
           commit="\${TAG##*:}"
           echo "Rolled back to \\\`$IMAGE\\\` (built from \\\`\${commit%%-*}\\\`): no build, no release command." >> "$GITHUB_STEP_SUMMARY"
       - name: Roll back to the previous version
-        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled' || steps.health.outcome == 'failure')
+        if: (failure() || cancelled()) && (steps.start.outcome == 'failure' || steps.start.outcome == 'cancelled')
         env:
           HOST: \${{ secrets.OPSCREW_HOST }}
           IMAGE: \${{ needs.build.outputs.image || needs.verify.outputs.image }}
@@ -6050,11 +6051,14 @@ jobs:
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
             docker compose up -d --no-deps --remove-orphans app
             id="$(docker compose ps -aq app | head -n 1)"
+            if [ -z "$id" ]; then
+              echo '::error::The previous version did not pass its health check either.'
+              exit 1
+            fi
             started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
             sleep 30
             now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
             if [ "$now" != "$started" ]; then
-              keep_failed app "$id" process
               echo '::error::The previous version did not pass its health check either.'
               exit 1
             fi
@@ -6685,13 +6689,53 @@ deploy:
       if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
         docker compose pull
       fi
+      if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+      docker compose up -d --no-deps --remove-orphans app
+      id="$(docker compose ps -aq app | head -n 1)"
+      if [ -z "$id" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" health; fi
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        exit 1
+      fi
+      start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+      _deadline=$(( $(date +%s) + 60 ))
+      _healthy=0
+      while [ "$(date +%s)" -lt "$_deadline" ]; do
+        _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+        case "$_state" in
+          running:"$start_restarts":healthy) _healthy=1; break ;;
+          running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+          *) break ;;
+        esac
+      done
+      if [ "$_healthy" -ne 1 ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" health; fi
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        docker rm -f "$id" > /dev/null 2>&1 || true
+        exit 1
+      fi
+      id="$(docker compose ps -aq app | head -n 1)"
+      if [ -z "$id" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" process; fi
+        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+        exit 1
+      fi
+      started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+      sleep 30
+      now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+      if [ "$now" != "$started" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" process; fi
+        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+        exit 1
+      fi
       if [ -d "$EDGE_DIR"/sites ]; then
         (
           flock 9
           _had_site=0
           for _ext in caddy conf vhconf vhost map additions; do
-            if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-              rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+            if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+              rm -f "$EDGE_DIR"/sites/bot.$_ext
               _had_site=1
             fi
           done
@@ -6705,44 +6749,6 @@ deploy:
             edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
           fi
         ) 9> "$EDGE_DIR"/.lock
-      fi
-      if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-        docker compose up --no-start --no-deps app
-        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-        echo "waiting $APP_IMAGE" > .start.outcome
-        echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-        exit 0
-      fi
-      if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-      if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-      docker compose up -d --no-deps --remove-orphans app
-      id="$(docker compose ps -aq app | head -n 1)"
-      start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-      _deadline=$(( $(date +%s) + 60 ))
-      _healthy=0
-      while [ "$(date +%s)" -lt "$_deadline" ]; do
-        _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
-        case "$_state" in
-          running:"$start_restarts":healthy) _healthy=1; break ;;
-          running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
-          *) break ;;
-        esac
-      done
-      if [ "$_healthy" -ne 1 ]; then
-        keep_failed app "$id" health
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
-        docker rm -f "$id" > /dev/null 2>&1 || true
-        exit 1
-      fi
-      id="$(docker compose ps -aq app | head -n 1)"
-      started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-      sleep 30
-      now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-      if [ "$now" != "$started" ]; then
-        keep_failed app "$id" process
-        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-        exit 1
       fi
       _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
       _rel_at="\${_rel_now% *}"
@@ -6942,13 +6948,53 @@ rollback:
       if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
         docker compose pull
       fi
+      if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+      docker compose up -d --no-deps --remove-orphans app
+      id="$(docker compose ps -aq app | head -n 1)"
+      if [ -z "$id" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" health; fi
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        exit 1
+      fi
+      start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+      _deadline=$(( $(date +%s) + 60 ))
+      _healthy=0
+      while [ "$(date +%s)" -lt "$_deadline" ]; do
+        _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+        case "$_state" in
+          running:"$start_restarts":healthy) _healthy=1; break ;;
+          running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+          *) break ;;
+        esac
+      done
+      if [ "$_healthy" -ne 1 ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" health; fi
+        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+        docker rm -f "$id" > /dev/null 2>&1 || true
+        exit 1
+      fi
+      id="$(docker compose ps -aq app | head -n 1)"
+      if [ -z "$id" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" process; fi
+        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+        exit 1
+      fi
+      started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+      sleep 30
+      now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+      if [ "$now" != "$started" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" process; fi
+        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+        exit 1
+      fi
       if [ -d "$EDGE_DIR"/sites ]; then
         (
           flock 9
           _had_site=0
           for _ext in caddy conf vhconf vhost map additions; do
-            if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-              rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+            if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+              rm -f "$EDGE_DIR"/sites/bot.$_ext
               _had_site=1
             fi
           done
@@ -6962,44 +7008,6 @@ rollback:
             edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
           fi
         ) 9> "$EDGE_DIR"/.lock
-      fi
-      if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-        docker compose up --no-start --no-deps app
-        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-        echo "waiting $APP_IMAGE" > .start.outcome
-        echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-        exit 0
-      fi
-      if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-      if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-      docker compose up -d --no-deps --remove-orphans app
-      id="$(docker compose ps -aq app | head -n 1)"
-      start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-      _deadline=$(( $(date +%s) + 60 ))
-      _healthy=0
-      while [ "$(date +%s)" -lt "$_deadline" ]; do
-        _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
-        case "$_state" in
-          running:"$start_restarts":healthy) _healthy=1; break ;;
-          running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
-          *) break ;;
-        esac
-      done
-      if [ "$_healthy" -ne 1 ]; then
-        keep_failed app "$id" health
-        echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
-        docker rm -f "$id" > /dev/null 2>&1 || true
-        exit 1
-      fi
-      id="$(docker compose ps -aq app | head -n 1)"
-      started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-      sleep 30
-      now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-      if [ "$now" != "$started" ]; then
-        keep_failed app "$id" process
-        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-        exit 1
       fi
       _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
       _rel_at="\${_rel_now% *}"
@@ -7396,13 +7404,30 @@ deploy:
       if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
         docker compose pull
       fi
+      if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+      docker compose up -d --no-deps --remove-orphans app
+      id="$(docker compose ps -aq app | head -n 1)"
+      if [ -z "$id" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" process; fi
+        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+        exit 1
+      fi
+      started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+      sleep 30
+      now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+      if [ "$now" != "$started" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" process; fi
+        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+        exit 1
+      fi
       if [ -d "$EDGE_DIR"/sites ]; then
         (
           flock 9
           _had_site=0
           for _ext in caddy conf vhconf vhost map additions; do
-            if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-              rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+            if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+              rm -f "$EDGE_DIR"/sites/bot.$_ext
               _had_site=1
             fi
           done
@@ -7416,26 +7441,6 @@ deploy:
             edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
           fi
         ) 9> "$EDGE_DIR"/.lock
-      fi
-      if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-        docker compose up --no-start --no-deps app
-        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-        echo "waiting $APP_IMAGE" > .start.outcome
-        echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-        exit 0
-      fi
-      if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-      if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-      docker compose up -d --no-deps --remove-orphans app
-      id="$(docker compose ps -aq app | head -n 1)"
-      started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-      sleep 30
-      now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-      if [ "$now" != "$started" ]; then
-        keep_failed app "$id" process
-        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-        exit 1
       fi
       _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
       _rel_at="\${_rel_now% *}"
@@ -7635,13 +7640,30 @@ rollback:
       if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
         docker compose pull
       fi
+      if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+      docker compose up -d --no-deps --remove-orphans app
+      id="$(docker compose ps -aq app | head -n 1)"
+      if [ -z "$id" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" process; fi
+        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+        exit 1
+      fi
+      started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+      sleep 30
+      now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+      if [ "$now" != "$started" ]; then
+        if [ -n "$id" ]; then keep_failed app "$id" process; fi
+        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+        exit 1
+      fi
       if [ -d "$EDGE_DIR"/sites ]; then
         (
           flock 9
           _had_site=0
           for _ext in caddy conf vhconf vhost map additions; do
-            if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-              rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+            if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+              rm -f "$EDGE_DIR"/sites/bot.$_ext
               _had_site=1
             fi
           done
@@ -7655,26 +7677,6 @@ rollback:
             edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
           fi
         ) 9> "$EDGE_DIR"/.lock
-      fi
-      if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-        docker compose up --no-start --no-deps app
-        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-        echo "waiting $APP_IMAGE" > .start.outcome
-        echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-        exit 0
-      fi
-      if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-      if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-      docker compose up -d --no-deps --remove-orphans app
-      id="$(docker compose ps -aq app | head -n 1)"
-      started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-      sleep 30
-      now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-      if [ "$now" != "$started" ]; then
-        keep_failed app "$id" process
-        echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-        exit 1
       fi
       _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
       _rel_at="\${_rel_now% *}"
@@ -7815,7 +7817,7 @@ Generated by OpsCrew from \`opscrew/plan.yaml\`. Run \`opscrew verify\` to refre
 ## Components
 
 The app runs as the Docker Compose project \`bot\` in \`/srv/apps/bot\` on the server. Each component is a
-container with its own memory limit, and none publishes a port: only the edge (below) takes web traffic.
+container with its own memory limit, and none publishes a port.
 
 | Component | Runs | Memory limit | Data |
 |---|---|---|---|
@@ -7989,7 +7991,7 @@ Generated by OpsCrew from \`opscrew/plan.yaml\`. Run \`opscrew verify\` to refre
 ## Components
 
 The app runs as the Docker Compose project \`bot\` in \`/srv/apps/bot\` on the server. Each component is a
-container with its own memory limit, and none publishes a port: only the edge (below) takes web traffic.
+container with its own memory limit, and none publishes a port.
 
 | Component | Runs | Memory limit | Data |
 |---|---|---|---|
@@ -8144,6 +8146,10 @@ export APP_IMAGE
   printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
   docker compose up -d --no-deps --remove-orphans app
   id="$(docker compose ps -aq app | head -n 1)"
+  if [ -z "$id" ]; then
+    echo '::error::The previous version did not pass its health check either.'
+    exit 1
+  fi
   start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
   _deadline=$(( $(date +%s) + 60 ))
   _healthy=0
@@ -8156,17 +8162,19 @@ export APP_IMAGE
     esac
   done
   if [ "$_healthy" -ne 1 ]; then
-    keep_failed app "$id" health
     echo '::error::The previous version did not pass its health check either.'
     docker rm -f "$id" > /dev/null 2>&1 || true
     exit 1
   fi
   id="$(docker compose ps -aq app | head -n 1)"
+  if [ -z "$id" ]; then
+    echo '::error::The previous version did not pass its health check either.'
+    exit 1
+  fi
   started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
   sleep 30
   now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
   if [ "$now" != "$started" ]; then
-    keep_failed app "$id" process
     echo '::error::The previous version did not pass its health check either.'
     exit 1
   fi
@@ -8257,13 +8265,53 @@ edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
 if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
   docker compose pull
 fi
+if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+docker compose up -d --no-deps --remove-orphans app
+id="$(docker compose ps -aq app | head -n 1)"
+if [ -z "$id" ]; then
+  if [ -n "$id" ]; then keep_failed app "$id" health; fi
+  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+  exit 1
+fi
+start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
+_deadline=$(( $(date +%s) + 60 ))
+_healthy=0
+while [ "$(date +%s)" -lt "$_deadline" ]; do
+  _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
+  case "$_state" in
+    running:"$start_restarts":healthy) _healthy=1; break ;;
+    running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
+    *) break ;;
+  esac
+done
+if [ "$_healthy" -ne 1 ]; then
+  if [ -n "$id" ]; then keep_failed app "$id" health; fi
+  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
+  docker rm -f "$id" > /dev/null 2>&1 || true
+  exit 1
+fi
+id="$(docker compose ps -aq app | head -n 1)"
+if [ -z "$id" ]; then
+  if [ -n "$id" ]; then keep_failed app "$id" process; fi
+  echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+  exit 1
+fi
+started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+sleep 30
+now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+if [ "$now" != "$started" ]; then
+  if [ -n "$id" ]; then keep_failed app "$id" process; fi
+  echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+  exit 1
+fi
 if [ -d "$EDGE_DIR"/sites ]; then
   (
     flock 9
     _had_site=0
     for _ext in caddy conf vhconf vhost map additions; do
-      if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-        rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+      if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+        rm -f "$EDGE_DIR"/sites/bot.$_ext
         _had_site=1
       fi
     done
@@ -8277,44 +8325,6 @@ if [ -d "$EDGE_DIR"/sites ]; then
       edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
     fi
   ) 9> "$EDGE_DIR"/.lock
-fi
-if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-  docker compose up --no-start --no-deps app
-  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-  echo "waiting $APP_IMAGE" > .start.outcome
-  echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-  exit 0
-fi
-if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-docker compose up -d --no-deps --remove-orphans app
-id="$(docker compose ps -aq app | head -n 1)"
-start_restarts="$(docker inspect --format '{{.RestartCount}}' "$id")"
-_deadline=$(( $(date +%s) + 60 ))
-_healthy=0
-while [ "$(date +%s)" -lt "$_deadline" ]; do
-  _state="$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}:{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")"
-  case "$_state" in
-    running:"$start_restarts":healthy) _healthy=1; break ;;
-    running:"$start_restarts":starting | running:"$start_restarts":) sleep 2 ;;
-    *) break ;;
-  esac
-done
-if [ "$_healthy" -ne 1 ]; then
-  keep_failed app "$id" health
-  echo '::error::The new version did not pass its health check (\`python -m bot.health\`, app.healthCheck in opscrew/plan.yaml) within 60 seconds, so OpsCrew removed it and puts the previous version back. Its last lines are kept on the server: \`opscrew logs --failed\`. Run the command in the container to see why it fails.'
-  docker rm -f "$id" > /dev/null 2>&1 || true
-  exit 1
-fi
-id="$(docker compose ps -aq app | head -n 1)"
-started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-sleep 30
-now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-if [ "$now" != "$started" ]; then
-  keep_failed app "$id" process
-  echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-  exit 1
 fi
 _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
 _rel_at="\${_rel_now% *}"
@@ -8380,11 +8390,14 @@ export APP_IMAGE
   printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
   docker compose up -d --no-deps --remove-orphans app
   id="$(docker compose ps -aq app | head -n 1)"
+  if [ -z "$id" ]; then
+    echo '::error::The previous version did not pass its health check either.'
+    exit 1
+  fi
   started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
   sleep 30
   now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
   if [ "$now" != "$started" ]; then
-    keep_failed app "$id" process
     echo '::error::The previous version did not pass its health check either.'
     exit 1
   fi
@@ -8475,13 +8488,30 @@ edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
 if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>&1; then
   docker compose pull
 fi
+if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+docker compose up -d --no-deps --remove-orphans app
+id="$(docker compose ps -aq app | head -n 1)"
+if [ -z "$id" ]; then
+  if [ -n "$id" ]; then keep_failed app "$id" process; fi
+  echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+  exit 1
+fi
+started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
+sleep 30
+now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
+if [ "$now" != "$started" ]; then
+  if [ -n "$id" ]; then keep_failed app "$id" process; fi
+  echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
+  exit 1
+fi
 if [ -d "$EDGE_DIR"/sites ]; then
   (
     flock 9
     _had_site=0
     for _ext in caddy conf vhconf vhost map additions; do
-      if [ -f ""$EDGE_DIR"/sites/bot.$_ext" ]; then
-        rm -f ""$EDGE_DIR"/sites/bot.$_ext"
+      if [ -f "$EDGE_DIR"/sites/bot.$_ext ]; then
+        rm -f "$EDGE_DIR"/sites/bot.$_ext
         _had_site=1
       fi
     done
@@ -8495,26 +8525,6 @@ if [ -d "$EDGE_DIR"/sites ]; then
       edge exec -T kamal-proxy kamal-proxy remove bot < /dev/null > /dev/null 2>&1 || true
     fi
   ) 9> "$EDGE_DIR"/.lock
-fi
-if [ "$MODE" = deploy ] && [ -f .move.waiting ] && [ "$(cat .move.waiting)" != copied ]; then
-  docker compose up --no-start --no-deps app
-  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-  echo "waiting $APP_IMAGE" > .start.outcome
-  echo '::notice::A move to this server copies the app'\\''s data here first (opscrew retarget), so this deploy pulled the image and started only the app'\\''s services. The release command, the app, its workers and cron start after the copy.'
-  exit 0
-fi
-if [ "$MODE" = deploy ] && [ -f .move.waiting ]; then echo '::notice::A move to this server copied the app'\\''s data here (opscrew retarget), so this deploy starts the app on it. opscrew retarget checks the app on this server: its domain still leads to the server the app moves from.'; fi
-if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
-docker compose up -d --no-deps --remove-orphans app
-id="$(docker compose ps -aq app | head -n 1)"
-started="$id=running:$(docker inspect --format '{{.RestartCount}}' "$id")"
-sleep 30
-now="$id=$(docker inspect --format '{{.State.Status}}:{{.RestartCount}}' "$id")"
-if [ "$now" != "$started" ]; then
-  keep_failed app "$id" process
-  echo '::error::The app container did not keep running for 30 seconds after it started with the new version, so the deploy failed and OpsCrew puts the previous version back, if there is one. Read its last lines with \`opscrew logs --failed\`, then fix the app or its command and push again.'
-  exit 1
 fi
 _rel_now="$(date -u '+%Y-%m-%dT%H:%M:%SZ %s' 2> /dev/null || true)"
 _rel_at="\${_rel_now% *}"

@@ -145,5 +145,52 @@ describe("apps without a web process: runbook", () => {
     const ownRunbook = renderRunbook(noWebProcessPlan({ provider: "own" }), ctx);
     expect(ownRunbook.content).not.toContain("http://<server>");
     expect(ownRunbook.content).not.toContain("## The shared edge");
+    expect(ownRunbook.content).not.toContain("only the edge (below) takes web traffic");
+  });
+
+  it("SC-6803: no generated file names a domain, site check, PORT, or kamal-proxy (except FR-6808 cleanup)", () => {
+    const ctx = testContext({ serverIpv4: "203.0.113.10" });
+    for (const plan of [noWebProcessPlan(), noWebCommandPlan("python -m bot.health")]) {
+      const files = [
+        ...renderDeployment(plan, ctx),
+        ...renderWorkflowFiles(plan, ctx),
+        renderRunbook(plan, ctx),
+      ];
+      for (const file of files) {
+        const text = file.content
+          .split("\n")
+          // Allow only the FR-6808 cleanup lines that drop an earlier web deploy's route and site.
+          .filter((line) => !line.includes("kamal-proxy remove ") && !line.includes("/sites/"))
+          .join("\n");
+        expect(text, `${file.path}: PORT`).not.toMatch(/\bPORT=/);
+        expect(text, `${file.path}: kamal-proxy`).not.toContain("kamal-proxy");
+        expect(text, `${file.path}: app-proxy`).not.toContain("app-proxy");
+        expect(text, `${file.path}: move domain notice`).not.toContain("its domain still leads");
+        expect(text, `${file.path}: Check the site`).not.toContain("Check the site");
+        expect(text, `${file.path}: edge traffic`).not.toContain(
+          "only the edge (below) takes web traffic",
+        );
+      }
+    }
+  });
+
+  it("writes OPSCREW_DEPLOY_UID/GID when gameServer agent is on, breaks ${{ in command checks, and keeps rollback from overwriting .failed-deploy", () => {
+    const plan = DeployPlanSchema.parse({
+      ...noWebCommandPlan("test -n '${{ secrets.GITHUB_TOKEN }}'"),
+      gameServer: {
+        agent: {
+          enabled: true,
+          worldDir: "world",
+          allowedActions: ["restart"],
+        },
+      },
+    });
+    const start = switchCommands(plan, []).join("\n");
+    expect(start).toContain("OPSCREW_DEPLOY_UID=");
+    expect(start).not.toContain("${{");
+    expect(start).not.toContain('""$EDGE_DIR"');
+    const rollback = rollbackCommands(plan).join("\n");
+    expect(rollback).not.toContain('keep_failed app "$id" health');
+    expect(rollback).not.toContain('keep_failed app "$id" process');
   });
 });
