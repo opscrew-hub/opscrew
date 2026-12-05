@@ -10,7 +10,7 @@
  * 6. The domain's records (ACM's validation CNAMEs and the record pointing the domain at
  *    `app_endpoint`) written in its Cloudflare zone through a records plan approved by its hash.
  */
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
   IacApplyResult,
@@ -310,26 +310,23 @@ function awsWorkflowCopy(text: string): "untouched" | "edited" | "other" {
 }
 
 /**
- * Removes the AWS deploy workflow an earlier run wrote at the plan's workflow path, for an
- * ec2-compose target, which deploys over SSH instead (#87). An edited copy is kept with a warning;
- * a file OpsCrew's AWS renderer did not write is left alone.
+ * The AWS deploy workflow an earlier run wrote at the plan's workflow path, which an ec2-compose
+ * target's server deploy workflow replaces (#87): the paths to treat as OpsCrew's untouched copies
+ * in the write's one approval. Nothing is removed here, so a refused approval leaves the file as
+ * it is. An edited copy gets its own approval, after a warning; a file OpsCrew's AWS renderer did
+ * not write is asked about as any unknown copy.
  */
-async function removeAwsWorkflow(deps: PhaseDeps, plan: DeployPlan): Promise<void> {
+async function awsWorkflowToReplace(deps: PhaseDeps, plan: DeployPlan): Promise<string[]> {
   const file = safeRepoPath(deps.paths.root, plan.cicd.workflowPath);
   const text = await readFile(file, "utf8").catch(() => undefined);
-  if (text === undefined) return;
+  if (text === undefined) return [];
   const copy = awsWorkflowCopy(text);
-  if (copy === "other") return;
   if (copy === "edited") {
     deps.reporter.warn(
       `${plan.cicd.workflowPath} is OpsCrew's AWS deploy workflow, edited since OpsCrew wrote it. ec2-compose now deploys over SSH with OpsCrew's server deploy workflow at the same path, so OpsCrew asks before replacing it. If you keep it, its runs fail: this provision removes the deploy role and image repository it uses.`,
     );
-    return;
   }
-  await rm(file);
-  deps.reporter.info(
-    `Removed ${plan.cicd.workflowPath}: ec2-compose no longer deploys through AWS. OpsCrew deploys it over SSH, as on its own servers.`,
-  );
+  return copy === "untouched" ? [plan.cicd.workflowPath] : [];
 }
 
 /**
@@ -458,7 +455,7 @@ export async function runAwsProvision(
     });
   } else {
     // OpsCrew's server deploy files, its workflow at the same path as the AWS one it replaces.
-    await removeAwsWorkflow(deps, plan);
+    const recognized = await awsWorkflowToReplace(deps, plan);
     const [owner = "", repo = ""] = options.githubRepo.split("/");
     const ctx = await deploymentRenderContext(deps, {
       plan,
@@ -471,6 +468,7 @@ export async function runAwsProvision(
     for (const file of serverFiles) safeRepoPath(deps.paths.root, file.path);
     await approveAndWriteRenderedFiles(deps, deps.paths.root, serverFiles, {
       what: "the server deploy files",
+      recognized,
     });
     renderedFiles.push(...serverFiles.map((file) => file.path));
   }
