@@ -23,7 +23,7 @@
 
 ## Wave 1: the schema and the readers (PR 1)
 
-- [ ] T6801 (shared: plan-schema) The field, its rules and the helper
+- [x] T6801 (shared: plan-schema) The field, its rules and the helper
   - **Owns:** `packages/plan-schema/src/health-check.ts` and `health-check.test.ts` (new),
     `packages/plan-schema/src/plan.ts`, `packages/plan-schema/src/declared.ts` and
     `declared.test.ts`, `packages/plan-schema/src/index.ts`,
@@ -46,7 +46,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`.
   - **Effort:** high.
 
-- [ ] T6802 Every reader through the helper
+- [x] T6802 Every reader through the helper
   - **Owns:** only the lines that read `app.port` or `app.healthPath` (or call `healthPath(plan)`)
     in `packages/iac-templates/src/**`, `packages/agents/src/**`,
     `packages/providers/*/src/**`, `packages/connectors/cloudflare/src/**`,
@@ -67,7 +67,7 @@
 
 ## Wave 2: the deploy path (PR 2)
 
-- [ ] T6803 The Compose file and the runtime files
+- [x] T6803 The Compose file and the runtime files
   - **Owns:** `packages/iac-templates/src/runtime/{index,healthcheck,components}.ts` and their
     tests, a new `packages/iac-templates/src/runtime/no-web.test.ts`,
     `packages/iac-templates/src/render.ts` and `render.test.ts`,
@@ -83,7 +83,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** high.
 
-- [ ] T6804 The start script, the rollback and the workflows
+- [x] T6804 The start script, the rollback and the workflows
   - **Owns:** `packages/iac-templates/src/workflow/{switch,snapshot-script,index,gitlab,bitbucket-pipelines,azure-pipelines,forgejo-gitea,edge-check}.ts`
     and their tests, a new `packages/iac-templates/src/workflow/no-web.test.ts` and
     `no-web.docker.test.ts`, `packages/iac-templates/src/runbook/**`.
@@ -103,7 +103,7 @@
 
 ## Wave 3: verify, status and the server operations (PR 3)
 
-- [ ] T6805 verify, status, the waits and the refusals
+- [x] T6805 verify, status, the waits and the refusals
   - **Owns:** `packages/agents/src/verify/{run,checks}.ts` and a new `verify/process.ts` with its
     test, `packages/agents/src/status/{components,run}.ts` and their tests,
     `packages/agents/src/retarget/server-ops.ts`, `retarget/run.ts`, `move/window.ts`,
@@ -123,7 +123,7 @@
 
 ## Wave 4: design and the interview (PR 4, after #140 merges)
 
-- [ ] T6806 Design writes a plan without a web process
+- [x] T6806 Design writes a plan without a web process
   - **Owns:** `packages/agents/src/design/{plan,run,kept-edits,code-changes,sizing,serverless}.ts`
     and their tests, `packages/agents/src/declared/**`, `packages/agents/src/{aws,azure,gcp}/design.ts`,
     `packages/agents/src/environments/shared-parts.ts`, a new
@@ -141,7 +141,7 @@
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/agents`.
   - **Effort:** xhigh.
 
-- [ ] T6807 The interview
+- [x] T6807 The interview
   - **Owns:** `packages/agents/src/interview/{questions,run,own-server}.ts` and their tests.
   - **Reads:** design 8; research R5.
   - **Depends:** T6806.
@@ -153,7 +153,7 @@
 
 ## Wave 5: docs and the end (PR 5)
 
-- [ ] T6808 (lead) Docs
+- [x] T6808 (lead) Docs
   - **Owns:** `docs/guide/apps-without-web.md` (new), `docs/guide/index.md`,
     `docs/guide/when-a-deploy-fails.md`, `docs/guide/declared-app.md`.
   - **Accept:** FR-6814; both checks with a declared and a plan example; the supported targets

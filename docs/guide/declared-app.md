@@ -77,6 +77,7 @@ validation rules as `opscrew/plan.yaml`.
 |---|---|
 | `app.port` | Port the app listens on in its container. Declaring it skips the `port-config` code change. |
 | `app.healthPath` | HTTP route that answers when the app is healthy (for example `/healthz`). Declaring it skips the `health-endpoint` code change. |
+| `app.healthCheck` | Health check for an [app without a web process](apps-without-web.md): `{ kind: "process" }` or `{ kind: "command", command: "..." }`. Replaces `app.port`, `app.healthPath` and `app.maxBodyMb` (cannot be combined with them). **Never put secrets in `command`.** |
 | `app.buildContext` | Repository-relative folder the image is built from. |
 | `app.dockerfile` | Repository-relative path to your own Dockerfile. |
 | `app.releaseCommand` | Command run before each new version takes traffic (for example database migrations). |

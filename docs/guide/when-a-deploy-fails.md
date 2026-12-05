@@ -102,6 +102,15 @@ new version fails its health check, visitors get errors until OpsCrew has switch
 migration the release command already ran stays applied; see
 [Small servers restart the app instead](zero-downtime.md#small-servers-restart-the-app-instead).
 
+### An app without a web process
+
+For an [app without a web process](apps-without-web.md) (`app.healthCheck` instead of `app.port`),
+deploys always use `deploy.strategy: recreate`. With `kind: process`, the deploy fails if the
+container exits or restarts within 30 seconds of starting; with `kind: command`, it fails if
+Docker does not report `healthy` within the deploy timeout or if the container restarts during the
+30-second stability window. In both cases OpsCrew saves the failed container's last 500 lines for
+`npx opscrew logs --failed` and automatically rolls back to the previous image.
+
 ## The migration fails
 
 A new migration fails against the production database, for example because a new unique index
