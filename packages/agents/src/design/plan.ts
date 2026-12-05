@@ -8,9 +8,11 @@ import {
   serviceUrlKind,
 } from "@opscrew/iac-templates";
 import {
+  type DeclaredApp,
   type DeployPlan,
   DeployPlanSchema,
   type DesignOption,
+  type HealthCheck,
   isServerlessProvider,
   onOneServer,
   type PlanService,
@@ -47,6 +49,69 @@ import { migrationsInImage } from "./release";
 import { type ServerlessDesignChoice, serverlessTargetFor } from "./serverless";
 import { sqliteMove } from "./storage";
 import { deployStrategyFor } from "./strategy";
+
+/** FR-6813: why an app without a web process stops its old copy before starting the new one. */
+export const NO_WEB_RECREATE_NOTE =
+  "the app has no web process, so a new version starts once the old one stopped: two copies would both run its work";
+
+/** FR-6803 / FR-6813: why targets other than a server OpsCrew creates or the user's own server don't fit. */
+export const NO_WEB_TARGET_REASON =
+  "the app has no web process, which runs only on a server OpsCrew creates or your own server";
+
+/**
+ * The health check for an app without a web process (`app.healthCheck`), or `undefined` for a web
+ * app (design 8): the declared fragment's `app.healthCheck`, else `undefined` when the fragment
+ * explicitly declares a web process (`app.port` or `app.healthPath`), else the previous plan's
+ * `app.healthCheck` (kept edit), else `{ kind: "process" }` when `facts.appKind === "worker"`.
+ */
+export function noWebCheckOf(input: {
+  declared?: DeclaredApp | undefined;
+  previous?: Pick<DeployPlan, "app"> | undefined;
+  facts: Pick<ProjectFacts, "appKind">;
+}): HealthCheck | undefined {
+  if (input.declared?.app?.healthCheck !== undefined) return input.declared.app.healthCheck;
+  if (input.declared?.app?.port !== undefined || input.declared?.app?.healthPath !== undefined) {
+    return undefined;
+  }
+  if (input.previous?.app.healthCheck !== undefined) return input.previous.app.healthCheck;
+  if (input.facts.appKind === "worker") return { kind: "process" };
+  return undefined;
+}
+
+/**
+ * Plain refusal (`PHASE_PRECONDITION`, nothing written) when an app without a web process reaches
+ * a target FR-6803 does not support. `targetLabel` names the target in a sentence (e.g. `"AWS"`,
+ * `"Your Portainer"`), and `declaredFile` names `opscrew/declared.yaml` when the fragment set
+ * `app.healthCheck`.
+ */
+export function refuseNoWebTarget(targetLabel: string, declaredFile?: string): OpsCrewError {
+  const hint =
+    declaredFile === undefined
+      ? "Choose a server OpsCrew creates or your own server in `opscrew interview` (or set app.port in opscrew/declared.yaml if the app serves HTTP), then run `opscrew design` again."
+      : `Choose a server OpsCrew creates or your own server in \`opscrew interview\`, or remove app.healthCheck from ${declaredFile} and set app.port, then run \`opscrew design\` again.`;
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${targetLabel} is not offered for this app: ${NO_WEB_TARGET_REASON}. Nothing was written.`,
+    { hint },
+  );
+}
+
+/**
+ * Stops design (`PHASE_PRECONDITION`, nothing written) when a no-web plan has a cron job that
+ * calls an HTTP route (`route` instead of `command`, e.g. from `vercel.json`).
+ */
+export function requireNoWebCron(cron: readonly { name: string; route?: string }[]): void {
+  const routeCron = cron.find((job) => job.route !== undefined);
+  if (routeCron !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Cron job "${routeCron.name}" calls an HTTP route (${routeCron.route}), which cannot run when the app has no web process. Nothing was written.`,
+      {
+        hint: "Give the cron job a `command` instead of a `route` (or set `app.port` in opscrew/declared.yaml if the app serves HTTP), then run `opscrew design` again.",
+      },
+    );
+  }
+}
 
 export interface OptionToPlanInput {
   facts: ProjectFacts;
@@ -90,6 +155,12 @@ export interface OptionToPlanInput {
    * threads there follow that server's vCPUs, not the app server's.
    */
   placed?: Readonly<Record<string, string>>;
+  /**
+   * Health check for an app without a web process (`app.healthCheck`, FR-6813): omits `app.port`
+   * and `app.healthPath`, sets `dns.provider: "none"`, `deploy.strategy: "recreate"` with
+   * {@link NO_WEB_RECREATE_NOTE}, and `app.build.probe: "none"`.
+   */
+  noWeb?: HealthCheck | undefined;
 }
 
 /**
@@ -293,11 +364,15 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   // A value of the app's example that chose a service (`DB_CONNECTION=pgsql`) stays that value,
   // even where the code has a default: without it, the app would not use the service.
   for (const name of choosingSettings(facts, components)) env.set(name, derived(name, false));
+  const { build, serverless, hosting, noWeb } = input;
+  if (noWeb !== undefined) requireNoWebCron(components.processes.cron);
   // Vercel's cron jobs send the generated secret the app checks (FR-1309).
-  if (components.processes.cron.some((job) => job.enabled && job.route !== undefined)) {
+  if (
+    noWeb === undefined &&
+    components.processes.cron.some((job) => job.enabled && job.route !== undefined)
+  ) {
     env.set("CRON_SECRET", { name: "CRON_SECRET", secret: true, source: "generated" });
   }
-  const { build, serverless, hosting } = input;
   // A server-less site is published on its domain by Cloudflare (always behind its proxy) or by
   // GitHub (DNS only), and builds no image; so is an app on a hosting account, whose hostname is
   // DNS only (the account serves it with its own certificate).
@@ -305,7 +380,7 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
   // A server the user owns serves directly behind Cloudflare's proxy only with OpsCrew's web
   // filter (the explicit `proxy` choice); otherwise a public server is DNS only.
   const ownDirect = option.target.provider === "own" && input.access === "public";
-  const webFilter = ownDirect && input.serving === "proxy";
+  const webFilter = noWeb === undefined && ownDirect && input.serving === "proxy";
   // In a Portainer only the tunnel goes through Cloudflare: OpsCrew cannot keep visitors from
   // going around Cloudflare's proxy on a host it does not manage, so the other modes are DNS only.
   const dnsOnly =
@@ -313,20 +388,25 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     hosting !== undefined ||
     (ownDirect && !webFilter) ||
     (option.target.provider === "portainer" && input.portainer?.web.mode !== "tunnel");
-  const onCloudflare = requirements.dnsProvider === "cloudflare" ? requirements.domain : undefined;
+  const onCloudflare =
+    noWeb === undefined && requirements.dnsProvider === "cloudflare"
+      ? requirements.domain
+      : undefined;
   // A Worker's custom domain gets a certificate of its own, so any depth below the zone works.
   if (onCloudflare !== undefined && !dnsOnly && serverless === undefined) {
     refuseDeepDomain(onCloudflare, option.target.provider, input.access);
   }
   const dns: Record<string, unknown> =
-    onCloudflare !== undefined
-      ? { provider: "cloudflare", domain: onCloudflare, ...(dnsOnly ? { proxied: false } : {}) }
-      : {
-          // Without Cloudflare nothing proxies the traffic, so HTTP must stay open to everyone.
-          provider: "none",
-          proxied: false,
-          ...(requirements.domain !== undefined ? { domain: requirements.domain } : {}),
-        };
+    noWeb !== undefined
+      ? { provider: "none", proxied: false }
+      : onCloudflare !== undefined
+        ? { provider: "cloudflare", domain: onCloudflare, ...(dnsOnly ? { proxied: false } : {}) }
+        : {
+            // Without Cloudflare nothing proxies the traffic, so HTTP must stay open to everyone.
+            provider: "none",
+            proxied: false,
+            ...(requirements.domain !== undefined ? { domain: requirements.domain } : {}),
+          };
 
   let buildContext: string;
   if (serverless !== undefined) buildContext = serverless.site.dir;
@@ -377,8 +457,9 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
     app: {
       name,
       ...(key === undefined ? {} : { key }),
-      port: appPortFor(facts),
-      healthPath: healthRouteFor(facts, input.signals).path,
+      ...(noWeb === undefined
+        ? { port: appPortFor(facts), healthPath: healthRouteFor(facts, input.signals).path }
+        : { healthCheck: noWeb }),
       buildContext,
       ...(dockerfile !== undefined ? { dockerfile } : {}),
       // The local workspace packages the build uses: a change to them deploys the app too.
@@ -389,10 +470,20 @@ export function optionToPlan(option: DesignOption, input: OptionToPlanInput): De
       ...(migrations !== undefined ? { migrations } : {}),
       memoryMb: components.app.memoryMb,
       env: [...env.values()],
-      ...(build === undefined ? {} : { build: appBuildOf(build, facts) }),
+      ...(build === undefined
+        ? {}
+        : {
+            build:
+              noWeb === undefined
+                ? appBuildOf(build, facts)
+                : { ...appBuildOf(build, facts), probe: "none" as const },
+          }),
     },
     target: targetFor(option, input, components, name),
-    deploy: deployStrategyFor(option, plannedStorage?.sqlite !== undefined),
+    deploy:
+      noWeb === undefined
+        ? deployStrategyFor(option, plannedStorage?.sqlite !== undefined)
+        : { strategy: "recreate" as const, reason: NO_WEB_RECREATE_NOTE },
     processes: components.processes,
     // Only a server's vCPUs are known: not a Portainer host's or this computer's. A service placed
     // on another server takes that server's (`designPlacement`).

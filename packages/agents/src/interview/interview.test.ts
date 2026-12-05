@@ -897,7 +897,84 @@ describe("choosing one app in a monorepo", () => {
       runInterview(deps, { answers: { ...BASE_ANSWERS, appDir: "apps/nope" } }),
     ).rejects.toMatchObject({ code: "INVALID_INPUT" });
     await expect(readFile(deps.paths.files.requirements, "utf8")).rejects.toThrow();
-    expect(await readFile(deps.paths.files.architecture, "utf8")).toBe(before);
+    await expect(readFile(deps.paths.files.architecture, "utf8")).resolves.toBe(before);
     expect((await deps.state.read()).phases.interview?.status).toBe("failed");
+  });
+});
+
+describe("apps without a web process (068 T6807)", () => {
+  const REASON =
+    "the app has no web process, which runs only on a server OpsCrew creates or your own server";
+  const CLOUD_AND_OWN = [...CLOUD_PROVIDERS.map(({ id }) => id), "own"];
+
+  it("skips domain and dnsProvider and restricts targets for appKind: worker", () => {
+    const workerFacts: ProjectFacts = { ...facts(), appKind: "worker" };
+    const questions = buildQuestions(workerFacts, undefined, [], {
+      serverless: ["cloudflare-workers", "github-pages"],
+      hosting: true,
+      managedProviders: ["aws", "azure", "gcp"],
+    });
+    expect(ids(questions)).not.toContain("domain");
+    expect(ids(questions)).not.toContain("dnsProvider");
+    const provider = questions.find((q) => q.id === "provider");
+    expect(provider?.options?.map((o) => o.value)).toEqual(CLOUD_AND_OWN);
+    expect(provider?.help).toContain(REASON);
+    for (const forbidden of [
+      "Portainer",
+      "Hetzner",
+      "DigitalOcean",
+      "AWS",
+      "Azure",
+      "Google Cloud",
+      "Cloudflare",
+      "GitHub",
+    ]) {
+      expect(provider?.help).not.toContain(forbidden);
+    }
+    for (const q of questions) expect(QuestionSchema.safeParse(q).success).toBe(true);
+  });
+
+  it("skips domain and dnsProvider and restricts targets when context.noWeb is true, and resets unsupported default provider", () => {
+    const previous: Requirements = {
+      schemaVersion: 1,
+      answeredAt: "2026-10-01T00:00:00.000Z",
+      expectedMonthlyUsers: "<1k",
+      budgetMonthly: { amount: 20, currency: "EUR" },
+      provider: "portainer",
+      uptime: "standard",
+      dataCriticality: "none",
+      domain: "old.example.com",
+      dnsProvider: "cloudflare",
+      keepExternalServices: {},
+    };
+    const questions = buildQuestions(facts(), previous, [], {
+      noWeb: true,
+      serverless: ["cloudflare-workers"],
+      hosting: true,
+      managedProviders: ["aws"],
+    });
+    expect(ids(questions)).not.toContain("domain");
+    expect(ids(questions)).not.toContain("dnsProvider");
+    const provider = questions.find((q) => q.id === "provider");
+    expect(provider?.options?.map((o) => o.value)).toEqual(CLOUD_AND_OWN);
+    expect(provider?.help).toContain(REASON);
+    expect(provider?.default).toBe("hetzner");
+  });
+
+  it("leaves a web app's interview questions unchanged", () => {
+    const web = buildQuestions(facts(), undefined, [], {
+      serverless: ["cloudflare-workers"],
+      hosting: true,
+      managedProviders: ["aws"],
+    });
+    expect(ids(web)).toContain("domain");
+    expect(ids(web)).toContain("dnsProvider");
+    const provider = web.find((q) => q.id === "provider");
+    expect(provider?.options?.map((o) => o.value)).toContain("portainer");
+    expect(provider?.options?.map((o) => o.value)).toContain("localhost");
+    expect(provider?.options?.map((o) => o.value)).toContain("aws");
+    expect(provider?.options?.map((o) => o.value)).toContain("cloudflare-workers");
+    expect(provider?.options?.map((o) => o.value)).toContain("hosting");
+    expect(provider?.help).toBeUndefined();
   });
 });

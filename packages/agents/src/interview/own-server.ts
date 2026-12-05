@@ -232,6 +232,12 @@ export interface OwnServerContext {
   root?: string;
   /** The environment whose home folder (`HOME`, `USERPROFILE`) `~/` in `server.shares` starts at. */
   env?: Record<string, string | undefined>;
+  /**
+   * True when the app has no web process (`opscrew/declared.yaml` sets `app.healthCheck`, or
+   * detection says `appKind: "worker"`): omits the `server.serve` question and defaults `serve`
+   * to `dns-only` (FR-6813).
+   */
+  noWeb?: boolean;
 }
 
 /**
@@ -250,7 +256,7 @@ function ownContext(context: OwnServerContext): OwnServerContext {
  * tunnel elsewhere.
  */
 function serveDefault(context: OwnServerContext, home: boolean): OwnServerServe {
-  if (context.cloudflareDomain === false) return "dns-only";
+  if (context.noWeb === true || context.cloudflareDomain === false) return "dns-only";
   const { previous } = context;
   if (home) return (previous?.home !== undefined ? previous.serve : undefined) ?? "proxy";
   return previous?.serve ?? "tunnel";
@@ -383,35 +389,39 @@ export function buildServerQuestions(given: OwnServerContext = {}): ServerQuesti
       default: reachableDefault(context, context.host),
       required: true,
     },
-    context.cloudflareDomain === false
-      ? {
-          id: "server.serve",
-          prompt: "How should your server serve the site?",
-          help: "Your domain is not on Cloudflare, so the site is served directly with DNS only: everyone can reach your server on ports 80 and 443. A Cloudflare Tunnel or Cloudflare's proxy needs the domain on your Cloudflare account.",
-          kind: "single-select",
-          options: [SERVE_OPTIONS[2]].map((option) => ({ ...option })),
-          default: "dns-only",
-          required: true,
-        }
-      : home
-        ? {
-            id: "server.serve",
-            prompt: "How should your server at home serve the site?",
-            help: "From your home's own address, your router forwards the web ports to the server; behind Cloudflare's proxy visitors never see that address. The tunnel needs no forwards and works on any connection. Without a domain on Cloudflare the only choice is dns-only.",
-            kind: "single-select",
-            options: HOME_SERVE_OPTIONS.map((option) => ({ ...option })),
-            default: serveDefault(context, true),
-            required: true,
-          }
-        : {
-            id: "server.serve",
-            prompt: "If the internet can reach your server, how should it serve the site?",
-            help: "Matters for a server the internet can reach with a domain on Cloudflare; a server it cannot reach always uses the Cloudflare Tunnel, and without a domain on Cloudflare the only choice is dns-only (a tunnel or Cloudflare's proxy needs the domain on your Cloudflare account). The tunnel is the safest choice: nothing on the server is open to the web.",
-            kind: "single-select",
-            options: SERVE_OPTIONS.map((option) => ({ ...option })),
-            default: serveDefault(context, false),
-            required: true,
-          },
+    ...(context.noWeb === true
+      ? []
+      : [
+          context.cloudflareDomain === false
+            ? {
+                id: "server.serve" as const,
+                prompt: "How should your server serve the site?",
+                help: "Your domain is not on Cloudflare, so the site is served directly with DNS only: everyone can reach your server on ports 80 and 443. A Cloudflare Tunnel or Cloudflare's proxy needs the domain on your Cloudflare account.",
+                kind: "single-select" as const,
+                options: [SERVE_OPTIONS[2]].map((option) => ({ ...option })),
+                default: "dns-only",
+                required: true,
+              }
+            : home
+              ? {
+                  id: "server.serve" as const,
+                  prompt: "How should your server at home serve the site?",
+                  help: "From your home's own address, your router forwards the web ports to the server; behind Cloudflare's proxy visitors never see that address. The tunnel needs no forwards and works on any connection. Without a domain on Cloudflare the only choice is dns-only.",
+                  kind: "single-select" as const,
+                  options: HOME_SERVE_OPTIONS.map((option) => ({ ...option })),
+                  default: serveDefault(context, true),
+                  required: true,
+                }
+              : {
+                  id: "server.serve" as const,
+                  prompt: "If the internet can reach your server, how should it serve the site?",
+                  help: "Matters for a server the internet can reach with a domain on Cloudflare; a server it cannot reach always uses the Cloudflare Tunnel, and without a domain on Cloudflare the only choice is dns-only (a tunnel or Cloudflare's proxy needs the domain on your Cloudflare account). The tunnel is the safest choice: nothing on the server is open to the web.",
+                  kind: "single-select" as const,
+                  options: SERVE_OPTIONS.map((option) => ({ ...option })),
+                  default: serveDefault(context, false),
+                  required: true,
+                },
+        ]),
   ];
 }
 

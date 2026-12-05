@@ -20,6 +20,7 @@ const SHARED_PARTS = {
   "app.build": (plan) => plan.app.build,
   "app.port": (plan) => plan.app.port,
   "app.healthPath": (plan) => plan.app.healthPath,
+  "app.healthCheck": (plan) => plan.app.healthCheck,
   "app.releaseCommand": (plan) => plan.app.releaseCommand,
   processes: (plan) => plan.processes,
   "storage.sqlite": (plan) => plan.storage?.sqlite,
@@ -73,15 +74,23 @@ export function withSharedParts(
   source: DeployPlan,
   kept: readonly PlanService[] = [],
 ): DeployPlan {
-  const { build: _build, releaseCommand: _release, ...app } = plan.app;
+  const {
+    build: _build,
+    releaseCommand: _release,
+    port: _port,
+    healthPath: _healthPath,
+    healthCheck: _healthCheck,
+    ...app
+  } = plan.app;
   const { storage: _storage, ...rest } = plan;
   const storage = sharedStorage(plan.storage, source);
   return {
     ...rest,
     app: {
       ...app,
-      port: source.app.port,
-      healthPath: source.app.healthPath,
+      ...(source.app.port === undefined ? {} : { port: source.app.port }),
+      ...(source.app.healthPath === undefined ? {} : { healthPath: source.app.healthPath }),
+      ...(source.app.healthCheck === undefined ? {} : { healthCheck: source.app.healthCheck }),
       ...(source.app.build === undefined ? {} : { build: source.app.build }),
       ...(source.app.releaseCommand === undefined
         ? {}

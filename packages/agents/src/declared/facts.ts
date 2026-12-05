@@ -90,11 +90,20 @@ export function withDeclaredFacts(
       : { ...worker, command: own.command, single: own.single ?? worker.single };
   });
   // Without a hosted service left, the field goes, as detection leaves it out.
-  const { hostedServices: _hosted, ...rest } = facts;
+  // A declared `app.healthCheck` turns off the detected web port and health route (research Q6).
+  const {
+    hostedServices: _hosted,
+    port: detectedPort,
+    healthEndpoint: detectedHealth,
+    ...rest
+  } = facts;
+  const noWeb = app?.healthCheck !== undefined;
+  const port = noWeb ? undefined : (app?.port ?? detectedPort);
+  const healthEndpoint = noWeb ? undefined : (app?.healthPath ?? detectedHealth);
   return {
     ...rest,
-    ...(app?.port === undefined ? {} : { port: app.port }),
-    ...(app?.healthPath === undefined ? {} : { healthEndpoint: app.healthPath }),
+    ...(port === undefined ? {} : { port }),
+    ...(healthEndpoint === undefined ? {} : { healthEndpoint }),
     ...(app?.env === undefined ? {} : { envVars: envVarsWith(facts.envVars, app.env) }),
     services,
     ...(hosted !== undefined && hosted.length > 0 ? { hostedServices: hosted } : {}),

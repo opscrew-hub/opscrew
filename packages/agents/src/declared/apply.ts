@@ -15,6 +15,7 @@ import {
 import type { z } from "zod";
 import { BUILDER_NAMES, runtimeLanguageOf } from "../design/builder";
 import { workerName } from "../design/components";
+import { NO_WEB_RECREATE_NOTE } from "../design/plan";
 import { newPostgresOptions } from "../design/postgres-logins";
 import { migrationsInImage } from "../design/release";
 import { SQLITE_RECREATE_NOTE } from "../design/strategy";
@@ -329,6 +330,9 @@ function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string)
   const app = declared.app;
   used("app.port", app?.port, facts.port);
   used("app.healthPath", app?.healthPath, facts.healthEndpoint);
+  if (app?.healthCheck !== undefined && facts.port !== undefined) {
+    lines.push(`Used app.healthCheck from ${file}; analyze found port ${facts.port}.`);
+  }
   used("app.dockerfile", app?.dockerfile, facts.docker.dockerfile);
   used("app.releaseCommand", command(app?.releaseCommand), command(facts.build.releaseCommand));
   for (const own of app?.env ?? []) {
@@ -384,7 +388,11 @@ export function applyDeclared(
     env.push({ name: "CRON_SECRET", secret: true, source: "generated" });
     env.sort(byName);
   }
-  const nextBuild = buildWith(merged.app.build, own.build, file);
+  const nextBuildBase = buildWith(merged.app.build, own.build, file);
+  const nextBuild =
+    nextBuildBase !== undefined && own.healthCheck !== undefined && own.build?.probe === undefined
+      ? { ...nextBuildBase, probe: "none" as const }
+      : nextBuildBase;
   let nextMigrations = merged.app.migrations;
   if (own.releaseCommand !== undefined) {
     const detectedInImage = releaseCommandInImage(facts, nextBuild);
@@ -401,7 +409,17 @@ export function applyDeclared(
       nextMigrations = undefined;
     }
   }
-  const { migrations: _prevMigrations, ...restApp } = merged.app;
+  const {
+    migrations: _prevMigrations,
+    port: prevPort,
+    healthPath: prevHealthPath,
+    healthCheck: prevHealthCheck,
+    ...restApp
+  } = merged.app;
+  const noWeb = own.healthCheck !== undefined;
+  const port = noWeb ? undefined : (own.port ?? prevPort);
+  const healthPath = noWeb ? undefined : (own.healthPath ?? prevHealthPath);
+  const healthCheck = own.port !== undefined ? undefined : (own.healthCheck ?? prevHealthCheck);
   const sqlite = merged.storage?.sqlite !== undefined && merged.deploy.strategy !== "recreate";
   const applied = checked(
     DeployPlanSchema,
@@ -410,8 +428,9 @@ export function applyDeclared(
       app: {
         ...restApp,
         ...defined({
-          port: own.port,
-          healthPath: own.healthPath,
+          port,
+          healthPath,
+          healthCheck,
           buildContext: own.buildContext,
           dockerfile: own.dockerfile,
           releaseCommand: own.releaseCommand,
@@ -421,9 +440,12 @@ export function applyDeclared(
         env,
         ...defined({ build: nextBuild }),
       },
-      ...(sqlite
-        ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
-        : {}),
+      ...(noWeb ? { dns: { provider: "none", proxied: false } } : {}),
+      ...(noWeb && merged.deploy.strategy !== "recreate"
+        ? { deploy: { ...merged.deploy, strategy: "recreate", reason: NO_WEB_RECREATE_NOTE } }
+        : sqlite
+          ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
+          : {}),
     },
     "",
     file,
@@ -433,15 +455,17 @@ export function applyDeclared(
 
 /**
  * `changes` without the code changes a declaration makes unneeded: the `health-endpoint` change
- * when the fragment declares the health route, and the `port-config` changes when it declares the
- * port. Design calls it on `deriveCodeChanges`' result. `changes` itself without either.
+ * when the fragment declares the health route or `healthCheck`, and the `port-config` changes when
+ * it declares the port or `healthCheck`. Design calls it on `deriveCodeChanges`' result. `changes`
+ * itself without any of them.
  */
 export function withoutDeclaredChanges<C extends Pick<CodeChange, "kind">>(
   changes: C[],
   declared: DeclaredApp | undefined,
 ): C[] {
-  const health = declared?.app?.healthPath !== undefined;
-  const port = declared?.app?.port !== undefined;
+  const noWeb = declared?.app?.healthCheck !== undefined;
+  const health = noWeb || declared?.app?.healthPath !== undefined;
+  const port = noWeb || declared?.app?.port !== undefined;
   if (!health && !port) return changes;
   return changes.filter(
     (change) =>
