@@ -35,6 +35,7 @@ import type { PhaseDeps } from "../context";
 import {
   hasPublicAddress,
   meshNetworkFilterHostPlan,
+  missingLoadedPresharedPeers,
   networkHostPlan,
   peerPresharedKeys,
   publicEndpoints,
@@ -112,7 +113,8 @@ function networkDifferences(
   if (network === undefined || !network.members.some((m) => m.name === name)) return [];
   const alone = !input.own || otherActiveApps(facts.apps, plan.app.name).length === 0;
   const peerPsks = peerPresharedKeys(plan, name, input.presharedKeys);
-  const hasPeerPsks = Object.keys(peerPsks).length > 0;
+  const missingPsks = missingLoadedPresharedPeers(plan, name, facts, peerPsks);
+  const effectivePskPeers = new Set([...Object.keys(peerPsks), ...missingPsks]);
   const hostPlan = networkHostPlan(
     plan,
     name,
@@ -121,7 +123,7 @@ function networkDifferences(
       endpoints: input.endpoints,
       sshPort: input.sshPort,
       alone,
-      ...(hasPeerPsks ? { presharedPeers: new Set(Object.keys(peerPsks)) } : {}),
+      ...(effectivePskPeers.size > 0 ? { presharedPeers: effectivePskPeers } : {}),
     },
     "opscrew provision",
   );
@@ -134,6 +136,16 @@ function networkDifferences(
         detail: networkDetail(facts, step),
         restoredByProvision: true,
       })),
+    ...(missingPsks.length > 0
+      ? [
+          {
+            area: "network" as const,
+            title: AREA_TITLES.network,
+            detail: `Server ${name} has WireGuard preshared keys loaded for ${missingPsks.join(", ")}, which are missing from this computer's generated values. Restore your recovery copy (\`opscrew secrets restore\`) before running \`opscrew provision\`, or run \`opscrew rotate network\` to generate fresh preshared keys for every server together.`,
+            restoredByProvision: false,
+          },
+        ]
+      : []),
     ...hostPlan.findings.map((finding) => ({
       area: "server" as const,
       title: "What OpsCrew found",

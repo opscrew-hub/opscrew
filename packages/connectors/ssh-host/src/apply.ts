@@ -325,7 +325,7 @@ function encodeWireGuardPsks(map: Readonly<Record<string, string>>): string {
  * preview values (several lines) as their base64, the previews' certificate and key as two lines
  * of base64. Undefined when none is supplied.
  */
-function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): string | undefined {
+export function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): string | undefined {
   if (names.every((name) => secrets[name] === undefined)) return undefined;
   const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
   const lines = names.map((name) => {

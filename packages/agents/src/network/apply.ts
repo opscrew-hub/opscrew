@@ -1,5 +1,6 @@
+import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { PhaseName } from "@opscrew/contracts";
-import { OpsCrewError, plural } from "@opscrew/core";
+import { listText, OpsCrewError, plural } from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -66,12 +67,53 @@ export function peerPresharedKeys(
 }
 
 /**
+ * Planned WireGuard peers of `server` that already have a preshared key loaded on the server
+ * (`facts.network.interfaces[].presharedPeers`) but have no preshared key recorded locally in
+ * `peerPsks`. Returning any peer here means proceeding without local keys would silently strip
+ * post-quantum hardening and break active WireGuard handshakes.
+ */
+export function missingLoadedPresharedPeers(
+  plan: DeployPlan,
+  server: string,
+  facts: HostFacts,
+  peerPsks: Readonly<Record<string, string>>,
+): string[] {
+  const network = plan.network;
+  if (network === undefined) return [];
+  const member = network.members.find((m) => m.name === server);
+  if (member === undefined) return [];
+  const held = facts.network?.interfaces.find((i) => i.name === networkInterface(member));
+  if (held === undefined || held.presharedPeers === undefined || held.presharedPeers.length === 0) {
+    return [];
+  }
+  const pubToName = new Map<string, string>();
+  for (const m of network.members) {
+    if (m.name !== server) pubToName.set(m.publicKey, m.name);
+  }
+  if (server !== APP_SERVER && plan.retarget?.from.member !== undefined) {
+    pubToName.set(plan.retarget.from.member.publicKey, PREVIOUS_MEMBER);
+  }
+  if (hasPublicAddress(plan, server)) {
+    for (const d of network.devices) pubToName.set(d.publicKey, d.name);
+  }
+  const missing: string[] = [];
+  for (const pubKey of held.presharedPeers) {
+    const peerName = pubToName.get(pubKey);
+    if (peerName !== undefined && peerPsks[peerName] === undefined) {
+      missing.push(peerName);
+    }
+  }
+  return [...new Set(missing)].sort();
+}
+
+/**
  * The private network's host plan of `server` (`networkHostPlan`, as drift plans it, with the
  * endpoints this computer knows) as a step to show, approve by its hash and apply, titled with the
  * server's name. The server's private key is passed only when its facts say it lacks it or holds
  * another, and registered with the redactor.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the server needs its key and this computer does
- * not have it; Error when the server is not on the network.
+ * not have it, or when the server already holds preshared keys that this computer lacks; Error
+ * when the server is not on the network.
  */
 export function networkPlanStep(
   deps: PhaseDeps,
@@ -109,6 +151,16 @@ export function networkPlanStep(
   const member = plan.network?.members.find((m) => m.name === name);
   if (member === undefined) throw new Error(`Server "${name}" is not on the private network.`);
   const peerPsks = peerPresharedKeys(plan, name, inputs.presharedKeys);
+  const missingPsks = missingLoadedPresharedPeers(plan, name, facts, peerPsks);
+  if (missingPsks.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Server ${name} already has WireGuard preshared keys loaded for ${listText(missingPsks)}, and this computer does not have them. Refusing to continue because applying without them would remove the preshared keys and break active tunnels. Nothing on server ${name} was changed.`,
+      {
+        hint: "Put OpsCrew's generated values back from your recovery copy (`opscrew secrets restore`) or run `opscrew rotate network` to generate fresh preshared keys for every server together.",
+      },
+    );
+  }
   const hasPeerPsks = Object.keys(peerPsks).length > 0;
   for (const psk of Object.values(peerPsks)) deps.redactor.addLiteral(psk, "network-psk");
   const hostPlan = networkHostPlan(

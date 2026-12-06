@@ -132,6 +132,11 @@ protect recorded traffic against future quantum decryption ("harvest now, decryp
   preshared keys keep working without interruption; `npx opscrew status` and `npx opscrew drift`
   note when peers have no preshared key yet and advise running `npx opscrew rotate network` (or
   `npx opscrew vpn add <device> --again` for a single device) to upgrade them.
+- **Keep every provisioning CLI up to date together:** once a network uses preshared keys, update
+  every CLI and CI workflow that provisions that network to the same version before running
+  `npx opscrew provision`. An older CLI predating preshared keys does not know about them and would
+  rewrite WireGuard configurations without them; a current CLI without the local keys refuses
+  instead and points you to `npx opscrew secrets restore` or `npx opscrew rotate network`.
 
 ## What can go wrong
 

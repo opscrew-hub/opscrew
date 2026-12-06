@@ -13,6 +13,7 @@ export {
 } from "./allocate";
 export {
   applyNetworkPlansTogether,
+  missingLoadedPresharedPeers,
   type NetworkPlanInputs,
   networkPlanInputs,
   networkPlanStep,

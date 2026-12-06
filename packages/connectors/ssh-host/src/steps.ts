@@ -1608,7 +1608,9 @@ fi
 [ -f "$KEY_FILE" ] || fail "No WireGuard key arrived on standard input, and the server has none for $IFACE yet."
 [ "$(wg pubkey < "$KEY_FILE")" = "$PUBLIC_KEY" ] || fail "The server's WireGuard key for $IFACE is not the one the plan names, and no key arrived on standard input."
 if [ -n "$psks_b64" ]; then
-  install -d -m 0700 "$PSK_DIR"
+  PSK_TMP="$PSK_DIR.tmp.$$"
+  rm -rf "$PSK_TMP"
+  install -d -m 0700 "$PSK_TMP"
   (
     umask 077
     printf '%s' "$psks_b64" | base64 -d | while IFS=: read -r peer_name peer_psk || [ -n "$peer_name" ]; do
@@ -1619,9 +1621,15 @@ if [ -n "$psks_b64" ]; then
       case "$peer_psk" in
         *[!A-Za-z0-9+/=]*|'') fail 'A WireGuard preshared key has unexpected characters.' ;;
       esac
-      printf '%s\\n' "$peer_psk" | write_file "$PSK_DIR/$peer_name.psk" 0600
+      printf '%s\\n' "$peer_psk" | write_file "$PSK_TMP/$peer_name.psk" 0600
     done
-  ) || { psks_b64=''; exit 3; }
+  ) || { rm -rf "$PSK_TMP"; psks_b64=''; exit 3; }
+  install -d -m 0700 "$PSK_DIR"
+  for psk_file in "$PSK_TMP"/*.psk; do
+    [ -f "$psk_file" ] || continue
+    mv -f "$psk_file" "$PSK_DIR/\${psk_file##*/}"
+  done
+  rm -rf "$PSK_TMP"
   psks_b64=''
 fi
 if [ -n "$PSK_PEERS" ]; then
@@ -1638,7 +1646,9 @@ if [ -n "$PSK_PEERS" ]; then
     esac
   done
 elif [ -d "$PSK_DIR" ]; then
-  rm -rf "$PSK_DIR"
+  for psk_file in "$PSK_DIR"/*.psk; do
+    [ -f "$psk_file" ] && fail "The server already has WireGuard preshared keys in $PSK_DIR, and this plan carries none. Refusing to remove them; restore your recovery copy (opscrew secrets restore) or run opscrew rotate network."
+  done
 fi
 printf '%s' "$CONFIG_B64" | base64 -d | write_file "$CONFIG" 0600
 # Docker starts after every OpsCrew interface, and wants them without requiring them.

@@ -376,5 +376,113 @@ describe("serversDrift: every server of a split app (US2 #4)", () => {
     });
     expect(cleanDiffs).toEqual([]);
     expect(cleanNotes).toEqual([]);
+
+    // Server has PSKs loaded, but this computer lacks networkPresharedKeys (#196 review finding 1):
+    // MUST NOT report a `restoredByProvision: true` diff telling the user to strip PSKs with provision;
+    // MUST report an explicit `restoredByProvision: false` finding advising secrets restore / rotate network.
+    const freshComputer = await splitWorld();
+    const missingLocalNotes: string[] = [];
+    const missingLocalDiffs = await serversDrift(
+      freshComputer.deps,
+      freshComputer.plan,
+      missingLocalNotes,
+      {
+        services: { remote: freshComputer.remote },
+        inspect: async (remote) => {
+          const freshAppPub = freshComputer.plan.network?.members.find((m) => m.name === "app")
+            ?.publicKey as string;
+          const freshDataPub = freshComputer.plan.network?.members.find((m) => m.name === "data")
+            ?.publicKey as string;
+          const freshDeviceNames = (freshComputer.plan.network?.devices ?? []).map((d) => d.name);
+          const freshDevicePubs = (freshComputer.plan.network?.devices ?? []).map(
+            (d) => d.publicKey,
+          );
+          const freshCompose = renderServerCompose(freshComputer.plan, "data");
+          const freshDataRuntime = serverFacts({
+            runtimeFiles: [
+              {
+                app: "shop",
+                name: "compose.yaml",
+                kind: "file",
+                sha256: sha256Hex(freshCompose.content),
+              },
+              {
+                app: "shop",
+                name: "db.env",
+                kind: "file",
+                owner: "deploy",
+                group: "deploy",
+                mode: "600",
+                sha256: null,
+              },
+            ],
+            containers: [{ name: "shop-db-1", project: "shop", ports: "", running: true }],
+          });
+          const mk = (
+            srv: string,
+            base: HostFacts,
+            pskNames: ReadonlySet<string>,
+            livePubs: readonly string[],
+          ): HostFacts => {
+            const { published, localPorts } = serverNetworkInputs(freshComputer.plan, srv, true);
+            const st = networkSteps(freshComputer.plan, srv, {
+              endpoints: { app: APP_HOST, data: DATA_HOST },
+              wireguardInterfaces: base.wireguardInterfaces,
+              published,
+              sshPort: 22,
+              ...(pskNames.size > 0 ? { presharedPeers: pskNames } : {}),
+            });
+            const net = { ...st.network, localPorts };
+            const files = networkFileHashes(net);
+            const filter = networkFilterFileHashes(st.filter);
+            return {
+              ...base,
+              webFilter: { ...base.webFilter, backend: "iptables" },
+              firewall: { ...base.firewall, ufw: "active", ufwRules: networkUfwRules(net) },
+              network: {
+                dropIn: files.dropIn,
+                interfaces: [
+                  {
+                    name: net.interface,
+                    config: files.config,
+                    publicKey: net.publicKey,
+                    enabled: true,
+                    active: true,
+                    addresses: [net.address],
+                    peers: net.peers.map((peer) => peer.publicKey),
+                    presharedPeers: [...livePubs],
+                  },
+                ],
+                filterUnit: filter.unit,
+                filters: [
+                  {
+                    name: net.interface,
+                    script: filter.script,
+                    dropIn: filter.dropIn,
+                    enabled: true,
+                    active: true,
+                    jump: true,
+                    rules: st.filter.rules,
+                  },
+                ],
+              },
+            };
+          };
+          return remote.host === DATA_HOST
+            ? mk("data", freshDataRuntime, new Set(["app", ...freshDeviceNames]), [
+                freshAppPub,
+                ...freshDevicePubs,
+              ])
+            : mk("app", serverFacts(), new Set(["data", ...freshDeviceNames]), [
+                freshDataPub,
+                ...freshDevicePubs,
+              ]);
+        },
+      },
+    );
+    expect(missingLocalDiffs.length).toBeGreaterThanOrEqual(2);
+    expect(missingLocalDiffs.every((d) => d.restoredByProvision === false)).toBe(true);
+    expect(missingLocalDiffs.every((d) => d.detail.includes("opscrew secrets restore"))).toBe(true);
+    expect(missingLocalDiffs.every((d) => d.detail.includes("opscrew rotate network"))).toBe(true);
   });
 });

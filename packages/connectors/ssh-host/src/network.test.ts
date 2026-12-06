@@ -589,6 +589,44 @@ esac`,
       }
     });
 
+    it("validates every preshared key before writing any file, and refuses to wipe existing preshared keys when a plan carries none (#196 review)", async () => {
+      const h = harness();
+      try {
+        const dbPsk = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        const laptopPsk = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=";
+        const withPsks = appNetwork({
+          peers: appNetwork().peers.map((peer) => ({ ...peer, presharedKey: true })),
+        });
+        const pskScripts = only(await setupPlan(withPsks)).scripts;
+
+        // Malformed second entry must leave ZERO .psk files written (atomic staging).
+        const badB64 = Buffer.from(`db:${dbPsk}\n../bad:${laptopPsk}`, "utf8").toString("base64");
+        const badRun = h.run(pskScripts.apply, `${APP_KEY}\n${badB64}\n`);
+        expect(badRun.status).toBe(3);
+        expect(badRun.stderr).toContain("A WireGuard preshared key peer name is invalid.");
+        expect(h.exists("/etc/wireguard/wg-opscrew0.psk/db.psk")).toBe(false);
+
+        // Valid preshared keys install cleanly.
+        const goodB64 = Buffer.from(`db:${dbPsk}\nlaptop:${laptopPsk}`, "utf8").toString("base64");
+        const okRun = h.run(pskScripts.apply, `${APP_KEY}\n${goodB64}\n`);
+        expect(okRun.stderr).toBe("");
+        expect(okRun.status).toBe(0);
+        expect(h.read("/etc/wireguard/wg-opscrew0.psk/db.psk")).toBe(`${dbPsk}\n`);
+        expect(h.read("/etc/wireguard/wg-opscrew0.psk/laptop.psk")).toBe(`${laptopPsk}\n`);
+
+        // A plan without presharedKey MUST NOT wipe existing .psk files on the server.
+        const noPskScripts = only(await setupPlan(appNetwork())).scripts;
+        const downgradeRun = h.run(noPskScripts.apply, `${APP_KEY}\n`);
+        expect(downgradeRun.status).not.toBe(0);
+        expect(downgradeRun.stderr).toContain("already has WireGuard preshared keys");
+        expect(downgradeRun.stderr).toContain("opscrew secrets restore");
+        expect(h.read("/etc/wireguard/wg-opscrew0.psk/db.psk")).toBe(`${dbPsk}\n`);
+        expect(h.read("/etc/wireguard/wg-opscrew0.psk/laptop.psk")).toBe(`${laptopPsk}\n`);
+      } finally {
+        h.dispose();
+      }
+    });
+
     it("opens SSH on the interface on the login's port, and its removal takes OpsCrew's rules only", async () => {
       const h = harness();
       try {
@@ -772,8 +810,10 @@ esac`,
         // Syncing a peer change (dropping laptop, rotating db PSK) injects PresharedKey into
         // the temporary syncconf file, deletes the temp file, and prunes laptop.psk.
         const pskDbNext = wireguardKeys("psk-app-db-next").privateKey;
+        const firstPeer = appNetwork().peers[0];
+        if (firstPeer === undefined) throw new Error("expected first peer");
         const dbOnly = appNetwork({
-          peers: [{ ...appNetwork().peers[0]!, presharedKey: true }],
+          peers: [{ ...firstPeer, presharedKey: true }],
         });
         const syncScripts = only(await setupPlan(dbOnly)).scripts;
         const nextBundle = Buffer.from(`db:${pskDbNext}`, "utf8").toString("base64");
