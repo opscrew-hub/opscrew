@@ -101,7 +101,9 @@ rule per allowed network and port:
 - SSH from the networks you allow;
 - the web ports (80 and 443, and UDP 443 for HTTP/3) on the server that serves your site;
 - WireGuard's port where the app's [private network](private-network.md) uses it;
-- ping.
+- ICMP echo (ping) for reachability checks.
+
+How IONOS's firewall behaves:
 
 - **On from the start.** The firewall is on when the server is created. With no rule it lets
   nothing in, so the server is never open while the rules are made.

@@ -52,6 +52,7 @@ and [GitHub's terms for Pages](https://docs.github.com/en/site-policy/github-ter
 ## DNS only, and why
 
 The site's DNS records on Cloudflare are DNS-only (the grey cloud):
+
 - the apex's A and AAAA records to GitHub Pages' addresses, or a subdomain's CNAME to
   `<owner>.github.io`;
 - with `www` (only at the apex), a CNAME for `www`; GitHub redirects between the two itself.

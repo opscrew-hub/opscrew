@@ -66,11 +66,10 @@ same time during a rolling deploy.
 1. **Docker Compose (`compose.yaml`):** adds `ports:` bindings (`<port>:<containerPort>/<protocol>`)
    on the `app` service only (never on `release`, workers, or backing services).
 2. **Cloud server firewalls:** adds `public_ports` inbound rules (`0.0.0.0/0` and `::/0`) to the
-   app server's firewall across all supported cloud server providers (Hetzner, DigitalOcean,
-   Contabo, Vultr, IONOS, Linode, OVHcloud, Scaleway, Kamatera, and UpCloud).
-   - On providers without a cloud firewall (Kamatera, UpCloud), OpsCrew's `inet opscrew-firewall`
-     nftables table admits each declared port on both `chain input` and Docker-DNAT `chain forward`
-     while continuing to drop every other published port.
+   app server's firewall across all [supported cloud server providers](index.md#where-your-app-runs).
+   - On providers that use OpsCrew's server-side firewall (such as Kamatera and UpCloud), OpsCrew's
+     `inet opscrew-firewall` nftables table admits each declared port on both `chain input` and
+     Docker-DNAT `chain forward` while continuing to drop every other published port.
    - Extra database or worker servers never receive `app.publicPorts`.
    - During a move between servers (`opscrew retarget`), both the new app server and the previous
      app server keep `public_ports` open until the old server is removed after cutover.

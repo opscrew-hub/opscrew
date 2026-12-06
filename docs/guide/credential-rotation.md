@@ -306,6 +306,7 @@ and says to run `npx opscrew secrets restore` first.
 Database dumps and cache copies hold no passwords, so they restore as they are.
 
 Two kinds of snapshot do hold the old passwords:
+
 - a copy of a service taken by stopping it (RabbitMQ, Neo4j, Kafka, Redpanda, OpenSearch,
   Elasticsearch, Garage);
 - a [whole-server snapshot](snapshots.md).
