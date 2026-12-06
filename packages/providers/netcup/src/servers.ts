@@ -231,6 +231,17 @@ export async function adoptServer(
   const desiredNickname = formatOpscrewNickname(input.app, input.serverLabel);
   if (server.nickname !== desiredNickname) {
     await client.setServerNickname(serverId, desiredNickname);
+    const verified = await client.getServer(serverId, false);
+    const verifiedApp = parseAppTagFromNickname(verified.nickname);
+    if (verifiedApp !== input.app) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `netcup server ${serverId} (${server.name}) was claimed concurrently by another app (${verifiedApp ?? "unknown"}) while adopting for ${input.app}.`,
+        {
+          hint: "Order a separate server in netcup's Customer Control Panel or choose an unclaimed server.",
+        },
+      );
+    }
   }
 
   return {

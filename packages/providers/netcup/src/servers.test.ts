@@ -79,7 +79,7 @@ describe("netcup server adoption, approved serverId authority (FR-6308), and sna
           })),
         );
       }
-      const getMatch = /^\/api\/v1\/servers\/(\d+)\?loadServerLiveInfo=true$/.exec(path);
+      const getMatch = /^\/api\/v1\/servers\/(\d+)(?:\?loadServerLiveInfo=true)?$/.exec(path);
       if (method === "GET" && getMatch) {
         return jsonResponse(servers[Number(getMatch[1])]);
       }
@@ -266,5 +266,46 @@ describe("netcup server adoption, approved serverId authority (FR-6308), and sna
     const released = await releaseServer(client, "200", { deleteDeployKeyName: "shop-deploy" });
     expect(released.manualCancellationNote).toContain("Customer Control Panel");
     expect(mutatedServerIds.every((id) => id === 200)).toBe(true);
+  });
+
+  it("refuses adoption if a concurrent run claims the server between nickname write and verify read (#219 review)", async () => {
+    let nicknameReads = 0;
+    const client = new NetcupClient({
+      credentials: { refreshToken: "tok-race", userId: 5 },
+      fetch: async (url, init) => {
+        const method = init?.method ?? "GET";
+        const path = String(url).replace(NETCUP_API_URL, "");
+        if (String(url) === NETCUP_TOKEN_URL) {
+          return jsonResponse({ access_token: "access-tok", expires_in: 300 });
+        }
+        if (method === "GET" && path.startsWith("/api/v1/servers/300")) {
+          nicknameReads += 1;
+          return jsonResponse({
+            id: 300,
+            name: "v300",
+            nickname: nicknameReads === 1 ? null : "opscrew-app:other-app",
+            disabled: false,
+            serverLiveInfo: { state: "RUNNING" },
+          });
+        }
+        if (method === "GET" && path === "/api/v1/users/5/ssh-keys") {
+          return jsonResponse([{ id: 1, name: "shop-deploy", key: "ssh-ed25519 AAAA-key" }]);
+        }
+        if (method === "PATCH" && path === "/api/v1/servers/300") {
+          return new Response(null, { status: 204 });
+        }
+        return jsonResponse({}, 404);
+      },
+      sleep: async () => {},
+    });
+
+    await expect(
+      adoptServer(client, {
+        serverId: "300",
+        app: "shop",
+        deployKeyName: "shop-deploy",
+        deployPublicKey: "ssh-ed25519 AAAA-key",
+      }),
+    ).rejects.toThrow(/claimed concurrently by another app \(other-app\)/i);
   });
 });
