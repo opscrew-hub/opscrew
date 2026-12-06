@@ -119,6 +119,7 @@ export type HetznerCertificate = z.infer<typeof certificateSchema>;
 const loadBalancerSchema = z.looseObject({
   id: z.union([z.number(), z.string()]).transform((v) => String(v)),
   name: z.string(),
+  labels: z.record(z.string(), z.string()).optional(),
   targets: z
     .array(
       z.looseObject({
@@ -141,6 +142,15 @@ const loadBalancerSchema = z.looseObject({
     .default([]),
 });
 export type HetznerLoadBalancer = z.infer<typeof loadBalancerSchema>;
+
+const namedResourceSchema = z.looseObject({
+  id: z.union([z.number(), z.string()]).transform((v) => String(v)),
+  name: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
+  type: z.string().optional(),
+  labels: z.record(z.string(), z.string()).optional(),
+});
+export type HetznerNamedResource = z.infer<typeof namedResourceSchema>;
 
 const serverSchema = z.looseObject({
   id: z.number(),
@@ -528,6 +538,36 @@ export class HetznerClient {
   /** Lists Hetzner Cloud certificates matching `name`. */
   listCertificatesByName(name: string): Promise<HetznerCertificate[]> {
     return this.#listAll("/certificates", "certificates", certificateSchema, { name });
+  }
+
+  /** Lists all volumes visible to this token (`GET /volumes`). Read-only. */
+  listVolumes(): Promise<HetznerNamedResource[]> {
+    return this.#listAll("/volumes", "volumes", namedResourceSchema);
+  }
+
+  /** Lists all private networks visible to this token (`GET /networks`). Read-only. */
+  listNetworks(): Promise<HetznerNamedResource[]> {
+    return this.#listAll("/networks", "networks", namedResourceSchema);
+  }
+
+  /** Lists all firewalls visible to this token (`GET /firewalls`). Read-only. */
+  listFirewalls(): Promise<HetznerNamedResource[]> {
+    return this.#listAll("/firewalls", "firewalls", namedResourceSchema);
+  }
+
+  /** Lists all SSH keys visible to this token (`GET /ssh_keys`). Read-only. */
+  listSshKeys(): Promise<HetznerNamedResource[]> {
+    return this.#listAll("/ssh_keys", "ssh_keys", namedResourceSchema);
+  }
+
+  /** Lists all load balancers visible to this token (`GET /load_balancers`). Read-only. */
+  listLoadBalancers(): Promise<HetznerLoadBalancer[]> {
+    return this.#listAll("/load_balancers", "load_balancers", loadBalancerSchema);
+  }
+
+  /** Lists non-system images (`snapshot` or `backup`) visible to this token (`GET /images`). Read-only. */
+  listProjectImages(type: "snapshot" | "backup"): Promise<HetznerNamedResource[]> {
+    return this.#listAll("/images", "images", namedResourceSchema, { type });
   }
 
   /** Uploads a custom TLS certificate + private key directly to Hetzner Cloud (never Terraform state). */

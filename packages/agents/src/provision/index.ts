@@ -18,6 +18,12 @@ export {
   requireOwnServerKey,
 } from "../shared/own-server";
 export {
+  type AutoscalePoolProvisionOptions,
+  applyCloudAutoscalePool,
+  destroyCloudAutoscalePool,
+  rotateAutoscaleControllerToken,
+} from "./autoscale-pool";
+export {
   type CloudflareSetup,
   checkProvider,
   type GitHubSetup,

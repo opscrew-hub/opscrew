@@ -498,4 +498,101 @@ describe("058 controller policy schemas (plan-schema)", () => {
       expect(issues.join(" "), row.name).toMatch(row.match);
     }
   });
+
+  it("validates on-demand cloud pools against provider controllerToken declaration and probe (ADR 0042 v2)", async () => {
+    const base = await basePlan();
+    const onDemandPlan = DeployPlanSchema.parse({
+      ...base,
+      services: [],
+      scaling: { loadBalancer: { kind: "edge", policy: "least_conn" } },
+      observability: { ...base.observability, check: { enabled: true } },
+    });
+    const planWithServer = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, servers: ["web-2"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "fsn1",
+            serverType: "cx22",
+            backups: false,
+          },
+        },
+      ],
+      services: [],
+      scaling: { loadBalancer: { kind: "edge", policy: "least_conn" } },
+      network: networkFor(["web-2"]),
+      observability: { ...base.observability, check: { enabled: true } },
+    });
+    const onDemandPolicy = {
+      app: onDemandPlan.app.name,
+      environment: "prod",
+      poolMode: "on-demand" as const,
+      billing: "per-copy" as const,
+      statelessCopies: ["pool-1", "pool-2"],
+      minCopies: 1,
+      maxCopies: 3,
+      triggers: [{ metric: "cpu_percent" as const, scaleOutAbove: 75, scaleInBelow: 30 }],
+      monthlyBudgetCap: { amount: 40, currency: "EUR" as const },
+      allowScaleInRemoval: true,
+    };
+
+    expect(
+      controllerInstallIssues(onDemandPlan, {
+        ...CLEAN_ISOLATION,
+        autoscale: onDemandPolicy,
+        controllerTokenProbed: true,
+        fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
+      }),
+    ).toEqual([]);
+
+    // Fails closed without controllerTokenProbed
+    expect(
+      controllerInstallIssues(onDemandPlan, {
+        ...CLEAN_ISOLATION,
+        autoscale: onDemandPolicy,
+        fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
+      }).join(" "),
+    ).toContain("probeControllerToken");
+
+    // Refuses a provider that does not declare controllerToken
+    const nonPoolPlan = {
+      ...onDemandPlan,
+      target: {
+        ...onDemandPlan.target,
+        provider: "contabo" as const,
+      },
+    } as unknown as typeof onDemandPlan;
+    expect(
+      controllerInstallIssues(nonPoolPlan, {
+        ...CLEAN_ISOLATION,
+        autoscale: onDemandPolicy,
+        controllerTokenProbed: true,
+        fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
+      }).join(" "),
+    ).toContain("controllerToken");
+
+    // Refuses copy name colliding with persistent plan.servers
+    expect(
+      controllerInstallIssues(planWithServer, {
+        ...CLEAN_ISOLATION,
+        autoscale: { ...onDemandPolicy, statelessCopies: ["web-2"], maxCopies: 2 },
+        controllerTokenProbed: true,
+        fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
+      }).join(" "),
+    ).toContain("already declared in plan.servers");
+
+    // Refuses billing: "kept" on an on-demand pool
+    expect(
+      controllerInstallIssues(onDemandPlan, {
+        ...CLEAN_ISOLATION,
+        autoscale: { ...onDemandPolicy, billing: "kept" as const },
+        controllerTokenProbed: true,
+        fullPoolMonthlyCost: { amount: 12, currency: "EUR" },
+      }).join(" "),
+    ).toContain('billing: "per-copy"');
+  });
 });

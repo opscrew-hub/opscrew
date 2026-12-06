@@ -1,6 +1,9 @@
 import { X509Certificate } from "node:crypto";
 import type {
   ComputeCatalog,
+  ControllerTokenForeignResource,
+  ControllerTokenProbeInput,
+  ControllerTokenProbeResult,
   CredentialCheck,
   CredentialRequirement,
   FetchLike,
@@ -91,6 +94,128 @@ export function hetznerConnector(options: HetznerConnectorOptions): HetznerConne
         const message = errorText(error, "Could not check the Hetzner Cloud API token.");
         return { ok: false, message: redactor.redact(message) };
       }
+    },
+    async probeControllerToken(
+      input: ControllerTokenProbeInput,
+    ): Promise<ControllerTokenProbeResult> {
+      const candidate = input.token.trim();
+      if (candidate !== "") redactor.addLiteral(candidate, "OPSCREW_CONTROLLER_HCLOUD_TOKEN");
+      if (candidate === "") {
+        return {
+          ok: false,
+          reason: "The Hetzner Cloud pool controller token is empty.",
+          foreignResources: [],
+        };
+      }
+      const provToken = (input.provisioningToken ?? token)?.trim();
+      if (provToken !== undefined && provToken !== "" && candidate === provToken) {
+        return {
+          ok: false,
+          sameAsProvisioningToken: true,
+          reason:
+            "The controller token is identical to OpsCrew's provisioning token (HCLOUD_TOKEN). Create a separate Hetzner Cloud project holding only this app's autoscaling pool and issue a dedicated token for that project.",
+          foreignResources: [],
+        };
+      }
+      const probeClient = new HetznerClient({
+        token: candidate,
+        ...(options.fetch && { fetch: options.fetch }),
+        ...(options.baseUrl && { baseUrl: options.baseUrl }),
+        ...(options.version && { version: options.version }),
+        ...(options.sleep && { sleep: options.sleep }),
+        now: () => (options.now ?? (() => new Date()))().getTime(),
+      });
+      try {
+        await probeClient.verifyToken();
+      } catch (error) {
+        return {
+          ok: false,
+          reason: redactor.redact(
+            errorText(error, "Could not authenticate the Hetzner Cloud pool controller token."),
+          ),
+          foreignResources: [],
+        };
+      }
+
+      const isPoolLabeled = (labels: Record<string, string> | undefined): boolean =>
+        labels?.["managed-by"] === "opscrew" && labels?.["opscrew-pool"] === input.app;
+      const allowedServers = new Set(input.poolServerNames);
+      const foreignResources: ControllerTokenForeignResource[] = [];
+
+      const [servers, volumes, networks, firewalls, sshKeys, snapshots, backups, loadBalancers] =
+        await Promise.all([
+          probeClient.listServers(),
+          probeClient.listVolumes(),
+          probeClient.listNetworks(),
+          probeClient.listFirewalls(),
+          probeClient.listSshKeys(),
+          probeClient.listProjectImages("snapshot"),
+          probeClient.listProjectImages("backup"),
+          probeClient.listLoadBalancers(),
+        ]);
+
+      for (const s of servers) {
+        if (!isPoolLabeled(s.labels) || !allowedServers.has(s.name)) {
+          foreignResources.push({ kind: "server", id: String(s.id), name: s.name });
+        }
+      }
+      for (const v of volumes) {
+        if (!isPoolLabeled(v.labels)) {
+          foreignResources.push({ kind: "volume", id: v.id, name: v.name ?? v.id });
+        }
+      }
+      for (const n of networks) {
+        if (!isPoolLabeled(n.labels)) {
+          foreignResources.push({ kind: "network", id: n.id, name: n.name ?? n.id });
+        }
+      }
+      for (const fw of firewalls) {
+        if (!isPoolLabeled(fw.labels)) {
+          foreignResources.push({ kind: "firewall", id: fw.id, name: fw.name ?? fw.id });
+        }
+      }
+      for (const k of sshKeys) {
+        if (!isPoolLabeled(k.labels)) {
+          foreignResources.push({ kind: "ssh-key", id: k.id, name: k.name ?? k.id });
+        }
+      }
+      for (const snap of snapshots) {
+        if (!isPoolLabeled(snap.labels)) {
+          foreignResources.push({
+            kind: "snapshot",
+            id: snap.id,
+            name: snap.name ?? snap.description ?? snap.id,
+          });
+        }
+      }
+      for (const img of backups) {
+        if (!isPoolLabeled(img.labels)) {
+          foreignResources.push({
+            kind: "image",
+            id: img.id,
+            name: img.name ?? img.description ?? img.id,
+          });
+        }
+      }
+      for (const lb of loadBalancers) {
+        if (!isPoolLabeled(lb.labels)) {
+          foreignResources.push({ kind: "load-balancer", id: lb.id, name: lb.name });
+        }
+      }
+
+      if (foreignResources.length > 0) {
+        const summary = foreignResources
+          .slice(0, 10)
+          .map((r) => `${r.kind} "${r.name}" (id ${r.id})`)
+          .join(", ");
+        const more = foreignResources.length > 10 ? ` (+${foreignResources.length - 10} more)` : "";
+        return {
+          ok: false,
+          foreignResources,
+          reason: `The Hetzner Cloud controller token can access resources outside "${input.app}"'s autoscaling pool: ${summary}${more}. Use a dedicated Hetzner Cloud project holding only this app's pool.`,
+        };
+      }
+      return { ok: true, foreignResources: [] };
     },
   };
 }

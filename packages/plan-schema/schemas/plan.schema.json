@@ -1702,6 +1702,11 @@
               "type": "string",
               "pattern": "^(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9]|production|github-pages|modules)$)(?!(?:storage|backups)(?:-|$))(?!(?:.*-)?(?:service|env)(?:-|$))[a-z][a-z0-9-]{0,15}$"
             },
+            "poolMode": {
+              "default": "kept",
+              "type": "string",
+              "enum": ["kept", "on-demand"]
+            },
             "billing": {
               "default": "per-copy",
               "type": "string",

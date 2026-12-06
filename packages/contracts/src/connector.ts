@@ -355,6 +355,47 @@ export interface LoadBalancerApi {
   deleteCertificate?(idOrName: string): Promise<boolean>;
 }
 
+/** Resource kinds audited by a provider's read-only {@link VpsConnector.probeControllerToken} (ADR 0042 D5). */
+export type ControllerTokenResourceKind =
+  | "server"
+  | "volume"
+  | "network"
+  | "firewall"
+  | "ssh-key"
+  | "snapshot"
+  | "image"
+  | "load-balancer";
+
+/** One resource visible to a candidate pool controller token that does not belong to the app's pool. */
+export interface ControllerTokenForeignResource {
+  kind: ControllerTokenResourceKind;
+  id: string;
+  name: string;
+}
+
+/** Input to {@link VpsConnector.probeControllerToken} (read-only isolation probe, ADR 0042 D5). */
+export interface ControllerTokenProbeInput {
+  /** Candidate pool controller token (registered with the redactor; never logged). */
+  token: string;
+  /** OpsCrew's own provisioning token, if known; probe refuses if identical. */
+  provisioningToken?: string | undefined;
+  /** App name owning the pool (`managed-by=opscrew`, `opscrew-pool=<app>`). */
+  app: string;
+  /** Allowed server names in this app's on-demand pool (e.g. `<app>-web-2`). */
+  poolServerNames: readonly string[];
+}
+
+/** Outcome of {@link VpsConnector.probeControllerToken}. */
+export interface ControllerTokenProbeResult {
+  ok: boolean;
+  /** Plain-English refusal reason (redacted) when `ok` is false. */
+  reason?: string;
+  /** Non-pool resources visible to the token (non-empty always refuses). */
+  foreignResources: readonly ControllerTokenForeignResource[];
+  /** True when the candidate token matches the provisioning token. */
+  sameAsProvisioningToken?: boolean;
+}
+
 /** A VPS provider connector: credentials, price catalogue and server API. */
 export interface VpsConnector extends Connector {
   /** True when a token is set (it may still be invalid). */
@@ -367,6 +408,11 @@ export interface VpsConnector extends Connector {
    * undefined when no token is set or the provider does not support managed load balancers.
    */
   readonly loadBalancers?: LoadBalancerApi | undefined;
+  /**
+   * Read-only isolation probe for on-demand autoscaling pool tokens (ADR 0042 D5). Required by
+   * `@opscrew/providers` whenever `declaration.json` declares `controllerToken`.
+   */
+  probeControllerToken?(input: ControllerTokenProbeInput): Promise<ControllerTokenProbeResult>;
   /**
    * The firewalls, for a provider with `terraform.connectorFirewall` (ADR 0029, D8); undefined
    * when no token is set and for every other provider.

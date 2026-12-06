@@ -232,6 +232,7 @@ const terraform = z.object({
   moduleArguments: fn<Definition["terraform"]["moduleArguments"]>(),
   rootVariables: z.array(rootVariable).optional(),
   importId: fn<NonNullable<Definition["terraform"]["importId"]>>().optional(),
+  poolResourcesHcl: fn<NonNullable<Definition["terraform"]["poolResourcesHcl"]>>().optional(),
   extraShared: z
     .object({
       resources: lines,
@@ -434,6 +435,39 @@ function checkDeclaration(definition: Definition, ctx: z.RefinementCtx): void {
           message: `prices undeclared load balancer size "${size}"`,
         });
       }
+    }
+  }
+  if (declared.controllerToken !== undefined) {
+    if (definition.offering.billing.model !== "hourly" || definition.offering.billing.setupFee) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["offering", "billing"],
+        message: "controllerToken requires hourly billing with setupFee: false (ADR 0042 D3)",
+      });
+    }
+    if (definition.offering.removal.kind !== "delete") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["offering", "removal"],
+        message:
+          'controllerToken requires immediate deletion (removal.kind: "delete", ADR 0042 D3)',
+      });
+    }
+    if (typeof definition.connector({ env: {} }).probeControllerToken !== "function") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["connector"],
+        message:
+          "connector must implement probeControllerToken when declaration.json declares controllerToken (ADR 0042 D5)",
+      });
+    }
+    if (typeof definition.terraform.poolResourcesHcl !== "function") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["terraform", "poolResourcesHcl"],
+        message:
+          "terraform.poolResourcesHcl is required when declaration.json declares controllerToken (ADR 0042 v2)",
+      });
     }
   }
 }

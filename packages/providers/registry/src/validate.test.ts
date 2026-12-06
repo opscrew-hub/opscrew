@@ -25,20 +25,58 @@ describe("validateCloudProvider", () => {
   });
 
   it("accepts the optional branches a provider such as Contabo uses", () => {
-    const { livePricesVar: _livePricesVar, ...design } = hetzner.texts.design;
+    const base = CLOUD_PROVIDERS.find((p) => p.id === "contabo") ?? hetzner;
+    const { livePricesVar: _livePricesVar, ...design } = base.texts.design;
+    const { resizeOffline: _baseResizeOffline, ...baseWithoutResize } = base.texts;
     const contabo = {
-      ...hetzner,
-      credentials: { ...credentials, mode: "all", tokenRules: [] },
+      ...base,
+      credentials: { ...base.credentials, mode: "all", tokenRules: [] },
       offering: {
-        ...hetzner.offering,
+        ...base.offering,
         billing: { model: "monthly", setupFee: true },
         snapshots: { kind: "included" },
         removal: { kind: "cancel-at-term-end", minimumTermMonths: 1 },
         resize: false,
       },
-      texts: { ...withoutResize, design },
+      texts: { ...baseWithoutResize, design },
     };
     expect(validateCloudProvider(contabo)).toBe(contabo);
+  });
+
+  it("enforces ADR 0042 v2 invariants when declaration.json declares controllerToken", () => {
+    expect(
+      failure({
+        ...hetzner,
+        offering: { ...hetzner.offering, billing: { model: "monthly", setupFee: false } },
+      }),
+    ).toContain("controllerToken requires hourly billing");
+    expect(
+      failure({
+        ...hetzner,
+        offering: {
+          ...hetzner.offering,
+          billing: { model: "hourly", counts: "started-hour", setupFee: true },
+        },
+      }),
+    ).toContain("controllerToken requires hourly billing");
+    expect(
+      failure({
+        ...hetzner,
+        offering: {
+          ...hetzner.offering,
+          removal: { kind: "cancel-at-term-end", minimumTermMonths: 1 },
+        },
+      }),
+    ).toContain("controllerToken requires immediate deletion");
+    expect(
+      failure({
+        ...hetzner,
+        connector: (deps: Parameters<typeof hetzner.connector>[0]) => {
+          const { probeControllerToken: _omit, ...rest } = hetzner.connector(deps);
+          return rest;
+        },
+      }),
+    ).toContain("probeControllerToken");
   });
 
   it("accepts both first-boot kinds, and refuses any other", () => {

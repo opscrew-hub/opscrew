@@ -97,6 +97,25 @@ export {
   renderAutoscaleScript,
 } from "./autoscale";
 export {
+  AUTOSCALE_POOL_ACTION_SCRIPT,
+  AUTOSCALE_POOL_SCRIPT_VERSION,
+  AUTOSCALE_POOL_SECRETS_ROOT,
+  AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
+  AutoscalePoolInstallParamsSchema,
+  AutoscalePoolRemoveParamsSchema,
+  AutoscalePoolRotateTokenParamsSchema,
+  autoscalePoolActionScriptSha256,
+  autoscalePoolPassphraseFile,
+  autoscalePoolRootDir,
+  autoscalePoolSecretsDir,
+  autoscalePoolStepScripts,
+  autoscalePoolTokenFile,
+  autoscalePoolWgKeysFile,
+  type PlanAutoscalePoolOptions,
+  planAutoscalePool,
+  renderAutoscalePoolActionScript,
+} from "./autoscale-pool";
+export {
   CANARY_ACTIONS,
   type CanaryAction,
   type CanaryRolloutParams,
