@@ -38,9 +38,9 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
-  publicPortsOf,
   gameServerAgentOf,
   type OwnDeployTarget,
+  publicPortsOf,
   servicesOn,
 } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluateGameServerPolicies } from "@opscrew/secops";

@@ -17,7 +17,7 @@ locals {
       { protocol = "TCP", port = 80 },
       { protocol = "TCP", port = 443 },
       { protocol = "UDP", port = 443 },
-    ] : [
+      ] : [
       for cidr in var.http_allowed_cidrs : {
         protocol = rule.protocol
         port     = rule.port

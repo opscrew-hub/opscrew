@@ -495,6 +495,26 @@ describe.skipIf(!runIt)("rendered HCL validates (integration)", () => {
         },
         300_000,
       );
+      it.skipIf(!engine)(
+        `validates the ${provider} root with publicPorts with ${name}`,
+        async (test) => {
+          const root = await mkdtemp(join(tmpdir(), `opscrew-infra-${name}-${provider}-ports-`));
+          const base = cloudPlan(provider)();
+          const withPorts = DeployPlanSchema.parse({
+            ...base,
+            app: {
+              ...base.app,
+              publicPorts: [
+                { port: 25565, protocol: "tcp", purpose: "Minecraft Java" },
+                { port: 19132, protocol: "udp", purpose: "Minecraft Bedrock" },
+              ],
+            },
+            deploy: { ...base.deploy, strategy: "recreate" },
+          });
+          await initAndValidate(test, name, bin, root, renderInfra(withPorts, validatedContext()));
+        },
+        300_000,
+      );
     }
 
     // A server the state lost is taken over with an `import` block (026 plan 4.3): plain HCL both
