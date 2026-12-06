@@ -196,7 +196,6 @@ export function parseMcpbSignature(mcpbBuffer) {
 /** Resolves an OpenSSL binary, falling back to Git for Windows' bundled openssl.exe when absent on PATH. */
 export function resolveOpensslBin(explicitBin) {
   if (explicitBin) return explicitBin;
-  if (process.env.OPENSSL_BIN) return process.env.OPENSSL_BIN;
   try {
     execFileSync("openssl", ["version"], { stdio: "ignore" });
     return "openssl";
@@ -502,6 +501,7 @@ if (isDirectRun) {
   let signIntermediatePath;
   let verifyPath;
   let caPath;
+  let opensslBin;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--out" && args[i + 1]) outputPath = args[++i];
     else if (args[i] === "--cli-bundle" && args[i + 1]) cliBundlePath = args[++i];
@@ -510,10 +510,11 @@ if (isDirectRun) {
     else if (args[i] === "--sign-intermediate" && args[i + 1]) signIntermediatePath = args[++i];
     else if (args[i] === "--verify" && args[i + 1]) verifyPath = args[++i];
     else if (args[i] === "--ca" && args[i + 1]) caPath = args[++i];
+    else if (args[i] === "--openssl" && args[i + 1]) opensslBin = args[++i];
   }
 
   if (verifyPath) {
-    const verified = verifyMcpbFile({ mcpbPath: verifyPath, caPath });
+    const verified = verifyMcpbFile({ mcpbPath: verifyPath, caPath, opensslBin });
     console.log(
       `Verified ${verifyPath} (sha256:${verified.sha256}, signer:${verified.subject}, sig:${verified.signatureBytes} bytes)`,
     );
@@ -524,6 +525,7 @@ if (isDirectRun) {
       ...(signCertPath !== undefined ? { signCertPath } : {}),
       ...(signKeyPath !== undefined ? { signKeyPath } : {}),
       ...(signIntermediatePath !== undefined ? { signIntermediatePath } : {}),
+      ...(opensslBin !== undefined ? { opensslBin } : {}),
     });
     const status = result.signed
       ? `signed (${result.signatureBytes}B PKCS#7)`
