@@ -82,12 +82,23 @@ export function plannedResources(planJson: unknown): PlannedResourceJson[] {
   return out;
 }
 
-/** True when an attribute has a non-empty known value or will be set during apply. */
+/** Reads a possibly dotted attribute path (e.g. `ssh_keys` or `input.ssh_keys`) from a nested record. */
+function readAttr(root: Record<string, unknown>, attribute: string): unknown {
+  if (!attribute.includes(".")) return root[attribute];
+  let current: unknown = root;
+  for (const segment of attribute.split(".")) {
+    if (!isRecord(current)) return undefined;
+    current = current[segment];
+  }
+  return current;
+}
+
+/** True when an attribute (or dotted path) has a non-empty known value or will be set during apply. */
 function isSet(resource: PlannedResourceJson, attribute: string): boolean {
-  const value = resource.values[attribute];
-  if (Array.isArray(value)) return value.length > 0 || resource.unknown[attribute] !== undefined;
+  const value = readAttr(resource.values, attribute);
+  const unknown = readAttr(resource.unknown, attribute);
+  if (Array.isArray(value)) return value.length > 0 || unknown !== undefined;
   if (value !== undefined && value !== null && value !== "") return true;
-  const unknown = resource.unknown[attribute];
   return unknown === true || (Array.isArray(unknown) && unknown.length > 0);
 }
 
@@ -222,7 +233,9 @@ function openPortResults(
 
 /** What differs between the providers whose servers the policies check. */
 interface ProviderChecks extends ProviderSecOps {
-  /** Resource type of the server, and of its cloud firewall (or `<type>.<name>`). */
+  /** Cloud provider id (used to disambiguate shared `<type>.<name>` server resources such as `terraform_data.server`). */
+  id: string;
+  /** Resource type of the server (or `<type>.<name>`), and of its cloud firewall (or `<type>.<name>`). */
   server: string;
   firewall: string;
   /** Whether the server has delete and rebuild protection to check. */
@@ -232,6 +245,7 @@ interface ProviderChecks extends ProviderSecOps {
 /** The registry's providers, in its order: the order the results are reported in. */
 const PROVIDERS: readonly ProviderChecks[] = CLOUD_PROVIDERS.map((provider) => ({
   ...provider.texts.secops,
+  id: provider.id,
   server: provider.terraform.serverResourceType,
   firewall: provider.terraform.firewallResourceType,
   deleteProtection: provider.offering.deleteProtection,
@@ -730,6 +744,23 @@ function isFirewall(
 }
 
 /**
+ * Whether `resource` is a provider's server: of its `serverResourceType`, or for `<type>.<name>`
+ * (such as `terraform_data.server` with `connectorServerAdoption`, ADR 0029 D14) of that type and
+ * name, scoped to `input.provider` when present.
+ */
+function isServer(resource: PlannedResourceJson, providerId: string, serverType: string): boolean {
+  const [type, name] = serverType.split(".");
+  if (resource.type !== type) return false;
+  if (name === undefined) return true;
+  if (resource.name !== name) return false;
+  const input = resource.values.input;
+  if (isRecord(input) && typeof input.provider === "string") {
+    return input.provider === providerId;
+  }
+  return true;
+}
+
+/**
  * The server and firewall policies of one provider (spec 004 plan "Security checks"). A provider
  * whose firewall is the server's own (`firewallCheck` `server`) has no firewall resource: the rules
  * of each server the plan creates are read from its first-boot script and checked as a cloud
@@ -746,7 +777,7 @@ function providerPolicies(
   options?: EvaluatePlanPoliciesOptions,
 ): PolicyResult[] {
   const results: PolicyResult[] = [];
-  const servers = resources.filter((r) => r.type === provider.server);
+  const servers = resources.filter((r) => isServer(r, provider.id, provider.server));
   const serverModules = new Set(servers.map((server) => modulePrefix(server.address)));
   const onServer = provider.firewallCheck === "server";
   const firewalls = onServer

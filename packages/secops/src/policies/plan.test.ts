@@ -691,3 +691,94 @@ describe("evaluatePlanPolicies on backups the connector turns on (Contabo's Auto
     expect(backupsResult(contaboPlanJson(false), false)).toBeUndefined();
   });
 });
+
+describe("adopted server policies (ADR 0029 D14, terraform_data.server)", () => {
+  function netcupPlan() {
+    const plan = deployPlan({ proxied: false, backups: false });
+    return {
+      ...plan,
+      target: {
+        ...plan.target,
+        provider: "netcup",
+        location: "NUE",
+        serverType: "vps-500-g12.5",
+        backups: false,
+      },
+    } as typeof plan;
+  }
+
+  function netcupPlanJson(opts: { sshKeys?: string[]; withFirewall?: boolean } = {}) {
+    const resources: Record<string, unknown>[] = [
+      {
+        address: "module.server.terraform_data.server",
+        mode: "managed",
+        type: "terraform_data",
+        name: "server",
+        values: {
+          input: {
+            provider: "netcup",
+            server_id: "1001",
+            ssh_keys: opts.sshKeys ?? ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey"],
+          },
+        },
+      },
+    ];
+    if (opts.withFirewall ?? true) {
+      resources.push({
+        address: "module.server.terraform_data.firewall",
+        mode: "managed",
+        type: "terraform_data",
+        name: "firewall",
+        values: {
+          input: {
+            name: "shop-firewall",
+            description: "OpsCrew's firewall of shop.",
+            server_ids: ["1001"],
+            rules: [
+              { protocol: "tcp", ports: ["22"], ipv4: ["203.0.113.10/32"], ipv6: ["::1/128"] },
+              { protocol: "tcp", ports: ["80", "443"], ipv4: ["0.0.0.0/0"], ipv6: ["::/0"] },
+              { protocol: "udp", ports: ["443"], ipv4: ["0.0.0.0/0"], ipv6: ["::/0"] },
+              { protocol: "icmp", ports: [], ipv4: ["0.0.0.0/0"], ipv6: ["::/0"] },
+            ],
+          },
+        },
+      });
+    }
+    return {
+      format_version: "1.2",
+      planned_values: {
+        root_module: {
+          child_modules: [{ address: "module.server", resources }],
+        },
+      },
+      resource_changes: [],
+    };
+  }
+
+  it("passes firewall-attached and ssh-keys-set for terraform_data.server with input.ssh_keys", () => {
+    const results = evaluatePlanPolicies(netcupPlanJson(), netcupPlan());
+    expect(blockingPolicyFailures(results)).toEqual([]);
+    expect(results.find((r) => r.policyId === "firewall-attached")).toMatchObject({
+      passed: true,
+      resource: "module.server.terraform_data.server",
+    });
+    expect(results.find((r) => r.policyId === "ssh-keys-set")).toMatchObject({
+      passed: true,
+      resource: "module.server.terraform_data.server",
+    });
+  });
+
+  it("fails closed when input.ssh_keys is empty or terraform_data.firewall is missing", () => {
+    const keyless = evaluatePlanPolicies(netcupPlanJson({ sshKeys: [] }), netcupPlan());
+    expect(keyless.find((r) => r.policyId === "ssh-keys-set")).toMatchObject({
+      passed: false,
+      severity: "high",
+    });
+    const noFw = evaluatePlanPolicies(netcupPlanJson({ withFirewall: false }), netcupPlan());
+    expect(noFw.find((r) => r.policyId === "firewall-attached")).toMatchObject({
+      passed: false,
+      severity: "high",
+    });
+    expect(blockingPolicyFailures(noFw).length).toBeGreaterThan(0);
+  });
+});

@@ -30,10 +30,11 @@ describe("taking over a server the state lost", () => {
   });
 
   it.each(CLOUD_PROVIDERS.map((provider) => [provider.id, provider.terraform] as const))(
-    "aims at the server every %s server module names `this`",
+    "aims at the server every %s server module declares",
     (_id, terraform) => {
+      const [type, name] = terraform.serverResourceType.split(".");
       expect(MODULE_FILES[`${terraform.module.name}/main.tf`]).toContain(
-        `resource "${terraform.serverResourceType}" "this" {`,
+        `resource "${type}" "${name ?? "this"}" {`,
       );
     },
   );

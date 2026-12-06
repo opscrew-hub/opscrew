@@ -195,7 +195,9 @@ export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   const checkKey = ctx.checkKeyLine !== undefined;
   return {
     versions: versionsTf(plan, [
-      ...providers.map((provider) => provider.terraform.provider),
+      ...providers
+        .filter((provider) => !provider.terraform.builtinOnly)
+        .map((provider) => provider.terraform.provider),
       ...(zone !== undefined ? [CLOUDFLARE_PROVIDER] : []),
     ]),
     main: mainTf(plan, pieces, extras, providers, checkKey, zone),

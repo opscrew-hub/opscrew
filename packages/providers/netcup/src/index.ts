@@ -1,3 +1,4 @@
+export { StaticNetcupCatalog } from "./catalog";
 export {
   type FirewallPolicyInput,
   NETCUP_API_URL,
@@ -26,6 +27,8 @@ export {
   type ServerFirewallInput,
   type ServerImageSetupInput,
 } from "./client";
+export { NETCUP_CREDENTIALS, type NetcupConnector, netcupConnector } from "./connector";
+export { definition } from "./definition";
 export {
   buildNetcupFirewallRules,
   netcupFirewallApi,

@@ -49,7 +49,8 @@ export function serverResourceAddress(plan: DeployPlan, server: string): string 
 }
 
 function addressOf({ module, provider }: CreatedServer): string {
-  return `module.${module}.${provider.terraform.serverResourceType}.this`;
+  const spec = provider.terraform.serverResourceType;
+  return spec.includes(".") ? `module.${module}.${spec}` : `module.${module}.${spec}.this`;
 }
 
 /** Provider ids as OpsCrew's connectors give them: digits, letters and `-`, `_`, `.`, `:`. */

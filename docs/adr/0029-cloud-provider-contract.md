@@ -141,6 +141,36 @@ kinds, not on which cloud.
     and name the time between the server's start and the rules. The rules aren't updated after the
     first boot: changing the networks of an existing server waits for a host plan, approved by hash,
     that updates them (a follow-up).
+- **D14: a provider whose servers are ordered in its portal and adopted through its connector**
+  (feature 063, netcup; engineering lead decision on issue #217, 2026-12-06).
+  - **Why:** some cloud server providers (such as netcup) have no server-creation or contract-cancellation
+    API and no official OpenTofu/Terraform provider: users order servers in the Customer Control Panel
+    (CCP) and manage firewalls, SSH keys, snapshots, power, and OS images through the Server Control
+    Panel (SCP) REST API.
+  - **`terraform.connectorServerAdoption`:** optional boolean (default `false`). When `true`:
+    - the vendored server module records the adopted server in `terraform_data.server` (so
+      `serverResourceType` MUST be `"terraform_data.server"`) and `connectorRemoval` MUST be `true`
+      (because OpenTofu/Terraform cannot release or cancel a portal-ordered server);
+    - the connector exposes optional `adoption?: ServerAdoptionApi` (`listAdoptable`, `adopt`,
+      `release`) alongside `servers` and `firewalls`.
+  - **`terraform.builtinOnly`:** optional boolean (default `false`). When `true`, the vendored
+    server module uses only OpenTofu/Terraform built-in `terraform_data` resources (no third-party
+    provider binary), so `iac-templates` omits `required_providers` entries and `provider "<name>" {}`
+    blocks for that provider.
+  - **Safety invariants (constitution I & IV):**
+    - Every mutation (`adopt`, `release`, `cancelServer`, firewall sync, snapshots, power) targets
+      strictly the approved numeric `serverId`, never a mutable nickname or display name.
+    - `adopt` defaults `reinstall: false` and never wipes or reinstalls an existing server unless
+      explicitly opted in.
+    - `release` / `cancelServer` requires `allowDestroy` + typed confirmation, detaches OpsCrew's
+      firewall and ownership marker, powers off gracefully, and reminds the user to cancel billing
+      in the provider's Customer Control Panel (and that provider snapshots end with contract
+      cancellation).
+    - SecOps plan checks (`evaluatePlanPolicies`) still inspect `terraform_data.server` (SSH key
+      presence) and `terraform_data.firewall` (attached firewall and inbound rules) via
+      `<type>.<name>` matching, scoped to `input.provider` when present.
+    - No code outside `@opscrew/providers` branches on the provider's id; all behavior gates on
+      `definition.terraform.connectorServerAdoption` and `definition.terraform.builtinOnly`.
 
 ## Consequences
 

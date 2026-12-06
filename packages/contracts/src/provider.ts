@@ -215,6 +215,18 @@ export interface ProviderTerraform {
    */
   connectorRemoval: boolean;
   /**
+   * True when servers are ordered in the provider's portal and adopted through the connector's
+   * `adoption` API after hash-bound plan approval, recorded in `terraform_data.server` (ADR 0029,
+   * D14). Requires `serverResourceType === "terraform_data.server"` and `connectorRemoval: true`.
+   */
+  connectorServerAdoption?: boolean;
+  /**
+   * True when the vendored server module uses only built-in OpenTofu/Terraform resources
+   * (`terraform_data`) and requires no third-party provider binary (ADR 0029, D14). `iac-templates`
+   * omits `required_providers` and `provider "<name>" {}` for this provider.
+   */
+  builtinOnly?: boolean;
+  /**
    * Attributes the provider fills in from a relationship OpsCrew manages on the other resource
    * (Hetzner mirrors the server's `firewall_ids` into the firewall's `apply_to`); drift ignores
    * them.

@@ -245,12 +245,16 @@ describe("renderInfra move layouts", () => {
         const versions = content(files, "prod/versions.tf");
         for (const provider of [from, to]) {
           expect(main, label).toContain(credentialsComment(provider));
-          expect(versions, label).toContain(
-            `source  = "${cloudProvider(provider).terraform.provider.source}"`,
-          );
+          if (!cloudProvider(provider).terraform.builtinOnly) {
+            expect(versions, label).toContain(
+              `source  = "${cloudProvider(provider).terraform.provider.source}"`,
+            );
+          }
         }
         expect([...main.matchAll(/^provider "([^"]+)" \{\}$/gm)].map((m) => m[1])).toEqual([
-          ...[from, to].map((p) => cloudProvider(p).terraform.provider.name),
+          ...[from, to]
+            .filter((p) => !cloudProvider(p).terraform.builtinOnly)
+            .map((p) => cloudProvider(p).terraform.provider.name),
           "cloudflare",
         ]);
         expect(versions).toContain('source  = "cloudflare/cloudflare"');

@@ -164,15 +164,24 @@ const RESOURCES = byProvider(({ terraform }) =>
     (m) => [m[1] as string, m[2] as string] as const,
   ),
 );
+/** The resource type (and resource name, when `<type>.<name>`) of each provider's server. */
+const SERVER_SPEC = byProvider(({ terraform }) => {
+  const [type, name] = terraform.serverResourceType.split(".");
+  return [type as string, name ?? "this"] as const;
+});
 /** The resource type of each provider's server. */
-const SERVER_TYPE = byProvider(({ terraform }) => terraform.serverResourceType);
+const SERVER_TYPE = byProvider(
+  ({ terraform }) => terraform.serverResourceType.split(".")[0] as string,
+);
 /** Whether `provider`'s server module turns delete protection on (Hetzner's). */
 function deleteProtected(provider: CloudProvider): boolean {
   return cloudProvider(provider).terraform.deleteProtectionVariable;
 }
 /** Each provider's Terraform provider, as an engine names it in a plan. */
-const REGISTRY = byProvider(
-  ({ terraform }) => `registry.opentofu.org/${terraform.provider.source.toLowerCase()}`,
+const REGISTRY = byProvider(({ terraform }) =>
+  terraform.builtinOnly
+    ? "terraform.io/builtin/terraform"
+    : `registry.opentofu.org/${terraform.provider.source.toLowerCase()}`,
 );
 
 interface FakeConfig {
@@ -385,7 +394,7 @@ export class FakeMoveEngine implements IacEngine {
       const variable = m === "server" ? "delete_protection" : "previous_delete_protection";
       if (vars[variable] === "false" && server.protected) {
         effect.unprotects.push(m);
-        const c = change(m, provider, [SERVER_TYPE[provider], "this"], "update");
+        const c = change(m, provider, SERVER_SPEC[provider], "update");
         effect.changes.push(c);
         const before = {
           id: server.id,

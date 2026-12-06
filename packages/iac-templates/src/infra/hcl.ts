@@ -35,15 +35,19 @@ export function versionsTf(
     "",
     "terraform {",
     '  required_version = ">= 1.6.0"',
-    "",
-    "  required_providers {",
-    ...providers.flatMap(({ name, source, version }) => [
-      `    ${name} = {`,
-      `      source  = "${source}"`,
-      `      version = "${version}"`,
-      "    }",
-    ]),
-    "  }",
+    ...(providers.length > 0
+      ? [
+          "",
+          "  required_providers {",
+          ...providers.flatMap(({ name, source, version }) => [
+            `    ${name} = {`,
+            `      source  = "${source}"`,
+            `      version = "${version}"`,
+            "    }",
+          ]),
+          "  }",
+        ]
+      : []),
     "",
     "  # State lives outside the repository; OpsCrew passes the path with -backend-config at init.",
     '  backend "local" {}',

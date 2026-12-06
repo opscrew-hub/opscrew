@@ -400,6 +400,55 @@ export interface ControllerTokenProbeResult {
   sameAsProvisioningToken?: boolean;
 }
 
+/** A portal-ordered server visible to the provider's connector that OpsCrew can adopt (ADR 0029, D14). */
+export interface AdoptableServer {
+  /** Provider's immutable server id as a string. */
+  id: string;
+  name: string;
+  nickname?: string;
+  status: string;
+  disabled: boolean;
+  ipv4?: string;
+  ipv6?: string;
+  /** App name that already owns this server (`opscrew-app:<app>`), if any. */
+  claimedByApp?: string;
+}
+
+/** Input to adopt an existing portal-ordered server after hash-bound plan approval (ADR 0029, D14). */
+export interface AdoptServerRequest {
+  /** Approved numeric/immutable server id — never resolved from a mutable nickname. */
+  serverId: string;
+  app: string;
+  serverLabel?: string;
+  deployKeyName: string;
+  deployPublicKey: string;
+  /** Explicit destructive opt-in to reinstall the OS image; defaults to false (never wipes silently). */
+  reinstall?: boolean;
+  customScript?: string;
+}
+
+/** Result of adopting a portal-ordered server through the connector (ADR 0029, D14). */
+export interface AdoptedServer {
+  serverId: string;
+  ipv4?: string;
+  ipv6?: string;
+  reinstalled: boolean;
+  warnings?: readonly string[];
+}
+
+/**
+ * Portal-ordered server discovery, adoption and release API for providers without an API
+ * server-creation endpoint (ADR 0029, D14).
+ */
+export interface ServerAdoptionApi {
+  /** Read-only list of servers in the account eligible for adoption inspection. */
+  listAdoptable(): Promise<AdoptableServer[]>;
+  /** Adopts the explicitly approved `request.serverId` for `request.app`. Mutating. */
+  adopt(request: AdoptServerRequest): Promise<AdoptedServer>;
+  /** Releases OpsCrew ownership of `serverId` (clears marker, powers off gracefully). Destroy-grade. */
+  release(serverId: string, app: string): Promise<{ warnings: string[] }>;
+}
+
 /** A VPS provider connector: credentials, price catalogue and server API. */
 export interface VpsConnector extends Connector {
   /** True when a token is set (it may still be invalid). */
@@ -407,6 +456,12 @@ export interface VpsConnector extends Connector {
   catalog(): ComputeCatalog;
   /** Undefined when no token is set. */
   readonly servers: ServerSnapshotApi | undefined;
+  /**
+   * Portal-ordered server adoption & release API, for providers with
+   * `terraform.connectorServerAdoption` (ADR 0029, D14); undefined when no token is set and for
+   * every other provider.
+   */
+  readonly adoption?: ServerAdoptionApi | undefined;
   /**
    * Read-only managed load balancer health API, for providers that support `scaling.loadBalancer.kind: "provider"`;
    * undefined when no token is set or the provider does not support managed load balancers.

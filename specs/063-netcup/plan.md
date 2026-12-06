@@ -14,7 +14,7 @@
   `client_id=scp`).
 - **No external Terraform provider binary**: uses OpenTofu built-in `terraform_data` resources
   (`terraform_data.server`, `terraform_data.firewall`) plus OpsCrew's audited TypeScript connector
-  (ADR 0029 D8, D10, and proposed D13).
+  (ADR 0029 D8, D10, and D14).
 
 ## Constitution & Safety Check
 
@@ -99,9 +99,9 @@ packages/providers/netcup/
   - Never touch VLAN interfaces (`vlanInterface === true`); attach the public firewall only to
     public interfaces (`vlanInterface !== true`).
 
-### 3. Proposed ADR 0029 D13 Seam (Shared-File Gate)
+### 3. ADR 0029 D14 Seam (Approved in #217)
 Before registering `@opscrew/provider-netcup` in `packages/providers/registry`:
-- Open a dedicated core-lead contract issue proposing **ADR 0029 D13 (Portal-ordered / adopted
+- Open a dedicated core-lead contract issue proposing **ADR 0029 D14 (Portal-ordered / adopted
   cloud servers)**:
   1. `terraform.connectorServerAdoption?: boolean` on `ProviderTerraform` (alongside existing
      `connectorFirewall`, `connectorBackups`, `connectorRemoval`), and `terraform.builtinOnly?: boolean`
@@ -116,12 +116,12 @@ Before registering `@opscrew/provider-netcup` in `packages/providers/registry`:
 ## Delivery Waves
 
 - **Wave 1 (PR 1 — this branch):** `specs/063-netcup/{research,spec,plan,tasks}.md` + shared
-  contract proposal issue for ADR 0029 D13.
+  contract proposal issue for ADR 0029 D14.
 - **Wave 2 (PR 2 — standalone provider core):** Full SCP client, OIDC auth, firewall mapper/sync,
   snapshot & server lifecycle helpers, static G12.5 catalog, and unit tests in
   `packages/providers/netcup` (without registering in `declaration.json` / `registry` yet, so zero
-  shared files change while D13 is reviewed).
-- **Wave 3 (PR 3 — ADR 0029 D13 + registration + guide):** Land D13 contract seam, wire
+  shared files change while D14 is reviewed).
+- **Wave 3 (PR 3 — ADR 0029 D14 + registration + guide):** Land D14 contract seam, wire
   `definition.ts` + `declaration.json` + `module/` + `docs/guide/netcup.md`, run
   `pnpm gen:providers`, pass `node scripts/provider-fixture-smoke.mjs` and `pnpm check`.
 - **Wave 4 (Founder-gated live pass):** Verify R3 items against a real netcup account and record

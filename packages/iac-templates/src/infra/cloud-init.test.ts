@@ -441,7 +441,8 @@ function firstBootAttribute(main: string, resourceType: string): string | undefi
     [...text.matchAll(/\blocal\.(\w+)/g)].some((m) =>
       new RegExp(`^ {2}${m[1]} += .*templatefile\\(`, "m").test(main),
     );
-  const block = new RegExp(`^resource "${resourceType}" "[^"]+" \\{\\n([\\s\\S]*?)^\\}$`, "m");
+  const [type, name] = resourceType.split(".");
+  const block = new RegExp(`^resource "${type}" "${name ?? '[^"]+'}" \\{\\n([\\s\\S]*?)^\\}$`, "m");
   return (main.match(block)?.[1] ?? "")
     .split(/\n(?= {2}\w)/)
     .map((entry) => entry.replace(/^ *#.*$/gm, ""))
