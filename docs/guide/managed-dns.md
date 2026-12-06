@@ -121,8 +121,10 @@ OpsCrew Managed DNS without a Cloudflare account:
   (`0600`, `deploy:deploy`). Because only the single wildcard name appears in public Certificate
   Transparency logs, individual preview hostnames (`pr-<number>-<random>.preview.example.com`) are
   not published.
-- **ACME token isolation:** Set `OPSCREW_DNSSRV_ACME_TOKEN=dnssrv_acme_...` (scoped strictly to
-  `_acme-challenge.<previews.domain>`) in your terminal when running `opscrew provision --env preview`.
+- **ACME token isolation:** Create a dedicated `OPSCREW_DNSSRV_ACME_TOKEN` (`dnssrv_acme_...`)
+  scoped strictly to `_acme-challenge.<previews.domain>` — never reuse production's ACME token,
+  because OpsCrew validates the `dnssrv_acme_` prefix locally and cannot prove the token's
+  server-side scope. Set it in your terminal when running `opscrew provision --env preview`.
   OpsCrew delivers it only over stdin, verifies its SHA-256 against the approved host plan, and
   stores it strictly in root-owned `0600` `/etc/opscrew/dnssrv-acme.env`. It is never placed in
   GitHub Actions and never readable by `deploy`, `opscrew-preview`, or preview containers.

@@ -451,6 +451,12 @@ and a preview can set such cookies for your app too. A login cookie set that way
 anyone who can push a branch. **Choose it** when your app sets its cookies for its own hostname
 only (no `Domain` attribute), and **keep a domain of their own** otherwise.
 
+**Wildcard TLS private key on the preview server:** Because Caddy serves every preview with the
+same wildcard certificate (`/srv/edge/tls/<app>/origin.key`, mode `0600`, owned by `deploy:deploy`),
+the private key is readable by the `deploy` user that runs preview Compose stacks. A compromised
+preview that breaks out of its container to `deploy` could read that key and impersonate another
+preview on `*.<domain>`.
+
 OpsCrew refuses, before anything changes, and says where to fix it:
 
 - **ACM off** on your domain: turn it on in the Cloudflare dashboard (your domain → **SSL/TLS →

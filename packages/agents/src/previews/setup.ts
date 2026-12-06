@@ -459,7 +459,7 @@ export async function applyPreviewsHostPlan(
       phase: input.phase,
       intro: [
         `DNS-only wildcard previews on OpsCrew Managed DNS (*.${previews.domain}): the server's IP is visible in DNS and web ports 80/443 stay open to everyone (no Cloudflare proxy/WAF).`,
-        `OPSCREW_DNSSRV_ACME_TOKEN is scoped to _acme-challenge.${previews.domain} and stored strictly in root-owned 0600 ${DNSSRV_ACME_ENV_FILE}; it is never placed in GitHub Actions and never readable by deploy, opscrew-preview, or preview containers.`,
+        `Create OPSCREW_DNSSRV_ACME_TOKEN scoped strictly to _acme-challenge.${previews.domain} and never reuse production's ACME token (OpsCrew checks the dnssrv_acme_ prefix but cannot verify the token's server-side scope). It is stored strictly in root-owned 0600 ${DNSSRV_ACME_ENV_FILE}, never placed in GitHub Actions, and never readable by deploy, opscrew-preview, or preview containers.`,
       ],
       secrets: async () => ({ dnssrvAcmeToken: acmeToken }),
       applying: `Configuring wildcard Let's Encrypt TLS (*.${previews.domain}) on ${words}`,
