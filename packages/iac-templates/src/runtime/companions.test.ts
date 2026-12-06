@@ -1,4 +1,4 @@
-import { DeployPlanSchema } from "@opscrew/plan-schema";
+import { type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
@@ -229,7 +229,7 @@ describe("renderCompose companions (Feature 070 Wave 2)", () => {
     for (const provider of CLOUD_PROVIDERS) {
       const targetPlan = DeployPlanSchema.parse({
         ...plan,
-        target: testTarget(provider.id),
+        target: testTarget(provider.id as CloudProvider),
       });
       const files = renderInfra(targetPlan, testContext());
       const mainTf = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
