@@ -324,6 +324,7 @@ function addChangeOptions(command: Command): Command {
 export function register(program: Command, ctx: CliContext): void {
   const values = program
     .command("values")
+    .alias("vars")
     .description(
       "Set, remove or list an environment's app values without a full provision (values come from standard input or a file, never the command line)",
     );

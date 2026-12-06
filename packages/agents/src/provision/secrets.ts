@@ -231,10 +231,11 @@ export async function buildAppEnvironment(
   }
   let dotenvText: string | undefined;
   const ask = deps.interactive ? services.askEnv : undefined;
+  const askBatch = deps.interactive ? services.askEnvBatch : undefined;
   // Each environment's own values: prod's `.env` never reaches another environment.
   const name = deps.paths.environment;
   const file = name === "prod" ? ".env" : `.env.${name}`;
-  if (ask) {
+  if (ask || askBatch) {
     dotenvText = await readTextIfExists(join(deps.paths.root, file));
     if (dotenvText === undefined && name !== "prod") {
       deps.reporter.info(
@@ -262,11 +263,15 @@ export async function buildAppEnvironment(
   const environment = await assembleAppEnv({
     plan,
     ...(dotenvText !== undefined ? { dotenvText } : {}),
-    ...(ask ? { ask, local: { environment: name, file } } : {}),
+    ...(ask ? { ask } : {}),
+    ...(askBatch ? { askBatch } : {}),
+    ...(ask || askBatch ? { local: { environment: name, file } } : {}),
     ...(serverHost !== undefined ? { serverHost } : {}),
     ...(previous ? { previous } : {}),
     ...(options.storage !== undefined ? { storage: options.storage } : {}),
-    ...(recorded !== undefined ? { kept: { ...recorded.app, ...recorded.build } } : {}),
+    ...(recorded !== undefined
+      ? { kept: { ...recorded.app, ...recorded.build }, hasRecordedValues: true }
+      : {}),
   });
   // The origin TLS values stay as provision's Cloudflare step left them, and the network's keys
   // and the device logins' passwords as design and `vpn` made them.

@@ -957,6 +957,67 @@ describe("the values OpsCrew keeps between runs (048)", () => {
     expect(result.values.app.DATABASE_URL).not.toBe("stale");
     expect(result.values.app.DJANGO_ALLOWED_HOSTS).toBe(ADDRESS);
   });
+
+  it("still marks keptValueAvailable when local .env also defines the same variable (#202)", async () => {
+    const localVal = fakeSecret("stripe-live-key", "local");
+    const asked: EnvQuestion[] = [];
+    const result = await assembleAppEnv({
+      plan: plan(env),
+      dotenvText: `STRIPE_SECRET_KEY=${localVal}\n`,
+      serverHost: ADDRESS,
+      kept: { STRIPE_SECRET_KEY: STRIPE },
+      ask: async (question) => {
+        asked.push(question);
+        return question.keptValueAvailable === true ? { keep: true } : { skip: true };
+      },
+    });
+    expect(asked.find((q) => q.name === "STRIPE_SECRET_KEY")).toMatchObject({
+      localValueAvailable: true,
+      keptValueAvailable: true,
+    });
+    expect(result.values.app.STRIPE_SECRET_KEY).toBe(STRIPE);
+  });
+
+  it("supports askBatch with hasRecordedValues and resolves keep/useLocal/value/skip (#202)", async () => {
+    const localDebug = "false";
+    const received: { names: string[]; hasRecordedValues: boolean }[] = [];
+    const result = await assembleAppEnv({
+      plan: plan([
+        ...env,
+        { name: "EXTRA_KEY", secret: false, source: "user", optional: true },
+        { name: "NEXT_PUBLIC_API_URL", secret: false, source: "user" },
+      ]),
+      dotenvText: `DJANGO_DEBUG=${localDebug}\nSTRIPE_SECRET_KEY=local-ignored\n`,
+      serverHost: ADDRESS,
+      kept: { STRIPE_SECRET_KEY: STRIPE },
+      hasRecordedValues: true,
+      ask: async () => {
+        throw new Error("ask should not be called when askBatch is provided");
+      },
+      askBatch: async (questions, context) => {
+        received.push({
+          names: questions.map((q) => q.name),
+          hasRecordedValues: context.hasRecordedValues,
+        });
+        return {
+          DJANGO_DEBUG: { useLocal: true },
+          STRIPE_SECRET_KEY: { keep: true },
+          EXTRA_KEY: { skip: true },
+          NEXT_PUBLIC_API_URL: { value: "https://api.example.com" },
+        };
+      },
+    });
+    expect(received).toEqual([
+      {
+        names: ["DJANGO_DEBUG", "STRIPE_SECRET_KEY", "EXTRA_KEY", "NEXT_PUBLIC_API_URL"],
+        hasRecordedValues: true,
+      },
+    ]);
+    expect(result.values.app.DJANGO_DEBUG).toBe("false");
+    expect(result.values.app.STRIPE_SECRET_KEY).toBe(STRIPE);
+    expect(result.values.build.NEXT_PUBLIC_API_URL).toBe("https://api.example.com");
+    expect(result.defaulted).toEqual(["EXTRA_KEY"]);
+  });
 });
 
 describe("sqliteVariableValue", () => {

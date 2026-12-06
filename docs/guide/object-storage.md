@@ -157,10 +157,10 @@ never shows it, never keeps it in a file or in infrastructure state, and gives i
 the app's other secrets, with the storage's own endpoint. The rest of this section is for the
 other providers. You create the key in the provider's console, and
 `npx opscrew provision` asks for it once in your terminal (in scripts, set
-`OPSCREW_STORAGE_ACCESS_KEY_ID` and `OPSCREW_STORAGE_SECRET_ACCESS_KEY`). OpsCrew keeps it on your
-computer, in `~/.opscrew/projects/<project>/storage_key.json`, readable only by you, never in your
-repository, and gives it to the app with the app's other secrets (your repository's encrypted
-deploy secrets, or the stack's variables in your Portainer).
+`OPSCREW_STORAGE_ACCESS_KEY_ID` and `OPSCREW_STORAGE_SECRET_ACCESS_KEY`). OpsCrew keeps it on your computer, in `~/.opscrew/projects/<project>/storage_key.json`, readable
+only by you (like your provider tokens, never in your repository or in `opscrew/secrets.sops.json`),
+and gives it to the app with the app's other secrets (your repository's encrypted deploy secrets, or
+the stack's variables in your Portainer).
 
 **Hetzner Object Storage**, before the bucket is created:
 
@@ -194,9 +194,9 @@ also needs the **Account → Workers R2 Storage → Edit** permission.
 
 **Garage** needs no key from you: OpsCrew generates Garage's key and gives it to the app.
 
-To replace a key, create a new one, delete OpsCrew's copy (`storage_key.json`) or set the two
-variables to the new key, run `npx opscrew provision`, re-run the deploy workflow, then revoke the
-old key in the provider's console.
+To replace a key, create a new one, run `npx opscrew provision --rotate-storage-key` (or set the
+two variables to the new key), re-run the deploy workflow, then revoke the old key in the
+provider's console.
 
 ## Removing the app
 

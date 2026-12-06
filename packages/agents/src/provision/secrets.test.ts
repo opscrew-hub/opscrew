@@ -1292,7 +1292,7 @@ describe("the record of the app's values (048)", () => {
     expect(appEnv).not.toContain(OTHER);
   });
 
-  it("offers a terminal the recorded value to keep only when the local file has none", async () => {
+  it("offers a terminal both the recorded value to keep and a local .env value when both exist (#202)", async () => {
     const deps = await createTestPhaseDeps();
     deps.interactive = true;
     await writeAppValues(
@@ -1309,7 +1309,8 @@ describe("the record of the app's values (048)", () => {
     });
     expect(offered).toEqual([true]);
     expect(environment.values.app.STRIPE_SECRET_KEY).toBe(KEY);
-    // A value in .env, which the user may have changed, is offered as before 048.
+    // When .env also defines the variable, both keep and use-local are offered so a local dev .env
+    // never hides the stored production value; picking useLocal still uses the local file.
     await writeFile(join(deps.paths.root, ".env"), `STRIPE_SECRET_KEY=${OTHER}\n`);
     const local: [true | undefined, boolean][] = [];
     const fromLocal = await buildAppEnvironment(deps, testPlan(), {
@@ -1318,8 +1319,22 @@ describe("the record of the app's values (048)", () => {
         return { useLocal: true };
       },
     });
-    expect(local).toEqual([[undefined, true]]);
+    expect(local).toEqual([[true, true]]);
     expect(fromLocal.values.app.STRIPE_SECRET_KEY).toBe(OTHER);
+
+    // askEnvBatch receives hasRecordedValues: true and takes precedence over askEnv.
+    const batchContexts: boolean[] = [];
+    const fromBatch = await buildAppEnvironment(deps, testPlan(), {
+      askEnv: async () => {
+        throw new Error("askEnv should not be called when askEnvBatch is set");
+      },
+      askEnvBatch: async (_questions, ctx) => {
+        batchContexts.push(ctx.hasRecordedValues);
+        return { STRIPE_SECRET_KEY: { keep: true } };
+      },
+    });
+    expect(batchContexts).toEqual([true]);
+    expect(fromBatch.values.app.STRIPE_SECRET_KEY).toBe(KEY);
   });
 
   it("records nothing for a site, whose values stay off this computer", async () => {

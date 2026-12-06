@@ -307,4 +307,22 @@ describe.skipIf(!GIT)("opscrew values", () => {
     expect(c.github.dispatches).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
     expect(c.ctx.output).toContain("https://github.com/acme/shop/actions/runs/42");
   });
+
+  it("supports `opscrew vars` as an alias for `opscrew values` while still refusing inline values (#202)", async () => {
+    const p = await setup();
+    const listCtx = context(p);
+    expect(await run(listCtx.ctx, "vars", "list"), listCtx.ctx.errors).toBe(0);
+    expect(listCtx.ctx.output).toContain("STRIPE_SECRET_KEY");
+
+    const setCtx = context(p, { stdin: NEW_KEY });
+    expect(await run(setCtx.ctx, "vars", "set", "STRIPE_SECRET_KEY"), setCtx.ctx.errors).toBe(0);
+    expect(setCtx.github.secrets.get("OPSCREW_APP_ENV")).toBe(
+      `SESSION_SECRET=${SESSION}\nSTRIPE_SECRET_KEY=${NEW_KEY}\n`,
+    );
+
+    const inlineCtx = context(p);
+    expect(await run(inlineCtx.ctx, "vars", "set", `STRIPE_SECRET_KEY=${NEW_KEY}`)).toBe(2);
+    expect(inlineCtx.ctx.errors).toContain("A value never goes on the command line");
+    expect(inlineCtx.ctx.errors).not.toContain(NEW_KEY);
+  });
 });

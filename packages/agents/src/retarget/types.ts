@@ -50,6 +50,7 @@ export interface RetargetServices
     | "tcpConnect"
     | "remote"
     | "askEnv"
+    | "askEnvBatch"
     | "askStorageKey"
     // The sides on the user's own server and in their Portainer.
     | "own"
