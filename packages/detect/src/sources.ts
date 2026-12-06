@@ -53,23 +53,22 @@ export function isRuntimeCodeFile(path: string): boolean {
   return isAppCodeFile(path) && !/(?:^|\/)(?:migrations|docs?)\//.test(path);
 }
 
-/** Directories whose files belong to tests, tooling, standalone plugins or docs, not runtime app env. */
+/** Directories that never hold runtime app code (tests, fixtures, docs). */
 const NON_APP_ENV_DIRS =
-  /(?:^|\/)(?:tests?|__tests__|e2e|cypress|playwright|tools|docs?|fixtures|__fixtures__)\//;
+  /(?:^|\/)(?:tests?|__tests__|e2e|cypress|playwright|docs?|fixtures|__fixtures__)\//;
 
-/** True when `path` lies inside a non-app directory (`tests/`, `tools/`, `plugins/`, `docs/`, etc.). */
-export function isNonAppEnvDir(path: string, options: { allowPlugins?: boolean } = {}): boolean {
-  if (NON_APP_ENV_DIRS.test(path)) return true;
-  return options.allowPlugins !== true && /(?:^|\/)plugins\//.test(path);
+/** True when `path` lies inside a non-app directory (`tests/`, `e2e/`, `fixtures/`, `docs/`, etc.). */
+export function isNonAppEnvDir(path: string): boolean {
+  return NON_APP_ENV_DIRS.test(path);
 }
 
 /**
  * True when `path` may contribute runtime environment variables to `facts.envVars`. Excludes
- * test/story files and non-app directories (`tests/`, `tools/`, `plugins/` unless the framework
- * uses `plugins/` for runtime code such as Nuxt, `docs/`, `fixtures/`), while keeping runtime app
- * code and `config/` / `*.config.*` files.
+ * test/story files and non-app directories (`tests/`, `__tests__/`, `e2e/`, `cypress/`,
+ * `playwright/`, `fixtures/`, `__fixtures__/`, `docs/`), while keeping runtime app code
+ * (including `plugins/` and `tools/`) and `config/` / `*.config.*` files.
  */
-export function isEnvSourceFile(path: string, options: { allowPlugins?: boolean } = {}): boolean {
+export function isEnvSourceFile(path: string): boolean {
   const name = basenameRel(path);
   if (
     /\.(?:test|spec|stories)\.[\w]+$/i.test(name) ||
@@ -78,7 +77,7 @@ export function isEnvSourceFile(path: string, options: { allowPlugins?: boolean 
   ) {
     return false;
   }
-  return !isNonAppEnvDir(path, options);
+  return !isNonAppEnvDir(path);
 }
 
 /** A Python app object such as `app = FastAPI()`, `app = Celery("proj")` or `huey = RedisHuey()`. */

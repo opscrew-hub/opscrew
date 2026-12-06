@@ -491,7 +491,6 @@ export async function detectProjectDetails(
     if (text !== undefined) signals.set(file, scanSource(text));
   });
 
-  const allowPluginsDir = appFrameworkNames.has("nuxt");
   const ownRootsByDepth = [...ownPaths].sort((a, b) => depthOf(b) - depthOf(a));
   const relToOwn = (file: string): string => {
     const owner = ownRootsByDepth.find((dir) => isWithin(dir, file));
@@ -501,23 +500,18 @@ export async function detectProjectDetails(
   for (const path of scopedFiles.filter(
     (file) =>
       isCommittedEnvFile(file) &&
-      !isNonAppEnvDir(relToOwn(file), { allowPlugins: allowPluginsDir }) &&
+      !isNonAppEnvDir(relToOwn(file)) &&
       (isOwn(file) || (rootFiles && dirnameRel(file) === ".")),
   )) {
     envFiles.push({ path, text: (await read(path)) ?? "" });
   }
   const envTexts = envFiles.map((file) => file.text);
   const ownSignals = new Map([...signals].filter(([file]) => isOwn(file)));
-  const envSignals = new Map(
-    [...ownSignals].filter(([file]) =>
-      isEnvSourceFile(relToOwn(file), { allowPlugins: allowPluginsDir }),
-    ),
-  );
+  const envSignals = new Map([...ownSignals].filter(([file]) => isEnvSourceFile(relToOwn(file))));
   // PHP code's reads of the app's variables (`vendor/` is never walked).
   const phpReads: EnvRead[] = [];
   const phpFiles = ownFiles.filter(
-    (file) =>
-      file.endsWith(".php") && isEnvSourceFile(relToOwn(file), { allowPlugins: allowPluginsDir }),
+    (file) => file.endsWith(".php") && isEnvSourceFile(relToOwn(file)),
   );
   await mapLimit(phpFiles, 16, async (file) => {
     phpReads.push(...extractPhpEnvReads((await read(file)) ?? ""));

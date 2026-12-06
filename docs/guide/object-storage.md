@@ -157,11 +157,10 @@ never shows it, never keeps it in a file or in infrastructure state, and gives i
 the app's other secrets, with the storage's own endpoint. The rest of this section is for the
 other providers. You create the key in the provider's console, and
 `npx opscrew provision` asks for it once in your terminal (in scripts, set
-`OPSCREW_STORAGE_ACCESS_KEY_ID` and `OPSCREW_STORAGE_SECRET_ACCESS_KEY`). OpsCrew keeps it on your
-computer, in `~/.opscrew/projects/<project>/storage_key.json`, readable only by you (and included
-in the encrypted recovery copy `opscrew/secrets.sops.json`), never in plain text in your
-repository, and gives it to the app with the app's other secrets (your repository's encrypted
-deploy secrets, or the stack's variables in your Portainer).
+`OPSCREW_STORAGE_ACCESS_KEY_ID` and `OPSCREW_STORAGE_SECRET_ACCESS_KEY`). OpsCrew keeps it on your computer, in `~/.opscrew/projects/<project>/storage_key.json`, readable
+only by you (like your provider tokens, never in your repository or in `opscrew/secrets.sops.json`),
+and gives it to the app with the app's other secrets (your repository's encrypted deploy secrets, or
+the stack's variables in your Portainer).
 
 **Hetzner Object Storage**, before the bucket is created:
 

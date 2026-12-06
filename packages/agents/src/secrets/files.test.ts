@@ -74,25 +74,16 @@ describe("the recovery copy's files", () => {
     expect(deps.redactor.redact("https://shop.example.com")).toBe("https://shop.example.com");
   });
 
-  it("hold saved object-storage keys at 0600 and register their secrets with the redactor (#202)", async () => {
+  it("keeps saved object-storage keys out of the recovery copy (FR-1318 / 048)", async () => {
     const deps = await createTestPhaseDeps();
-    expect(isCopyPath("home/storage_key.json")).toBe(true);
-    expect(fileMode("home/storage_key.json")).toBe(0o600);
-    const accessKeyId = randomBytes(16).toString("hex");
-    const secretAccessKey = randomBytes(32).toString("hex");
+    expect(isCopyPath("home/storage_key.json")).toBe(false);
     const file = localPath(deps.paths, "home/storage_key.json");
     await mkdir(dirname(file), { recursive: true });
     await writeFile(
       file,
-      `${JSON.stringify({ provider: "r2", bucket: "shop-uploads", account: "acc-1", accessKeyId, secretAccessKey })}\n`,
+      `${JSON.stringify({ provider: "r2", bucket: "shop-uploads", account: "acc-1", accessKeyId: randomBytes(16).toString("hex"), secretAccessKey: randomBytes(32).toString("hex") })}\n`,
     );
     const files = await readLocalFiles(deps.paths, deps.redactor);
-    expect(Object.keys(files)).toEqual(["home/storage_key.json"]);
-    expect(deps.redactor.redact(`id=${accessKeyId} sec=${secretAccessKey}`)).not.toContain(
-      accessKeyId,
-    );
-    expect(deps.redactor.redact(`id=${accessKeyId} sec=${secretAccessKey}`)).not.toContain(
-      secretAccessKey,
-    );
+    expect(Object.keys(files)).toEqual([]);
   });
 });

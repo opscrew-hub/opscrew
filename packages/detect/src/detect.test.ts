@@ -1025,7 +1025,7 @@ describe("Laravel apps", () => {
 });
 
 describe("non-app env var filtering (#202)", () => {
-  it("ignores env vars in tests/, tools/, plugins/, docs/, and test files while keeping runtime code, config/, and .env.example", async () => {
+  it("ignores env vars in tests/, e2e/, fixtures/, docs/, and test files while keeping runtime code, config/, tools/, and .env.example", async () => {
     const dir = await tree({
       "package.json": JSON.stringify({
         name: "app",
@@ -1035,16 +1035,16 @@ describe("non-app env var filtering (#202)", () => {
       ".env.example": "EXAMPLE_API_URL=\n",
       "src/server.ts": "export const db = process.env.DATABASE_URL;\n",
       "config/queue.ts": "export const q = process.env.QUEUE_TIMEOUT ?? '30';\n",
+      "tools/build-config.ts": "export const url = process.env.BUILD_ASSET_URL;\n",
       "src/server.test.ts": "export const testPw = process.env.TEST_ONLY_PASSWORD;\n",
       "tests/e2e/smoke.spec.ts": "export const e2e = process.env.SMOKE_TEST_EMAIL;\n",
       "tests/.env.example": "TEST_EXAMPLE_VAR=\n",
-      "tools/runner/index.ts": "export const tok = process.env.RUNNER_GITHUB_TOKEN;\n",
-      "tools/.env.example": "TOOL_EXAMPLE_VAR=\n",
-      "plugins/demo/index.ts": "export const plug = process.env.DEMO_PLUGIN_SECRET;\n",
+      "fixtures/sample.ts": "export const fix = process.env.FIXTURE_ONLY_VAR;\n",
       "docs/snippet.ts": "export const doc = process.env.DOCS_SAMPLE_KEY;\n",
     });
     const facts = await detectProject(dir);
     expect(facts.envVars.map((v) => v.name)).toEqual([
+      "BUILD_ASSET_URL",
       "DATABASE_URL",
       "EXAMPLE_API_URL",
       "QUEUE_TIMEOUT",
@@ -1063,6 +1063,26 @@ describe("non-app env var filtering (#202)", () => {
     });
     const facts = await detectProject(dir);
     expect(facts.envVars.map((v) => v.name)).toEqual(["NUXT_API_KEY"]);
+  });
+
+  it("keeps plugins/ env vars for Fastify apps that autoload runtime plugins", async () => {
+    const dir = await tree({
+      "package.json": JSON.stringify({
+        name: "fastify-app",
+        dependencies: { fastify: "^5.0.0", "@fastify/autoload": "^6.0.0" },
+        scripts: { start: "fastify start -l info app.js" },
+      }),
+      "routes/root.js": "export default async () => ({ app: process.env.APP_NAME });\n",
+      "plugins/db.js":
+        "export const db = process.env.DATABASE_URL;\nexport const secret = process.env.SESSION_SECRET;\n",
+      "test/routes/root.test.js": "export const unused = process.env.TEST_DB_URL;\n",
+    });
+    const facts = await detectProject(dir);
+    expect(facts.envVars.map((v) => v.name)).toEqual([
+      "APP_NAME",
+      "DATABASE_URL",
+      "SESSION_SECRET",
+    ]);
   });
 
   it("keeps env vars for an app rooted in sites/docs while excluding nested docs/ and tests/", async () => {

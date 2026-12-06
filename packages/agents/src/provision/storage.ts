@@ -146,6 +146,23 @@ const KEY_STEPS: Readonly<
   ],
 };
 
+/** Where to revoke a replaced storage key in each provider's console. */
+const REVOKE_WHERE: Readonly<Record<UserKeyedBucket["provider"], string>> = {
+  hetzner: "Hetzner Cloud Console → Security → S3 credentials (https://console.hetzner.cloud)",
+  digitalocean:
+    "DigitalOcean control panel → Spaces Object Storage → Access Keys (https://cloud.digitalocean.com/spaces/access_keys)",
+  r2: "Cloudflare dashboard → R2 Object Storage → Manage API tokens (https://dash.cloudflare.com)",
+  s3: "your storage provider's console",
+};
+
+/**
+ * Shortens an access key ID (`first6…last4`) so the user can identify which old key to revoke
+ * without printing the full credential or tripping `TerminalReporter` redaction of `AKIA…` IDs.
+ */
+function maskKeyId(accessKeyId: string): string {
+  return `${accessKeyId.slice(0, 6)}…${accessKeyId.slice(-4)}`;
+}
+
 /** A key's ID or secret as providers give them: letters, digits and `+/=_.-`. */
 const KEY_PART = /^[A-Za-z0-9+/=_.-]{16,256}$/;
 
@@ -593,6 +610,10 @@ async function bucketKey(
 ): Promise<StorageLogin> {
   const { bucket, vars, noun, account } = what;
   const name = keyedStorageName(bucket);
+  const previous = options.rotate === true ? await storedKey(deps, what) : undefined;
+  if (previous !== undefined) {
+    deps.redactor.addLiteral(previous.secretAccessKey, "storage-key");
+  }
   const envKey = keyFromEnv(deps.env, vars);
   let key: StorageLogin | undefined;
   if (envKey !== undefined) {
@@ -645,6 +666,15 @@ async function bucketKey(
           vars,
         }),
       },
+    );
+  }
+  if (
+    options.rotate === true &&
+    previous !== undefined &&
+    previous.accessKeyId !== key.accessKeyId
+  ) {
+    deps.reporter.info(
+      `Revoke the old ${name} key (${maskKeyId(previous.accessKeyId)}) in ${REVOKE_WHERE[bucket.provider]} once the app deploys with the new key.`,
     );
   }
   deps.redactor.addLiteral(key.accessKeyId, "storage-key");

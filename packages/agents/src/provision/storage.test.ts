@@ -233,6 +233,13 @@ describe("requireStorageKey", () => {
       requireStorageKey(d, plan, { askStorageKey }, { ...opts, rotate: true }),
     ).resolves.toEqual(replacement);
     expect(asked).toBe(2);
+    const oldHint = `${KEY.accessKeyId.slice(0, 6)}…${KEY.accessKeyId.slice(-4)}`;
+    expect(d.reporter.text()).toContain(
+      `Revoke the old Cloudflare R2 key (${oldHint}) in Cloudflare dashboard → R2 Object Storage → Manage API tokens`,
+    );
+    expect(d.redactor.redact(d.reporter.text())).toContain(oldHint);
+    expect(d.reporter.text()).not.toContain(KEY.accessKeyId);
+    expect(d.reporter.text()).not.toContain(KEY.secretAccessKey);
 
     // Subsequent call reuses the rotated replacement key without prompting.
     await expect(requireStorageKey(d, plan, { askStorageKey }, opts)).resolves.toEqual(replacement);
