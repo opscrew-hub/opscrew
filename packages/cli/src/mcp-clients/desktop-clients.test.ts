@@ -7,7 +7,7 @@ import type { CommandResult, CommandRunner } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { UiPrompts } from "../ui/prompts";
-import { codexSkillsRoot, SKILLS_MARKER_FILE } from "./codex-skills";
+import { codexSkillsRoot, codexSkillsStep, SKILLS_MARKER_FILE } from "./codex-skills";
 import { runMcpClients } from "./run";
 
 const REPO_SKILLS = fileURLToPath(new URL("../../../../plugin/skills", import.meta.url));
@@ -165,10 +165,55 @@ describe("desktop and editor client guards (feature 065)", () => {
       },
     });
     expect(conflictCode).toBe(1);
-    expect(conflictOut).toContain("refusing to overwrite unmanaged skill folder");
+    expect(conflictOut).toContain("refusing to overwrite unmanaged path");
     expect(conflictOut).toContain("opscrew-scan");
     expect(await readFile(path.join(unmanagedOpscrew, "SKILL.md"), "utf8")).toBe(
       "# Hand-edited skill\n",
+    );
+
+    // 4. Negative: refuses to overwrite a regular file (not just a directory) at a skill path
+    await rm(unmanagedOpscrew, { recursive: true, force: true });
+    await writeFile(path.join(skillsRoot, "opscrew-adapt"), "personal notes\n", "utf8");
+    let fileConflictOut = "";
+    const fileConflictCode = await runMcpClients({
+      action: "install",
+      clients: ["codex"],
+      skills: true,
+      skillsSourceDir: REPO_SKILLS,
+      yes: true,
+      interactive: false,
+      version: VERSION,
+      system: { home, env: {}, platform: "linux", runner: NO_CLAUDE },
+      prompts: UNUSED_PROMPTS,
+      out: (text) => {
+        fileConflictOut += text;
+      },
+    });
+    expect(fileConflictCode).toBe(1);
+    expect(fileConflictOut).toContain("refusing to overwrite unmanaged path");
+    expect(fileConflictOut).toContain("opscrew-adapt");
+    expect(await readFile(path.join(skillsRoot, "opscrew-adapt"), "utf8")).toBe("personal notes\n");
+
+    // 5. Negative (TOCTOU): path created between preview and apply() is skipped and left untouched
+    await rm(path.join(skillsRoot, "opscrew-adapt"), { force: true });
+    const step = await codexSkillsStep({
+      action: "install",
+      version: VERSION,
+      system: { home, env: {}, platform: "linux", runner: NO_CLAUDE },
+      skillsSourceDir: REPO_SKILLS,
+    });
+    expect(step.refused).toBeUndefined();
+    expect(step.apply).toBeDefined();
+    // Simulate another tool creating an unmanaged opscrew-rotate folder after preview.
+    const lateDir = path.join(skillsRoot, "opscrew-rotate");
+    await mkdir(lateDir, { recursive: true });
+    await writeFile(path.join(lateDir, "SKILL.md"), "# Created after preview\n", "utf8");
+    const lateRes = await step.apply?.();
+    expect(lateRes?.ok).toBe(false);
+    expect(lateRes?.text).toContain("skipped unmanaged path(s) created after preview");
+    expect(lateRes?.text).toContain("opscrew-rotate");
+    expect(await readFile(path.join(lateDir, "SKILL.md"), "utf8")).toBe(
+      "# Created after preview\n",
     );
   });
 });

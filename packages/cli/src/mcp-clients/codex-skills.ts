@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -38,8 +38,19 @@ async function isDirectory(target: string): Promise<boolean> {
   );
 }
 
+/** True when any filesystem entry (file, directory, or symlink) exists at `target`. */
+async function pathExists(target: string): Promise<boolean> {
+  return lstat(target).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** True only when `target` is a real non-symlink directory carrying OpsCrew's valid marker file. */
 async function isManagedByOpscrew(skillDir: string): Promise<boolean> {
   try {
+    const info = await lstat(skillDir);
+    if (!info.isDirectory() || info.isSymbolicLink()) return false;
     const raw = await readFile(path.join(skillDir, SKILLS_MARKER_FILE), "utf8");
     return MarkerSchema.safeParse(JSON.parse(raw)).success;
   } catch {
@@ -133,7 +144,7 @@ export async function codexSkillsStep(options: {
   const conflicts: string[] = [];
   for (const name of skills) {
     const dest = path.join(targetRoot, name);
-    if ((await isDirectory(dest)) && !(await isManagedByOpscrew(dest))) {
+    if ((await pathExists(dest)) && !(await isManagedByOpscrew(dest))) {
       conflicts.push(name);
     }
   }
@@ -141,7 +152,7 @@ export async function codexSkillsStep(options: {
     return {
       app: "Codex",
       refused: true,
-      show: `Codex skills: refusing to overwrite unmanaged skill folder(s) in ${targetRoot}: ${conflicts.join(", ")}. Move or remove them first, then run again.`,
+      show: `Codex skills: refusing to overwrite unmanaged path(s) in ${targetRoot}: ${conflicts.join(", ")}. Move or remove them first, then run again.`,
     };
   }
 
@@ -151,15 +162,30 @@ export async function codexSkillsStep(options: {
     apply: async () => {
       await mkdir(targetRoot, { recursive: true });
       const marker = `${JSON.stringify({ managedBy: "opscrew", version: options.version }, null, 2)}\n`;
+      const installed: string[] = [];
+      const skipped: string[] = [];
       for (const name of skills) {
         const dest = path.join(targetRoot, name);
+        // Re-check immediately before removal to prevent TOCTOU overwrites between preview and apply.
+        if ((await pathExists(dest)) && !(await isManagedByOpscrew(dest))) {
+          skipped.push(name);
+          continue;
+        }
         await rm(dest, { recursive: true, force: true });
         await cp(path.join(sourceDir, name), dest, { recursive: true });
         await writeFile(path.join(dest, SKILLS_MARKER_FILE), marker, "utf8");
+        installed.push(name);
+      }
+      if (skipped.length > 0) {
+        const installedPart = installed.length > 0 ? `installed ${installed.join(", ")}; ` : "";
+        return {
+          ok: false,
+          text: `Codex skills: ${installedPart}skipped unmanaged path(s) created after preview in ${targetRoot}: ${skipped.join(", ")}.`,
+        };
       }
       return {
         ok: true,
-        text: `Codex skills: installed ${skills.join(", ")} into ${targetRoot}.`,
+        text: `Codex skills: installed ${installed.join(", ")} into ${targetRoot}.`,
       };
     },
   };

@@ -73,8 +73,9 @@ as a self-contained Desktop Extension (`.mcpb`, `manifest_version: "0.3"`):
   with `pnpm --filter opscrew run build && node scripts/pack-mcpb.mjs` (prints its exact SHA-256;
   two consecutive builds produce identical bytes).
 - **Unsigned initial release:** the first release ships unsigned alongside its published SHA-256
-  checksum, so Claude Desktop displays its standard unsigned-extension warning during installation.
-  Verify the file's SHA-256 against the release notes before installing.
+  checksum. When you open an unsigned `.mcpb` file, Claude Desktop displays an unverified/unsigned
+  extension warning asking you to confirm installation before loading it. Verify the archive's
+  SHA-256 against the release notes before confirming.
 - **Zero tokens needed to start, OS credential store when you add them:** every credential field in
   the extension's settings (`user_config`, generated from OpsCrew's provider registry for all
   built-in cloud providers plus Cloudflare and GitHub) is optional (`required: false`) and marked
