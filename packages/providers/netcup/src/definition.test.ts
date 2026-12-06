@@ -121,6 +121,44 @@ describe("@opscrew/provider-netcup definition & connector (ADR 0029 D14)", () =>
     ]);
   });
 
+  it("warns in verifyCredentials when Keycloak rotates the refresh token without printing any token value", async () => {
+    const initialRefresh = "initial-refresh-token-secret-value";
+    const rotatedRefresh = "rotated-refresh-token-secret-value";
+    const fetchMock = vi.fn(async (url: string | URL) => {
+      const target = String(url);
+      if (target === NETCUP_TOKEN_URL) {
+        return jsonResponse({
+          access_token: "test-access-token",
+          refresh_token: rotatedRefresh,
+          expires_in: 300,
+        });
+      }
+      if (target === `${NETCUP_API_URL}/api/v1/servers`) {
+        return jsonResponse([]);
+      }
+      return jsonResponse({ message: `unexpected ${target}` }, 404);
+    });
+
+    const redactor = new Redactor();
+    const connector = netcupConnector({
+      env: {
+        [NETCUP_ENV.refreshToken]: initialRefresh,
+        [NETCUP_ENV.userId]: "4242",
+      },
+      fetch: fetchMock as unknown as typeof fetch,
+      redactor,
+    });
+
+    const check = await connector.verifyCredentials();
+    expect(check.ok).toBe(true);
+    expect(check.identity).toBe("scp-user:4242");
+    expect(check.message).toMatch(/rotated this OIDC refresh token/i);
+    expect(check.message).toMatch(/never prints or writes tokens to disk/i);
+    expect(check.message).toContain("scope=openid offline_access");
+    expect(check.message).not.toContain(initialRefresh);
+    expect(check.message).not.toContain(rotatedRefresh);
+  });
+
   it("evaluates SecOps rules and firewall attachment for terraform_data.server + terraform_data.firewall", () => {
     const server: PlannedResourceJson = {
       address: "module.server.terraform_data.server",

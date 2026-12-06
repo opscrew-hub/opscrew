@@ -11,8 +11,7 @@ locals {
     { protocol = "tcp", port = "443" },
     { protocol = "udp", port = "443" },
   ]
-  resolved_server_id = var.server_id != "" ? var.server_id : terraform_data.server.id
-  ssh_key_id         = coalesce(var.ssh_key_id, var.ssh_public_key)
+  ssh_key_id = coalesce(var.ssh_key_id, var.ssh_public_key)
   user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
     ssh_public_key  = var.ssh_public_key
     check_key_entry = var.check_key_line == "" ? "" : "\n      - ${jsonencode(var.check_key_line)}"
@@ -47,12 +46,15 @@ resource "terraform_data" "server" {
 
 # The netcup hypervisor firewall, applied through OpsCrew's SCP connector after every apply
 # (ADR 0029, D8): the module describes the exact rules here so the plan, its hash-bound approval
-# and SecOps checks cover them, and outputs them as wanted_firewall.
+# and SecOps checks cover them, and outputs them as wanted_firewall. Planned only once a real
+# numeric netcup server_id has been adopted (never against a synthetic terraform_data UUID).
 resource "terraform_data" "firewall" {
+  count = var.server_id != "" ? 1 : 0
+
   input = {
     name        = "${var.name}-firewall"
     description = "OpsCrew's firewall of ${var.name}."
-    server_ids  = [local.resolved_server_id]
+    server_ids  = [var.server_id]
     rules = concat(
       # SSH from the allowed networks; no rule once public SSH is closed (an empty list).
       [

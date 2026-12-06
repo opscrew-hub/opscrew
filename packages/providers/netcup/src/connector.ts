@@ -116,10 +116,13 @@ export function netcupConnector(deps: ProviderConnectorDeps): NetcupConnector {
       try {
         const userId = await client.getUserId();
         await client.listServers();
+        const rotationNote = client.didRotateRefreshToken
+          ? ` Warning: netcup rotated this OIDC refresh token during sign-in. OpsCrew keeps rotated tokens only in memory for the current run and never prints or writes tokens to disk, so later runs with the old ${NETCUP_ENV.refreshToken} will fail; issue a non-rotating offline refresh token (client_id=scp, scope=openid offline_access) in ${NETCUP_SCP_URL}.`
+          : "";
         return {
           ok: true,
           identity: `scp-user:${userId}`,
-          message: `The netcup SCP credentials work (userId ${userId}).`,
+          message: `The netcup SCP credentials work (userId ${userId}).${rotationNote}`,
         };
       } catch (error) {
         const message = errorText(error, "Could not check the netcup SCP credentials.");

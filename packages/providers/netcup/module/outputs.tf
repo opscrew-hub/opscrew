@@ -9,8 +9,8 @@ output "ipv6_address" {
 }
 
 output "server_id" {
-  description = "Adopted numeric netcup SCP server id."
-  value       = local.resolved_server_id
+  description = "Adopted numeric netcup SCP server id (empty before adoption)."
+  value       = var.server_id
 }
 
 output "server_name" {
@@ -24,6 +24,6 @@ output "ssh_key_id" {
 }
 
 output "wanted_firewall" {
-  description = "The netcup hypervisor firewall OpsCrew's connector applies after every apply: its name, description, server ids and rules."
-  value       = terraform_data.firewall.input
+  description = "The netcup hypervisor firewall OpsCrew's connector applies after every apply: its name, description, server ids and rules (null until server_id is adopted)."
+  value       = one(terraform_data.firewall[*].input)
 }

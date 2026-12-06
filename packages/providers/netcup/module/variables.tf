@@ -71,9 +71,14 @@ variable "ssh_key_id" {
 }
 
 variable "server_id" {
-  description = "Approved numeric netcup SCP server id of the portal-ordered server adopted by OpsCrew; empty before adoption."
+  description = "Approved numeric netcup SCP server id of the portal-ordered server adopted by OpsCrew; empty before adoption (no firewall is planned until set)."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.server_id == "" || can(regex("^[1-9][0-9]*$", var.server_id))
+    error_message = "server_id must be a positive numeric netcup SCP server id (or empty before adoption)."
+  }
 }
 
 variable "ipv4_address" {

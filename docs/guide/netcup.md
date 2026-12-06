@@ -46,9 +46,11 @@ export NETCUP_SCP_REFRESH_TOKEN=…
   machine where OpsCrew runs; never copy it to servers, GitHub Actions, or your repository.
 - **No plaintext token cache on disk:** OpsCrew exchanges the refresh token for short-lived access
   tokens in memory only, masks both refresh and access tokens in every log, error, audit entry and
-  report, and never writes tokens to disk. If netcup rotates the refresh token during a run,
-  OpsCrew reuses the rotated token in memory and tells you to update `NETCUP_SCP_REFRESH_TOKEN` in
-  your shell or secret manager.
+  report, and never writes or prints tokens. If your netcup login rotates refresh tokens on use,
+  OpsCrew reuses the rotated token only in memory for the current run and warns during credential
+  verification (`opscrew init` / `verifyCredentials`) that later runs with the old
+  `NETCUP_SCP_REFRESH_TOKEN` will fail — issue a non-rotating offline refresh token
+  (`client_id=scp`, `scope=openid offline_access`) in SCP so repeated runs keep working.
 - **Keep it out of your app:** `npx opscrew scan` warns if any `NETCUP_*` credential appears in
   your app's files or environment.
 
