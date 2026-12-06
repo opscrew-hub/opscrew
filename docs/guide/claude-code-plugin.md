@@ -27,6 +27,23 @@ The first command adds OpsCrew's plugin marketplace, the `opscrew-hub/opscrew` r
 The second installs the `opscrew` plugin from it.
 `npx opscrew mcp install` runs both for you, and adds OpsCrew to your other AI apps too: see [OpsCrew in other AI apps](mcp-clients.md).
 
+## Desktop app, VS Code, and JetBrains
+
+The same installed plugin works across Claude Code's desktop and editor surfaces — you do not need a
+separate MCP configuration file:
+
+- **Claude Code desktop app:** loads the same user-scoped plugin and MCP approval dialogs as the
+  CLI. Because apps launched from the desktop do not inherit exports from an interactive terminal
+  session, set cloud tokens in your OS user environment variables and restart the app (or run steps
+  that need tokens in your terminal).
+- **VS Code extension:** runs its own bundled copy of the Claude Code CLI behind a native VS Code
+  panel, sharing your installed `opscrew@opscrew` plugin, skills, and MCP elicitation approval
+  prompts. Reload VS Code after installing or updating the plugin.
+- **JetBrains plugin (IntelliJ, PyCharm, WebStorm, GoLand, and others):** launches the standalone
+  `claude` CLI inside the IDE's integrated terminal and connects IDE context over a local `ide` MCP
+  bridge. Installing `opscrew@opscrew` via `claude plugin install` makes every OpsCrew skill, tool,
+  and approval dialog available inside JetBrains sessions.
+
 ## What it runs
 
 When Claude Code installs the plugin, it also installs the OpsCrew CLI at the plugin's version

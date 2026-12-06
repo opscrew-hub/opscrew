@@ -34,6 +34,109 @@ export function antigravityServers(
   return { [SERVER_NAME]: antigravityEntry(version) };
 }
 
+/** One entry of `plugin/mcpb/manifest.json`'s `user_config` (MCPB manifest_version 0.3, feature 065). */
+export interface McpbUserConfigField {
+  type: "string" | "file";
+  title: string;
+  description: string;
+  sensitive: boolean;
+  required: boolean;
+}
+
+interface McpbEnvSpec {
+  envVar: string;
+  key: string;
+  field: McpbUserConfigField;
+}
+
+function mcpbEnvSpecs(): McpbEnvSpec[] {
+  const seen = new Set<string>();
+  const specs: McpbEnvSpec[] = [];
+  for (const provider of CLOUD_PROVIDERS) {
+    for (const envVar of provider.credentials.envVars) {
+      if (seen.has(envVar)) continue;
+      seen.add(envVar);
+      specs.push({
+        envVar,
+        key: envVar.toLowerCase(),
+        field: {
+          type: "string",
+          title: `${provider.displayName}: ${envVar} (optional)`,
+          description: `Optional ${provider.displayName} credential (${envVar}). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to ${provider.displayName}.`,
+          sensitive: true,
+          required: false,
+        },
+      });
+    }
+  }
+  const shared: ReadonlyArray<{ envVar: string; field: McpbUserConfigField }> = [
+    {
+      envVar: "CLOUDFLARE_API_TOKEN",
+      field: {
+        type: "string",
+        title: "Cloudflare: CLOUDFLARE_API_TOKEN (optional)",
+        description:
+          "Optional Cloudflare API token for DNS, WAF, Origin CA TLS, or Cloudflare Workers hosting.",
+        sensitive: true,
+        required: false,
+      },
+    },
+    {
+      envVar: "GITHUB_TOKEN",
+      field: {
+        type: "string",
+        title: "GitHub: GITHUB_TOKEN (optional)",
+        description:
+          "Optional GitHub token for setting repository deploy secrets and opening deploy-setup pull requests.",
+        sensitive: true,
+        required: false,
+      },
+    },
+    {
+      envVar: "OPSCREW_APP_ENV_FILE",
+      field: {
+        type: "file",
+        title: "App .env file path: OPSCREW_APP_ENV_FILE (optional)",
+        description:
+          "Optional path to your local .env file (a path, not a secret). The file it points to is read only by the tools that need it, as in the terminal.",
+        sensitive: false,
+        required: false,
+      },
+    },
+  ];
+  for (const { envVar, field } of shared) {
+    if (seen.has(envVar)) continue;
+    seen.add(envVar);
+    specs.push({ envVar, key: envVar.toLowerCase(), field });
+  }
+  return specs;
+}
+
+/** Generated `user_config` for `plugin/mcpb/manifest.json`, derived from `@opscrew/providers`. */
+export function mcpbUserConfig(): Record<string, McpbUserConfigField> {
+  return Object.fromEntries(mcpbEnvSpecs().map(({ key, field }) => [key, field]));
+}
+
+/** Generated `server` for `plugin/mcpb/manifest.json`, wiring every `user_config` field cleanly. */
+export function mcpbServer() {
+  const env: Record<string, string> = {
+    OPSCREW_MCP_CLIENT: "claude-desktop",
+    ...Object.fromEntries(
+      mcpbEnvSpecs().map(({ envVar, key }) => [envVar, `\${user_config.${key}}`]),
+    ),
+  };
+  return {
+    type: "node",
+    entry_point: "server/opscrew.js",
+    mcp_config: {
+      command: "node",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: MCPB runtime variable, not a JS template.
+      args: ["${__dirname}/server/opscrew.js", "mcp"],
+      env,
+    },
+  };
+}
+
 /**
  * `value` as JSON at `indent`. An object of plain values goes on one line, which Biome keeps when it
  * fits; everything else is expanded, and Biome puts an array that fits back on one line.
@@ -197,20 +300,31 @@ export function generatedTexts(root: string): GeneratedText[] {
   const read = (file: string) => readFileSync(path.join(root, file), "utf8");
   const pinned = (JSON.parse(read("plugin/package.json")) as { dependencies: { opscrew: string } })
     .dependencies.opscrew;
-  const manifests = [
-    ["plugin/.claude-plugin/plugin.json", "keywords", claudeKeywords()],
-    ["plugin/.codex-plugin/plugin.json", "mcpServers", codexServers(pinned)],
-    ["plugin/.antigravity-plugin/plugin.json", "keywords", claudeKeywords()],
-    ["plugin/mcp_config.json", "mcpServers", antigravityServers(pinned)],
-  ] as const;
+  const manifests: ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, unknown]>]> = [
+    ["plugin/.claude-plugin/plugin.json", [["keywords", claudeKeywords()]]],
+    ["plugin/.codex-plugin/plugin.json", [["mcpServers", codexServers(pinned)]]],
+    ["plugin/.antigravity-plugin/plugin.json", [["keywords", claudeKeywords()]]],
+    ["plugin/mcp_config.json", [["mcpServers", antigravityServers(pinned)]]],
+    [
+      "plugin/mcpb/manifest.json",
+      [
+        ["keywords", claudeKeywords()],
+        ["server", mcpbServer()],
+        ["user_config", mcpbUserConfig()],
+      ],
+    ],
+  ];
   const pages = readdirSync(path.join(root, "docs", "guide"))
     .filter((name) => name.endsWith(".md"))
     .sort()
     .map((name) => `docs/guide/${name}`);
   return [
-    ...manifests.map(([file, key, value]) => {
+    ...manifests.map(([file, fields]) => {
       const current = read(file);
-      const generated = setJsonField(current, file, key, value);
+      let generated = current;
+      for (const [key, value] of fields) {
+        generated = setJsonField(generated, file, key, value);
+      }
       return { path: file, current, generated, stale: json(generated) !== json(current) };
     }),
     ...["README.md", ...pages].map((file) => {

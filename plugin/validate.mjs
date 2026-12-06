@@ -368,6 +368,100 @@ export async function validatePlugin(repoRoot = defaultRepoRoot) {
     }
   }
 
+  // mcpb/manifest.json, Claude Desktop Extension (.mcpb, manifest_version 0.3, feature 065):
+  // pinned to the plugin's version, launches bundled server/opscrew.js with node, marks every
+  // token user_config entry sensitive: true and required: false, and mirrors every skill as a prompt.
+  const mcpb = readJson(join(pluginDir, "mcpb", "manifest.json"));
+  if (mcpb) {
+    const where = "mcpb/manifest.json";
+    if (mcpb.manifest_version !== "0.3") {
+      errors.push(`${where}: \`manifest_version\` must be "0.3"`);
+    }
+    if (mcpb.name !== manifest?.name || mcpb.version !== version) {
+      errors.push(`${where}: \`name\` and \`version\` must equal the Claude manifest's`);
+    }
+    if (typeof mcpb.description !== "string" || mcpb.description.trim() === "") {
+      errors.push(`${where}: missing \`description\``);
+    }
+    if (typeof mcpb.author?.name !== "string" || mcpb.author.name.trim() === "") {
+      errors.push(`${where}: missing \`author.name\``);
+    }
+    const mcpbServer = mcpb.server;
+    const mcpCfg = mcpbServer?.mcp_config;
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: MCPB runtime variable, not a JS template.
+    const expectedEntryArg = "${__dirname}/server/opscrew.js";
+    if (
+      mcpbServer?.type !== "node" ||
+      mcpbServer?.entry_point !== "server/opscrew.js" ||
+      mcpCfg?.command !== "node" ||
+      JSON.stringify(mcpCfg?.args) !== JSON.stringify([expectedEntryArg, "mcp"])
+    ) {
+      errors.push(`${where}: \`server\` must be type "node" running node ${expectedEntryArg} mcp`);
+    }
+    if (mcpCfg?.env?.OPSCREW_MCP_CLIENT !== "claude-desktop") {
+      errors.push(`${where}: server.mcp_config.env.OPSCREW_MCP_CLIENT must be "claude-desktop"`);
+    }
+    if (JSON.stringify(mcpb).includes("@latest")) {
+      errors.push(`${where}: must not reference floating \`@latest\``);
+    }
+    const userConfig = mcpb.user_config ?? {};
+    const referencedConfigKeys = new Set();
+    for (const [key, field] of Object.entries(userConfig)) {
+      if (field?.required === true) {
+        errors.push(
+          `${where}: user_config.${key} must have required: false (read-only tools need no tokens)`,
+        );
+      }
+      if (key === "opscrew_app_env_file") {
+        if (field?.type !== "file" || field?.sensitive !== false) {
+          errors.push(
+            `${where}: user_config.opscrew_app_env_file is a file path and must set type: "file" and sensitive: false`,
+          );
+        }
+      } else if (field?.sensitive !== true) {
+        errors.push(`${where}: user_config.${key} holds a credential and must set sensitive: true`);
+      }
+    }
+    for (const [envName, envVal] of Object.entries(mcpCfg?.env ?? {})) {
+      if (envName === "OPSCREW_MCP_CLIENT") continue;
+      if (typeof envVal !== "string" || !/^\$\{user_config\.[a-z0-9_]+\}$/.test(envVal)) {
+        errors.push(
+          `${where}: server.mcp_config.env.${envName} must reference \${user_config.<key>}, never a literal`,
+        );
+      } else {
+        const refKey = envVal.slice("${user_config.".length, -1);
+        referencedConfigKeys.add(refKey);
+        if (!(refKey in userConfig)) {
+          errors.push(
+            `${where}: server.mcp_config.env.${envName} references undeclared user_config.${refKey}`,
+          );
+        }
+      }
+    }
+    for (const key of Object.keys(userConfig)) {
+      if (!referencedConfigKeys.has(key)) {
+        errors.push(`${where}: user_config.${key} is not wired into server.mcp_config.env`);
+      }
+    }
+    const promptNames = new Set(
+      (Array.isArray(mcpb.prompts) ? mcpb.prompts : [])
+        .filter(
+          (p) =>
+            typeof p?.name === "string" &&
+            typeof p?.description === "string" &&
+            p.description.trim() !== "" &&
+            typeof p?.text === "string" &&
+            p.text.trim() !== "",
+        )
+        .map((p) => p.name),
+    );
+    for (const skill of skills) {
+      if (!promptNames.has(skill)) {
+        errors.push(`${where}: \`prompts\` is missing a prompt entry for skill \`${skill}\``);
+      }
+    }
+  }
+
   return {
     errors,
     skillsCount: skills.length,
@@ -385,6 +479,6 @@ if (isDirectRun) {
     process.exit(1);
   }
   console.log(
-    `OpsCrew plugin OK for Claude Code, Codex and Antigravity: ${skillsCount} skills, ${serversCount} MCP server(s).`,
+    `OpsCrew plugin OK for Claude Code, Claude Desktop (.mcpb), Codex and Antigravity: ${skillsCount} skills, ${serversCount} MCP server(s).`,
   );
 }

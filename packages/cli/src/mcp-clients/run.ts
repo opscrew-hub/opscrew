@@ -1,8 +1,9 @@
 import { copyFile, readFile } from "node:fs/promises";
 import { listText, OpsCrewError, orText, writeFileAtomic } from "@opscrew/core";
 import { cancelled, type UiPrompts } from "../ui/prompts";
-import { FILE_APPS, type FileApp } from "./apps";
+import { antigravityInstalledPluginDir, FILE_APPS, type FileApp } from "./apps";
 import { claudeCodeStep } from "./claude-code";
+import { codexSkillsStep } from "./codex-skills";
 import {
   CLIENT_IDS,
   type ClientId,
@@ -21,6 +22,10 @@ export interface McpClientsOptions {
   action: McpClientsAction;
   /** The `--client` ids; undefined sets up every app found on this computer. */
   clients: readonly string[] | undefined;
+  /** `--skills`: also install/remove OpsCrew's standalone Agent Skills in `~/.agents/skills/` for Codex IDE. */
+  skills?: boolean;
+  /** Optional explicit source directory for `--skills` (tests or local repo checkout). */
+  skillsSourceDir?: string;
   /** `--yes`: change the files without asking. */
   yes: boolean;
   interactive: boolean;
@@ -51,7 +56,39 @@ export async function runMcpClients(options: McpClientsOptions): Promise<number>
     if (named !== undefined && !named.includes(app.id)) continue;
     const { found, files } = await app.locate(system);
     if (!found && named === undefined) continue;
+    if (app.id === "antigravity" && action === "install") {
+      const pluginDir = await antigravityInstalledPluginDir(system);
+      if (pluginDir !== undefined) {
+        if (named === undefined) {
+          steps.push({
+            app: app.name,
+            show: `Antigravity: OpsCrew's Antigravity plugin is already installed (${pluginDir}); skipping global ${files[0]} to avoid duplicate MCP servers.`,
+          });
+          continue;
+        }
+        for (const file of files) {
+          const step = await fileStep(app, file, action, version);
+          steps.push({
+            ...step,
+            show: `Antigravity: Warning — OpsCrew's Antigravity plugin is already installed (${pluginDir}); adding global ${file} registers two opscrew MCP servers. Remove one with \`opscrew mcp uninstall --client antigravity\` or \`agy plugin uninstall opscrew\`.\n${step.show}`,
+          });
+        }
+        continue;
+      }
+    }
     for (const file of files) steps.push(await fileStep(app, file, action, version));
+    if (app.id === "codex" && options.skills === true) {
+      steps.push(
+        await codexSkillsStep({
+          action,
+          version,
+          system,
+          ...(options.skillsSourceDir !== undefined
+            ? { skillsSourceDir: options.skillsSourceDir }
+            : {}),
+        }),
+      );
+    }
   }
   if (steps.length === 0) {
     out(nothingFound(action));
