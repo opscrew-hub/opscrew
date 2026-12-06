@@ -61,6 +61,7 @@ export const HOST_STEP_IDS = [
   "copy-control",
   "crash-loop",
   "autoscale",
+  "autoscale-pool",
   "grant",
   "canary-rollout",
 ] as const;
@@ -451,6 +452,7 @@ export const DesiredAutoscaleSchema = z.strictObject({
     message: "must be an environment name such as prod or staging",
   }),
   server: ServerNameSchema.default("app"),
+  poolMode: z.enum(["kept", "on-demand"]).optional(),
   billing: z.enum(["per-copy", "kept"]).default("kept"),
   statelessCopies: z.array(ServerNameSchema).min(1),
   minCopies: z.number().int().min(1).max(50),
@@ -900,6 +902,21 @@ export interface ApplySecrets {
    * passed via `tailscale up --auth-key=file:/run/opscrew-tailscale.key` (mode 0600, removed on exit).
    */
   tailscaleAuthKey?: string;
+  /**
+   * Scoped cloud controller token for an on-demand autoscaling pool (`autoscale-pool`, ADR 0042 v2):
+   * delivered only on stdin, verified against `controllerTokenSha256`, stored root-owned `0600`.
+   */
+  controllerToken?: string;
+  /**
+   * Dedicated OpenTofu state encryption passphrase for the on-demand pool root (`autoscale-pool`,
+   * ADR 0042 v2): never shared with the main root, delivered only on stdin, stored root-owned `0600`.
+   */
+  poolStatePassphrase?: string;
+  /**
+   * Pre-assigned static WireGuard private keys JSON for on-demand pool slots (`autoscale-pool`,
+   * ADR 0042 v2): base64-encoded on stdin, verified against `poolWgKeysSha256`, stored root-owned `0600`.
+   */
+  poolWireguardKeys?: string;
   /**
    * Host-scoped OpsCrew Managed DNS ACME DNS-01 token (`dnssrv-acme-tls`, #203): `dnssrv_acme_*`,
    * delivered only on stdin, verified against `tokenSha256`, and stored strictly in root-owned

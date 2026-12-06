@@ -23,6 +23,7 @@ import type {
   ResourceChange,
   ResourceMove,
   ServerSnapshotApi,
+  VpsConnector,
 } from "@opscrew/contracts";
 import type { EnginePreference } from "@opscrew/iac-engine";
 import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
@@ -294,6 +295,8 @@ export interface ProvisionServices {
    * SSH with its recorded login, `inspectHost` and `applyHostPlan`; fakes in tests).
    */
   runnerMachine?: RunnerHostServices;
+  /** Cloud VPS connector for read-only on-demand pool token isolation re-probes (tests). */
+  poolConnector?: VpsConnector;
 }
 
 /**

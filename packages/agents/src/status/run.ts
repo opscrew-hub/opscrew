@@ -89,6 +89,7 @@ export interface ComponentStatusOptions {
     | "sharedCloudflare"
     | "github"
     | "otherApps"
+    | "poolConnector"
   > & {
     /**
      * GitHub's API and registry the deploys' section reads (default: the client of the user's
@@ -393,7 +394,14 @@ export async function componentStatusReport(
   const controllers =
     serverless || report.status === undefined || deploys.controllersOutput === undefined
       ? { lines: [] }
-      : await controllerStatusReport(deps, plan, deploys.controllersOutput);
+      : await controllerStatusReport(
+          deps,
+          plan,
+          deploys.controllersOutput,
+          options.services?.poolConnector !== undefined
+            ? { connector: options.services.poolConnector }
+            : undefined,
+        );
   const state = await checkStateReport(deps, plan, options.services?.github);
   return {
     ...report,

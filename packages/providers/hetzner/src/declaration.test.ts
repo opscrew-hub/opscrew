@@ -32,6 +32,10 @@ describe("Hetzner's declaration", () => {
         minHealthIntervalSeconds: 3,
         sourceFiltering: false,
       },
+      controllerToken: {
+        isolation: "project",
+        envVar: "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
+      },
     });
     expect(definition.offering.loadBalancer).toEqual({
       pricesAsOf: STATIC_LB_PRICES_AS_OF,

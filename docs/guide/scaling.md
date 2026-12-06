@@ -460,3 +460,75 @@ scaling:
   whether the installed recipe hash matches your locally approved hash, and recent actions from
   `.controllers/actions.log`. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
   surface through your scheduled check or uptime report path.
+
+## On-demand cloud pool autoscaling (version 2)
+
+On cloud server providers whose registry declaration supports a project-isolated controller token
+(`controllerToken`, hourly billing with no setup fee and immediate server deletion), you can switch
+`scaling.autoscale` from `poolMode: kept` to `poolMode: on-demand` with `billing: per-copy` so
+stateless copies are created on demand when load rises and deleted immediately after draining when
+load cools:
+
+```yaml
+scaling:
+  loadBalancer:
+    kind: edge
+    policy: least_conn
+  autoscale:
+    app: shop
+    environment: prod
+    poolMode: on-demand
+    billing: per-copy
+    statelessCopies: [pool-1, pool-2]
+    minCopies: 1
+    maxCopies: 3
+    cooldownSeconds: 300
+    triggers:
+      - metric: cpu_percent
+        scaleOutAbove: 70
+        scaleInBelow: 25
+        sustainedSeconds: 180
+    monthlyBudgetCap:
+      amount: 40
+      currency: EUR
+    allowScaleInRemoval: true
+```
+
+**How version 2 keeps credentials and state isolated:**
+
+- **Read-only token isolation probe (`probeControllerToken`):** Before approving installation or
+  rotating the pool token — and again read-only during `opscrew status` and `opscrew drift` whenever
+  the pool token env var (such as `OPSCREW_CONTROLLER_HCLOUD_TOKEN`) is set — OpsCrew verifies that
+  the candidate token is **not** your main provisioning token and that every visible server, volume,
+  network, firewall, SSH key, snapshot, custom image, load balancer, primary IP, floating IP,
+  certificate, and placement group belongs exclusively to this app's pool (`managed-by=opscrew`,
+  `opscrew-pool=<app>`). If the token can see any other resource, installation/rotation is refused
+  and `status`/`drift` alert with every foreign resource named.
+- **Target-enforced count and budget cap before `tofu apply`:** Before modifying
+  `.provisioned-copies` or running `tofu apply`, `/usr/local/lib/opscrew/autoscale-pool-action.sh`
+  independently verifies `/srv/apps/<app>/.controllers/autoscale.json` against the root-owned
+  systemd drop-in SHA-256 and refuses any `ensure` whose copy is not in `statelessCopies`, would
+  exceed `maxCopies`, or whose projected monthly cost (`fixedMonthlyCost + targetCopies ×
+  unitMonthlyCost`) exceeds `monthlyBudgetCap` (ADR 0042 D2).
+- **Dedicated encrypted OpenTofu pool root on `app`:** Pool copies are managed by a vendored
+  OpenTofu root in `/srv/apps/<app>/.controllers/pool/` with OpenTofu native state encryption
+  (`pbkdf2` + `aes_gcm`, `enforced = true`) using a dedicated pool-only passphrase stored root-owned
+  `0600` in `/etc/opscrew/controllers/<app>/pool-state.passphrase` (never shared with your main
+  root's state passphrase). Pool copies are not declared in `plan.servers`, so subsequent
+  `opscrew provision` runs never undo the controller's scaling state.
+- **Static WireGuard peers and registry-free image transfer:** Every slot in `statelessCopies` gets
+  a pre-assigned static WireGuard address (`10.88.0.50+`) and keypair at install time so newly
+  booted copies join the private mesh without changing WireGuard on any other server. The running
+  image is copied directly from `app` over WireGuard (`docker save | ssh ... docker load`), keeping
+  container registry credentials completely off every server.
+- **Scoped credential storage, rotation, and blast-radius disclosure:** The pool controller token is
+  delivered strictly on stdin at apply time, verified against its SHA-256 in the approved host plan,
+  and stored root-owned `0600` in `/etc/opscrew/controllers/<app>/controller-token`. Rotate it at
+  any time with `opscrew rotate controller-token` (which re-runs `probeControllerToken` before
+  replacing the file). **Who can exceed the cap:** anyone with root on `app` or in its `docker`
+  group (including the deploy runner) can use the controller token to create servers up to the
+  provider project's quota, beyond `monthlyBudgetCap` — configure your cloud provider's project
+  server limit or spending alert for that dedicated pool project.
+- **Teardown order:** `opscrew destroy` runs `destroy-all` on the pool root first so every active
+  on-demand pool server is deleted before `app` is torn down.
+

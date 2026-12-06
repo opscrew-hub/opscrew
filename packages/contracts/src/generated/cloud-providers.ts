@@ -44,6 +44,10 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       minHealthIntervalSeconds: 3,
       sourceFiltering: false,
     },
+    controllerToken: {
+      isolation: "project",
+      envVar: "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
+    },
   },
   {
     contractVersion: 1,

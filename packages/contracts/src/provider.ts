@@ -275,7 +275,20 @@ export interface ProviderTerraform {
    * (026's takeover); absent, the quoted id. OVHcloud imports an instance as `<project>/<id>`, so
    * its expression reads the project from its root variable (ADR 0029, D11).
    */
+  /**
+   * The HCL expression of the `id` of the `import` block that takes over the server `serverId`
+   * (026's takeover); absent, the quoted id. OVHcloud imports an instance as `<project>/<id>`, so
+   * its expression reads the project from its root variable (ADR 0029, D11).
+   */
   importId?(serverId: string): string;
+  /**
+   * Optional HCL resource block renderer for an on-demand autoscaling cloud pool root
+   * (`infra/pool`, ADR 0042 v2). Required by `@opscrew/providers` whenever `declaration.json`
+   * declares `controllerToken`. Must define `resource "<serverResourceType>" "copy"` iterated
+   * over `var.active_copies` and tag every created resource with `managed-by=opscrew` and
+   * `opscrew-pool=<app>`.
+   */
+  poolResourcesHcl?(input: { app: string; environment: string; wgPort: number }): string;
 }
 
 /**
@@ -546,6 +559,14 @@ export interface ProviderLoadBalancerDeclaration {
   sourceFiltering: boolean;
 }
 
+/** Optional scoped controller-token capability for on-demand autoscaling pools (ADR 0042 D5). */
+export interface ProviderControllerTokenDeclaration {
+  /** How the provider isolates the controller token (one dedicated project holding only the pool). */
+  isolation: "project";
+  /** Environment variable supplying the pool controller token at provision/rotate time. */
+  envVar: string;
+}
+
 /**
  * The facts about a cloud server provider that the layers below the registry need (ADR 0041 D1,
  * D13): plain data in `declaration.json` at the package's root, which OpsCrew reads and never
@@ -580,6 +601,8 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   };
   /** Optional managed cloud load balancer capability (Feature 058 Wave A); absent if unsupported. */
   loadBalancer?: ProviderLoadBalancerDeclaration;
+  /** Optional scoped controller-token capability for on-demand pools (ADR 0042 v2); absent if unsupported. */
+  controllerToken?: ProviderControllerTokenDeclaration;
 }
 
 /**

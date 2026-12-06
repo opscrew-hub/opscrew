@@ -627,3 +627,68 @@ The core's lead settled points 1 to 4 and 7 on 2026-12-04. Points 5 and 6 were s
 No other point needs the approval model changed. Every install, change and removal is a host plan
 approved by its hash with the typed `<app>-<env>`, and `allowDestroy` where the constitution asks
 for it.
+
+## Amendment: Version 2 — On-demand cloud pool (2026-12-06, #194; accepted 2026-12-06, founder & engineering lead)
+
+This amendment settles **Version 2 (on-demand cloud pool)** of the autoscaling controller (D3/D5
+amendment signed off 2026-12-06), building directly on Version 1's loop, lock, lease, drain, and
+audit model (Follow-up PR 6).
+
+1. **Provider eligibility (`controllerToken` capability + hourly billing):**
+   - A cloud server provider opts into on-demand autoscaling pools by declaring optional
+     `controllerToken: { isolation: "project", envVar: "<ENV_VAR>" }` in its `declaration.json`.
+   - The provider registry (`@opscrew/providers`) refuses any declaration with `controllerToken`
+     unless:
+     - `offering.billing.model === "hourly"` and `offering.billing.setupFee === false`;
+     - `offering.removal.kind === "delete"` (no term-end cancellation that keeps billing);
+     - the provider's connector implements `probeControllerToken`.
+   - Shared prose never hardcodes which providers support it; the registry is the single source of
+     truth.
+
+2. **Read-only isolation probe (`probeControllerToken`, Constitution Principle I):**
+   - Runs at install, on every `opscrew rotate controller-token` before any plan is approved, and
+     read-only during `opscrew status` and `opscrew drift` when the controller token is available in
+     the operator's environment.
+   - Verifies that:
+     - the token authenticates against the provider API;
+     - the token is **not** identical to OpsCrew's own provisioning token;
+     - every server, volume, network, firewall, SSH key, snapshot, custom image, load balancer,
+       primary IP, floating IP, certificate, and placement group visible to the token belongs
+       strictly to this app's pool (matching pool labels `managed-by=opscrew` and
+       `opscrew-pool=<app>`, and for servers, a name in the approved `statelessCopies` pool).
+   - Any resource outside this app's pool refuses installation/rotation (and surfaces as drift in
+     `status`/`drift`), naming every foreign resource's kind, id, and name.
+
+3. **On-server pool root & encrypted OpenTofu state (`/srv/apps/<app>/.controllers/pool/`):**
+   - Each pool environment uses a vendored OpenTofu root rendered by `@opscrew/iac-templates`
+     (`renderPoolInfraRoot`) using the provider's server module with `for_each = var.active_copies`
+     and OpenTofu native state encryption (`pbkdf2` + `aes_gcm`, `enforced = true`).
+   - The pool state lives on `app` at `/srv/apps/<app>/.controllers/pool/terraform.tfstate`,
+     encrypted with a dedicated pool-only passphrase stored strictly root-owned `0600` at
+     `/etc/opscrew/controllers/<app>/pool-state.passphrase` (never shared with the user's main
+     OpenTofu root passphrase).
+   - Pool copy names are not managed by the user's main OpenTofu root, so subsequent
+     `opscrew provision` runs never undo the controller's scaling state.
+   - `opscrew destroy` destroys the pool root on `app` first before tearing down `app`.
+
+4. **Static WireGuard mesh peers & registry-free image transfer:**
+   - Every copy slot in `statelessCopies` receives a pre-assigned static WireGuard keypair and
+     deterministic private address at install time, registered as a static peer on `app` and all
+     persistent servers. Creating or destroying a pool copy never modifies WireGuard configuration
+     on any other server.
+   - Newly booted pool copies receive the running release image directly from `app` over WireGuard
+     (`docker save "$RUNNING_IMAGE" | ssh ... "docker load"`), keeping container registry
+     credentials completely off every server.
+
+5. **Scoped credential storage, rotation, and blast-radius disclosure (D5):**
+   - The pool controller token arrives strictly on stdin at host-plan apply time, is verified
+     against `controllerTokenSha256` in the approved plan, and is stored strictly root-owned `0600`
+     at `/etc/opscrew/controllers/<app>/controller-token` (passed to the bounded root pool helper
+     via systemd `LoadCredential=`). It is never written to git, GitHub, plans, or logs.
+   - `opscrew rotate controller-token` probes the replacement token with `probeControllerToken` and
+     replaces `/etc/opscrew/controllers/<app>/controller-token` via a hash-approved host plan.
+   - Plan approval details, design summaries, and `docs/guide/scaling.md` explicitly disclose that
+     anyone with root on `app` or in its `docker` group can use the pool token to create servers up
+     to the provider project's quota beyond the monthly cap, and recommend setting a provider
+     project server limit or spending alert.
+

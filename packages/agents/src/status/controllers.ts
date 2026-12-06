@@ -7,6 +7,7 @@
  * per-controller summary.
  */
 import { join } from "node:path";
+import type { VpsConnector } from "@opscrew/contracts";
 import { errorText, isUserFacingError, type ProjectPaths, writeFileAtomic } from "@opscrew/core";
 import { appDir } from "@opscrew/iac-templates";
 import { type DeployPlan, onOneServer } from "@opscrew/plan-schema";
@@ -14,6 +15,7 @@ import { formatUtc } from "@opscrew/secops";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { reprobeAutoscalePoolToken } from "../provision/autoscale-pool";
 import { shortImage } from "../rollback/versions";
 import { recordAutoscaleAudit, recordCrashLoopAudit } from "../scaling";
 import { readValidJson } from "../shared/files";
@@ -139,6 +141,10 @@ export interface ControllersStatus {
   controllers: ControllerStateSummary[];
   /** Number of new target-originated actions copied into the local audit log during this read. */
   syncedAuditCount: number;
+  /** Alert set when read-only re-probing of an on-demand pool's controller token detects foreign resources or fails. */
+  poolIsolationAlert?: string;
+  /** Informational note when on-demand pool token re-probing was skipped (e.g. token not set locally). */
+  poolIsolationNote?: string;
 }
 
 /** Mark before each section printed by {@link CONTROLLERS_READ_SNIPPET} and {@link controllersCommand}. */
@@ -506,7 +512,13 @@ function formatActionLine(entry: ControllerActionEntry): string {
 
 /** Formats the human-readable `Controllers` section for `opscrew status` and `opscrew_status`. */
 export function controllerStatusLines(status: ControllersStatus, flags: string): string[] {
-  if (status.controllers.length === 0) return [];
+  if (
+    status.controllers.length === 0 &&
+    status.poolIsolationAlert === undefined &&
+    status.poolIsolationNote === undefined
+  ) {
+    return [];
+  }
   const lines: string[] = ["Controllers (read from the server now):"];
   for (const ctrl of status.controllers) {
     const title = ctrl.controller === "crash-loop" ? "Crash-loop rollback" : "Autoscaler";
@@ -580,6 +592,13 @@ export function controllerStatusLines(status: ControllersStatus, flags: string):
       }
     }
   }
+  if (status.poolIsolationAlert !== undefined) {
+    lines.push(
+      `  Pool token isolation alert: ${status.poolIsolationAlert} Remove the foreign resource(s) from the pool project or rotate the token with \`npx opscrew rotate${flags} controller-token\`.`,
+    );
+  } else if (status.poolIsolationNote !== undefined) {
+    lines.push(`  Pool token isolation: ${status.poolIsolationNote}`);
+  }
   return lines;
 }
 
@@ -599,6 +618,7 @@ export async function controllerStatusReport(
   deps: PhaseDeps,
   plan: DeployPlan,
   optionsOrOutput: ComponentStatusOptions | string = {},
+  poolOptions?: { connector?: VpsConnector | undefined },
 ): Promise<{ lines: string[]; controllers?: ControllersStatus }> {
   if (!onOneServer(plan.target.provider)) {
     return { lines: [] };
@@ -608,6 +628,20 @@ export async function controllerStatusReport(
     planHasController(plan) ||
     approvedHashes["crash-loop"] !== undefined ||
     approvedHashes.autoscale !== undefined;
+
+  const reprobeConnector =
+    poolOptions?.connector ??
+    (typeof optionsOrOutput === "string" ? undefined : optionsOrOutput.services?.poolConnector);
+  const poolReprobe = await reprobeAutoscalePoolToken(
+    deps,
+    plan,
+    reprobeConnector !== undefined ? { connector: reprobeConnector } : undefined,
+  );
+  const poolIsolationAlert =
+    poolReprobe?.status === "failed" || poolReprobe?.status === "error"
+      ? poolReprobe.detail
+      : undefined;
+  const poolIsolationNote = poolReprobe?.status === "skipped" ? poolReprobe.reason : undefined;
 
   let stdout: string;
   let openedConnection = false;
@@ -625,24 +659,46 @@ export async function controllerStatusReport(
       const result = await remote.run(command, { timeoutMs: 30_000 });
       openedConnection = true;
       if (result.exitCode !== 0 || !result.stdout.includes(CONTROLLERS_MARK)) {
-        if (!expected) return { lines: [] };
-        return {
-          lines: [
+        if (!expected && poolIsolationAlert === undefined) return { lines: [] };
+        const errLines = [
+          deps.redactor.redact(
+            `Controllers: OpsCrew could not read them over SSH (exit code ${result.exitCode}).`,
+          ),
+        ];
+        if (poolIsolationAlert !== undefined) {
+          const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+          errLines.push(
             deps.redactor.redact(
-              `Controllers: OpsCrew could not read them over SSH (exit code ${result.exitCode}).`,
+              `  Pool token isolation alert: ${poolIsolationAlert} Remove the foreign resource(s) from the pool project or rotate the token with \`npx opscrew rotate${flags} controller-token\`.`,
             ),
-          ],
-        };
+          );
+          return {
+            lines: errLines,
+            controllers: { controllers: [], syncedAuditCount: 0, poolIsolationAlert },
+          };
+        }
+        return { lines: errLines };
       }
       stdout = result.stdout;
     } catch (error) {
       if (!isUserFacingError(error)) throw error;
-      if (!expected) return { lines: [] };
-      return {
-        lines: [
-          deps.redactor.redact(`Controllers: OpsCrew could not read them. ${errorText(error)}`),
-        ],
-      };
+      if (!expected && poolIsolationAlert === undefined) return { lines: [] };
+      const errLines = [
+        deps.redactor.redact(`Controllers: OpsCrew could not read them. ${errorText(error)}`),
+      ];
+      if (poolIsolationAlert !== undefined) {
+        const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+        errLines.push(
+          deps.redactor.redact(
+            `  Pool token isolation alert: ${poolIsolationAlert} Remove the foreign resource(s) from the pool project or rotate the token with \`npx opscrew rotate${flags} controller-token\`.`,
+          ),
+        );
+        return {
+          lines: errLines,
+          controllers: { controllers: [], syncedAuditCount: 0, poolIsolationAlert },
+        };
+      }
+      return { lines: errLines };
     }
   }
 
@@ -650,13 +706,30 @@ export async function controllerStatusReport(
     nowMs: deps.clock.now().getTime(),
     approvedHashes,
   });
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   if (!parsed.present || parsed.controllers.length === 0) {
-    if (!expected) return { lines: [] };
+    if (!expected && poolIsolationAlert === undefined && poolIsolationNote === undefined) {
+      return { lines: [] };
+    }
+    const status: ControllersStatus = {
+      controllers: [],
+      syncedAuditCount: 0,
+      ...(poolIsolationAlert !== undefined ? { poolIsolationAlert } : {}),
+      ...(poolIsolationNote !== undefined ? { poolIsolationNote } : {}),
+    };
+    const extraLines =
+      poolIsolationAlert !== undefined || poolIsolationNote !== undefined
+        ? controllerStatusLines(status, flags).slice(1)
+        : [];
     return {
       lines: [
         "Controllers (read from the server now):",
         "  No installed controller state found in .controllers/ on the server.",
-      ],
+        ...extraLines,
+      ].map((line) => deps.redactor.redact(line)),
+      ...(poolIsolationAlert !== undefined || poolIsolationNote !== undefined
+        ? { controllers: status }
+        : {}),
     };
   }
 
@@ -674,8 +747,9 @@ export async function controllerStatusReport(
   const status: ControllersStatus = {
     controllers: parsed.controllers,
     syncedAuditCount,
+    ...(poolIsolationAlert !== undefined ? { poolIsolationAlert } : {}),
+    ...(poolIsolationNote !== undefined ? { poolIsolationNote } : {}),
   };
-  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   return {
     lines: controllerStatusLines(status, flags).map((line) => deps.redactor.redact(line)),
     controllers: status,

@@ -25,6 +25,7 @@ import {
   replaceToken,
   requireGitRepo,
   rotateAccessToken,
+  rotateAutoscaleControllerToken,
   rotateBeszel,
   rotateDevice,
   rotateEdgeOriginToken,
@@ -101,6 +102,7 @@ const SINGLES = [
   "portainer",
   "monitoring",
   "beszel",
+  "controller-token",
 ] as const;
 type Single = (typeof SINGLES)[number];
 
@@ -592,6 +594,18 @@ async function rotate(
     if (rotated.prUrl !== undefined) ctx.stdout(`Pull request: ${rotated.prUrl}\n`);
     return;
   }
+  if (request.kind === "controller-token") {
+    const rotated = await rotateAutoscaleControllerToken(deps, plan, {
+      command: `opscrew rotate controller-token${flag}`,
+      phase: "provision",
+    });
+    ctx.stdout(
+      rotated.outcome.applied
+        ? `Rotated the on-demand cloud pool controller token for ${plan.app.name}.\n`
+        : `The on-demand cloud pool controller token for ${plan.app.name} is already up to date.\n`,
+    );
+    return;
+  }
   if (request.kind === "monitoring" || request.kind === "beszel") {
     if (undo) return forgetAddonRotation(ctx, deps, request.kind, flag);
   }
@@ -835,6 +849,7 @@ export function register(program: Command, ctx: CliContext): void {
         "  opscrew rotate recovery-key --key-out <path>   a new age key for the recovery copy",
         "  opscrew rotate hetzner                  after you set a new HCLOUD_TOKEN",
         "  opscrew rotate dns-updater              a server at home: after you set a new OPSCREW_DNS_UPDATER_TOKEN",
+        "  opscrew rotate controller-token         on-demand cloud pool: probe & replace the scoped pool token",
       ].join("\n"),
     )
     .action(async (names: string[], flags: RotateFlags) => {

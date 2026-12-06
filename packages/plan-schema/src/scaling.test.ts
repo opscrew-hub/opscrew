@@ -711,6 +711,7 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       app: plan.app.name,
       environment: "prod",
       billing: "kept",
+      poolMode: "kept",
       statelessCopies: ["web-2", "web-3"],
       minCopies: 1,
       maxCopies: 3,

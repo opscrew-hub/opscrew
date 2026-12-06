@@ -193,6 +193,12 @@ const DeclarationSchema = z.strictObject({
       message: "must be one of sizes",
     })
     .optional(),
+  controllerToken: z
+    .strictObject({
+      isolation: z.enum(["project"]),
+      envVar: z.string().regex(PREFIX, "must be an upper-case environment variable name"),
+    })
+    .optional(),
 });
 
 /** A path in the declaration as problems name it, for example `credentials.redaction[0]`. */
