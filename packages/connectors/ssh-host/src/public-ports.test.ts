@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./__fixtures__/fake-host";
 import { applyHostPlan } from "./apply";
-import { UFW_PUBLIC_PORT_COMMENT } from "./constants";
+import { UFW_NETWORK_COMMENT, UFW_PUBLIC_PORT_COMMENT } from "./constants";
 import { hostPlanHash } from "./hash";
 import { inspectHost } from "./inspect";
 import { planHost, planUndo } from "./plan";
+import { appRecord } from "./steps";
 import type { DesiredHost } from "./types";
 
 const DEPLOY_KEY =
@@ -131,5 +132,135 @@ describe("own-server ufw publicPorts (feature 067)", () => {
     for (const bad of [["0/tcp"], ["70000/udp"], ["25565/sctp"], ["25565/tcp", "25565/tcp"]]) {
       expect(() => planHost(facts, desired({ publicPorts: bad }), "opscrew provision")).toThrow();
     }
+  });
+
+  it("blocks before approval when publicPorts collide with SSH, shared apps, WireGuard, monitoring agents, or host listeners", async () => {
+    // 1. Custom SSH port on the server (even when ufw already allows it).
+    const sshFake = new FakeHost();
+    sshFake.ufwActive = true;
+    sshFake.sshdBase.port = [2222];
+    sshFake.listeners = [{ proto: "tcp", address: "0.0.0.0", port: 2222, process: "sshd" }];
+    sshFake.ufwRules.push({ rule: "allow 2222/tcp", comment: "opscrew-ssh" });
+    const sshPlan = planHost(
+      await inspectHost(sshFake),
+      desired({ sshPort: 2222, publicPorts: ["2222/tcp"] }),
+      "opscrew provision",
+    );
+    expect(sshPlan.steps.find((s) => s.id === "ufw")?.state).toBe("blocked");
+    expect(sshPlan.findings).toContainEqual(
+      expect.objectContaining({
+        code: "public-port-conflict",
+        message: expect.stringContaining("2222/tcp"),
+      }),
+    );
+
+    // 2. Another OpsCrew app's public port on a shared server (recorded in /etc/opscrew/apps).
+    const sharedFake = new FakeHost();
+    sharedFake.files.set(
+      "/etc/opscrew/apps/other.json",
+      JSON.stringify(
+        appRecord({
+          app: "other",
+          projectId: "proj-other",
+          access: "public",
+          hostnames: ["other.example.com"],
+          services: [],
+          memoryMb: 512,
+          deployKey: DEPLOY_KEY,
+          publicPorts: ["25565/tcp"],
+        }),
+      ),
+    );
+    sharedFake.files.set(
+      "/etc/opscrew/host.json",
+      JSON.stringify({ schemaVersion: 1, apps: ["other"], opscrewVersion: "0.1.0", changes: [] }),
+    );
+    const sharedPlan = planHost(
+      await inspectHost(sharedFake),
+      desired({ publicPorts: ["25565/tcp"] }),
+      "opscrew provision",
+    );
+    expect(sharedPlan.steps.find((s) => s.id === "ufw")?.state).toBe("blocked");
+    expect(sharedPlan.findings).toContainEqual(
+      expect.objectContaining({
+        code: "public-port-conflict",
+        message: expect.stringContaining('"other"'),
+      }),
+    );
+
+    // 3. Another OpsCrew WireGuard network's UDP port (wg-opscrew<k>).
+    const wgFake = new FakeHost();
+    wgFake.ufwActive = true;
+    wgFake.ufwRules.push({ rule: "allow 51821/udp", comment: UFW_NETWORK_COMMENT });
+    const wgPlan = planHost(
+      await inspectHost(wgFake),
+      desired({ publicPorts: ["51821/udp"] }),
+      "opscrew provision",
+    );
+    expect(wgPlan.steps.find((s) => s.id === "ufw")?.state).toBe("blocked");
+    expect(wgPlan.findings).toContainEqual(
+      expect.objectContaining({
+        code: "public-port-conflict",
+        message: expect.stringContaining("WireGuard"),
+      }),
+    );
+
+    // 4. Installed monitoring agents (Beszel agent 45876/tcp, Grafana Alloy 12345/tcp).
+    const monFake = new FakeHost();
+    monFake.madeDirs.add("/srv/opscrew/addons/beszel");
+    monFake.files.set("/srv/opscrew/addons/beszel/compose.yaml", "services: {}\n");
+    monFake.madeDirs.add("/srv/opscrew/addons/alloy");
+    monFake.files.set("/srv/opscrew/addons/alloy/compose.yaml", "services: {}\n");
+    const monPlan = planHost(
+      await inspectHost(monFake),
+      desired({ publicPorts: ["45876/tcp", "12345/tcp"] }),
+      "opscrew provision",
+    );
+    expect(monPlan.steps.find((s) => s.id === "ufw")?.state).toBe("blocked");
+    expect(monPlan.findings.map((f) => f.message)).toEqual(
+      expect.arrayContaining([expect.stringContaining("Beszel"), expect.stringContaining("Alloy")]),
+    );
+
+    // 5. Re-provisioning this same app while its own container holds 25565/tcp does NOT conflict.
+    const ownFake = new FakeHost();
+    ownFake.dockerRunning = true;
+    ownFake.packages.set("docker-ce", "5:28.5.1-1~ubuntu.24.04~noble");
+    ownFake.files.set(
+      "/etc/opscrew/apps/mc.json",
+      JSON.stringify(
+        appRecord({
+          app: "mc",
+          projectId: "proj-mc",
+          access: "public",
+          hostnames: ["mc.example.com"],
+          services: [],
+          memoryMb: 2048,
+          deployKey: DEPLOY_KEY,
+          publicPorts: ["25565/tcp"],
+        }),
+      ),
+    );
+    ownFake.files.set(
+      "/etc/opscrew/host.json",
+      JSON.stringify({ schemaVersion: 1, apps: ["mc"], opscrewVersion: "0.1.0", changes: [] }),
+    );
+    ownFake.containers.push({
+      name: "mc-app-1",
+      project: "mc",
+      ports: "0.0.0.0:25565->25565/tcp, [::]:25565->25565/tcp",
+    });
+    ownFake.listeners.push({
+      proto: "tcp",
+      address: "0.0.0.0",
+      port: 25565,
+      process: "docker-proxy",
+    });
+    const ownPlan = planHost(
+      await inspectHost(ownFake),
+      desired({ publicPorts: ["25565/tcp"] }),
+      "opscrew provision",
+    );
+    expect(ownPlan.findings).toEqual([]);
+    expect(ownPlan.steps.find((s) => s.id === "ufw")?.state).toBe("change");
   });
 });

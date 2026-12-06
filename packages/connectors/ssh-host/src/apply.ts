@@ -767,6 +767,7 @@ const ClaimSchema = z
     access: AccessModeSchema,
     hostnames: spaceList,
     homeIpv4: z.boolean().optional(),
+    publicPorts: spaceList.optional(),
   })
   .transform(({ homeIpv4, ...claim }) => ({
     ...claim,

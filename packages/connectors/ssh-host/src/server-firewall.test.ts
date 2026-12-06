@@ -444,4 +444,50 @@ esac`,
       ).toThrow();
     }
   });
+
+  it("blocks server-firewall before approval when publicPorts collide with host SSH, WireGuard, monitoring agents, or other listeners", async () => {
+    const fake = dockerFake();
+    fake.dockerRunning = true;
+    fake.sshdBase.port = [2222];
+    fake.listeners.push(
+      { proto: "tcp", address: "0.0.0.0", port: 2222, process: "sshd" },
+      { proto: "udp", address: "0.0.0.0", port: 51821, process: "" },
+    );
+    fake.containers.push({
+      name: "opscrew-beszel-agent-1",
+      project: "opscrew-beszel",
+      ports: "",
+    });
+    const rootImage = `caddy@sha256:${"a".repeat(64)}`;
+    const facts = await inspectHost(fake, { rootImage });
+
+    const plan = planServerFirewall(
+      facts,
+      {
+        app: "mc",
+        serverFirewall: {
+          ssh: WORLD,
+          web: WORLD,
+          wireguardPort: 51820,
+          publicPorts: ["2222/tcp", "51820/udp", "51821/udp", "45876/tcp"],
+        },
+      },
+      COMMAND,
+    );
+    expect(plan.steps[0]?.state).toBe("blocked");
+    expect(plan.findings.map((f) => f.code)).toEqual([
+      "public-port-conflict",
+      "public-port-conflict",
+      "public-port-conflict",
+      "public-port-conflict",
+    ]);
+    expect(plan.findings.map((f) => f.message)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("2222/tcp"),
+        expect.stringContaining("51820/udp"),
+        expect.stringContaining("51821/udp"),
+        expect.stringContaining("Beszel"),
+      ]),
+    );
+  });
 });

@@ -128,6 +128,7 @@ import {
   isLoopback,
   majorOf,
   networkHolds,
+  publishesHostPort,
   publishesPort,
   ufwRuleCovers,
   WEB_FILTER_PORTS,
@@ -1114,6 +1115,128 @@ function realSshPorts(facts: HostFacts, desired: DesiredHost): number[] {
   return [...ports].sort((a, b) => a - b);
 }
 
+/** TCP SSH ports the server listens on, from inspected facts (used when no DesiredHost exists). */
+function serverSshPorts(facts: HostFacts): number[] {
+  const ports = new Set(facts.sshd?.ports ?? []);
+  for (const listener of facts.listeners) {
+    if (listener.proto === "tcp" && listener.process === "sshd") ports.add(listener.port);
+  }
+  if (ports.size === 0) ports.add(22);
+  return [...ports].sort((a, b) => a - b);
+}
+
+/** Well-known TCP ports used by OpsCrew's monitoring add-ons on a server. */
+const BESZEL_AGENT_PORT = 45876;
+const BESZEL_HUB_PORT = 8090;
+const ALLOY_HTTP_PORT = 12345;
+
+/**
+ * Checks declared extra public ports (`app.publicPorts`, feature 067) against facts only the
+ * server can show: its actual SSH port(s), other OpsCrew apps' public ports on a shared server,
+ * WireGuard UDP ports of OpsCrew private networks (`wg-opscrew<k>`), installed monitoring /
+ * add-on ports (Beszel, Alloy, Portainer, tunnel), other containers' published host ports, and
+ * listeners already bound on the server.
+ */
+function publicPortHostFindings(
+  facts: HostFacts,
+  wantedPublicPorts: readonly string[],
+  ctx: {
+    app: string;
+    sshPorts: readonly number[];
+    wireguardPort?: number | undefined;
+    checkOtherApps?: boolean | undefined;
+  },
+  findings: HostFindings,
+): HostFinding[] {
+  if (wantedPublicPorts.length === 0) return [];
+  const out: HostFinding[] = [];
+  const wgPorts = new Set<number>();
+  if (ctx.wireguardPort !== undefined) wgPorts.add(ctx.wireguardPort);
+  for (const rule of facts.firewall.ufwRules) {
+    if (rule.comment !== UFW_NETWORK_COMMENT) continue;
+    const match = /^allow (\d{1,5})\/udp$/.exec(rule.rule);
+    if (match) wgPorts.add(Number(match[1]));
+  }
+  const addonPorts = new Map<string, string>();
+  if (facts.addons.beszel.installed || facts.addons.beszel.running) {
+    addonPorts.set(`${BESZEL_AGENT_PORT}/tcp`, "Beszel's monitoring agent");
+    addonPorts.set(`${BESZEL_HUB_PORT}/tcp`, "Beszel's monitoring hub");
+  }
+  if (facts.addons.alloy.installed || facts.addons.alloy.running) {
+    addonPorts.set(`${ALLOY_HTTP_PORT}/tcp`, "Grafana Alloy's monitoring agent");
+  }
+  if (facts.portainer.installed || facts.portainer.running) {
+    addonPorts.set(`${PORTAINER_PORT}/tcp`, "Portainer");
+  }
+  if (facts.tunnels.some((tunnel) => tunnel.installed || tunnel.running)) {
+    addonPorts.set(`${TUNNEL_APP_PORT}/tcp`, "OpsCrew's Cloudflare Tunnel connector");
+  }
+  const otherApps = ctx.checkOtherApps === true ? otherActiveApps(facts.apps, ctx.app) : [];
+  for (const spec of wantedPublicPorts) {
+    const [portText, proto] = spec.split("/") as [string, "tcp" | "udp"];
+    const port = Number(portText);
+    if (proto === "tcp" && ctx.sshPorts.includes(port)) {
+      out.push(findings.publicPortConflict(spec, "SSH listens on this port on this server"));
+      continue;
+    }
+    if (proto === "udp" && wgPorts.has(port)) {
+      out.push(
+        findings.publicPortConflict(
+          spec,
+          "an OpsCrew WireGuard private network on this server uses this UDP port",
+        ),
+      );
+      continue;
+    }
+    const addon = addonPorts.get(spec);
+    if (addon !== undefined) {
+      out.push(findings.publicPortConflict(spec, `${addon} uses this port on this server`));
+      continue;
+    }
+    const otherApp = otherApps.find((record) => record.publicPorts?.includes(spec));
+    if (otherApp !== undefined) {
+      out.push(findings.publicPortTaken(otherApp.app, [spec]));
+      continue;
+    }
+    const otherContainer = facts.containers.find(
+      (container) =>
+        container.project !== ctx.app && publishesHostPort(container.ports, port, proto),
+    );
+    if (otherContainer !== undefined) {
+      out.push(
+        findings.publicPortConflict(
+          spec,
+          `the container ${otherContainer.name} already publishes this port`,
+        ),
+      );
+      continue;
+    }
+    const ownPublishes = facts.containers.some(
+      (container) =>
+        container.project === ctx.app && publishesHostPort(container.ports, port, proto),
+    );
+    const listener = facts.listeners.find(
+      (item) =>
+        item.proto === proto &&
+        item.port === port &&
+        !(item.process === "docker-proxy" && ownPublishes),
+    );
+    if (listener !== undefined) {
+      const who =
+        listener.process === "docker-proxy"
+          ? "a Docker container"
+          : listener.process || "another program";
+      out.push(
+        findings.publicPortConflict(
+          spec,
+          `${who} is already listening on this port on this server`,
+        ),
+      );
+    }
+  }
+  return out;
+}
+
 function ufwStep({ facts, desired, others, found, findings }: SetupContext): HostStep {
   const sshPorts = realSshPorts(facts, desired);
   // `web` keeps OpsCrew's web rules; `opens` adds them (never on a server with no web).
@@ -1189,6 +1312,25 @@ function ufwStep({ facts, desired, others, found, findings }: SetupContext): Hos
   if (facts.firewall.foreign.length > 0) {
     found.push(findings.otherFirewall(facts.firewall.foreign));
     return step("ufw", TITLES.ufw, "blocked", params, "Another firewall manages this server.");
+  }
+  const publicPortConflicts = publicPortHostFindings(
+    facts,
+    wantedPublicPorts,
+    { app: desired.app, sshPorts },
+    findings,
+  );
+  const sharedPublicPortConflict = others.some((other) =>
+    (other.publicPorts ?? []).some((port) => wantedPublicSet.has(port)),
+  );
+  if (publicPortConflicts.length > 0 || sharedPublicPortConflict) {
+    found.push(...publicPortConflicts);
+    return step(
+      "ufw",
+      TITLES.ufw,
+      "blocked",
+      params,
+      "One or more declared public ports conflict with ports already used on this server.",
+    );
   }
   // The apps on a server share one access mode (see conflicts): web rules no app needs go.
   const staleWeb = web
@@ -1523,6 +1665,7 @@ function appRecordStep(
     deployKey: desired.deploy.publicKey,
     home: desired.home,
     second,
+    publicPorts: desired.publicPorts,
   });
   // A Compose project named like the app may only exist when it is this project's (for example
   // data kept by a teardown); the apply checks again.
@@ -1540,6 +1683,7 @@ function appRecordStep(
     ...(second?.previousDeployKey === undefined
       ? {}
       : { previousDeployKey: second.previousDeployKey }),
+    ...(record.publicPorts === undefined ? {} : { publicPorts: record.publicPorts.join(" ") }),
   };
   const title = `Record the OpsCrew app "${desired.app}" on this server`;
   if (conflict !== undefined) return step("app-record", title, "blocked", params, conflict);
@@ -3746,12 +3890,25 @@ export function planServerFirewall(
   },
   command: string,
 ): HostPlan {
-  const { found } = networkPlanStart(facts, input.app, command);
+  const { f, findings, found } = networkPlanStart(facts, input.app, command);
   const p = parseInput(
     ServerFirewallParamsSchema,
     input.serverFirewall,
     "The server firewall networks are not valid",
     "This is a problem in OpsCrew; please report it.",
+  );
+  found.push(
+    ...publicPortHostFindings(
+      f,
+      p.publicPorts ?? [],
+      {
+        app: input.app,
+        sshPorts: serverSshPorts(f),
+        wireguardPort: p.wireguardPort,
+        checkOtherApps: true,
+      },
+      findings,
+    ),
   );
   const inPlace = input.current !== undefined && sameServerFirewallNetworks(input.current, p);
   const some = (list: readonly string[]) =>

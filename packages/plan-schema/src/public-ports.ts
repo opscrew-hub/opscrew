@@ -97,7 +97,10 @@ export function publicPortsOf(plan: {
   return plan.app.publicPorts ?? [];
 }
 
-/** True when the plan declares any standard mail port (25, 110, 143, 465, 587, 993, 995, 4190). */
+/**
+ * True when the plan declares any standard TCP mail port (25, 110, 143, 465, 587, 993, 995, 4190).
+ * Counts TCP only, matching SMTP/POP3/IMAP/ManageSieve.
+ */
 export function hasMailPublicPorts(plan: {
   readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
 }): boolean {
@@ -211,7 +214,8 @@ export function checkPublicPorts(plan: PublicPortsPlanFields, ctx: z.RefinementC
     );
   }
 
-  // FR-6702: WireGuard UDP port collision on the app server.
+  // FR-6702: WireGuard UDP port collision on the app server (only the `app` member is checked
+  // because public ports run solely on the app's server).
   const wgPort = plan.network?.members?.find((member) => member.name === APP_SERVER)?.port;
   // FR-6702: self-hosted Gitea SSH TCP port collision when enabled.
   const giteaSshPort =

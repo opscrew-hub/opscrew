@@ -154,6 +154,7 @@ import {
   SERVER_FIREWALL_RULES,
   SERVER_FIREWALL_SERVICE,
   ServerFirewallFieldsSchema,
+  ServerFirewallPublicPortSchema,
   serverFirewallListing,
   serverFirewallNetworksJson,
   serverFirewallRulesFile,
@@ -2569,7 +2570,9 @@ export function appRecord(input: {
   deployKey: string;
   home?: HomeMode | undefined;
   second?: SecondAppRecord | undefined;
+  publicPorts?: readonly string[] | undefined;
 }): AppRecord {
+  const publicPorts = [...new Set(input.publicPorts ?? [])].sort();
   return {
     schemaVersion: 1,
     app: input.app,
@@ -2584,6 +2587,7 @@ export function appRecord(input: {
     deployKey: input.deployKey,
     ...(input.home === undefined ? {} : { home: { ipv4: input.home.ipv4 } }),
     ...secondAppFields(input.second),
+    ...(publicPorts.length > 0 ? { publicPorts } : {}),
   };
 }
 
@@ -2647,6 +2651,8 @@ const AppRecordParams = z
     ownProject: z.boolean(),
     /** A home app's `home.ipv4`; absent for an app that is not at home. */
     homeIpv4: z.boolean().optional(),
+    /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
+    publicPorts: words(ServerFirewallPublicPortSchema).optional(),
   })
   .and(SecondAppParams);
 
