@@ -1276,6 +1276,10 @@
       "description": "Set by design, not declared.",
       "not": {}
     },
+    "headscale": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
     "gameServer": {
       "description": "Set by design, not declared.",
       "not": {}

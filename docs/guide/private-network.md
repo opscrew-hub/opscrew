@@ -207,16 +207,44 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
     reload) inside the hash-approved host plan when `headscale` is present on the server (or with
     `--apply-policy`). Writing the first policy to an empty Headscale tailnet explicitly warns that
     it switches the whole tailnet from allow-all to only the approved rules.
-- **Self-hosted Headscale (`v0.29.8`, BSD-3-Clause):** until OpsCrew adds automatic Headscale
-  deployment behind Caddy in a follow-up update, run `npx opscrew vpn mesh headscale
-  --control-url https://headscale.example.com --headscale-config --plan-only` to print the
-  hardened `config.yaml` and `compose.yaml` (`ghcr.io/juanfont/headscale:v0.29.8`, behind your
-  HTTPS reverse proxy). Mint a reusable server key with `headscale preauthkeys create --user <user>
-  --reusable --expiration 1h --tags tag:opscrew-<app>`, and connect desktop/mobile clients with the
-  official Tailscale apps using your custom login server
-  (`--login-server=https://headscale.example.com` or **Use an alternate server** on Android/iOS).
-  When upgrading Headscale later, upgrade one minor version at a time (for example `0.28` ->
-  `0.29`) and back up its database first.
+- **Self-hosted Headscale coordinator add-on (`v0.29.8`, BSD-3-Clause):** OpsCrew can deploy and
+  manage a hardened Headscale coordinator right on your server behind OpsCrew's HTTPS reverse proxy
+  (`opscrew-edge`: Caddy, nginx, or OpenLiteSpeed), pinned by image digest with SQLite WAL storage,
+  loopback-only gRPC and metrics, zero public container ports, and tracked version in
+  `opscrew/plan.yaml`:
+
+  ```bash
+  # Deploy self-hosted Headscale behind your server's HTTPS edge proxy (hash-approved host plan)
+  npx opscrew addon enable headscale --hostname hs.example.com
+
+  # Create a user and mint a reusable, non-ephemeral tagged pre-auth key on the server
+  docker compose -p opscrew-headscale exec headscale headscale users create ops
+  docker compose -p opscrew-headscale exec headscale headscale preauthkeys create \
+    --user ops --reusable --expiration 1h --tags tag:opscrew-<app>
+
+  # Join servers and apply merged least-privilege ACLs directly against the coordinator
+  export OPSCREW_MESH_AUTHKEY="hskey-auth-..."
+  npx opscrew vpn mesh headscale --control-url https://hs.example.com --apply-policy
+  ```
+
+  - **Cloudflare DNS note:** if your domain uses Cloudflare proxy (`dns.proxied: true`), create the
+    Headscale hostname record (`hs.example.com`) as **DNS only** (grey cloud) so your server's edge
+    proxy terminates TLS directly for Tailscale's `/ts2021` Noise upgrade.
+  - **Sequential minor-version upgrades:** Headscale does not support skipping minor versions
+    (for example `0.28` -> `0.30`). OpsCrew tracks the pinned version in `plan.yaml` and on the
+    server, refuses skipped minors or downgrades both at plan time and on the host, automatically
+    stops Headscale to take a `0600` pre-upgrade SQLite backup before starting the new release, and
+    verifies `headscale health`. Upgrade one minor release at a time with
+    `npx opscrew addon enable headscale --headscale-version <next-version>`.
+  - **Connecting desktop and mobile clients:** use the official Tailscale apps with your custom
+    login server (`tailscale up --login-server=https://hs.example.com`, or **Use an alternate
+    server** / **Alternate Coordination Server** on Android and iOS).
+  - **Removing the coordinator:** run `npx opscrew addon disable headscale` (keeps the SQLite
+    database and Noise key volume by default; add `--delete-data` to permanently delete them with
+    typed hostname confirmation). OpsCrew refuses disabling the coordinator while `network.mesh`
+    still points to it — run `npx opscrew vpn mesh headscale --remove` first.
+  - To print standalone templates without deploying the add-on, run `npx opscrew vpn mesh headscale
+    --control-url https://headscale.example.com --headscale-config --plan-only`.
 - **Auth key hygiene:** OpsCrew never accepts an auth key or OAuth secret as a CLI flag and never
   writes them to `opscrew/plan.yaml`, cloud-init, Terraform state, host plans, or logs. The auth
   key is read from `OPSCREW_MESH_AUTHKEY`, `TS_AUTHKEY`, or a hidden prompt only after you approve

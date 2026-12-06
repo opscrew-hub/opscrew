@@ -57,6 +57,7 @@ export const HOST_STEP_IDS = [
   "beszel",
   "alloy",
   "gitea",
+  "headscale",
   "game-agent",
   "copy-control",
   "crash-loop",

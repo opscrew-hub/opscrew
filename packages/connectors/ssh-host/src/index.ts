@@ -327,6 +327,19 @@ export {
 export { type GrantParams, GrantParamsSchema, MONITOR_LOGIN } from "./grant";
 export { hostPlanHash } from "./hash";
 export {
+  HEADSCALE_HOST_PROJECT,
+  HEADSCALE_HOST_VOLUME,
+  HEADSCALE_PROXY_PARAM_PREFIX,
+  HEADSCALE_UPGRADE_GUARD_SH,
+  type HeadscaleDisablePlanInput,
+  type HeadscaleEdgeProxy,
+  type HeadscaleEnablePlanInput,
+  headscaleHostDir,
+  headscaleStepScripts,
+  type PlanHeadscaleOptions,
+  planHeadscale,
+} from "./headscale";
+export {
   agreedIpv4,
   detectHomeNetwork,
   type HomeNetwork,

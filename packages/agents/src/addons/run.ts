@@ -23,6 +23,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { type GiteaServices, giteaDisable, giteaEnable } from "../gitea";
+import { type HeadscaleServices, headscaleDisable, headscaleEnable } from "../headscale";
 import { monitoringDisable } from "../monitoring/disable";
 import {
   enableFlags,
@@ -95,6 +96,8 @@ export interface AddonServices extends TunnelledChangeServices {
   monitoring?: MonitoringServices;
   /** Self-hosted Gitea remote shell collaborator (tests). */
   gitea?: GiteaServices;
+  /** Self-hosted Headscale remote shell collaborator (tests). */
+  headscale?: HeadscaleServices;
 }
 
 /** Options every add-on command takes (`--plan-only`, `--approve`, `--host-key`, `--engine`). */
@@ -138,6 +141,12 @@ export interface AddonEnableOptions extends AddonRunOptions, BeszelRequest {
   sshEnabled?: boolean;
   /** Self-hosted Gitea: external Git SSH port when enabled (default 2222). */
   sshPort?: number;
+  /** Self-hosted Headscale: target pinned version (e.g. `0.29.8`; sequential minor upgrades enforced). */
+  headscaleVersion?: string;
+  /** Self-hosted Headscale: MagicDNS base domain inside the tailnet (default `mesh.internal`). */
+  baseDomain?: string;
+  /** Self-hosted Headscale: admin users placed in `group:opscrew-admins` (default `["admin@"]`). */
+  adminUsers?: readonly string[];
 }
 
 /** `opscrew addon disable`. */
@@ -882,11 +891,42 @@ function grafanaCheck(plan: DeployPlan, reading: ServerReading): string[] {
 export async function addonEnable(
   deps: PhaseDeps,
   plan: DeployPlan,
-  kind: AddonKind | "monitoring" | "gitea",
+  kind: AddonKind | "monitoring" | "gitea" | "headscale",
   options: AddonEnableOptions = {},
 ): Promise<AddonResult> {
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const command = `opscrew addon enable ${kind}${flag}`;
+  if (kind === "headscale") {
+    const res = await headscaleEnable(deps, plan, {
+      ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
+      ...(options.headscaleVersion === undefined ? {} : { version: options.headscaleVersion }),
+      ...(options.baseDomain === undefined ? {} : { baseDomain: options.baseDomain }),
+      ...(options.adminUsers === undefined ? {} : { adminUsers: options.adminUsers }),
+      ...(options.planOnly === undefined ? {} : { planOnly: options.planOnly }),
+      ...(options.skipOtherAppsCheck === undefined
+        ? {}
+        : { skipOtherAppsCheck: options.skipOtherAppsCheck }),
+      ...(options.services?.headscale === undefined && options.services?.otherApps === undefined
+        ? {}
+        : {
+            services: {
+              ...options.services?.headscale,
+              ...(options.services?.otherApps === undefined
+                ? {}
+                : { otherApps: options.services.otherApps }),
+            },
+          }),
+    });
+    const status = await addonStatusOf(deps, plan);
+    return {
+      applied: false,
+      hostPlanHashes: [res.hostPlanHash],
+      hostApplied: res.hostApplied,
+      files: res.files,
+      status: { ...status, headscale: res.status },
+      approveCommand: res.approveCommand,
+    };
+  }
   if (kind === "gitea") {
     const res = await giteaEnable(deps, plan, {
       ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
@@ -1005,10 +1045,35 @@ export async function addonEnable(
 export async function addonDisable(
   deps: PhaseDeps,
   plan: DeployPlan,
-  kind: AddonKind | "monitoring" | "gitea",
+  kind: AddonKind | "monitoring" | "gitea" | "headscale",
   options: AddonDisableOptions = {},
 ): Promise<AddonResult> {
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  if (kind === "headscale") {
+    const res = await headscaleDisable(deps, plan, {
+      ...(options.keepData === undefined ? {} : { keepData: options.keepData }),
+      ...(options.planOnly === undefined ? {} : { planOnly: options.planOnly }),
+      ...(options.services?.headscale === undefined && options.services?.otherApps === undefined
+        ? {}
+        : {
+            services: {
+              ...options.services?.headscale,
+              ...(options.services?.otherApps === undefined
+                ? {}
+                : { otherApps: options.services.otherApps }),
+            },
+          }),
+    });
+    const status = await addonStatusOf(deps, plan);
+    return {
+      applied: false,
+      hostPlanHashes: [res.hostPlanHash],
+      hostApplied: res.hostApplied,
+      files: res.files,
+      status: { ...status, headscale: res.status },
+      approveCommand: res.approveCommand,
+    };
+  }
   if (kind === "gitea") {
     const res = await giteaDisable(deps, plan, {
       ...(options.keepData === undefined ? {} : { keepData: options.keepData }),

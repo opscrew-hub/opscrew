@@ -20,7 +20,12 @@ import {
   TAILSCALE_INTERFACE,
 } from "@opscrew/core";
 import { z } from "zod";
-import { UFW_NETWORK_SSH_COMMENT } from "./constants";
+import {
+  ADDONS_DIR,
+  CLOUD_ADDONS_DIR,
+  HEADSCALE_HOST_PROJECT,
+  UFW_NETWORK_SSH_COMMENT,
+} from "./constants";
 import { APT_FUNCTIONS, buildScript } from "./shell";
 import type { HostStep, SecretName } from "./types";
 import { spaceList } from "./types";
@@ -247,31 +252,60 @@ export function tailscaleMeshStepScripts(step: HostStep): {
     HEADSCALE_POLICY_PATH: policyPath,
   };
 
+  const headscaleAddonHelper = `headscale_addon_dir() {
+  for _d in '${ADDONS_DIR}/headscale' '${CLOUD_ADDONS_DIR}/headscale'; do
+    if [ -d "$_d/config" ] && [ -f "$_d/compose.yaml" ]; then
+      printf '%s' "$_d"
+      return 0
+    fi
+  done
+  return 1
+}`;
+
   const policyCheckSnippet = `  if [ -n "$HEADSCALE_POLICY_SHA256" ]; then
-    command -v headscale >/dev/null 2>&1 || return 1
     live_text=''
-    if [ -f "$HEADSCALE_POLICY_PATH" ]; then
-      live_text=$(cat "$HEADSCALE_POLICY_PATH" 2>/dev/null) || return 1
+    if command -v headscale >/dev/null 2>&1; then
+      if [ -f "$HEADSCALE_POLICY_PATH" ]; then
+        live_text=$(cat "$HEADSCALE_POLICY_PATH" 2>/dev/null) || return 1
+      else
+        live_text=$(headscale policy get 2>/dev/null) || return 1
+      fi
+    elif _hs_dir=$(headscale_addon_dir) && docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$_hs_dir/compose.yaml" ps --status running --services 2>/dev/null | grep -Fxq headscale; then
+      [ -f "$_hs_dir/config/policy.hujson" ] || return 1
+      live_text=$(cat "$_hs_dir/config/policy.hujson" 2>/dev/null) || return 1
     else
-      live_text=$(headscale policy get 2>/dev/null) || return 1
+      return 1
     fi
     live_sum=$(printf '%s' "$live_text" | sha256sum | cut -d ' ' -f 1)
     [ "$live_sum" = "$HEADSCALE_POLICY_SHA256" ] || return 1
   fi`;
 
   const policyApplySnippet = `if [ -n "$HEADSCALE_POLICY_B64" ]; then
-  command -v headscale >/dev/null 2>&1 || fail 'headscale CLI is not installed on this server, so OpsCrew cannot apply the Headscale ACL policy here.'
-  printf '%s' "$HEADSCALE_POLICY_B64" | base64 -d > "$POLICY_TMP"
-  chmod 0644 "$POLICY_TMP"
-  headscale policy check --file "$POLICY_TMP" >/dev/null || fail 'Headscale rejected the merged ACL policy (headscale policy check failed); nothing was changed.'
-  if headscale policy set --file "$POLICY_TMP" >/dev/null 2>&1; then
-    :
+  if command -v headscale >/dev/null 2>&1; then
+    printf '%s' "$HEADSCALE_POLICY_B64" | base64 -d > "$POLICY_TMP"
+    chmod 0644 "$POLICY_TMP"
+    headscale policy check --file "$POLICY_TMP" >/dev/null || fail 'Headscale rejected the merged ACL policy (headscale policy check failed); nothing was changed.'
+    if headscale policy set --file "$POLICY_TMP" >/dev/null 2>&1; then
+      :
+    else
+      install -d -m 0755 "$(dirname "$HEADSCALE_POLICY_PATH")"
+      install -m 0644 "$POLICY_TMP" "$HEADSCALE_POLICY_PATH"
+      systemctl reload headscale >/dev/null 2>&1 || pkill -HUP -x headscale >/dev/null 2>&1 || true
+    fi
+    rm -f "$POLICY_TMP"
+  elif _hs_dir=$(headscale_addon_dir) && docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$_hs_dir/compose.yaml" ps --status running --services 2>/dev/null | grep -Fxq headscale; then
+    _hs_cand="$_hs_dir/config/.policy.candidate.hujson"
+    printf '%s' "$HEADSCALE_POLICY_B64" | base64 -d > "$_hs_cand"
+    chmod 0644 "$_hs_cand"
+    if ! docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$_hs_dir/compose.yaml" exec -T headscale headscale policy check --file /etc/headscale/.policy.candidate.hujson >/dev/null 2>&1; then
+      rm -f "$_hs_cand"
+      fail 'Headscale rejected the merged ACL policy (headscale policy check failed); nothing was changed.'
+    fi
+    mv -f "$_hs_cand" "$_hs_dir/config/policy.hujson"
+    docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$_hs_dir/compose.yaml" kill -s HUP headscale >/dev/null 2>&1 || true
   else
-    install -d -m 0755 "$(dirname "$HEADSCALE_POLICY_PATH")"
-    install -m 0644 "$POLICY_TMP" "$HEADSCALE_POLICY_PATH"
-    systemctl reload headscale >/dev/null 2>&1 || pkill -HUP -x headscale >/dev/null 2>&1 || true
+    fail 'headscale CLI (or OpsCrew self-hosted headscale add-on) is not running on this server, so OpsCrew cannot apply the Headscale ACL policy here.'
   fi
-  rm -f "$POLICY_TMP"
 fi`;
 
   if (p.remove === true) {
@@ -290,6 +324,7 @@ ${policyCheckSnippet}`;
         "tailscale-mesh.remove.check",
         scriptParams,
         `${APT_FUNCTIONS}
+${headscaleAddonHelper}
 verify_state() {
 ${verifyBody}
 }
@@ -301,6 +336,7 @@ if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=chang
         scriptParams,
         `trap '' HUP PIPE
 ${APT_FUNCTIONS}
+${headscaleAddonHelper}
 POLICY_TMP=/run/opscrew-headscale-policy.hujson
 cleanup_temp() { rm -f "$POLICY_TMP"; }
 trap cleanup_temp EXIT INT TERM
@@ -321,6 +357,7 @@ fi`,
         "tailscale-mesh.remove.verify",
         scriptParams,
         `${APT_FUNCTIONS}
+${headscaleAddonHelper}
 verify_state() {
 ${verifyBody}
 }
@@ -346,6 +383,7 @@ ${policyCheckSnippet}`;
   const applyBody = `trap '' HUP PIPE
 ${APT_FUNCTIONS}
 ${SELF_MESH_CHECK_HELPER}
+${headscaleAddonHelper}
 umask 077
 IFS= read -r AUTH_KEY || true
 KEY_FILE=/run/opscrew-tailscale.key
@@ -405,6 +443,7 @@ fi`;
       scriptParams,
       `${APT_FUNCTIONS}
 ${SELF_MESH_CHECK_HELPER}
+${headscaleAddonHelper}
 verify_state() {
 ${verifyBody}
 }
@@ -418,6 +457,7 @@ if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=chang
       scriptParams,
       `${APT_FUNCTIONS}
 ${SELF_MESH_CHECK_HELPER}
+${headscaleAddonHelper}
 verify_state() {
 ${verifyBody}
 }
@@ -554,7 +594,14 @@ export async function readHeadscalePolicy(
 fi
 if [ -f "$POLICY_PATH" ] && [ ! -L "$POLICY_PATH" ]; then
   cat "$POLICY_PATH"
-fi`,
+  exit 0
+fi
+for _addon_policy in '${ADDONS_DIR}/headscale/config/policy.hujson' '${CLOUD_ADDONS_DIR}/headscale/config/policy.hujson'; do
+  if [ -f "$_addon_policy" ] && [ ! -L "$_addon_policy" ]; then
+    cat "$_addon_policy"
+    exit 0
+  fi
+done`,
     { tolerant: true },
   );
   const result = await remote.run(script, { timeoutMs: 30_000 });
@@ -571,7 +618,7 @@ fi`,
  * key or private key.
  */
 export const TAILSCALE_INSPECT_SNIPPET = `if command -v tailscale >/dev/null 2>&1; then echo installed=yes; else echo installed=no; fi
-if command -v headscale >/dev/null 2>&1; then echo headscale=yes; else echo headscale=no; fi
+if command -v headscale >/dev/null 2>&1 || docker compose -p ${HEADSCALE_HOST_PROJECT} ps --status running --services 2>/dev/null | grep -Fxq headscale; then echo headscale=yes; else echo headscale=no; fi
 if systemctl is-active --quiet tailscaled 2>/dev/null; then echo running=yes; else echo running=no; fi
 if [ -f ${TAILSCALE_DOCKER_DROP_IN} ]; then echo dropin=yes; else echo dropin=no; fi
 if command -v tailscale >/dev/null 2>&1; then

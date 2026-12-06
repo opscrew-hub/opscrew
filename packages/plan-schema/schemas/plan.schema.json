@@ -4130,6 +4130,47 @@
       "required": ["version", "hostname", "adminEmail"],
       "additionalProperties": false
     },
+    "headscale": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "hostname": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$"
+        },
+        "baseDomain": {
+          "default": "mesh.internal",
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$"
+        },
+        "adminUsers": {
+          "default": ["admin@"],
+          "minItems": 1,
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._-]+@[A-Za-z0-9.-]*$"
+          }
+        },
+        "memoryMb": {
+          "default": 256,
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 4096
+        }
+      },
+      "required": ["version", "hostname"],
+      "additionalProperties": false
+    },
     "gameServer": {
       "type": "object",
       "properties": {

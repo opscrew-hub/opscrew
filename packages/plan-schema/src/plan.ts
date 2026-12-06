@@ -54,6 +54,7 @@ import { AbsolutePathSchema } from "./facts";
 import { GameServerSchema, gameServerAgentOf } from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
+import { HeadscaleSchema, headscaleOf } from "./headscale";
 import { checkHealthCheck, HealthCheckSchema } from "./health-check";
 import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
@@ -1189,6 +1190,62 @@ function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       issue(["hostname"], `must be inside ${dns.zone}, the app's Cloudflare zone`);
     } else if (dns.proxied) {
       const deep = cloudflareEdgeCoverage(gitea.hostname, dns.zone);
+      if (deep !== undefined) {
+        issue(
+          ["hostname"],
+          `must be one level below ${dns.zone}: ${deep.reason}; use a name such as ${deep.suggestion}`,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Self-hosted Headscale coordinator's cross-field rules (feature 056 PR 2 / T5609): only on a
+ * server OpsCrew deploys to (not serverless, hosting, Portainer, or localhost), never in a
+ * preview environment, with a hostname distinct from the app's domain, Gitea, and other add-on
+ * subdomains, and inside the Cloudflare zone when Cloudflare DNS is used.
+ */
+function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const headscale = headscaleOf(plan);
+  if (headscale === undefined) return;
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path: ["headscale", ...path], message });
+  if (!onOneServer(plan.target.provider)) {
+    issue(
+      ["enabled"],
+      "can be true only on a server: self-hosted Headscale runs on a cloud server or your own server; set headscale.enabled to false or choose a server target",
+    );
+    return;
+  }
+  if (plan.environment?.previews !== undefined) {
+    issue(
+      ["enabled"],
+      "must be false with previews: self-hosted Headscale runs on a persistent server, not a preview environment; set headscale.enabled to false",
+    );
+    return;
+  }
+  const { dns } = plan;
+  if (
+    dns.domain !== undefined &&
+    (headscale.hostname === dns.domain || headscale.hostname === `www.${dns.domain}`)
+  ) {
+    issue(["hostname"], `must differ from the app's domain (${dns.domain}) and its www. alias`);
+  }
+  const gitea = giteaOf(plan);
+  if (gitea !== undefined && headscale.hostname === gitea.hostname) {
+    issue(["hostname"], `must differ from gitea.hostname (${gitea.hostname})`);
+  }
+  for (const { field, hostname } of subdomains(plan)) {
+    if (hostname !== undefined && headscale.hostname === hostname) {
+      issue(["hostname"], `must differ from ${field}.hostname (${hostname})`);
+    }
+  }
+  if (dns.provider === "cloudflare" && dns.zone !== undefined) {
+    if (headscale.hostname !== dns.zone && !headscale.hostname.endsWith(`.${dns.zone}`)) {
+      issue(["hostname"], `must be inside ${dns.zone}, the app's Cloudflare zone`);
+    } else if (dns.proxied) {
+      const deep = cloudflareEdgeCoverage(headscale.hostname, dns.zone);
       if (deep !== undefined) {
         issue(
           ["hostname"],
@@ -2876,6 +2933,8 @@ const DeployPlanFieldsSchema = z.strictObject({
   portainer: PortainerSchema.optional(),
   /** Self-hosted Gitea on the server; absent means off (feature 043 follow-up, issue #70). */
   gitea: GiteaSchema.optional(),
+  /** Self-hosted Headscale mesh coordinator on the server; absent means off (feature 056 PR 2). */
+  headscale: HeadscaleSchema.optional(),
   /** Bounded game-server action agent settings; absent means off (ADR 0043, issue #162). */
   gameServer: GameServerSchema.optional(),
   /** The scheduled check and the Beszel and Grafana Cloud add-ons; absent (or a part absent) is off. */
@@ -3126,6 +3185,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   }
   checkSubdomains(plan, ctx);
   checkGitea(plan, ctx);
+  checkHeadscale(plan, ctx);
   checkGameServer(plan, ctx);
   checkObservability(plan, ctx);
   checkCloudflareEdgeNames(plan, ctx);
