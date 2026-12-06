@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,14 +10,46 @@ import { describe, expect, it } from "vitest";
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 
 interface PackMcpbModule {
-  packMcpb(options?: { repoRoot?: string; outputPath?: string; cliBundlePath?: string }): Promise<{
+  packMcpb(options?: {
+    repoRoot?: string;
+    outputPath?: string;
+    cliBundlePath?: string;
+    signCertPath?: string;
+    signKeyPath?: string;
+    signIntermediatePath?: string;
+    opensslBin?: string;
+  }): Promise<{
     outputPath: string;
     sha256: string;
     bytes: number;
     entriesCount: number;
     version: string;
+    signed: boolean;
+    signatureBytes?: number;
   }>;
   readZipEntries(zipBuffer: Buffer): Map<string, Buffer>;
+  attachMcpbSignature(zipBuffer: Buffer, signatureDer: Buffer): Buffer;
+  parseMcpbSignature(mcpbBuffer: Buffer): {
+    signed: boolean;
+    zipBuffer: Buffer;
+    signatureDer?: Buffer;
+  };
+  signMcpbFile(options: {
+    mcpbPath: string;
+    outputPath?: string;
+    certPath: string;
+    keyPath: string;
+    intermediatePath?: string;
+    opensslBin?: string;
+  }): { outputPath: string; sha256: string; bytes: number; signatureBytes: number };
+  verifyMcpbFile(options: { mcpbPath: string; caPath?: string; opensslBin?: string }): {
+    valid: boolean;
+    sha256: string;
+    signatureBytes: number;
+    subject: string;
+    fingerprint256: string;
+  };
+  resolveOpensslBin(explicitBin?: string): string;
 }
 
 interface PluginValidatorModule {
@@ -148,5 +181,156 @@ describe("Claude Desktop Extension (.mcpb) manifest, validation, and determinist
         expect.stringMatching(/missing a prompt entry for skill `opscrew-scan`/),
       );
     });
+  });
+
+  it("frames and parses MCPB_SIG_V1 trailers, rejects corrupted trailers, and keeps ZIP entries readable", async () => {
+    const { packMcpb, attachMcpbSignature, parseMcpbSignature, readZipEntries } =
+      await loadPacker();
+    const outDir = await mkdtemp(path.join(tmpdir(), "opscrew-mcpb-trailer-"));
+    try {
+      const fakeCli = path.join(outDir, "opscrew.js");
+      await writeFile(fakeCli, "#!/usr/bin/env node\nconsole.log('stub');\n", "utf8");
+      const out = path.join(outDir, "unsigned.mcpb");
+      await packMcpb({ repoRoot: ROOT, outputPath: out, cliBundlePath: fakeCli });
+      const unsignedBuf = await readFile(out);
+
+      expect(parseMcpbSignature(unsignedBuf).signed).toBe(false);
+
+      const fakeDer = Buffer.from([0x30, 0x82, 0x01, 0x02, 0x06, 0x09]);
+      const framed = attachMcpbSignature(unsignedBuf, fakeDer);
+      expect(framed.subarray(framed.length - 12).toString("ascii")).toBe("MCPB_SIG_END");
+
+      const parsed = parseMcpbSignature(framed);
+      expect(parsed.signed).toBe(true);
+      expect(parsed.zipBuffer.equals(unsignedBuf)).toBe(true);
+      expect(parsed.signatureDer?.equals(fakeDer)).toBe(true);
+
+      // readZipEntries transparently reads a signed .mcpb bundle.
+      const entries = readZipEntries(framed);
+      expect(entries.has("manifest.json")).toBe(true);
+
+      // Double-signing refuses cleanly.
+      expect(() => attachMcpbSignature(framed, fakeDer)).toThrow(/already carries/);
+
+      // Corrupted length field refuses cleanly.
+      const corrupted = Buffer.from(framed);
+      corrupted.writeUInt32LE(fakeDer.length + 7, unsignedBuf.length + 11);
+      expect(() => parseMcpbSignature(corrupted)).toThrow(/length mismatch/);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("signs and verifies a real PKCS#7 Code Signing .mcpb archive, rejecting tampering, unsigned bundles, and non-code-signing certs", async () => {
+    const { packMcpb, verifyMcpbFile, resolveOpensslBin, readZipEntries } = await loadPacker();
+    const opensslBin = resolveOpensslBin();
+    const outDir = await mkdtemp(path.join(tmpdir(), "opscrew-mcpb-sign-test-"));
+    try {
+      const fakeCli = path.join(outDir, "opscrew.js");
+      await writeFile(fakeCli, "#!/usr/bin/env node\nconsole.log('signed-stub');\n", "utf8");
+
+      // Generate an ephemeral Code Signing test cert + key in temp dir.
+      const csCert = path.join(outDir, "codesign.crt");
+      const csKey = path.join(outDir, "codesign.key");
+      execFileSync(
+        opensslBin,
+        [
+          "req",
+          "-x509",
+          "-newkey",
+          "rsa:2048",
+          "-nodes",
+          "-keyout",
+          csKey,
+          "-out",
+          csCert,
+          "-days",
+          "1",
+          "-subj",
+          "/CN=OpsCrew Test Code Signer",
+          "-addext",
+          "keyUsage=critical,digitalSignature",
+          "-addext",
+          "extendedKeyUsage=critical,codeSigning",
+        ],
+        { stdio: "ignore" },
+      );
+
+      // Pack + sign in one step.
+      const signedPath = path.join(outDir, "opscrew-signed.mcpb");
+      const res = await packMcpb({
+        repoRoot: ROOT,
+        outputPath: signedPath,
+        cliBundlePath: fakeCli,
+        signCertPath: csCert,
+        signKeyPath: csKey,
+        opensslBin,
+      });
+      expect(res.signed).toBe(true);
+      expect(res.signatureBytes).toBeGreaterThan(100);
+
+      // Verify succeeds against the test CA/cert and ZIP remains readable.
+      const verified = verifyMcpbFile({ mcpbPath: signedPath, caPath: csCert, opensslBin });
+      expect(verified.valid).toBe(true);
+      expect(verified.subject).toContain("OpsCrew Test Code Signer");
+      expect(readZipEntries(await readFile(signedPath)).has("manifest.json")).toBe(true);
+
+      // Tampering 1 byte of the ZIP content fails verification.
+      const tamperedPath = path.join(outDir, "opscrew-tampered.mcpb");
+      const tampered = Buffer.from(await readFile(signedPath));
+      tampered[40] = (tampered[40] ?? 0) ^ 0xff;
+      await writeFile(tamperedPath, tampered);
+      expect(() =>
+        verifyMcpbFile({ mcpbPath: tamperedPath, caPath: csCert, opensslBin }),
+      ).toThrow();
+
+      // Unsigned .mcpb fails verification closed.
+      const unsignedPath = path.join(outDir, "opscrew-unsigned.mcpb");
+      await packMcpb({ repoRoot: ROOT, outputPath: unsignedPath, cliBundlePath: fakeCli });
+      expect(() => verifyMcpbFile({ mcpbPath: unsignedPath, caPath: csCert, opensslBin })).toThrow(
+        /unsigned/i,
+      );
+
+      // Certificate without Code Signing EKU (e.g. TLS serverAuth only) fails closed.
+      const tlsCert = path.join(outDir, "tls.crt");
+      const tlsKey = path.join(outDir, "tls.key");
+      execFileSync(
+        opensslBin,
+        [
+          "req",
+          "-x509",
+          "-newkey",
+          "rsa:2048",
+          "-nodes",
+          "-keyout",
+          tlsKey,
+          "-out",
+          tlsCert,
+          "-days",
+          "1",
+          "-subj",
+          "/CN=OpsCrew Not Code Signer",
+          "-addext",
+          "keyUsage=critical,digitalSignature",
+          "-addext",
+          "extendedKeyUsage=critical,serverAuth",
+        ],
+        { stdio: "ignore" },
+      );
+      const wrongEkuPath = path.join(outDir, "opscrew-wrong-eku.mcpb");
+      await packMcpb({
+        repoRoot: ROOT,
+        outputPath: wrongEkuPath,
+        cliBundlePath: fakeCli,
+        signCertPath: tlsCert,
+        signKeyPath: tlsKey,
+        opensslBin,
+      });
+      expect(() => verifyMcpbFile({ mcpbPath: wrongEkuPath, caPath: tlsCert, opensslBin })).toThrow(
+        /Code Signing extended key usage/,
+      );
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
   });
 });
