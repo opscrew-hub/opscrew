@@ -24,14 +24,21 @@
 > Release sequencing: do not cut a release between Wave 1 and Wave 2/3 so `companions` never ships
 > half-implemented.
 
-- [ ] T7005 Render `companions` in Docker Compose and Portainer stacks (`@opscrew/iac-templates`)
-  with `no-new-privileges:true`, `cap_drop: [ALL]`, allowlisted `cap_add`, isolated app network
-  (049), `read_only`/`tmpfs`, `storage.volumes` mounts, `depends_on`, `ports`, `healthcheck`,
-  `restart: unless-stopped`, and bounded `json-file` logging; remove Wave 1 fail-closed guards
-- [ ] T7006 Wire `allPublicPortsOf(plan)` through all cloud provider firewall modules,
-  `server-firewall.sh.tftpl`, and own-server UFW host plans (zero hardcoded provider list)
-- [ ] T7007 Add `@opscrew/secops` policies checking companion image digest pinning, no `privileged`,
-  no raw `docker.sock`, non-secret `env`, and declared-only public ports
+- [x] T7005 Render `companions` in Docker Compose and Portainer stacks (`@opscrew/iac-templates`)
+  with `no-new-privileges:true`, `cap_drop: [ALL]`, allowlisted `cap_add`, optional numeric `user`,
+  isolated app network (049), `read_only`/`tmpfs`, `storage.volumes` mounts, `depends_on`, `ports`,
+  `healthcheck`, `restart: unless-stopped`, and bounded `json-file` logging; list companions in the
+  runbook and remove Wave 1 fail-closed guards
+- [x] T7006 Wire `allPublicPortsOf(plan)` through all cloud provider firewall modules
+  (`packages/iac-templates/src/infra/index.ts`), `server-firewall.sh.tftpl`, own-server UFW host
+  plans and `publicPortHostFindings` (`packages/agents/src/provision/own.ts`), `opscrew secure`
+  checks (`packages/agents/src/secure/{server-firewall,servers}.ts`), warnings/status/verify
+  helpers (`packages/agents/src/shared/public-ports.ts`), and `no-open-admin-ports`
+  (`packages/secops/src/policies/plan.ts`) — zero hardcoded provider list
+- [x] T7007 Add `@opscrew/secops` policies (`evaluateCompanionPolicies`) checking companion image
+  digest pinning, no `privileged` / host namespaces / disallowed capabilities, no raw `docker.sock`
+  or system mounts, non-secret `env` / declared `envFrom`, and declared-only public ports with
+  `deploy.strategy: recreate`
 
 ## Wave 3: Day-2 Lifecycle (`status`, `verify`, `logs`, `snapshot`, `retarget`) & Docs
 

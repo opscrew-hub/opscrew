@@ -985,6 +985,11 @@
             "description": "false keeps the entry in the plan without running the container.",
             "type": "boolean"
           },
+          "user": {
+            "type": "string",
+            "pattern": "^\\d+(?::\\d+)?$",
+            "description": "Optional numeric container user or user:group override (for example '1000:1000')."
+          },
           "command": {
             "description": "Optional exec-form command override (argv array).",
             "minItems": 1,

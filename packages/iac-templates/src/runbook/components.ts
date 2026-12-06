@@ -1,5 +1,6 @@
 import { formatMoney, listText } from "@opscrew/core";
 import {
+  companionsOf,
   type DeployPlan,
   storageVolumeKey,
   storageVolumesOf,
@@ -88,6 +89,16 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
     ...enabledServices(plan).map((service) => {
       const spec = serviceSpec(service.kind);
       return `| \`${service.name}\` | ${spec.title} ${service.version} (${spec.licence.id}) | ${service.memoryMb} MB | ${dataPlace(plan, service)} |`;
+    }),
+    ...companionsOf(plan).map((companion) => {
+      const mounts = (companion.volumes ?? []).map(
+        (m) =>
+          `\`${project}_${storageVolumeKey(m.volume)}\` (\`${m.target}\`${m.readOnly ? ", ro" : ""})`,
+      );
+      const ports = (companion.publicPorts ?? []).map((p) => `${p.port}/${p.protocol}`);
+      const image = `${companion.image.repository}:${companion.image.tag}`;
+      const runs = `${cell(`\`${image}\``)}${ports.length > 0 ? ` (${ports.join(", ")})` : ""}`;
+      return `| \`${companion.name}\` | ${runs} | ${companion.memoryMb} MB | ${mounts.join(", ")} |`;
     }),
   ];
   const lines = [

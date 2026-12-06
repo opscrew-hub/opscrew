@@ -531,7 +531,7 @@ describe("applyDeclared", () => {
       expect(again.lines).toEqual(lines);
     });
 
-    it("carries declared companions, switches to recreate when companion publicPorts are set, and notes Wave 2 timing (070, FR-7006)", () => {
+    it("carries declared companions and switches to recreate when companion publicPorts are set (070, FR-7006)", () => {
       const digest = `sha256:${"a".repeat(64)}`;
       const companions = [
         {
@@ -547,9 +547,7 @@ describe("applyDeclared", () => {
       expect(plan.companions).toHaveLength(1);
       expect(plan.companions?.[0]?.name).toBe("postfix");
       expect(plan.deploy.strategy).toBe("recreate");
-      expect(lines).toContain(
-        `Used companions (postfix) from ${FILE} (provisioning companion containers arrives in Feature 070 Wave 2).`,
-      );
+      expect(lines).toContain(`Used companions (postfix) from ${FILE}.`);
     });
   });
 

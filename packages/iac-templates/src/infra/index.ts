@@ -6,13 +6,13 @@ import type {
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
   APP_SERVER,
+  allPublicPortsOf,
   type CloudDeployTarget,
   type DeployPlan,
   type DeployTarget,
   isCloudProvider,
   type OwnDeployTarget,
   type PortainerDeployTarget,
-  publicPortsOf,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { type ManagedLoadBalancerRoot, managedLoadBalancerRoot } from "../load-balancer";
@@ -446,7 +446,7 @@ function mainTf(
   if (zone !== undefined) lines.push(...CLOUDFLARE_PROVIDER_BLOCK);
   for (const entry of edgeRoots) lines.push(...edgeProviderBlock(entry.def));
   const borrowed = borrowedShared(shape.extras, shape.shared);
-  const publicPorts = publicPortsOf(plan);
+  const publicPorts = allPublicPortsOf(plan);
   for (const server of shape.servers) {
     const previous = server.slot === "server_previous";
     // The old app server: `server_previous`, or `server` again while an abort renames it back.
@@ -553,7 +553,7 @@ function variables(
             type: "list(string)",
             description: "Networks allowed to reach ports 80 and 443.",
           },
-          ...(publicPortsOf(plan).length > 0
+          ...(allPublicPortsOf(plan).length > 0
             ? [
                 {
                   name: "public_ports",
@@ -711,7 +711,7 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
     Object.assign(values, serverTfvars(prefix, target));
   }
   if (hasModules(shape)) Object.assign(values, keyTfvars(plan, ctx));
-  const publicPorts = publicPortsOf(plan);
+  const publicPorts = allPublicPortsOf(plan);
   if (shape.servers.length > 0) {
     values.http_allowed_cidrs = httpAllowedCidrs(plan, ctx);
     if (publicPorts.length > 0) {

@@ -6,7 +6,6 @@ import {
   APP_SERVER,
   activeEdgeProvider,
   canaryEnabled,
-  companionsOf,
   type DeployPlan,
   gameServerAgentOf,
   isServerlessTarget,
@@ -60,6 +59,7 @@ import {
   WORKER_DB_ENV,
 } from "../workflow/shared";
 import { agentFiles, agentServices, checkServerAgent } from "./agent";
+import { renderCompanions } from "./companions";
 import {
   appVolumes,
   crontab,
@@ -234,16 +234,6 @@ export function renderCompose(
   checkServerAgent(plan, o.serverAgent);
   if (plan.target.provider === "portainer") throw notForPortainer();
   if (isServerlessTarget(plan.target)) throw notOnServer(plan.target.provider, "Compose file");
-  const companions = companionsOf(plan);
-  if (companions.length > 0) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Companion services (companions: ${companions.map((c) => c.name).join(", ")}) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).`,
-      {
-        hint: "Wait for Feature 070 Wave 2 before provisioning a plan with companions so Compose renders and hardens them instead of silently omitting them.",
-      },
-    );
-  }
   const local = plan.target.provider === "localhost";
   const pull = local ? { pull_policy: "missing" } : {};
   const boundsHash = gameAgentBoundsHash(plan);
@@ -340,6 +330,10 @@ export function renderCompose(
   const releaseFiles = hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.file] : [];
   if (release !== undefined) services.release = oneOff("release", release, releaseFiles);
   if (o.seed !== undefined) services.seed = oneOff("seed", o.seed);
+  const companions = renderCompanions(plan, {
+    kind: "server",
+    backingDependsOn: backing.dependsOn,
+  });
   Object.assign(
     services,
     renderProcesses(plan, {
@@ -350,6 +344,7 @@ export function renderCompose(
       dependsOn: backing.dependsOn,
       crontab: local ? { configs: [STACK_CRONTAB] } : { volumes: [SERVER_CRONTAB.mount] },
     }),
+    companions.services,
     backing.services,
   );
 
@@ -360,10 +355,11 @@ export function renderCompose(
       : {}),
   };
   const volumes: Record<string, object> = Object.fromEntries(
-    [...(web !== undefined ? ["kamal-proxy-config"] : []), ...backing.volumes].map((volume) => [
-      volume,
-      {},
-    ]),
+    [
+      ...(web !== undefined ? ["kamal-proxy-config"] : []),
+      ...backing.volumes,
+      ...companions.volumes,
+    ].map((volume) => [volume, {}]),
   );
   const networks: Record<string, object> = {
     internal: {},

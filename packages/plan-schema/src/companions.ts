@@ -16,7 +16,7 @@ import {
   onOneServer,
 } from "./enums";
 import { targetName } from "./placement";
-import { type PublicPort, PublicPortsSchema } from "./public-ports";
+import { MAX_PUBLIC_PORTS, type PublicPort, PublicPortsSchema } from "./public-ports";
 import { StorageVolumeNameSchema } from "./storage-volumes";
 
 /** Maximum number of companion services one app may declare (covers mailcow with headroom). */
@@ -232,10 +232,32 @@ export const CompanionVolumeMountSchema = z
   .describe("Mount of a declared storage.volumes entry inside a companion container.");
 export type CompanionVolumeMount = z.output<typeof CompanionVolumeMountSchema>;
 
+/** Numeric POSIX container user/group (`uid` or `uid:gid`) for `companions[].user`. */
+export const CompanionUserSchema = z
+  .string()
+  .regex(/^\d+(?::\d+)?$/, {
+    message: 'must be a numeric uid or uid:gid (for example "1000" or "1000:1000")',
+  })
+  .describe("Optional numeric container user or user:group override (for example '1000:1000').");
+
 /** Exec-form health check for a companion container (`companions[].healthCheck`). */
 export const CompanionHealthCheckSchema = z
   .strictObject({
-    command: ExecArgvSchema.describe(
+    command: ExecArgvSchema.superRefine((argv, ctx) => {
+      if (argv[0] === "CMD-SHELL") {
+        ctx.addIssue({
+          code: "custom",
+          path: [0],
+          message:
+            'must use exec-form (for example ["CMD", "curl", "-f", "http://127.0.0.1:3000/health"] or ["pg_isready"]), never "CMD-SHELL"',
+        });
+      } else if (argv[0] === "CMD" && argv.length < 2) {
+        ctx.addIssue({
+          code: "custom",
+          message: 'must include an executable after "CMD" (for example ["CMD", "pg_isready"])',
+        });
+      }
+    }).describe(
       "Exec-form probe command argv (for example ['CMD', 'curl', '-f', 'http://127.0.0.1:3000/health'] or ['pg_isready']).",
     ),
     intervalSeconds: z.int().min(5).max(300).default(30),
@@ -260,6 +282,7 @@ export const CompanionServiceSchema = z
       .boolean()
       .default(true)
       .describe("false keeps the entry in the plan without running the container."),
+    user: CompanionUserSchema.optional(),
     command: ExecArgvSchema.optional().describe(
       "Optional exec-form command override (argv array).",
     ),
@@ -524,6 +547,13 @@ function checkPortCollisions(
         claimed.set(key, `companion "${companion.name}"`);
       }
     }
+  }
+  if (claimed.size > MAX_PUBLIC_PORTS) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["companions"],
+      message: `combined app.publicPorts and companions[].publicPorts declare ${claimed.size} public ports, exceeding the limit of ${MAX_PUBLIC_PORTS} per server`,
+    });
   }
 }
 

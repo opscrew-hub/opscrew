@@ -2,6 +2,7 @@
 import {
   APP_SERVER,
   appCopyServers,
+  companionsOf,
   type DeployPlan,
   hasRemoteAppCopies,
   poolerName,
@@ -9,6 +10,7 @@ import {
 } from "@opscrew/plan-schema";
 import { POSTGRES_OWNER_SECRET, POSTGRES_RUNTIME_SECRET } from "../catalog";
 import type { RotationCommand, RotationMode, RotationStep } from "../catalog/types";
+import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { shellQuote } from "../runtime/services";
 import { agentReload } from "./agent";
 import { maskFileScript } from "./index";
@@ -294,15 +296,25 @@ function appSwitch(plan: DeployPlan, values: "new" | "old", server: string = APP
             ["rot_exit"],
           )
         : [];
+  const envCompanions =
+    server === APP_SERVER
+      ? companionsOf(plan)
+          .filter((companion) => (companion.envFrom?.length ?? 0) > 0)
+          .map((companion) => companion.name)
+      : [];
   return [
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
     "export APP_IMAGE",
     "OPSCREW_PRIVATE_IPV4=\"${OPSCREW_PRIVATE_IPV4:-$(sed -n 's/^OPSCREW_PRIVATE_IPV4=//p' .env 2> /dev/null | head -n 1)}\"",
     'if [ -n "$OPSCREW_PRIVATE_IPV4" ]; then export OPSCREW_PRIVATE_IPV4; fi',
+    ...(server === APP_SERVER ? writeCompanionEnvFilesScript(plan) : []),
     ...webSwitch,
     ...startProcesses(processServices(plan, server), [
       `${said(`The %s container did not keep running after it started with the ${values} values.`)} "$service" >&2`,
     ]),
+    ...(envCompanions.length > 0
+      ? [`docker compose up -d --force-recreate --no-deps --wait ${envCompanions.join(" ")}`]
+      : []),
   ];
 }
 

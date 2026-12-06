@@ -1221,9 +1221,25 @@ describe("storage.volumes in Portainer stacks (feature 069)", () => {
     );
   });
 
-  it("refuses companions in renderPortainerStack until Wave 2 renders them (070 Wave 1 guard)", () => {
+  it("renders hardened companions in renderPortainerStack and includes envFrom in portainerStackEnvKeys (070 Wave 2)", () => {
+    const base = portainerTestPlan();
     const plan = DeployPlanSchema.parse({
-      ...portainerTestPlan(),
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder: "generated-dockerfile",
+          chosen: "auto",
+          reason: "test",
+          runtime: { language: "node", version: "22" },
+          probe: "node",
+        },
+        env: [
+          ...base.app.env,
+          { name: "TIKA_TOKEN", secret: true, source: "user", optional: false },
+        ],
+      },
+      storage: { volumes: [{ name: "docs", dir: "docs" }] },
       companions: [
         {
           name: "gotenberg",
@@ -1233,11 +1249,37 @@ describe("storage.volumes in Portainer stacks (feature 069)", () => {
             digest: `sha256:${"b".repeat(64)}`,
           },
           memoryMb: 256,
+          user: "1001:1001",
+          readOnlyRoot: true,
+          tmpfs: ["/tmp"],
+          env: { GOTENBERG_LOG_LEVEL: "warn" },
+          envFrom: ["TIKA_TOKEN"],
+          volumes: [{ volume: "docs", target: "/data", readOnly: true }],
         },
       ],
     });
-    expect(() => renderPortainerStack(plan, ctx)).toThrow(
-      "Companion services (companions: gotenberg) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).",
-    );
+    const keys = portainerStackEnvKeys(plan);
+    expect(keys.app).toContain("TIKA_TOKEN");
+
+    const stack = parse(renderPortainerStack(plan, ctx).content);
+    expect(stack.services.gotenberg).toEqual({
+      image: `gotenberg/gotenberg:8@sha256:${"b".repeat(64)}`,
+      restart: "unless-stopped",
+      user: "1001:1001",
+      environment: {
+        TIKA_TOKEN: "${TIKA_TOKEN}",
+        GOTENBERG_LOG_LEVEL: "warn",
+      },
+      volumes: ["vol_docs:/data:ro"],
+      read_only: true,
+      tmpfs: ["/tmp"],
+      mem_limit: "256m",
+      memswap_limit: "256m",
+      security_opt: ["no-new-privileges:true"],
+      logging: { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } },
+      cap_drop: ["ALL"],
+      networks: ["internal"],
+    });
+    expect(Object.keys(stack.volumes)).toContain("vol_docs");
   });
 });

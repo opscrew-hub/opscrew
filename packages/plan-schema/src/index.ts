@@ -29,6 +29,7 @@ export {
   type CompanionService,
   CompanionServiceSchema,
   CompanionsSchema,
+  CompanionUserSchema,
   type CompanionVolumeMount,
   CompanionVolumeMountSchema,
   checkCompanions,

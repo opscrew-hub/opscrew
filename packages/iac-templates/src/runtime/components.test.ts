@@ -1106,9 +1106,10 @@ describe("the kept folder (storage.files)", () => {
     );
   });
 
-  it("refuses companions in renderCompose until Wave 2 renders them (070 Wave 1 guard)", () => {
+  it("renders companions in renderCompose on the internal network with declared volumes (070 Wave 2)", () => {
     const plan = DeployPlanSchema.parse({
       ...withBuild(withServices([]), "generated-dockerfile"),
+      storage: { volumes: [{ name: "models", dir: "models" }] },
       companions: [
         {
           name: "ml",
@@ -1118,11 +1119,20 @@ describe("the kept folder (storage.files)", () => {
             digest: `sha256:${"a".repeat(64)}`,
           },
           memoryMb: 512,
+          volumes: [{ volume: "models", target: "/cache" }],
         },
       ],
     });
-    expect(() => renderCompose(plan)).toThrow(
-      "Companion services (companions: ml) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).",
-    );
+    const doc = parse(renderCompose(plan).content);
+    expect(doc.services.ml).toMatchObject({
+      image: `ghcr.io/immich-app/immich-machine-learning:v1.118.0@sha256:${"a".repeat(64)}`,
+      restart: "unless-stopped",
+      volumes: ["vol_models:/cache"],
+      mem_limit: "512m",
+      memswap_limit: "512m",
+      cap_drop: ["ALL"],
+      networks: ["internal"],
+    });
+    expect(doc.volumes).toMatchObject({ vol_models: {} });
   });
 });

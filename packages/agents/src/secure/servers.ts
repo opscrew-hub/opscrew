@@ -9,7 +9,12 @@ import { probePrivilege } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
 import { IMAGES, publishedOnNetwork } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, networkInterface, publicPortsOf } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  allPublicPortsOf,
+  type DeployPlan,
+  networkInterface,
+} from "@opscrew/plan-schema";
 import {
   cloudHostChecks,
   type HostCheck,
@@ -51,7 +56,7 @@ export function hostChecksFor(
     hardening === undefined ? serverFirewallCheck(plan, server, httpAllowedCidrs) : undefined;
   const publicTcpPorts =
     server === APP_SERVER
-      ? publicPortsOf(plan)
+      ? allPublicPortsOf(plan)
           .filter((entry) => entry.protocol === "tcp")
           .map((entry) => entry.port)
       : [];
