@@ -109,6 +109,7 @@ import {
   dnsUpdaterTimer,
   renderDnsUpdaterScript,
 } from "./dns-updater";
+import { dnssrvAcmeTlsStepScripts } from "./dnssrv-acme-tls";
 import type { AppRecord } from "./facts";
 import { gameAgentStepScripts } from "./game-agent";
 import { giteaStepScripts } from "./gitea";
@@ -4537,12 +4538,14 @@ rm -rf "$DIR" "$TLS_DIR"`,
       publicKey: BareKeySchema,
       valueNames: words(EnvNameSchema),
       basicAuth: z.boolean().optional(),
+      tlsMode: z.enum(["origin-ca", "dnssrv-acme"]).optional(),
       ...RewriteParams.shape,
     }),
   );
   const files = addonFiles(step, RECIPE_FILE_RULES);
   const paths = files.map(([path]) => path);
   const hasBasicAuth = q.basicAuth === true;
+  const externalTls = q.tlsMode === "dnssrv-acme";
   return scripts({
     name: "previews",
     params: {
@@ -4589,20 +4592,11 @@ names=$(printf '%s\\n' "$values" | sed -n 's/=.*//p' | tr '\\n' ' ')
 if [ "\${names% }" != "$VALUE_NAMES" ]; then
   values=''
   fail "The preview values supplied are not the ones this plan lists, so OpsCrew changed nothing."
-fi
-# Then the previews' certificate and its key, one line of base64 each.
-cert=''
-key=''
-IFS= read -r cert || true
-IFS= read -r key || true
-case "$(printf '%s' "$cert" | base64 -d 2>/dev/null)" in
-  "-----BEGIN CERTIFICATE-----"*) ;;
-  *) values=''; key=''; fail "The previews' certificate did not arrive on standard input, so OpsCrew changed nothing." ;;
-esac
-case "$(printf '%s' "$key" | base64 -d 2>/dev/null)" in
-  "-----BEGIN "*"PRIVATE KEY-----"*) ;;
-  *) values=''; key=''; fail "The previews' certificate key did not arrive on standard input, so OpsCrew changed nothing." ;;
-esac${
+fi${
+      externalTls
+        ? ""
+        : `\n# Then the previews' certificate and its key, one line of base64 each.\ncert=''\nkey=''\nIFS= read -r cert || true\nIFS= read -r key || true\ncase "$(printf '%s' "$cert" | base64 -d 2>/dev/null)" in\n  "-----BEGIN CERTIFICATE-----"*) ;;\n  *) values=''; key=''; fail "The previews' certificate did not arrive on standard input, so OpsCrew changed nothing." ;;\nesac\ncase "$(printf '%s' "$key" | base64 -d 2>/dev/null)" in\n  "-----BEGIN "*"PRIVATE KEY-----"*) ;;\n  *) values=''; key=''; fail "The previews' certificate key did not arrive on standard input, so OpsCrew changed nothing." ;;\nesac`
+    }${
       hasBasicAuth
         ? `\nba=''\nIFS= read -r ba || true\n[ -n "$ba" ] || { values=''; key=''; fail "The previews' HTTP Basic Auth snippet did not arrive on standard input, so OpsCrew changed nothing."; }`
         : ""
@@ -4630,10 +4624,11 @@ if [ -n "$values" ]; then printf '%s\\n' "$values"; fi | put "$DIR/values.env" 0
 values=''
 # The previews' certificate for the edge, which reads it as the deploy user.
 if [ -L "$TLS_DIR" ]; then fail "$TLS_DIR is a symbolic link; OpsCrew does not follow it."; fi
-install -d -m 0700 "$TLS_DIR"
-printf '%s' "$cert" | base64 -d | put "$TLS_DIR/origin.pem" 0644
-printf '%s' "$key" | base64 -d | put "$TLS_DIR/origin.key" 0600
-key=''${
+install -d -m 0700 "$TLS_DIR"${
+      externalTls
+        ? `\n[ -s "$TLS_DIR/origin.pem" ] && [ ! -L "$TLS_DIR/origin.pem" ] && [ -s "$TLS_DIR/origin.key" ] && [ ! -L "$TLS_DIR/origin.key" ] || fail "The wildcard certificate in $TLS_DIR was not installed by dnssrv-acme-tls."`
+        : `\nprintf '%s' "$cert" | base64 -d | put "$TLS_DIR/origin.pem" 0644\nprintf '%s' "$key" | base64 -d | put "$TLS_DIR/origin.key" 0600\nkey=''`
+    }${
       hasBasicAuth
         ? `\nprintf '%s' "$ba" | base64 -d | put "$TLS_DIR/basic-auth.caddy" 0600\nba=''`
         : `\nrm -f "$TLS_DIR/basic-auth.caddy"`
@@ -4663,7 +4658,7 @@ fi`,
     secrets: {
       names: [
         "previewValues",
-        "previewTls",
+        ...(externalTls ? ([] as const) : (["previewTls"] as const)),
         ...(hasBasicAuth ? (["previewBasicAuth"] as const) : []),
       ],
       required: true,
@@ -5262,6 +5257,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return postgresColdFenceScripts(plan, step);
     case "uptime-report":
       return uptimeReportScripts(plan, step);
+    case "dnssrv-acme-tls":
+      return dnssrvAcmeTlsStepScripts(step);
     case "previews":
       return previewsScripts(plan, step);
     case "monitoring":

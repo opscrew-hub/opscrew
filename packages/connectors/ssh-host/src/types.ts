@@ -51,6 +51,7 @@ export const HOST_STEP_IDS = [
   "check-key",
   "postgres-cold-fence",
   "uptime-report",
+  "dnssrv-acme-tls",
   "previews",
   "monitoring",
   "beszel",
@@ -795,6 +796,12 @@ export interface ApplySecrets {
    * passed via `tailscale up --auth-key=file:/run/opscrew-tailscale.key` (mode 0600, removed on exit).
    */
   tailscaleAuthKey?: string;
+  /**
+   * Host-scoped OpsCrew Managed DNS ACME DNS-01 token (`dnssrv-acme-tls`, #203): `dnssrv_acme_*`,
+   * delivered only on stdin, verified against `tokenSha256`, and stored strictly in root-owned
+   * `0600` `/etc/opscrew/dnssrv-acme.env`.
+   */
+  dnssrvAcmeToken?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

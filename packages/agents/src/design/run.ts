@@ -1254,8 +1254,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // Every preview runs on its one server, so the servers plan.yaml names and the add-ons go.
   const previews = previous?.environment?.previews ?? options.environment?.previews;
   const zone = previous?.dns.zone ?? options.preview?.zone;
+  const previewDnsProvider: "cloudflare" | "dnssrv" =
+    previous?.dns.provider === "dnssrv" ? "dnssrv" : (options.preview?.dnsProvider ?? "cloudflare");
   if (previews !== undefined && zone === undefined) {
-    throw new Error("A preview environment's design needs its Cloudflare zone.");
+    throw new Error("A preview environment's design needs its preview DNS zone.");
   }
   const leftOut =
     previews === undefined || read === undefined ? undefined : previewEdits(read.edits);
@@ -1499,7 +1501,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     // A preview environment's plan has its shape before the previous plan's settings are kept
     // (the schema's rules), and its seed after them.
     const shaped = (plan: DeployPlan) =>
-      previews === undefined ? plan : previewPlan(plan, zone as string, facts);
+      previews === undefined ? plan : previewPlan(plan, zone as string, facts, previewDnsProvider);
     const edited = keptEdits(
       shaped(
         name === "prod"
@@ -1676,7 +1678,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   for (const line of declaredLines) reporter.info(line);
   // What the previews are, and what a preview environment left out of plan.yaml.
   const previewLines = [
-    ...(planPreviews === undefined ? [] : [previewsLine(planPreviews)]),
+    ...(planPreviews === undefined ? [] : [previewsLine(planPreviews, previewDnsProvider)]),
     ...(leftOut ?? []),
   ].map(say);
   for (const line of previewLines) reporter.info(line);

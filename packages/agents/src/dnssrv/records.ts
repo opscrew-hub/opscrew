@@ -61,21 +61,37 @@ export interface DnssrvRecordsOutcome {
 }
 
 /**
+ * The domain this `dnssrv` plan writes records for: `dns.domain` for a normal environment, or
+ * `environment.previews.domain` for a preview environment (`*.<previews.domain>`, #203).
+ */
+export function dnssrvTargetDomain(
+  plan: Pick<DeployPlan, "dns"> & Partial<Pick<DeployPlan, "environment">>,
+): string | undefined {
+  return plan.dns.domain ?? plan.environment?.previews?.domain;
+}
+
+/**
  * The records the app's domain needs, pointing at the server's `address`. `plan.dns.zone` must be
  * the zone's apex (the CAA records need it: none on the apex, where CAA would bind every name).
+ * For a preview environment (#203), writes one DNS-only wildcard A/AAAA record set at
+ * `*.<previews.domain>` (no `www.`, no apex CAA).
  */
 export function wantedDnssrvRecords(
   plan: DeployPlan,
   address: ServerAddress,
   ttl: number = DNSSRV_STANDARD_TTL,
 ): DnssrvHostRecords[] {
-  const domain = plan.dns.domain;
-  if (domain === undefined) return [];
   // `ttl` is the addresses' (60 during a move's cutover); CAA keeps the standard TTL.
   const addresses = (): DnssrvRecordSet[] => [
     { type: "A", content: address.ipv4, ttl },
     ...(address.ipv6 === undefined ? [] : [{ type: "AAAA" as const, content: address.ipv6, ttl }]),
   ];
+  const previewDomain = plan.environment?.previews?.domain;
+  if (previewDomain !== undefined) {
+    return [{ hostname: `*.${previewDomain}`, records: addresses() }];
+  }
+  const domain = plan.dns.domain;
+  if (domain === undefined) return [];
   const caa = caaIssuers(plan).map(
     (issuer): DnssrvRecordSet => ({
       type: "CAA",
@@ -94,6 +110,10 @@ export function wantedDnssrvRecords(
 
 /** The hostnames whose records the app needs, and the types it needs there, without an address. */
 function wantedTypes(plan: DeployPlan): { hostname: string; types: DnssrvRecordType[] }[] {
+  const previewDomain = plan.environment?.previews?.domain;
+  if (previewDomain !== undefined) {
+    return [{ hostname: `*.${previewDomain}`, types: ["A", "AAAA"] }];
+  }
   const domain = plan.dns.domain;
   if (domain === undefined) return [];
   return [
@@ -143,7 +163,7 @@ export async function preflightDnssrv(
   input: { client: DnssrvClient; plan: DeployPlan },
 ): Promise<DnssrvZone | undefined> {
   const { client, plan } = input;
-  if (plan.dns.domain === undefined) return undefined;
+  if (dnssrvTargetDomain(plan) === undefined) return undefined;
   refuseEdge(plan);
   const zone = await findDnssrvZone(client, plan, deps.reporter);
   const zoned: DeployPlan = { ...plan, dns: { ...plan.dns, zone: zone.zone } };
@@ -157,9 +177,10 @@ export async function preflightDnssrv(
 /** dns.edge in front of OpsCrew Managed DNS isn't supported yet: its records need a CNAME. */
 function refuseEdge(plan: DeployPlan): void {
   if (plan.dns.edge === undefined) return;
+  const target = dnssrvTargetDomain(plan) ?? plan.dns.domain ?? "the domain";
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `dns.edge (${plan.dns.edge}) in front of OpsCrew Managed DNS isn't supported yet: OpsCrew would point ${plan.dns.domain} at the server past the edge. Nothing was changed.`,
+    `dns.edge (${plan.dns.edge}) in front of OpsCrew Managed DNS isn't supported yet: OpsCrew would point ${target} at the server past the edge. Nothing was changed.`,
     {
       hint: "Remove dns.edge from opscrew/plan.yaml to serve the app directly, then run the command again.",
     },
@@ -173,10 +194,10 @@ function refuseEdge(plan: DeployPlan): void {
  */
 export async function findDnssrvZone(
   client: Pick<DnssrvClient, "zone">,
-  plan: Pick<DeployPlan, "dns">,
+  plan: Pick<DeployPlan, "dns"> & Partial<Pick<DeployPlan, "environment">>,
   reporter?: Pick<PhaseDeps["reporter"], "warn">,
 ): Promise<DnssrvZone> {
-  const domain = plan.dns.domain ?? "";
+  const domain = dnssrvTargetDomain(plan) ?? "";
   const labels = domain.split(".");
   const explicit = plan.dns.zone;
   if (explicit !== undefined && domain !== explicit && !domain.endsWith(`.${explicit}`)) {
@@ -357,7 +378,7 @@ export async function syncDnssrvRecords(
 ): Promise<DnssrvRecordsOutcome> {
   const { client, plan, command } = input;
   const unchanged = input.unchanged ?? "Nothing in OpsCrew Managed DNS was changed.";
-  if (plan.dns.domain === undefined) return { applied: false };
+  if (dnssrvTargetDomain(plan) === undefined) return { applied: false };
   const { request, plan: planned } = await dnssrvRecordsPlan(
     client,
     plan,
@@ -503,13 +524,21 @@ export async function removeDnssrvRecords(
   },
 ): Promise<DnssrvRecordsOutcome & { left: string[] }> {
   const { client, plan, command } = input;
+  const previewDomain = plan.environment?.previews?.domain;
   const domain = plan.dns.domain;
-  if (domain === undefined) return { applied: false, left: [] };
+  if (previewDomain === undefined && domain === undefined) return { applied: false, left: [] };
   const zone = await findDnssrvZone(client, plan);
+  const hostnames =
+    previewDomain !== undefined
+      ? [`*.${previewDomain}`]
+      : [
+          domain as string,
+          ...((domain as string).startsWith("www.") ? [] : [`www.${domain as string}`]),
+        ];
   const request = {
     app: plan.app.name,
     zone: zone.zone,
-    wanted: [domain, ...(domain.startsWith("www.") ? [] : [`www.${domain}`])].map((hostname) => ({
+    wanted: hostnames.map((hostname) => ({
       hostname,
       records: [] as DnssrvRecordSet[],
     })),

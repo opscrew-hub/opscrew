@@ -144,6 +144,8 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "check-key": "The scheduled check's key",
   "postgres-cold-fence": "The replacement PostgreSQL stock-path marker",
   "uptime-report": "The uptime report (the server's checks sent to the Cloudflare uptime Worker)",
+  "dnssrv-acme-tls":
+    "OpsCrew Managed DNS wildcard Let's Encrypt TLS (ACME DNS-01 hook, root-only token, renewal timer)",
   beszel: "Beszel",
   alloy: "Grafana Alloy",
   monitoring: "OpsCrew's monitoring stack",
@@ -905,6 +907,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "check-key":
     case "postgres-cold-fence":
     case "uptime-report":
+    case "dnssrv-acme-tls":
     case "beszel":
     case "alloy":
     case "monitoring":

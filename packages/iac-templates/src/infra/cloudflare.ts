@@ -35,7 +35,9 @@ export type ZoneUse = "records" | "previews" | "domain" | "zone";
  * Cloudflare (`records`), or none.
  */
 export function serverZoneUse(plan: DeployPlan): "records" | "previews" | undefined {
-  if (plan.environment?.previews !== undefined) return "previews";
+  if (plan.environment?.previews !== undefined) {
+    return plan.dns.provider === "cloudflare" ? "previews" : undefined;
+  }
   return usesCloudflare(plan) ? "records" : undefined;
 }
 
@@ -185,6 +187,7 @@ export const DNS_STATE_RENAMES: readonly { from: string; to: string }[] = ["a", 
 export function previewsCertificatePack(
   plan: DeployPlan,
 ): { main: string[]; outputs: string[] } | undefined {
+  if (plan.dns.provider !== "cloudflare") return undefined;
   const zone = plan.dns.zone;
   const domain = plan.environment?.previews?.domain;
   if (domain === undefined || domain === zone) return undefined;

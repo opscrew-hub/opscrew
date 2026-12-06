@@ -240,6 +240,14 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
     invalid: "The mesh auth key must be 16 to 256 printable characters without spaces.",
     hint: "Set OPSCREW_MESH_AUTHKEY or TS_AUTHKEY to a valid Tailscale or Headscale pre-auth key, then try again.",
   },
+  dnssrvAcmeToken: {
+    label: "dnssrv-acme-token",
+    needs: "the OpsCrew Managed DNS ACME DNS-01 token",
+    valid: (value) => /^dnssrv_acme_[0-9A-Za-z_-]{8,200}$/.test(value),
+    invalid:
+      "The OpsCrew Managed DNS ACME token must start with dnssrv_acme_ followed by 8 to 200 URL-safe characters.",
+    hint: "Create an ACME DNS-01 token scoped to _acme-challenge.<previews.domain> in your OpsCrew Managed DNS dashboard and set OPSCREW_DNSSRV_ACME_TOKEN, then try again.",
+  },
 };
 
 /**
