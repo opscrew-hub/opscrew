@@ -35,6 +35,11 @@ locals {
       for port in var.wireguard_port[*] :
       [for cidr in ["0.0.0.0/0", "::/0"] : { description = "WireGuard", protocol = "UDP", port = port, cidr = cidr }]
     ]),
+    # Plan-declared public app ports (for example SMTP/IMAP, game servers, streams).
+    flatten([
+      for p in var.public_ports :
+      [for cidr in ["0.0.0.0/0", "::/0"] : { description = "Public ${p.port}/${p.protocol}", protocol = upper(p.protocol), port = p.port, cidr = cidr }]
+    ]),
   )
 
   # The public interface is the one observed network without an id; its own (fixed) addresses

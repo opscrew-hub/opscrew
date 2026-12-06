@@ -76,6 +76,7 @@ export function claimFindings(
     access: AccessMode;
     hostnames: readonly string[];
     home?: HomeMode | undefined;
+    publicPorts?: readonly string[] | undefined;
   },
   findings: HostFindings,
 ): HostFinding[] {
@@ -86,9 +87,12 @@ export function claimFindings(
   }
   const others = otherActiveApps(apps, claim.app);
   const wanted = new Set(claim.hostnames);
+  const wantedPorts = new Set(claim.publicPorts ?? []);
   for (const other of others) {
     const taken = other.hostnames.filter((hostname) => wanted.has(hostname));
     if (taken.length > 0) found.push(findings.hostnameTaken(other.app, taken));
+    const takenPorts = (other.publicPorts ?? []).filter((port) => wantedPorts.has(port));
+    if (takenPorts.length > 0) found.push(findings.publicPortTaken(other.app, takenPorts));
   }
   const catchAll = others.find((record) => record.hostnames.length === 0);
   if (claim.hostnames.length === 0 && others[0] !== undefined) {
@@ -301,6 +305,16 @@ export function hostFindings(command: string) {
       code: "hostname-taken",
       message: `The OpsCrew app "${app}" on this server already serves ${listText(hostnames)}, and a hostname belongs to one app.`,
       hint: `Use other hostnames for this app (opscrew interview), or remove "${app}" first with opscrew destroy in its project, ${rerun}.`,
+    }),
+    publicPortTaken: (app: string, ports: readonly string[]): HostFinding => ({
+      code: "public-port-conflict",
+      message: `The OpsCrew app "${app}" on this server already uses public ${ports.length === 1 ? "port" : "ports"} ${listText(ports)}, and a public host port belongs to one app.`,
+      hint: `Choose different ports in app.publicPorts in opscrew/plan.yaml, remove "${app}" first, or run this app on its own server, ${rerun}.`,
+    }),
+    publicPortConflict: (port: string, reason: string): HostFinding => ({
+      code: "public-port-conflict",
+      message: `Public port ${port} conflicts with this server: ${reason}.`,
+      hint: `Choose a different port in app.publicPorts in opscrew/plan.yaml (or free ${port} on the server), ${rerun}.`,
     }),
     accessModeConflict: (app: string, theirs: AccessMode, mine: AccessMode): HostFinding => ({
       code: "access-mode-conflict",

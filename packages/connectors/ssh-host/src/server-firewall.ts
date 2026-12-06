@@ -33,6 +33,26 @@ const ANY_IPV6 = "::/0";
 /** Maximum networks per family list (well above Cloudflare's range list and any SSH allow-list). */
 const MAX_FIREWALL_NETWORKS = 128;
 
+/** Maximum extra public ports one server's firewall admits (matches plan-schema MAX_PUBLIC_PORTS). */
+const MAX_PUBLIC_PORTS = 32;
+
+/**
+ * One plan-declared public port rule as `<port>/<tcp|udp>` (e.g. `25565/tcp`, `19132/udp`).
+ * Rejects leading zeros, out-of-range ports, other protocols, whitespace and shell metacharacters.
+ */
+export const ServerFirewallPublicPortSchema = z
+  .string()
+  .regex(/^[1-9]\d{0,4}\/(?:tcp|udp)$/, {
+    message: "must be <port>/tcp or <port>/udp such as 25565/tcp",
+  })
+  .refine(
+    (text) => {
+      const port = Number(text.slice(0, text.indexOf("/")));
+      return Number.isInteger(port) && port >= 1 && port <= 65535;
+    },
+    { message: "port must be between 1 and 65535" },
+  );
+
 /**
  * One network or host allowed by the server's own firewall: `0.0.0.0/0`, `::/0`, or any valid
  * IPv4/IPv6 host or CIDR network (`canonicalSshSource`). Rejects shell metacharacters and
@@ -75,6 +95,7 @@ export const ServerFirewallParamsSchema = z.strictObject({
   web: z.array(ServerFirewallNetworkSchema).max(MAX_FIREWALL_NETWORKS),
   wireguardPort: z.number().int().min(1).max(65535).optional(),
   meshSshPort: z.number().int().min(1).max(65535).optional(),
+  publicPorts: z.array(ServerFirewallPublicPortSchema).max(MAX_PUBLIC_PORTS).optional(),
 });
 export type ServerFirewallParams = z.infer<typeof ServerFirewallParamsSchema>;
 
@@ -85,6 +106,7 @@ export const ServerFirewallNetworksRecordSchema = z.strictObject({
   web: z.array(ServerFirewallNetworkSchema).max(MAX_FIREWALL_NETWORKS),
   wireguardPort: z.number().int().min(1).max(65535).optional(),
   meshSshPort: z.number().int().min(1).max(65535).optional(),
+  publicPorts: z.array(ServerFirewallPublicPortSchema).max(MAX_PUBLIC_PORTS).optional(),
 });
 export type ServerFirewallNetworksRecord = z.infer<typeof ServerFirewallNetworksRecordSchema>;
 
@@ -94,11 +116,13 @@ export function serverFirewallFields(
 ): Record<string, string | number | boolean> {
   const ssh = uniqueOrdered(params.ssh);
   const web = uniqueOrdered(params.web);
+  const publicPorts = uniqueOrdered(params.publicPorts ?? []);
   return {
     ssh: ssh.join(" "),
     web: web.join(" "),
     ...(params.wireguardPort !== undefined ? { wireguardPort: params.wireguardPort } : {}),
     ...(params.meshSshPort !== undefined ? { meshSshPort: params.meshSshPort } : {}),
+    ...(publicPorts.length > 0 ? { publicPorts: publicPorts.join(" ") } : {}),
   };
 }
 
@@ -109,6 +133,7 @@ export const ServerFirewallFieldsSchema = z
     web: spaceList,
     wireguardPort: z.number().int().min(1).max(65535).optional(),
     meshSshPort: z.number().int().min(1).max(65535).optional(),
+    publicPorts: spaceList.optional(),
   })
   .pipe(ServerFirewallParamsSchema);
 
@@ -160,6 +185,11 @@ export function serverFirewallRulesFile(params: ServerFirewallParams): string {
   const web = uniqueOrdered(params.web);
   const wg = params.wireguardPort;
   const meshSsh = params.meshSshPort;
+  const publicPorts = uniqueOrdered(params.publicPorts ?? []);
+  const splitPort = (spec: string): [string, "tcp" | "udp"] => {
+    const slash = spec.indexOf("/");
+    return [spec.slice(0, slash), spec.slice(slash + 1) as "tcp" | "udp"];
+  };
   const inside = [
     '\t\tiifname "docker0" accept',
     '\t\tiifname "br-*" accept',
@@ -186,6 +216,10 @@ export function serverFirewallRulesFile(params: ServerFirewallParams): string {
     ]),
     ...(wg === undefined ? [] : [`\t\tudp dport ${wg} accept`]),
     ...(meshSsh === undefined ? [] : [`\t\tiifname "tailscale0" tcp dport ${meshSsh} accept`]),
+    ...publicPorts.map((spec) => {
+      const [port, proto] = splitPort(spec);
+      return `\t\t${proto} dport ${port} accept`;
+    }),
     "\t}",
     "\tchain forward {",
     "\t\ttype filter hook forward priority filter; policy accept;",
@@ -197,6 +231,10 @@ export function serverFirewallRulesFile(params: ServerFirewallParams): string {
           `\t\tct direction original ct status dnat meta l4proto ${dnat} ${nftSource(net)} accept`,
       ),
     ),
+    ...publicPorts.map((spec) => {
+      const [port, proto] = splitPort(spec);
+      return `\t\tct direction original ct status dnat meta l4proto ${proto} ct original proto-dst ${port} accept`;
+    }),
     "\t\tct direction original ct status dnat drop",
     "\t\tct state established,related accept",
     '\t\toifname "docker0" drop',
@@ -218,6 +256,11 @@ export function serverFirewallListing(params: ServerFirewallParams): string {
   const web = uniqueOrdered(params.web);
   const wg = params.wireguardPort;
   const meshSsh = params.meshSshPort;
+  const publicPorts = uniqueOrdered(params.publicPorts ?? []);
+  const splitPort = (spec: string): [string, "tcp" | "udp"] => {
+    const slash = spec.indexOf("/");
+    return [spec.slice(0, slash), spec.slice(slash + 1) as "tcp" | "udp"];
+  };
   const inside = [
     'iifname "docker0" accept',
     'iifname "br-*" accept',
@@ -239,6 +282,10 @@ export function serverFirewallListing(params: ServerFirewallParams): string {
     ]),
     ...(wg === undefined ? [] : [`udp dport ${wg} accept`]),
     ...(meshSsh === undefined ? [] : [`iifname "tailscale0" tcp dport ${meshSsh} accept`]),
+    ...publicPorts.map((spec) => {
+      const [port, proto] = splitPort(spec);
+      return `${proto} dport ${port} accept`;
+    }),
     "}",
     "chain forward {",
     "type filter hook forward priority filter; policy accept;",
@@ -250,6 +297,10 @@ export function serverFirewallListing(params: ServerFirewallParams): string {
           `ct direction original ct status dnat meta l4proto ${dnat} ${nftListedSource(net)} accept`,
       ),
     ),
+    ...publicPorts.map((spec) => {
+      const [port, proto] = splitPort(spec);
+      return `ct direction original ct status dnat meta l4proto ${proto} ct original proto-dst ${port} accept`;
+    }),
     "ct direction original ct status dnat drop",
     "ct state established,related accept",
     'oifname "docker0" drop',
@@ -262,12 +313,14 @@ export function serverFirewallListing(params: ServerFirewallParams): string {
 
 /** Renders `/etc/opscrew/firewall-networks.json` for `params`. */
 export function serverFirewallNetworksJson(params: ServerFirewallParams): string {
+  const publicPorts = uniqueOrdered(params.publicPorts ?? []);
   const record: ServerFirewallNetworksRecord = {
     schemaVersion: 1,
     ssh: uniqueOrdered(params.ssh),
     web: uniqueOrdered(params.web),
     ...(params.wireguardPort !== undefined ? { wireguardPort: params.wireguardPort } : {}),
     ...(params.meshSshPort !== undefined ? { meshSshPort: params.meshSshPort } : {}),
+    ...(publicPorts.length > 0 ? { publicPorts } : {}),
   };
   return `${JSON.stringify(record, null, 2)}\n`;
 }
@@ -283,7 +336,7 @@ export function serverFirewallFileHashes(params: ServerFirewallParams): {
   };
 }
 
-/** True when two network sets represent the same SSH, web and WireGuard rules (in any order). */
+/** True when two network sets represent the same SSH, web, WireGuard, mesh SSH and public-port rules (in any order). */
 export function sameServerFirewallNetworks(
   a: ServerFirewallParams,
   b: ServerFirewallParams,
@@ -297,7 +350,8 @@ export function sameServerFirewallNetworks(
     sameList(a.ssh, b.ssh) &&
     sameList(a.web, b.web) &&
     (a.wireguardPort ?? undefined) === (b.wireguardPort ?? undefined) &&
-    (a.meshSshPort ?? undefined) === (b.meshSshPort ?? undefined)
+    (a.meshSshPort ?? undefined) === (b.meshSshPort ?? undefined) &&
+    sameList(a.publicPorts ?? [], b.publicPorts ?? [])
   );
 }
 

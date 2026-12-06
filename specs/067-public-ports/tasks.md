@@ -17,10 +17,16 @@
 
 ## Wave 2: Compose Runtime & Server/Cloud Firewalls
 
-- [ ] T6705 Render Compose `ports` bindings for `app.publicPorts` in `@opscrew/iac-templates`
-- [ ] T6706 Add `public_ports` input variable and inbound rules across all cloud provider Terraform
-  modules, connector-managed `wanted_firewalls`, and `server-firewall.sh.tftpl`
-- [ ] T6707 Open declared `publicPorts` in own-server UFW host plans (`@opscrew/connector-ssh-host`)
+> Release sequencing: do not cut a release between Wave 1 and Wave 2 so `app.publicPorts` never ships in a release where it validates without opening ports.
+
+- [x] T6705 Render Compose `ports` bindings for `app.publicPorts` in `@opscrew/iac-templates`
+- [x] T6706 Add `public_ports` input variable and inbound rules across all cloud provider Terraform
+  modules, connector-managed `wanted_firewalls`, and `server-firewall.sh.tftpl`, with host-facts
+  collision checks (SSH port, WireGuard networks, monitoring agents, other apps/listeners) refused
+  before firewall approval
+- [x] T6707 Open declared `publicPorts` in own-server UFW host plans (`@opscrew/connector-ssh-host`),
+  with host-facts collision checks (SSH port, shared-server apps, WireGuard networks, monitoring
+  agents, host listeners) refused before firewall approval
 
 ## Wave 3: SecOps, Verify/Status, PTR Guidance & Docs
 

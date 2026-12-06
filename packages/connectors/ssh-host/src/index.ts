@@ -111,6 +111,7 @@ export {
   sshdDropIn,
   tunnelDir,
   tunnelProject,
+  UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
 } from "./constants";

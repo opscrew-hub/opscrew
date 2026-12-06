@@ -516,6 +516,21 @@ export function publishesPort(ports: string, port: number, anyAddress = false): 
   });
 }
 
+/**
+ * True when a `docker ps` ports column publishes host `port` for the exact protocol `proto`
+ * (`tcp` or `udp`) on any host address (including loopback, since a `0.0.0.0` binding collides
+ * with an existing loopback binding on the same port and protocol).
+ */
+export function publishesHostPort(ports: string, port: number, proto: "tcp" | "udp"): boolean {
+  return ports.split(",").some((mapping) => {
+    const match = /^\s*.*:(\d+)(?:-(\d+))?->\d+(?:-\d+)?\/(tcp|udp)\s*$/.exec(mapping);
+    if (!match || match[3] !== proto) return false;
+    const low = Number(match[1]);
+    const high = match[2] ? Number(match[2]) : low;
+    return port >= low && port <= high;
+  });
+}
+
 /** Lines `name:uid:pw|nopw:keys|nokeys` from the users snippet. */
 export function parseUsers(text: string): HostFacts["loginUsers"] {
   return linesOf(text).flatMap((line) => {

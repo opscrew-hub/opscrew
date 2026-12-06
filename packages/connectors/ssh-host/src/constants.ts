@@ -606,6 +606,7 @@ export function sshdDropIn(p: {
 /** ufw rule comments that mark rules OpsCrew added. */
 export const UFW_SSH_COMMENT = "opscrew-ssh";
 export const UFW_WEB_COMMENT = "opscrew-web";
+export const UFW_PUBLIC_PORT_COMMENT = "opscrew-public-port";
 /**
  * The private network's rules: its WireGuard port, SSH on its interface, and the host's own Docker
  * networks to its private address.

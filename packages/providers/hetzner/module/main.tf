@@ -69,6 +69,18 @@ resource "hcloud_firewall" "this" {
     }
   }
 
+  # Plan-declared public app ports (for example SMTP/IMAP, game servers, streams).
+  dynamic "rule" {
+    for_each = var.public_ports
+    content {
+      description = "Public ${rule.value.port}/${rule.value.protocol}"
+      direction   = "in"
+      protocol    = rule.value.protocol
+      port        = tostring(rule.value.port)
+      source_ips  = ["0.0.0.0/0", "::/0"]
+    }
+  }
+
   lifecycle {
     # The server attaches this firewall (firewall_ids, so it is protected from its first boot);
     # Hetzner mirrors that attachment into apply_to, which is not set here. Ignoring it keeps

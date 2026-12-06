@@ -490,6 +490,20 @@ const Ipv6NetworkSchema = z
     message: "must be an IPv6 network such as 2001:db8::/32",
   });
 
+/** One plan-declared public port rule for ufw (`<port>/<tcp|udp>`, 1..65535). */
+const PublicPortRuleSchema = z
+  .string()
+  .regex(/^[1-9]\d{0,4}\/(?:tcp|udp)$/, {
+    message: "must be <port>/tcp or <port>/udp such as 25565/tcp",
+  })
+  .refine(
+    (text) => {
+      const port = Number(text.slice(0, text.indexOf("/")));
+      return Number.isInteger(port) && port >= 1 && port <= 65535;
+    },
+    { message: "port must be between 1 and 65535" },
+  );
+
 export const DesiredHostSchema = z
   .strictObject({
     app: AppNameSchema,
@@ -529,6 +543,17 @@ export const DesiredHostSchema = z
      * listening on them is no conflict. Absent: as `access` says.
      */
     web: z.literal(false).optional(),
+    /**
+     * Plan-declared extra public TCP/UDP ports (`app.publicPorts`, feature 067) to open in ufw
+     * as `<port>/<tcp|udp>` (marked with `opscrew-public-port`). Absent: none.
+     */
+    publicPorts: z
+      .array(PublicPortRuleSchema)
+      .max(32)
+      .refine((rules) => new Set(rules).size === rules.length, {
+        message: "must not list the same port and protocol twice",
+      })
+      .optional(),
     /**
      * `false`: public SSH is closed (`network.publicSsh: false`, the `public-ssh` step): SSH answers
      * on the private network's interface only, and the `ufw` step counts that interface's rule as

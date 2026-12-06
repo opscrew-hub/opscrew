@@ -40,6 +40,7 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   type OwnDeployTarget,
+  publicPortsOf,
   servicesOn,
 } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluateGameServerPolicies } from "@opscrew/secops";
@@ -432,12 +433,14 @@ export async function desiredHost(
   const crashLoop = desiredCrashLoopOf(plan);
   const first =
     run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
+  const publicPorts = publicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
   return {
     ...(await hostLogin(deps, run, input)),
     hostnames: siteHosts(plan),
     services: plan.services.filter((service) => service.enabled).map((service) => service.name),
     memoryMb: appMemoryMb(plan),
     access: run.target.access,
+    ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
     ...(portainer !== undefined ? { portainer } : {}),
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),

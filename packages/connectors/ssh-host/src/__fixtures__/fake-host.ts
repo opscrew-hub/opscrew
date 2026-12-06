@@ -1534,6 +1534,11 @@ export class FakeHost implements RemoteExec {
     const words = (value: string | undefined) => (value ?? "").split(" ").filter(Boolean);
     for (const port of words(params.SSH_PORTS)) if (!this.hasRule(`${port}/tcp`)) return false;
     for (const rule of words(params.WEB_ADD)) if (!this.hasRule(rule)) return false;
+    for (const rule of words(params.PUBLIC_ADD)) if (!this.hasRule(rule)) return false;
+    for (const rule of words(params.PUBLIC_REMOVE)) {
+      if (this.ufwRules.some((r) => r.rule === `allow ${rule}` && r.comment === params.PUBLIC_COMMENT))
+        return false;
+    }
     if (params.WEB !== "true") {
       for (const rule of words(params.WEB_RULES)) {
         if (this.ufwRules.some((r) => r.rule === `allow ${rule}` && r.comment === params.WEB_COMMENT)) return false;
@@ -2170,6 +2175,19 @@ export class FakeHost implements RemoteExec {
             this.ufwRules.push({ rule: `allow ${rule}`, comment: p.WEB_COMMENT ?? null });
             this.ufwLog.push(`allow ${rule}`);
           }
+        }
+        for (const rule of words(p.PUBLIC_ADD)) {
+          if (!this.hasRule(rule)) {
+            this.ufwRules.push({ rule: `allow ${rule}`, comment: p.PUBLIC_COMMENT ?? null });
+            this.ufwLog.push(`allow ${rule}`);
+          }
+        }
+        for (const rule of words(p.PUBLIC_REMOVE)) {
+          const before = this.ufwRules.length;
+          this.ufwRules = this.ufwRules.filter(
+            (r) => !(r.rule === `allow ${rule}` && r.comment === p.PUBLIC_COMMENT),
+          );
+          if (this.ufwRules.length !== before) this.ufwLog.push(`delete allow ${rule}`);
         }
         if (p.WEB !== "true") {
           for (const rule of words(p.WEB_RULES)) {

@@ -87,6 +87,7 @@ import {
   UFW_NETWORK_COMMENT,
   UFW_NETWORK_LOCAL_COMMENT,
   UFW_NETWORK_SSH_COMMENT,
+  UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
   WEB_RULES,
@@ -155,6 +156,7 @@ import {
   SERVER_FIREWALL_RULES,
   SERVER_FIREWALL_SERVICE,
   ServerFirewallFieldsSchema,
+  ServerFirewallPublicPortSchema,
   serverFirewallListing,
   serverFirewallNetworksJson,
   serverFirewallRulesFile,
@@ -894,6 +896,10 @@ const UfwParams = z.object({
   install: z.boolean(),
   /** ufw is on with default incoming "allow": set it to deny (after the SSH rule). */
   denyIncoming: z.literal(true).optional(),
+  /** Plan-declared public ports (`<port>/<tcp|udp>`) no existing open rule covers yet. */
+  publicPortAdd: RulesSchema.optional(),
+  /** Previously added `opscrew-public-port` rules no longer in the plan. */
+  publicPortRemove: RulesSchema.optional(),
 });
 
 const UfwUndoParams = z.object({
@@ -991,6 +997,9 @@ if [ "$DISABLE" = true ]; then ufw --force disable >/dev/null; fi`,
     WEB_RULES: WEB_RULES.join(" "),
     SSH_COMMENT: UFW_SSH_COMMENT,
     WEB_COMMENT: UFW_WEB_COMMENT,
+    PUBLIC_ADD: p.publicPortAdd ?? "",
+    PUBLIC_REMOVE: p.publicPortRemove ?? "",
+    PUBLIC_COMMENT: UFW_PUBLIC_PORT_COMMENT,
   };
   // The undo the dead-man runs: delete the rules this change adds, put the default policies back
   // and turn ufw off if it was off.
@@ -1005,6 +1014,8 @@ OPSCREW_UNDO
   policy_lines
   for port in $SSH_PORTS; do if ! has_rule "$port/tcp"; then echo "ufw --force delete allow $port/tcp >/dev/null 2>&1 || true"; fi; done
   for r in $WEB_ADD; do if ! has_rule "$r"; then echo "ufw --force delete allow $r >/dev/null 2>&1 || true"; fi; done
+  for r in $PUBLIC_ADD; do if ! has_rule "$r"; then echo "ufw --force delete allow $r >/dev/null 2>&1 || true"; fi; done
+  for r in $PUBLIC_REMOVE; do if has_own_rule "$r" "$PUBLIC_COMMENT"; then echo "ufw allow $r comment '$PUBLIC_COMMENT' >/dev/null 2>&1 || true"; fi; done
   if [ "$WEB" != true ]; then
     for r in $WEB_RULES; do if has_own_rule "$r" "$WEB_COMMENT"; then echo "ufw allow $r comment '$WEB_COMMENT' >/dev/null 2>&1 || true"; fi; done
   fi
@@ -1013,13 +1024,15 @@ OPSCREW_UNDO
     name: "ufw",
     params: sp,
     helpers: UFW_HELPERS,
-    // SSH_PORTS and WEB_ADD hold only what no existing rule covers (the plan worked that out from
-    // the rules on the server, including source-limited and "limit" rules).
+    // SSH_PORTS, WEB_ADD and PUBLIC_ADD hold only what no existing rule covers (the plan worked
+    // that out from the rules on the server, including source-limited and "limit" rules).
     verify: `  command -v ufw >/dev/null 2>&1 || return 1
   ufw_active || return 1
   ADDED=$(ufw_added)
   for port in $SSH_PORTS; do has_rule "$port/tcp" || return 1; done
   for r in $WEB_ADD; do has_rule "$r" || return 1; done
+  for r in $PUBLIC_ADD; do has_rule "$r" || return 1; done
+  for r in $PUBLIC_REMOVE; do if has_own_rule "$r" "$PUBLIC_COMMENT"; then return 1; fi; done
   if [ "$WEB" != true ]; then
     for r in $WEB_RULES; do if has_own_rule "$r" "$WEB_COMMENT"; then return 1; fi; done
   fi
@@ -1049,6 +1062,12 @@ for port in $SSH_PORTS; do
 done
 for r in $WEB_ADD; do
   if ! has_rule "$r"; then ufw allow "$r" comment "$WEB_COMMENT" >/dev/null; fi
+done
+for r in $PUBLIC_ADD; do
+  if ! has_rule "$r"; then ufw allow "$r" comment "$PUBLIC_COMMENT" >/dev/null; fi
+done
+for r in $PUBLIC_REMOVE; do
+  if has_own_rule "$r" "$PUBLIC_COMMENT"; then ufw --force delete allow "$r" >/dev/null; fi
 done
 if [ "$WEB" != true ]; then
   # Tunnel mode: remove web rules OpsCrew added earlier, never the server's own.
@@ -2632,7 +2651,9 @@ export function appRecord(input: {
   deployKey: string;
   home?: HomeMode | undefined;
   second?: SecondAppRecord | undefined;
+  publicPorts?: readonly string[] | undefined;
 }): AppRecord {
+  const publicPorts = [...new Set(input.publicPorts ?? [])].sort();
   return {
     schemaVersion: 1,
     app: input.app,
@@ -2647,6 +2668,7 @@ export function appRecord(input: {
     deployKey: input.deployKey,
     ...(input.home === undefined ? {} : { home: { ipv4: input.home.ipv4 } }),
     ...secondAppFields(input.second),
+    ...(publicPorts.length > 0 ? { publicPorts } : {}),
   };
 }
 
@@ -2710,6 +2732,8 @@ const AppRecordParams = z
     ownProject: z.boolean(),
     /** A home app's `home.ipv4`; absent for an app that is not at home. */
     homeIpv4: z.boolean().optional(),
+    /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
+    publicPorts: words(ServerFirewallPublicPortSchema).optional(),
   })
   .and(SecondAppParams);
 

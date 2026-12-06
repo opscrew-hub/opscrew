@@ -83,3 +83,20 @@ variable "load_balancer_uids" {
   type        = list(string)
   default     = []
 }
+
+variable "public_ports" {
+  description = "Additional public TCP/UDP ports opened on the server firewall (0.0.0.0/0 and ::/0)."
+  type = list(object({
+    port     = number
+    protocol = string
+  }))
+  default = []
+
+  validation {
+    condition = alltrue([
+      for p in var.public_ports :
+      p.port >= 1 && p.port <= 65535 && floor(p.port) == p.port && contains(["tcp", "udp"], p.protocol)
+    ])
+    error_message = "Each entry in public_ports must have a whole-number port from 1 to 65535 and protocol \"tcp\" or \"udp\"."
+  }
+}
