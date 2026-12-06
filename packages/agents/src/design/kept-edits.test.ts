@@ -210,3 +210,80 @@ describe("keptEdits: app.publicPorts (067, FR-6705)", () => {
     ).toBe(true);
   });
 });
+
+describe("keptEdits: storage.volumes (069, FR-6905)", () => {
+  const volumes = [
+    { name: "vmail", dir: "/var/vmail", purpose: "Mailboxes" },
+    { name: "exports", dir: "exports" },
+  ];
+
+  function planWithBuilder(
+    builder: "own-dockerfile" | "railpack",
+    withVolumes = false,
+  ): DeployPlan {
+    const base = testPlan();
+    return {
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder,
+          chosen: "auto",
+          reason: "test",
+          runtime: { language: "python", version: "3.12" },
+          probe: "python",
+          ...(builder === "own-dockerfile" ? { workdir: "/app" } : {}),
+        },
+      },
+      deploy: { ...base.deploy, strategy: "rolling" },
+      ...(withVolumes ? { storage: { volumes } } : {}),
+    };
+  }
+
+  it("keeps hand-written storage.volumes across re-design without forcing recreate strategy", () => {
+    const fresh = planWithBuilder("own-dockerfile", false);
+    const prev = planWithBuilder("own-dockerfile", true);
+    const { plan: kept, lines, warnings } = keptEdits(fresh, prev, prev);
+    expect(kept.storage).toEqual({ volumes });
+    expect(kept.deploy.strategy).toBe("rolling");
+    expect(warnings).toEqual([]);
+    expect(lines).toContain(
+      "Kept storage.volumes (vmail (/var/vmail), exports (exports)) from opscrew/plan.yaml. To remove them, remove storage.volumes in opscrew/plan.yaml.",
+    );
+  });
+
+  it("drops absolute volume entries when builder switches away from own-dockerfile and keeps relative ones", () => {
+    const fresh = planWithBuilder("railpack", false);
+    const prev = planWithBuilder("own-dockerfile", true);
+    const { plan: kept, lines } = keptEdits(fresh, prev, prev);
+    expect(kept.storage).toEqual({ volumes: [{ name: "exports", dir: "exports" }] });
+    expect(lines).toContain(
+      'Left out storage.volumes.vmail (/var/vmail) from opscrew/plan.yaml: an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").',
+    );
+    expect(lines).toContain(
+      "Kept storage.volumes (exports (exports)) from opscrew/plan.yaml. To remove them, remove storage.volumes in opscrew/plan.yaml.",
+    );
+  });
+
+  it("drops storage.volumes on serverless and hosting targets with clear notes", () => {
+    const prev = planWithBuilder("own-dockerfile", true);
+    const onSite = keptEdits(sitePlan(), undefined, prev);
+    expect(onSite.plan.storage).toBeUndefined();
+    expect(onSite.lines).toContain(
+      "Left out storage.volumes (vmail (/var/vmail), exports (exports)) from opscrew/plan.yaml: a site without a server has no persistent volumes.",
+    );
+
+    const hostingFresh = DeployPlanSchema.parse({
+      ...testPlan(),
+      services: [],
+      processes: { workers: [], cron: [] },
+      dns: { provider: "none", domain: "shop.example.com", proxied: false, www: false },
+      target: { provider: "hosting", panel: "cpanel", app: "php", webRoot: "public" },
+    });
+    const onHosting = keptEdits(hostingFresh, undefined, prev);
+    expect(onHosting.plan.storage).toBeUndefined();
+    expect(onHosting.lines).toContain(
+      "Left out storage.volumes (vmail (/var/vmail), exports (exports)) from opscrew/plan.yaml: a hosting account has no container volumes.",
+    );
+  });
+});

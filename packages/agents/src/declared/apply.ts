@@ -235,7 +235,7 @@ export function withDeclaredComponents<T extends DeclaredParts>(
   const storage = declared.storage;
   const stored = {
     ...parts.storage,
-    ...defined({ sqlite: storage?.sqlite, files: storage?.files }),
+    ...defined({ sqlite: storage?.sqlite, files: storage?.files, volumes: storage?.volumes }),
   };
   return {
     ...parts,
@@ -355,6 +355,10 @@ function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string)
   }
   used("storage.sqlite.dir", declared.storage?.sqlite?.dir, facts.sqlite?.dir);
   used("storage.files.dir", declared.storage?.files?.dir, facts.files?.dir);
+  if (declared.storage?.volumes !== undefined && declared.storage.volumes.length > 0) {
+    const listed = declared.storage.volumes.map((v) => `${v.name} (${v.dir})`).join(", ");
+    lines.push(`Used storage.volumes (${listed}) from ${file}.`);
+  }
   return lines;
 }
 

@@ -27,6 +27,7 @@ import {
 import { HealthCheckSchema } from "./health-check";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
+import { checkDeclaredStorageOverlap } from "./storage-volumes";
 
 /** The message for a field of the plan that only design sets. */
 export const DECLARED_BY_DESIGN = "is set by design, not declared; remove it";
@@ -276,66 +277,73 @@ const DeclaredServiceSchema = z.discriminatedUnion(
  * `opscrew/declared.yaml`: what is declared about the app, used over what analyse detects field
  * by field; lists merge by name.
  */
-export const DeclaredAppSchema = z.strictObject({
-  schemaVersion: z.literal(1).describe("The format's version: 1."),
-  app: DeclaredWebSchema.optional().describe("The web process and its image."),
-  processes: z
-    .strictObject({
-      workers: z
-        .array(DeclaredWorkerSchema)
-        .optional()
-        .describe("Processes that run from the app's image beside the web process."),
-      cron: z
-        .array(DeclaredCronJobSchema)
-        .optional()
-        .describe("Scheduled jobs: a command in the app's image, or a GET on one of its routes."),
-    })
-    .optional()
-    .describe("Workers and cron jobs, merged by name with the ones detection finds."),
-  services: z
-    .array(DeclaredServiceSchema)
-    .optional()
-    .describe("Backing services OpsCrew runs, merged by name with the ones detection finds."),
-  storage: z
-    .strictObject({
-      sqlite: StorageSchema.shape.sqlite.describe(
-        "SQLite's database folder, relative to the app or (with own-dockerfile) an absolute folder in the image.",
-      ),
-      files: StorageSchema.shape.files.describe(
-        "A folder kept across deploys, relative to the app or (with own-dockerfile) an absolute folder in the image.",
-      ),
-      ...byDesign("objectStorage"),
-    })
-    .optional()
-    .describe("Persistent folders."),
-  ...byDesign(
-    "createdAt",
-    "updatedAt",
-    "environment",
-    "target",
-    "servers",
-    "scaling",
-    "deploy",
-    "snapshots",
-    "externalServices",
-    "cost",
-    "codeChanges",
-    "infra",
-    "dns",
-    "cicd",
-    "security",
-    "network",
-    "supplyChain",
-    "portainer",
-    "gitea",
-    "gameServer",
-    "observability",
-    "credentials",
-    "approvals",
-    "deployment",
-    "retarget",
-    "cloudflareMove",
-    "move",
-  ),
-});
+export const DeclaredAppSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1).describe("The format's version: 1."),
+    app: DeclaredWebSchema.optional().describe("The web process and its image."),
+    processes: z
+      .strictObject({
+        workers: z
+          .array(DeclaredWorkerSchema)
+          .optional()
+          .describe("Processes that run from the app's image beside the web process."),
+        cron: z
+          .array(DeclaredCronJobSchema)
+          .optional()
+          .describe("Scheduled jobs: a command in the app's image, or a GET on one of its routes."),
+      })
+      .optional()
+      .describe("Workers and cron jobs, merged by name with the ones detection finds."),
+    services: z
+      .array(DeclaredServiceSchema)
+      .optional()
+      .describe("Backing services OpsCrew runs, merged by name with the ones detection finds."),
+    storage: z
+      .strictObject({
+        sqlite: StorageSchema.shape.sqlite.describe(
+          "SQLite's database folder, relative to the app or (with own-dockerfile) an absolute folder in the image.",
+        ),
+        files: StorageSchema.shape.files.describe(
+          "A folder kept across deploys, relative to the app or (with own-dockerfile) an absolute folder in the image.",
+        ),
+        volumes: StorageSchema.shape.volumes.describe(
+          "Named persistent storage volumes kept across deploys (1–16 entries), relative to the app or (with own-dockerfile) an absolute folder in the image.",
+        ),
+        ...byDesign("objectStorage"),
+      })
+      .optional()
+      .describe("Persistent folders."),
+    ...byDesign(
+      "createdAt",
+      "updatedAt",
+      "environment",
+      "target",
+      "servers",
+      "scaling",
+      "deploy",
+      "snapshots",
+      "externalServices",
+      "cost",
+      "codeChanges",
+      "infra",
+      "dns",
+      "cicd",
+      "security",
+      "network",
+      "supplyChain",
+      "portainer",
+      "gitea",
+      "gameServer",
+      "observability",
+      "credentials",
+      "approvals",
+      "deployment",
+      "retarget",
+      "cloudflareMove",
+      "move",
+    ),
+  })
+  .superRefine((declared, ctx) => {
+    checkDeclaredStorageOverlap(declared.storage, ctx);
+  });
 export type DeclaredApp = z.output<typeof DeclaredAppSchema>;

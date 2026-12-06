@@ -135,6 +135,37 @@ describe("declaredForTarget (066 T6604)", () => {
       "services from opscrew/declared.yaml is not used on a hosting account.",
     );
   });
+
+  it("strips storage.volumes on hosting accounts while keeping sqlite and files (069, FR-6905)", () => {
+    const withVolumes: DeclaredApp = {
+      schemaVersion: 1,
+      storage: {
+        files: { dir: "uploads" },
+        volumes: [{ name: "media", dir: "media" }],
+      },
+    };
+    const result = declaredForTarget(
+      withVolumes,
+      "hosting",
+      "a hosting account",
+      "opscrew/declared.yaml",
+    );
+    expect(result.declared?.storage).toEqual({ files: { dir: "uploads" } });
+    expect(result.notUsed).toEqual([
+      "storage.volumes from opscrew/declared.yaml is not used on a hosting account.",
+    ]);
+
+    const onlyVolumes = declaredForTarget(
+      { schemaVersion: 1, storage: { volumes: [{ name: "media", dir: "media" }] } },
+      "hosting",
+      "a hosting account",
+      "opscrew/declared.yaml",
+    );
+    expect(onlyVolumes.declared).toBeUndefined();
+    expect(onlyVolumes.notUsed).toEqual([
+      "storage.volumes from opscrew/declared.yaml is not used on a hosting account.",
+    ]);
+  });
 });
 
 describe("applyDeclared app.migrations following declared releaseCommand (066 T6604)", () => {

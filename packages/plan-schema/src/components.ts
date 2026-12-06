@@ -12,6 +12,7 @@ import {
   StorageDirSchema,
   UrlPathSchema,
 } from "./enums";
+import { StorageVolumesSchema } from "./storage-volumes";
 
 /** Compose service names OpsCrew gives its own containers. */
 const RESERVED_NAMES: ReadonlySet<string> = new Set([
@@ -497,5 +498,10 @@ export const StorageSchema = z.strictObject({
    * absolute folder in the image; a persistent volume.
    */
   files: z.strictObject({ dir: StorageDirSchema }).optional(),
+  /**
+   * Additional named persistent storage volumes kept across deploys (1–16 entries), each mounted
+   * at a repo-relative folder or (with `own-dockerfile`) an absolute folder in the image.
+   */
+  volumes: StorageVolumesSchema.optional(),
   objectStorage: ObjectStorageSchema.optional(),
 });

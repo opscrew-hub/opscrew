@@ -12,8 +12,9 @@ import {
 } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, type AppRecord } from "./apps";
+import { cleanRepoPath } from "./enums";
 import { ArtifactError, readArtifactFields, readOptionalArtifact } from "./io";
-import { cleanRepoPath, EnvironmentSchema } from "./plan";
+import { EnvironmentSchema } from "./plan";
 
 /**
  * The fields of a plan that place it, all {@link environmentsOf} reads: its app's key and its

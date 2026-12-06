@@ -1464,4 +1464,50 @@ describe("checkSqliteFolder", () => {
       "Left out storage.files.dir /var/lib/app/assets because a hosting account has no container image or volumes, so an absolute folder does not apply.",
     );
   });
+
+  it("drops unsupported storage.volumes entries on non-own-dockerfile builders and hosting accounts (069, FR-6905)", () => {
+    const facts = makeFacts();
+    const volumes = [
+      { name: "vmail", dir: "/var/vmail", purpose: "Mailboxes" },
+      { name: "exports", dir: "exports" },
+    ];
+
+    const own = designComponents({
+      facts,
+      requirements: makeRequirements(),
+      builder: "own-dockerfile",
+      merge: (planned) => ({ ...planned, storage: { volumes } }),
+    });
+    expect(own.components.storage).toEqual({ volumes });
+    expect(own.lines.join("\n")).toContain(
+      "The app keeps persistent volumes vmail (/var/vmail — Mailboxes) and exports (exports/)",
+    );
+
+    const railpack = designComponents({
+      facts,
+      requirements: makeRequirements(),
+      builder: "railpack",
+      merge: (planned) => ({ ...planned, storage: { volumes } }),
+    });
+    expect(railpack.components.storage).toEqual({
+      volumes: [{ name: "exports", dir: "exports" }],
+    });
+    expect(railpack.lines.join("\n")).toContain(
+      'Left out storage.volumes.vmail (/var/vmail) because an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").',
+    );
+
+    const hosting = designComponents({
+      facts,
+      requirements: makeRequirements({ provider: "hosting" }),
+      merge: (planned) => ({ ...planned, storage: { volumes } }),
+    });
+    expect(hosting.components.storage).toBeUndefined();
+    const hostingText = hosting.lines.join("\n");
+    expect(hostingText).toContain(
+      "Left out storage.volumes.vmail (/var/vmail) because a hosting account has no container image or volumes, so an absolute folder does not apply.",
+    );
+    expect(hostingText).toContain(
+      "Left out storage.volumes.exports (exports) because a hosting account has no container volumes.",
+    );
+  });
 });

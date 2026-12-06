@@ -107,8 +107,19 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   `app.healthPath` are required. A worker-only app, such as a chat bot, can now run with a health
   check that isn't HTTP (the process is running, or a command succeeds), and with no edge or
   domain.
-- **Later, when needed:** more than one persistent folder per app; database settings under
-  app-specific variable names; containers from images outside OpsCrew's service catalog.
+- **`069` Multiple persistent storage volumes per app** (unblocks catalog blocker `G4`,
+  [#225](https://github.com/opscrew-hub/opscrew/issues/225)). Additive `storage.volumes` list
+  (1–16 named persistent volumes per app) in `DeployPlanSchema` and `DeclaredAppSchema`, with
+  collision-free `vol_<name>` keys, overlap/target/scaling guards, Compose & Portainer mounts,
+  image build directory preparation, and full snapshot/restore/drill/retarget coverage.
+  [specs/069-storage-volumes/](069-storage-volumes/)
+- **`070` Multi-container companion services from pinned images** (unblocks catalog blocker `G6`,
+  [#226](https://github.com/opscrew-hub/opscrew/issues/226); builds on `067` and `069`). Optional
+  `companions` list (1–24 digest-pinned container services) beside `app`, with explicit memory
+  accounting, shared `storage.volumes` mounts, acyclic `dependsOn`, optional `publicPorts`, and
+  non-negotiable container hardening (`cap_drop: [ALL]`, `no-new-privileges`, no `privileged` or
+  raw `docker.sock`).
+- **Later, when needed:** database settings under app-specific variable names.
 
 
 ## 019 Rollback

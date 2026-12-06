@@ -87,23 +87,23 @@ export interface DesignedComponents {
 }
 
 /**
- * Drops absolute image folders (`storage.sqlite.dir`, `storage.files.dir`) when the target or
- * builder cannot mount them, returning the remaining storage, which kinds were dropped, and one
- * `"Left out ... because ..."` line per dropped folder.
+ * Drops unsupported storage folders (`storage.sqlite.dir`, `storage.files.dir`, and
+ * `storage.volumes`) when the target or builder cannot mount them, returning the remaining
+ * storage, which kinds were dropped, and one `"Left out ... because ..."` line per dropped entry.
  */
 export function dropUnsupportedAbsoluteStorage(
   storage: Components["storage"],
   reason: "hosting" | "builder",
 ): {
   storage: Components["storage"];
-  dropped: ("sqlite" | "files")[];
+  dropped: ("sqlite" | "files" | "volumes")[];
   lines: string[];
 } {
   if (storage === undefined) return { storage: undefined, dropped: [], lines: [] };
   const next: NonNullable<Components["storage"]> = {
     ...(storage.objectStorage === undefined ? {} : { objectStorage: storage.objectStorage }),
   };
-  const dropped: ("sqlite" | "files")[] = [];
+  const dropped: ("sqlite" | "files" | "volumes")[] = [];
   const lines: string[] = [];
   const why =
     reason === "hosting"
@@ -118,6 +118,27 @@ export function dropUnsupportedAbsoluteStorage(
     } else {
       next[kind] = entry;
     }
+  }
+  if (storage.volumes !== undefined && storage.volumes.length > 0) {
+    const keptVolumes = [];
+    let droppedAnyVolume = false;
+    for (const volume of storage.volumes) {
+      if (reason === "hosting") {
+        droppedAnyVolume = true;
+        lines.push(
+          volume.dir.startsWith("/")
+            ? `Left out storage.volumes.${volume.name} (${volume.dir}) because ${why}.`
+            : `Left out storage.volumes.${volume.name} (${volume.dir}) because a hosting account has no container volumes.`,
+        );
+      } else if (volume.dir.startsWith("/")) {
+        droppedAnyVolume = true;
+        lines.push(`Left out storage.volumes.${volume.name} (${volume.dir}) because ${why}.`);
+      } else {
+        keptVolumes.push(volume);
+      }
+    }
+    if (droppedAnyVolume) dropped.push("volumes");
+    if (keptVolumes.length > 0) next.volumes = keptVolumes;
   }
   return {
     storage: Object.keys(next).length > 0 ? next : undefined,
@@ -1263,7 +1284,11 @@ export function designComponents(input: {
       : undefined;
   const filtered =
     dropReason === undefined
-      ? { storage: merged.storage, dropped: [] as ("sqlite" | "files")[], lines: [] as string[] }
+      ? {
+          storage: merged.storage,
+          dropped: [] as ("sqlite" | "files" | "volumes")[],
+          lines: [] as string[],
+        }
       : dropUnsupportedAbsoluteStorage(merged.storage, dropReason);
   const { storage: _oldStorage, ...mergedWithoutStorage } = merged;
   const components: Components = {
@@ -1372,6 +1397,18 @@ function componentLines(components: Components, facts: ProjectFacts): string[] {
         `Your Dockerfile also names ${listText(facts.files.extraDirs)} as a data folder, which is not kept: OpsCrew keeps one data folder per app.`,
       );
     }
+  }
+  const volumes = components.storage?.volumes;
+  if (volumes !== undefined && volumes.length > 0) {
+    const list = volumes.map((volume) => {
+      const dirLabel = volume.dir.startsWith("/") ? volume.dir : `${volume.dir}/`;
+      return volume.purpose === undefined
+        ? `${volume.name} (${dirLabel})`
+        : `${volume.name} (${dirLabel} — ${volume.purpose})`;
+    });
+    lines.push(
+      `The app keeps ${volumes.length === 1 ? "the persistent volume" : "persistent volumes"} ${listText(list)}: every deploy keeps them, and \`opscrew snapshot\` copies them.`,
+    );
   }
   // With two SQL databases, the one whose settings an app reading DB_HOST gets, and why.
   const database = splitDatabase(components);

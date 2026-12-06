@@ -513,6 +513,23 @@ describe("applyDeclared", () => {
         files: { dir: "uploads" },
       });
     });
+
+    it("carries declared storage.volumes, records a used note, and keeps rolling strategy (069, FR-6905)", () => {
+      const volumes = [
+        { name: "media", dir: "media", purpose: "Uploaded images" },
+        { name: "exports", dir: "exports" },
+      ];
+      const { plan, lines } = apply({ storage: { volumes } });
+      expect(plan.storage).toEqual({ volumes });
+      expect(plan.deploy.strategy).toBe("rolling");
+      expect(lines).toContain(
+        `Used storage.volumes (media (media), exports (exports)) from ${FILE}.`,
+      );
+      // Re-applying is idempotent
+      const again = applyDeclared(plan, { schemaVersion: 1, storage: { volumes } }, FACTS);
+      expect(again.plan).toEqual(plan);
+      expect(again.lines).toEqual(lines);
+    });
   });
 
   it("names a further app's own file", () => {
