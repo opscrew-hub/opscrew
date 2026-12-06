@@ -1,3 +1,4 @@
+export type { EmailDnsReading, TxtResolver } from "./email-dns";
 export {
   closePublicSsh,
   openPublicSsh,

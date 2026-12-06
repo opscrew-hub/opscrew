@@ -24,6 +24,7 @@ import { readRecord } from "../secrets/store";
 import { listsRedirect } from "../serverless/cloudflare/rules";
 import { checkResult, repositoryPrivate } from "../shared";
 import { proxyCertificateHosts, recordCertificateCheck } from "../status/certificates";
+import { emailDnsChecks, type TxtResolver } from "./email-dns";
 
 /** The token permission the app's origin TLS needs, as Cloudflare's token page names it. */
 const SSL_PERMISSION = "Zone → SSL and Certificates → Edit";
@@ -218,7 +219,7 @@ async function copyCheck(deps: PhaseDeps): Promise<CheckResult[]> {
 export async function settingsChecks(
   deps: PhaseDeps,
   plan: DeployPlan,
-  services: { cloudflare?: CloudflareClient },
+  services: { cloudflare?: CloudflareClient; resolveTxt?: TxtResolver; offline?: boolean },
 ): Promise<CheckResult[]> {
   const record = await readCloudflareRecord(deps.paths);
   const results = [...recordCertificateCheck(plan, record, deps.clock), ...permissionGap(record)];
@@ -246,5 +247,9 @@ export async function settingsChecks(
       );
     }
   }
-  return [...results, ...(await copyCheck(deps))];
+  const email = await emailDnsChecks(deps, plan, {
+    ...(services.resolveTxt !== undefined ? { resolveTxt: services.resolveTxt } : {}),
+    ...(services.offline !== undefined ? { offline: services.offline } : {}),
+  });
+  return [...results, ...email, ...(await copyCheck(deps))];
 }
