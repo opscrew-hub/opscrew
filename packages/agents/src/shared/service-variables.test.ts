@@ -31,9 +31,29 @@ function withServices(
   const base = testPlan();
   return DeployPlanSchema.parse({
     ...base,
-    app: { ...base.app, env },
+    app: {
+      ...base.app,
+      env,
+      ...(servers === undefined ? {} : { servers: servers.map((s) => s.name) }),
+    },
     services,
-    ...(servers === undefined ? {} : { servers }),
+    ...(servers === undefined
+      ? {}
+      : {
+          servers,
+          network: {
+            range: "10.200.0.0/24",
+            members: [
+              { name: "app", address: "10.200.0.1", port: 51820, publicKey: `${"A".repeat(43)}=` },
+              ...servers.map((s, i) => ({
+                name: s.name,
+                address: `10.200.0.${i + 2}`,
+                port: 51820,
+                publicKey: `${"B".repeat(43)}=`,
+              })),
+            ],
+          },
+        }),
   });
 }
 
@@ -311,9 +331,9 @@ describe("071: service connection variables across agents", () => {
     const swapped = swapAppEnv(
       plan,
       assembled.appEnv,
-      { names: ["db"], services: { db: { POSTGRES_PASSWORD: { old: oldPass, new: newPass } } } },
-      { db: { POSTGRES_PASSWORD: oldPass } },
-      { db: { POSTGRES_PASSWORD: newPass } },
+      { names: ["db"], services: { db: { password: { old: oldPass, new: newPass } } } },
+      { db: { password: oldPass } },
+      { db: { password: newPass } },
     );
     const vars = parseDotenv(swapped);
     expect(vars.get("APP_PG_PASSWORD")).toBe(newPass);
