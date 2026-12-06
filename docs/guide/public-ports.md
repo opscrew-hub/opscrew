@@ -72,6 +72,8 @@ same time during a rolling deploy.
      nftables table admits each declared port on both `chain input` and Docker-DNAT `chain forward`
      while continuing to drop every other published port.
    - Extra database or worker servers never receive `app.publicPorts`.
+   - During a move between servers (`opscrew retarget`), both the new app server and the previous
+     app server keep `public_ports` open until the old server is removed after cutover.
 3. **Your own server (`target.provider: own`):** `opscrew provision` opens each declared port in
    `ufw` under the `opscrew-public-port` comment through a hash-approved host plan, removes stale
    `opscrew-public-port` rules when you remove a port (on unshared servers), and cleans them up on
@@ -84,13 +86,19 @@ same time during a rolling deploy.
 
 OpsCrew refuses plans that declare:
 
-- **Reserved ports:** `22/tcp` (SSH), `80/tcp`, `443/tcp`, `443/udp` (web edge), `2375/tcp`,
-  `2376/tcp` (Docker API), `9443/tcp` (Portainer), or `18080/tcp` (tunnel edge).
-- **Private-network conflicts:** any UDP port already used by a WireGuard member in `network.members`.
+- **Reserved ports (schema-level):** `22/tcp` (SSH), `80/tcp`, `443/tcp`, and `443/udp` (web edge).
+- **Plan conflicts (schema-level):** the app server's WireGuard UDP port in `network.members`, or
+  `gitea.ssh.port` when self-hosted Gitea SSH is enabled.
+- **Server conflicts (host-facts check before firewall approval):** the SSH port the server
+  actually listens on, another OpsCrew app's public ports on a shared server, WireGuard UDP ports
+  of other OpsCrew networks (`wg-opscrew<k>`), installed monitoring/add-on ports (Beszel
+  `45876/tcp` and `8090/tcp`, Grafana Alloy `12345/tcp`, Portainer `9443/tcp`, tunnel `18080/tcp`),
+  or any other container or host listener already bound on that port/protocol.
 - **Duplicate bindings:** the same `port` + `protocol` listed twice.
 - **Rolling deploys:** `deploy.strategy: rolling` (must use `recreate`).
-- **Unsupported targets:** serverless hosting (Cloudflare Workers/Pages, GitHub Pages), shared
-  hosting panels, Portainer targets, localhost, or a shared second app (`target.shares`).
+- **Unsupported targets:** managed cloud platforms, serverless hosting (Cloudflare Workers/Pages,
+  GitHub Pages), shared hosting panels, Portainer targets, localhost, home hosting (`target.home`),
+  `target.access` other than `"public"`, `app.servers`, `scaling`, or `environment.previews`.
 
 ## Web proxy warning (`dns.proxied: true`)
 
