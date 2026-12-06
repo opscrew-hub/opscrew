@@ -24,14 +24,24 @@ import { commandFlags } from "../environments/choice";
 import {
   applyNetworkPlansTogether,
   deviceConfig,
+  generatePairPresharedKeys,
+  hasPublicAddress,
+  type PskMaker,
+  presharedPairKey,
   publicEndpoints,
+  serverPeerPresharedKeys,
+  wireGuardPresharedKey,
   x25519KeyPair,
 } from "../network";
 import { requireNoCloudflareMove } from "../provision/guard";
 import type { NetworkServer } from "../provision/network";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
-import { outcomeSummary, withApprovals, writePlanIfChanged } from "../shared";
-import { recordGeneratedEntries } from "../shared/app-secrets";
+import { outcomeSummary, readValidJson, withApprovals, writePlanIfChanged } from "../shared";
+import {
+  GeneratedValuesSchema,
+  generatedValuesFile,
+  recordGeneratedEntries,
+} from "../shared/app-secrets";
 import { requestApproval } from "../shared/approvals";
 import { appServers } from "../shared/servers";
 import { deviceConfigFile, type VpnAddResult, vpnAdd, writeDeviceConfig } from "../vpn/devices";
@@ -245,7 +255,12 @@ async function newNetworkKeys(
   deps: PhaseDeps,
   plan: DeployPlan,
   network: Network,
-  input: { keys: NonNullable<VpnServices["keys"]>; endpoints: Record<string, string>; qr: boolean },
+  input: {
+    keys: NonNullable<VpnServices["keys"]>;
+    psk: PskMaker;
+    endpoints: Record<string, string>;
+    qr: boolean;
+  },
 ): Promise<{ plan: DeployPlan; devices: RotatedDevice[] }> {
   const fresh = (label: "network-key" | "device-key") => {
     const pair = input.keys();
@@ -267,14 +282,40 @@ async function newNetworkKeys(
       devices: devicePairs.map(({ device, pair }) => ({ ...device, publicKey: pair.publicKey })),
     },
   };
+  const memberNames = members.map((member) => member.name);
+  const presharedKeys: Record<string, string> = generatePairPresharedKeys(
+    memberNames,
+    new Set(memberNames),
+    {},
+    input.psk,
+  );
+  for (const { device } of devicePairs) {
+    for (const member of members) {
+      if (!hasPublicAddress(next, member.name)) continue;
+      presharedKeys[presharedPairKey(member.name, device.name)] = input.psk();
+    }
+  }
+  for (const psk of Object.values(presharedKeys)) deps.redactor.addLiteral(psk, "network-psk");
   const devices: RotatedDevice[] = [];
   for (const { device, pair } of devicePairs) {
     const file = deviceConfigFile(deps.paths, device.name);
-    const text = deviceConfig(next, device.name, pair.privateKey, input.endpoints);
+    const devicePsks = serverPeerPresharedKeys(device.name, memberNames, presharedKeys);
+    const text = deviceConfig(next, device.name, pair.privateKey, input.endpoints, devicePsks);
     await writeDeviceConfig(file, text);
     devices.push({ device: device.name, file, ...(input.qr ? { qr: text } : {}) });
   }
   await recordGeneratedEntries(deps, "network", privateKeys);
+  const existingPsks =
+    (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.networkPresharedKeys ??
+    {};
+  const pskUpdates: Record<string, string | undefined> = {};
+  for (const pairKey of Object.keys(existingPsks)) {
+    if (!(pairKey in presharedKeys)) pskUpdates[pairKey] = undefined;
+  }
+  for (const [pairKey, value] of Object.entries(presharedKeys)) pskUpdates[pairKey] = value;
+  if (Object.keys(pskUpdates).length > 0) {
+    await recordGeneratedEntries(deps, "networkPresharedKeys", pskUpdates);
+  }
   await writePlanIfChanged(deps, next);
   return { plan: next, devices };
 }
@@ -374,6 +415,7 @@ export async function rotateNetwork(
     await approveNetworkRotation(deps, network, members, hash, again);
     const made = await newNetworkKeys(deps, plan, network, {
       keys: services.keys ?? x25519KeyPair,
+      psk: services.psk ?? wireGuardPresharedKey,
       endpoints,
       qr: options.qr === true,
     });
@@ -434,10 +476,22 @@ async function deviceRotationStopped(
   services: VpnServices,
 ): Promise<boolean> {
   const network = plan.network as Network;
+  const recordedPsks =
+    (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.networkPresharedKeys ??
+    {};
   for (const name of deviceServers(plan)) {
     const server = await networkServer(deps, plan, name, services);
-    const peers = heldInterface(network, server)?.peers;
+    const iface = heldInterface(network, server);
+    const peers = iface?.peers;
     if (peers !== undefined && !peers.includes(device.publicKey)) return true;
+    const expectsPsk = presharedPairKey(name, device.name) in recordedPsks;
+    if (
+      expectsPsk &&
+      iface?.presharedPeers !== undefined &&
+      !iface.presharedPeers.includes(device.publicKey)
+    ) {
+      return true;
+    }
   }
   return false;
 }

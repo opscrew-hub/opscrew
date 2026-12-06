@@ -1585,6 +1585,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   );
   const networkKeys = Object.values(placement.privateKeys);
   for (const key of networkKeys) deps.redactor.addLiteral(key, "network-key");
+  const networkPsks = Object.values(placement.presharedKeys);
+  for (const psk of networkPsks) deps.redactor.addLiteral(psk, "network-psk");
   // SC-1307: with nothing changed the plan stays as it is, its date and price check included. After
   // a newer interview it is written anyway: its date then says the answers are in it, so the next
   // design keeps what the user edits in plan.yaml instead of taking the answers again.
@@ -1708,9 +1710,12 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // A name or hostname another app on the shared server holds stops here, not first in provision.
   if (shares !== undefined) await requireSecondAppFits(deps, shares, plan);
   if (plan !== whole) {
-    // The new network members' private keys stay on this computer, with the generated values.
+    // The new network members' private keys and pair PSKs stay on this computer, with the generated values.
     if (networkKeys.length > 0) {
       await recordGeneratedEntries(deps, "network", placement.privateKeys);
+    }
+    if (networkPsks.length > 0) {
+      await recordGeneratedEntries(deps, "networkPresharedKeys", placement.presharedKeys);
     }
     await writePlan(deps, paths.files.plan, plan);
   }

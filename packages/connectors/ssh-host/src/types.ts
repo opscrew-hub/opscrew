@@ -725,6 +725,11 @@ export interface ApplySecrets {
    */
   wireguardKey?: string;
   /**
+   * Per-peer 256-bit WireGuard preshared keys by peer name (`network`): delivered strictly on
+   * standard input and written to root-only `0600` files under `/etc/wireguard/<if>.psk/`.
+   */
+  wireguardPresharedKeys?: Record<string, string>;
+  /**
    * The password of a device's database login (`grant`): 16 to 128 letters and digits. It
    * reaches the database only on standard input, inside the login's statements.
    */

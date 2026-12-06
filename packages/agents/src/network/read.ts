@@ -27,6 +27,8 @@ export interface NetworkLink {
   handshakeAgeSeconds?: number;
   /** The average round trip of three pings from the app's server, in milliseconds. */
   roundTripMs?: number;
+  /** Whether WireGuard has a preshared key loaded for this peer (never the key value). */
+  presharedKey?: boolean;
   /**
    * Why the link is down when that is known: `unreachable`, `from` could not be reached or read;
    * `no-root`, the login on `from` cannot become root (no passwordless sudo, no Docker), which
@@ -228,7 +230,8 @@ export async function readNetwork(
         links.push({ from: member.name, to: peer.name, kind, up: false, reason: peers });
         continue;
       }
-      const handshake = peers.find((p) => p.publicKey === peer.publicKey)?.latestHandshake;
+      const found = peers.find((p) => p.publicKey === peer.publicKey);
+      const handshake = found?.latestHandshake;
       const age =
         handshake === undefined
           ? undefined
@@ -242,6 +245,7 @@ export async function readNetwork(
         up: age !== undefined && age < HANDSHAKE_FRESH_SECONDS,
         ...(age !== undefined ? { handshakeAgeSeconds: age } : {}),
         ...(roundTripMs !== undefined ? { roundTripMs } : {}),
+        ...(found?.presharedKey !== undefined ? { presharedKey: found.presharedKey } : {}),
       });
     }
   }

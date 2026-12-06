@@ -19,6 +19,7 @@ import type { PhaseDeps } from "../context";
 import {
   hasPublicAddress,
   type KeyMaker,
+  type PskMaker,
   type ReadNetworkServices,
   type TailscalePolicyApi,
 } from "../network";
@@ -42,6 +43,8 @@ export interface VpnServices {
   };
   /** Makes WireGuard key pairs (default Node's x25519). */
   keys?: KeyMaker;
+  /** Makes WireGuard per-pair preshared keys (default random 256-bit). */
+  psk?: PskMaker;
   /** Reads WireGuard on the servers for `vpn list` (default the host adapter's `readWireGuard`). */
   readWireGuard?: ReadNetworkServices["readWireGuard"];
   /** Reads Tailscale/Headscale status on the servers (default `readTailscaleStatus`). */
