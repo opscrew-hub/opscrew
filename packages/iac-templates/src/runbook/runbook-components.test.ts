@@ -98,6 +98,26 @@ describe("the runbook's components, edge and storage key", () => {
     );
   });
 
+  it("lists storage.volumes with their Docker volume names and optional purposes (feature 069)", () => {
+    const base = testPlan({ postgres: false });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      storage: {
+        volumes: [
+          { name: "media", dir: "storage/media", purpose: "User uploads" },
+          { name: "app-cache", dir: "storage/cache" },
+        ],
+      },
+    });
+    const components = section(renderRunbook(plan, ctx).content, "Components");
+    expect(components).toContain(
+      "- `media` (`storage/media/`) on Docker volume `shop_vol_media` — User uploads",
+    );
+    expect(components).toContain(
+      "- `app-cache` (`storage/cache/`) on Docker volume `shop_vol_app_cache`",
+    );
+  });
+
   it("lists each component with its memory limit and its data under /srv/data/<app>/<name>", () => {
     const text = renderRunbook(
       withComponents(testPlan({ domain: "shop.example.com" }), R2),

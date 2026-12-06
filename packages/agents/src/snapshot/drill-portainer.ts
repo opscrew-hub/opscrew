@@ -416,7 +416,7 @@ async function restorePart(copy: Copy, part: SnapshotPart, id: string): Promise<
   const restore = partRestore(part);
   const file = `${DIR}/${id}/${part.file}`;
   const containers = ofService(await copyContainers(copy), part.name);
-  const appVolume = APP_VOLUMES[part.kind];
+  const appVolume = part.kind === "volume" ? (part.volumeKey ?? part.name) : APP_VOLUMES[part.kind];
   const mounts: MountSpec[] =
     appVolume !== undefined
       ? [{ type: "volume", source: `${name}_${appVolume}`, target: "/data" }]

@@ -191,8 +191,10 @@ export {
   RELEASE_DB_ENV,
   ROLLBACK_INPUTS,
   runnerLabel,
+  type StorageVolumeFolder,
   serviceEnvSecret,
   sqliteFolder,
+  storageVolumeFolders,
   supercronicArch,
   WORKER_DB_ENV,
 } from "./shared";

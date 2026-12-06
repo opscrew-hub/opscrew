@@ -837,6 +837,30 @@ describe("the kept folder in the image of an app with one (storage.files)", () =
   it("leaves a static site's image as it was", () => {
     expect(withFolders(viteApp, { files: "/app/uploads" })).toBe(dockerfileOf(viteApp));
   });
+
+  it("creates every storage.volumes folder as the app's user before returning to /app (feature 069)", () => {
+    const content =
+      renderDockerAssets(ALL.nextApp, {
+        appPort: 3000,
+        healthPath: "/health",
+        filesFolder: "/app/uploads",
+        volumeFolders: [
+          { name: "media", folder: "/app/storage/media" },
+          { name: "app-cache", folder: "/app/storage/cache" },
+        ],
+      })[0]?.content ?? "";
+    const lines = content.split("\n");
+    const user = lines.findLastIndex((line) => line.startsWith("USER "));
+    expect(lines.slice(user + 1, user + 8)).toEqual([
+      note("The kept folder", "storage.files"),
+      "WORKDIR /app/uploads",
+      note("The persistent volume media", "storage.volumes (media)"),
+      "WORKDIR /app/storage/media",
+      note("The persistent volume app-cache", "storage.volumes (app-cache)"),
+      "WORKDIR /app/storage/cache",
+      "WORKDIR /app",
+    ]);
+  });
 });
 
 describe("renderDockerAssets for an app in a subfolder (facts.appDir)", () => {

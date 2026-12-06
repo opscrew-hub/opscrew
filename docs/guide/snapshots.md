@@ -31,7 +31,8 @@ one for its kept folder:
 | [PostgreSQL](https://www.postgresql.org/), [MySQL](https://www.mysql.com/), [MariaDB](https://mariadb.org/), [MongoDB](https://www.mongodb.com/) | A dump with the database's own tool, while it runs |
 | [Valkey](https://valkey.io/), [Redis](https://redis.io/), [Dragonfly](https://www.dragonflydb.io/) | A copy of its data file, while it runs |
 | The app's SQLite volume | Every SQLite database in it through SQLite's backup API, and its other files as they are, while the app runs |
-| The app's kept folder (`storage.files.dir`: a plain PHP app's `storage/`, [Laravel](https://laravel.com/)'s `storage/app`) | Its files as they are, in one archive, while the app runs |
+| The app's kept folder (`storage.files.dir`: a plain PHP app's `storage/`, [Laravel](https://laravel.com/)'s `storage/app`) | Its files as they are, in one archive (`files.tar`), while the app runs |
+| Named persistent volumes (`storage.volumes`: up to 16 extra app folders) | Each volume as its own gzip archive (`volumes/<name>.tar.gz`), while the app runs |
 | Every other service with data: RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage | That service alone stops, its files are copied, and it starts again |
 
 A snapshot's id is the UTC time it was taken, for example `20261106T190000Z`. It records the

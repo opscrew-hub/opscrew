@@ -49,7 +49,6 @@ import {
   isServerlessProvider,
   readArtifact,
   snapshotOffsiteOf,
-  storageVolumesOf,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { runAwsProvision } from "../aws";
@@ -3102,18 +3101,6 @@ export async function runProvision(
       "PostgreSQL maintenance requires a supported single-server plan.",
     );
   if (plan !== undefined) requireNoMoveInProgress(plan);
-  if (plan !== undefined) {
-    const volumes = storageVolumesOf(plan);
-    if (volumes.length > 0) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `Multiple persistent volumes (storage.volumes: ${volumes.map((v) => v.name).join(", ")}) are not mounted yet and arrive in the next OpsCrew version.`,
-        {
-          hint: "Use storage.files or storage.sqlite for now, or wait for Feature 069 Wave 2 before provisioning a plan with storage.volumes.",
-        },
-      );
-    }
-  }
   if (plan !== undefined) {
     const companions = companionsOf(plan);
     if (companions.length > 0) {

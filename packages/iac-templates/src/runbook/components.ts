@@ -1,5 +1,10 @@
 import { formatMoney, listText } from "@opscrew/core";
-import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
+import {
+  type DeployPlan,
+  storageVolumeKey,
+  storageVolumesOf,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import { dataDirs, enabledServices, serviceSpec } from "../catalog";
 import { additionsPath, appDir, EDGE_PROXIES, type EdgeProxy, edgeProxy } from "../edge";
 import { CAA_ISSUERS } from "../infra/cloudflare";
@@ -130,6 +135,19 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
     lines.push(
       `The app's kept folder \`${files.dir}/\` is on the Docker volume \`${project}_${FILES_VOLUME}\`, which every deploy keeps: the web process,`,
       "its workers and its cron all see the same files.",
+      "",
+    );
+  }
+  const extraVolumes = storageVolumesOf(plan);
+  if (extraVolumes.length > 0) {
+    lines.push(
+      "Additional persistent volumes kept across deploys (shared by the app, its workers and its cron):",
+      "",
+      ...extraVolumes.map((volume) => {
+        const pathLabel = volume.dir.startsWith("/") ? volume.dir : `${volume.dir}/`;
+        const purpose = volume.purpose === undefined ? "" : ` — ${volume.purpose}`;
+        return `- \`${volume.name}\` (\`${pathLabel}\`) on Docker volume \`${project}_${storageVolumeKey(volume.name)}\`${purpose}`;
+      }),
       "",
     );
   }

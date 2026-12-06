@@ -26,9 +26,10 @@ or file/in-memory sessions — breaks across copies.
 OpsCrew checks this before you scale out:
 
 - **Hard blocks in `opscrew/plan.yaml`:** `npx opscrew design` refuses `app.servers` and worker
-  `servers` when your plan uses local [SQLite](databases.md#sqlite) (`storage.sqlite`) or a local
-  kept folder (`storage.files`). Move your database to PostgreSQL or another networked database, and
-  move uploaded files to [S3-compatible object storage](object-storage.md) first.
+  `servers` when your plan uses local [SQLite](databases.md#sqlite) (`storage.sqlite`), a local
+  kept folder (`storage.files`), or local persistent volumes (`storage.volumes`). Move your database
+  to PostgreSQL or another networked database, and move uploaded files to
+  [S3-compatible object storage](object-storage.md) first.
 - **Framework session and upload checks:** `npx opscrew analyze` deterministically inspects common
   frameworks (Laravel/PHP, Express/Node.js, Django/Python and Rails/Ruby) for local session drivers
   (such as `SESSION_DRIVER=file` or Express's default in-memory `MemoryStore`) and local disk
@@ -182,8 +183,9 @@ sustained web process memory pressure, or hitting the largest single-server tier
 
 - If no local-state blockers are present, advise proposes adding a second web server under
   `servers` and `app.servers`.
-- If `storage.sqlite`, `storage.files`, or framework `statelessIssues` from `opscrew/architecture.json`
-  are present, advise lists each concrete blocker and its fix before suggesting horizontal copies.
+- If `storage.sqlite`, `storage.files`, `storage.volumes`, or framework `statelessIssues` from
+  `opscrew/architecture.json` are present, advise lists each concrete blocker and its fix before
+  suggesting horizontal copies.
 
 ## Managed cloud load balancers (optional HA)
 

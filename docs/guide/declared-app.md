@@ -117,12 +117,46 @@ catalog and are not declared here.
 |---|---|
 | `storage.sqlite.dir` | Folder kept on a persistent volume for a SQLite database (forces the `recreate` deploy strategy). |
 | `storage.files.dir` | Persistent folder kept across deploys for files the app writes. |
+| `storage.volumes` | List of 1–16 named persistent volumes (`{ name, dir, purpose? }`), each mounted on its own collision-free Docker volume (`vol_<name>`). |
 
 When you declare `storage.sqlite.dir`, OpsCrew mounts that folder on a persistent volume. On a
 Laravel or Prisma app, `DB_DATABASE` or `DATABASE_URL` still points into your declared folder so
 the database stays on the volume instead of inside the image. OpsCrew still checks that the folder
 holds no application files (such as Laravel's `database/` migrations folder) and refuses plainly if
 a volume mount would hide them.
+
+When an app persists data across several folders — for example a document manager or self-hosted
+suite with separate `data`, `media`, and `export` folders — declare them under `storage.volumes`
+(either in `opscrew/declared.yaml` or directly in `opscrew/plan.yaml`):
+
+```yaml
+storage:
+  volumes:
+    - name: media
+      dir: storage/media
+      purpose: User uploads and generated thumbnails
+    - name: export
+      dir: storage/export
+      purpose: Scheduled exports
+```
+
+Key rules for `storage.volumes`:
+
+- **Names and keys:** each `name` is 1–31 lower-case letters, digits, or hyphens starting with a
+  letter (`sqlite` and `files` are reserved). OpsCrew mounts each volume on the Compose/Portainer
+  volume key `vol_<name>` (hyphens turned into underscores), scoped to the app's Compose project so
+  multiple apps sharing a server never collide.
+- **Paths and builders:** relative paths live under the app's working directory; absolute paths
+  (such as `/var/vmail`) require `app.build.builder: own-dockerfile` with an absolute `WORKDIR`.
+  Duplicate, nested, or overlapping paths across `storage.sqlite`, `storage.files`, and
+  `storage.volumes` — or paths equal to or containing `WORKDIR` — are refused.
+- **Targets, `localhost`, and previews:** supported on cloud servers, [your own server](own-server.md),
+  [Portainer](portainer-target.md), [localhost](localhost.md), and [preview environments](previews.md)
+  (each pull request gets its own isolated volumes). Refused on serverless/static hosts, shared
+  hosting accounts, multi-server copies, and autoscaling.
+- **Snapshots, drills, and moves:** `opscrew snapshot` archives each volume under
+  `volumes/<name>.tar.gz` alongside `files.tar` and `sqlite.tar`, `opscrew restore --drill` verifies
+  every entry in an isolated copy, and `opscrew retarget` copies every volume into the new target.
 
 ## Precedence and how the phases use it
 

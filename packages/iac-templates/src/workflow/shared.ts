@@ -11,6 +11,8 @@ import {
   postgresLogins,
   postgresPooler,
   requireWebProcess,
+  storageVolumeKey,
+  storageVolumesOf,
   targetArch,
 } from "@opscrew/plan-schema";
 import { appRoot } from "../app-root";
@@ -256,6 +258,51 @@ export function filesFolder(plan: DeployPlan): string | undefined {
     title: "The kept folder",
     field: "storage.files.dir",
     hint: "Rename the folder (for example to storage/), change the app's paths to it, then run `opscrew analyze` and `opscrew design` again.",
+  });
+}
+
+/** One resolved `storage.volumes` mount for Compose, Portainer, and image builds (feature 069). */
+export interface StorageVolumeFolder {
+  name: string;
+  key: string;
+  dir: string;
+  folder: string;
+  purpose?: string;
+}
+
+/**
+ * The resolved folders in the app's image for `storage.volumes` (each absolute or under
+ * `appRoot(plan)`), paired with its collision-free Compose volume key (`vol_<name_underscored>`).
+ * @throws OpsCrewError `INVALID_INPUT` as {@link filesFolder} does for any volume whose folder is
+ * unknown, contains the app's own folder, or has characters Compose/Dockerfile cannot hold.
+ */
+export function storageVolumeFolders(plan: DeployPlan): StorageVolumeFolder[] {
+  return storageVolumesOf(plan).map((volume, index) => {
+    const label = volume.dir.startsWith("/") ? volume.dir : `${volume.dir}/`;
+    const { folder, root } = keptFolder(plan, volume.dir, `volume ${volume.name} in ${label}`);
+    if (folder === root || root.startsWith(`${folder}/`)) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        folder === root
+          ? `storage.volumes[${index}].dir (${volume.name}) in ${planFilePath(plan)} is the app's own folder (${folder}), so the volume would hide the app's code from its image.`
+          : `storage.volumes[${index}].dir (${volume.name}) in ${planFilePath(plan)} (${folder}) contains the app's own folder (${root}), so the volume would hide the app's code from its image.`,
+        {
+          hint: "Name a folder of its own for each volume (for example media/ or /var/lib/app/media), then run `opscrew design` again.",
+        },
+      );
+    }
+    const checked = imageFolder(plan, folder, {
+      title: `The volume ${volume.name}`,
+      field: `storage.volumes[${index}].dir`,
+      hint: "Rename the folder (for example to media/), update the app's paths, then run `opscrew design` again.",
+    });
+    return {
+      name: volume.name,
+      key: storageVolumeKey(volume.name),
+      dir: volume.dir,
+      folder: checked,
+      ...(volume.purpose === undefined ? {} : { purpose: volume.purpose }),
+    };
   });
 }
 

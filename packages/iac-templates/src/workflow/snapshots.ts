@@ -13,6 +13,8 @@ import {
   servicesOn,
   snapshotScheduleOf,
   snapshotsOn,
+  storageVolumeKey,
+  storageVolumesOf,
 } from "@opscrew/plan-schema";
 import { dataDirs, serviceImageRef, serviceSpec } from "../catalog";
 import { extensionsAvailable, extensionsInstall } from "../catalog/postgres-extensions";
@@ -80,15 +82,17 @@ export const SNAPSHOT_SCRIPT = "snapshot.sh";
  */
 export const SNAPSHOT_FUNCTIONS = `OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./${SNAPSHOT_SCRIPT}`;
 
-/** One part of a snapshot: a service that keeps data, the app's SQLite/kept volumes, or self-hosted Gitea. */
+/** One part of a snapshot: a service that keeps data, the app's SQLite/kept/named volumes, or self-hosted Gitea. */
 export interface SnapshotPart {
-  /** The service's name; `sqlite`/`files` for app volumes, `gitea`/`gitea-db` for self-hosted Gitea. */
+  /** The service's name; `sqlite`/`files`/`vol_<name>` for app volumes, `gitea`/`gitea-db` for self-hosted Gitea. */
   name: string;
-  kind: SelfHostedServiceKind | "sqlite" | "files" | "gitea" | "gitea-db";
+  kind: SelfHostedServiceKind | "sqlite" | "files" | "volume" | "gitea" | "gitea-db";
   /** Its file in the snapshot's folder (024 plan.md 1.). */
   file: string;
   /** Copied while it runs; otherwise stopped alone for its copy. */
   online: boolean;
+  /** Compose volume key (`vol_<name_underscored>`) when `kind === "volume"` (feature 069). */
+  volumeKey?: string;
   /** Valkey's, Redis's and Dragonfly's mode (`options.mode`). */
   mode?: "cache" | "queue";
   /**
@@ -178,6 +182,16 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
               ]
             : []),
         ];
+  const extraVolumes: SnapshotPart[] = storageVolumesOf(plan).map((volume) => {
+    const key = storageVolumeKey(volume.name);
+    return {
+      name: key,
+      kind: "volume",
+      file: `volumes/${volume.name}.tar.gz`,
+      online: true,
+      volumeKey: key,
+    };
+  });
   return [
     ...services,
     ...(sqlite === undefined
@@ -186,6 +200,7 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
     ...(files === undefined
       ? []
       : [{ name: "files", kind: "files", file: "files.tar", online: true } as const]),
+    ...extraVolumes,
     ...giteaParts,
   ];
 }
@@ -604,6 +619,12 @@ export function partRestore(part: SnapshotPart): PartRestore {
       put: (from) => `find /data -mindepth 1 -delete && tar -C /data -xpf ${from}`,
     };
   }
+  if (part.kind === "volume") {
+    return {
+      stop: false,
+      put: (from) => `find /data -mindepth 1 -delete && tar -C /data -xzpf ${from}`,
+    };
+  }
   if (part.kind === "gitea") {
     return {
       stop: true,
@@ -716,6 +737,13 @@ function serverRestore(part: SnapshotPart, file: string, project?: RestoreProjec
       `docker run --rm -i --network none -v "$_volume":/data ${IMAGES.busybox.ref} sh -c ${shellQuote(put ?? "")} < ${file} >> ${log} 2>&1`,
     ];
   }
+  if (part.kind === "volume") {
+    const key = part.volumeKey ?? part.name;
+    return [
+      `snapshot_app_volume ${key} || return 1`,
+      `docker run --rm -i --network none -v "$_volume":/data ${IMAGES.busybox.ref} sh -c ${shellQuote(put ?? "")} < ${file} >> ${log} 2>&1`,
+    ];
+  }
   if (part.kind === "gitea") {
     const dataVol =
       project === undefined
@@ -805,6 +833,11 @@ export function filesTar(dir: string): string {
   return `tar -C ${dir} -cf - .`;
 }
 
+/** A named `storage.volumes` copy: one gzip-compressed tar of `dir`, to stdout (feature 069). */
+export function volumeTar(dir: string): string {
+  return `tar -C ${dir} -czf - .`;
+}
+
 /**
  * How each part is copied into `.snapshots/$2` and restored from there (024 plan.md 2., research
  * R7): the four databases as 019 dumps them; Valkey and Redis with `--rdb` from a one-off of their
@@ -833,6 +866,17 @@ function partCommands(part: SnapshotPart, project?: RestoreProject): PartCommand
       take: [
         "snapshot_files_volume || return 3",
         `docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(filesTar("/data"))} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG}`,
+      ],
+      restore,
+    };
+  }
+  if (part.kind === "volume") {
+    const key = part.volumeKey ?? part.name;
+    return {
+      take: [
+        `snapshot_app_volume ${key} || return 3`,
+        'mkdir -p .snapshots/"$2"/volumes',
+        `docker run --rm --network none -v "$_volume":/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(volumeTar("/data"))} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG}`,
       ],
       restore,
     };
@@ -903,6 +947,19 @@ function appVolumeFunction(
     project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
   return shellFunction(name, [
     `  _volume="${owner}_${volume}"`,
+    '  docker volume inspect "$_volume" > /dev/null 2>&1',
+  ]);
+}
+
+/**
+ * Parameterized version of {@link appVolumeFunction} for named `storage.volumes` entries: sets
+ * `$_volume` to `<owner>_$1` and checks that Docker already created the volume.
+ */
+function namedAppVolumeFunction(project: RestoreProject | undefined): string[] {
+  const owner =
+    project === undefined ? '${COMPOSE_PROJECT_NAME:-$(basename "$PWD")}' : project.name;
+  return shellFunction("snapshot_app_volume", [
+    `  _volume="${owner}_$1"`,
     '  docker volume inspect "$_volume" > /dev/null 2>&1',
   ]);
 }
@@ -980,6 +1037,7 @@ const RESTORE_PIECES = [
   "snapshot_untar",
   "snapshot_sqlite_volume",
   "snapshot_files_volume",
+  "snapshot_app_volume",
   "part_restore",
   "snapshot_complete",
   "snapshot_parts",
@@ -1105,6 +1163,9 @@ function functionPieces(
       : [],
     snapshot_files_volume: parts.some((part) => part.kind === "files")
       ? appVolumeFunction("snapshot_files_volume", FILES_VOLUME, project)
+      : [],
+    snapshot_app_volume: parts.some((part) => part.kind === "volume")
+      ? namedAppVolumeFunction(project)
       : [],
     part_take: shellFunction(
       "part_take",

@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-06
 
-**Status**: In Progress (Wave 1; tracked by GitHub issue #225; unblocks catalog blocker `G4`)
+**Status**: Complete (Waves 1 & 2; tracked by GitHub issue #225; unblocks catalog blocker `G4`)
 
 **Input**: GitHub issue #225, "[069] Multiple persistent storage volumes per app (unblocks catalog
 G4)" and Engineering Lead audit (`issuecomment-7456840568`). Research and design facts:

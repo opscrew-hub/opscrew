@@ -1176,16 +1176,48 @@ describe.skipIf(!shWorks())("the updater's loop (sh)", () => {
   }, 180_000);
 });
 
-describe("storage.volumes Wave 1 fail-closed guard", () => {
-  it("refuses storage.volumes in renderPortainerStack until Wave 2 mounts them", () => {
+describe("storage.volumes in Portainer stacks (feature 069)", () => {
+  it("mounts collision-free vol_<name> volumes on app and declares them in portainerStackVolumes", () => {
+    const base = portainerTestPlan();
     const plan = DeployPlanSchema.parse({
-      ...portainerTestPlan(),
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder: "generated-dockerfile",
+          chosen: "auto",
+          reason: "test",
+          runtime: { language: "node", version: "24" },
+          probe: "node",
+        },
+      },
       storage: {
-        volumes: [{ name: "uploads", dir: "uploads" }],
+        files: { dir: "uploads" },
+        volumes: [
+          { name: "media", dir: "storage/media" },
+          { name: "app-data", dir: "storage/data" },
+        ],
       },
     });
-    expect(() => renderPortainerStack(plan, ctx)).toThrow(
-      "Multiple persistent volumes (storage.volumes: uploads) are not mounted yet and arrive in the next OpsCrew version.",
+    const stack = parse(renderPortainerStack(plan, ctx).content) as Stack;
+    expect(stack.services.app?.volumes).toEqual([
+      "files:/app/uploads",
+      "vol_media:/app/storage/media",
+      "vol_app_data:/app/storage/data",
+    ]);
+    expect(Object.keys(stack.volumes ?? {})).toEqual([
+      "files",
+      "vol_media",
+      "vol_app_data",
+      "snapshots",
+      "version",
+    ]);
+    expect(portainerStackVolumes(plan)).toEqual(
+      expect.arrayContaining([
+        "opscrew-shop_files",
+        "opscrew-shop_vol_media",
+        "opscrew-shop_vol_app_data",
+      ]),
     );
   });
 

@@ -13,6 +13,8 @@ import {
   isServerlessTarget,
   poolerName,
   postgresPooler,
+  storageVolumeKey,
+  storageVolumesOf,
 } from "@opscrew/plan-schema";
 import { parse, Scalar, stringify } from "yaml";
 import type { PreviewEnvTemplates } from "../previews";
@@ -132,6 +134,7 @@ export function drillPlan(plan: DeployPlan, snapshot: DrillSnapshot): DeployPlan
   const volumes = [
     ...(sqlite === undefined ? [] : ["sqlite"]),
     ...(files === undefined ? [] : ["files"]),
+    ...storageVolumesOf(plan).map((volume) => storageVolumeKey(volume.name)),
     ...(gitea === undefined ? [] : ["gitea"]),
     ...(gitea?.database === "postgres" ? ["gitea-db"] : []),
   ];

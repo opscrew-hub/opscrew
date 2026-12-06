@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import type { TarEntry } from "@opscrew/connector-docker";
 import {
@@ -111,17 +111,29 @@ function finish(
   mkdirSync(join(root, `${id}.taking`));
   for (const [path, entry] of files) {
     if (entry.type === "file" && path.startsWith(`${id}.taking/`)) {
-      writeFileSync(join(root, path), entry.data ?? Buffer.alloc(0));
+      const target = join(root, path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, entry.data ?? Buffer.alloc(0));
     }
   }
   const run = spawnSync("sh", ["-c", `chown() { :; }\n${script.replaceAll("/snapshots", root)}`], {
     encoding: "utf8",
   });
   if (run.status !== 0) return { run: { exitCode: run.status ?? 1, stderr: run.stderr } };
-  const finished: [string, FakeFile][] = readdirSync(join(root, id)).map((name) => [
-    `${id}/${name}`,
-    file(readFileSync(join(root, id, name))),
-  ]);
+  const finished: [string, FakeFile][] = [];
+  const collect = (dir: string, rel: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const nextRel = `${rel}/${entry.name}`;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        finished.push([nextRel, FOLDER]);
+        collect(full, nextRel);
+      } else {
+        finished.push([nextRel, file(readFileSync(full))]);
+      }
+    }
+  };
+  collect(join(root, id), id);
   return { run: { exitCode: 0 }, finished };
 }
 
@@ -273,9 +285,10 @@ export async function portainerWorld(
       volume.set(begun, FOLDER);
       return { exitCode: 0 };
     }
-    const copy = /(?:-cf |t=)\/snapshots\/([0-9A-Za-z]+\.taking)\/([a-z0-9.-]+?)(?:\.tmp)?(?: |\n)/.exec(
-      script,
-    );
+    const copy =
+      /(?:-cf |t=)\/snapshots\/([0-9A-Za-z]+\.taking)\/([a-z0-9./-]+?)(?:\.tmp)?(?: |\n)/.exec(
+        script,
+      );
     if (copy !== null) {
       const name = copy[2] ?? "";
       const exitCode = world.copies.get(name) ?? 0;

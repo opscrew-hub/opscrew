@@ -1069,6 +1069,50 @@ describe.skipIf(!bashWorks())("the build scripts in bash", { timeout: 180_000 },
       const absNoWorkdir = withFiles(planFor("own-dockerfile"), { dir: "/var/lib/app/assets" });
       expect(() => rendered(absNoWorkdir)).toThrow("has no WORKDIR with an absolute path");
     });
+
+    it("prepares every storage.volumes folder across Railpack, Buildpacks, and own-dockerfile seals (feature 069)", () => {
+      const railpack = DeployPlanSchema.parse({
+        ...planFor("railpack", "rust"),
+        storage: {
+          volumes: [
+            { name: "media", dir: "storage/media" },
+            { name: "app-cache", dir: "storage/cache" },
+          ],
+        },
+      });
+      expect(sealOf(railpack).split("\n")[1]).toBe(
+        "RUN mkdir -p /app/storage/media /app/storage/cache && chown -R 10001:10001 /app/storage/media /app/storage/cache",
+      );
+
+      const buildpacks = DeployPlanSchema.parse({
+        ...planFor("buildpacks"),
+        storage: { volumes: [{ name: "media", dir: "storage/media" }] },
+      });
+      expect(sealOf(buildpacks)).toContain(
+        "RUN mkdir -p /workspace/storage/media && chown -R 1002:1001 /workspace/storage/media\n",
+      );
+
+      const ownBase = planFor("own-dockerfile");
+      const own = DeployPlanSchema.parse({
+        ...ownBase,
+        app: {
+          ...ownBase.app,
+          build: {
+            ...(ownBase.app.build as NonNullable<DeployPlan["app"]["build"]>),
+            workdir: "/srv/app",
+          },
+        },
+        storage: {
+          volumes: [
+            { name: "vmail", dir: "/var/vmail" },
+            { name: "rspamd", dir: "/var/lib/rspamd" },
+          ],
+        },
+      });
+      expect(sealOf(own)).toBe(
+        [from, "WORKDIR /var/vmail", "WORKDIR /var/lib/rspamd", "WORKDIR /srv/app", ""].join("\n"),
+      );
+    });
   });
 
   describe("a plain PHP app's folder, which accepts new files", () => {

@@ -23,16 +23,16 @@
 
 > Release sequencing: do not cut a release between Wave 1 and Wave 2 so `storage.volumes` never ships in a release where it validates without mounting or backing up volumes.
 
-- [ ] T6905 Render named `storage.volumes` mounts and top-level volume declarations
+- [x] T6905 Render named `storage.volumes` mounts and top-level volume declarations
   (`vol_<name_underscored>`) in Docker Compose and Portainer templates (`@opscrew/iac-templates`)
   with per-app/environment host namespacing (`030`) and zero collision with `files`/`sqlite`/service
   volume keys
-- [ ] T6906 Create and chown every `storage.volumes` directory to the app user during image build
+- [x] T6906 Create and chown every `storage.volumes` directory to the app user during image build
   (`packages/agents/src/adapt/build-files.ts` and `packages/iac-templates/src/docker/index.ts`)
-- [ ] T6907 Extend `snapshot` (archiving each volume under `volumes/<name>.tar.gz` alongside
-  unchanged `files.tar.gz` and `sqlite/`), `restore`, scheduled restore drills (ADR 0034), and
+- [x] T6907 Extend `snapshot` (archiving each volume under `volumes/<name>.tar.gz` alongside
+  unchanged `files.tar` and `sqlite.tar`), `restore`, scheduled restore drills (ADR 0034), and
   `retarget` (`023`/`031` live-copy + window-sync rsync) across cloud servers, own servers, and
   Portainer, addressing volumes by `name`/host path for `070` compatibility
-- [ ] T6908 Document `storage.volumes` (including `localhost`, `environment.previews`, and
+- [x] T6908 Document `storage.volumes` (including `localhost`, `environment.previews`, and
   multi-volume examples) in `docs/guide/` and verify `pnpm check` passes across all workspace
   packages

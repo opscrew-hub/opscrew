@@ -200,7 +200,8 @@ export async function putBack(
     const restore = partRestore(part);
     const file = `${DIR}/${from}/${part.file}`;
     const containers = ofService(await stackContainers(place), part.name);
-    const appVolume = APP_VOLUMES[part.kind];
+    const appVolume =
+      part.kind === "volume" ? (part.volumeKey ?? part.name) : APP_VOLUMES[part.kind];
     const mounts: MountSpec[] =
       appVolume !== undefined
         ? [{ type: "volume", source: `${place.stack}_${appVolume}`, target: "/data" }]
