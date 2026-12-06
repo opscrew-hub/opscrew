@@ -2325,4 +2325,19 @@ describe.skipIf(!findExecutable("git"))("runProvision and Dependabot's configura
       `- \`.github/dependabot.yml\` is yours and stays as it is; OpsCrew's would also update: ${missing}.`,
     );
   });
+
+  it("refuses a plan carrying storage.volumes before planning or deploying (Wave 1 guard)", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan(),
+      storage: {
+        volumes: [{ name: "media", dir: "media" }],
+      },
+    });
+    const { deps, engine, handler, services } = await setup({ plan });
+    await expect(runProvision(deps, { services })).rejects.toThrow(
+      "Multiple persistent volumes (storage.volumes: media) are not mounted yet and arrive in the next OpsCrew version.",
+    );
+    expect(handler.requests).toHaveLength(0);
+    expect(engine.calls).toHaveLength(0);
+  });
 });
