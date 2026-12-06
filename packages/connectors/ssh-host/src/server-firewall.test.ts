@@ -15,6 +15,7 @@ import {
   SERVER_FIREWALL_NETWORKS_FILE,
   SERVER_FIREWALL_RULES,
   SERVER_FIREWALL_SERVICE,
+  sameServerFirewallNetworks,
   serverFirewallFileHashes,
   serverFirewallListing,
   serverFirewallNetworksJson,
@@ -92,6 +93,7 @@ describe("serverFirewallRulesFile and serverFirewallNetworksJson", () => {
         { ssh: NARROWED, web: CLOUDFLARE, wireguardPort: 51820 },
         { ssh: [], web: [], wireguardPort: 51821 },
         { ssh: [], web: WORLD, meshSshPort: 22 },
+        { ssh: NARROWED, web: [], publicPorts: ["25565/tcp", "19132/udp"] },
       ];
       for (const params of cases) {
         const rendered = template
@@ -99,6 +101,7 @@ describe("serverFirewallRulesFile and serverFirewallNetworksJson", () => {
           .replace("${web_sources}", params.web.join(" "))
           .replace("${wireguard_port}", params.wireguardPort ? String(params.wireguardPort) : "")
           .replace("${mesh_ssh_port}", params.meshSshPort ? String(params.meshSshPort) : "")
+          .replace("${public_ports}", (params.publicPorts ?? []).join(" "))
           .replace(/\nopscrew_server_firewall\s*$/, "\nopscrew_firewall_rules\n");
         const h = new ShellHarness();
         const res = h.run(rendered);
@@ -380,4 +383,65 @@ esac`,
       expect(networksPosix).toContain("firewall-networks.json");
     },
   );
+
+  it("renders, applies, and validates plan-declared publicPorts in server-firewall", async () => {
+    const fake = dockerFake();
+    const before = { ssh: WORLD, web: WORLD };
+    const wanted = {
+      ssh: WORLD,
+      web: WORLD,
+      publicPorts: ["25565/tcp", "19132/udp"],
+    };
+    fake.files.set(SERVER_FIREWALL_RULES, serverFirewallRulesFile(before));
+    fake.files.set(SERVER_FIREWALL_NETWORKS_FILE, serverFirewallNetworksJson(before));
+    fake.serverFirewall.table = serverFirewallListing(before);
+
+    expect(serverFirewallRulesFile(wanted)).toContain("\t\ttcp dport 25565 accept\n");
+    expect(serverFirewallRulesFile(wanted)).toContain("\t\tudp dport 19132 accept\n");
+    expect(serverFirewallRulesFile(wanted)).toContain(
+      "\t\tct direction original ct status dnat meta l4proto tcp ct original proto-dst 25565 accept\n",
+    );
+    expect(serverFirewallRulesFile(wanted)).toContain(
+      "\t\tct direction original ct status dnat meta l4proto udp ct original proto-dst 19132 accept\n",
+    );
+    expect(sameServerFirewallNetworks(before, wanted)).toBe(false);
+    expect(
+      sameServerFirewallNetworks(wanted, {
+        ...wanted,
+        publicPorts: ["19132/udp", "25565/tcp"],
+      }),
+    ).toBe(true);
+
+    const rootImage = `caddy@sha256:${"a".repeat(64)}`;
+    const facts = await inspectHost(fake, { rootImage });
+    const plan = planServerFirewall(
+      facts,
+      { app: "mc", serverFirewall: wanted, current: { schemaVersion: 1, ...before } },
+      COMMAND,
+    );
+    expect(plan.steps[0]?.state).toBe("change");
+    expect(plan.steps[0]?.params.publicPorts).toBe("25565/tcp 19132/udp");
+    expect(plan.steps[0]?.reason).toContain("public ports: 25565/tcp and 19132/udp");
+
+    await applyHostPlan(fake, plan, {
+      approvedHash: hostPlanHash(plan),
+      command: COMMAND,
+      verifyLogin: async () => true,
+      rootImage,
+    });
+    expect(fake.files.get(SERVER_FIREWALL_RULES)).toBe(serverFirewallRulesFile(wanted));
+    expect(fake.files.get(SERVER_FIREWALL_NETWORKS_FILE)).toBe(serverFirewallNetworksJson(wanted));
+    expect(fake.serverFirewall.table).toBe(serverFirewallListing(wanted));
+
+    // Rejects malformed public port tokens (injection, invalid protocol, out-of-range port).
+    for (const bad of ["0/tcp", "65536/udp", "25565/icmp", "25565/tcp;id", "025/tcp"]) {
+      expect(() =>
+        planServerFirewall(
+          facts,
+          { app: "mc", serverFirewall: { ssh: WORLD, web: WORLD, publicPorts: [bad] } },
+          COMMAND,
+        ),
+      ).toThrow();
+    }
+  });
 });

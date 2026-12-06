@@ -19,12 +19,14 @@ locals {
   ]
 
   # Exact count of Vultr firewall rules required to preserve every approved CIDR verbatim (matching
-  # vultrFirewallApi): SSH + web ports (TCP 80/443, UDP 443) + ICMP (IPv4+IPv6) + optional WireGuard.
+  # vultrFirewallApi): SSH + web ports (TCP 80/443, UDP 443) + ICMP (IPv4+IPv6) + optional WireGuard
+  # + plan-declared public ports (IPv4+IPv6 each).
   firewall_rule_count = (
     (length(var.ssh_allowed_cidrs) == 0 ? 0 : length(local.ssh_ipv4_actual) + length(local.ssh_ipv6_actual))
     + (var.web ? length(local.web_rules) * (length(local.http_ipv4_actual) + length(local.http_ipv6_actual)) : 0)
     + 2
     + (var.wireguard_port == null ? 0 : 2)
+    + length(var.public_ports) * 2
   )
 }
 
@@ -102,6 +104,11 @@ resource "terraform_data" "firewall" {
       [
         for port in var.wireguard_port[*] :
         { protocol = "udp", ports = [tostring(port)], ipv4 = ["0.0.0.0/0"], ipv6 = ["::/0"] }
+      ],
+      # Plan-declared public app ports (for example SMTP/IMAP, game servers, streams).
+      [
+        for p in var.public_ports :
+        { protocol = p.protocol, ports = [tostring(p.port)], ipv4 = ["0.0.0.0/0"], ipv6 = ["::/0"] }
       ],
     )
   }

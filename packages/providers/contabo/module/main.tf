@@ -108,6 +108,11 @@ resource "terraform_data" "firewall" {
         for port in var.wireguard_port[*] :
         { protocol = "udp", ports = [tostring(port)], ipv4 = ["0.0.0.0/0"], ipv6 = ["::/0"] }
       ],
+      # Plan-declared public app ports (for example SMTP/IMAP, game servers, streams).
+      [
+        for p in var.public_ports :
+        { protocol = p.protocol, ports = [tostring(p.port)], ipv4 = ["0.0.0.0/0"], ipv6 = ["::/0"] }
+      ],
     )
   }
 }

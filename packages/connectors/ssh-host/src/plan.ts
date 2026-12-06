@@ -65,6 +65,7 @@ import {
   UFW_NETWORK_COMMENT,
   UFW_NETWORK_LOCAL_COMMENT,
   UFW_NETWORK_SSH_COMMENT,
+  UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
   WEB_RULES,
@@ -1113,13 +1114,19 @@ function realSshPorts(facts: HostFacts, desired: DesiredHost): number[] {
   return [...ports].sort((a, b) => a - b);
 }
 
-function ufwStep({ facts, desired, found, findings }: SetupContext): HostStep {
+function ufwStep({ facts, desired, others, found, findings }: SetupContext): HostStep {
   const sshPorts = realSshPorts(facts, desired);
   // `web` keeps OpsCrew's web rules; `opens` adds them (never on a server with no web).
   const web = desired.access === "public";
   const opens = web && desired.web !== false;
+  const wantedPublicPorts = desired.publicPorts ?? [];
+  const wantedPublicSet = new Set(wantedPublicPorts);
   const portText = sshPorts.join(", ");
-  const allowed = opens ? `SSH (port ${portText}), HTTP and HTTPS` : `SSH (port ${portText})`;
+  const baseAllowed = opens ? `SSH (port ${portText}), HTTP and HTTPS` : `SSH (port ${portText})`;
+  const allowed =
+    wantedPublicPorts.length > 0
+      ? `${baseAllowed}, and public ${plural(wantedPublicPorts.length, "port")} ${wantedPublicPorts.join(", ")}`
+      : baseAllowed;
   const covering = (port: number, proto: "tcp" | "udp") =>
     facts.firewall.ufwRules
       .map((rule) => ({ rule: rule.rule, ...ufwRuleCovers(rule.rule, port, proto) }))
@@ -1152,6 +1159,18 @@ function ufwStep({ facts, desired, found, findings }: SetupContext): HostStep {
         return !covering(Number(port), proto).some((coverage) => !coverage.limitedSource);
       })
     : [];
+  const publicPortAdd = wantedPublicPorts.filter((rule) => {
+    const [port, proto] = rule.split("/") as [string, "tcp" | "udp"];
+    return !covering(Number(port), proto).some((coverage) => !coverage.limitedSource);
+  });
+  // Only remove stale `opscrew-public-port` rules when no other OpsCrew app shares this server.
+  const stalePublicPorts =
+    others.length > 0
+      ? []
+      : facts.firewall.ufwRules
+          .filter((rule) => rule.comment === UFW_PUBLIC_PORT_COMMENT)
+          .map((rule) => /^allow (\d{1,5}\/(?:tcp|udp))$/.exec(rule.rule)?.[1])
+          .filter((spec): spec is string => spec !== undefined && !wantedPublicSet.has(spec));
   const enable = facts.firewall.ufw !== "active";
   // ufw is on but lets everything in: OpsCrew makes it deny incoming traffic by default. The key
   // is in the plan only then, so plans for servers whose ufw already denies keep their hash.
@@ -1164,6 +1183,8 @@ function ufwStep({ facts, desired, found, findings }: SetupContext): HostStep {
     enable,
     install: facts.firewall.ufw === "absent",
     ...(denyIncoming ? { denyIncoming } : {}),
+    ...(publicPortAdd.length > 0 ? { publicPortAdd: publicPortAdd.join(" ") } : {}),
+    ...(stalePublicPorts.length > 0 ? { publicPortRemove: stalePublicPorts.join(" ") } : {}),
   };
   if (facts.firewall.foreign.length > 0) {
     found.push(findings.otherFirewall(facts.firewall.foreign));
@@ -1173,15 +1194,22 @@ function ufwStep({ facts, desired, found, findings }: SetupContext): HostStep {
   const staleWeb = web
     ? []
     : facts.firewall.ufwRules.filter((rule) => rule.comment === UFW_WEB_COMMENT);
-  const missing = [...sshRulePorts, ...webRules];
-  if (!enable && !denyIncoming && missing.length === 0 && staleWeb.length === 0) {
+  const missing = [...sshRulePorts, ...webRules, ...publicPortAdd];
+  if (
+    !enable &&
+    !denyIncoming &&
+    missing.length === 0 &&
+    staleWeb.length === 0 &&
+    stalePublicPorts.length === 0
+  ) {
     if (!facts.pendingUndo.ufw) {
       return step("ufw", `Firewall (ufw) allows ${allowed}`, "in-place", params, "Already set.");
     }
   }
   if (enable || denyIncoming) {
-    // A service an existing rule lets in from every address is not cut off.
+    // A service an existing rule (or a declared public port this step opens) lets in is not cut off.
     const open = (port: number, proto: "tcp" | "udp") =>
+      wantedPublicSet.has(`${port}/${proto}`) ||
       covering(port, proto).some((coverage) => !coverage.limitedSource);
     const blocked = wouldBlock(facts, sshPorts, opens, open);
     if (blocked.length > 0) {
@@ -2813,7 +2841,12 @@ function rulesToRemove(
       .filter((rule) => rule !== ""),
   );
   return facts.firewall.ufwRules
-    .filter((rule) => rule.comment === UFW_SSH_COMMENT || rule.comment === UFW_WEB_COMMENT)
+    .filter(
+      (rule) =>
+        rule.comment === UFW_SSH_COMMENT ||
+        rule.comment === UFW_WEB_COMMENT ||
+        rule.comment === UFW_PUBLIC_PORT_COMMENT,
+    )
     .filter((rule) => !before.has(rule.rule))
     .map((rule) => /^allow (\d{1,5}\/(?:tcp|udp))$/.exec(rule.rule)?.[1])
     .filter((rule): rule is string => rule !== undefined);
@@ -3731,6 +3764,9 @@ export function planServerFirewall(
     `SSH: ${some(p.ssh)}`,
     `web ports (80/443): ${some(p.web)}`,
     ...(p.wireguardPort !== undefined ? [`WireGuard: UDP ${p.wireguardPort}`] : []),
+    ...(p.publicPorts !== undefined && p.publicPorts.length > 0
+      ? [`public ports: ${some(p.publicPorts)}`]
+      : []),
   ].join("; ");
   const title = `Update the server's own firewall (${SERVER_FIREWALL_RULES})`;
   const reason = `Rewrites ${SERVER_FIREWALL_RULES} (${summary}), reloads ${SERVER_FIREWALL_SERVICE} (replacing only ${SERVER_FIREWALL_TABLE}), and records the applied networks in ${SERVER_FIREWALL_NETWORKS_FILE}. Runs under the automatic undo: when new SSH logins fail, the server puts the previous rules and networks record back on its own.`;

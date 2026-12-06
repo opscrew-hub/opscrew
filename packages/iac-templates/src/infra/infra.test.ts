@@ -647,3 +647,55 @@ describe.skipIf(!runIt)("rendered HCL validates (integration)", () => {
     }
   }
 });
+
+describe("renderInfra with app.publicPorts", () => {
+  it("omits public_ports from root files when app.publicPorts is empty", () => {
+    const files = renderInfra(testPlan({ provider: "hetzner" }), testContext());
+    const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+    const vars = files.find((f) => f.path.endsWith("/variables.tf"))?.content ?? "";
+    const varsJson = JSON.parse(
+      files.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}",
+    ) as Record<string, unknown>;
+    expect(main).not.toContain("public_ports");
+    expect(vars).not.toContain("public_ports");
+    expect(varsJson.public_ports).toBeUndefined();
+  });
+
+  it("wires public_ports into root files and every cloud server provider module", () => {
+    for (const provider of CLOUD_PROVIDERS) {
+      const base = testPlan({ provider: provider.id as CloudProvider });
+      const withPorts = DeployPlanSchema.parse({
+        ...base,
+        app: {
+          ...base.app,
+          publicPorts: [
+            { port: 25565, protocol: "tcp", purpose: "Minecraft Java" },
+            { port: 19132, protocol: "udp", containerPort: 19133, purpose: "Minecraft Bedrock" },
+          ],
+        },
+        deploy: { ...base.deploy, strategy: "recreate" },
+      });
+      const files = renderInfra(withPorts, testContext());
+      const main = files.find((f) => f.path.endsWith("/main.tf"))?.content ?? "";
+      const vars = files.find((f) => f.path.endsWith("/variables.tf"))?.content ?? "";
+      const varsJson = JSON.parse(
+        files.find((f) => f.path.endsWith("/terraform.tfvars.json"))?.content ?? "{}",
+      ) as Record<string, unknown>;
+      const modMain =
+        files.find((f) => f.path.endsWith(`/${provider.terraform.module.name}/main.tf`))?.content ??
+        "";
+      const modVars =
+        files.find((f) => f.path.endsWith(`/${provider.terraform.module.name}/variables.tf`))
+          ?.content ?? "";
+
+      expect(main, provider.id).toMatch(/public_ports\s+=\s+var\.public_ports/);
+      expect(vars, provider.id).toContain('variable "public_ports"');
+      expect(varsJson.public_ports, provider.id).toEqual([
+        { port: 25565, protocol: "tcp" },
+        { port: 19132, protocol: "udp" },
+      ]);
+      expect(modVars, provider.id).toContain('variable "public_ports"');
+      expect(modMain, provider.id).toContain("var.public_ports");
+    }
+  });
+});

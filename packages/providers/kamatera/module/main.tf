@@ -55,6 +55,7 @@ resource "kamatera_server" "this" {
       web_sources    = var.web ? join(" ", var.http_allowed_cidrs) : ""
       wireguard_port = var.wireguard_port == null ? "" : tostring(var.wireguard_port)
       mesh_ssh_port  = var.mesh_ssh_port == null ? "" : tostring(var.mesh_ssh_port)
+      public_ports   = join(" ", [for p in var.public_ports : "${p.port}/${p.protocol}"])
     })
     cloud_config_b64 = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
       ssh_public_key  = var.ssh_public_key

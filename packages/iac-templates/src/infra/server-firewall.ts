@@ -15,6 +15,12 @@ export const SERVER_FIREWALL_MARKER = "# opscrew-server-firewall:";
 /** OpsCrew's nftables table on such a server (family and name). */
 export const SERVER_FIREWALL_TABLE = "inet opscrew-firewall";
 
+/** A plan-declared public port admitted by the server's firewall. */
+export interface ServerFirewallPublicPort {
+  readonly port: number;
+  readonly protocol: "tcp" | "udp";
+}
+
 /** What the server's firewall lets in from outside the server, as the module's variables say. */
 export interface ServerFirewallRules {
   /** Networks that reach SSH (`ssh_allowed_cidrs`); none closes public SSH. */
@@ -25,6 +31,8 @@ export interface ServerFirewallRules {
   wireguardPort?: number | undefined;
   /** SSH port admitted on `tailscale0` (plus `iifname "tailscale0" accept` in forward) when the server is a mesh node. */
   meshSshPort?: number | undefined;
+  /** Plan-declared public ports (`app.publicPorts`), open to everyone on both input and Docker DNAT forward. */
+  publicPorts?: readonly ServerFirewallPublicPort[] | undefined;
 }
 
 /**
@@ -37,6 +45,7 @@ export function renderServerFirewall(rules: ServerFirewallRules): string {
     web_sources: rules.webSources.join(" "),
     wireguard_port: rules.wireguardPort === undefined ? "" : String(rules.wireguardPort),
     mesh_ssh_port: rules.meshSshPort === undefined ? "" : String(rules.meshSshPort),
+    public_ports: (rules.publicPorts ?? []).map((p) => `${p.port}/${p.protocol}`).join(" "),
   });
 }
 
@@ -67,6 +76,7 @@ export function serverFirewallTable({
   webSources,
   wireguardPort,
   meshSshPort,
+  publicPorts = [],
 }: ServerFirewallRules): string[] {
   const inside = [
     'iifname "docker0" accept',
@@ -89,12 +99,17 @@ export function serverFirewallTable({
     ]),
     ...(wireguardPort === undefined ? [] : [`udp dport ${wireguardPort} accept`]),
     ...(meshSshPort === undefined ? [] : [`iifname "tailscale0" tcp dport ${meshSshPort} accept`]),
+    ...publicPorts.map(({ port, protocol }) => `${protocol} dport ${port} accept`),
     "}",
     "chain forward {",
     "type filter hook forward priority filter; policy accept;",
     ...inside,
     ...(meshSshPort === undefined ? [] : ['iifname "tailscale0" accept']),
     ...webSources.flatMap((network) => DNAT_WEB.map((dnat) => `${dnat} ${source(network)} accept`)),
+    ...publicPorts.map(
+      ({ port, protocol }) =>
+        `ct direction original ct status dnat meta l4proto ${protocol} ct original proto-dst ${port} accept`,
+    ),
     "ct direction original ct status dnat drop",
     // From outside to Docker's networks without Docker's DNAT: only the containers' replies.
     "ct state established,related accept",

@@ -17,10 +17,10 @@
 
 ## Wave 2: Compose Runtime & Server/Cloud Firewalls
 
-- [ ] T6705 Render Compose `ports` bindings for `app.publicPorts` in `@opscrew/iac-templates`
-- [ ] T6706 Add `public_ports` input variable and inbound rules across all cloud provider Terraform
+- [x] T6705 Render Compose `ports` bindings for `app.publicPorts` in `@opscrew/iac-templates`
+- [x] T6706 Add `public_ports` input variable and inbound rules across all cloud provider Terraform
   modules, connector-managed `wanted_firewalls`, and `server-firewall.sh.tftpl`
-- [ ] T6707 Open declared `publicPorts` in own-server UFW host plans (`@opscrew/connector-ssh-host`)
+- [x] T6707 Open declared `publicPorts` in own-server UFW host plans (`@opscrew/connector-ssh-host`)
 
 ## Wave 3: SecOps, Verify/Status, PTR Guidance & Docs
 

@@ -9,6 +9,7 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   isServerlessTarget,
+  publicPortsOf,
   requireWebProcess,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -268,10 +269,18 @@ export function renderCompose(
     env_file: ["app.env", ...files],
     ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
   });
+  const publicPorts = publicPortsOf(plan);
   const app: Record<string, unknown> = {
     image,
     ...pull,
     restart: "unless-stopped",
+    ...(publicPorts.length > 0
+      ? {
+          ports: publicPorts.map(
+            (entry) => `${entry.port}:${entry.containerPort ?? entry.port}/${entry.protocol}`,
+          ),
+        }
+      : {}),
     ...(gameServerAgentOf(plan)?.allowedActions.includes("console-command") === true
       ? { stdin_open: true }
       : {}),

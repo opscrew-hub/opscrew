@@ -111,6 +111,16 @@ resource "digitalocean_firewall" "this" {
     }
   }
 
+  # Plan-declared public app ports (for example SMTP/IMAP, game servers, streams).
+  dynamic "inbound_rule" {
+    for_each = var.public_ports
+    content {
+      protocol         = inbound_rule.value.protocol
+      port_range       = tostring(inbound_rule.value.port)
+      source_addresses = ["0.0.0.0/0", "::/0"]
+    }
+  }
+
   outbound_rule {
     protocol              = "tcp"
     port_range            = "1-65535"
