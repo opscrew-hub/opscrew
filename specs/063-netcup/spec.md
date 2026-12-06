@@ -96,19 +96,25 @@ task polling.
 ### User Story 3 - Safe teardown (`opscrew destroy`) without surprise billing (Priority: P1)
 
 **Independent Test**: Covered by deterministic destroy tests verifying `allowDestroy` + typed
-resource-name confirmation, SCP cleanup calls, and CCP cancellation instructions.
+resource-name confirmation **before** any power-off or SCP cleanup, SCP cleanup calls targeting the
+approved server ID, and CCP cancellation instructions.
 
 **Acceptance Scenarios**:
 
-1. **Given** an adopted netcup server, **When** the user runs `opscrew destroy` with `allowDestroy`
-   and typed confirmation, **Then** OpsCrew:
-   - offers an OpsCrew data snapshot (off-site copy) first;
-   - detaches and deletes OpsCrew's SCP firewall policy and deploy SSH key;
-   - clears the `opscrew-app:<app>` nickname marker;
-   - shuts the server down (`PATCH /api/v1/servers/{serverId}` with `state: "OFF"`);
+1. **Given** an adopted netcup server, **When** the user runs `opscrew destroy`, **Then** OpsCrew:
+   - offers an OpsCrew data snapshot (encrypted off-site copy) first, plainly warning that netcup's
+     included server snapshots disappear when the contract ends in CCP so OpsCrew's off-site
+     snapshot is the only copy that survives;
+   - requires `allowDestroy` and typed resource-name confirmation **before** powering off the server
+     or modifying any SCP resource;
+   - using the exact SCP `serverId` bound in the approved plan (never looking up by nickname alone),
+     detaches and deletes OpsCrew's SCP firewall policy and deploy SSH key, clears the advisory
+     `opscrew-app:<app>` nickname marker, and powers the server down (`PATCH /api/v1/servers/{id}`
+     with `state: "OFF"`);
    - removes the resources from OpenTofu state;
    - prints a prominent reminder that SCP cannot cancel billing contracts and the user must cancel
-     the server in netcup's Customer Control Panel (CCP) before the notice deadline.
+     the server in netcup's Customer Control Panel (CCP) before the notice deadline (and that all
+     netcup-side snapshots are deleted when that contract ends).
 
 ### User Story 4 - Clear boundaries on autoscaling and netcup storage (Priority: P2)
 
@@ -150,13 +156,34 @@ resource-name confirmation, SCP cleanup calls, and CCP cancellation instructions
 - **FR-6306 (Generated Artifacts & Guide):** Add `docs/guide/netcup.md`, run `pnpm gen:providers`,
   update Alloy masking snapshots if redaction patterns are added, and pass
   `node scripts/provider-fixture-smoke.mjs` and `pnpm check`.
-- **FR-6307 (No Secrets Leaked):** Never write OIDC refresh tokens, access tokens, or SCP user
-  credentials into plans, Terraform state, logs, audit trails, or test fixtures (`fakeToken` only).
+- **FR-6307 (No Secrets Leaked & Refresh-Token Rotation Policy):** Never write OIDC refresh tokens,
+  access tokens, or SCP user credentials into plans, Terraform state, logs, audit trails, plaintext
+  cache files, or test fixtures (`fakeToken` only). Short-lived access tokens are held in memory
+  only. If Keycloak returns a rotated `refresh_token` differing from `NETCUP_SCP_REFRESH_TOKEN`,
+  OpsCrew registers the new token with `ProviderRedactor`, uses it in memory for any remaining
+  requests in the current run, never writes it to a plaintext cache file, and surfaces a plain
+  non-secret notice (`refreshTokenRotated`) instructing the user to update `NETCUP_SCP_REFRESH_TOKEN`
+  (or, if R3 confirms netcup enforces rotation on every exchange, refusing headless CI runs until
+  an encrypted secret-store write-back path is approved rather than silently failing on the next run).
+- **FR-6308 (Approved Server ID Authority & Account-Wide Token Disclosure):** Because SCP OIDC
+  tokens reach every server under the SCP login and server nicknames are editable in SCP by anyone
+  with that login, the **authoritative server identity is the numeric SCP `serverId` recorded at
+  adoption and bound into the hash-approved plan**. Every mutating operation (firewall sync,
+  snapshot create/delete/revert, power-off/release at destroy, optional reinstall) MUST target that
+  approved `serverId` directly and verify it before mutating; the `opscrew-app:<app>` nickname is
+  strictly an advisory hint during discovery/adoption and MUST NEVER be used alone to select a
+  mutation target. Both the plan's approval summary and `docs/guide/netcup.md` MUST explicitly
+  disclose that `NETCUP_SCP_REFRESH_TOKEN` reaches every server under the SCP login (mirroring ADR
+  0042 D5).
 
 ---
 
 ## Security & Trust Boundaries
 
+- **Account-wide token + mutable nickname boundary (CRITICAL):** Because `NETCUP_SCP_REFRESH_TOKEN`
+  has account-wide reach across all servers under the SCP login and nicknames can be renamed or
+  duplicated in SCP, no mutation may ever resolve its target solely from `opscrew-app:<app>`. All
+  mutations MUST act only on the numeric `serverId` approved by the plan's SHA-256 hash (FR-6308).
 - **Firewall empty-source trap (CRITICAL):** In netcup's `FirewallRule`, `sources: []` or `null`
   means **allow from ANY IP** (`0.0.0.0/0` and `::/0`). If `ssh_allowed_cidrs` or
   `http_allowed_cidrs` has zero CIDRs for a family, the netcup connector MUST omit that rule/family
@@ -165,8 +192,10 @@ resource-name confirmation, SCP cleanup calls, and CCP cancellation instructions
 - **Destructive image setup guard:** `POST /api/v1/servers/{serverId}/image` formats the disk.
   OpsCrew MUST never invoke it automatically during adoption unless explicitly requested and
   approved by plan hash.
-- **Token lifecycle:** Access tokens are held only in memory and registered with `ProviderRedactor`;
-  no token cache file is ever written to disk.
+- **Token lifecycle & rotation:** Access tokens are held only in memory and registered with
+  `ProviderRedactor`; no plaintext token cache file is ever written to disk. Refresh-token rotation
+  is explicitly detected, redacted, kept in memory for the current run, and surfaced to the user
+  (FR-6307).
 - **Shared contract coordination:** Any additive change to `packages/contracts` or
-  `packages/providers/registry` for ADR 0029 D13 (portal-ordered server adoption) requires an
+  `packages/providers/registry` for ADR 0029 D13 (portal-ordered server adoption, #217) requires an
   issue and review before merging.
