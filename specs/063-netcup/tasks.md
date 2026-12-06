@@ -15,26 +15,26 @@
 
 ## Wave 2: `@opscrew/provider-netcup` Core Client, Firewall, Snapshots & Catalog (Test-First)
 
-- [ ] **T6304** Implement Keycloak OIDC offline refresh-token auth + typed SCP REST API v1 client
+- [x] **T6304** Implement Keycloak OIDC offline refresh-token auth + typed SCP REST API v1 client
   and async task poller (`packages/providers/netcup/src/client.ts` + `client.test.ts`), covering
   in-memory caching, **refresh-token rotation detection & in-memory reuse without plaintext disk
   cache** (with dedicated rotation unit test per FR-6307), `userId` resolution, redaction of
   refresh & access tokens, and error mapping (401/403/404/422/429/5xx, task
   `ERROR`/`CANCELED`/`ROLLBACK`).
-- [ ] **T6305** Implement `WantedFirewallOutput` <-> netcup `FirewallPolicySave` mapper and
+- [x] **T6305** Implement `WantedFirewallOutput` <-> netcup `FirewallPolicySave` mapper and
   `firewalls` API (`sync`, `differences`, `remove`, `:reapply`) in `src/firewalls.ts` +
   `src/firewalls.test.ts`, explicitly testing:
   - closed SSH (`ssh_allowed_cidrs = []`) emits zero TCP/22 rules (never `sources: []`);
   - sentinel placeholders (`127.0.0.1/32`, `::1/128`) are stripped and never open the firewall;
   - mixed IPv4/IPv6 rules, port ranges, ICMP/ICMPv6, and explicit `EGRESS` allow rules;
   - VLAN interfaces (`vlanInterface: true`) are skipped.
-- [ ] **T6306** Implement `servers` & snapshots API (`src/servers.ts` + `src/servers.test.ts`):
+- [x] **T6306** Implement `servers` & snapshots API (`src/servers.ts` + `src/servers.test.ts`):
   `findAppServers` (advisory discovery only), `listAdoptableServers`, `adoptServer` (refusing
   disabled or already-claimed servers; never calling `POST /image` unless explicitly opted in),
   `releaseServer` / `cancelServer` (targeting ONLY the approved numeric `serverId`, never resolving
   mutation targets by nickname per FR-6308; requiring `allowDestroy` + typed confirmation before
   power-off; reminding that CCP cancellation ends netcup snapshots), and snapshot CRUD + `revert`.
-- [ ] **T6307** Implement verified G12.5 static pricing catalog (`src/static-prices.ts` +
+- [x] **T6307** Implement verified G12.5 static pricing catalog (`src/static-prices.ts` +
   `src/static-prices.test.ts`) for x86 VPS, ARM64 VPS, and Root Server lines across `NUE`, `VIE`,
   `AMS`, `MNZ`, `SIN`, `EU` (1M flexible net EUR prices, `setupFee: 4.20`).
 - [ ] **T6308** Implement `netcupConnector` (`src/connector.ts` + `src/connector.test.ts`)
