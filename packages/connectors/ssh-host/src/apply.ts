@@ -150,6 +150,17 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
     invalid:
       "The WireGuard private key must be the base64 of 32 bytes (44 characters ending in =).",
   },
+  wireguardPresharedKeys: {
+    label: "wireguard-psk",
+    needs: "the WireGuard preshared keys",
+    valid: (value) =>
+      Object.entries(value).every(
+        ([peer, key]) =>
+          /^[a-z][a-z0-9-]{0,31}$/.test(peer) && WireGuardKeySchema.safeParse(key).success,
+      ),
+    invalid:
+      "Each WireGuard preshared key must be keyed by a peer name and be the base64 of 32 bytes (44 characters ending in =).",
+  },
   grantPassword: {
     label: "grant-password",
     needs: "the password of the device's database login",
@@ -271,9 +282,19 @@ function checkSecret<K extends SecretName>(
     ) {
       for (const text of previewValueTexts(value)) redactor.addLiteral(text, check.label);
     }
+  } else if (name === "wireguardPresharedKeys") {
+    const map = value as Record<string, string>;
+    for (const psk of Object.values(map)) {
+      if (psk !== "") redactor.addLiteral(psk, check.label);
+    }
+    const encoded = encodeWireGuardPsks(map);
+    if (encoded !== "") {
+      redactor.addLiteral(Buffer.from(encoded, "utf8").toString("base64"), check.label);
+    }
   } else {
+    const tls = value as { certificate: string; key: string };
     // Each line too: a failed script's detail joins its last lines.
-    for (const text of [value.key, ...value.key.split(/\r?\n/)]) {
+    for (const text of [tls.key, ...tls.key.split(/\r?\n/)]) {
       redactor.addLiteral(text, check.label);
     }
   }
@@ -291,6 +312,14 @@ function previewValueTexts(text: string): string[] {
   return text.split("\n").map((line) => line.slice(line.indexOf("=") + 1));
 }
 
+/** Encodes peer->PSK map as sorted `name:psk` lines (`:` never appears in peer names or base64). */
+function encodeWireGuardPsks(map: Readonly<Record<string, string>>): string {
+  return Object.entries(map)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([peer, key]) => `${peer}:${key}`)
+    .join("\n");
+}
+
 /**
  * What goes on stdin for a step's secrets: one line each, in order; the Beszel hub's key and the
  * preview values (several lines) as their base64, the previews' certificate and key as two lines
@@ -304,6 +333,12 @@ function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): string | 
       const tls = secrets.previewTls;
       return `${b64(tls?.certificate ?? "")}\n${b64(tls?.key ?? "")}`;
     }
+    if (name === "wireguardPresharedKeys") {
+      const map = secrets.wireguardPresharedKeys;
+      if (map === undefined) return "";
+      const encoded = encodeWireGuardPsks(map);
+      return encoded === "" ? "" : b64(encoded);
+    }
     const value = secrets[name] ?? "";
     return name === "beszelHubKey" ||
       name === "previewValues" ||
@@ -314,6 +349,9 @@ function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): string | 
       ? b64(value)
       : value;
   });
+  while (lines.length > 1 && lines.at(-1) === "") {
+    lines.pop();
+  }
   return `${lines.join("\n")}\n`;
 }
 

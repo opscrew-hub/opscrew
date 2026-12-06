@@ -328,21 +328,46 @@ describe("opscrew rotate network", () => {
     expect(after.network?.devices).toEqual(
       plan.network?.devices.map((d, i) => ({ ...d, publicKey: [laptop, phone][i]?.publicKey })),
     );
-    // Each server gets its own new key with the others' new public keys, in the one step.
+    // Each server gets its own new key and matching per-pair PSKs with the others' new public keys.
+    const gen = await w.generated();
+    const psks = gen.networkPresharedKeys ?? {};
+    expect(Object.keys(psks).sort()).toEqual([
+      "app:data",
+      "app:laptop",
+      "app:phone",
+      "data:laptop",
+      "data:phone",
+    ]);
+    // Every pair gets a distinct 256-bit PSK.
+    expect(new Set(Object.values(psks)).size).toBe(5);
     expect(w.applies.map((a) => a.options.secrets)).toEqual([
-      { wireguardKey: app?.privateKey },
-      { wireguardKey: data?.privateKey },
+      {
+        wireguardKey: app?.privateKey,
+        wireguardPresharedKeys: {
+          data: psks["app:data"],
+          laptop: psks["app:laptop"],
+          phone: psks["app:phone"],
+        },
+      },
+      {
+        wireguardKey: data?.privateKey,
+        wireguardPresharedKeys: {
+          app: psks["app:data"],
+          laptop: psks["data:laptop"],
+          phone: psks["data:phone"],
+        },
+      },
     ]);
     const appPeers = peersOf(w.applies[0]?.plan as HostPlan).map((p) => p.publicKey);
     expect(appPeers.sort()).toEqual(
       [data?.publicKey, laptop?.publicKey, phone?.publicKey].sort() as string[],
     );
-    expect((await w.generated()).network).toEqual({
+    expect(gen.network).toEqual({
       app: app?.privateKey,
       data: data?.privateKey,
     });
 
-    // The devices' new configurations, only the user's to read, with the servers' new keys.
+    // The devices' new configurations, only the user's to read, with the servers' new keys and PSKs.
     expect(result.devices.map((d) => d.device)).toEqual(["laptop", "phone"]);
     for (const [i, device] of result.devices.entries()) {
       expect(device.file).toBe(deviceConfigFile(w.deps.paths, device.device));
@@ -350,6 +375,8 @@ describe("opscrew rotate network", () => {
       expect(text).toContain(`PrivateKey = ${[laptop, phone][i]?.privateKey}`);
       expect(text).toContain(`PublicKey = ${app?.publicKey}`);
       expect(text).toContain(`PublicKey = ${data?.publicKey}`);
+      expect(text).toContain(`PresharedKey = ${psks[`app:${device.device}`]}`);
+      expect(text).toContain(`PresharedKey = ${psks[`data:${device.device}`]}`);
       expect(device.qr).toBe(text);
       if (process.platform !== "win32") expect((await stat(device.file)).mode & 0o777).toBe(0o600);
     }
@@ -359,9 +386,13 @@ describe("opscrew rotate network", () => {
       expect(record[name]).toEqual({ rotatedAt: NOW.toISOString(), generation: 2 });
     }
 
-    // No private key, old or new, in anything shown, audited, asked, planned or committed.
+    // No private key or PSK, old or new, in anything shown, audited, asked, planned or committed.
     const text = await everything(w, { ...result, devices: result.devices.map((d) => d.file) });
-    for (const key of [...Object.values(privateKeys), ...w.keys.made.map((k) => k.privateKey)]) {
+    for (const key of [
+      ...Object.values(privateKeys),
+      ...w.keys.made.map((k) => k.privateKey),
+      ...Object.values(psks),
+    ]) {
       expect(text).not.toContain(key);
     }
   });
@@ -431,8 +462,22 @@ describe("opscrew rotate network", () => {
     expect(w.keys.made).toEqual(made);
     expect(w.handler.requests.map((r) => r.kind).slice(3)).toEqual(["host-apply", "host-apply"]);
     expect(w.applies.map((a) => a.server)).toEqual(["app", "app", "data"]);
-    expect(w.applies[1]?.options.secrets).toEqual({});
-    expect(w.applies[2]?.options.secrets).toEqual({ wireguardKey: made[1]?.privateKey });
+    const psks = (await w.generated()).networkPresharedKeys ?? {};
+    expect(w.applies[1]?.options.secrets).toEqual({
+      wireguardPresharedKeys: {
+        data: psks["app:data"],
+        laptop: psks["app:laptop"],
+        phone: psks["app:phone"],
+      },
+    });
+    expect(w.applies[2]?.options.secrets).toEqual({
+      wireguardKey: made[1]?.privateKey,
+      wireguardPresharedKeys: {
+        app: psks["app:data"],
+        laptop: psks["data:laptop"],
+        phone: psks["data:phone"],
+      },
+    });
     expect(await readFile(deviceConfigFile(w.deps.paths, "laptop"), "utf8")).toBe(written);
     expect(result.devices[0]?.qr).toBe(written);
     expect(w.deps.reporter.text()).toContain(
@@ -492,8 +537,16 @@ describe("opscrew rotate network", () => {
     const step = last?.plan.steps.find((s) => s.id === "network");
     expect(step?.params.interface).toBe("wg-opscrew1");
     expect(step?.params.publicKey).toBe(made?.publicKey);
-    expect(last?.options.secrets).toEqual({ wireguardKey: made?.privateKey });
-    expect((await w.generated()).network?.monitoring).toBe(made?.privateKey);
+    const gen = await w.generated();
+    const psks = gen.networkPresharedKeys ?? {};
+    expect(last?.options.secrets).toEqual({
+      wireguardKey: made?.privateKey,
+      wireguardPresharedKeys: {
+        app: psks["app:monitoring"],
+        data: psks["data:monitoring"],
+      },
+    });
+    expect(gen.network?.monitoring).toBe(made?.privateKey);
     expect(result.hostPlanHashes).toHaveLength(3);
   });
 

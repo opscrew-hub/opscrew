@@ -3201,6 +3201,10 @@ function networkInPlace(facts: HostFacts, p: NetworkStepParams): boolean {
     sameList(
       found.peers,
       p.peers.map((peer) => peer.publicKey),
+    ) &&
+    sameList(
+      found.presharedPeers ?? [],
+      p.peers.filter((peer) => peer.presharedKey === true).map((peer) => peer.publicKey),
     )
   );
 }

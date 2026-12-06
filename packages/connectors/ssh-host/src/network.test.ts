@@ -357,7 +357,10 @@ describe("the network step's scripts", () => {
 
   it("take the key only from stdin, optionally, check it, and write it to a root-only file", async () => {
     const { scripts } = only(await setupPlan());
-    expect(scripts.secrets).toEqual({ names: ["wireguardKey"], required: false });
+    expect(scripts.secrets).toEqual({
+      names: ["wireguardKey", "wireguardPresharedKeys"],
+      required: false,
+    });
     expect(scripts.apply).toContain("IFS= read -r key || true");
     expect(scripts.apply).toMatch(
       /umask 077\n\s*printf '%s\\n' "\$key" \| write_file "\$KEY_FILE" 0600/,
@@ -399,10 +402,22 @@ describe.skipIf(!SH_AVAILABLE)(
     k=$(cat)
     f="$S/pub-$(printf '%s' "$k" | tr '/+=' '_.-')"
     if [ -f "$f" ]; then cat "$f"; else echo unknown; fi ;;
-  show) cat "$S/peers" 2>/dev/null ;;
+  show)
+    if [ "$3" = preshared-keys ]; then
+      cat "$S/psk-peers" 2>/dev/null || true
+    else
+      cat "$S/peers" 2>/dev/null
+    fi ;;
   syncconf)
     cp "$3" "$S/synced.conf"
-    sed -n 's/^PublicKey = //p' "$3" > "$S/peers" ;;
+    sed -n 's/^PublicKey = //p' "$3" > "$S/peers"
+    awk '
+      /^\\[Peer\\]/ { pub=""; psk="(none)" }
+      /^PublicKey = / { pub=$3 }
+      /^PresharedKey = / { psk=$3 }
+      /^$/ { if (pub != "") { print pub "\\t" psk; pub="" } }
+      END { if (pub != "") print pub "\\t" psk }
+    ' "$3" > "$S/psk-peers" ;;
 esac`,
       );
       h.stub(
@@ -417,6 +432,15 @@ case "$cmd" in
     conf="$S/../etc/wireguard/wg-opscrew0.conf"
     sed -n 's/^Address = //p' "$conf" > "$S/address"
     sed -n 's/^PublicKey = //p' "$conf" > "$S/peers"
+    : > "$S/psk-peers"
+    while IFS= read -r pub; do
+      [ -n "$pub" ] || continue
+      if grep -qF "peer $pub preshared-key " "$conf"; then
+        printf '%s\\t%s\\n' "$pub" "loaded-psk" >> "$S/psk-peers"
+      else
+        printf '%s\\t(none)\\n' "$pub" >> "$S/psk-peers"
+      fi
+    done < "$S/peers"
     touch "$S/active" ;;
   disable) rm -f "$S/enabled" "$S/active" ;;
 esac`,
@@ -674,6 +698,7 @@ esac`,
             active: true,
             addresses: ["10.200.4.1/24"],
             peers: appNetwork().peers.map((peer) => peer.publicKey),
+            presharedPeers: [],
           },
         ]);
         expect(run.stdout).not.toContain(APP_KEY);
@@ -691,6 +716,82 @@ esac`,
         expect(only(plan(appNetwork({ sshPort: 2222 }))).step.state).toBe("change");
         expect(only(plan(appNetwork({ localPorts: [5432, 6379] }))).step.state).toBe("change");
         expect(only(plan(appNetwork({ localPorts: [] }))).step.state).toBe("change");
+      } finally {
+        h.dispose();
+      }
+    });
+
+    it("writes per-peer 0600 preshared keys from stdin, syncs them via wg syncconf, prunes removed peers, and deletes them on removal (#196)", async () => {
+      const h = harness();
+      try {
+        const pskDb = wireguardKeys("psk-app-db").privateKey;
+        const pskLaptop = wireguardKeys("psk-app-laptop").privateKey;
+        const withPsk = appNetwork({
+          peers: appNetwork().peers.map((peer) => ({ ...peer, presharedKey: true })),
+        });
+        const plan1 = await setupPlan(withPsk);
+        // Host plan JSON never contains any preshared key value.
+        expect(JSON.stringify(plan1)).not.toContain(pskDb);
+        expect(JSON.stringify(plan1)).not.toContain(pskLaptop);
+        const { scripts } = only(plan1);
+
+        // Refuses when PSKs are missing on stdin.
+        const missingPsk = h.run(scripts.apply, `${APP_KEY}\n`);
+        expect(missingPsk.status).not.toBe(0);
+        expect(missingPsk.stderr).toContain("No WireGuard preshared key arrived for peer db");
+        expect(h.exists("/etc/wireguard/wg-opscrew0.conf")).toBe(false);
+
+        // Apply with both wireguardKey and base64-encoded peer PSKs on stdin line 2.
+        const pskBundle = Buffer.from(`db:${pskDb}\nlaptop:${pskLaptop}`, "utf8").toString(
+          "base64",
+        );
+        const run = h.run(scripts.apply, `${APP_KEY}\n${pskBundle}\n`);
+        expect(run.stderr).toBe("");
+        expect(run.status).toBe(0);
+        expect(h.read("/etc/wireguard/wg-opscrew0.psk/db.psk")).toBe(`${pskDb}\n`);
+        expect(h.read("/etc/wireguard/wg-opscrew0.psk/laptop.psk")).toBe(`${pskLaptop}\n`);
+        // Config references PSK files via PostUp and never holds key material.
+        const conf = h.read("/etc/wireguard/wg-opscrew0.conf") ?? "";
+        expect(conf).toContain("preshared-key /etc/wireguard/%i.psk/db.psk");
+        expect(conf).toContain("preshared-key /etc/wireguard/%i.psk/laptop.psk");
+        expect(conf).not.toContain(pskDb);
+        expect(conf).not.toContain(pskLaptop);
+        expect(h.run(scripts.verify).status).toBe(0);
+
+        // Inspection reports presharedPeers (public keys only, never PSK values).
+        const inspectRun = h.run(networkInspectScript());
+        expect(inspectRun.stdout).not.toContain(pskDb);
+        expect(inspectRun.stdout).not.toContain(pskLaptop);
+        const inspectedState = parseNetworkState(
+          splitSections(inspectRun.stdout).get("network")?.text ?? "",
+        );
+        expect(inspectedState.interfaces[0]?.presharedPeers).toEqual(
+          withPsk.peers.map((peer) => peer.publicKey),
+        );
+
+        // Syncing a peer change (dropping laptop, rotating db PSK) injects PresharedKey into
+        // the temporary syncconf file, deletes the temp file, and prunes laptop.psk.
+        const pskDbNext = wireguardKeys("psk-app-db-next").privateKey;
+        const dbOnly = appNetwork({
+          peers: [{ ...appNetwork().peers[0]!, presharedKey: true }],
+        });
+        const syncScripts = only(await setupPlan(dbOnly)).scripts;
+        const nextBundle = Buffer.from(`db:${pskDbNext}`, "utf8").toString("base64");
+        const syncedRun = h.run(syncScripts.apply, `\n${nextBundle}\n`);
+        expect(syncedRun.stderr).toBe("");
+        expect(syncedRun.status).toBe(0);
+        expect(h.read("/etc/wireguard/wg-opscrew0.psk/db.psk")).toBe(`${pskDbNext}\n`);
+        expect(h.exists("/etc/wireguard/wg-opscrew0.psk/laptop.psk")).toBe(false);
+        const syncedConf = h.read("/state/synced.conf") ?? "";
+        expect(syncedConf).toContain(`# db\nPresharedKey = ${pskDbNext}\n`);
+        expect(h.exists("/run/opscrew-wg-opscrew0.conf")).toBe(false);
+        expect(h.run(syncScripts.verify).status).toBe(0);
+
+        // Removal deletes the PSK directory too.
+        const removal = only(removalPlan("")).scripts;
+        expect(h.run(removal.apply).status).toBe(0);
+        expect(h.exists("/etc/wireguard/wg-opscrew0.psk")).toBe(false);
+        expect(h.run(removal.verify).status).toBe(0);
       } finally {
         h.dispose();
       }

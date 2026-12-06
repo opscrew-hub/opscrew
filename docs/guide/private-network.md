@@ -114,6 +114,25 @@ It makes a new key, so import the new file (or scan the new QR code with `--qr`)
 tunnel. Running `vpn add` for a device that exists, without `--again`, writes no new configuration:
 OpsCrew keeps no copy of a device's key, so it can't show an old configuration again.
 
+## Post-quantum hardening (preshared keys)
+
+WireGuard adds an optional symmetric 256-bit `PresharedKey` on top of Curve25519 handshakes to
+protect recorded traffic against future quantum decryption ("harvest now, decrypt later").
+
+- **Per-peer-pair keys:** OpsCrew generates a unique 256-bit preshared key for every pair of peers
+  (each server-to-server link and each server-to-device link), never a single shared network key.
+- **Zero secrets in plans or git:** preshared keys are stored only in your local `0600`
+  `generated_values.json` (and included in your encrypted [recovery copy](secrets-recovery.md)), in
+  root-only `0600` files under `/etc/wireguard/<interface>.psk/` on each server (delivered over SSH
+  standard input after hash approval, never in host plans, `opscrew/plan.yaml`, logs, or audit
+  entries), and as `PresharedKey` inside each device's `0600` `.conf` file.
+- **Rotation and upgrading older networks:** `npx opscrew rotate network` generates fresh WireGuard
+  keys and fresh per-pair preshared keys for every server and device, approving every server's host
+  plan before applying any of them so links stay symmetric. Existing networks created before
+  preshared keys keep working without interruption; `npx opscrew status` and `npx opscrew drift`
+  note when peers have no preshared key yet and advise running `npx opscrew rotate network` (or
+  `npx opscrew vpn add <device> --again` for a single device) to upgrade them.
+
 ## What can go wrong
 
 - **The tunnel is on, but nothing answers:** `npx opscrew vpn list` shows when the device last

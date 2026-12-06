@@ -509,6 +509,7 @@ for conf in ${WIREGUARD_DIR}/wg-opscrew*.conf; do
   unit_state "iface $name" "wg-quick@$name.service"
   ip -4 -o addr show dev "$name" | awk -v name="$name" '{ print "iface " name " address " $4 }'
   wg show "$name" peers | sed "s/^/iface $name peer /"
+  wg show "$name" preshared-keys | awk -v name="$name" '$2 != "(none)" && $2 != "" { print "iface " name " pskpeer " $1 }'
 done
 echo "filterunit $(sum_or_dash ${NETWORK_FILTER_UNIT})"
 for script in ${NETWORK_FILTER_SCRIPT_PREFIX}wg-opscrew*; do

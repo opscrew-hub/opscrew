@@ -36,7 +36,7 @@ import {
 } from "../design/servers";
 import { OWN_SERVER_MEMORY_TOLERANCE } from "../design/sizing";
 import { commandFlags } from "../environments/choice";
-import { allocateNetwork, type KeyMaker, type NetworkHostFacts } from "../network";
+import { allocateNetwork, type KeyMaker, type NetworkHostFacts, type PskMaker } from "../network";
 import { otherServer } from "../network/owner";
 import { providerProfile } from "../providers";
 import { requireNoMoveInProgress } from "../provision/guard";
@@ -82,6 +82,8 @@ export interface MonitoringServices {
   host?: VpnServices["host"];
   /** Makes the network's key pairs (default Node's x25519). */
   keys?: KeyMaker;
+  /** Makes the network's per-pair preshared keys (default random 256-bit). */
+  psk?: PskMaker;
   /** A cloud provider's catalogue for a location (default its live one, else its price list). */
   catalogFor?: (provider: CloudProvider, location: string) => Promise<ComputeCatalog>;
 }
@@ -819,7 +821,9 @@ export async function monitoringEnable(
     }
   }
   const allocated =
-    where.kind === "app" ? undefined : allocateNetwork(draft, networkFacts, services.keys);
+    where.kind === "app"
+      ? undefined
+      : allocateNetwork(draft, networkFacts, services.keys, services.psk);
   // The estimate: every environment that sends to the stack, this one as it will be.
   const others = (await senderPlans(deps, ownerPlan ?? draft)).filter(
     (other) => planFile(other) !== planFile(plan),
@@ -879,6 +883,11 @@ export async function monitoringEnable(
   if (Object.keys(keys).length > 0) {
     for (const key of Object.values(keys)) deps.redactor.addLiteral(key, "network-key");
     await recordGeneratedEntries(deps, "network", keys);
+  }
+  const psks = allocated?.presharedKeys ?? {};
+  if (Object.keys(psks).length > 0) {
+    for (const psk of Object.values(psks)) deps.redactor.addLiteral(psk, "network-psk");
+    await recordGeneratedEntries(deps, "networkPresharedKeys", psks);
   }
   await writePlanIfChanged(deps, after);
   for (const copy of copies) {

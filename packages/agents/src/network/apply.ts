@@ -1,6 +1,11 @@
 import type { PhaseName } from "@opscrew/contracts";
 import { OpsCrewError, plural } from "@opscrew/core";
-import { type DeployPlan, isMeshOnlyNetwork, networkInterface } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  isMeshOnlyNetwork,
+  networkInterface,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { NetworkServer } from "../provision/network";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
@@ -12,8 +17,9 @@ import {
   type HostPlanOutcome,
   type HostPlanStep,
 } from "../shared/host-plan";
-import { publicEndpoints } from "./endpoints";
+import { hasPublicAddress, PREVIOUS_MEMBER, publicEndpoints } from "./endpoints";
 import { meshNetworkFilterHostPlan, networkHostPlan } from "./host-plans";
+import { serverPeerPresharedKeys } from "./keys";
 
 /** What every server's network host plan reads on this computer. */
 export interface NetworkPlanInputs {
@@ -21,17 +27,42 @@ export interface NetworkPlanInputs {
   endpoints: Record<string, string>;
   /** The servers' private keys, by name (the generated values' `network`). */
   keys: Record<string, string>;
+  /** Per-peer-pair 256-bit preshared keys, keyed by `presharedPairKey(a, b)`. */
+  presharedKeys?: Record<string, string>;
 }
 
-/** The servers' public addresses and private keys the network's host plans read. */
+/** The servers' public addresses, private keys and preshared keys the network's host plans read. */
 export async function networkPlanInputs(
   deps: PhaseDeps,
   plan: DeployPlan,
 ): Promise<NetworkPlanInputs> {
+  const values = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
   return {
     endpoints: await publicEndpoints(deps, plan),
-    keys: (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.network ?? {},
+    keys: values?.network ?? {},
+    presharedKeys: values?.networkPresharedKeys ?? {},
   };
+}
+
+/**
+ * The preshared keys recorded for `server`'s peers on `plan`'s WireGuard network (including
+ * `previous` during a move and devices when `server` has a public address). Returns an empty map
+ * when no preshared keys are recorded for any peer of `server`.
+ */
+export function peerPresharedKeys(
+  plan: DeployPlan,
+  server: string,
+  all: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  if (all === undefined) return {};
+  const network = plan.network;
+  if (network === undefined) return {};
+  const peers = [
+    ...network.members.filter((m) => m.name !== server).map((m) => m.name),
+    ...(server !== APP_SERVER && plan.retarget?.from.member !== undefined ? [PREVIOUS_MEMBER] : []),
+    ...(hasPublicAddress(plan, server) ? network.devices.map((d) => d.name) : []),
+  ];
+  return serverPeerPresharedKeys(server, peers, all);
 }
 
 /**
@@ -77,11 +108,19 @@ export function networkPlanStep(
   }
   const member = plan.network?.members.find((m) => m.name === name);
   if (member === undefined) throw new Error(`Server "${name}" is not on the private network.`);
+  const peerPsks = peerPresharedKeys(plan, name, inputs.presharedKeys);
+  const hasPeerPsks = Object.keys(peerPsks).length > 0;
+  for (const psk of Object.values(peerPsks)) deps.redactor.addLiteral(psk, "network-psk");
   const hostPlan = networkHostPlan(
     plan,
     name,
     facts,
-    { endpoints: inputs.endpoints, sshPort: server.sshPort, alone: server.alone },
+    {
+      endpoints: inputs.endpoints,
+      sshPort: server.sshPort,
+      alone: server.alone,
+      ...(hasPeerPsks ? { presharedPeers: new Set(Object.keys(peerPsks)) } : {}),
+    },
     run.command,
   );
   const held = facts.network?.interfaces.find((i) => i.name === networkInterface(member));
@@ -110,7 +149,10 @@ export function networkPlanStep(
     command: run.command,
     phase: run.phase,
     ...(run.planOnly === true ? { planOnly: true } : {}),
-    secrets: async () => (key === undefined ? {} : { wireguardKey: key }),
+    secrets: async () => ({
+      ...(key === undefined ? {} : { wireguardKey: key }),
+      ...(hasPeerPsks ? { wireguardPresharedKeys: peerPsks } : {}),
+    }),
     applying: `Setting up the private network on server ${name}`,
   };
 }

@@ -253,6 +253,8 @@ export const NetworkFactsSchema = z.object({
       addresses: z.array(z.string()),
       /** Its peers' public keys (`wg show <if> peers`). */
       peers: z.array(z.string()),
+      /** Public keys of peers that currently have a non-empty preshared key loaded (never the PSK). */
+      presharedPeers: z.array(z.string()).optional(),
     }),
   ),
   /** SHA-256 of the network filter's templated unit, null when absent. */

@@ -5,6 +5,7 @@
  * on an interface of its own there.
  */
 export {
+  type AllocatedNetwork,
   allocateNetwork,
   moveAppMember,
   type NetworkHostFacts,
@@ -15,6 +16,7 @@ export {
   type NetworkPlanInputs,
   networkPlanInputs,
   networkPlanStep,
+  peerPresharedKeys,
 } from "./apply";
 export { deviceConfig } from "./device";
 export { hasPublicAddress, PREVIOUS_MEMBER, publicEndpoints } from "./endpoints";
@@ -25,7 +27,16 @@ export {
   tailscaleMeshHostPlan,
 } from "./host-plans";
 export { serverNetworkInputs } from "./inputs";
-export { type KeyMaker, type WireGuardKeyPair, x25519KeyPair } from "./keys";
+export {
+  generatePairPresharedKeys,
+  type KeyMaker,
+  type PskMaker,
+  presharedPairKey,
+  serverPeerPresharedKeys,
+  type WireGuardKeyPair,
+  wireGuardPresharedKey,
+  x25519KeyPair,
+} from "./keys";
 export { type MonitoringOwner, monitoringOwner } from "./owner";
 export {
   type NetworkLink,
