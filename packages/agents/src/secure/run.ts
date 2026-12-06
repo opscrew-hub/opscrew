@@ -71,6 +71,7 @@ import {
 import { appDeployed } from "../status/run";
 import { verifyHosts } from "../verify/checks";
 import { siteHost } from "../verify/serverless";
+import type { TxtResolver } from "./email-dns";
 import {
   awayFromHome,
   fromInside,
@@ -136,6 +137,8 @@ export interface RunSecureOptions {
   docker?: LocalDocker;
   /** Cloudflare, for the zone's CAA records and minimum TLS (default: `CLOUDFLARE_API_TOKEN`'s). */
   cloudflare?: CloudflareClient;
+  /** DNS TXT lookup for email authentication checks (default: `node:dns/promises`). */
+  resolveTxt?: TxtResolver;
   /** The localhost target: this computer's OS (a fake in tests). */
   localhost?: LocalhostServices;
   /** GitHub's runner API for a self-hosted runner (default: the client of the user's token). */
@@ -688,11 +691,11 @@ async function secure(deps: PhaseDeps, options: RunSecureOptions): Promise<Secur
   }
 
   const settings = [
-    ...(await settingsChecks(
-      deps,
-      plan,
-      options.cloudflare !== undefined ? { cloudflare: options.cloudflare } : {},
-    )),
+    ...(await settingsChecks(deps, plan, {
+      ...(options.cloudflare !== undefined ? { cloudflare: options.cloudflare } : {}),
+      ...(options.resolveTxt !== undefined ? { resolveTxt: options.resolveTxt } : {}),
+      ...(options.offline !== undefined ? { offline: options.offline } : {}),
+    })),
     // A self-hosted runner: online, current, and never open to outside contributors (FR-1530).
     ...(await runnerChecks(deps, plan, options.runnerGitHub)),
     // The private network's grants and public SSH (feature 018).

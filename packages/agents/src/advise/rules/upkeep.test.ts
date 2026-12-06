@@ -472,3 +472,112 @@ describe("upkeepRules: credentials' ages", () => {
     expect(rules(upkeep({}))).toEqual([]);
   });
 });
+
+describe("upkeepRules: email DNS (SPF and DMARC)", () => {
+  it("proposes tightening DMARC from p=none to quarantine/reject and adding missing SPF", () => {
+    const proposals = rules(
+      upkeep({
+        emailDns: {
+          domain: "example.com",
+          zone: "example.com",
+          variable: "MAIL_FROM_ADDRESS",
+          spf: { status: "missing", lookedUp: ["example.com", "send.example.com"] },
+          dmarc: {
+            status: "monitoring-only",
+            policy: "none",
+            effectivePolicy: "none",
+            hasRua: false,
+            recordName: "_dmarc.example.com",
+            inheritedFromZone: false,
+          },
+        },
+      }),
+    );
+    expect(proposals.map((p) => [p.id, p.urgency])).toEqual([
+      ["security.env.email-spf", "when-convenient"],
+      ["security.env.email-dmarc-tighten", "when-convenient"],
+    ]);
+    expect(proposals[1]?.apply).toMatchObject({
+      kind: "manual",
+      text: expect.stringContaining("p=quarantine"),
+    });
+    expect(proposals[1]?.apply).toMatchObject({
+      text: expect.stringContaining("p=reject"),
+    });
+  });
+
+  it("proposes fixing missing/duplicate/invalid DMARC and permissive/duplicate SPF with soon urgency", () => {
+    const missingDmarc = rules(
+      upkeep({
+        emailDns: {
+          domain: "example.com",
+          zone: "example.com",
+          variable: "MAIL_FROM_ADDRESS",
+          spf: { status: "permissive", checkedHost: "example.com", lookedUp: ["example.com"] },
+          dmarc: {
+            status: "missing",
+            recordName: "_dmarc.example.com",
+            inheritedFromZone: false,
+          },
+        },
+      }),
+    );
+    expect(missingDmarc.map((p) => [p.id, p.urgency])).toEqual([
+      ["security.env.email-spf", "soon"],
+      ["security.env.email-dmarc", "soon"],
+    ]);
+
+    const duplicate = rules(
+      upkeep({
+        emailDns: {
+          domain: "example.com",
+          zone: "example.com",
+          variable: "MAIL_FROM_ADDRESS",
+          spf: {
+            status: "multiple",
+            count: 2,
+            checkedHost: "example.com",
+            lookedUp: ["example.com"],
+          },
+          dmarc: {
+            status: "multiple",
+            count: 2,
+            recordName: "_dmarc.example.com",
+            inheritedFromZone: false,
+          },
+        },
+      }),
+    );
+    expect(duplicate.map((p) => [p.id, p.urgency])).toEqual([
+      ["security.env.email-spf", "soon"],
+      ["security.env.email-dmarc", "soon"],
+    ]);
+  });
+
+  it("emits no proposals when SPF is valid and DMARC is enforced", () => {
+    const proposals = rules(
+      upkeep({
+        emailDns: {
+          domain: "example.com",
+          zone: "example.com",
+          variable: "MAIL_FROM_ADDRESS",
+          spf: {
+            status: "ok",
+            qualifier: "~all",
+            checkedHost: "example.com",
+            lookedUp: ["example.com"],
+          },
+          dmarc: {
+            status: "enforced",
+            policy: "reject",
+            effectivePolicy: "reject",
+            hasRua: true,
+            recordName: "_dmarc.example.com",
+            inheritedFromZone: false,
+          },
+        },
+      }),
+    );
+    expect(proposals).toEqual([]);
+  });
+});
