@@ -628,10 +628,11 @@ No other point needs the approval model changed. Every install, change and remov
 approved by its hash with the typed `<app>-<env>`, and `allowDestroy` where the constitution asks
 for it.
 
-## Amendment: Version 2 — On-demand cloud pool (2026-12-06, #194)
+## Amendment: Version 2 — On-demand cloud pool (2026-12-06, #194; accepted 2026-12-06, founder & engineering lead)
 
-This amendment settles **Version 2 (on-demand cloud pool)** of the autoscaling controller, building
-directly on Version 1's loop, lock, lease, drain, and audit model (Follow-up PR 6).
+This amendment settles **Version 2 (on-demand cloud pool)** of the autoscaling controller (D3/D5
+amendment signed off 2026-12-06), building directly on Version 1's loop, lock, lease, drain, and
+audit model (Follow-up PR 6).
 
 1. **Provider eligibility (`controllerToken` capability + hourly billing):**
    - A cloud server provider opts into on-demand autoscaling pools by declaring optional
@@ -645,16 +646,18 @@ directly on Version 1's loop, lock, lease, drain, and audit model (Follow-up PR 
      truth.
 
 2. **Read-only isolation probe (`probeControllerToken`, Constitution Principle I):**
-   - Runs at install and on every `opscrew rotate controller-token` before any plan is approved.
+   - Runs at install, on every `opscrew rotate controller-token` before any plan is approved, and
+     read-only during `opscrew status` and `opscrew drift` when the controller token is available in
+     the operator's environment.
    - Verifies that:
      - the token authenticates against the provider API;
      - the token is **not** identical to OpsCrew's own provisioning token;
-     - every server, volume, network, firewall, SSH key, snapshot, custom image, and load balancer
-       visible to the token belongs strictly to this app's pool (matching pool labels
-       `managed-by=opscrew` and `opscrew-pool=<app>`, and for servers, a name in the approved
-       `statelessCopies` pool).
-   - Any resource outside this app's pool refuses installation/rotation, naming every foreign
-     resource's kind, id, and name.
+     - every server, volume, network, firewall, SSH key, snapshot, custom image, load balancer,
+       primary IP, floating IP, certificate, and placement group visible to the token belongs
+       strictly to this app's pool (matching pool labels `managed-by=opscrew` and
+       `opscrew-pool=<app>`, and for servers, a name in the approved `statelessCopies` pool).
+   - Any resource outside this app's pool refuses installation/rotation (and surfaces as drift in
+     `status`/`drift`), naming every foreign resource's kind, id, and name.
 
 3. **On-server pool root & encrypted OpenTofu state (`/srv/apps/<app>/.controllers/pool/`):**
    - Each pool environment uses a vendored OpenTofu root rendered by `@opscrew/iac-templates`

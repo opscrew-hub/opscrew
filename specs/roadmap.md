@@ -66,7 +66,7 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - `055` Environment password protection — HTTP Basic Auth & Cloudflare Access (`#81`).
   - `056` Tailscale and Headscale private mesh network (`#82`).
   - `057` Database replicas and standby failover (`#83`).
-  - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`, `#194`). Constitution 1.13.0 permits the two Wave B recipes. ADR 0042 open points 5 & 6 signed off on 2026-12-06 (alert delay accepted with clear guide/plan disclosure and 046 recommendation; v1 kept-pool autoscaling approved to ship as the foundation for v2). Live provider boot benchmarks are still needed to choose cooldowns.
+  - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`, `#194`). Constitution 1.13.0 permits the two Wave B recipes. ADR 0042 open points 5 & 6 and the Version 2 on-demand cloud pool D3/D5 amendment were signed off on 2026-12-06 (alert delay accepted with guide/plan disclosure and 046 recommendation; v1 kept-pool and v2 on-demand cloud pool autoscaling approved to ship with target-enforced recipe bounds and isolated project controller tokens). Live provider boot benchmarks are still needed to choose cooldowns.
   - `059` Azure DevOps git platform adapter (`#85`).
   - **A bounded standing approval for a game server's day-to-day actions** (the founder,
     2026-12-04: in 0.2.14). An ADR in the style of 0026, 0033, 0034 and 0042; the constitution's
