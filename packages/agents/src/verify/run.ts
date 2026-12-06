@@ -11,6 +11,7 @@ import {
 } from "@opscrew/core";
 import { homeMode, renderRunbook, tunnelMode } from "@opscrew/iac-templates";
 import {
+  companionsOf,
   type DeployPlan,
   environmentsOf,
   isServerlessProvider,
@@ -84,7 +85,7 @@ import {
   withoutRoute,
 } from "./portainer";
 import { verifyPreviews } from "./previews";
-import { appProcessCheck } from "./process";
+import { appProcessCheck, companionProcessChecks } from "./process";
 import { verifySite } from "./serverless";
 import { serverChecks } from "./servers";
 import { checkWorkflowMatches } from "./workflow";
@@ -306,10 +307,11 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
   let route: string[] = [];
   let checked: CheckResult[];
   let latestDeployAt: string | undefined;
+  let appShell: RemoteExec | undefined;
 
   if (!hasWeb) {
-    const shell = await processShell(deps, plan, server, options);
-    if (server === undefined && shell === undefined) {
+    appShell = await processShell(deps, plan, server, options);
+    if (server === undefined && appShell === undefined) {
       throw hasDeployment(plan)
         ? new OpsCrewError(
             "PHASE_PRECONDITION",
@@ -325,8 +327,8 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
           );
     }
     github = await githubContext(deps, fetch);
-    const processCheck = await appProcessCheck(shell, plan, { flag });
-    if (shell !== undefined) {
+    const processCheck = await appProcessCheck(appShell, plan, { flag });
+    if (appShell !== undefined) {
       await deps.audit.append({
         kind: "remote-exec",
         actor: "opscrew",
@@ -457,13 +459,27 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
       flag,
     })),
   );
-  // Declared public ports outside the web edge (feature 067): listing, proxied-DNS/PTR guidance, TCP probes.
+  // Declared public ports outside the web edge (features 067 and 070): listing, proxied-DNS/PTR guidance, TCP probes.
   checked.push(
     ...(await publicPortsVerifyChecks(plan, server, {
       tcpConnect: options.tcpConnect ?? defaultTcpConnect,
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     })),
   );
+  // Multi-container companion services (feature 070): container running & health status over SSH.
+  if (!portainer && companionsOf(plan).length > 0) {
+    const companionShell = appShell ?? (await processShell(deps, plan, server, options));
+    checked.push(...(await companionProcessChecks(companionShell, plan, { flag })));
+    if (companionShell !== undefined) {
+      await deps.audit.append({
+        kind: "remote-exec",
+        actor: "opscrew",
+        action: "check the companion containers (read-only)",
+        target: plan.target.provider === "own" ? "own server" : "server",
+        decision: "allow",
+      });
+    }
+  }
   // Generated workflow integrity (feature 061, FR-6105): compare what runs on GitHub with the marker.
   const workflowCheck = await checkWorkflowMatches({
     root: paths.root,

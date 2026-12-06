@@ -42,8 +42,8 @@
 
 ## Wave 3: Day-2 Lifecycle (`status`, `verify`, `logs`, `snapshot`, `retarget`) & Docs
 
-- [ ] T7008 Surface companion container health and logs in `opscrew status`, `opscrew verify`, and
-  `opscrew logs`, and ensure `start.sh`/`rollback`/`snapshot`/`restore`/`retarget` handle companion
-  containers and shared volumes cleanly (including alongside `068` worker-only apps)
-- [ ] T7009 Add multi-container fixture tests (mail-suite shape) and `docs/guide/companions.md`;
+- [x] T7008 Surface companion container health and logs in `opscrew status`, `opscrew verify`, and
+  `opscrew logs`, and ensure `start.sh`/`rollback`/`rotate`/`snapshot`/`restore`/`retarget` handle
+  companion containers and shared volumes cleanly (including alongside `068` worker-only apps)
+- [x] T7009 Add multi-container fixture tests (mail-suite shape) and `docs/guide/companions.md`;
   verify `pnpm check` and `tofu validate` across all 11 cloud providers

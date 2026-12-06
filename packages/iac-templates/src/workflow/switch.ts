@@ -67,6 +67,7 @@ import { portRepair } from "./servers";
 import {
   appFlag,
   canaryOnServer,
+  companionServices,
   environmentName,
   healthPath,
   opscrew,
@@ -750,20 +751,21 @@ export function startProcesses(services: readonly string[], failed: readonly str
 }
 
 /**
- * Stops the app's web, workers and cron, the containers of its image ({@link processServices}),
- * as the data under them changes.
+ * Stops the app's web, workers, cron, and enabled companions ({@link processServices},
+ * {@link companionServices}), as the data under them changes (restore, retarget, database rollback).
  */
 export function stopApp(plan: DeployPlan): string {
-  return `docker compose stop ${["app", ...processServices(plan)].join(" ")}`;
+  return `docker compose stop ${["app", ...processServices(plan), ...companionServices(plan)].join(" ")}`;
 }
 
 /**
  * Starts the stopped web again, with the workers and cron that ran ({@link PREVIOUS_PROCESSES},
- * which {@link recordProcesses} wrote before {@link stopApp}).
+ * which {@link recordProcesses} wrote before {@link stopApp}) and any enabled companions.
  */
 export function startApp(plan: DeployPlan): string {
   const processes = processServices(plan).length > 0;
-  return `docker compose start app${processes ? ` $(cat ${PREVIOUS_PROCESSES} 2> /dev/null || true)` : ""}`;
+  const companions = companionServices(plan);
+  return `docker compose start app${processes ? ` $(cat ${PREVIOUS_PROCESSES} 2> /dev/null || true)` : ""}${companions.length > 0 ? ` ${companions.join(" ")}` : ""}`;
 }
 
 /** The edge's Compose project, from any folder: `edge up -d`, `edge exec -T kamal-proxy …`. */
@@ -2507,6 +2509,9 @@ export function switchCommands(
       : record),
     ...(data ? databaseStep(plan, others, agent) : []),
     ...writeCompanionEnvFilesScript(plan),
+    ...(companionServices(plan).length > 0
+      ? [`docker compose up -d --wait ${companionServices(plan).join(" ")}`]
+      : []),
     ...(agent ? ["progress start running"] : []),
     ...switching,
     // FR-6808: only once the no-web container passes its checks, remove any earlier web site files
