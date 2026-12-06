@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
+import { CompanionsSchema, checkCompanions } from "./companions";
 import {
   APP_SERVER,
   ComponentNameSchema,
@@ -2706,6 +2707,7 @@ const DeployPlanFieldsSchema = z.strictObject({
   externalServices: z.array(ServiceKindSchema),
   /** Persistent storage; absent when the app keeps no files. */
   storage: StorageSchema.optional(),
+  companions: CompanionsSchema.optional(),
   cost: PlanCostSchema,
   codeChanges: z.array(
     z.strictObject({
@@ -3117,6 +3119,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
   checkPublicPorts(plan, ctx);
+  checkCompanions(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {
     checkPreviews(environment, environment.previews, plan, ctx);

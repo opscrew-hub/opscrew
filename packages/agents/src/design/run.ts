@@ -2177,6 +2177,9 @@ function copiedComponentsLine(plan: DeployPlan, source: string): string {
       (volume) =>
         `volume ${volume.name} (${volume.dir.startsWith("/") ? volume.dir : `${volume.dir}/`})`,
     ),
+    ...(plan.companions ?? [])
+      .filter((companion) => companion.enabled)
+      .map((companion) => `companion ${companion.name}`),
   ];
   return `Components (copied from ${source}'s plan): ${components.length === 0 ? "none besides the app" : listText(components)}.`;
 }

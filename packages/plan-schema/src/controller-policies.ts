@@ -7,6 +7,7 @@
  */
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { z } from "zod";
+import { hasCompanions } from "./companions";
 import { APP_SERVER, ServerNameSchema } from "./components";
 import { onOneServer } from "./enums";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
@@ -138,7 +139,8 @@ export type CrashLoopRollbackPolicyInput = z.input<typeof CrashLoopRollbackPolic
 /** Checks an {@link AutoscalePolicy} against a concrete {@link DeployPlan}. */
 export function checkAutoscalePolicyForPlan(
   policy: AutoscalePolicyInput,
-  plan: Pick<DeployPlan, "app" | "services" | "servers" | "storage" | "move">,
+  plan: Pick<DeployPlan, "app" | "services" | "servers" | "storage" | "move"> &
+    Partial<Pick<DeployPlan, "companions">>,
 ): { ok: true; policy: AutoscalePolicy } | { ok: false; issues: string[] } {
   const parsed = AutoscalePolicySchema.safeParse(policy);
   if (!parsed.success) {
@@ -160,6 +162,9 @@ export function checkAutoscalePolicyForPlan(
     issues.push(
       "statelessCopies: cannot autoscale an app with local persistent volumes (storage.volumes)",
     );
+  }
+  if (hasCompanions(plan)) {
+    issues.push("statelessCopies: cannot autoscale an app with companion containers (companions)");
   }
   const webCopies = new Set(plan.app.servers ?? []);
   const persistentServers = new Set((plan.servers ?? []).map((s) => s.name));

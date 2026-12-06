@@ -359,6 +359,12 @@ function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string)
     const listed = declared.storage.volumes.map((v) => `${v.name} (${v.dir})`).join(", ");
     lines.push(`Used storage.volumes (${listed}) from ${file}.`);
   }
+  if (declared.companions !== undefined && declared.companions.length > 0) {
+    const listed = declared.companions.map((c) => c.name).join(", ");
+    lines.push(
+      `Used companions (${listed}) from ${file} (provisioning companion containers arrives in Feature 070 Wave 2).`,
+    );
+  }
   return lines;
 }
 
@@ -426,12 +432,17 @@ export function applyDeclared(
   const healthPath = noWeb ? undefined : (own.healthPath ?? prevHealthPath);
   const healthCheck = own.port !== undefined ? undefined : (own.healthCheck ?? prevHealthCheck);
   const publicPorts = own.publicPorts ?? prevPublicPorts;
-  const hasPublicPorts = publicPorts !== undefined && publicPorts.length > 0;
+  const companions = declared.companions ?? merged.companions;
+  const hasCompanionPorts = (companions ?? []).some(
+    (c) => c.enabled && (c.publicPorts?.length ?? 0) > 0,
+  );
+  const hasPublicPorts = (publicPorts !== undefined && publicPorts.length > 0) || hasCompanionPorts;
   const sqlite = merged.storage?.sqlite !== undefined && merged.deploy.strategy !== "recreate";
   const applied = checked(
     DeployPlanSchema,
     {
       ...merged,
+      ...(companions === undefined ? {} : { companions }),
       app: {
         ...restApp,
         ...defined({

@@ -936,6 +936,265 @@
       },
       "additionalProperties": false
     },
+    "companions": {
+      "description": "Additional digest-pinned container services running beside the app (1–24 entries).",
+      "minItems": 1,
+      "maxItems": 24,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "description": "Unique Compose service slug (unique across app, workers, services, and companions)."
+          },
+          "image": {
+            "type": "object",
+            "properties": {
+              "repository": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "pattern": "^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?::[0-9]+)?(?:\\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)*$",
+                "description": "OCI image repository (without tag or @sha256 digest)."
+              },
+              "tag": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$",
+                "description": "Human-readable OCI tag pinned alongside the SHA-256 digest."
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "description": "Immutable SHA-256 content digest (sha256:<64 hex digits>)."
+              }
+            },
+            "required": ["repository", "tag", "digest"],
+            "additionalProperties": false,
+            "description": "Digest-pinned OCI image reference for a companion service."
+          },
+          "memoryMb": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Explicit memory limit in MB (summed into host sizing and OOM checks)."
+          },
+          "enabled": {
+            "default": true,
+            "description": "false keeps the entry in the plan without running the container.",
+            "type": "boolean"
+          },
+          "command": {
+            "description": "Optional exec-form command override (argv array).",
+            "minItems": 1,
+            "maxItems": 64,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[^\\0]*$"
+            }
+          },
+          "entrypoint": {
+            "description": "Optional exec-form entrypoint override (argv array).",
+            "minItems": 1,
+            "maxItems": 64,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[^\\0]*$"
+            }
+          },
+          "env": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 1024,
+              "pattern": "^[^\\r\\n\\0]*$"
+            },
+            "description": "Non-secret literal configuration variables only (never secrets, passwords, tokens, or keys; pass secrets via envFrom)."
+          },
+          "envFrom": {
+            "description": "Names of declared app.env variables whose values (including secrets) are passed from the environment's .env file.",
+            "minItems": 1,
+            "maxItems": 64,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            }
+          },
+          "volumes": {
+            "description": "Shared or private mounts referencing storage.volumes entries.",
+            "minItems": 1,
+            "maxItems": 16,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "volume": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,30}$",
+                  "description": "Name of a persistent volume declared in storage.volumes."
+                },
+                "target": {
+                  "type": "string",
+                  "minLength": 2,
+                  "maxLength": 240,
+                  "pattern": "^\\/[A-Za-z0-9._/-]+$",
+                  "description": "Absolute container mount path inside the companion."
+                },
+                "readOnly": {
+                  "default": false,
+                  "description": "Mount the volume read-only inside this companion container.",
+                  "type": "boolean"
+                }
+              },
+              "required": ["volume", "target"],
+              "additionalProperties": false,
+              "description": "Mount of a declared storage.volumes entry inside a companion container."
+            }
+          },
+          "dependsOn": {
+            "description": "Names of backing services or other companions that must start before this one.",
+            "minItems": 1,
+            "maxItems": 24,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]*$"
+            }
+          },
+          "healthCheck": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "minItems": 1,
+                "maxItems": 64,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "pattern": "^[^\\0]*$"
+                },
+                "description": "Exec-form probe command argv (for example ['CMD', 'curl', '-f', 'http://127.0.0.1:3000/health'] or ['pg_isready'])."
+              },
+              "intervalSeconds": {
+                "default": 30,
+                "type": "integer",
+                "minimum": 5,
+                "maximum": 300
+              },
+              "timeoutSeconds": {
+                "default": 5,
+                "type": "integer",
+                "minimum": 2,
+                "maximum": 60
+              },
+              "retries": {
+                "default": 3,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20
+              },
+              "startPeriodSeconds": {
+                "default": 15,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 600
+              }
+            },
+            "required": ["command"],
+            "additionalProperties": false,
+            "description": "Container health check for a companion service."
+          },
+          "publicPorts": {
+            "description": "Optional public TCP/UDP ports exposed directly by this companion outside the web edge.",
+            "minItems": 1,
+            "maxItems": 32,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535,
+                  "description": "Public port number on the server (1–65535)."
+                },
+                "protocol": {
+                  "type": "string",
+                  "enum": ["tcp", "udp"],
+                  "description": "Transport protocol (\"tcp\" or \"udp\")."
+                },
+                "containerPort": {
+                  "description": "Container port to forward to when different from the public port (defaults to port).",
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "purpose": {
+                  "description": "Short plain-text description of what the port serves (for plans and reports).",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[^\\r\\n\\0]+$"
+                }
+              },
+              "required": ["port", "protocol"],
+              "additionalProperties": false
+            }
+          },
+          "readOnlyRoot": {
+            "default": false,
+            "description": "Run with a read-only root filesystem (Compose read_only: true).",
+            "type": "boolean"
+          },
+          "tmpfs": {
+            "description": "Optional writable in-memory tmpfs paths (useful with readOnlyRoot: true).",
+            "minItems": 1,
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 240,
+              "pattern": "^\\/[A-Za-z0-9._/-]+$"
+            }
+          },
+          "capAdd": {
+            "description": "Strictly allowlisted Linux capabilities added back after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
+            "minItems": 1,
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "CHOWN",
+                "SETUID",
+                "SETGID",
+                "DAC_OVERRIDE",
+                "NET_BIND_SERVICE",
+                "FOWNER",
+                "FSETID",
+                "KILL"
+              ]
+            }
+          }
+        },
+        "required": ["name", "image", "memoryMb"],
+        "additionalProperties": false
+      }
+    },
     "createdAt": {
       "description": "Set by design, not declared.",
       "not": {}

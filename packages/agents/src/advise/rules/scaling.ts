@@ -41,7 +41,7 @@ const GIB = 1024 ** 3;
 
 /** Concrete local-state blockers preventing safe multi-server web scaling (`app.servers`). */
 export function statelessBlockers(
-  plan: Pick<DeployPlan, "storage">,
+  plan: Pick<DeployPlan, "storage"> & Partial<Pick<DeployPlan, "companions">>,
   facts: Pick<ProjectFacts, "statelessIssues"> | undefined,
 ): string[] {
   const blockers: string[] = [];
@@ -58,6 +58,11 @@ export function statelessBlockers(
   for (const volume of plan.storage?.volumes ?? []) {
     blockers.push(
       `Local persistent volume ${volume.name} (${volume.dir}) is bound to one server: move shared data to S3-compatible object storage or a networked service first`,
+    );
+  }
+  for (const companion of (plan.companions ?? []).filter((c) => c.enabled)) {
+    blockers.push(
+      `Companion container ${companion.name} runs on a single host and cannot be scaled out with app.servers`,
     );
   }
   for (const issue of facts?.statelessIssues ?? []) {

@@ -2340,4 +2340,27 @@ describe.skipIf(!findExecutable("git"))("runProvision and Dependabot's configura
     expect(handler.requests).toHaveLength(0);
     expect(engine.calls).toHaveLength(0);
   });
+
+  it("refuses a plan carrying companions before planning or deploying (070 Wave 1 guard)", async () => {
+    const plan = DeployPlanSchema.parse({
+      ...testPlan(),
+      companions: [
+        {
+          name: "ml",
+          image: {
+            repository: "ghcr.io/immich-app/immich-machine-learning",
+            tag: "v1.118.0",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          memoryMb: 512,
+        },
+      ],
+    });
+    const { deps, engine, handler, services } = await setup({ plan });
+    await expect(runProvision(deps, { services })).rejects.toThrow(
+      "Companion services (companions: ml) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).",
+    );
+    expect(handler.requests).toHaveLength(0);
+    expect(engine.calls).toHaveLength(0);
+  });
 });

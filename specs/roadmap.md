@@ -118,7 +118,7 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   on `067` and `069`). Optional `companions` list (1–24 digest-pinned container services) beside
   `app`, with explicit memory accounting, shared `storage.volumes` mounts, acyclic `dependsOn`,
   optional `publicPorts`, and non-negotiable container hardening (`cap_drop: [ALL]`,
-  `no-new-privileges`, no `privileged` or raw `docker.sock`).
+  `no-new-privileges`, no `privileged` or raw `docker.sock`). [specs/070-companions/](070-companions/)
 - **Later, when needed:** database settings under app-specific variable names.
 
 

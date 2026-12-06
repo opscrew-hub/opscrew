@@ -92,6 +92,7 @@ export function declaredForTarget(
 
   if (declared.processes !== undefined) unused("processes");
   if (declared.services !== undefined) unused("services");
+  if (declared.companions !== undefined) unused("companions");
   const keepStorage = kind === "hosting";
   let keptStorage: DeclaredApp["storage"];
   if (!keepStorage && declared.storage !== undefined) {

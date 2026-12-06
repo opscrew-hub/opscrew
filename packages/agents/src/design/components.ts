@@ -964,7 +964,13 @@ const STACK_CONTEXT = {
  */
 function callsRoutes(plan: DeployPlan): boolean {
   const job = { name: "route", schedule: "@daily", route: "/", enabled: true };
-  const probe = { ...plan, storage: {}, services: [], processes: { workers: [], cron: [job] } };
+  const probe = {
+    ...plan,
+    storage: {},
+    companions: undefined,
+    services: [],
+    processes: { workers: [], cron: [job] },
+  };
   try {
     if (plan.target.provider === "portainer") renderPortainerStack(probe, STACK_CONTEXT);
     else renderRuntimeFiles(probe);
