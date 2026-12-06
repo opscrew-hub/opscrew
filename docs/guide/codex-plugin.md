@@ -121,16 +121,25 @@ guide's pages name) from the environment Codex starts in.
 
 ## The IDE extension
 
-Codex's IDE extension loads no plugin, but it reads the same `~/.codex/config.toml` as the CLI.
-Add OpsCrew's server there:
+Codex's IDE extension (VS Code) does not yet load `.codex-plugin` packages, but it reads the same
+`~/.codex/config.toml` as the CLI and discovers standalone Agent Skills under `~/.agents/skills/`.
+Add OpsCrew's server — and optionally OpsCrew's standalone skills — in one command:
 
 ```bash
+# MCP server only:
 npx opscrew mcp install --client codex
+
+# MCP server + OpsCrew standalone Agent Skills in ~/.agents/skills/:
+npx opscrew mcp install --client codex --skills --skills-dir ./plugin/skills
 ```
 
-See [OpsCrew in other AI apps](mcp-clients.md). The extension then has OpsCrew's tools, with the same
-time limits and tokens, but not the skills: the server tells Codex the order of the tools itself. In
-the CLI and the desktop app, the plugin is enough.
+Each OpsCrew-installed skill folder carries a `.opscrew-managed` marker; OpsCrew refuses to
+overwrite any unmanaged folder of the same name and removes only its own marked folders when you run
+`npx opscrew mcp uninstall --client codex --skills`.
+
+See [OpsCrew in other AI apps](mcp-clients.md). With the MCP server entry alone, the extension still
+has all of OpsCrew's tools, time limits, and token forwarding, and the server gives Codex the tool
+order in its instructions. In the Codex CLI and the ChatGPT/Codex desktop app, the plugin is enough.
 
 ## Codex cloud
 

@@ -151,9 +151,32 @@ function vscodeUserFolder(system: McpSystem): string {
   return path.join(system.home, ".config", "Code", "User");
 }
 
+/**
+ * Returns the installed Antigravity plugin folder (`~/.gemini/config/plugins/opscrew`) when it
+ * holds both a plugin manifest and `mcp_config.json`, or `undefined` when not installed (065 FR-6506).
+ */
+export async function antigravityInstalledPluginDir(
+  system: Pick<McpSystem, "home">,
+): Promise<string | undefined> {
+  const pluginDir = path.join(system.home, ".gemini", "config", "plugins", SERVER_NAME);
+  if (!(await isFolder(pluginDir))) return undefined;
+  const hasMcp = await isFile(path.join(pluginDir, "mcp_config.json"));
+  const hasManifest =
+    (await isFile(path.join(pluginDir, "plugin.json"))) ||
+    (await isFile(path.join(pluginDir, ".antigravity-plugin", "plugin.json")));
+  return hasMcp && hasManifest ? pluginDir : undefined;
+}
+
 async function isFolder(folder: string): Promise<boolean> {
   return stat(folder).then(
     (info) => info.isDirectory(),
+    () => false,
+  );
+}
+
+async function isFile(file: string): Promise<boolean> {
+  return stat(file).then(
+    (info) => info.isFile(),
     () => false,
   );
 }
