@@ -142,17 +142,33 @@ export function hetznerConnector(options: HetznerConnectorOptions): HetznerConne
       const allowedServers = new Set(input.poolServerNames);
       const foreignResources: ControllerTokenForeignResource[] = [];
 
-      const [servers, volumes, networks, firewalls, sshKeys, snapshots, backups, loadBalancers] =
-        await Promise.all([
-          probeClient.listServers(),
-          probeClient.listVolumes(),
-          probeClient.listNetworks(),
-          probeClient.listFirewalls(),
-          probeClient.listSshKeys(),
-          probeClient.listProjectImages("snapshot"),
-          probeClient.listProjectImages("backup"),
-          probeClient.listLoadBalancers(),
-        ]);
+      const [
+        servers,
+        volumes,
+        networks,
+        firewalls,
+        sshKeys,
+        snapshots,
+        backups,
+        loadBalancers,
+        primaryIps,
+        floatingIps,
+        certificates,
+        placementGroups,
+      ] = await Promise.all([
+        probeClient.listServers(),
+        probeClient.listVolumes(),
+        probeClient.listNetworks(),
+        probeClient.listFirewalls(),
+        probeClient.listSshKeys(),
+        probeClient.listProjectImages("snapshot"),
+        probeClient.listProjectImages("backup"),
+        probeClient.listLoadBalancers(),
+        probeClient.listPrimaryIps(),
+        probeClient.listFloatingIps(),
+        probeClient.listCertificates(),
+        probeClient.listPlacementGroups(),
+      ]);
 
       for (const s of servers) {
         if (!isPoolLabeled(s.labels) || !allowedServers.has(s.name)) {
@@ -200,6 +216,34 @@ export function hetznerConnector(options: HetznerConnectorOptions): HetznerConne
       for (const lb of loadBalancers) {
         if (!isPoolLabeled(lb.labels)) {
           foreignResources.push({ kind: "load-balancer", id: lb.id, name: lb.name });
+        }
+      }
+      for (const ip of primaryIps) {
+        if (!isPoolLabeled(ip.labels)) {
+          foreignResources.push({ kind: "primary-ip", id: ip.id, name: ip.name ?? ip.id });
+        }
+      }
+      for (const fip of floatingIps) {
+        if (!isPoolLabeled(fip.labels)) {
+          foreignResources.push({
+            kind: "floating-ip",
+            id: fip.id,
+            name: fip.name ?? fip.description ?? fip.id,
+          });
+        }
+      }
+      for (const cert of certificates) {
+        if (!isPoolLabeled(cert.labels)) {
+          foreignResources.push({ kind: "certificate", id: cert.id, name: cert.name ?? cert.id });
+        }
+      }
+      for (const pg of placementGroups) {
+        if (!isPoolLabeled(pg.labels)) {
+          foreignResources.push({
+            kind: "placement-group",
+            id: pg.id,
+            name: pg.name ?? pg.id,
+          });
         }
       }
 

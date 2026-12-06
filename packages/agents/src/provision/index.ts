@@ -21,6 +21,8 @@ export {
   type AutoscalePoolProvisionOptions,
   applyCloudAutoscalePool,
   destroyCloudAutoscalePool,
+  type PoolTokenReprobeResult,
+  reprobeAutoscalePoolToken,
   rotateAutoscaleControllerToken,
 } from "./autoscale-pool";
 export {

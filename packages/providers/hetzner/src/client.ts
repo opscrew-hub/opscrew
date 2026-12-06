@@ -570,6 +570,26 @@ export class HetznerClient {
     return this.#listAll("/images", "images", namedResourceSchema, { type });
   }
 
+  /** Lists all primary IPs visible to this token (`GET /primary_ips`). Read-only. */
+  listPrimaryIps(): Promise<HetznerNamedResource[]> {
+    return this.#listAll("/primary_ips", "primary_ips", namedResourceSchema);
+  }
+
+  /** Lists all floating IPs visible to this token (`GET /floating_ips`). Read-only. */
+  listFloatingIps(): Promise<HetznerNamedResource[]> {
+    return this.#listAll("/floating_ips", "floating_ips", namedResourceSchema);
+  }
+
+  /** Lists all certificates visible to this token (`GET /certificates`). Read-only. */
+  listCertificates(): Promise<HetznerNamedResource[]> {
+    return this.#listAll("/certificates", "certificates", namedResourceSchema);
+  }
+
+  /** Lists all placement groups visible to this token (`GET /placement_groups`). Read-only. */
+  listPlacementGroups(): Promise<HetznerNamedResource[]> {
+    return this.#listAll("/placement_groups", "placement_groups", namedResourceSchema);
+  }
+
   /** Uploads a custom TLS certificate + private key directly to Hetzner Cloud (never Terraform state). */
   async createUploadedCertificate(input: {
     name: string;

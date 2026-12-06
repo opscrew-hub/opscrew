@@ -28,7 +28,13 @@ import {
   type RemoteExec,
   type VpsConnector,
 } from "@opscrew/contracts";
-import { OpsCrewError, sha256Hex, writeFileAtomic } from "@opscrew/core";
+import {
+  errorText,
+  isUserFacingError,
+  OpsCrewError,
+  sha256Hex,
+  writeFileAtomic,
+} from "@opscrew/core";
 import {
   type PoolStaticMeshPeer,
   poolStaticMeshPeers,
@@ -423,4 +429,102 @@ export async function destroyCloudAutoscalePool(
     secrets: async () => ({}),
     applying: `Destroying on-demand cloud pool for "${plan.app.name}"`,
   });
+}
+
+/** Read-only outcome of re-probing an on-demand pool's controller token in `status` or `drift`. */
+export type PoolTokenReprobeResult =
+  | { status: "ok"; envVar: string; probe: ControllerTokenProbeResult }
+  | { status: "failed"; envVar: string; probe: ControllerTokenProbeResult; detail: string }
+  | { status: "skipped"; envVar: string; reason: string }
+  | { status: "error"; envVar: string; detail: string };
+
+/**
+ * Re-runs the provider's read-only `probeControllerToken` check for an on-demand autoscaling pool
+ * (ADR 0042 D5), used by `opscrew status` and `opscrew drift` so resources added to the pool's
+ * project after provisioning are detected and surfaced as alerts/findings.
+ *
+ * Returns `undefined` when the plan does not configure an on-demand pool on a cloud provider that
+ * declares `controllerToken`. Never throws on user-facing provider/credential errors.
+ */
+export async function reprobeAutoscalePoolToken(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: { connector?: VpsConnector | undefined } = {},
+): Promise<PoolTokenReprobeResult | undefined> {
+  const policy = plan.scaling?.autoscale;
+  if (policy === undefined || policy.poolMode !== "on-demand") return undefined;
+  if (!isCloudProvider(plan.target.provider)) return undefined;
+  const providerId: CloudProviderId = plan.target.provider;
+  const decl = CLOUD_PROVIDER_DECLARATIONS.find((p) => p.id === providerId)?.controllerToken;
+  if (decl === undefined) return undefined;
+  const def = cloudProvider(providerId);
+  const providerTokenEnv = def.credentials.envVars[0];
+
+  const token = deps.env[decl.envVar]?.trim();
+  if (!token) {
+    return {
+      status: "skipped",
+      envVar: decl.envVar,
+      reason: `${decl.envVar} is not set on this computer; skipped read-only pool controller token isolation check.`,
+    };
+  }
+  deps.redactor.addLiteral(token, decl.envVar);
+  const provisioningToken =
+    providerTokenEnv !== undefined ? deps.env[providerTokenEnv]?.trim() : undefined;
+  if (provisioningToken !== undefined && provisioningToken !== "") {
+    deps.redactor.addLiteral(provisioningToken, providerTokenEnv as string);
+  }
+
+  const peers = poolStaticMeshPeers(plan.app.name, policy.statelessCopies);
+  const connector =
+    options.connector ??
+    def.connector({
+      env: deps.env,
+      fetch: deps.fetch,
+      redactor: deps.redactor,
+    });
+  if (typeof connector.probeControllerToken !== "function") {
+    return {
+      status: "skipped",
+      envVar: decl.envVar,
+      reason: `Provider "${providerId}" connector does not implement probeControllerToken.`,
+    };
+  }
+
+  try {
+    const probe = await connector.probeControllerToken({
+      token,
+      provisioningToken,
+      app: plan.app.name,
+      poolServerNames: peers.map((p) => p.serverName),
+    });
+    await deps.audit.append({
+      kind: "provider-call",
+      actor: "opscrew",
+      action: "re-probe on-demand pool controller token isolation (read-only)",
+      target: providerId,
+      decision: probe.ok ? "allow" : "deny",
+    });
+    if (!probe.ok) {
+      return {
+        status: "failed",
+        envVar: decl.envVar,
+        probe,
+        detail: deps.redactor.redact(
+          probe.reason ??
+            `Controller token isolation probe failed for "${plan.app.name}" on ${def.displayName}.`,
+        ),
+      };
+    }
+    return { status: "ok", envVar: decl.envVar, probe };
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return {
+      status: "error",
+      envVar: decl.envVar,
+      detail: deps.redactor.redact(
+        `Could not re-probe ${decl.envVar} on ${def.displayName}: ${errorText(error)}`,
+      ),
+    };
+  }
 }

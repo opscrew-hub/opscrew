@@ -1335,4 +1335,66 @@ describe("renderDriftReport", () => {
     expect(renderDriftReport(clean)).toContain(note);
     expect(renderDriftReport({ ...clean, notes: undefined })).not.toContain(note);
   });
+
+  it("re-probes on-demand pool controller token isolation during drift and flags foreign resources", async () => {
+    const base = testPlan({ deployed: true });
+    const poolPlan = DeployPlanSchema.parse({
+      ...base,
+      services: [],
+      scaling: {
+        loadBalancer: { kind: "edge", policy: "least_conn" },
+        autoscale: {
+          app: base.app.name,
+          environment: "prod",
+          poolMode: "on-demand",
+          billing: "per-copy",
+          statelessCopies: ["pool-1"],
+          minCopies: 1,
+          maxCopies: 2,
+          triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 25 }],
+          monthlyBudgetCap: { amount: 40, currency: "EUR" },
+          allowScaleInRemoval: true,
+        },
+      },
+    });
+    const poolToken = ["hcloud", "pool", "abcdef0123456789abcdef0123456789"].join("_");
+    const envWithToken = await setup({
+      plan: poolPlan,
+      env: { OPSCREW_CONTROLLER_HCLOUD_TOKEN: poolToken },
+      services: {
+        poolConnector: {
+          id: "hetzner",
+          displayName: "Hetzner Cloud",
+          configured: true,
+          credentials: { envVars: ["HCLOUD_TOKEN"], description: "", scopes: [], createUrl: "" },
+          verifyCredentials: async () => ({ ok: true, message: "ok" }),
+          catalog: () => ({
+            provider: "hetzner",
+            listOffers: async () => [],
+            extras: async () => ({
+              pricesIncludeVat: false,
+              source: "static",
+              asOf: "2026-12-06T00:00:00Z",
+            }),
+          }),
+          servers: undefined,
+          probeControllerToken: async () => ({
+            ok: false,
+            reason:
+              'The Hetzner Cloud controller token sees foreign floating-ip "teammate-ip" (id 99).',
+            foreignResources: [{ kind: "floating-ip", id: "99", name: "teammate-ip" }],
+          }),
+        },
+      },
+    });
+
+    const report = await runDrift(envWithToken.deps, { services: envWithToken.services });
+    expect(report.clean).toBe(false);
+    const poolDiff = report.host?.differences.find((d) => d.area === "autoscale-pool");
+    expect(poolDiff).toBeDefined();
+    expect(poolDiff?.restoredByProvision).toBe(false);
+    expect(poolDiff?.detail).toContain("teammate-ip");
+    expect(poolDiff?.detail).toContain("opscrew rotate");
+    expect(poolDiff?.detail).not.toContain(poolToken);
+  });
 });

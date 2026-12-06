@@ -364,7 +364,11 @@ export type ControllerTokenResourceKind =
   | "ssh-key"
   | "snapshot"
   | "image"
-  | "load-balancer";
+  | "load-balancer"
+  | "primary-ip"
+  | "floating-ip"
+  | "certificate"
+  | "placement-group";
 
 /** One resource visible to a candidate pool controller token that does not belong to the app's pool. */
 export interface ControllerTokenForeignResource {

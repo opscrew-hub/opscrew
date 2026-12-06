@@ -497,11 +497,19 @@ scaling:
 **How version 2 keeps credentials and state isolated:**
 
 - **Read-only token isolation probe (`probeControllerToken`):** Before approving installation or
-  rotating the pool token, OpsCrew verifies read-only that the candidate token is **not** your main
-  provisioning token and that every visible server, volume, network, firewall, SSH key, snapshot,
-  custom image, and load balancer belongs exclusively to this app's pool (`managed-by=opscrew`,
-  `opscrew-pool=<app>`). If the token can see any other resource, installation is refused and every
-  foreign resource is named.
+  rotating the pool token — and again read-only during `opscrew status` and `opscrew drift` whenever
+  the pool token env var (such as `OPSCREW_CONTROLLER_HCLOUD_TOKEN`) is set — OpsCrew verifies that
+  the candidate token is **not** your main provisioning token and that every visible server, volume,
+  network, firewall, SSH key, snapshot, custom image, load balancer, primary IP, floating IP,
+  certificate, and placement group belongs exclusively to this app's pool (`managed-by=opscrew`,
+  `opscrew-pool=<app>`). If the token can see any other resource, installation/rotation is refused
+  and `status`/`drift` alert with every foreign resource named.
+- **Target-enforced count and budget cap before `tofu apply`:** Before modifying
+  `.provisioned-copies` or running `tofu apply`, `/usr/local/lib/opscrew/autoscale-pool-action.sh`
+  independently verifies `/srv/apps/<app>/.controllers/autoscale.json` against the root-owned
+  systemd drop-in SHA-256 and refuses any `ensure` whose copy is not in `statelessCopies`, would
+  exceed `maxCopies`, or whose projected monthly cost (`fixedMonthlyCost + targetCopies ×
+  unitMonthlyCost`) exceeds `monthlyBudgetCap` (ADR 0042 D2).
 - **Dedicated encrypted OpenTofu pool root on `app`:** Pool copies are managed by a vendored
   OpenTofu root in `/srv/apps/<app>/.controllers/pool/` with OpenTofu native state encryption
   (`pbkdf2` + `aes_gcm`, `enforced = true`) using a dedicated pool-only passphrase stored root-owned

@@ -145,6 +145,10 @@ interface AutoscaleFixtureOptions {
   startUpstreamsExitCode?: number;
   /** Replaces `docker run` decision output while keeping recipe/bundle SHA checks active. */
   decisionOverride?: Record<string, unknown>;
+  /** For `poolMode: "on-demand"`: copies already in `.controllers/pool/.provisioned-copies`. */
+  provisionedCopies?: string[];
+  /** Exit code returned by the shimmed `autoscale-pool-action.sh` helper (default 0). */
+  poolActionExitCode?: number;
 }
 
 async function runAutoscaleFixture(opts: AutoscaleFixtureOptions = {}) {
@@ -191,6 +195,30 @@ async function runAutoscaleFixture(opts: AutoscaleFixtureOptions = {}) {
   }
   if (opts.state !== undefined && opts.state !== null) {
     writeFileSync(join(ctrlDir, "autoscale.state.json"), `${JSON.stringify(opts.state)}\n`, "utf8");
+  }
+
+  let poolActionPath: string | undefined;
+  if (desired.poolMode === "on-demand") {
+    const poolDir = join(ctrlDir, "pool");
+    mkdirSync(poolDir, { recursive: true });
+    if (opts.provisionedCopies !== undefined && opts.provisionedCopies.length > 0) {
+      writeFileSync(
+        join(poolDir, ".provisioned-copies"),
+        `${opts.provisionedCopies.join("\n")}\n`,
+        "utf8",
+      );
+    }
+    poolActionPath = join(root, "autoscale-pool-action.sh");
+    const poolExit = opts.poolActionExitCode ?? 0;
+    writeFileSync(
+      poolActionPath,
+      `#!/bin/sh
+printf 'pool:%s:%s:%s:wg=%s\\n' "\${1:-}" "\${2:-}" "\${3:-}" "\${OPSCREW_COPY_WG_IP:-}" >> '${toPosixPath(eventsLog)}'
+exit ${poolExit}
+`,
+      "utf8",
+    );
+    chmodSync(poolActionPath, 0o755);
   }
 
   const nowSec = opts.nowSec ?? 1_760_000_600;
@@ -347,6 +375,9 @@ esac`,
     OPSCREW_BUNDLE_SHA256: expectedBundleSha,
     OPSCREW_COPY_KEY_SHA256: desired.copyKeySha256,
     OPSCREW_NODE_IMAGE: desired.nodeImage,
+    ...(poolActionPath !== undefined
+      ? { OPSCREW_POOL_ACTION_SCRIPT: toPosixPath(poolActionPath) }
+      : {}),
   };
 
   const res = spawnSync("sh", [toPosixPath(scriptPath)], {
@@ -1007,5 +1038,110 @@ printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
     expect(notActive.actions[0]?.alertOwner).toBe(true);
     expect(notActive.actions[0]?.reason).toContain("not active");
     expect(notActive.events.some((e) => e.includes(":stop"))).toBe(false);
+  });
+
+  it("drives on-demand pool scale-out, scale-in, and failed ensure cleanly through autoscale-pool-action.sh (ADR 0042 v2)", async () => {
+    const nowSec = 1_760_000_600;
+    const onDemandDesired: DesiredAutoscale = {
+      ...BASE_DESIRED,
+      poolMode: "on-demand",
+      billing: "per-copy",
+      pricing: {
+        billing: "per-copy",
+        provider: "hetzner",
+        serverType: "cx22",
+        unitMonthlyCost: 12,
+        fixedMonthlyCost: 10,
+        currency: "EUR",
+        asOf: "2026-12-06",
+      },
+      monthlyBudgetCap: { amount: 50, currency: "EUR" },
+    };
+
+    // 1. Scale-out: unprovisioned copy is skipped during observation -> ensure -> start -> health -> active-copies -> start.sh upstreams
+    const scaleOut = await runAutoscaleFixture({
+      desired: onDemandDesired,
+      nowSec,
+      primaryCpuPercent: 85,
+      primaryMemoryPercent: 40,
+      activeCopies: [],
+      provisionedCopies: [],
+      copies: {
+        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, healthy: true },
+      },
+      state: { cpuHotSinceMs: (nowSec - 240) * 1000 },
+    });
+    expect(scaleOut.exitCode, `${scaleOut.stderr} events=${JSON.stringify(scaleOut.events)}`).toBe(
+      0,
+    );
+    expect(scaleOut.activeCopies).toEqual(["web-2"]);
+    expect(scaleOut.actions).toHaveLength(1);
+    expect(scaleOut.actions[0]?.action).toBe("scale-out");
+    expect(scaleOut.state?.lease).toBeUndefined();
+    const ensureIdx = scaleOut.events.indexOf("pool:ensure:shop:web-2:wg=10.99.0.12");
+    const startIdx = scaleOut.events.indexOf("ssh:deploy@10.99.0.12:start");
+    const curlIdx = scaleOut.events.findIndex((e) =>
+      e.startsWith("curl:http://10.99.0.12:18090/healthz"),
+    );
+    const upstreamsOutIdx = scaleOut.events.indexOf("start.sh:upstreams:locked=1:active=web-2");
+    expect(ensureIdx).toBeGreaterThanOrEqual(0);
+    expect(startIdx).toBeGreaterThan(ensureIdx);
+    expect(curlIdx).toBeGreaterThan(startIdx);
+    expect(upstreamsOutIdx).toBeGreaterThan(curlIdx);
+    // Unprovisioned copy was never polled for status before ensure.
+    expect(scaleOut.events.slice(0, ensureIdx).some((e) => e.includes(":status"))).toBe(false);
+
+    // 2. Scale-in: active-copies -> start.sh upstreams -> drain -> ssh stop -> pool destroy
+    const scaleIn = await runAutoscaleFixture({
+      desired: onDemandDesired,
+      nowSec,
+      primaryCpuPercent: 10,
+      primaryMemoryPercent: 20,
+      activeCopies: ["web-2"],
+      provisionedCopies: ["web-2"],
+      copies: {
+        "10.99.0.12": { running: true, cpuPercent: 10, memoryPercent: 20, healthy: true },
+      },
+      state: { cpuCoolSinceMs: (nowSec - 240) * 1000 },
+    });
+    expect(scaleIn.exitCode, `${scaleIn.stderr} events=${JSON.stringify(scaleIn.events)}`).toBe(0);
+    expect(scaleIn.activeCopies).toEqual([]);
+    expect(scaleIn.actions).toHaveLength(1);
+    expect(scaleIn.actions[0]?.action).toBe("scale-in");
+    expect(scaleIn.state?.lease).toBeUndefined();
+    const upstreamsInIdx = scaleIn.events.indexOf("start.sh:upstreams:locked=1:active=");
+    const drainIdx = scaleIn.events.indexOf("sleep:40");
+    const stopIdx = scaleIn.events.indexOf("ssh:deploy@10.99.0.12:stop");
+    const destroyIdx = scaleIn.events.indexOf("pool:destroy:shop:web-2:wg=");
+    expect(upstreamsInIdx).toBeGreaterThanOrEqual(0);
+    expect(drainIdx).toBeGreaterThan(upstreamsInIdx);
+    expect(stopIdx).toBeGreaterThan(drainIdx);
+    expect(destroyIdx).toBeGreaterThan(stopIdx);
+
+    // 3. Failed ensure (e.g. tofu apply error): releases lease, records refused-state with alert, leaves active-copies unchanged
+    const failedEnsure = await runAutoscaleFixture({
+      desired: onDemandDesired,
+      nowSec,
+      primaryCpuPercent: 88,
+      primaryMemoryPercent: 40,
+      activeCopies: [],
+      provisionedCopies: [],
+      poolActionExitCode: 1,
+      copies: {
+        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, healthy: true },
+      },
+      state: { cpuHotSinceMs: (nowSec - 240) * 1000 },
+    });
+    expect(failedEnsure.exitCode).toBe(1);
+    expect(failedEnsure.activeCopies).toEqual([]);
+    expect(failedEnsure.state?.lease).toBeUndefined();
+    expect(failedEnsure.actions).toHaveLength(1);
+    expect(failedEnsure.actions[0]?.action).toBe("refused-state");
+    expect(failedEnsure.actions[0]?.alertOwner).toBe(true);
+    expect(failedEnsure.actions[0]?.reason).toContain("Provisioning on-demand pool copy web-2");
+    expect(failedEnsure.events).toContain("pool:ensure:shop:web-2:wg=10.99.0.12");
+    expect(failedEnsure.events.some((e) => e.includes(":start") || e.startsWith("start.sh:"))).toBe(
+      false,
+    );
   });
 });

@@ -15,6 +15,7 @@ import { hostingDrift } from "../hosting/drift";
 import { localDrift } from "../localhost/drift";
 import { previewServer, previewServerAddress } from "../previews/host";
 import { planProvider, providerProfile } from "../providers";
+import { reprobeAutoscalePoolToken } from "../provision/autoscale-pool";
 import { checkProvider } from "../provision/credentials";
 import { requireNoMoveInProgress } from "../provision/guard";
 import { ownEngineEnv, ownTarget } from "../provision/own";
@@ -24,7 +25,13 @@ import { hasDeployment, stringOutput } from "../shared";
 import { appDeployed } from "../status/run";
 import { cloudflareRulesDrift } from "./cloudflare-rules";
 import { firewallDrift } from "./firewalls";
-import { cloudRunnerDrift, type HostDrift, ownHostDrift, serverComponentDrift } from "./host";
+import {
+  AREA_TITLES,
+  cloudRunnerDrift,
+  type HostDrift,
+  ownHostDrift,
+  serverComponentDrift,
+} from "./host";
 import {
   compareInfrastructure,
   driftEngine,
@@ -262,6 +269,33 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
 
   // 5e. Marked workflows on GitHub's deploy branch against their approved markers (FR-6105).
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+
+  // 5d2. On-demand autoscaling cloud pool (ADR 0042 D5): re-probe controller token isolation read-only
+  // so resources added to the pool project after provisioning are flagged as drift.
+  const poolReprobe = await reprobeAutoscalePoolToken(
+    deps,
+    plan,
+    services.poolConnector !== undefined ? { connector: services.poolConnector } : undefined,
+  );
+  if (poolReprobe?.status === "failed") {
+    host = {
+      ...host,
+      differences: [
+        ...(host?.differences ?? []),
+        {
+          area: "autoscale-pool",
+          title: AREA_TITLES["autoscale-pool"],
+          detail: `${poolReprobe.detail} Remove the foreign resource(s) from the pool project or rotate the token with \`opscrew rotate${flag} controller-token\`.`,
+          restoredByProvision: false,
+        },
+      ],
+    };
+  } else if (poolReprobe?.status === "skipped") {
+    notes.push(poolReprobe.reason);
+  } else if (poolReprobe?.status === "error") {
+    notes.push(poolReprobe.detail);
+  }
+
   const workflows = await workflowDrift(deps, plan, services, flag);
 
   return finishDriftReport(deps, plan, {

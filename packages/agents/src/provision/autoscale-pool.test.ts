@@ -7,10 +7,12 @@ import {
 import type { ApprovalRequest, ControllerTokenProbeResult, VpsConnector } from "@opscrew/contracts";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { CONTROLLERS_MARK, controllerStatusReport } from "../status/controllers";
 import { createTestPhaseDeps, ScriptedApprovalHandler, testPlan } from "../testing";
 import {
   applyCloudAutoscalePool,
   destroyCloudAutoscalePool,
+  reprobeAutoscalePoolToken,
   rotateAutoscaleControllerToken,
 } from "./autoscale-pool";
 
@@ -181,5 +183,70 @@ describe("on-demand cloud pool provisioning, rotation, and teardown (ADR 0042 v2
     expect(destroyed.applied).toBe(true);
     expect(applies[1]?.plan.steps[0]?.params.remove).toBe(true);
     expect(applies[1]?.plan.deleteData).toBe(true);
+  });
+
+  it("re-probes controller token isolation in status/drift and surfaces foreign resources as alerts without leaking tokens", async () => {
+    const plan = onDemandPlan();
+
+    // 1. Token absent locally -> skipped cleanly with plain-English reason
+    const depsNoToken = await createTestPhaseDeps({ env: { HCLOUD_TOKEN: PROV_TOKEN } });
+    const skipped = await reprobeAutoscalePoolToken(depsNoToken, plan, {
+      connector: fakeConnector({ ok: true, foreignResources: [] }),
+    });
+    expect(skipped?.status).toBe("skipped");
+    expect(skipped?.status === "skipped" ? skipped.reason : "").toContain(
+      "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
+    );
+
+    // 2. Foreign floating IP added to pool project later -> reprobe fails and status surfaces poolIsolationAlert
+    const depsForeign = await createTestPhaseDeps({
+      env: {
+        HCLOUD_TOKEN: PROV_TOKEN,
+        OPSCREW_CONTROLLER_HCLOUD_TOKEN: POOL_TOKEN,
+      },
+    });
+    const foreignConnector = fakeConnector({
+      ok: false,
+      reason: `Token ${POOL_TOKEN} sees foreign floating-ip "teammate-fip" (id 77).`,
+      foreignResources: [{ kind: "floating-ip", id: "77", name: "teammate-fip" }],
+    });
+    const failed = await reprobeAutoscalePoolToken(depsForeign, plan, {
+      connector: foreignConnector,
+    });
+    expect(failed?.status).toBe("failed");
+    if (failed?.status === "failed") {
+      expect(failed.detail).toContain("teammate-fip");
+      expect(failed.detail).not.toContain(POOL_TOKEN);
+    }
+
+    const statusOut = [
+      `${CONTROLLERS_MARK}present`,
+      `${CONTROLLERS_MARK}crash-loop-hash`,
+      "",
+      `${CONTROLLERS_MARK}autoscale-hash`,
+      "a".repeat(64),
+      `${CONTROLLERS_MARK}crash-loop-state`,
+      "",
+      `${CONTROLLERS_MARK}autoscale-state`,
+      JSON.stringify({ armed: true, activeStatelessCopies: [] }),
+      `${CONTROLLERS_MARK}autoscale-recipe`,
+      JSON.stringify({ cooldownSeconds: 300 }),
+      `${CONTROLLERS_MARK}paused-present`,
+      "",
+      `${CONTROLLERS_MARK}paused`,
+      "",
+      `${CONTROLLERS_MARK}active-copies`,
+      `${CONTROLLERS_MARK}actions`,
+      "",
+    ].join("\n");
+
+    const statusReport = await controllerStatusReport(depsForeign, plan, statusOut, {
+      connector: foreignConnector,
+    });
+    expect(statusReport.controllers?.poolIsolationAlert).toContain("teammate-fip");
+    expect(statusReport.controllers?.poolIsolationAlert).not.toContain(POOL_TOKEN);
+    expect(statusReport.lines.join("\n")).toContain("Pool token isolation alert:");
+    expect(statusReport.lines.join("\n")).toContain("opscrew rotate");
+    expect(statusReport.lines.join("\n")).not.toContain(POOL_TOKEN);
   });
 });

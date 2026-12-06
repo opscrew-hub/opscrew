@@ -14,6 +14,7 @@ import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { sha256Hex } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { applyHostPlan } from "./apply";
+import { autoscaleRecipeText } from "./autoscale";
 import {
   AUTOSCALE_POOL_ACTION_SCRIPT,
   AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
@@ -24,6 +25,7 @@ import {
 } from "./autoscale-pool";
 import { hostPlanHash } from "./hash";
 import { stepScripts } from "./steps";
+import type { DesiredAutoscale } from "./types";
 
 const TEST_TOKEN = ["hcloud", "pool", "0123456789abcdef0123456789abcdef"].join("_");
 const TEST_TOKEN_2 = ["hcloud", "pool", "fedcba9876543210fedcba9876543210"].join("_");
@@ -248,15 +250,26 @@ describe("autoscale-pool host step and runtime (ADR 0042 v2, #194)", () => {
     }
   });
 
+  it("contains no test-only bypass env hooks in the shipped root script", () => {
+    const script = renderAutoscalePoolActionScript();
+    expect(script).not.toContain("OPSCREW_POOL_ALLOWED_COPIES");
+    expect(script).not.toContain("OPSCREW_TOFU_BIN");
+    expect(script).not.toContain("OPSCREW_POOL_SKIP_PERM_CHECK");
+    expect(script).not.toContain("OPSCREW_POOL_SKIP_IMAGE_TRANSFER");
+  });
+
   it.skipIf(!HAVE_SH)(
-    "autoscale-pool-action.sh runs bounded ensure/destroy/destroy-all with OpenTofu + docker save|ssh docker load and refuses unapproved copies",
+    "autoscale-pool-action.sh runs bounded ensure/destroy/destroy-all with OpenTofu + docker save|ssh docker load and enforces recipe SHA, allow-list, maxCopies, and monthlyBudgetCap",
     () => {
       const root = makeTempDir("opscrew-pool-act-");
       const binDir = join(root, "bin");
       const appsRoot = join(root, "apps");
       const secretsRoot = join(root, "secrets");
-      const poolDir = join(appsRoot, "shop", ".controllers", "pool");
+      const systemdDir = join(root, "systemd");
+      const ctrlDir = join(appsRoot, "shop", ".controllers");
+      const poolDir = join(ctrlDir, "pool");
       const appSecrets = join(secretsRoot, "shop");
+      const dropInDir = join(systemdDir, "opscrew-autoscale@shop.service.d");
       const scriptPath = join(root, "autoscale-pool-action.sh");
       const tofuLog = join(root, "tofu.log");
       const sshLog = join(root, "ssh.log");
@@ -264,17 +277,70 @@ describe("autoscale-pool host step and runtime (ADR 0042 v2, #194)", () => {
       mkdirSync(binDir, { recursive: true });
       mkdirSync(poolDir, { recursive: true });
       mkdirSync(appSecrets, { recursive: true });
+      mkdirSync(dropInDir, { recursive: true });
 
       writeFileSync(join(appSecrets, "controller-token"), `${TEST_TOKEN}\n`, { mode: 0o600 });
       writeFileSync(join(appSecrets, "pool-state.passphrase"), `${TEST_PASS}\n`, { mode: 0o600 });
       writeFileSync(join(appSecrets, "pool-wg-keys.json"), TEST_WG_KEYS, { mode: 0o600 });
-      writeFileSync(
-        join(appsRoot, "shop", ".controllers", "autoscale.json"),
-        JSON.stringify({ policy: { statelessCopies: ["web-2", "web-3"] } }),
-      );
       writeFileSync(scriptPath, renderAutoscalePoolActionScript(), { mode: 0o755 });
 
+      const writeRecipe = (overrides: Partial<DesiredAutoscale> = {}) => {
+        const desired: DesiredAutoscale = {
+          environment: "prod",
+          server: "app",
+          poolMode: "on-demand",
+          billing: "per-copy",
+          statelessCopies: ["web-2", "web-3"],
+          minCopies: 1,
+          maxCopies: 3,
+          cooldownSeconds: 300,
+          triggers: [
+            { metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 25, sustainedSeconds: 180 },
+          ],
+          monthlyBudgetCap: { amount: 45, currency: "EUR" },
+          allowScaleInRemoval: true,
+          pricing: {
+            billing: "per-copy",
+            provider: "hetzner",
+            serverType: "cx22",
+            unitMonthlyCost: 15,
+            fixedMonthlyCost: 10,
+            currency: "EUR",
+            asOf: "2026-12-06",
+          },
+          copies: [
+            { name: "web-2", address: "10.88.0.50", sshPort: 22 },
+            { name: "web-3", address: "10.88.0.51", sshPort: 22 },
+          ],
+          drainSeconds: 30,
+          healthCheckPath: "/healthz",
+          healthCheckIntervalSeconds: 5,
+          copyKeySha256: "e".repeat(64),
+          timerIntervalSec: 60,
+          nodeImage: `node:24-alpine@sha256:${"1".repeat(64)}`,
+          ...overrides,
+        };
+        const text = autoscaleRecipeText("shop", desired);
+        writeFileSync(join(ctrlDir, "autoscale.json"), text, "utf8");
+        writeFileSync(
+          join(dropInDir, "recipe.conf"),
+          `[Service]\nEnvironment=OPSCREW_RECIPE_SHA256=${sha256Hex(text)}\n`,
+          "utf8",
+        );
+        return text;
+      };
+      writeRecipe();
+
       const toSh = (p: string) => p.replace(/\\/g, "/");
+      // PATH shim for stat returning root ownership/modes expected on target Linux servers.
+      const statStub = `#!/bin/sh
+set -eu
+for a in "$@"; do last="$a"; done
+case "$last" in
+  */recipe.conf) echo "0:644" ;;
+  *) echo "0:600" ;;
+esac
+`;
       const tofuStub = `#!/bin/sh
 set -eu
 printf 'TOFU_TOKEN_SET=%s PASS_SET=%s WG_SET=%s ARGS=%s\\n' "\${HCLOUD_TOKEN:+yes}" "\${TF_VAR_state_passphrase:+yes}" "\${TF_VAR_pool_wg_keys:+yes}" "$*" >> "${toSh(tofuLog)}"
@@ -289,6 +355,7 @@ body=$(cat)
 printf 'SSH_ARGS=%s STDIN=%s\\n' "$*" "$body" >> "${toSh(sshLog)}"
 `;
       const stubs: ReadonlyArray<readonly [string, string]> = [
+        ["stat", statStub],
         ["tofu", tofuStub],
         ["docker", dockerStub],
         ["ssh", sshStub],
@@ -304,13 +371,20 @@ printf 'SSH_ARGS=%s STDIN=%s\\n' "$*" "$body" >> "${toSh(sshLog)}"
         PATH: `${binDir}${process.platform === "win32" ? ";" : ":"}${process.env.PATH ?? ""}`,
         OPSCREW_APPS_ROOT: toSh(appsRoot),
         OPSCREW_POOL_SECRETS_ROOT: toSh(secretsRoot),
+        OPSCREW_SYSTEMD_DIR: toSh(systemdDir),
         OPSCREW_POOL_TOKEN_ENV: "HCLOUD_TOKEN",
-        OPSCREW_POOL_SKIP_PERM_CHECK: "1",
         OPSCREW_RUNNING_IMAGE: `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`,
         OPSCREW_COPY_WG_IP: "10.88.0.50",
       };
+      const tofuCount = () =>
+        existsSync(tofuLog)
+          ? readFileSync(tofuLog, "utf8")
+              .trim()
+              .split("\n")
+              .filter((l) => l !== "").length
+          : 0;
 
-      // 1. ensure web-2 -> calls tofu apply with active_copies=["web-2"] and transfers image over ssh
+      // 1. ensure web-2 (2 total copies, 10 + 2*15 = 40 EUR <= 45 EUR cap) -> calls tofu apply + ssh docker load
       const r1 = spawnSync("sh", [toSh(scriptPath), "ensure", "shop", "web-2"], {
         encoding: "utf8",
         timeout: 60_000,
@@ -326,7 +400,61 @@ printf 'SSH_ARGS=%s STDIN=%s\\n' "$*" "$body" >> "${toSh(sshLog)}"
         "FAKE_TAR_BYTES_FOR_ghcr.io/acme/shop@sha256:",
       );
 
-      // 2. destroy web-2 -> calls tofu apply with active_copies=[]
+      // 2. Negative (monthlyBudgetCap): ensure web-3 would reach 3 copies -> 10 + 3*15 = 55 > 45 EUR -> refused BEFORE tofu
+      const beforeBudgetCount = tofuCount();
+      const overBudget = spawnSync("sh", [toSh(scriptPath), "ensure", "shop", "web-3"], {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: baseEnv,
+      });
+      expect(overBudget.status).not.toBe(0);
+      expect(overBudget.stderr).toContain("exceeds approved monthlyBudgetCap");
+      expect(tofuCount()).toBe(beforeBudgetCount);
+      expect(readFileSync(join(poolDir, ".provisioned-copies"), "utf8").trim()).toBe("web-2");
+
+      // 3. Negative (maxCopies): even with budget raised to 100 EUR, maxCopies=2 refuses web-3 BEFORE tofu
+      writeRecipe({ maxCopies: 2, monthlyBudgetCap: { amount: 100, currency: "EUR" } });
+      const beforeMaxCount = tofuCount();
+      const overMax = spawnSync("sh", [toSh(scriptPath), "ensure", "shop", "web-3"], {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: baseEnv,
+      });
+      expect(overMax.status).not.toBe(0);
+      expect(overMax.stderr).toContain("exceeding approved maxCopies (2)");
+      expect(tofuCount()).toBe(beforeMaxCount);
+      expect(readFileSync(join(poolDir, ".provisioned-copies"), "utf8").trim()).toBe("web-2");
+
+      // 4. Negative (tampered recipe SHA): raising maxCopies in autoscale.json without drop-in update refuses BEFORE tofu
+      const recipeText = readFileSync(join(ctrlDir, "autoscale.json"), "utf8");
+      writeFileSync(
+        join(ctrlDir, "autoscale.json"),
+        recipeText.replace('"maxCopies": 2', '"maxCopies": 9'),
+        "utf8",
+      );
+      const tampered = spawnSync("sh", [toSh(scriptPath), "ensure", "shop", "web-3"], {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: baseEnv,
+      });
+      expect(tampered.status).not.toBe(0);
+      expect(tampered.stderr).toContain("SHA-256 does not match the approved drop-in");
+      expect(tofuCount()).toBe(beforeMaxCount);
+
+      // Restore valid recipe
+      writeRecipe();
+
+      // 5. Negative: unapproved copy name refused before calling tofu
+      const badCopy = spawnSync("sh", [toSh(scriptPath), "ensure", "shop", "evil-9"], {
+        encoding: "utf8",
+        timeout: 60_000,
+        env: baseEnv,
+      });
+      expect(badCopy.status).not.toBe(0);
+      expect(badCopy.stderr).toContain("not in the approved statelessCopies recipe");
+      expect(tofuCount()).toBe(beforeMaxCount);
+
+      // 6. destroy web-2 -> calls tofu apply with active_copies=[]
       const r2 = spawnSync("sh", [toSh(scriptPath), "destroy", "shop", "web-2"], {
         encoding: "utf8",
         timeout: 60_000,
@@ -335,7 +463,7 @@ printf 'SSH_ARGS=%s STDIN=%s\\n' "$*" "$body" >> "${toSh(sshLog)}"
       expect(r2.status, r2.stderr).toBe(0);
       expect(readFileSync(tofuLog, "utf8")).toContain("-var=active_copies=[]");
 
-      // 3. destroy-all -> calls tofu destroy and clears .provisioned-copies
+      // 7. destroy-all -> calls tofu destroy and clears .provisioned-copies
       const r3 = spawnSync("sh", [toSh(scriptPath), "destroy-all", "shop"], {
         encoding: "utf8",
         timeout: 60_000,
@@ -344,15 +472,6 @@ printf 'SSH_ARGS=%s STDIN=%s\\n' "$*" "$body" >> "${toSh(sshLog)}"
       expect(r3.status, r3.stderr).toBe(0);
       expect(readFileSync(tofuLog, "utf8")).toContain("destroy -input=false -auto-approve");
       expect(existsSync(join(poolDir, ".provisioned-copies"))).toBe(false);
-
-      // 4. Negative: unapproved copy name refused before calling tofu
-      const badCopy = spawnSync("sh", [toSh(scriptPath), "ensure", "shop", "evil-9"], {
-        encoding: "utf8",
-        timeout: 60_000,
-        env: baseEnv,
-      });
-      expect(badCopy.status).not.toBe(0);
-      expect(badCopy.stderr).toContain("not in the approved statelessCopies recipe");
     },
   );
 });

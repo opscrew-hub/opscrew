@@ -85,9 +85,8 @@ TARGET_COPY="\${3:-}"
 
 APPS_ROOT="\${OPSCREW_APPS_ROOT:-${APPS_DIR}}"
 SECRETS_ROOT="\${OPSCREW_POOL_SECRETS_ROOT:-${AUTOSCALE_POOL_SECRETS_ROOT}}"
-TOFU_BIN="\${OPSCREW_TOFU_BIN:-tofu}"
+SYSTEMD_DIR="\${OPSCREW_SYSTEMD_DIR:-/etc/systemd/system}"
 PROVIDER_TOKEN_ENV="\${OPSCREW_POOL_TOKEN_ENV:-HCLOUD_TOKEN}"
-SKIP_PERM_CHECK="\${OPSCREW_POOL_SKIP_PERM_CHECK:-0}"
 
 fail() {
   echo "opscrew-autoscale-pool: $*" >&2
@@ -106,23 +105,22 @@ TOKEN_FILE="$SECRETS_DIR/controller-token"
 PASS_FILE="$SECRETS_DIR/pool-state.passphrase"
 WG_FILE="$SECRETS_DIR/pool-wg-keys.json"
 RECIPE_FILE="$CTRL_DIR/autoscale.json"
+DROPIN_FILE="$SYSTEMD_DIR/opscrew-autoscale@\${APP}.service.d/recipe.conf"
 COPY_KEY="$CTRL_DIR/${COPY_CONTROL_PRIVATE_KEY_REL}"
 KNOWN_HOSTS="$CTRL_DIR/${COPY_CONTROL_KNOWN_HOSTS_REL}"
 
 require_secret_file() {
   _f="$1"
   [ ! -L "$_f" ] && [ -f "$_f" ] || fail "$_f is missing or a symbolic link."
-  if [ "$SKIP_PERM_CHECK" != "1" ]; then
-    _perm=$(stat -c %u:%a "$_f" 2>/dev/null || echo "")
-    [ "$_perm" = "0:600" ] || fail "$_f must be owned by root with mode 0600 (got $_perm)."
-  fi
+  _perm=$(stat -c %u:%a "$_f" 2>/dev/null || echo "")
+  [ "$_perm" = "0:600" ] || fail "$_f must be owned by root with mode 0600 (got $_perm)."
 }
 
 require_secret_file "$TOKEN_FILE"
 require_secret_file "$PASS_FILE"
 require_secret_file "$WG_FILE"
 [ -d "$POOL_DIR" ] && [ ! -L "$POOL_DIR" ] || fail "$POOL_DIR is missing."
-command -v "$TOFU_BIN" >/dev/null 2>&1 || fail "OpenTofu ($TOFU_BIN) is required for encrypted pool state."
+command -v tofu >/dev/null 2>&1 || fail "OpenTofu (tofu) is required for encrypted pool state."
 
 # Load secrets strictly into environment of this subshell; never print them.
 POOL_TOKEN=$(tr -d '\\r\\n' < "$TOKEN_FILE")
@@ -136,7 +134,7 @@ eval "export $PROVIDER_TOKEN_ENV=\\"\\$POOL_TOKEN\\""
 POOL_TOKEN=''
 
 if [ "$ACTION" = "destroy-all" ]; then
-  "$TOFU_BIN" -chdir="$POOL_DIR" destroy -input=false -auto-approve
+  tofu -chdir="$POOL_DIR" destroy -input=false -auto-approve
   rm -f "$STATE_LIST"
   exit 0
 fi
@@ -148,22 +146,36 @@ esac
 
 case "$TARGET_COPY" in ''|-*|*[!a-z0-9-]*) fail "invalid copy name" ;; esac
 
-# Enforce recipe copy allow-list on target (ADR 0042 D6).
-ALLOWED_COPIES="\${OPSCREW_POOL_ALLOWED_COPIES:-}"
-if [ -z "$ALLOWED_COPIES" ] && [ -f "$RECIPE_FILE" ]; then
-  ALLOWED_COPIES=$(awk '
-    /"statelessCopies"/ { in_arr=1 }
-    in_arr {
-      line=$0
-      while (match(line, /"[a-z][a-z0-9-]*"/)) {
-        tok=substr(line, RSTART+1, RLENGTH-2)
-        if (tok != "statelessCopies") printf "%s ", tok
-        line=substr(line, RSTART+RLENGTH)
-      }
-      if ($0 ~ /\\]/) in_arr=0
+# Hash-verify the approved recipe against the root-owned systemd drop-in BEFORE acting (ADR 0042 D2/D6).
+[ ! -L "$DROPIN_FILE" ] && [ -f "$DROPIN_FILE" ] || fail "$DROPIN_FILE is missing or a symbolic link."
+_dropin_perm=$(stat -c %u:%a "$DROPIN_FILE" 2>/dev/null || echo "")
+case "$_dropin_perm" in
+  0:644|0:600) ;;
+  *) fail "$DROPIN_FILE must be owned by root with mode 0644 or 0600 (got $_dropin_perm)." ;;
+esac
+EXPECTED_RECIPE_SHA=$(sed -n 's/^Environment=OPSCREW_RECIPE_SHA256=//p' "$DROPIN_FILE" | head -n 1 | tr -d '\\r\\n')
+case "$EXPECTED_RECIPE_SHA" in ''|*[!0-9a-f]*) fail "invalid OPSCREW_RECIPE_SHA256 in $DROPIN_FILE" ;; esac
+[ "\${#EXPECTED_RECIPE_SHA}" -eq 64 ] || fail "invalid OPSCREW_RECIPE_SHA256 length in $DROPIN_FILE"
+
+[ ! -L "$RECIPE_FILE" ] && [ -f "$RECIPE_FILE" ] || fail "$RECIPE_FILE is missing or a symbolic link."
+ACTUAL_RECIPE_SHA=$(sha256sum "$RECIPE_FILE" 2>/dev/null | cut -d ' ' -f 1)
+[ "$ACTUAL_RECIPE_SHA" = "$EXPECTED_RECIPE_SHA" ] || fail "$RECIPE_FILE SHA-256 does not match the approved drop-in."
+
+# Enforce recipe copy allow-list from the hash-verified recipe (ADR 0042 D6).
+ALLOWED_COPIES=$(awk '
+  /^  "policy": \\{/ { in_p=1; next }
+  in_p && /^  \\},?$/ { in_p=0; in_arr=0; next }
+  in_p && /"statelessCopies":/ { in_arr=1 }
+  in_p && in_arr {
+    line=$0
+    while (match(line, /"[a-z][a-z0-9-]*"/)) {
+      tok=substr(line, RSTART+1, RLENGTH-2)
+      if (tok != "statelessCopies") printf "%s ", tok
+      line=substr(line, RSTART+RLENGTH)
     }
-  ' "$RECIPE_FILE")
-fi
+    if ($0 ~ /\\]/) in_arr=0
+  }
+' "$RECIPE_FILE")
 
 allowed=no
 for c in $ALLOWED_COPIES; do
@@ -185,6 +197,89 @@ if [ "$ACTION" = "ensure" ]; then
   NEXT="$NEXT $TARGET_COPY"
 fi
 
+# On ensure: independently verify maxCopies and monthlyBudgetCap from the hash-verified recipe
+# BEFORE running tofu apply or modifying .provisioned-copies (Constitution I, ADR 0042 D2).
+if [ "$ACTION" = "ensure" ]; then
+  _bounds=$(awk '
+    function num_val(s) { sub(/^[^:]*:[ \\t]*/, "", s); sub(/,[ \\t]*$/, "", s); sub(/[ \\t\\r]+$/, "", s); return s }
+    function str_val(s) { sub(/^[^:]*:[ \\t]*"/, "", s); sub(/",[ \\t\\r]*$/, "", s); sub(/"[ \\t\\r]*$/, "", s); return s }
+    /^  "policy": \\{/ { sec="policy"; subsec=""; next }
+    /^  "pricing": \\{/ { sec="pricing"; subsec=""; next }
+    /^  \\},?$/ { sec=""; subsec=""; next }
+    sec == "policy" && /^    "monthlyBudgetCap": \\{/ { subsec="cap"; next }
+    sec == "policy" && subsec == "cap" && /^    \\},?$/ { subsec=""; next }
+    sec == "policy" && subsec == "" && /^    "maxCopies":/ { max_copies = num_val($0) }
+    sec == "policy" && subsec == "" && /^    "billing":/ { pol_billing = str_val($0) }
+    sec == "policy" && subsec == "cap" && /^      "amount":/ { cap_amount = num_val($0) }
+    sec == "policy" && subsec == "cap" && /^      "currency":/ { cap_currency = str_val($0) }
+    sec == "pricing" && /^    "billing":/ { pr_billing = str_val($0) }
+    sec == "pricing" && /^    "currency":/ { pr_currency = str_val($0) }
+    sec == "pricing" && /^    "unitMonthlyCost":/ { unit_cost = num_val($0) }
+    sec == "pricing" && /^    "fixedMonthlyCost":/ { fixed_cost = num_val($0) }
+    sec == "pricing" && /^    "monthlyTotal":/ { monthly_total = num_val($0) }
+    END {
+      printf "%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n", max_copies, pol_billing, cap_amount, cap_currency, pr_billing, pr_currency, unit_cost, fixed_cost, monthly_total
+    }
+  ' "$RECIPE_FILE")
+  MAX_COPIES=$(printf '%s\\n' "$_bounds" | sed -n '1p')
+  POL_BILLING=$(printf '%s\\n' "$_bounds" | sed -n '2p')
+  CAP_AMOUNT=$(printf '%s\\n' "$_bounds" | sed -n '3p')
+  CAP_CURRENCY=$(printf '%s\\n' "$_bounds" | sed -n '4p')
+  PR_BILLING=$(printf '%s\\n' "$_bounds" | sed -n '5p')
+  PR_CURRENCY=$(printf '%s\\n' "$_bounds" | sed -n '6p')
+  UNIT_COST=$(printf '%s\\n' "$_bounds" | sed -n '7p')
+  FIXED_COST=$(printf '%s\\n' "$_bounds" | sed -n '8p')
+  MONTHLY_TOTAL=$(printf '%s\\n' "$_bounds" | sed -n '9p')
+
+  case "$MAX_COPIES" in ''|0|*[!0-9]*) fail "recipe is missing a valid positive maxCopies bound." ;; esac
+  [ -n "$CAP_CURRENCY" ] && [ "$CAP_CURRENCY" = "$PR_CURRENCY" ] || fail "recipe pricing currency ($PR_CURRENCY) does not match monthlyBudgetCap currency ($CAP_CURRENCY)."
+  [ -n "$POL_BILLING" ] && [ "$POL_BILLING" = "$PR_BILLING" ] || fail "recipe pricing billing ($PR_BILLING) does not match policy billing ($POL_BILLING)."
+
+  NEXT_POOL_COUNT=0
+  for c in $NEXT; do
+    NEXT_POOL_COUNT=$((NEXT_POOL_COUNT + 1))
+  done
+  TARGET_COPIES=$((1 + NEXT_POOL_COUNT))
+  if [ "$TARGET_COPIES" -gt "$MAX_COPIES" ]; then
+    fail "ensure $TARGET_COPY would reach $TARGET_COPIES total copies, exceeding approved maxCopies ($MAX_COPIES)."
+  fi
+
+  _budget_check=$(awk -v billing="$PR_BILLING" -v target="$TARGET_COPIES" -v cap="$CAP_AMOUNT" -v unit="$UNIT_COST" -v fixed="$FIXED_COST" -v total="$MONTHLY_TOTAL" '
+    function is_num(x) { return (x ~ /^[0-9]+(\\.[0-9]+)?$/) }
+    BEGIN {
+      if (!is_num(cap) || (cap + 0) <= 0) { print "invalid:monthlyBudgetCap"; exit }
+      if (billing == "per-copy") {
+        if (!is_num(unit) || (unit + 0) <= 0 || !is_num(fixed) || (fixed + 0) < 0) {
+          print "invalid:per-copy pricing"; exit
+        }
+        projected = (fixed + 0) + (target + 0) * (unit + 0)
+      } else if (billing == "kept") {
+        if (!is_num(total) || (total + 0) < 0) {
+          print "invalid:kept pricing"; exit
+        }
+        projected = (total + 0)
+      } else {
+        print "invalid:unknown billing"; exit
+      }
+      if (projected > (cap + 0)) {
+        printf "over:%.2f\\n", projected
+      } else {
+        printf "ok:%.2f\\n", projected
+      }
+    }
+  ')
+  case "$_budget_check" in
+    ok:*) ;;
+    over:*)
+      _proj=\${_budget_check#over:}
+      fail "ensure $TARGET_COPY projected monthly cost ($_proj $CAP_CURRENCY) exceeds approved monthlyBudgetCap ($CAP_AMOUNT $CAP_CURRENCY)."
+      ;;
+    *)
+      fail "refusing to scale out: cannot establish that projected cost fits monthlyBudgetCap ($_budget_check)."
+      ;;
+  esac
+fi
+
 # Format JSON array for -var="active_copies=[...]"
 JSON_LIST=""
 for c in $NEXT; do
@@ -192,7 +287,7 @@ for c in $NEXT; do
   JSON_LIST="$JSON_LIST\\"$c\\""
 done
 
-"$TOFU_BIN" -chdir="$POOL_DIR" apply -input=false -auto-approve -var="active_copies=[$JSON_LIST]"
+tofu -chdir="$POOL_DIR" apply -input=false -auto-approve -var="active_copies=[$JSON_LIST]"
 
 TMP_LIST=$(mktemp "$POOL_DIR/.provisioned.XXXXXX")
 trap 'rm -f "$TMP_LIST"' EXIT
@@ -202,7 +297,7 @@ done
 mv -f "$TMP_LIST" "$STATE_LIST"
 
 # On ensure: transfer the running image from app to the copy over WireGuard (zero registry creds).
-if [ "$ACTION" = "ensure" ] && [ "\${OPSCREW_POOL_SKIP_IMAGE_TRANSFER:-0}" != "1" ]; then
+if [ "$ACTION" = "ensure" ]; then
   RUNNING_IMAGE="\${OPSCREW_RUNNING_IMAGE:-}"
   if [ -z "$RUNNING_IMAGE" ] && [ -f "$APP_DIR/.env" ]; then
     RUNNING_IMAGE=$(sed -n 's/^APP_IMAGE=//p' "$APP_DIR/.env" | head -n 1 | tr -d '\\r')

@@ -14,6 +14,15 @@ interface FakeProjectState {
   snapshots?: Array<{ id: number; description: string; labels?: Record<string, string> }>;
   backups?: Array<{ id: number; description: string; labels?: Record<string, string> }>;
   load_balancers?: Array<{ id: number; name: string; labels?: Record<string, string> }>;
+  primary_ips?: Array<{ id: number; name: string; labels?: Record<string, string> }>;
+  floating_ips?: Array<{
+    id: number;
+    name?: string;
+    description?: string;
+    labels?: Record<string, string>;
+  }>;
+  certificates?: Array<{ id: number; name: string; labels?: Record<string, string> }>;
+  placement_groups?: Array<{ id: number; name: string; labels?: Record<string, string> }>;
   rejectAuth?: boolean;
 }
 
@@ -40,6 +49,14 @@ function fakeFetch(state: FakeProjectState): FetchLike {
     if (url.pathname.endsWith("/ssh_keys")) return json({ ssh_keys: state.ssh_keys ?? [] });
     if (url.pathname.endsWith("/load_balancers"))
       return json({ load_balancers: state.load_balancers ?? [] });
+    if (url.pathname.endsWith("/primary_ips"))
+      return json({ primary_ips: state.primary_ips ?? [] });
+    if (url.pathname.endsWith("/floating_ips"))
+      return json({ floating_ips: state.floating_ips ?? [] });
+    if (url.pathname.endsWith("/certificates"))
+      return json({ certificates: state.certificates ?? [] });
+    if (url.pathname.endsWith("/placement_groups"))
+      return json({ placement_groups: state.placement_groups ?? [] });
     if (url.pathname.endsWith("/images")) {
       const type = url.searchParams.get("type");
       return json({
@@ -120,7 +137,7 @@ describe("hetznerConnector.probeControllerToken (ADR 0042 D5)", () => {
     expect(result?.reason).not.toContain(POOL_TOKEN);
   });
 
-  it("refuses foreign resources of EVERY resource kind (server, volume, network, firewall, ssh-key, snapshot, image, load-balancer)", async () => {
+  it("refuses foreign resources of EVERY resource kind (server, volume, network, firewall, ssh-key, snapshot, image, load-balancer, primary-ip, floating-ip, certificate, placement-group)", async () => {
     const cases: Array<{ kind: string; state: FakeProjectState; expectedName: string }> = [
       {
         kind: "server",
@@ -176,6 +193,26 @@ describe("hetznerConnector.probeControllerToken (ADR 0042 D5)", () => {
         kind: "load-balancer",
         state: { load_balancers: [{ id: 9, name: "prod-lb" }] },
         expectedName: "prod-lb",
+      },
+      {
+        kind: "primary-ip",
+        state: { primary_ips: [{ id: 10, name: "prod-primary-ip" }] },
+        expectedName: "prod-primary-ip",
+      },
+      {
+        kind: "floating-ip",
+        state: { floating_ips: [{ id: 11, name: "prod-floating-ip" }] },
+        expectedName: "prod-floating-ip",
+      },
+      {
+        kind: "certificate",
+        state: { certificates: [{ id: 12, name: "prod-tls-cert" }] },
+        expectedName: "prod-tls-cert",
+      },
+      {
+        kind: "placement-group",
+        state: { placement_groups: [{ id: 13, name: "prod-pg" }] },
+        expectedName: "prod-pg",
       },
     ];
 
