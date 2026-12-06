@@ -58,6 +58,43 @@
             }
           ]
         },
+        "publicPorts": {
+          "description": "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
+          "minItems": 1,
+          "maxItems": 32,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "Public port number on the server (1–65535)."
+              },
+              "protocol": {
+                "type": "string",
+                "enum": ["tcp", "udp"],
+                "description": "Transport protocol (\"tcp\" or \"udp\")."
+              },
+              "containerPort": {
+                "description": "Container port to forward to when different from the public port (defaults to port).",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              },
+              "purpose": {
+                "description": "Short plain-text description of what the port serves (for plans and reports).",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120,
+                "pattern": "^[^\\r\\n\\0]+$"
+              }
+            },
+            "required": ["port", "protocol"],
+            "additionalProperties": false
+          }
+        },
         "buildContext": {
           "description": "The folder the image is built from, relative to the repository.",
           "type": "string",

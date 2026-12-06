@@ -19,6 +19,9 @@ const RECREATE_PAUSE = "Requests wait meanwhile, so visitors see a short pause, 
 /** FR-1313: why an app on SQLite stops its old copy first. */
 export const SQLITE_RECREATE_NOTE = `Each deploy stops the old version before the new one starts, because the app keeps its data in SQLite, which two copies must never write at once. ${RECREATE_PAUSE}`;
 
+/** FR-6705: why an app with public host ports stops its old copy before starting the new one. */
+export const PUBLIC_PORTS_RECREATE_NOTE = `Each deploy stops the old version before the new one starts, because the app binds public host ports outside the web edge, which two copies cannot bind at once. ${RECREATE_PAUSE}`;
+
 /** Memory below which the server cannot run two copies of the app during a deploy. */
 const ROLLING_MIN_MEMORY_GB = 1;
 

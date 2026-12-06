@@ -18,7 +18,7 @@ import { workerName } from "../design/components";
 import { NO_WEB_RECREATE_NOTE } from "../design/plan";
 import { newPostgresOptions } from "../design/postgres-logins";
 import { migrationsInImage } from "../design/release";
-import { SQLITE_RECREATE_NOTE } from "../design/strategy";
+import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE } from "../design/strategy";
 import { declaredKinds, detectedKind } from "./facts";
 
 type Worker = DeployPlan["processes"]["workers"][number];
@@ -414,12 +414,15 @@ export function applyDeclared(
     port: prevPort,
     healthPath: prevHealthPath,
     healthCheck: prevHealthCheck,
+    publicPorts: prevPublicPorts,
     ...restApp
   } = merged.app;
   const noWeb = own.healthCheck !== undefined;
   const port = noWeb ? undefined : (own.port ?? prevPort);
   const healthPath = noWeb ? undefined : (own.healthPath ?? prevHealthPath);
   const healthCheck = own.port !== undefined ? undefined : (own.healthCheck ?? prevHealthCheck);
+  const publicPorts = own.publicPorts ?? prevPublicPorts;
+  const hasPublicPorts = publicPorts !== undefined && publicPorts.length > 0;
   const sqlite = merged.storage?.sqlite !== undefined && merged.deploy.strategy !== "recreate";
   const applied = checked(
     DeployPlanSchema,
@@ -431,6 +434,7 @@ export function applyDeclared(
           port,
           healthPath,
           healthCheck,
+          publicPorts,
           buildContext: own.buildContext,
           dockerfile: own.dockerfile,
           releaseCommand: own.releaseCommand,
@@ -443,9 +447,17 @@ export function applyDeclared(
       ...(noWeb ? { dns: { provider: "none", proxied: false } } : {}),
       ...(noWeb && merged.deploy.strategy !== "recreate"
         ? { deploy: { ...merged.deploy, strategy: "recreate", reason: NO_WEB_RECREATE_NOTE } }
-        : sqlite
-          ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
-          : {}),
+        : hasPublicPorts && merged.deploy.strategy !== "recreate"
+          ? {
+              deploy: {
+                ...merged.deploy,
+                strategy: "recreate",
+                reason: PUBLIC_PORTS_RECREATE_NOTE,
+              },
+            }
+          : sqlite
+            ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
+            : {}),
     },
     "",
     file,

@@ -58,6 +58,7 @@ import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "./placement";
+import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
 
 /** Services that conflict with a self-hosted Postgres container. */
 const POSTGRES_PROVIDERS = new Set(["postgres", "supabase"]);
@@ -2632,6 +2633,11 @@ const DeployPlanFieldsSchema = z.strictObject({
      * exclusive with `port` and `healthPath`.
      */
     healthCheck: HealthCheckSchema.optional(),
+    /**
+     * Extra public TCP/UDP ports exposed on the server outside the web edge (067), such as mail
+     * ports (25/465/587/993) or game server ports. Requires `deploy.strategy: "recreate"`.
+     */
+    publicPorts: PublicPortsSchema.optional(),
     buildContext: RepoPathSchema.default("."),
     dockerfile: RepoPathSchema.default("Dockerfile"),
     /**
@@ -3099,6 +3105,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   if (isHostingTarget(plan.target)) checkHostingTarget(plan, ctx);
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
+  checkPublicPorts(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {
     checkPreviews(environment, environment.previews, plan, ctx);
