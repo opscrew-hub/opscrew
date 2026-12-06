@@ -26,9 +26,11 @@ import {
   hostListKind,
   isHostingTarget,
   type PlanService,
+  publicServiceVariableNames,
   REDIS_PROTOCOL_KINDS,
   type SelfHostedServiceKind,
   serviceOf,
+  serviceVariableNames,
 } from "@opscrew/plan-schema";
 import { randomPassword } from "./ssh-keys";
 
@@ -266,6 +268,19 @@ export function publicSplitSetting(name: string): boolean {
   return (setting !== undefined && setting !== "password") || /^REDIS_(?:HOST|PORT)$/.test(name);
 }
 
+/**
+ * True when `name` is a non-secret split service setting: either a conventional split name
+ * ({@link publicSplitSetting}) or a non-secret field (`host`, `port`, `database`, `user`,
+ * `replicaHost`, `replicaPort`) mapped in `plan.services[].variables` (feature 071).
+ */
+export function isPublicServiceVariable(
+  name: string,
+  plan?: Pick<DeployPlan, "services">,
+): boolean {
+  if (publicSplitSetting(name)) return true;
+  return plan !== undefined && publicServiceVariableNames(plan).has(name);
+}
+
 /** Laravel's `DB_CONNECTION` for each SQL database. */
 const LARAVEL_CONNECTIONS: Readonly<Partial<Record<SelfHostedServiceKind, string>>> = {
   postgres: "pgsql",
@@ -325,9 +340,10 @@ export function serviceAppVariables(
   consumerServer?: string,
 ): Map<string, string> {
   const running = plan.services.filter((service) => service.enabled);
-  const own = new Set(running.flatMap((s) => (s.variable === undefined ? [] : [s.variable])));
+  const own = new Set(running.flatMap((s) => serviceVariableNames(s)));
   const values = new Map<string, string>();
   for (const service of running) {
+    const serviceOwn = new Set(serviceVariableNames(service));
     const variables = appVariables({
       plan,
       service,
@@ -337,7 +353,7 @@ export function serviceAppVariables(
     });
     for (const [name, value] of Object.entries(variables)) {
       if (values.has(name) || isClientExposedEnvName(name)) continue;
-      if (own.has(name) && service.variable !== name) continue;
+      if (own.has(name) && !serviceOwn.has(name)) continue;
       values.set(name, value);
     }
   }

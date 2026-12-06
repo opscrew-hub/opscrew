@@ -107,9 +107,55 @@ Each entry declares a backing service OpsCrew runs for the app (see [Components]
 | `enabled` | Set `false` to turn off a service detection found while keeping its entry. |
 | `memoryMb` | Memory limit in MB (optional; defaults to the catalog minimum). |
 | `server` | Extra server name when placing the service on a [server of its own](split-placement.md). |
+| `variables` | Map connection fields (`url`, `host`, `port`, `database`, `user`, `password`, `replicaUrl`, `replicaHost`, `replicaPort`) to app-specific environment variable names (see below). |
 
 Service `version`, `reason`, `licence`, `variable` and `replica` are filled by design from the
 catalog and are not declared here.
+
+#### Mapping service settings to app-specific variable names (`services[].variables`)
+
+By default, OpsCrew hands a database or cache to your app under its standard variable names
+(`DATABASE_URL`, `REDIS_URL`, and `DB_HOST` / `DB_PORT` / `DB_DATABASE` / `DB_USERNAME` /
+`DB_PASSWORD` when your app reads them). Packaged and self-hosted apps often expect their own
+prefixes instead — such as `WORDPRESS_DB_*`, `DB_POSTGRESDB_*` (n8n), or `KC_DB_*` (Keycloak).
+
+Declare `variables` on the service (in `opscrew/declared.yaml` or directly in `opscrew/plan.yaml`)
+to emit those exact names automatically:
+
+```yaml
+services:
+  - kind: mysql
+    name: db
+    variables:
+      host: WORDPRESS_DB_HOST
+      port: WORDPRESS_DB_PORT
+      database: WORDPRESS_DB_NAME
+      user: WORDPRESS_DB_USER
+      password: WORDPRESS_DB_PASSWORD
+  - kind: valkey
+    name: cache
+    options:
+      mode: cache
+    variables:
+      host: WP_REDIS_HOST
+      port: WP_REDIS_PORT
+      password: WP_REDIS_PASSWORD
+```
+
+Supported fields by service kind:
+
+- **PostgreSQL:** `url`, `host`, `port`, `database`, `user`, `password`, `replicaUrl`, `replicaHost`, `replicaPort` (replica fields are emitted when a read replica is configured).
+- **MySQL / MariaDB:** `url`, `host`, `port`, `database`, `user`, `password`.
+- **Valkey / Redis / Dragonfly:** `url`, `host`, `port`, `password`.
+- **All other catalog services** (MongoDB, RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage): `url`.
+
+When `variables` is set on a service, OpsCrew writes only the mapped variable names for that
+service (instead of adding the default `DATABASE_URL` or `REDIS_URL` alongside them), marks them
+as `derived` so provision never prompts for them, redacts `url`, `password` and `replicaUrl` as
+secrets while keeping non-secret fields (`host`, `port`, `database`, `user`) readable, and updates
+them cleanly across PostgreSQL's separate `app_owner` / `app_runtime` logins, PgBouncer, extra
+servers, Portainer, and `opscrew rotate`. Client-exposed prefixes (`NEXT_PUBLIC_`, `VITE_`, etc.),
+`OPSCREW_*` names, and duplicate names across services are refused.
 
 ### `storage`
 

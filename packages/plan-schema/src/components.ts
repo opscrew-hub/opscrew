@@ -12,6 +12,7 @@ import {
   StorageDirSchema,
   UrlPathSchema,
 } from "./enums";
+import { checkServiceEntryVariables, ServiceVariablesSchema } from "./service-variables";
 import { StorageVolumesSchema } from "./storage-volumes";
 
 /** Compose service names OpsCrew gives its own containers. */
@@ -179,6 +180,8 @@ function serviceEntry<K extends z.ZodType, O extends z.ZodType>(kind: K, options
     options,
     /** The app's own variable for the service's address, when detection found one; it gets the address too. */
     variable: EnvVarNameSchema.optional(),
+    /** App-specific environment variable names mapped from this service's connection settings (071). */
+    variables: ServiceVariablesSchema.optional(),
     /** One plain sentence on why the app gets it, for example "The app uses mysql2." */
     reason: z.string().min(1),
     /** The catalog's SPDX id or name, shown at design when it is not permissive. */
@@ -378,6 +381,7 @@ export const PlanServiceSchema = ServiceEntrySchema.superRefine((service, ctx) =
       message: `is refused on a ${service.kind} service: a standby copy is for PostgreSQL only (kind postgres); remove replica`,
     });
   }
+  checkServiceEntryVariables(service.kind, service.variables, ctx);
 }).transform((service) => ({
   ...service,
   name: service.name ?? defaultServiceName(service),

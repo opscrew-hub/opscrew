@@ -61,6 +61,7 @@ import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "./placement";
 import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
+import { checkServiceVariablesUnique } from "./service-variables";
 import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
 
 /** Services that conflict with a self-hosted Postgres container. */
@@ -3699,20 +3700,8 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     unique(worker.name, ["processes", "workers", i, "name"]);
   }
   for (const [i, service] of plan.services.entries()) unique(service.name, ["services", i, "name"]);
-  // One variable holds one address: two running services cannot both fill it.
-  const variables = new Map<string, string>();
-  for (const [i, service] of plan.services.entries()) {
-    if (!service.enabled || service.variable === undefined) continue;
-    const other = variables.get(service.variable);
-    if (other !== undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["services", i, "variable"],
-        message: `"${service.variable}" already gets the address of the service ${other}; give each service its own variable`,
-      });
-    }
-    variables.set(service.variable, service.name);
-  }
+  // One variable holds one value: two running services cannot both fill it (neither via `variable` nor `variables`).
+  checkServiceVariablesUnique(plan.services, ctx);
   if (serviceOf(plan, "postgres")) {
     plan.externalServices.forEach((service, i) => {
       if (POSTGRES_PROVIDERS.has(service)) {

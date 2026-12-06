@@ -42,7 +42,7 @@ import { readPendingRotation, unfinishedRotation } from "../rotate/values-pendin
 import {
   appEnvText,
   buildLinesText,
-  publicSplitSetting,
+  isPublicServiceVariable,
   type StorageLogin,
   serviceFilledNames,
   storageLoginValue,
@@ -720,7 +720,7 @@ export function appValueRows(plan: DeployPlan, record?: RecordedValues): AppValu
     rows.push(
       enrich({
         name,
-        secret: storage === undefined ? !publicSplitSetting(name) : storage === "key",
+        secret: storage === undefined ? !isPublicServiceVariable(name, plan) : storage === "key",
         source: "derived",
       }),
     );
