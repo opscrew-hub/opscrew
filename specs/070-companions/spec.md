@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-06
 
-**Status**: In Progress (Wave 1; tracked by GitHub issue #226; unblocks catalog blocker `G6`)
+**Status**: Complete (Waves 1–3; tracked by GitHub issue #226; unblocks catalog blocker `G6`)
 
 **Input**: GitHub issue #226, "[070] Multi-container companion services from pinned images (unblocks
 catalog G6)" and Engineering Lead audit (`issuecomment-7456840838`). Research and design facts:

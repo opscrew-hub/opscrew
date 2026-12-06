@@ -158,6 +158,10 @@ Key rules for `storage.volumes`:
   `volumes/<name>.tar.gz` alongside `files.tar` and `sqlite.tar`, `opscrew restore --drill` verifies
   every entry in an isolated copy, and `opscrew retarget` copies every volume into the new target.
 
+To run additional digest-pinned container images beside your app (sharing these volumes or exposing
+their own ports), declare `companions` in `opscrew/declared.yaml` — see
+[Companion services (multi-container apps)](companions.md).
+
 ## Precedence and how the phases use it
 
 Precedence is **declared, then detected, then default**, field by field:

@@ -5,6 +5,7 @@ import {
   APP_SERVER,
   canaryEnabled,
   cleanStorageDir,
+  companionsOf,
   type DeployPlan,
   deploySecretPrefix,
   githubEnvironmentFor,
@@ -128,6 +129,14 @@ export function processServices(plan: DeployPlan, server: string = APP_SERVER): 
       .map((worker) => worker.name),
     ...(server === APP_SERVER && hasCronJobs(plan) ? ["cron"] : []),
   ];
+}
+
+/**
+ * The Compose services of enabled companion containers (`plan.companions`, Feature 070).
+ * Companions always run on `APP_SERVER`.
+ */
+export function companionServices(plan: DeployPlan, server: string = APP_SERVER): string[] {
+  return server === APP_SERVER ? companionsOf(plan).map((companion) => companion.name) : [];
 }
 
 /**
