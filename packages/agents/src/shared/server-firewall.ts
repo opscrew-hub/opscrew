@@ -97,6 +97,9 @@ function recordToSecops(record: ServerFirewallNetworksRecord): ServerFirewallNet
     web: [...record.web],
     wireguard: record.wireguardPort === undefined ? "" : String(record.wireguardPort),
     ...(record.meshSshPort !== undefined ? { meshSsh: String(record.meshSshPort) } : {}),
+    ...(record.publicPorts !== undefined && record.publicPorts.length > 0
+      ? { publicPorts: [...record.publicPorts] }
+      : {}),
   };
 }
 
@@ -138,11 +141,24 @@ export function secopsToServerFirewallParams(networks: ServerFirewallNetworks) {
       );
     }
   }
+  const publicPorts = networks.publicPorts ?? [];
+  for (const spec of publicPorts) {
+    const match = /^([1-9]\d{0,4})\/(tcp|udp)$/.exec(spec);
+    const port = match ? Number(match[1]) : Number.NaN;
+    if (!match || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `The planned public port "${spec}" is not a valid <port>/<tcp|udp> rule.`,
+        { hint: "Check `app.publicPorts` in opscrew/plan.yaml, then try again." },
+      );
+    }
+  }
   return {
     ssh: [...networks.ssh],
     web: [...networks.web],
     ...(wireguardPort !== undefined ? { wireguardPort } : {}),
     ...(meshSshPort !== undefined ? { meshSshPort } : {}),
+    ...(publicPorts.length > 0 ? { publicPorts: [...publicPorts] } : {}),
   };
 }
 

@@ -1,0 +1,128 @@
+# Public ports outside the web edge
+
+By default, OpsCrew keeps every port closed on your server except SSH and the web edge (ports 80
+and 443 through Caddy, nginx, or OpenLiteSpeed). When an app needs to answer directly on other TCP
+or UDP ports — such as a mail server (SMTP, IMAP, POP3, ManageSieve), a game server, or a
+streaming/radio server — declare them in `app.publicPorts`.
+
+## Declaring public ports
+
+### In `opscrew/declared.yaml`
+
+Add `app.publicPorts` in [`opscrew/declared.yaml`](declared-app.md):
+
+```yaml
+schemaVersion: 1
+app:
+  port: 8080
+  healthPath: /healthz/live
+  publicPorts:
+    - port: 25
+      protocol: tcp
+      purpose: SMTP
+    - port: 465
+      protocol: tcp
+      purpose: SMTP submission (implicit TLS)
+    - port: 993
+      protocol: tcp
+      purpose: IMAP (implicit TLS)
+```
+
+For an app without a web process (such as a game server), combine `app.healthCheck` with
+`app.publicPorts`:
+
+```yaml
+schemaVersion: 1
+app:
+  healthCheck:
+    kind: process
+  publicPorts:
+    - port: 25565
+      protocol: tcp
+      purpose: Minecraft Java
+    - port: 19132
+      protocol: udp
+      containerPort: 19133
+      purpose: Minecraft Bedrock
+```
+
+Each entry accepts:
+
+- `port` (required): public host port (`1`–`65535`).
+- `protocol` (required): `"tcp"` or `"udp"`.
+- `containerPort` (optional): container port to forward to when different from `port` (defaults to `port`).
+- `purpose` (optional): short single-line plain-text label shown in plans, status, and verify output.
+
+Up to 32 entries may be declared per app.
+
+### In `opscrew/plan.yaml`
+
+`opscrew design` carries `app.publicPorts` into `opscrew/plan.yaml` and automatically selects
+`deploy.strategy: recreate`, because two copies of the app cannot bind the same host port at the
+same time during a rolling deploy.
+
+## What OpsCrew sets up
+
+1. **Docker Compose (`compose.yaml`):** adds `ports:` bindings (`<port>:<containerPort>/<protocol>`)
+   on the `app` service only (never on `release`, workers, or backing services).
+2. **Cloud server firewalls:** adds `public_ports` inbound rules (`0.0.0.0/0` and `::/0`) to the
+   app server's firewall across all supported cloud server providers (Hetzner, DigitalOcean,
+   Contabo, Vultr, IONOS, Linode, OVHcloud, Scaleway, Kamatera, and UpCloud).
+   - On providers without a cloud firewall (Kamatera, UpCloud), OpsCrew's `inet opscrew-firewall`
+     nftables table admits each declared port on both `chain input` and Docker-DNAT `chain forward`
+     while continuing to drop every other published port.
+   - Extra database or worker servers never receive `app.publicPorts`.
+   - During a move between servers (`opscrew retarget`), both the new app server and the previous
+     app server keep `public_ports` open until the old server is removed after cutover.
+3. **Your own server (`target.provider: own`):** `opscrew provision` opens each declared port in
+   `ufw` under the `opscrew-public-port` comment through a hash-approved host plan, removes stale
+   `opscrew-public-port` rules when you remove a port (on unshared servers), and cleans them up on
+   `opscrew destroy --undo-host` without touching your own rules.
+4. **Security checks (`opscrew secure` and plan policies):** permits the exact ports and protocols
+   declared in `app.publicPorts` on the app server while continuing to block any undeclared port,
+   wrong protocol, or public database/admin port.
+
+## Safety rules and limits
+
+OpsCrew refuses plans that declare:
+
+- **Reserved ports (schema-level):** `22/tcp` (SSH), `80/tcp`, `443/tcp`, and `443/udp` (web edge).
+- **Plan conflicts (schema-level):** the app server's WireGuard UDP port in `network.members`, or
+  `gitea.ssh.port` when self-hosted Gitea SSH is enabled.
+- **Server conflicts (host-facts check before firewall approval):** the SSH port the server
+  actually listens on, another OpsCrew app's public ports on a shared server, WireGuard UDP ports
+  of other OpsCrew networks (`wg-opscrew<k>`), installed monitoring/add-on ports (Beszel
+  `45876/tcp` and `8090/tcp`, Grafana Alloy `12345/tcp`, Portainer `9443/tcp`, tunnel `18080/tcp`),
+  or any other container or host listener already bound on that port/protocol.
+- **Duplicate bindings:** the same `port` + `protocol` listed twice.
+- **Rolling deploys:** `deploy.strategy: rolling` (must use `recreate`).
+- **Unsupported targets:** managed cloud platforms, serverless hosting (Cloudflare Workers/Pages,
+  GitHub Pages), shared hosting panels, Portainer targets, localhost, home hosting (`target.home`),
+  `target.access` other than `"public"`, `app.servers`, `scaling`, or `environment.previews`.
+
+## Web proxy warning (`dns.proxied: true`)
+
+Web proxies such as Cloudflare, Bunny, Fastly, and Gcore only forward HTTP/HTTPS on ports 80 and
+443. If your plan has both `dns.proxied: true` and `app.publicPorts`, `opscrew provision`,
+`opscrew status`, and `opscrew verify` warn you that clients for your extra ports must connect to
+the server's direct IP address or a DNS-only (`proxied: false`) hostname.
+
+Publishing a DNS-only hostname (for example `mail.example.com` or `play.example.com`) puts your
+server's origin IP address in public DNS, which the proxy otherwise hides. Ports 80 and 443 still
+remain restricted to your proxy's edge addresses (`httpAllowedFrom: "edge"`), so this is a known
+trade-off when serving both proxied web traffic and direct TCP/UDP ports on the same server.
+
+## Mail server checklist
+
+Whenever `app.publicPorts` includes a mail port (`25`, `110`, `143`, `465`, `587`, `993`, `995`, or
+`4190`), OpsCrew reminds you during `provision`, `status`, and `verify` to:
+
+1. **Set reverse DNS (PTR)** for your server's public IPv4 (and IPv6, if used) in your server
+   provider's control panel so it matches your mail server's hostname.
+2. **Confirm outbound TCP port 25 is open** on your server provider account (many cloud providers
+   block outbound port 25 on new accounts until you request an unlock).
+3. **Publish MX, SPF, DKIM, and DMARC** DNS records for your mail domain.
+
+During `opscrew verify`, TCP reachability is probed for each declared TCP port. Because many home
+and office ISPs block outbound TCP port 25, a port 25 timeout from your computer is reported as a
+warning rather than failing verification.

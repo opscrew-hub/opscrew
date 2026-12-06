@@ -12,7 +12,7 @@ import {
   serverFirewallTable,
   webOnlyFromCloudflare,
 } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
+import { APP_SERVER, type DeployPlan, isCloudProvider, publicPortsOf } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { HostCheck } from "@opscrew/secops";
 import { z } from "zod";
@@ -110,6 +110,10 @@ export function serverFirewallCheck(
   const sshSources = plan.security.sshAllowedCidrs.map(listed);
   const wireguardPort = plan.network?.members.find((member) => member.name === server)?.port;
   const meshSshPort = plan.network?.mesh !== undefined ? 22 : undefined;
+  const publicPorts =
+    server === APP_SERVER
+      ? publicPortsOf(plan).map(({ port, protocol }) => ({ port, protocol }))
+      : [];
   const tfvars = `${plan.infra.dir}/terraform.tfvars.json`;
   const remediation = `${provider.name} has no cloud firewall, so this is the server's only one. If the plan's networks changed (the web ports' are \`http_allowed_cidrs\` in ${tfvars}), run \`opscrew provision\` to update ${FIREWALL_RULES} and reload ${FIREWALL_UNIT} in place with a hash-approved host plan. If the rules on the server changed outside OpsCrew, as root on the server (from ${provider.texts.runbook.console}), \`systemctl restart ${FIREWALL_UNIT}\` loads them again as written in ${FIREWALL_RULES}. Then run \`opscrew secure\` again.`;
   const base = {
@@ -153,6 +157,7 @@ export function serverFirewallCheck(
         webSources: plannedWeb,
         wireguardPort,
         meshSshPort,
+        ...(publicPorts.length > 0 ? { publicPorts } : {}),
       });
       if (live.join("\n") === expected.join("\n")) {
         const from = open ? "everyone" : cloudflare ? "Cloudflare only" : "the plan's networks";
@@ -163,6 +168,11 @@ export function serverFirewallCheck(
           ...(meshSshPort === undefined
             ? []
             : [`SSH (port ${meshSshPort}) and forwarded traffic on tailscale0`]),
+          ...(publicPorts.length === 0
+            ? []
+            : [
+                `declared public ${publicPorts.length === 1 ? "port" : "ports"} ${publicPorts.map((p) => `${p.port}/${p.protocol}`).join(", ")}`,
+              ]),
         ];
         return check(
           "pass",
