@@ -69,13 +69,15 @@ Full report: opscrew/SECURITY_SCAN.md
 - a [self-hosted runner](runners.md#status-and-updates) that is offline or more than 21 days behind
   [GitHub](https://github.com/)'s runner release, and, as high, a public repository with a self-hosted runner whose outside
   contributors' workflow runs need no approval.
-- **Email authentication DNS (SPF and DMARC, read-only).** When your recorded app values configure
-  a transactional sender address on the app's own domain (such as `MAIL_FROM_ADDRESS` or
-  `EMAIL_FROM`), `secure` queries public DNS TXT records for an SPF record (`v=spf1`) and a DMARC
-  record (`_dmarc.<domain>`). It warns if either is missing, duplicated, or overly permissive
-  (`+all`), and advises tightening monitoring-only DMARC (`p=none`) to `p=quarantine` or
-  `p=reject` once live delivery is verified. Skipped in `--offline` mode; email local-parts and
-  `rua=` addresses are never written to reports.
+- **Email authentication DNS (SPF and DMARC, read-only).** When your local recorded app values
+  (`app_values.json` on the machine that provisioned the app) configure a transactional sender
+  address on the app's own domain (such as `MAIL_FROM_ADDRESS` or `EMAIL_FROM`), `secure` queries
+  public DNS TXT records for an SPF record (`v=spf1`) and a DMARC record (`_dmarc.<domain>`). It
+  warns if either is missing, duplicated, overly permissive (`+all`), or neutral (`?all`), and
+  advises tightening monitoring-only DMARC (`p=none`) to `p=quarantine` or `p=reject` once live
+  delivery is verified. Because the sender is read from your local `app_values.json`, this check
+  runs locally rather than in CI or the scheduled check, is skipped in `--offline` mode, and never
+  writes email local-parts or `rua=` addresses to reports.
 
 For a stack [on your computer](localhost.md#what-secure-checks-here), `secure` checks only what
 applies there.

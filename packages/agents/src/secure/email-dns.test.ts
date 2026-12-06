@@ -74,6 +74,23 @@ describe("senderDomainOf", () => {
       senderDomainOf(noDns, { app: { MAIL_FROM_ADDRESS: "no-reply@example.com" }, build: {} }),
     ).toBeUndefined();
   });
+
+  it("derives the organizational zone from the last two labels when dns.zone is absent", () => {
+    const base = testPlan({ domain: "shop.example.com" });
+    const withoutZone = { ...base, dns: { ...base.dns, zone: undefined } };
+    expect(
+      senderDomainOf(withoutZone, {
+        app: { MAIL_FROM_ADDRESS: "no-reply@example.com" },
+        build: {},
+      }),
+    ).toEqual({ domain: "example.com", zone: "example.com", variable: "MAIL_FROM_ADDRESS" });
+    expect(
+      senderDomainOf(withoutZone, {
+        app: { MAIL_FROM_ADDRESS: "no-reply@shop.example.com" },
+        build: {},
+      }),
+    ).toEqual({ domain: "shop.example.com", zone: "example.com", variable: "MAIL_FROM_ADDRESS" });
+  });
 });
 
 describe("parseSpfRecords", () => {
@@ -98,26 +115,46 @@ describe("parseSpfRecords", () => {
     });
   });
 
-  it("flags +all and bare all as overly permissive", () => {
+  it("flags +all and bare all as overly permissive, and ?all as neutral", () => {
     expect(parseSpfRecords(["v=spf1 +all"])).toEqual({ status: "permissive" });
     expect(parseSpfRecords(["v=spf1 include:_spf.example.com all"])).toEqual({
       status: "permissive",
+    });
+    expect(parseSpfRecords(["v=spf1 include:_spf.example.com ?all"])).toEqual({
+      status: "neutral",
     });
   });
 });
 
 describe("parseDmarcRecords", () => {
-  it("recognises enforcing quarantine and reject policies", () => {
+  it("recognises enforcing quarantine and reject policies, including RFC 7489 §6.6.4 pct fallback", () => {
     expect(parseDmarcRecords(["v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com"])).toEqual({
       status: "enforced",
       policy: "quarantine",
       effectivePolicy: "quarantine",
+      pct: 100,
       hasRua: true,
     });
     expect(parseDmarcRecords(["v=DMARC1; p=reject; pct=100"])).toEqual({
       status: "enforced",
       policy: "reject",
       effectivePolicy: "reject",
+      pct: 100,
+      hasRua: false,
+    });
+    // RFC 7489 §6.6.4: reject with pct < 100 falls back to quarantine for the excluded mail.
+    expect(parseDmarcRecords(["v=DMARC1; p=reject; pct=0"])).toEqual({
+      status: "enforced",
+      policy: "reject",
+      effectivePolicy: "quarantine",
+      pct: 0,
+      hasRua: false,
+    });
+    expect(parseDmarcRecords(["v=DMARC1; p=reject; pct=50"])).toEqual({
+      status: "enforced",
+      policy: "reject",
+      effectivePolicy: "quarantine",
+      pct: 50,
       hasRua: false,
     });
   });
@@ -127,12 +164,14 @@ describe("parseDmarcRecords", () => {
       status: "monitoring-only",
       policy: "none",
       effectivePolicy: "none",
+      pct: 100,
       hasRua: false,
     });
     expect(parseDmarcRecords(["v=DMARC1; p=quarantine; pct=0; rua=mailto:r@example.com"])).toEqual({
       status: "monitoring-only",
       policy: "quarantine",
       effectivePolicy: "none",
+      pct: 0,
       hasRua: true,
     });
   });
@@ -146,6 +185,7 @@ describe("parseDmarcRecords", () => {
       status: "monitoring-only",
       policy: "none",
       effectivePolicy: "none",
+      pct: 100,
       hasRua: true,
     });
     expect(
@@ -154,6 +194,7 @@ describe("parseDmarcRecords", () => {
       status: "enforced",
       policy: "quarantine",
       effectivePolicy: "quarantine",
+      pct: 100,
       hasRua: false,
     });
   });
@@ -240,6 +281,21 @@ describe("inspectEmailDns and emailDnsChecks", () => {
       status: "warn",
       severity: "medium",
     });
+
+    const neutralAndPartial = await emailDnsChecks(deps, plan, {
+      resolveTxt: fakeTxt({
+        "example.com": [["v=spf1 include:_spf.resend.com ?all"]],
+        "_dmarc.example.com": [["v=DMARC1; p=reject; pct=50"]],
+      }),
+    });
+    expect(neutralAndPartial.find((c) => c.id === "email-spf")).toMatchObject({
+      status: "warn",
+      severity: "low",
+    });
+    const partialDmarc = neutralAndPartial.find((c) => c.id === "email-dmarc");
+    expect(partialDmarc?.status).toBe("pass");
+    expect(partialDmarc?.message).toContain("p=quarantine");
+    expect(partialDmarc?.message).toContain("pct=50");
   });
 
   it("skips cleanly on offline mode or transient DNS lookup errors without leaking local-part", async () => {

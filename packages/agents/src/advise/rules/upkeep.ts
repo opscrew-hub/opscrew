@@ -328,6 +328,24 @@ function emailDnsProposals(readings: Readings): Proposal[] {
         text: `Update the SPF TXT record on ${host} in ${where} to end with \`~all\` or \`-all\``,
       },
     });
+  } else if (spf.status === "neutral") {
+    const host = spf.checkedHost ?? domain;
+    proposals.push({
+      id: "security.env.email-spf",
+      category: "security",
+      urgency: "when-convenient",
+      title: `Tighten the neutral SPF record (\`?all\`) on ${host}`,
+      reasons: [
+        {
+          text: `The SPF record on ${host} uses \`?all\` (neutral), giving receivers no instruction for unauthorised senders claiming to be @${domain}`,
+          basis,
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: `Update the SPF TXT record on ${host} in ${where} to end with \`~all\` or \`-all\``,
+      },
+    });
   }
 
   const quarantineTxt = `v=DMARC1; p=quarantine; rua=mailto:dmarc@${zone}`;

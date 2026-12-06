@@ -49,14 +49,27 @@ export type SpfAssessment =
   | { status: "ok"; qualifier?: string }
   | { status: "missing" }
   | { status: "multiple"; count: number }
-  | { status: "permissive" };
+  | { status: "permissive" }
+  | { status: "neutral" };
 
 export type DmarcPolicy = "none" | "quarantine" | "reject";
 
 /** Parsed DMARC evaluation for one `_dmarc.<name>` lookup. */
 export type DmarcAssessment =
-  | { status: "enforced"; policy: DmarcPolicy; effectivePolicy: DmarcPolicy; hasRua: boolean }
-  | { status: "monitoring-only"; policy: DmarcPolicy; effectivePolicy: "none"; hasRua: boolean }
+  | {
+      status: "enforced";
+      policy: DmarcPolicy;
+      effectivePolicy: DmarcPolicy;
+      pct: number;
+      hasRua: boolean;
+    }
+  | {
+      status: "monitoring-only";
+      policy: DmarcPolicy;
+      effectivePolicy: "none";
+      pct: number;
+      hasRua: boolean;
+    }
   | { status: "missing" }
   | { status: "multiple"; count: number }
   | { status: "invalid" };
@@ -108,6 +121,15 @@ function isInZone(host: string, zone: string): boolean {
   return host === zone || host.endsWith(`.${zone}`);
 }
 
+function organizationalZone(plan: Pick<DeployPlan, "dns">): string | undefined {
+  const explicitZone = normalizeHost(plan.dns.zone);
+  if (explicitZone !== undefined) return explicitZone;
+  const domain = normalizeHost(plan.dns.domain);
+  if (domain === undefined) return undefined;
+  const labels = domain.split(".");
+  return labels.length > 2 ? labels.slice(-2).join(".") : domain;
+}
+
 /**
  * Extracts the sending email domain from `recorded` when it belongs to `plan`'s DNS zone/domain.
  * Returns `undefined` when no email sender is configured, when the plan has no DNS zone/domain,
@@ -118,7 +140,7 @@ export function senderDomainOf(
   recorded: RecordedValues | undefined,
 ): SenderDomain | undefined {
   if (recorded === undefined) return undefined;
-  const zone = normalizeHost(plan.dns.zone ?? plan.dns.domain);
+  const zone = organizationalZone(plan);
   if (zone === undefined) return undefined;
   for (const variable of SENDER_ENV_NAMES) {
     const raw = recorded.app[variable];
@@ -143,7 +165,10 @@ export function parseSpfRecords(txtRecords: readonly string[]): SpfAssessment {
     if (lower === "all" || lower === "+all") {
       return { status: "permissive" };
     }
-    if (lower === "-all" || lower === "~all" || lower === "?all") {
+    if (lower === "?all") {
+      return { status: "neutral" };
+    }
+    if (lower === "-all" || lower === "~all") {
       qualifier = lower;
     } else if (lower.startsWith("redirect=")) {
       qualifier = "redirect";
@@ -189,14 +214,20 @@ export function parseDmarcRecords(
   const pct = pctRaw !== undefined && /^\d+$/.test(pctRaw) ? Math.min(100, Number(pctRaw)) : 100;
   const hasRua = Boolean(tags.get("rua")?.trim());
 
-  // RFC 7489 §6.6.4: p=quarantine with pct=0 applies quarantine to 0% of messages (effectively none).
+  // RFC 7489 §6.6.4:
+  // - p=quarantine with pct=0 applies quarantine to 0% of messages (effectively none).
+  // - p=reject with pct<100 falls back to quarantine for the messages excluded by pct.
   const effectivePolicy: DmarcPolicy =
-    policy === "none" || (policy === "quarantine" && pct === 0) ? "none" : policy;
+    policy === "none" || (policy === "quarantine" && pct === 0)
+      ? "none"
+      : policy === "reject" && pct < 100
+        ? "quarantine"
+        : policy;
 
   if (effectivePolicy === "none") {
-    return { status: "monitoring-only", policy, effectivePolicy: "none", hasRua };
+    return { status: "monitoring-only", policy, effectivePolicy: "none", pct, hasRua };
   }
-  return { status: "enforced", policy, effectivePolicy, hasRua };
+  return { status: "enforced", policy, effectivePolicy, pct, hasRua };
 }
 
 async function queryTxt(resolver: TxtResolver, hostname: string): Promise<string[]> {
@@ -221,10 +252,9 @@ async function queryTxt(resolver: TxtResolver, hostname: string): Promise<string
 export async function inspectEmailDns(
   deps: Pick<PhaseDeps, "paths">,
   plan: Pick<DeployPlan, "dns">,
-  options: { resolveTxt?: TxtResolver } = {},
+  options: { resolveTxt?: TxtResolver; sender?: SenderDomain } = {},
 ): Promise<EmailDnsReading | undefined> {
-  const recorded = await readAppValues(deps);
-  const sender = senderDomainOf(plan, recorded);
+  const sender = options.sender ?? senderDomainOf(plan, await readAppValues(deps));
   if (sender === undefined) return undefined;
 
   const resolver = options.resolveTxt ?? nodeResolveTxt;
@@ -311,7 +341,7 @@ export async function emailDnsChecks(
   deps.reporter.step(`Checking SPF and DMARC DNS records for ${sender.domain} (read-only)`);
   let reading: EmailDnsReading | undefined;
   try {
-    reading = await inspectEmailDns(deps, plan, options);
+    reading = await inspectEmailDns(deps, plan, { ...options, sender });
   } catch (error) {
     return [
       checkResult(
@@ -383,6 +413,18 @@ function spfCheckResult(plan: Pick<DeployPlan, "dns">, reading: EmailDnsReading)
           remediation: `Update the SPF TXT record in ${where} to end with \`~all\` (softfail) or \`-all\` (hardfail).`,
         },
       );
+    case "neutral":
+      return checkResult(
+        id,
+        title,
+        "low",
+        "warn",
+        `The SPF record on ${spf.checkedHost ?? domain} ends with \`?all\` (neutral), which gives receiving mail servers no pass or fail instruction for unauthorised senders.`,
+        {
+          target: spf.checkedHost ?? domain,
+          remediation: `Update the SPF TXT record in ${where} to end with \`~all\` (softfail) or \`-all\` (hardfail).`,
+        },
+      );
   }
 }
 
@@ -397,12 +439,16 @@ function dmarcCheckResult(plan: Pick<DeployPlan, "dns">, reading: EmailDnsReadin
   switch (dmarc.status) {
     case "enforced": {
       const inherited = dmarc.inheritedFromZone ? ` (inherited from ${dmarc.recordName})` : "";
+      const partial =
+        dmarc.pct < 100
+          ? ` (partial rollout: \`p=${dmarc.policy}; pct=${dmarc.pct}\`, remaining mail receives \`${dmarc.policy === "reject" ? "quarantine" : "none"}\`)`
+          : "";
       return checkResult(
         id,
         title,
         "low",
         "pass",
-        `${dmarc.recordName} enforces \`p=${dmarc.effectivePolicy}\`${inherited}.`,
+        `${dmarc.recordName} enforces \`p=${dmarc.effectivePolicy}\`${partial}${inherited}.`,
         { target: dmarc.recordName },
       );
     }
