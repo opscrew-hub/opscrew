@@ -49,7 +49,7 @@ function withServices(
                 name: s.name,
                 address: `10.200.0.${i + 2}`,
                 port: 51820,
-                publicKey: `${"B".repeat(43)}=`,
+                publicKey: `${"B".repeat(42)}A=`,
               })),
             ],
           },
@@ -183,8 +183,9 @@ describe("071: service connection variables across agents", () => {
     expect(filled.has("WORDPRESS_DB_PASSWORD")).toBe(true);
     expect(filled.has("WP_REDIS_HOST")).toBe(true);
     expect(filled.has("WP_REDIS_PASSWORD")).toBe(true);
-    expect(filled.has("DATABASE_URL")).toBe(false);
-    expect(filled.has("REDIS_URL")).toBe(false);
+    // Conventional names remain filled alongside the app-specific mapped variables (FR-7104).
+    expect(filled.has("DATABASE_URL")).toBe(true);
+    expect(filled.has("REDIS_URL")).toBe(true);
 
     const assembled = await assembleAppEnv({
       plan,

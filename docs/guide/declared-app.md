@@ -149,13 +149,14 @@ Supported fields by service kind:
 - **Valkey / Redis / Dragonfly:** `url`, `host`, `port`, `password`.
 - **All other catalog services** (MongoDB, RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage): `url`.
 
-When `variables` is set on a service, OpsCrew writes only the mapped variable names for that
-service (instead of adding the default `DATABASE_URL` or `REDIS_URL` alongside them), marks them
-as `derived` so provision never prompts for them, redacts `url`, `password` and `replicaUrl` as
-secrets while keeping non-secret fields (`host`, `port`, `database`, `user`) readable, and updates
-them cleanly across PostgreSQL's separate `app_owner` / `app_runtime` logins, PgBouncer, extra
-servers, Portainer, and `opscrew rotate`. Client-exposed prefixes (`NEXT_PUBLIC_`, `VITE_`, etc.),
-`OPSCREW_*` names, and duplicate names across services are refused.
+When `variables` is set on a service, OpsCrew writes all mapped variable names alongside the
+service's conventional names (with `variables` taking ownership of its declared names so earlier
+services never shadow them), marks them as `derived` so provision never prompts for them, redacts
+`url`, `password` and `replicaUrl` as secrets while keeping non-secret fields (`host`, `port`,
+`database`, `user`) readable, and updates them cleanly across PostgreSQL's separate `app_owner` /
+`app_runtime` logins, PgBouncer, extra servers, Portainer, and `opscrew rotate`. Client-exposed
+prefixes (`NEXT_PUBLIC_`, `VITE_`, etc.), `OPSCREW_*` names, and duplicate names across services
+are refused.
 
 ### `storage`
 
