@@ -774,18 +774,41 @@ export function parseMonitoring(text: string): {
     destinations: AlloyDestination[];
     files: Record<string, string>;
     postgresHost?: string;
+    shared?: boolean;
+    sharedVersion?: number;
+    apps?: Record<
+      string,
+      {
+        destinations: AlloyDestination[];
+        files: Record<string, string>;
+        postgresHost?: string;
+      }
+    >;
   };
 } {
   const files: Record<string, string> = {};
   const alloyFiles: Record<string, string> = {};
+  const sharedApps: Record<
+    string,
+    { destinations: AlloyDestination[]; files: Record<string, string>; postgresHost?: string }
+  > = {};
   let stack = false;
   let credential = false;
   let destinations: AlloyDestination[] | undefined;
   let postgresHost: string | undefined;
+  let sharedVersion: number | undefined;
   const hash = /^[0-9a-f]{64}$/;
+  const ensureApp = (app: string) => {
+    let entry = sharedApps[app];
+    if (entry === undefined) {
+      entry = { destinations: [], files: {} };
+      sharedApps[app] = entry;
+    }
+    return entry;
+  };
   for (const line of linesOf(text)) {
     const [kind, ...rest] = line.split(/\s+/);
-    const [path = "", sum = ""] = rest;
+    const [path = "", sum = "", extra = ""] = rest;
     if (kind === "stack") stack = true;
     if (kind === "credential") credential = true;
     if (kind === "file" && StackPathSchema.safeParse(path).success && hash.test(sum)) {
@@ -794,22 +817,52 @@ export function parseMonitoring(text: string): {
     if (kind === "alloy") {
       destinations = ALLOY_DESTINATIONS.filter((destination) => rest.includes(destination));
     }
+    if (kind === "alloyshared" && /^\d+$/.test(path)) {
+      const parsed = Number.parseInt(path, 10);
+      if (parsed > 0) sharedVersion = parsed;
+    }
     if (kind === "alloyfile" && AddonFileNameSchema.safeParse(path).success && hash.test(sum)) {
       alloyFiles[path] = sum;
     }
     if (kind === "alloypg" && ServiceNameSchema.safeParse(path).success) postgresHost = path;
+    if (kind === "alloyapp" && AppNameSchema.safeParse(path).success) {
+      const dests = ALLOY_DESTINATIONS.filter((d) => rest.slice(1).includes(d));
+      ensureApp(path).destinations = dests;
+    }
+    if (
+      kind === "alloyappfile" &&
+      AppNameSchema.safeParse(path).success &&
+      AddonFileNameSchema.safeParse(sum).success &&
+      hash.test(extra)
+    ) {
+      ensureApp(path).files[sum] = extra;
+    }
+    if (
+      kind === "alloyapppg" &&
+      AppNameSchema.safeParse(path).success &&
+      ServiceNameSchema.safeParse(sum).success
+    ) {
+      ensureApp(path).postgresHost = sum;
+    }
   }
+  const hasShared = sharedVersion !== undefined;
+  const unionDestinations = hasShared
+    ? ALLOY_DESTINATIONS.filter((d) =>
+        Object.values(sharedApps).some((entry) => entry.destinations.includes(d)),
+      )
+    : destinations;
   return {
     stack,
     files,
     credential,
-    ...(destinations === undefined
+    ...(unionDestinations === undefined
       ? {}
       : {
           alloy: {
-            destinations,
+            destinations: unionDestinations,
             files: alloyFiles,
             ...(postgresHost === undefined ? {} : { postgresHost }),
+            ...(hasShared ? { shared: true, sharedVersion, apps: sharedApps } : {}),
           },
         }),
   };

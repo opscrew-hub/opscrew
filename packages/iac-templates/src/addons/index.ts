@@ -10,6 +10,17 @@ export {
   renderAlloyCompose,
   renderAlloyConfig,
 } from "./alloy";
+export {
+  ALLOY_SERVER_CONFIG_FILE,
+  ALLOY_SHARED_VERSION,
+  type AlloyAppNeeds,
+  alloyAppConfigFile,
+  alloyAppKey,
+  alloyAppNeeds,
+  renderAppAlloyConfig,
+  renderSharedAlloyCompose,
+  renderSharedAlloyServerConfig,
+} from "./alloy-shared";
 export { BESZEL_TOKEN_PLACEHOLDER } from "./beszel";
 export { renderProxyCaddyfile } from "./proxy";
 

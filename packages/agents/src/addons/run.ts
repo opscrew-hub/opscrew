@@ -41,7 +41,7 @@ import { CLOUD_TUNNEL_DIR } from "../portainer/settings";
 import { refusedBeforeChange, requireNoNetworkBesidePreviews } from "../previews/host";
 import { setupCloudflare } from "../provision/credentials";
 import { requireNoMoveInProgress } from "../provision/guard";
-import { monitoringAlloy } from "../provision/monitoring";
+import { grafanaCloudSharedAlloy, monitoringAlloy } from "../provision/monitoring";
 import {
   applyOwnHostPlan,
   dashboardsOnNetwork,
@@ -618,12 +618,21 @@ function addonPlan(
   connector?: AddonConnector,
 ): HostPlan {
   if (change.kind === "grafana-cloud" && monitoringOf(plan) !== undefined) {
-    const enable = monitoringAlloy(plan, APP_SERVER);
+    const enable = monitoringAlloy(plan, APP_SERVER, ownRun !== undefined);
     return planAddon("alloy", {
       app: plan.app.name,
       runAs: ownRun ? "root" : "login",
       ...(ownRun ? { facts: ownRun.facts } : {}),
       enable,
+      secretsChanged: change.input?.tokenVariable !== undefined,
+    });
+  }
+  if (change.kind === "grafana-cloud" && change.enabling && ownRun !== undefined) {
+    return planAddon("alloy", {
+      app: plan.app.name,
+      runAs: "root",
+      facts: ownRun.facts,
+      enable: grafanaCloudSharedAlloy(plan),
       secretsChanged: change.input?.tokenVariable !== undefined,
     });
   }
@@ -653,10 +662,15 @@ function addonPlan(
  */
 async function requireMonitoringAlloy(
   deps: PhaseDeps,
+  plan: DeployPlan | undefined,
   ownRun: OwnServerRun | undefined,
   shell: RemoteExec | undefined,
 ): Promise<void> {
-  let destinations: readonly string[] = ownRun?.facts.alloy?.destinations ?? [];
+  let destinations: readonly string[] = ownRun?.facts.alloy?.shared
+    ? plan === undefined
+      ? []
+      : (ownRun.facts.alloy.apps?.[plan.app.name]?.destinations ?? [])
+    : (ownRun?.facts.alloy?.destinations ?? []);
   if (shell !== undefined) {
     const file = `${addonDir("alloy", "login")}/${ALLOY_DESTINATIONS_FILE}`;
     const result = await shell.run(`cat ${file} 2>/dev/null || true`, { timeoutMs: 60_000 });
@@ -728,7 +742,7 @@ async function runAddonChange(
       // One of each per server: another app's add-on is refused here, before anything changes.
       if (ownRun) addonPlan(addon, after, ownRun);
       if (kind === "grafana-cloud" && monitoringOf(after) !== undefined) {
-        await requireMonitoringAlloy(deps, ownRun, remote);
+        await requireMonitoringAlloy(deps, plan, ownRun, remote);
         // The Alloy on Postgres's server reads it with the monitoring login, whose password only
         // provision sets on the server: one made here would never reach the login.
         if (

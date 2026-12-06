@@ -11,7 +11,8 @@ import {
   upperFirst,
 } from "@opscrew/core";
 import { z } from "zod";
-import { addonTaken, keyFingerprint, ownerGone } from "./addons";
+import { addonTaken, alloyLegacyBlocked, keyFingerprint, ownerGone } from "./addons";
+import { renderAlloyNeedsEnv, type SharedAlloyMeta, SharedAlloyMetaSchema } from "./alloy-shared";
 import { autoscaleStep, autoscaleTeardownStep, autoscaleUndoStep } from "./autoscale";
 import {
   ADDON_KINDS,
@@ -19,6 +20,8 @@ import {
   ADDON_PROJECTS,
   type AddonKind,
   ALLOY_DESTINATIONS,
+  ALLOY_NEEDS_FILE,
+  ALLOY_SERVER_CONFIG,
   type AlloyDestination,
   APPS_DIR,
   addonDir,
@@ -76,6 +79,7 @@ import { crashLoopStep, crashLoopTeardownStep, crashLoopUndoStep } from "./crash
 import { dnsUpdaterStep, dnsUpdaterTeardownStep, dnsUpdaterUndoStep } from "./dns-updater";
 import {
   type AppRecord,
+  alloyOwners,
   assumedApps,
   type HostFacts,
   HostFactsSchema,
@@ -2890,6 +2894,28 @@ export function planTeardown(
   // history and the monitoring stack's volumes only with the app's data.
   for (const kind of ADDON_KINDS) {
     const fact = f.addons[kind];
+    if (kind === "alloy") {
+      const owners = alloyOwners(f.record?.addons);
+      const sharedApps = Object.keys(f.alloy?.apps ?? {});
+      const present =
+        fact.installed ||
+        f.containers.some((container) => container.project === ADDON_PROJECTS.alloy) ||
+        fact.dataVolume ||
+        fact.secretFile;
+      if (f.alloy?.shared === true) {
+        const hasApp = owners.includes(app) || sharedApps.includes(app);
+        const others = [...new Set([...owners, ...sharedApps])].filter((o) => o !== app);
+        if (present && (hasApp || (owners.length === 0 && sharedApps.length === 0 && last))) {
+          steps.push(sharedAlloyRemoval(app, "root", others.length > 0));
+        }
+      } else {
+        const owner = owners[0];
+        if (present && (owner === app || (owner === undefined && last))) {
+          steps.push(addonRemoval("alloy", app, "root", false));
+        }
+      }
+      continue;
+    }
     const owner = f.record?.addons?.[kind];
     const keepData = kind === "beszel" && !deleteData;
     const present =
@@ -4255,6 +4281,25 @@ function addonRemoval(
   );
 }
 
+/**
+ * Removes an app's part of a shared multi-app Alloy (`keepShared: true`, keeping Alloy running
+ * for the remaining apps) or tears down the whole shared Alloy when this is the last app.
+ */
+function sharedAlloyRemoval(app: string, runAs: RunAs, keepShared: boolean): HostStep {
+  const dir = addonDir("alloy", runAs);
+  return step(
+    "alloy",
+    keepShared
+      ? `Remove the Grafana Alloy configuration, credentials and masking file of "${app}" (other monitored apps keep running)`
+      : `Remove shared Grafana Alloy, its buffered data and the masking file of "${app}"`,
+    "change",
+    { remove: true, runAs, keepData: false, shared: true, keepShared },
+    keepShared
+      ? `Removes conf.d/app-${app}.alloy, apps/${app}/ and /srv/apps/${app}/mask.re, validates the remaining configuration, and keeps ${ADDON_PROJECTS.alloy} running for the other apps.`
+      : `No other app uses Grafana Alloy on this server, so its Compose project ${ADDON_PROJECTS.alloy} and ${dir} go with all files and credentials.`,
+  );
+}
+
 /** A step that removes a repository's check key from the deploy user's authorized_keys. */
 function checkKeyRemoval(runAs: RunAs, repository: string): HostStep {
   return step(
@@ -4292,6 +4337,8 @@ const AddonEnableSchemas = {
       .optional(),
     /** On Postgres's server, with monitoring: the Postgres service's name on the app's network. */
     postgresHost: ServiceNameSchema.optional(),
+    /** Multi-app shared folder layout metadata on user-owned servers (feature 072). */
+    shared: SharedAlloyMetaSchema.optional(),
   }),
   monitoring: z.strictObject({ files: AddonFilesSchema }),
   previews: z.strictObject({
@@ -4447,10 +4494,34 @@ export function planAddon<K extends AddonPlanKind>(
       );
     }
     const record = facts.record;
-    const owner = record?.addons?.[kind as AddonKind];
-    if (owner !== undefined && owner !== app) {
-      const gone = ownerGone(kind as AddonKind, owner, record?.apps ?? []);
-      if (!gone || disable === undefined) throw addonTaken(kind as AddonKind, owner, gone);
+    if (kind === "alloy") {
+      const owners = alloyOwners(record?.addons);
+      const others = owners.filter((o) => o !== app);
+      const isSharedEnable =
+        enable !== undefined &&
+        typeof enable === "object" &&
+        enable !== null &&
+        "shared" in enable &&
+        (enable as { shared?: unknown }).shared !== undefined;
+      if (isSharedEnable) {
+        if (others.length > 0 && facts.alloy?.shared !== true) {
+          const active = others.find((o) => !ownerGone("alloy", o, record?.apps ?? []));
+          if (active !== undefined) throw alloyLegacyBlocked(active);
+          throw addonTaken("alloy", others[0] as string, true);
+        }
+      } else if (disable !== undefined && facts.alloy?.shared === true) {
+        // Shared Alloy allows any participating app to remove its own part (or clean up gone owners).
+      } else if (others.length > 0) {
+        const owner = others[0] as string;
+        const gone = others.every((o) => ownerGone("alloy", o, record?.apps ?? []));
+        if (!gone || disable === undefined) throw addonTaken("alloy", owner, gone);
+      }
+    } else {
+      const owner = record?.addons?.[kind as Exclude<AddonKind, "alloy">];
+      if (owner !== undefined && owner !== app) {
+        const gone = ownerGone(kind as AddonKind, owner, record?.apps ?? []);
+        if (!gone || disable === undefined) throw addonTaken(kind as AddonKind, owner, gone);
+      }
     }
   }
   const keepData = disable?.keepData === true;
@@ -4473,12 +4544,19 @@ export function planAddon<K extends AddonPlanKind>(
   }
   let item: HostStep;
   if (disable !== undefined) {
-    item =
-      kind === "check-key"
-        ? checkKeyRemoval(runAs, repository)
-        : kind === "monitoring"
-          ? monitoringRemoval(runAs, disable.removeData === true)
-          : addonRemoval(kind as AddonKind, app, runAs, keepData, disable.mode === "agent");
+    if (kind === "alloy" && facts?.alloy?.shared === true) {
+      const owners = alloyOwners(facts.record?.addons);
+      const sharedApps = Object.keys(facts.alloy.apps ?? {});
+      const remaining = [...new Set([...owners, ...sharedApps])].filter((o) => o !== app);
+      item = sharedAlloyRemoval(app, runAs, remaining.length > 0);
+    } else {
+      item =
+        kind === "check-key"
+          ? checkKeyRemoval(runAs, repository)
+          : kind === "monitoring"
+            ? monitoringRemoval(runAs, disable.removeData === true)
+            : addonRemoval(kind as AddonKind, app, runAs, keepData, disable.mode === "agent");
+    }
   } else {
     const settings = parseInput(
       AddonEnableSchemas[kind] as z.ZodType<AddonSettings>,
@@ -4491,7 +4569,7 @@ export function planAddon<K extends AddonPlanKind>(
       if (kind === "alloy" || kind === "beszel" || kind === "monitoring") {
         item = { ...item, params: { ...item.params, rewrite: true } };
       }
-    } else if (facts !== undefined && runsAsPlanned(kind, facts, settings)) {
+    } else if (facts !== undefined && runsAsPlanned(kind, app, facts, settings)) {
       item = { ...item, state: "in-place", reason: "Already set." };
     }
   }
@@ -4737,6 +4815,7 @@ type AddonSettings =
       server?: string;
       destinations?: AlloyDestination[];
       postgresHost?: string;
+      shared?: SharedAlloyMeta;
     };
 
 /** True when `found` holds exactly the hashes of `planned`. */
@@ -4756,7 +4835,12 @@ function allRunning(containers: readonly { running: boolean }[]): boolean {
  * and its password file, Alloy's files, destinations and Postgres host, and every container of
  * the Compose project running. Other add-ons are always planned as a change.
  */
-function runsAsPlanned(kind: AddonPlanKind, facts: HostFacts, settings: AddonSettings): boolean {
+function runsAsPlanned(
+  kind: AddonPlanKind,
+  app: string,
+  facts: HostFacts,
+  settings: AddonSettings,
+): boolean {
   if (!("files" in settings)) return false;
   if (kind === "monitoring") {
     const stack = facts.monitoring;
@@ -4767,7 +4851,41 @@ function runsAsPlanned(kind: AddonPlanKind, facts: HostFacts, settings: AddonSet
     );
   }
   const alloy = facts.alloy;
-  if (kind !== "alloy" || settings.destinations === undefined || alloy === undefined) return false;
+  if (kind !== "alloy" || alloy === undefined) return false;
+  if (settings.shared !== undefined) {
+    if (alloy.shared !== true) return false;
+    const appFact = alloy.apps?.[app];
+    if (appFact === undefined) return false;
+    const wantedDest = settings.destinations ?? ["grafanaCloud"];
+    const appConfName = `app-${app}.alloy`;
+    const appConf = settings.files[appConfName];
+    const serverCfg = settings.files[ALLOY_SERVER_CONFIG];
+    const caddyfile = settings.files.Caddyfile;
+    if (appConf === undefined || serverCfg === undefined || caddyfile === undefined) return false;
+    const needsEnv = renderAlloyNeedsEnv({
+      alloyVersion: settings.shared.alloyVersion,
+      alloyImage: settings.shared.image,
+      proxyImage: settings.shared.proxyImage,
+      alloyMb: settings.shared.alloyMb,
+      proxyMb: settings.shared.proxyMb,
+      networks: settings.shared.networks,
+    });
+    const sv = alloy.sharedVersion ?? 0;
+    const sharedOk =
+      sv > settings.shared.version ||
+      (sv === settings.shared.version &&
+        alloy.files[ALLOY_SERVER_CONFIG] === sha256Hex(serverCfg) &&
+        alloy.files.Caddyfile === sha256Hex(caddyfile));
+    return (
+      sharedOk &&
+      sameList(appFact.destinations, wantedDest) &&
+      appFact.files[appConfName] === sha256Hex(appConf) &&
+      appFact.files[ALLOY_NEEDS_FILE] === sha256Hex(needsEnv) &&
+      appFact.postgresHost === settings.postgresHost &&
+      allRunning(facts.containers.filter((c) => c.project === ADDON_PROJECTS.alloy))
+    );
+  }
+  if (settings.destinations === undefined) return false;
   return (
     sameList(alloy.destinations, settings.destinations) &&
     sameFiles(alloy.files, settings.files) &&
@@ -4866,6 +4984,18 @@ function addonStep(
     ...(enable.server === undefined ? {} : { server: enable.server }),
     ...(destinations === undefined ? {} : { destinations: destinations.join(" ") }),
     ...(enable.postgresHost === undefined ? {} : { postgresHost: enable.postgresHost }),
+    ...(enable.shared === undefined
+      ? {}
+      : {
+          shared: true,
+          sharedVersion: enable.shared.version,
+          alloyVersion: enable.shared.alloyVersion,
+          alloyImage: enable.shared.image,
+          proxyImage: enable.shared.proxyImage,
+          alloyMb: enable.shared.alloyMb,
+          proxyMb: enable.shared.proxyMb,
+          networks: enable.shared.networks.join(" "),
+        }),
     ...files,
   };
   const sending =

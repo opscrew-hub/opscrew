@@ -39,6 +39,21 @@ export function ownerGone(kind: AddonKind, owner: string, apps: readonly string[
 }
 
 /**
+ * Refusal when another active app `owner` still runs Grafana Alloy in the pre-072 single-file
+ * layout (`config.alloy`) on an own server. A second app never touches `owner`'s config directly;
+ * re-running `owner` once switches it cleanly to the shared `conf.d/` layout.
+ */
+export function alloyLegacyBlocked(owner: string): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Grafana Alloy on this server is still in the single-app layout for "${owner}", so OpsCrew does not change it from another app.`,
+    {
+      hint: `Run \`opscrew provision\` (or \`opscrew addon enable grafana-cloud\`) in "${owner}" once with this version of OpsCrew to switch Grafana Alloy to the shared folder layout, then run this command again.`,
+    },
+  );
+}
+
+/**
  * An unencrypted OpenSSH private key's shape (Beszel's hub key): its armour lines around base64.
  * The key itself is not parsed.
  */

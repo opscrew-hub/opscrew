@@ -5,9 +5,14 @@ import { AUTOSCALE_INSPECT_SNIPPET, parseAutoscaleFacts } from "./autoscale";
 import {
   ADDON_KINDS,
   ADDON_PROJECTS,
+  ALLOY_APPS_DIR,
+  ALLOY_CONF_DIR,
   ALLOY_DESTINATIONS_FILE,
+  ALLOY_NEEDS_FILE,
   ALLOY_POSTGRES_HOST_FILE,
   ALLOY_SECRET_FILES,
+  ALLOY_SERVER_CONFIG,
+  ALLOY_SHARED_VERSION_FILE,
   APP_RECORDS_DIR,
   APPS_DIR,
   addonDir,
@@ -341,6 +346,41 @@ export const MONITORING_SNIPPET = `for d in ${addonDir("monitoring", "root")} ${
 done
 for d in ${addonDir("alloy", "root")} ${addonDir("alloy", "login")}; do
   if [ -L "$d" ] || [ ! -f "$d/compose.yaml" ]; then continue; fi
+  if [ -d "$d/${ALLOY_CONF_DIR}" ] && [ ! -L "$d/${ALLOY_CONF_DIR}" ]; then
+    sv=1
+    if [ -f "$d/${ALLOY_SHARED_VERSION_FILE}" ] && [ ! -L "$d/${ALLOY_SHARED_VERSION_FILE}" ]; then
+      sv=$(head -n 1 "$d/${ALLOY_SHARED_VERSION_FILE}")
+    fi
+    echo "alloyshared $sv"
+    for f in "$d"/* "$d/${ALLOY_CONF_DIR}/${ALLOY_SERVER_CONFIG}"; do
+      if [ -L "$f" ] || [ ! -f "$f" ]; then continue; fi
+      case "\${f##*/}" in ${ALLOY_SECRET_FILES.join("|")}) continue ;; esac
+      echo "alloyfile \${f##*/} $(sha256sum "$f" | cut -d ' ' -f 1)"
+    done
+    if [ -d "$d/${ALLOY_APPS_DIR}" ] && [ ! -L "$d/${ALLOY_APPS_DIR}" ]; then
+      for ad in "$d/${ALLOY_APPS_DIR}"/*; do
+        if [ -L "$ad" ] || [ ! -d "$ad" ]; then continue; fi
+        a=\${ad##*/}
+        case "$a" in ''|*[!a-z0-9-]*) continue ;; esac
+        if [ -f "$ad/${ALLOY_DESTINATIONS_FILE}" ] && [ ! -L "$ad/${ALLOY_DESTINATIONS_FILE}" ]; then
+          echo "alloyapp $a $(cat "$ad/${ALLOY_DESTINATIONS_FILE}")"
+        else
+          echo "alloyapp $a grafanaCloud"
+        fi
+        cf="$d/${ALLOY_CONF_DIR}/app-$a.alloy"
+        if [ -f "$cf" ] && [ ! -L "$cf" ]; then
+          echo "alloyappfile $a app-$a.alloy $(sha256sum "$cf" | cut -d ' ' -f 1)"
+        fi
+        nf="$ad/${ALLOY_NEEDS_FILE}"
+        if [ -f "$nf" ] && [ ! -L "$nf" ]; then
+          echo "alloyappfile $a ${ALLOY_NEEDS_FILE} $(sha256sum "$nf" | cut -d ' ' -f 1)"
+        fi
+        pg="$ad/${ALLOY_POSTGRES_HOST_FILE}"
+        if [ -f "$pg" ] && [ ! -L "$pg" ]; then echo "alloyapppg $a $(head -n 1 "$pg")"; fi
+      done
+    fi
+    break
+  fi
   if [ -f "$d/${ALLOY_DESTINATIONS_FILE}" ]; then echo "alloy $(cat "$d/${ALLOY_DESTINATIONS_FILE}")"; else echo 'alloy grafanaCloud'; fi
   for f in "$d"/*; do
     if [ -L "$f" ] || [ ! -f "$f" ]; then continue; fi

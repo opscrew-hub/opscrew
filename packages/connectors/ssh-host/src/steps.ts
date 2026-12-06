@@ -7,6 +7,7 @@
  */
 import { OpsCrewError, sha256Hex, upperFirst } from "@opscrew/core";
 import { z } from "zod";
+import { sharedAlloyRemoveScripts, sharedAlloyScripts } from "./alloy-shared";
 import { autoscaleStepScripts } from "./autoscale";
 import { autoscalePoolStepScripts } from "./autoscale-pool";
 import { canaryRolloutStepScripts } from "./canary";
@@ -4060,6 +4061,12 @@ function addonScripts(
   step: HostStep,
   kind: Exclude<AddonKind, "monitoring">,
 ): StepScripts {
+  if (kind === "alloy" && step.params.shared === true) {
+    if (plan.purpose !== "setup" || step.params.remove === true) {
+      return sharedAlloyRemoveScripts(plan, step);
+    }
+    return sharedAlloyScripts(plan, step);
+  }
   if (plan.purpose !== "setup" || step.params.remove === true) {
     return addonRemoveScripts(plan, step, kind);
   }

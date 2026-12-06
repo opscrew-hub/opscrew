@@ -20,6 +20,7 @@ import {
   MAX_PREVIEW_VALUES_BYTES,
 } from "./constants";
 import {
+  alloyOwners,
   assumedApps,
   HOST_ADAPTER_VERSION,
   type HostRecord,
@@ -564,16 +565,42 @@ class Recorder {
     await this.write();
   }
 
-  /** The app that turned the add-on on, undefined while it is off. */
-  addonOwner(kind: AddonKind): string | undefined {
+  /** The app that turned a single-owner add-on on, undefined while it is off. */
+  addonOwner(kind: Exclude<AddonKind, "alloy">): string | undefined {
     return this.record.addons?.[kind];
   }
 
-  /** Records that `app` turned the add-on on, or (null) that it is off; written only on a change. */
-  async setAddon(kind: AddonKind, app: string | null): Promise<void> {
+  /** All apps participating in Grafana Alloy on this server (0, 1, or more). */
+  alloyOwners(): string[] {
+    return alloyOwners(this.record.addons);
+  }
+
+  /** Records that `app` turned a single-owner add-on on, or (null) that it is off. */
+  async setAddon(kind: Exclude<AddonKind, "alloy">, app: string | null): Promise<void> {
     if ((this.addonOwner(kind) ?? null) === app) return;
     const { [kind]: _, ...others } = this.record.addons ?? {};
     const addons = app === null ? others : { ...others, [kind]: app };
+    this.record = { ...this.record, addons };
+    await this.write();
+  }
+
+  /** Adds or removes `app` in `addons.alloy` (1 owner stored as string, 2+ as sorted array). */
+  async setAlloyOwner(app: string, present: boolean, replaceAll = false): Promise<void> {
+    const next = new Set(replaceAll ? [] : this.alloyOwners());
+    if (present) next.add(app);
+    else next.delete(app);
+    const list = [...next].sort();
+    const { alloy: _, ...others } = this.record.addons ?? {};
+    const encoded = list.length === 0 ? undefined : list.length === 1 ? list[0] : list;
+    const prev = this.record.addons?.alloy;
+    const same =
+      prev === encoded ||
+      (Array.isArray(prev) &&
+        Array.isArray(encoded) &&
+        prev.length === encoded.length &&
+        prev.every((v, i) => v === encoded[i]));
+    if (same) return;
+    const addons = encoded === undefined ? others : { ...others, alloy: encoded };
     this.record = { ...this.record, addons };
     await this.write();
   }
@@ -1044,10 +1071,20 @@ export async function applyHostPlan(
   } else if (needsRoot && !coldFence) {
     ctx.recorder = await Recorder.load(ctx);
     await appsCheck(ctx, ctx.recorder.apps);
-    // One of each add-on per server: another app's stays as it is, unless that app is gone and
-    // this plan turns the add-on off.
+    // One of each single-owner add-on per server: another app's stays as it is, unless that app is
+    // gone and this plan turns the add-on off. Shared multi-app Alloy (`shared: true`) allows
+    // multiple apps to coexist on the same server.
     for (const { step } of changes) {
       if (!isAddon(step.id)) continue;
+      if (step.id === "alloy") {
+        if (step.params.shared === true) continue;
+        const owners = ctx.recorder.alloyOwners().filter((o) => o !== valid.app);
+        const owner = owners[0];
+        if (owner === undefined) continue;
+        const gone = owners.every((o) => ownerGone("alloy", o, ctx.recorder?.apps ?? []));
+        if (!gone || !isRemoval(valid, step)) throw addonTaken("alloy", owner, gone);
+        continue;
+      }
       const owner = ctx.recorder.addonOwner(step.id);
       if (owner === undefined || owner === valid.app) continue;
       const gone = ownerGone(step.id, owner, ctx.recorder.apps);
@@ -1090,7 +1127,11 @@ export async function applyHostPlan(
     const network = step.id === "network" ? String(step.params.interface) : undefined;
     const removal = isRemoval(valid, step);
     try {
-      if (addon !== undefined && !removal) await ctx.recorder?.setAddon(addon, valid.app);
+      if (addon === "alloy" && !removal) {
+        await ctx.recorder?.setAlloyOwner(valid.app, true, step.params.shared !== true);
+      } else if (addon !== undefined && addon !== "alloy" && !removal) {
+        await ctx.recorder?.setAddon(addon, valid.app);
+      }
       if (network !== undefined && !removal) await ctx.recorder?.setNetwork(network, valid.app);
       if (await runStep(ctx, step, work.scripts)) applied.push(step.id);
       else skipped.push(step.id);
@@ -1098,7 +1139,18 @@ export async function applyHostPlan(
       if (step.id === "app-record" && valid.purpose !== "undo") {
         await ctx.recorder?.list(valid.app, valid.purpose === "setup");
       }
-      if (addon !== undefined && removal && !ctx.historyKept.has(step.id)) {
+      if (addon === "alloy" && removal && !ctx.historyKept.has(step.id)) {
+        await ctx.recorder?.setAlloyOwner(
+          valid.app,
+          false,
+          step.params.shared !== true || step.params.keepShared !== true,
+        );
+      } else if (
+        addon !== undefined &&
+        addon !== "alloy" &&
+        removal &&
+        !ctx.historyKept.has(step.id)
+      ) {
         await ctx.recorder?.setAddon(addon, null);
       }
       if (network !== undefined && removal) await ctx.recorder?.setNetwork(network, null);
