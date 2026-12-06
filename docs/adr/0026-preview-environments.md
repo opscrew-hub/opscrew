@@ -92,7 +92,7 @@ workflow would be no bound at all.
     add-on) then keeps previews' names out of public certificates, provided Total TLS is off. The
     domain's cookies are shared with previews, and the user is told so.
   - Without either opt-in, nothing changes: previews get a server and a zone of their own.
-- **2026-12-06, OpsCrew Managed DNS (`dnssrv`) wildcard previews (#203).** D6 gains a DNS-only
+- **2026-12-06, OpsCrew Managed DNS (`dnssrv`) wildcard previews (#203; accepted 2026-12-06, founder & engineering lead).** D6 gains a DNS-only
   opt-in for zones in OpsCrew Managed DNS (`dns.provider: "dnssrv"`):
   - **One DNS-only wildcard record:** OpsCrew writes one wildcard A/AAAA record
     `*.<previews.domain>` (`dns.proxied: false`, `security.httpAllowedFrom: "any"`,
