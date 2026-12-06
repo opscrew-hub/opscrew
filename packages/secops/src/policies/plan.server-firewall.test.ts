@@ -52,6 +52,7 @@ interface Networks {
   web?: string[];
   wireguard?: number;
   meshSsh?: number;
+  publicPorts?: string[];
 }
 
 /**
@@ -60,14 +61,15 @@ interface Networks {
  * would have it.
  */
 function startupScript(
-  { ssh = WORLD, web = WORLD, wireguard, meshSsh }: Networks,
+  { ssh = WORLD, web = WORLD, wireguard, meshSsh, publicPorts = [] }: Networks,
   firewall = true,
 ) {
   const step = shared("server-firewall.sh.tftpl")
     .replace("${ssh_sources}", ssh.join(" "))
     .replace("${web_sources}", web.join(" "))
     .replace("${wireguard_port}", wireguard === undefined ? "" : String(wireguard))
-    .replace("${mesh_ssh_port}", meshSsh === undefined ? "" : String(meshSsh));
+    .replace("${mesh_ssh_port}", meshSsh === undefined ? "" : String(meshSsh))
+    .replace("${public_ports}", publicPorts.join(" "));
   return shared("first-boot.sh.tftpl")
     .replace("${server_firewall}", firewall ? step : "")
     .replace("${cloud_config_b64}", Buffer.from("#cloud-config\n").toString("base64"));

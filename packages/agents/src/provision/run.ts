@@ -137,6 +137,7 @@ import {
   networkReach,
   type PlanApproval,
   prepareRenderedFile,
+  publicPortsWarnings,
   readServerAddresses,
   readyNewServer,
   recordOwnServer,
@@ -1504,12 +1505,15 @@ async function provisionFlow(
     lbStage === undefined || !lbManaged
       ? undefined
       : loadBalancerApprovalNote(lbStage, lbCert, lbProbeCidr, previousLb, plan.target.provider);
+  const publicPortWarnings = previews ? [] : publicPortsWarnings(plan);
+  for (const warning of publicPortWarnings) deps.reporter.warn(warning);
   const approvalNotes = [
     ...(extras.approvalNotes ?? []),
     ...(lbStageNote === undefined ? [] : [lbStageNote]),
     ...edgeNotes,
     ...restarts,
     ...replicas.lines,
+    ...publicPortWarnings,
   ];
   const warnings = previews ? [] : tlsWarnings(plan, cloudflare, shared?.main?.plan, deps.clock);
   for (const warning of warnings) deps.reporter.warn(warning);

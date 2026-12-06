@@ -42,6 +42,7 @@ import {
   hasDeployment,
   hidesServerAddress,
   lookupPublicAddresses,
+  publicPortsVerifyChecks,
   type ServerAddress,
   serverAddress,
   summarizeChecks,
@@ -454,6 +455,13 @@ async function verify(deps: PhaseDeps, options: RunVerifyOptions): Promise<Verif
     ...(await monitoringChecks(deps, plan, {
       ...(options.remote !== undefined ? { remote: options.remote } : {}),
       flag,
+    })),
+  );
+  // Declared public ports outside the web edge (feature 067): listing, proxied-DNS/PTR guidance, TCP probes.
+  checked.push(
+    ...(await publicPortsVerifyChecks(plan, server, {
+      tcpConnect: options.tcpConnect ?? defaultTcpConnect,
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     })),
   );
   // Generated workflow integrity (feature 061, FR-6105): compare what runs on GitHub with the marker.
