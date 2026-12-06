@@ -5,8 +5,8 @@
  * the local executor.
  */
 import type { GitClient } from "@opscrew/connector-github";
-import { serviceEnvSecret } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { companionEnvFile, filterCompanionEnv, serviceEnvSecret } from "@opscrew/iac-templates";
+import { companionsOf, type DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { requireOwnHostnames } from "../environments/hostnames";
 import { requireSharedParts } from "../environments/shared-parts";
@@ -82,6 +82,16 @@ function localEnvFiles(plan: DeployPlan, environment: AppEnvironment): LocalFile
       const content = secrets[serviceEnvSecret(service.name)];
       return content === undefined ? [] : [{ path: `${service.name}.env`, content }];
     }),
+    ...companionsOf(plan).flatMap((companion) =>
+      (companion.envFrom?.length ?? 0) > 0
+        ? [
+            {
+              path: companionEnvFile(companion.name),
+              content: filterCompanionEnv(environment.appEnv, companion.envFrom ?? []),
+            },
+          ]
+        : [],
+    ),
   ];
 }
 

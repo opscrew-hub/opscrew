@@ -105,6 +105,11 @@ export {
   agentUnavailable,
 } from "./runtime/agent";
 export {
+  companionEnvFile,
+  filterCompanionEnv,
+  writeCompanionEnvFilesScript,
+} from "./runtime/companions";
+export {
   buildGameAgentBounds,
   checkGameServerAgent,
   GAME_AGENT_AUDIT_LOG_FILE,

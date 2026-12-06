@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
@@ -8,6 +12,8 @@ import { withServices } from "../catalog/__fixtures__/plans";
 import { renderInfra } from "../infra";
 import { renderRunbook } from "../runbook";
 import { withBuild } from "../workflow/__fixtures__/plans";
+import { renderRotateScript } from "../workflow/rotate";
+import { companionEnvFile, filterCompanionEnv, writeCompanionEnvFilesScript } from "./companions";
 import { renderCompose } from "./index";
 
 const DIGEST_A = `sha256:${"a".repeat(64)}`;
@@ -136,7 +142,7 @@ describe("renderCompose companions (Feature 070 Wave 2)", () => {
       restart: "unless-stopped",
       entrypoint: ["/usr/local/bin/start.sh", "$$MODE"],
       command: ["postfix", "start-fg"],
-      env_file: ["app.env"],
+      env_file: ["companion-postfix.env"],
       environment: { MYHOSTNAME: "mail.example.com" },
       volumes: ["vol_vmail:/var/vmail", "vol_dkim:/etc/dkim:ro"],
       ports: ["25:25/tcp", "587:1587/tcp"],
@@ -246,5 +252,44 @@ describe("renderCompose companions (Feature 070 Wave 2)", () => {
         { port: 587, protocol: "tcp" },
       ]);
     }
+  });
+
+  it("scopes per-companion 0600 env files strictly to envFrom keys (real sh) and recreates only envFrom companions on rotate", () => {
+    const plan = mailSuitePlan();
+    const appEnv = [
+      "DATABASE_URL=postgres://app:supersecret@db:5432/app",
+      "STRIPE_SECRET_KEY=other-app-value-not-for-postfix",
+      "MAIL_RELAY_PASS=s3cr$t=val",
+      "MAIL_RELAY_PASS_EXTRA=must_not_match_prefix",
+      "",
+    ].join("\n");
+
+    expect(companionEnvFile("postfix")).toBe("companion-postfix.env");
+    expect(filterCompanionEnv(appEnv, ["MAIL_RELAY_PASS"])).toBe("MAIL_RELAY_PASS=s3cr$t=val\n");
+
+    const dir = mkdtempSync(join(tmpdir(), "opscrew-companion-env-"));
+    try {
+      writeFileSync(join(dir, "app.env"), appEnv, { mode: 0o600 });
+      const script = ["set -eu", ...writeCompanionEnvFilesScript(plan)].join("\n");
+      const run = spawnSync("sh", ["-c", script], { cwd: dir, encoding: "utf8" });
+      expect(run.status, run.stderr).toBe(0);
+      expect(readFileSync(join(dir, "companion-postfix.env"), "utf8")).toBe(
+        "MAIL_RELAY_PASS=s3cr$t=val\n",
+      );
+      expect(existsSync(join(dir, "companion-rspamd.env"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    // Rotation rewrites companion-postfix.env from app.env and recreates postfix (both forward and undo),
+    // while leaving rspamd and clamd untouched.
+    const rotate = renderRotateScript(plan, []).join("\n");
+    const writeMatches = rotate.match(/companion-postfix\.env\.tmp/g) ?? [];
+    const recreateMatches =
+      rotate.match(/docker compose up -d --force-recreate --no-deps --wait postfix/g) ?? [];
+    expect(writeMatches.length).toBeGreaterThanOrEqual(2);
+    expect(recreateMatches.length).toBeGreaterThanOrEqual(2);
+    expect(rotate).not.toContain("companion-rspamd.env");
+    expect(rotate).not.toContain("--force-recreate --no-deps --wait rspamd");
   });
 });

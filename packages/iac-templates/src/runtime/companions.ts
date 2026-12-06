@@ -45,6 +45,55 @@ function companionHealthcheck(check: CompanionHealthCheck): object {
   };
 }
 
+const SAFE_ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+const SAFE_COMPANION_NAME = /^[a-z][a-z0-9-]*$/;
+
+/** Per-companion `0600` env file holding only its declared `envFrom` keys on server/localhost targets. */
+export function companionEnvFile(name: string): string {
+  if (!SAFE_COMPANION_NAME.test(name)) {
+    throw new Error(`Invalid companion name for env file: ${name}`);
+  }
+  return `companion-${name}.env`;
+}
+
+/**
+ * Filters `appEnvText` (`KEY=value` lines) to ONLY the exact keys listed in `envFrom`, preserving
+ * values (including `$` and `=`) byte-for-byte.
+ */
+export function filterCompanionEnv(appEnvText: string, envFrom: readonly string[]): string {
+  const allowed = new Set(envFrom);
+  if (allowed.size === 0) return "";
+  const kept = appEnvText.split(/\r?\n/).filter((line) => {
+    const eq = line.indexOf("=");
+    return eq > 0 && allowed.has(line.slice(0, eq));
+  });
+  return kept.length === 0 ? "" : `${kept.join("\n")}\n`;
+}
+
+/**
+ * POSIX `sh` lines that atomically derive each enabled companion's `0600` `companion-<name>.env`
+ * from `app.env`, keeping only that companion's declared `envFrom` keys (Constitution Principle IV).
+ * Empty when no enabled companion declares `envFrom`.
+ */
+export function writeCompanionEnvFilesScript(plan: DeployPlan): string[] {
+  const lines: string[] = [];
+  for (const companion of companionsOf(plan)) {
+    const envFrom = companion.envFrom ?? [];
+    if (envFrom.length === 0) continue;
+    for (const key of envFrom) {
+      if (!SAFE_ENV_NAME.test(key)) {
+        throw new Error(`Invalid envFrom key for companion ${companion.name}: ${key}`);
+      }
+    }
+    const file = companionEnvFile(companion.name);
+    const cond = envFrom.map((key) => `k == "${key}"`).join(" || ");
+    lines.push(
+      `(umask 077 && awk '{ i = index($0, "="); if (i > 1) { k = substr($0, 1, i - 1); if (${cond}) print $0 } }' app.env > ${file}.tmp && mv -f ${file}.tmp ${file})`,
+    );
+  }
+  return lines;
+}
+
 function companionEnvironment(
   companion: CompanionService,
   kind: "server" | "portainer",
@@ -64,7 +113,7 @@ function companionEnvironment(
     return Object.keys(combined).length > 0 ? { environment: combined } : {};
   }
   return {
-    ...(envFrom.length > 0 ? { env_file: ["app.env"] } : {}),
+    ...(envFrom.length > 0 ? { env_file: [companionEnvFile(companion.name)] } : {}),
     ...(literalEntries.length > 0 ? { environment: Object.fromEntries(literalEntries) } : {}),
   };
 }

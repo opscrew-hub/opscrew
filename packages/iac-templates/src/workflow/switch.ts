@@ -47,6 +47,7 @@ import {
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
 import { hostSettingsServices, siteHosts } from "../runtime";
+import { writeCompanionEnvFilesScript } from "../runtime/companions";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -2505,6 +2506,7 @@ export function switchCommands(
         ]
       : record),
     ...(data ? databaseStep(plan, others, agent) : []),
+    ...writeCompanionEnvFilesScript(plan),
     ...(agent ? ["progress start running"] : []),
     ...switching,
     // FR-6808: only once the no-web container passes its checks, remove any earlier web site files
