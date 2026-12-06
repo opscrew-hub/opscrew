@@ -26,6 +26,7 @@ import {
 } from "./enums";
 import { HealthCheckSchema } from "./health-check";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
+import { PublicPortsSchema } from "./public-ports";
 
 /** The message for a field of the plan that only design sets. */
 export const DECLARED_BY_DESIGN = "is set by design, not declared; remove it";
@@ -144,6 +145,9 @@ const DeclaredWebSchema = z
     ),
     healthCheck: HealthCheckSchema.optional().describe(
       "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
+    ),
+    publicPorts: PublicPortsSchema.optional().describe(
+      "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
     ),
     buildContext: RepoPathSchema.optional().describe(
       "The folder the image is built from, relative to the repository.",

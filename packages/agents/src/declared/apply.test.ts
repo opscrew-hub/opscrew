@@ -613,3 +613,53 @@ describe("withoutDeclaredChanges", () => {
     ).toEqual(kinds(changes).filter((kind) => kind !== "port-config"));
   });
 });
+
+describe("applyDeclared: app.publicPorts (067, FR-6705)", () => {
+  it("applies declared publicPorts and switches deploy.strategy to recreate automatically", () => {
+    const base = designed();
+    expect(base.deploy.strategy).toBe("rolling");
+    const { plan } = applyDeclared(
+      base,
+      {
+        schemaVersion: 1,
+        app: {
+          port: 8080,
+          healthPath: "/healthz/live",
+          publicPorts: [
+            { port: 25, protocol: "tcp", purpose: "SMTP" },
+            { port: 465, protocol: "tcp", purpose: "SMTPS" },
+          ],
+        },
+      },
+      FACTS,
+    );
+    expect(plan.app.publicPorts).toEqual([
+      { port: 25, protocol: "tcp", purpose: "SMTP" },
+      { port: 465, protocol: "tcp", purpose: "SMTPS" },
+    ]);
+    expect(plan.deploy.strategy).toBe("recreate");
+    expect(plan.deploy.reason).toContain("public host ports");
+  });
+
+  it("works alongside app.healthCheck (no web process) for game/UDP servers", () => {
+    const raw = designed();
+    const base = { ...raw, processes: { ...raw.processes, cron: [] } };
+    const { plan } = applyDeclared(
+      base,
+      {
+        schemaVersion: 1,
+        app: {
+          healthCheck: { kind: "process" },
+          publicPorts: [{ port: 27015, protocol: "udp", purpose: "Game traffic" }],
+        },
+      },
+      FACTS,
+    );
+    expect(plan.app.port).toBeUndefined();
+    expect(plan.app.healthCheck).toEqual({ kind: "process" });
+    expect(plan.app.publicPorts).toEqual([
+      { port: 27015, protocol: "udp", purpose: "Game traffic" },
+    ]);
+    expect(plan.deploy.strategy).toBe("recreate");
+  });
+});

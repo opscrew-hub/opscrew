@@ -1,4 +1,4 @@
-import type { DeployPlan, Migrations } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, type Migrations } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { sitePlan, testPlan } from "../testing";
 import { keptEdits } from "./kept-edits";
@@ -178,5 +178,35 @@ describe("keptEdits: storage.sqlite and storage.files (#143)", () => {
     expect(lines).toContain(
       "Kept storage.files.dir uploads from opscrew/plan.yaml; analyze found none. To remove it, remove storage.files in opscrew/plan.yaml.",
     );
+  });
+});
+
+describe("keptEdits: app.publicPorts (067, FR-6705)", () => {
+  it("keeps app.publicPorts on server targets with recreate and drops them on serverless targets", () => {
+    const fresh = plan(DJANGO);
+    const prev = DeployPlanSchema.parse({
+      ...fresh,
+      app: {
+        ...fresh.app,
+        publicPorts: [
+          { port: 25, protocol: "tcp", purpose: "SMTP" },
+          { port: 27015, protocol: "udp" },
+        ],
+      },
+      deploy: { ...fresh.deploy, strategy: "recreate" },
+    });
+
+    const kept = keptEdits(fresh, prev, prev);
+    expect(kept.plan.app.publicPorts).toEqual(prev.app.publicPorts);
+    expect(kept.plan.deploy.strategy).toBe("recreate");
+    expect(
+      kept.lines.some((line) => line.includes("Kept app.publicPorts (25/tcp, 27015/udp)")),
+    ).toBe(true);
+
+    const onSite = keptEdits(sitePlan(), undefined, prev);
+    expect(onSite.plan.app.publicPorts).toBeUndefined();
+    expect(
+      onSite.lines.some((line) => line.includes("Left out app.publicPorts (25/tcp, 27015/udp)")),
+    ).toBe(true);
   });
 });
