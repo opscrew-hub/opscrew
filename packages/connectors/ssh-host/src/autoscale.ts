@@ -400,11 +400,15 @@ HEALTH_INTERVAL_SEC=$(recipe_int healthCheckIntervalSeconds)
 PRIMARY_HOST=$(recipe_str primaryHost)
 COPY_PROXY_PORT=$(recipe_int copyProxyPort)
 ALLOW_SCALE_IN=$(awk '/"allowScaleInRemoval":/ { if ($0 ~ /true/) print "true"; else print "false"; exit }' "$RECIPE_FILE")
+MIN_COPIES=$(awk '/"minCopies":/ { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/,.*$/, "", v); print v; exit }' "$RECIPE_FILE")
+MAX_COPIES=$(awk '/"maxCopies":/ { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/,.*$/, "", v); print v; exit }' "$RECIPE_FILE")
 
 case "$COOLDOWN_SEC" in ''|*[!0-9]*) COOLDOWN_SEC=300 ;; esac
 case "$DRAIN_SEC" in ''|*[!0-9]*) DRAIN_SEC=15 ;; esac
 case "$HEALTH_INTERVAL_SEC" in ''|*[!0-9]*) HEALTH_INTERVAL_SEC=10 ;; esac
 case "$COPY_PROXY_PORT" in ''|*[!0-9]*) COPY_PROXY_PORT=${AUTOSCALE_COPY_PROXY_PORT} ;; esac
+case "$MIN_COPIES" in ''|*[!0-9]*) append_action "refused-state" "Recipe is missing a valid minCopies bound." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;; esac
+case "$MAX_COPIES" in ''|*[!0-9]*) append_action "refused-state" "Recipe is missing a valid maxCopies bound." "" true "$EXPECTED_RECIPE_SHA"; exit 1 ;; esac
 [ -n "$HEALTH_PATH" ] || HEALTH_PATH="/"
 
 # Extract copies list: lines of "name address sshPort"
@@ -757,6 +761,18 @@ if [ -z "$DEC_ACTION" ]; then
   exit 1
 fi
 
+# Independent copy-bounds helpers (ADR 0042 D2: decision container is a second check, never the only one).
+OBSERVED_TOTAL_COPIES=1
+for _oc_n in $OBSERVED_ACTIVE; do
+  OBSERVED_TOTAL_COPIES=$((OBSERVED_TOTAL_COPIES + 1))
+done
+is_observed_active() {
+  case " $OBSERVED_ACTIVE " in
+    *" $1 "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 case "$DEC_ACTION" in
   noop|cooldown)
     release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
@@ -776,6 +792,16 @@ case "$DEC_ACTION" in
     if ! is_declared_copy "$DEC_ENSURE"; then
       release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Decision named an undeclared copy for scale-out." "" true "$EXPECTED_RECIPE_SHA"
+      exit 1
+    fi
+    if is_observed_active "$DEC_ENSURE"; then
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      append_action "refused-state" "Decision requested scale-out of copy $DEC_ENSURE which is already active." "" true "$EXPECTED_RECIPE_SHA"
+      exit 1
+    fi
+    if [ $((OBSERVED_TOTAL_COPIES + 1)) -gt "$MAX_COPIES" ]; then
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      append_action "refused-state" "Decision requested scale-out past approved maxCopies ($MAX_COPIES)." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
     fi
     # Write lastScaleAtMs BEFORE acting so cooldown counts from attempt (ADR 0042 D6).
@@ -834,6 +860,16 @@ case "$DEC_ACTION" in
     if [ "$ALLOW_SCALE_IN" != true ] || ! is_declared_copy "$DEC_REMOVE"; then
       release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Decision requested scale-in outside approved recipe bounds." "" true "$EXPECTED_RECIPE_SHA"
+      exit 1
+    fi
+    if ! is_observed_active "$DEC_REMOVE"; then
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      append_action "refused-state" "Decision requested scale-in of copy $DEC_REMOVE which is not active." "" true "$EXPECTED_RECIPE_SHA"
+      exit 1
+    fi
+    if [ $((OBSERVED_TOTAL_COPIES - 1)) -lt "$MIN_COPIES" ]; then
+      release_lease "$OBSERVED_JSON" "$PREV_LAST_SCALE_MS" "$NEW_CPU_HOT_MS" "$NEW_CPU_COOL_MS" "$NEW_MEM_HOT_MS" "$NEW_MEM_COOL_MS"
+      append_action "refused-state" "Decision requested scale-in below approved minCopies ($MIN_COPIES)." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
     fi
     # Write lastScaleAtMs BEFORE acting (ADR 0042 D6).

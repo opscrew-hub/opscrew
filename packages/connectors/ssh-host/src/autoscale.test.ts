@@ -143,6 +143,8 @@ interface AutoscaleFixtureOptions {
   tamperRecipe?: boolean;
   tamperBundle?: boolean;
   startUpstreamsExitCode?: number;
+  /** Replaces `docker run` decision output while keeping recipe/bundle SHA checks active. */
+  decisionOverride?: Record<string, unknown>;
 }
 
 async function runAutoscaleFixture(opts: AutoscaleFixtureOptions = {}) {
@@ -312,6 +314,10 @@ esac`,
       ? ""
       : `${primaryCpu ?? "--"}% ${primaryMem ?? "--"}%`;
 
+  const dockerRunAction =
+    opts.decisionOverride !== undefined
+      ? `printf '%s\\n' '${JSON.stringify(opts.decisionOverride).replaceAll("'", "'\\''")}'`
+      : `exec '${nodeBin}' '${nodeBundleArg}'`;
   writeShim(
     binDir,
     "docker",
@@ -323,7 +329,7 @@ esac`,
     echo '${statsOut}'
     ;;
   run)
-    exec '${nodeBin}' '${nodeBundleArg}'
+    ${dockerRunAction}
     ;;
   *)
     exit 0
@@ -921,5 +927,85 @@ printf 'ssh:%s:%s\\n' "$target" "$cmd" >> '${toPosixPath(logPath)}'`,
     expect(existsSync(bundleFile)).toBe(true);
     const log = readFileSync(logPath, "utf8").trim().split("\n");
     expect(log).toEqual(["ssh:deploy@10.99.0.12:start", "start.sh:upstreams"]);
+  });
+
+  it("refuses out-of-bounds scale-out and scale-in decisions independently (never trusts decision bundle alone, ADR 0042 D2)", async () => {
+    const twoCopyDesired: DesiredAutoscale = {
+      ...BASE_DESIRED,
+      statelessCopies: ["web-2", "web-3"],
+      minCopies: 1,
+      maxCopies: 2,
+      copies: [
+        { name: "web-2", address: "10.99.0.12", sshPort: 22 },
+        { name: "web-3", address: "10.99.0.13", sshPort: 22 },
+      ],
+    };
+
+    // 1. scale-out past maxCopies (web-2 already active -> total 2 == maxCopies 2 -> adding web-3 would be 3 > 2)
+    const pastMax = await runAutoscaleFixture({
+      desired: twoCopyDesired,
+      activeCopies: ["web-2"],
+      copies: {
+        "10.99.0.12": { running: true, cpuPercent: 90, memoryPercent: 50, healthy: true },
+        "10.99.0.13": { running: false, cpuPercent: 0, memoryPercent: 0, healthy: true },
+      },
+      decisionOverride: { action: "scale-out", ensureCopy: "web-3", reason: "buggy evaluator" },
+    });
+    expect(pastMax.exitCode).toBe(1);
+    expect(pastMax.actions).toHaveLength(1);
+    expect(pastMax.actions[0]?.action).toBe("refused-state");
+    expect(pastMax.actions[0]?.alertOwner).toBe(true);
+    expect(pastMax.actions[0]?.reason).toContain("maxCopies (2)");
+    expect(pastMax.events.some((e) => e.includes(":start") || e.startsWith("start.sh:"))).toBe(
+      false,
+    );
+
+    // 2. scale-out of a copy that is already active (even when maxCopies allows more)
+    const alreadyActive = await runAutoscaleFixture({
+      desired: { ...twoCopyDesired, maxCopies: 3 },
+      activeCopies: ["web-2"],
+      copies: {
+        "10.99.0.12": { running: true, cpuPercent: 90, memoryPercent: 50, healthy: true },
+        "10.99.0.13": { running: false, cpuPercent: 0, memoryPercent: 0, healthy: true },
+      },
+      decisionOverride: { action: "scale-out", ensureCopy: "web-2", reason: "duplicate start" },
+    });
+    expect(alreadyActive.exitCode).toBe(1);
+    expect(alreadyActive.actions[0]?.action).toBe("refused-state");
+    expect(alreadyActive.actions[0]?.alertOwner).toBe(true);
+    expect(alreadyActive.actions[0]?.reason).toContain("already active");
+    expect(alreadyActive.events.some((e) => e.includes(":start"))).toBe(false);
+
+    // 3. scale-in below minCopies (minCopies=2, web-2 active -> removing web-2 leaves 1 < 2)
+    const belowMin = await runAutoscaleFixture({
+      desired: { ...BASE_DESIRED, minCopies: 2, maxCopies: 2 },
+      activeCopies: ["web-2"],
+      copies: {
+        "10.99.0.12": { running: true, cpuPercent: 5, memoryPercent: 10, healthy: true },
+      },
+      decisionOverride: { action: "scale-in", removeCopy: "web-2", reason: "buggy scale-in" },
+    });
+    expect(belowMin.exitCode).toBe(1);
+    expect(belowMin.actions[0]?.action).toBe("refused-state");
+    expect(belowMin.actions[0]?.alertOwner).toBe(true);
+    expect(belowMin.actions[0]?.reason).toContain("minCopies (2)");
+    expect(belowMin.events.some((e) => e.includes(":stop") || e.startsWith("start.sh:"))).toBe(
+      false,
+    );
+
+    // 4. scale-in of an inactive copy (web-2 is not active)
+    const notActive = await runAutoscaleFixture({
+      desired: BASE_DESIRED,
+      activeCopies: [],
+      copies: {
+        "10.99.0.12": { running: false, cpuPercent: 0, memoryPercent: 0, healthy: true },
+      },
+      decisionOverride: { action: "scale-in", removeCopy: "web-2", reason: "stop inactive" },
+    });
+    expect(notActive.exitCode).toBe(1);
+    expect(notActive.actions[0]?.action).toBe("refused-state");
+    expect(notActive.actions[0]?.alertOwner).toBe(true);
+    expect(notActive.actions[0]?.reason).toContain("not active");
+    expect(notActive.events.some((e) => e.includes(":stop"))).toBe(false);
   });
 });

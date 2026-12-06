@@ -443,11 +443,13 @@ scaling:
   `.start.lock`, writes a concurrency lease, and evaluates the policy inside an isolated read-only
   container with `--network none` and no Docker socket.
 - **Safe scale-out and drained scale-in:** On `scale-out`, the controller starts the next declared
-  copy, waits for its HTTP health check on `app-proxy:18090`, adds it to `.controllers/active-copies`,
-  and reloads front upstreams (`start.sh upstreams`). On `scale-in` (only when
-  `allowScaleInRemoval: true`), it removes the copy from `active-copies` and reloads front upstreams
-  **first**, waits `drainSeconds + 2 × healthCheckIntervalSeconds` for in-flight requests to drain,
-  and only then stops the copy container.
+  copy, waits for its HTTP health check on `app-proxy:18090` (holding `.start.lock` for up to about
+  3½ minutes — 30 checks × 5 s timeout + 2 s sleep — so a deploy arriving concurrently waits until
+  the check finishes or times out), adds it to `.controllers/active-copies`, and reloads front
+  upstreams (`start.sh upstreams`). On `scale-in` (only when `allowScaleInRemoval: true`), it
+  removes the copy from `active-copies` and reloads front upstreams **first**, waits
+  `drainSeconds + 2 × healthCheckIntervalSeconds` for in-flight requests to drain, and only then
+  stops the copy container.
 - **Approvals and removal:** Installing or changing `scaling.autoscale` requires typing `<app>-<env>`
   against the plan's SHA-256 hash; enabling `allowScaleInRemoval: true` additionally requires
   destructive confirmation (`allowDestroy`). Removing `scaling.autoscale` from `opscrew/plan.yaml`
