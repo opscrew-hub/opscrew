@@ -8,6 +8,7 @@
 import { OpsCrewError, sha256Hex, upperFirst } from "@opscrew/core";
 import { z } from "zod";
 import { autoscaleStepScripts } from "./autoscale";
+import { autoscalePoolStepScripts } from "./autoscale-pool";
 import { canaryRolloutStepScripts } from "./canary";
 import {
   ADDON_NAMES,
@@ -5200,6 +5201,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return crashLoopStepScripts(step);
     case "autoscale":
       return autoscaleStepScripts(step);
+    case "autoscale-pool":
+      return autoscalePoolStepScripts(step);
     case "canary-rollout":
       return canaryRolloutStepScripts(step);
   }

@@ -461,6 +461,8 @@ interface PlacementFields {
           | {
               app: string;
               environment: string;
+              poolMode?: string;
+              billing?: string;
               statelessCopies: readonly string[];
               triggers: readonly { metric: string }[];
             }
@@ -727,27 +729,66 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         );
       }
       const webCopies = new Set(plan.app.servers ?? []);
-      for (const server of autoscale.statelessCopies) {
-        if (!webCopies.has(server)) {
+      const persistentServers = new Set((plan.servers ?? []).map((s) => s.name));
+      if (autoscale.poolMode === "on-demand") {
+        if (autoscale.billing !== "per-copy") {
           issue(
-            ["scaling", "autoscale", "statelessCopies"],
-            `"${server}" is not declared in app.servers (${[...webCopies].join(", ") || "none"})`,
-          );
-          continue;
-        }
-        const hostedServices = servicesOn(plan, server);
-        if (hostedServices.length > 0) {
-          issue(
-            ["scaling", "autoscale", "statelessCopies"],
-            `"${server}" hosts stateful service(s) (${hostedServices.map((s) => s.name).join(", ")}) and cannot be managed as a stateless copy`,
+            ["scaling", "autoscale", "billing"],
+            'on-demand pools must use billing: "per-copy" (hourly cloud billing)',
           );
         }
-        const hostedReplicas = replicasOn(plan, server);
-        if (hostedReplicas.length > 0) {
+        const decl = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider);
+        if (decl?.controllerToken === undefined) {
           issue(
-            ["scaling", "autoscale", "statelessCopies"],
-            `"${server}" hosts database replica(s) (${hostedReplicas.map((r) => r.name).join(", ")}) and cannot be managed as a stateless copy`,
+            ["scaling", "autoscale", "poolMode"],
+            `provider "${plan.target.provider}" does not declare a scoped controllerToken capability for on-demand pools; use poolMode: "kept" instead`,
           );
+        }
+        for (const server of autoscale.statelessCopies) {
+          if (persistentServers.has(server)) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" is already declared in plan.servers; on-demand pool copies are managed exclusively by the pool OpenTofu root (ADR 0042 D3)`,
+            );
+          }
+          const hostedServices = servicesOn(plan, server);
+          if (hostedServices.length > 0) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" hosts stateful service(s) (${hostedServices.map((s) => s.name).join(", ")}) and cannot be managed as a stateless copy`,
+            );
+          }
+          const hostedReplicas = replicasOn(plan, server);
+          if (hostedReplicas.length > 0) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" hosts database replica(s) (${hostedReplicas.map((r) => r.name).join(", ")}) and cannot be managed as a stateless copy`,
+            );
+          }
+        }
+      } else {
+        for (const server of autoscale.statelessCopies) {
+          if (!webCopies.has(server)) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" is not declared in app.servers (${[...webCopies].join(", ") || "none"})`,
+            );
+            continue;
+          }
+          const hostedServices = servicesOn(plan, server);
+          if (hostedServices.length > 0) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" hosts stateful service(s) (${hostedServices.map((s) => s.name).join(", ")}) and cannot be managed as a stateless copy`,
+            );
+          }
+          const hostedReplicas = replicasOn(plan, server);
+          if (hostedReplicas.length > 0) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" hosts database replica(s) (${hostedReplicas.map((r) => r.name).join(", ")}) and cannot be managed as a stateless copy`,
+            );
+          }
         }
       }
     }

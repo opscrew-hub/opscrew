@@ -138,6 +138,7 @@ export function autoscaleRecipeText(app: string, desired: DesiredAutoscale): str
     policy: {
       app,
       environment: desired.environment,
+      ...(desired.poolMode !== undefined ? { poolMode: desired.poolMode } : {}),
       billing: desired.billing,
       statelessCopies: [...desired.statelessCopies],
       minCopies: desired.minCopies,
@@ -590,12 +591,28 @@ fi
 
 OBSERVED_ACTIVE=""
 UNREACHABLE_COPY=""
+POOL_MODE=$(awk '/"poolMode"[ \\t]*:[ \\t]*"on-demand"/ { print "on-demand"; exit }' "$RECIPE_FILE" 2>/dev/null || echo "")
+POOL_ACTION_SCRIPT="\${OPSCREW_POOL_ACTION_SCRIPT:-/usr/local/lib/opscrew/autoscale-pool-action.sh}"
+PROVISIONED_SET=" "
+if [ "$POOL_MODE" = "on-demand" ] && [ -f "$CTRL_DIR/pool/.provisioned-copies" ]; then
+  while IFS= read -r _pl || [ -n "$_pl" ]; do
+    case "$_pl" in ''|-*|*[!a-z0-9-]*) continue ;; esac
+    PROVISIONED_SET="\${PROVISIONED_SET}\${_pl} "
+  done < "$CTRL_DIR/pool/.provisioned-copies"
+fi
 _copies_tmp=$(mktemp "$CTRL_DIR/.copies.XXXXXX")
 trap 'rm -f "$_copies_tmp"' EXIT
 printf '%s\\n' "$COPIES_TABLE" > "$_copies_tmp"
 
 while IFS=' ' read -r _c_name _c_addr _c_port || [ -n "$_c_name" ]; do
   [ -n "$_c_name" ] || continue
+  # In on-demand pool mode, copies not currently provisioned do not exist yet (not unreachable).
+  if [ "$POOL_MODE" = "on-demand" ]; then
+    case "$PROVISIONED_SET" in
+      *" $_c_name "*) ;;
+      *) continue ;;
+    esac
+  fi
   _c_out=$(copy_ssh "$_c_addr" "$_c_port" status 2>/dev/null) || { UNREACHABLE_COPY="$_c_name"; break; }
   _c_running=$(printf '%s' "$_c_out" | awk '{ if ($0 ~ /"running"[ \\t]*:[ \\t]*true/) print "true"; else if ($0 ~ /"running"[ \\t]*:[ \\t]*false/) print "false" }')
   if [ "$_c_running" != true ] && [ "$_c_running" != false ]; then
@@ -809,6 +826,13 @@ case "$DEC_ACTION" in
     _ap=$(copy_addr_port "$DEC_ENSURE")
     _t_addr=\${_ap% *}
     _t_port=\${_ap#* }
+    if [ "$POOL_MODE" = "on-demand" ]; then
+      if [ ! -x "$POOL_ACTION_SCRIPT" ] || ! OPSCREW_COPY_WG_IP="$_t_addr" "$POOL_ACTION_SCRIPT" ensure "$APP" "$DEC_ENSURE" >/dev/null 2>&1; then
+        release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
+        append_action "refused-state" "Provisioning on-demand pool copy $DEC_ENSURE failed." "" true "$EXPECTED_RECIPE_SHA"
+        exit 1
+      fi
+    fi
     if ! copy_ssh "$_t_addr" "$_t_port" start >/dev/null 2>&1; then
       release_lease "$OBSERVED_JSON" "$NOW_MS" "" "$NEW_CPU_COOL_MS" "" "$NEW_MEM_COOL_MS"
       append_action "refused-state" "Starting copy $DEC_ENSURE failed." "" true "$EXPECTED_RECIPE_SHA"
@@ -900,6 +924,13 @@ case "$DEC_ACTION" in
       release_lease "$(names_to_json_array "$NEXT_ACTIVE")" "$NOW_MS" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" ""
       append_action "refused-state" "Stopping drained copy $DEC_REMOVE failed." "" true "$EXPECTED_RECIPE_SHA"
       exit 1
+    fi
+    if [ "$POOL_MODE" = "on-demand" ]; then
+      if [ ! -x "$POOL_ACTION_SCRIPT" ] || ! "$POOL_ACTION_SCRIPT" destroy "$APP" "$DEC_REMOVE" >/dev/null 2>&1; then
+        release_lease "$(names_to_json_array "$NEXT_ACTIVE")" "$NOW_MS" "$NEW_CPU_HOT_MS" "" "$NEW_MEM_HOT_MS" ""
+        append_action "refused-state" "Destroying drained on-demand pool copy $DEC_REMOVE failed." "" true "$EXPECTED_RECIPE_SHA"
+        exit 1
+      fi
     fi
     NEXT_JSON=$(names_to_json_array "$NEXT_ACTIVE")
     release_lease "$NEXT_JSON" "$NOW_MS" "" "" "" ""

@@ -77,6 +77,13 @@ export {
 export { FIRST_BOOT_LOG } from "./first-boot";
 export { MOVE_LAYOUTS, type MoveLayoutName, moveLayout } from "./layouts";
 export {
+  POOL_WG_FIRST_OCTET,
+  type PoolInfraRootInput,
+  type PoolStaticMeshPeer,
+  poolStaticMeshPeers,
+  renderPoolInfraRoot,
+} from "./pool";
+export {
   managesPortainerRecords,
   PORTAINER_WEBHOOK_PATH,
   portainerWebhookHostname,

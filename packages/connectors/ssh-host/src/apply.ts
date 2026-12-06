@@ -229,6 +229,35 @@ const SECRET_CHECKS: { [K in SecretName]: SecretCheck<K> } = {
     invalid: "The mesh auth key must be 16 to 256 printable characters without spaces.",
     hint: "Set OPSCREW_MESH_AUTHKEY or TS_AUTHKEY to a valid Tailscale or Headscale pre-auth key, then try again.",
   },
+  controllerToken: {
+    label: "controller-token",
+    needs: "the scoped cloud pool controller token",
+    valid: (value) => /^[\x21-\x7e]{16,512}$/.test(value),
+    invalid:
+      "The cloud pool controller token must be 16 to 512 printable characters without spaces.",
+    hint: "Create a dedicated project-scoped cloud token holding only this app's pool and export it before retrying.",
+  },
+  poolStatePassphrase: {
+    label: "pool-state-passphrase",
+    needs: "the on-demand pool OpenTofu state encryption passphrase",
+    valid: (value) => /^[\x21-\x7e]{16,256}$/.test(value),
+    invalid:
+      "The pool state encryption passphrase must be 16 to 256 printable characters without spaces.",
+  },
+  poolWireguardKeys: {
+    label: "pool-wireguard-keys",
+    needs: "the on-demand pool static WireGuard keys JSON",
+    valid: (value) => {
+      if (value.length === 0 || value.length > 65_536 || value.includes("\0")) return false;
+      try {
+        const parsed = JSON.parse(value);
+        return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
+      } catch {
+        return false;
+      }
+    },
+    invalid: "The pool WireGuard keys payload must be a valid JSON object.",
+  },
 };
 
 /**
@@ -310,7 +339,8 @@ function stdinOf(names: readonly SecretName[], secrets: ApplySecrets): string | 
       name === "previewBasicAuth" ||
       name === "giteaEnv" ||
       name === "giteaPostgresEnv" ||
-      name === "giteaBootstrapEnv"
+      name === "giteaBootstrapEnv" ||
+      name === "poolWireguardKeys"
       ? b64(value)
       : value;
   });
