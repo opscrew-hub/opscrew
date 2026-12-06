@@ -2351,3 +2351,64 @@ describe.skipIf(!shWorks())("a drill's restore on the server", { timeout: 120_00
     ).toEqual(before);
   });
 });
+
+describe("storage.volumes snapshots and restore functions (feature 069)", () => {
+  it("lists each storage.volumes entry under volumes/<name>.tar.gz alongside unchanged files.tar", () => {
+    const plan = DeployPlanSchema.parse({
+      ...withFiles(withServices([]), { dir: "uploads" }),
+      storage: {
+        files: { dir: "uploads" },
+        volumes: [
+          { name: "media", dir: "storage/media" },
+          { name: "app-cache", dir: "storage/cache" },
+        ],
+      },
+    });
+    const parts = snapshotParts(plan);
+    expect(parts).toEqual([
+      { name: "files", kind: "files", file: "files.tar", online: true },
+      {
+        name: "vol_media",
+        kind: "volume",
+        file: "volumes/media.tar.gz",
+        online: true,
+        volumeKey: "vol_media",
+      },
+      {
+        name: "vol_app_cache",
+        kind: "volume",
+        file: "volumes/app-cache.tar.gz",
+        online: true,
+        volumeKey: "vol_app_cache",
+      },
+    ]);
+    const mediaPart = parts[1];
+    if (mediaPart === undefined) throw new Error("expected vol_media snapshot part");
+    expect(partRestore(mediaPart)).toEqual({
+      stop: false,
+      put: expect.any(Function),
+    });
+    expect(partRestore(mediaPart).put?.("-")).toBe(
+      "find /data -mindepth 1 -delete && tar -C /data -xzpf -",
+    );
+
+    const script = snapshotFunctions(plan, "app", '"$APPS_DIR"/shop').join("\n");
+    expect(script).toContain("snapshot_app_volume() {");
+    expect(script).toContain("snapshot_app_volume vol_media || return 3");
+    expect(script).toContain('mkdir -p .snapshots/"$2"/volumes');
+    expect(script).toContain("tar -C /data -czf - .");
+    expect(script).toContain('.snapshots/"$2"/volumes/media.tar.gz');
+    expect(script).toContain('.snapshots/"$2"/volumes/app-cache.tar.gz');
+    expect(script).toContain("tar -C /data -xzpf -");
+
+    const drill = {
+      name: "shop-drill",
+      file: ".drill/1/compose.yaml",
+      log: ".drill/1/restore.log",
+    };
+    const restoreScript = restoreFunctions(plan, "app", '"$APPS_DIR"/shop', drill).join("\n");
+    expect(restoreScript).toContain('_volume="shop-drill_$1"');
+    expect(restoreScript).toContain("snapshot_app_volume vol_media || return 1");
+    expect(restoreScript).toContain("snapshot_app_volume vol_app_cache || return 1");
+  });
+});

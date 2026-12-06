@@ -14,6 +14,7 @@ import {
   postgresPooler,
   replicasOn,
   requireWebProcess,
+  storageVolumeKey,
   storageVolumesOf,
 } from "@opscrew/plan-schema";
 import {
@@ -34,7 +35,7 @@ import { runtimeDir } from "../runtime-dir";
 import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
 import type { RenderContext, RenderedFile } from "../types";
 import { BUILDPACKS_RUN_USER, RAILPACK_USER } from "../workflow/build";
-import { filesFolder, planFilePath, sqliteFolder } from "../workflow/shared";
+import { filesFolder, planFilePath, sqliteFolder, storageVolumeFolders } from "../workflow/shared";
 import { RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
 import { placedReplica, servicesRunningOn } from "./move";
 import { dashboardAddress, publishablePrivateAddress, publishedAddress } from "./network";
@@ -370,6 +371,9 @@ export function renderServices(
   if (server === APP_SERVER) {
     if (plan.storage?.sqlite !== undefined) rendered.volumes.push(SQLITE_VOLUME);
     if (plan.storage?.files !== undefined) rendered.volumes.push(FILES_VOLUME);
+    for (const volume of storageVolumesOf(plan)) {
+      rendered.volumes.push(storageVolumeKey(volume.name));
+    }
   }
   return rendered;
 }
@@ -558,24 +562,14 @@ export function sqliteVolumeOwner(plan: DeployPlan): string | undefined {
  * @throws OpsCrewError `INVALID_INPUT` for a folder OpsCrew cannot mount.
  */
 export function appVolumes(plan: DeployPlan, own: readonly string[] = []): { volumes?: string[] } {
-  // Feature 069 Wave 1 guard: fail closed until Wave 2 renders and backs up `storage.volumes`
-  // mounts, so no deploy silently writes into an unmounted container directory.
-  const volumes = storageVolumesOf(plan);
-  if (volumes.length > 0) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Multiple persistent volumes (storage.volumes: ${volumes.map((v) => v.name).join(", ")}) are not mounted yet and arrive in the next OpsCrew version.`,
-      {
-        hint: "Use storage.files or storage.sqlite for now, or wait for Feature 069 Wave 2 before provisioning a plan with storage.volumes.",
-      },
-    );
-  }
   const sqlite = sqliteFolder(plan);
   const files = filesFolder(plan);
+  const extra = storageVolumeFolders(plan);
   const all = [
     ...own,
     ...(sqlite === undefined ? [] : [`${SQLITE_VOLUME}:${sqlite}`]),
     ...(files === undefined ? [] : [`${FILES_VOLUME}:${files}`]),
+    ...extra.map((volume) => `${volume.key}:${volume.folder}`),
   ];
   return all.length > 0 ? { volumes: all } : {};
 }

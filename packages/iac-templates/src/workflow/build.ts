@@ -1,11 +1,12 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
 import { posix } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
-import type {
-  DeployPlan,
-  RuntimeLanguage,
-  SelfHostedServiceKind,
-  ServiceKind,
+import {
+  type DeployPlan,
+  hasLocalStorage,
+  type RuntimeLanguage,
+  type SelfHostedServiceKind,
+  type ServiceKind,
 } from "@opscrew/plan-schema";
 import { appRoot } from "../app-root";
 import { SECRET_FILE_PATTERNS } from "../docker";
@@ -30,6 +31,7 @@ import {
   run,
   secret,
   sqliteFolder,
+  storageVolumeFolders,
   supercronicArch,
 } from "./shared";
 
@@ -359,7 +361,11 @@ export const BUILDPACKS_RUN_USER = "1002:1001";
  * kept folder ({@link filesFolder}).
  */
 function keptFolders(plan: DeployPlan): string[] {
-  return [sqliteFolder(plan), filesFolder(plan)].filter((folder) => folder !== undefined);
+  return [
+    sqliteFolder(plan),
+    filesFolder(plan),
+    ...storageVolumeFolders(plan).map((volume) => volume.folder),
+  ].filter((folder) => folder !== undefined);
 }
 
 /**
@@ -405,12 +411,10 @@ function keptFoldersSeal(plan: DeployPlan): string[] {
  */
 function sealsImage(plan: DeployPlan): boolean {
   const builder = plan.app.build?.builder;
-  const { sqlite, files } = plan.storage ?? {};
   return (
     builder === "buildpacks" ||
     builder === "railpack" ||
-    (builder === "own-dockerfile" &&
-      (hasCronJobs(plan) || sqlite !== undefined || files !== undefined))
+    (builder === "own-dockerfile" && (hasCronJobs(plan) || hasLocalStorage(plan)))
   );
 }
 

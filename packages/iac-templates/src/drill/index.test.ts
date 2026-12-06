@@ -307,4 +307,23 @@ describe("drillPlan and drillProject", () => {
     });
     expect(drillPlan(withRelease, { id: ID, parts: [] }).app.releaseCommand).toBeUndefined();
   });
+
+  it("accepts storage.volumes parts in drillPlan and mounts them in renderDrill (feature 069)", () => {
+    const withVolumes = DeployPlanSchema.parse({
+      ...shop,
+      storage: {
+        volumes: [{ name: "media", dir: "storage/media" }],
+      },
+    });
+    const drill = drillPlan(withVolumes, { id: ID, parts: ["db", "vol_media"] });
+    expect(drill.app.name).toBe("shop-drill");
+    const files = renderDrill(
+      withVolumes,
+      { id: ID, parts: ["db", "vol_media"] },
+      { image: DIGEST, env: ENV },
+    );
+    const document = parse(files.find((file) => file.path.endsWith("compose.yaml"))?.content ?? "");
+    expect(document.services.app.volumes).toEqual(["vol_media:/app/storage/media"]);
+    expect(document.volumes).toEqual({ vol_media: {} });
+  });
 });

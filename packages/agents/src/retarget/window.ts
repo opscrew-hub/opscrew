@@ -14,6 +14,7 @@ import {
 import {
   APP_SERVER,
   type DeployPlan,
+  hasLocalStorage,
   monitoringServerName,
   postgresExtensions,
   postgresLogins,
@@ -125,8 +126,7 @@ export function copiesData(plan: DeployPlan): boolean {
   return (
     movingBucket(plan) !== undefined ||
     statefulServices(plan).some((name) => !empty.has(name)) ||
-    ((plan.storage?.sqlite !== undefined || plan.storage?.files !== undefined) &&
-      !empty.has("app")) ||
+    (hasLocalStorage(plan) && !empty.has("app")) ||
     (monitoringServerName(plan) === APP_SERVER && !empty.has("monitoring"))
   );
 }

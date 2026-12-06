@@ -42,6 +42,7 @@ import {
   SQLITE_COPY,
   scheduleHours,
   snapshotParts,
+  volumeTar,
 } from "../workflow/snapshots";
 
 /** The snapshots volume's key in the stack (`opscrew-<app>_snapshots`, D12), and where every snapshot service mounts it. */
@@ -155,6 +156,14 @@ export function portainerSnapshotParts(plan: DeployPlan): PortainerSnapshotPart[
           copy: `${filesTar(FILES_MOUNT)} > "$t"`,
         };
       }
+      if (part.kind === "volume") {
+        return {
+          ...part,
+          image: IMAGES.busybox.ref,
+          mounts: [{ volume: part.volumeKey ?? part.name, target: FILES_MOUNT, readOnly: true }],
+          copy: `${volumeTar(FILES_MOUNT)} > "$t"`,
+        };
+      }
       const service = plan.services.find((each) => each.name === part.name);
       if (part.kind === "sqlite" || service === undefined) {
         return {
@@ -192,9 +201,10 @@ export function portainerSnapshotParts(plan: DeployPlan): PortainerSnapshotPart[
  */
 function takeFunction(part: PortainerSnapshotPart): string[] {
   const marker = (end: string) => `"$1"/${part.name}.${end}`;
+  const dirs = part.file.includes("/") ? '"$1" "$1"/volumes' : '"$1"';
   return [
     "take() {",
-    `  mkdir -p "$1" && rm -f ${marker("done")} ${marker("failed")} ${marker("skipped")} || return 1`,
+    `  mkdir -p ${dirs} && rm -f ${marker("done")} ${marker("failed")} ${marker("skipped")} || return 1`,
     `  t="$1"/${part.file}.tmp`,
     `  (umask 077 && ${part.copy}); r=$?`,
     `  if [ "$r" = 0 ] && mv "$t" "$1"/${part.file}; then`,
@@ -260,6 +270,10 @@ function finalizerFunctions(all: PortainerSnapshotPart[]): string[] {
     `      printf '{"name":"${part.name}","kind":"${part.kind}","failed":true}'`,
     "    fi",
   ]);
+  const hasSubdir = all.some((part) => part.file.includes("/"));
+  const permissions = hasSubdir
+    ? 'mv "$1"/.about "$1"/about.json && chown -R 0:0 "$1" && find "$1" -type d -exec chmod 700 {} + && find "$1" -type f -exec chmod 600 {} + || return 1'
+    : 'mv "$1"/.about "$1"/about.json && chown -R 0:0 "$1" && chmod 600 "$1"/* && chmod 700 "$1" || return 1';
   return [
     "finish() {",
     `  img=$(cat ${RUNNING_IMAGE_FILE} 2> /dev/null)`,
@@ -269,7 +283,7 @@ function finalizerFunctions(all: PortainerSnapshotPart[]): string[] {
     "    printf ']}\\n'",
     '  } > "$1"/.about || return 1',
     '  rm -f "$1"/*.done "$1"/*.failed "$1"/*.skipped "$1"/*.tmp',
-    '  mv "$1"/.about "$1"/about.json && chown -R 0:0 "$1" && chmod 600 "$1"/* && chmod 700 "$1" || return 1',
+    `  ${permissions}`,
     `  rm -rf ${DIR}/"$2" && mv "$1" ${DIR}/"$2"`,
     "}",
     "prune() {",
@@ -334,7 +348,9 @@ function partContainer(
       environment,
       ...run,
       volumes: [...mountEntries(part), SNAPSHOTS_MOUNT],
-      ...memoryLimit(part.kind === "files" ? FILES_MEMORY_MB : SQLITE_MEMORY_MB),
+      ...memoryLimit(
+        part.kind === "files" || part.kind === "volume" ? FILES_MEMORY_MB : SQLITE_MEMORY_MB,
+      ),
       ...hardened(),
     };
   }

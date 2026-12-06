@@ -358,6 +358,8 @@ function leftOutLines(plan: DeployPlan, abouts: ReadonlyMap<string, About>): str
         if (service.kind === "sqlite") return `the app's SQLite files${on} (the volume was empty)`;
         if (service.kind === "files")
           return `the app's kept folder${on} (its volume did not exist yet)`;
+        if (service.kind === "volume")
+          return `volume ${service.name}${on} (its volume did not exist yet)`;
         const why =
           "failed" in service
             ? "its copy failed"

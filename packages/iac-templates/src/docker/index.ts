@@ -69,6 +69,11 @@ export interface DockerAssetOptions {
    * as SQLite's folder is.
    */
   filesFolder?: string;
+  /**
+   * Named persistent volume folders in the image (`storageVolumeFolders(plan)`): made as the app's
+   * user so Docker initializes each new volume with that owner.
+   */
+  volumeFolders?: ReadonlyArray<{ name: string; folder: string }>;
 }
 
 /** Port the container listens on for a stack. */
@@ -88,7 +93,13 @@ function dockerfile(
   const python = () => pythonImage(pythonMinor(facts, build), resolve);
   const release = options.app ? options.app.releaseCommand : facts.build.releaseCommand;
   const cron = options.supercronic;
-  const kept = { sqlite: options.sqliteFolder, files: options.filesFolder };
+  const kept = {
+    sqlite: options.sqliteFolder,
+    files: options.filesFolder,
+    ...(options.volumeFolders === undefined || options.volumeFolders.length === 0
+      ? {}
+      : { volumes: options.volumeFolders }),
+  };
   const args = (options.app?.env ?? []).filter((v) => v.buildArg === true).map((v) => v.name);
   // The app's Dockerfile serves all its environments: its notes name the app's prod plan.
   const planFile = planFilePath({ app: { key: options.app?.key } }, "prod");

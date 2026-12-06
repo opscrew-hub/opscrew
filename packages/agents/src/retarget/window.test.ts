@@ -25,4 +25,10 @@ describe("copiesData", () => {
     expect(copiesData(moving(files))).toBe(true);
     expect(copiesData(moving(files, ["app"]))).toBe(false);
   });
+
+  it("copies storage.volumes in the window, unless the app starts empty (feature 069)", () => {
+    const volumes = { storage: { volumes: [{ name: "media", dir: "storage/media" }] } };
+    expect(copiesData(moving(volumes))).toBe(true);
+    expect(copiesData(moving(volumes, ["app"]))).toBe(false);
+  });
 });
