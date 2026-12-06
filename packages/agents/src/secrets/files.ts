@@ -28,6 +28,7 @@ export function copyPath(paths: Pick<ProjectPaths, "root" | "artefactsDir">): st
 const HOME_FILES = [
   "generated_values.json",
   "app_values.json",
+  "storage_key.json",
   "deploy_key",
   "deploy_key.pub",
   "known_hosts",
@@ -139,11 +140,14 @@ function generatedLeaves(text: string | undefined): Map<string, string> {
 /** The copy's path of self-hosted Gitea's secrets, registered one by one with the redactor. */
 const GITEA_SECRETS = "home/gitea_secrets.json";
 
+/** The copy's path of saved object-storage keys (one JSON object per line), redacted on read. */
+const STORAGE_KEYS = "home/storage_key.json";
+
 /**
  * Registers every value inside `files`' generated values with the redactor, each by itself, and
  * each entry of an app's previous-value variable on its own too (`previousEntries`), under the
  * label provision gives them (`app-env`); and the app's recorded values (`registerNamedValues`);
- * and self-hosted Gitea's secrets when present.
+ * and self-hosted Gitea's secrets and saved object-storage keys when present.
  */
 export function registerGeneratedValues(redactor: Redactor, files: Record<string, string>): void {
   const recorded = generatedLeaves(files[APP_VALUES]);
@@ -160,6 +164,24 @@ export function registerGeneratedValues(redactor: Redactor, files: Record<string
   }
   for (const [, value] of generatedLeaves(files[GITEA_SECRETS])) {
     redactor.addLiteral(value, "gitea-secret");
+  }
+  const storageText = files[STORAGE_KEYS];
+  if (storageText !== undefined) {
+    for (const line of storageText.split("\n")) {
+      if (line.trim() === "") continue;
+      try {
+        const parsed = JSON.parse(line);
+        if (!isRecord(parsed)) continue;
+        if (typeof parsed.accessKeyId === "string") {
+          redactor.addLiteral(parsed.accessKeyId, "storage-key");
+        }
+        if (typeof parsed.secretAccessKey === "string") {
+          redactor.addLiteral(parsed.secretAccessKey, "storage-key");
+        }
+      } catch {
+        // Ignore malformed lines; storage.ts validates and surfaces a clear error on read.
+      }
+    }
   }
 }
 

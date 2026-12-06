@@ -158,7 +158,8 @@ the app's other secrets, with the storage's own endpoint. The rest of this secti
 other providers. You create the key in the provider's console, and
 `npx opscrew provision` asks for it once in your terminal (in scripts, set
 `OPSCREW_STORAGE_ACCESS_KEY_ID` and `OPSCREW_STORAGE_SECRET_ACCESS_KEY`). OpsCrew keeps it on your
-computer, in `~/.opscrew/projects/<project>/storage_key.json`, readable only by you, never in your
+computer, in `~/.opscrew/projects/<project>/storage_key.json`, readable only by you (and included
+in the encrypted recovery copy `opscrew/secrets.sops.json`), never in plain text in your
 repository, and gives it to the app with the app's other secrets (your repository's encrypted
 deploy secrets, or the stack's variables in your Portainer).
 
@@ -194,9 +195,9 @@ also needs the **Account → Workers R2 Storage → Edit** permission.
 
 **Garage** needs no key from you: OpsCrew generates Garage's key and gives it to the app.
 
-To replace a key, create a new one, delete OpsCrew's copy (`storage_key.json`) or set the two
-variables to the new key, run `npx opscrew provision`, re-run the deploy workflow, then revoke the
-old key in the provider's console.
+To replace a key, create a new one, run `npx opscrew provision --rotate-storage-key` (or set the
+two variables to the new key), re-run the deploy workflow, then revoke the old key in the
+provider's console.
 
 ## Removing the app
 

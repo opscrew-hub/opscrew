@@ -1023,3 +1023,61 @@ describe("Laravel apps", () => {
     expect(facts.healthEndpoint).toBe("/ping");
   });
 });
+
+describe("non-app env var filtering (#202)", () => {
+  it("ignores env vars in tests/, tools/, plugins/, docs/, and test files while keeping runtime code, config/, and .env.example", async () => {
+    const dir = await tree({
+      "package.json": JSON.stringify({
+        name: "app",
+        dependencies: { express: "^5.0.0" },
+        scripts: { start: "node src/server.js" },
+      }),
+      ".env.example": "EXAMPLE_API_URL=\n",
+      "src/server.ts": "export const db = process.env.DATABASE_URL;\n",
+      "config/queue.ts": "export const q = process.env.QUEUE_TIMEOUT ?? '30';\n",
+      "src/server.test.ts": "export const testPw = process.env.TEST_ONLY_PASSWORD;\n",
+      "tests/e2e/smoke.spec.ts": "export const e2e = process.env.SMOKE_TEST_EMAIL;\n",
+      "tests/.env.example": "TEST_EXAMPLE_VAR=\n",
+      "tools/runner/index.ts": "export const tok = process.env.RUNNER_GITHUB_TOKEN;\n",
+      "tools/.env.example": "TOOL_EXAMPLE_VAR=\n",
+      "plugins/demo/index.ts": "export const plug = process.env.DEMO_PLUGIN_SECRET;\n",
+      "docs/snippet.ts": "export const doc = process.env.DOCS_SAMPLE_KEY;\n",
+    });
+    const facts = await detectProject(dir);
+    expect(facts.envVars.map((v) => v.name)).toEqual([
+      "DATABASE_URL",
+      "EXAMPLE_API_URL",
+      "QUEUE_TIMEOUT",
+    ]);
+  });
+
+  it("keeps plugins/ env vars for Nuxt apps where plugins/ is runtime code", async () => {
+    const dir = await tree({
+      "package.json": JSON.stringify({
+        name: "nuxt-app",
+        dependencies: { nuxt: "^3.14.0" },
+        scripts: { build: "nuxt build", start: "node .output/server/index.mjs" },
+      }),
+      "plugins/api.ts": "export const key = process.env.NUXT_API_KEY;\n",
+      "tests/api.test.ts": "export const fake = process.env.TEST_ONLY_KEY;\n",
+    });
+    const facts = await detectProject(dir);
+    expect(facts.envVars.map((v) => v.name)).toEqual(["NUXT_API_KEY"]);
+  });
+
+  it("keeps env vars for an app rooted in sites/docs while excluding nested docs/ and tests/", async () => {
+    const dir = await tree({
+      "package.json": JSON.stringify({ name: "mono", private: true, workspaces: ["sites/*"] }),
+      "sites/docs/package.json": JSON.stringify({
+        name: "docs-site",
+        dependencies: { express: "^5.0.0" },
+        scripts: { start: "node src/index.js" },
+      }),
+      "sites/docs/src/index.ts": "export const key = process.env.DOCS_SEARCH_KEY;\n",
+      "sites/docs/docs/example.ts": "export const sample = process.env.NESTED_DOC_SAMPLE;\n",
+      "sites/docs/tests/search.test.ts": "export const testKey = process.env.DOCS_TEST_KEY;\n",
+    });
+    const facts = await detectProject(dir, { appDir: "sites/docs", rootFiles: false });
+    expect(facts.envVars.map((v) => v.name)).toEqual(["DOCS_SEARCH_KEY"]);
+  });
+});

@@ -204,6 +204,42 @@ describe("requireStorageKey", () => {
     expect(questions[1]?.steps.join("\n")).toContain("pick shop-uploads");
   });
 
+  it("reuses the saved key with a note and replaces it when rotate is true (#202)", async () => {
+    const d = await deps({ interactive: true });
+    const replacement = {
+      accessKeyId: "b".repeat(32),
+      secretAccessKey: "c".repeat(64),
+    };
+    const answers = [KEY, replacement];
+    let asked = 0;
+    const askStorageKey = async () => {
+      const next = answers[asked];
+      asked += 1;
+      if (next === undefined) throw new Error("unexpected prompt");
+      return next;
+    };
+    const plan = withBucket(testPlan({ domain: "shop.example.com" }), "r2");
+    const opts = { command: "opscrew provision", account: "acc-1" };
+
+    await expect(requireStorageKey(d, plan, { askStorageKey }, opts)).resolves.toEqual(KEY);
+    expect(asked).toBe(1);
+
+    await expect(requireStorageKey(d, plan, { askStorageKey }, opts)).resolves.toEqual(KEY);
+    expect(asked).toBe(1);
+    expect(d.reporter.text()).toContain("--rotate-storage-key");
+    expect(d.reporter.text()).not.toContain(KEY.secretAccessKey);
+
+    await expect(
+      requireStorageKey(d, plan, { askStorageKey }, { ...opts, rotate: true }),
+    ).resolves.toEqual(replacement);
+    expect(asked).toBe(2);
+
+    // Subsequent call reuses the rotated replacement key without prompting.
+    await expect(requireStorageKey(d, plan, { askStorageKey }, opts)).resolves.toEqual(replacement);
+    expect(asked).toBe(2);
+    expect(d.reporter.text()).not.toContain(replacement.secretAccessKey);
+  });
+
   it("stops in a run nobody can answer, with the steps and the variables to set", async () => {
     const d = await deps();
     const error = await requireStorageKey(

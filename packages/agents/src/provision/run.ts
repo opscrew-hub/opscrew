@@ -887,7 +887,10 @@ async function provisionFlow(
   const bucket = providerBucket(plan);
   let storageKey =
     bucket !== undefined && bucket.provider !== "r2" && bucket.provider !== "contabo"
-      ? await requireStorageKey(deps, plan, services, { command })
+      ? await requireStorageKey(deps, plan, services, {
+          command,
+          ...(options.rotateStorageKey === true ? { rotate: true } : {}),
+        })
       : undefined;
   // The off-server copies' bucket likewise (024 plan.md 7.), with a key of its own, and the age
   // key the copies are encrypted to, or what makes it, before any change (D16).
@@ -896,6 +899,7 @@ async function provisionFlow(
     command,
     planOnly: options.planOnly,
     recovery: options.recovery,
+    ...(options.rotateStorageKey === true ? { rotate: true } : {}),
   });
   // The app's own additions to its site, checked before any change (FR-1443) against the site
   // this run means to deploy.
@@ -2268,6 +2272,8 @@ async function provisionFlow(
             (await requireStorageKey(deps, plan, services, {
               command,
               already: `The bucket ${bucket.bucket} exists; the deploy secrets are not stored yet.`,
+              ...(cloudflare?.accountId === undefined ? {} : { account: cloudflare.accountId }),
+              ...(options.rotateStorageKey === true ? { rotate: true } : {}),
             })));
       // A switch's snapshot, now that every plan applied before it is approved (047).
       await extras.beforeSwitch?.();
@@ -2295,6 +2301,7 @@ async function provisionFlow(
               cloudflare,
               command,
               already: offsiteAlready,
+              ...(options.rotateStorageKey === true ? { rotate: true } : {}),
             });
       // On the user's own bucket or SFTP machine, each server with data writes and deletes a test
       // file there first, as its copies will: a refusal stops before the deploy secrets.

@@ -399,6 +399,8 @@ export async function requireStorageKey(
     bucket?: ProviderBucket;
     /** An R2 bucket's Cloudflare account. */
     account?: string;
+    /** When true, ignore any saved key and prompt for (or read from env) a replacement key. */
+    rotate?: boolean;
   },
 ): Promise<StorageLogin> {
   const bucket = options.bucket ?? providerBucket(plan);
@@ -441,6 +443,8 @@ export async function requireOffsiteKey(
     already?: string;
     /** An R2 bucket's Cloudflare account. */
     account?: string;
+    /** When true, ignore any saved key and prompt for (or read from env) a replacement key. */
+    rotate?: boolean;
   },
 ): Promise<StorageLogin> {
   const offsite = snapshotOffsiteOf(plan);
@@ -569,7 +573,7 @@ export function requireOffsiteLogin(
   deps: PhaseDeps,
   plan: DeployPlan,
   services: Pick<ProvisionServices, "askStorageKey">,
-  options: { command: string; already?: string },
+  options: { command: string; already?: string; account?: string; rotate?: boolean },
 ): Promise<OffsiteLogin> {
   return snapshotOffsiteOf(plan)?.provider === "sftp"
     ? requireOffsiteSftpKey(deps, plan, options)
@@ -577,24 +581,34 @@ export function requireOffsiteLogin(
 }
 
 /**
- * The key of `bucket`: from `vars` when they are set (never saved), else the kept one, else asked
- * once with the console steps for a key named `opscrew-<keyName>` and kept (with its `account`).
+ * The key of `bucket`: from `vars` when they are set (never saved), else the kept one (unless
+ * `options.rotate` is true), else asked once with the console steps for a key named
+ * `opscrew-<keyName>` and kept (with its `account`).
  */
 async function bucketKey(
   deps: PhaseDeps,
   services: Pick<ProvisionServices, "askStorageKey">,
-  options: { command: string; already?: string; asks?: boolean },
+  options: { command: string; already?: string; asks?: boolean; rotate?: boolean },
   what: KeyedBucket & { vars: KeyVars; noun: string; keyName: string },
 ): Promise<StorageLogin> {
   const { bucket, vars, noun, account } = what;
   const name = keyedStorageName(bucket);
   const envKey = keyFromEnv(deps.env, vars);
-  let key =
-    envKey !== undefined
-      ? bucket.provider === "r2"
+  let key: StorageLogin | undefined;
+  if (envKey !== undefined) {
+    key =
+      bucket.provider === "r2"
         ? checkR2Key(envKey, deps.env, "The R2 key in the environment")
-        : envKey
-      : await storedKey(deps, what);
+        : envKey;
+  } else if (options.rotate !== true) {
+    const saved = await storedKey(deps, what);
+    if (saved !== undefined) {
+      deps.reporter.info(
+        `${noun} ${bucket.bucket} on ${name}: reusing the saved storage key (pass \`--rotate-storage-key\` to replace it).`,
+      );
+      key = saved;
+    }
+  }
   if (key === undefined && deps.interactive && services.askStorageKey !== undefined) {
     deps.reporter.info(
       `${noun} ${bucket.bucket} on ${name} needs a key that you create, so OpsCrew never holds one in infrastructure state.`,
@@ -1120,13 +1134,17 @@ export async function offsitePreflight(
     command: string;
     planOnly?: boolean | undefined;
     recovery?: RecoveryAnswers | undefined;
+    rotate?: boolean | undefined;
   },
 ): Promise<{ key?: OffsiteLogin; recovery?: RecoveryAnswers }> {
   const { command } = options;
   const offsite = snapshotOffsiteOf(plan);
   const key =
     offsite !== undefined && offsite.provider !== "r2"
-      ? await requireOffsiteLogin(deps, plan, services, { command })
+      ? await requireOffsiteLogin(deps, plan, services, {
+          command,
+          ...(options.rotate === true ? { rotate: true } : {}),
+        })
       : undefined;
   const recovery = options.planOnly
     ? options.recovery
@@ -1160,6 +1178,7 @@ export async function offsiteSetup(
     command: string;
     /** What is done already, said when it stops. */
     already: string;
+    rotate?: boolean | undefined;
   },
 ): Promise<{ values: Record<string, string>; recoveryCopy?: RecoveryCopy }> {
   let recipient = (await knownRecipients(deps.paths))?.[0];
@@ -1183,6 +1202,8 @@ export async function offsiteSetup(
     (await requireOffsiteLogin(deps, plan, services, {
       command: input.command,
       already: input.already,
+      ...(input.cloudflare?.accountId === undefined ? {} : { account: input.cloudflare.accountId }),
+      ...(input.rotate === true ? { rotate: true } : {}),
     }));
   return {
     values: offsiteValues(plan, { login, recipient, cloudflare: input.cloudflare }),

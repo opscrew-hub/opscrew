@@ -35,6 +35,7 @@ import type { RunnerHostServices } from "../runners/machine";
 import type { RefreshRecoveryOptions } from "../secrets";
 import type {
   EnvAnswer,
+  EnvBatchContext,
   EnvQuestion,
   HostAdapterApi,
   OwnServerConnection,
@@ -210,6 +211,15 @@ export interface ProvisionServices {
   now?: () => number;
   /** Interactive question for each production environment value (CLI prompt). */
   askEnv?: (question: EnvQuestion) => Promise<EnvAnswer>;
+  /**
+   * Interactive batch prompt for all user-supplied production environment values (CLI wizard with
+   * keep-all re-provision, back navigation, and summary/edit confirmation). Takes precedence over
+   * `askEnv` when provided.
+   */
+  askEnvBatch?: (
+    questions: readonly EnvQuestion[],
+    context: EnvBatchContext,
+  ) => Promise<Readonly<Record<string, EnvAnswer>>>;
   /**
    * Interactive question for the scheduled check's webhook address, asked with `prompt` (CLI
    * prompt, hidden input); `undefined` when the user cancels. Never logged.
@@ -397,6 +407,11 @@ export interface ProvisionOptions {
    * network). It never covers an app that runs there, and approves nothing.
    */
   skipOtherAppsCheck?: boolean;
+  /**
+   * `--rotate-storage-key`: ignore any saved object-storage key in `storage_key.json` and ask
+   * for (or read from environment variables) a replacement key, saving the new key on success.
+   */
+  rotateStorageKey?: boolean;
   services?: ProvisionServices;
 }
 
