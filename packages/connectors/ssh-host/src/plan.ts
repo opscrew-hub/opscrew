@@ -4096,6 +4096,12 @@ const AddonEnableSchemas = {
       .refine((names) => new Set(names).size === names.length, { message: "must name each once" }),
     /** Opt-in HTTP Basic Auth (`security.basicAuth`, feature 055): snippet supplied at apply. */
     basicAuth: z.boolean().optional(),
+    /**
+     * How the previews' wildcard certificate in `/srv/edge/tls/<app>` is managed:
+     * `"origin-ca"` (default, Cloudflare Origin CA supplied via `previewTls` on stdin) or
+     * `"dnssrv-acme"` (Let's Encrypt wildcard managed by root `dnssrv-acme-tls`, #203).
+     */
+    tlsMode: z.enum(["origin-ca", "dnssrv-acme"]).optional(),
   }),
 } as const;
 
@@ -4429,9 +4435,12 @@ function previewsPlan(
     const publicKey = keyId(settings.publicKey);
     const cron = previewCronLine(app);
     const names = settings.valueNames.length === 0 ? "none" : listText(settings.valueNames);
+    const dnssrvAcme = settings.tlsMode === "dnssrv-acme";
     item = step(
       "previews",
-      `Let pull requests of ${repository} run previews of "${app}" on this server: the recipe in ${dir}, the previews' Cloudflare Origin CA certificate in ${tlsDir}, a key (${keyFingerprint(publicKey)}) that can run only ${command}, and an hourly cleanup of idle previews`,
+      dnssrvAcme
+        ? `Let pull requests of ${repository} run previews of "${app}" on this server: the recipe in ${dir}, using the wildcard Let's Encrypt certificate in ${tlsDir}, a key (${keyFingerprint(publicKey)}) that can run only ${command}, and an hourly cleanup of idle previews`
+        : `Let pull requests of ${repository} run previews of "${app}" on this server: the recipe in ${dir}, the previews' Cloudflare Origin CA certificate in ${tlsDir}, a key (${keyFingerprint(publicKey)}) that can run only ${command}, and an hourly cleanup of idle previews`,
       "change",
       {
         runAs,
@@ -4439,6 +4448,7 @@ function previewsPlan(
         publicKey,
         valueNames: settings.valueNames.join(" "),
         ...(settings.basicAuth === true ? { basicAuth: true } : {}),
+        ...(dnssrvAcme ? { tlsMode: "dnssrv-acme" } : {}),
         ...Object.fromEntries(
           Object.entries(settings.files).map(([path, text]) => [
             `${ADDON_FILE_PARAM}${path}`,
@@ -4446,7 +4456,9 @@ function previewsPlan(
           ]),
         ),
       },
-      `The recipe's files go to ${dir}, and the preview values (${names}) to its values.env, which only the deploy user can read; the certificate goes to ${tlsDir}/origin.pem and its private key to origin.key, which only the deploy user can read; the values, the certificate and its key are supplied at apply time, never part of this plan. The key's line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only ${command}, which creates, updates and deletes previews within the recipe's bounds; the app's other preview key lines (that command, or the comment ${comment}) are replaced. The deploy user's crontab runs "${command} gc" at minute ${cron.split(" ")[0]} of every hour${runAs === "root" ? ", with cron installed first when it is missing" : ""}. Each preview's data is deleted when it ends.`,
+      dnssrvAcme
+        ? `The recipe's files go to ${dir}, and the preview values (${names}) to its values.env, which only the deploy user can read (supplied at apply time, never part of this plan). The wildcard Let's Encrypt certificate in ${tlsDir}/origin.pem and ${tlsDir}/origin.key is issued and renewed by the root-owned OpsCrew Managed DNS ACME DNS-01 timer. The key's line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only ${command}, which creates, updates and deletes previews within the recipe's bounds; the app's other preview key lines (that command, or the comment ${comment}) are replaced. The deploy user's crontab runs "${command} gc" at minute ${cron.split(" ")[0]} of every hour${runAs === "root" ? ", with cron installed first when it is missing" : ""}. Each preview's data is deleted when it ends.`
+        : `The recipe's files go to ${dir}, and the preview values (${names}) to its values.env, which only the deploy user can read; the certificate goes to ${tlsDir}/origin.pem and its private key to origin.key, which only the deploy user can read; the values, the certificate and its key are supplied at apply time, never part of this plan. The key's line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only ${command}, which creates, updates and deletes previews within the recipe's bounds; the app's other preview key lines (that command, or the comment ${comment}) are replaced. The deploy user's crontab runs "${command} gc" at minute ${cron.split(" ")[0]} of every hour${runAs === "root" ? ", with cron installed first when it is missing" : ""}. Each preview's data is deleted when it ends.`,
       "app",
     );
     if (options.secretsChanged) {

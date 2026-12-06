@@ -22,10 +22,14 @@ are.
 
 ## Setting up previews
 
-Previews need a domain of their own on [Cloudflare](cloudflare.md): a zone used only for previews,
-not your app's domain. If your app runs at `shop.example.com`, previews could use `example.net`. A
-domain costs about $10 a year, and [`opscrew domain buy`](domains.md) buys one and sets it up in
-your Cloudflare account. See [Addresses nobody can guess](#addresses-nobody-can-guess) for why.
+Previews use either a domain of their own on [Cloudflare](cloudflare.md) (behind Cloudflare's proxy,
+with a Cloudflare Origin CA wildcard certificate) or a zone / subdomain on
+[OpsCrew Managed DNS](managed-dns.md#preview-environments-on-opscrew-managed-dns) (DNS-only wildcard
+`*.<domain>`, with a wildcard Let's Encrypt certificate renewed as root via ACME DNS-01 using a
+host-scoped `OPSCREW_DNSSRV_ACME_TOKEN`). If your app runs at `shop.example.com` on Cloudflare,
+previews could use `example.net` (a domain costs about $10 a year, and
+[`opscrew domain buy`](domains.md) buys one and sets it up in your Cloudflare account). See
+[Addresses nobody can guess](#addresses-nobody-can-guess) for why.
 Then:
 
 ```bash

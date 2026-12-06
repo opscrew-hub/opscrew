@@ -151,4 +151,35 @@ describe("the preview environment's root", () => {
       "A Cloudflare zone id is required to render DNS for this plan.",
     );
   });
+
+  it("renders a dnssrv preview environment without any Cloudflare provider, DNS module, or certificate pack (#203)", () => {
+    const base = previewPlan({ provider: "hetzner" });
+    const dnssrvPreview = {
+      ...base,
+      dns: {
+        provider: "dnssrv" as const,
+        zone: "example.com",
+        proxied: false,
+        www: false,
+      },
+      environment: {
+        ...base.environment,
+        previews: {
+          ...base.environment?.previews,
+          domain: "preview.example.com",
+        },
+      },
+      security: {
+        ...base.security,
+        httpAllowedFrom: "any" as const,
+      },
+    };
+    const files = renderInfra(dnssrvPreview as typeof base, testContext());
+    const main = file(files, "main.tf");
+    expect(main).toContain('module "server"');
+    expect(main).not.toContain("cloudflare");
+    expect(main).not.toContain('module "dns"');
+    expect(main).not.toContain("cloudflare_certificate_pack");
+    expect(file(files, "variables.tf")).not.toContain("cloudflare_zone_id");
+  });
 });

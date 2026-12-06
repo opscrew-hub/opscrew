@@ -10,7 +10,12 @@ import type { PhaseDeps } from "../context";
 import type { DriftedResource } from "../drift/types";
 import { readServerAddresses } from "../shared/server-record";
 import { createDnssrvClient, type DnssrvClient } from "./client";
-import { findDnssrvZone, planDnssrvRecords, wantedDnssrvRecords } from "./records";
+import {
+  dnssrvTargetDomain,
+  findDnssrvZone,
+  planDnssrvRecords,
+  wantedDnssrvRecords,
+} from "./records";
 
 export async function dnssrvDrift(
   deps: Pick<PhaseDeps, "paths" | "fetch" | "env" | "redactor">,
@@ -18,7 +23,7 @@ export async function dnssrvDrift(
   client: DnssrvClient | undefined,
   notes: string[],
 ): Promise<DriftedResource[]> {
-  if (plan.dns.provider !== "dnssrv" || plan.dns.domain === undefined) return [];
+  if (plan.dns.provider !== "dnssrv" || dnssrvTargetDomain(plan) === undefined) return [];
   const address = (await readServerAddresses(deps.paths)).deployment;
   if (address === undefined) {
     notes.push(

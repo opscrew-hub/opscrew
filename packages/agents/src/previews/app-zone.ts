@@ -27,8 +27,9 @@ export const PACK_WAIT_MS = 10 * 60_000;
 /** How often it reads the pack meanwhile. */
 const PACK_POLL_MS = 15_000;
 
-/** The previews' domain when it is a name below the plan's zone (`previews.domain` ≠ `dns.zone`). */
+/** The previews' domain when it is a name below the plan's Cloudflare zone (`previews.domain` ≠ `dns.zone`). */
 export function appZoneDomain(plan: DeployPlan): string | undefined {
+  if (plan.dns.provider !== "cloudflare") return undefined;
   const domain = plan.environment?.previews?.domain;
   return domain !== undefined && domain !== plan.dns.zone ? domain : undefined;
 }

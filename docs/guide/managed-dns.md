@@ -5,9 +5,10 @@ a domain at your app without a Cloudflare account. It is authoritative DNS only:
 in front of your app, so your server answers visitors directly and Caddy gets its certificate from
 Let's Encrypt.
 
-> **Note:** Preview environments (one site per pull request) still need your domain on Cloudflare;
-> OpsCrew Managed DNS for them follows in a later release. An edge proxy in front (`dns.edge`) isn't
-> supported with OpsCrew Managed DNS yet either: provision stops before anything changes.
+> **Note:** Preview environments (one site per pull request) are supported on OpsCrew Managed DNS
+> in DNS-only wildcard mode (see [Preview environments on OpsCrew Managed DNS](#preview-environments-on-opscrew-managed-dns)).
+> An edge proxy in front (`dns.edge`) isn't supported with OpsCrew Managed DNS yet: provision stops
+> before anything changes.
 
 ## Prerequisites
 
@@ -105,21 +106,42 @@ Records at another address (another deployment that reused the domain) and anyon
 stay. A refused or failed removal leaves the teardown in place and lists the records under "What
 remains", for you to delete in the dashboard.
 
+## Preview environments on OpsCrew Managed DNS
+
+Preview environments (`opscrew env add preview --previews --domain preview.example.com`) work on
+OpsCrew Managed DNS without a Cloudflare account:
+
+- **Wildcard DNS record:** `opscrew provision --env preview` writes a single DNS-only wildcard
+  record set (`*.preview.example.com` A / AAAA) in your OpsCrew Managed DNS zone via a hash-approved
+  records plan.
+- **Wildcard TLS certificate:** `opscrew provision --env preview` installs a root-owned ACME DNS-01
+  hook (`/usr/local/lib/opscrew/opscrew-acme-dns01`), a daily renewal timer
+  (`opscrew-dnssrv-tls@<app>.timer`), and obtains one wildcard Let's Encrypt certificate
+  (`*.preview.example.com`) placed in `/srv/edge/tls/<app>/origin.pem` (`0644`) and `origin.key`
+  (`0600`, `deploy:deploy`). Because only the single wildcard name appears in public Certificate
+  Transparency logs, individual preview hostnames (`pr-<number>-<random>.preview.example.com`) are
+  not published.
+- **ACME token isolation:** Set `OPSCREW_DNSSRV_ACME_TOKEN=dnssrv_acme_...` (scoped strictly to
+  `_acme-challenge.<previews.domain>`) in your terminal when running `opscrew provision --env preview`.
+  OpsCrew delivers it only over stdin, verifies its SHA-256 against the approved host plan, and
+  stores it strictly in root-owned `0600` `/etc/opscrew/dnssrv-acme.env`. It is never placed in
+  GitHub Actions and never readable by `deploy`, `opscrew-preview`, or preview containers.
+- **DNS-only tradeoffs:** Because there is no Cloudflare proxy in front (`dns.proxied: false`,
+  `security.httpAllowedFrom: any`), the preview server's IP address is visible in DNS, web ports 80
+  and 443 stay open to everyone, and Cloudflare WAF / DDoS protection is absent.
+
 ## Certificates and the ACME token
 
-Caddy gets your app's certificate by answering Let's Encrypt over HTTP, which needs nothing more
+Caddy gets a normal app's certificate by answering Let's Encrypt over HTTP, which needs nothing more
 from OpsCrew Managed DNS. A certificate HTTP can't prove (a wildcard such as
-`*.preview.example.com`, for preview environments) needs a DNS-01 challenge instead. OpsCrew
-includes a helper for it, which sets and clears the `_acme-challenge` TXT record through OpsCrew
-Managed DNS with the host-scoped ACME token (`dnssrv_acme_…`) from the dashboard. Nothing deploys
-it in this release: preview environments on OpsCrew Managed DNS, which will use it, follow in a
-later one.
+`*.preview.example.com`, for preview environments) uses a DNS-01 challenge instead. OpsCrew deploys
+`/usr/local/lib/opscrew/opscrew-acme-dns01` as root via `opscrew provision --env preview`, which sets
+and clears the `_acme-challenge` TXT record through OpsCrew Managed DNS with the host-scoped ACME
+token (`dnssrv_acme_…`) from the dashboard.
 
-When it is deployed, the helper reads the ACME token only from `/etc/opscrew/dnssrv-acme.env`, which
-must be owned by root with mode 0600, in a folder only root can write to. Put the token there
-without it reaching your shell history or the process list, for example by pasting it into
-`sudoedit /etc/opscrew/dnssrv-acme.env` as `OPSCREW_DNSSRV_ACME_TOKEN=dnssrv_acme_…`. The token
-never goes into a Compose file, a Caddyfile, a plan, a workflow or a log, and only over HTTPS.
+The helper reads the ACME token only from `/etc/opscrew/dnssrv-acme.env`, which must be owned by
+root with mode 0600, in a folder only root can write to. The token never goes into a Compose file, a
+Caddyfile, a plan, a workflow or a log, and is sent only over HTTPS.
 
 `opscrew scan` flags either Managed DNS token (`dnssrv_cli_…` or `dnssrv_acme_…`) wherever it
 appears in your repository (generated files, plans and workflows included), as a critical finding.

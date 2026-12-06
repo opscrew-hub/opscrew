@@ -447,6 +447,7 @@ export function requirePreviewCertificate(
   shared: Pick<SharedPlan, "record"> | undefined,
   command: string,
 ): void {
+  if (plan.dns.provider !== "cloudflare") return;
   if (shared?.record.tls?.gap !== "permission") return;
   const zone = plan.environment?.previews?.domain;
   throw new OpsCrewError(

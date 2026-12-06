@@ -1645,7 +1645,7 @@ async function provisionFlow(
   };
   if (options.planOnly && approveHash === undefined) {
     if (dnssrv !== undefined) {
-      const known = (await readServerAddresses(deps.paths)).deployment;
+      const known = sharedRun?.address ?? (await readServerAddresses(deps.paths)).deployment;
       if (known !== undefined) {
         // The server exists: the records plan and its hash, for `--approve` in a script.
         await syncDnssrvRecords(deps, {
@@ -2194,7 +2194,7 @@ async function provisionFlow(
 
   // 7e. A preview environment: the previews' recipe on its server, the standing approval GitHub
   // Actions acts under (plan.md "7."), its own host plan approved by its hash with the typed name.
-  let previewsHost: HostPlanOutcome | undefined;
+  let previewsHost: Awaited<ReturnType<typeof applyPreviewsHostPlan>> | undefined;
   if (previewEnv !== undefined && previewKey !== undefined) {
     previewsHost = await applyPreviewsHostPlan(deps, plan, {
       server:
@@ -2215,8 +2215,13 @@ async function provisionFlow(
       command: again,
       phase,
     });
+    if (previewsHost.tlsApproval) {
+      approvals.push(approvalEntry(previewsHost.tlsApproval));
+    }
     if (previewsHost.approval) {
       approvals.push(approvalEntry(previewsHost.approval));
+    }
+    if (previewsHost.approval || previewsHost.tlsApproval) {
       plan = record(previewsHost.applied || host?.applied === true);
       await writePlanIfChanged(deps, persisted(plan));
     }

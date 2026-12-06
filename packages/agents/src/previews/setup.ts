@@ -5,12 +5,14 @@
  */
 import { join } from "node:path";
 import {
+  DNSSRV_ACME_ENV_FILE,
   type HostFacts,
   planAddon,
+  planDnssrvAcmeTls,
   previewCommand,
   readableRecords,
 } from "@opscrew/connector-ssh-host";
-import type { PhaseName } from "@opscrew/contracts";
+import type { ApprovalRecord, PhaseName } from "@opscrew/contracts";
 import {
   exists,
   listText,
@@ -22,6 +24,7 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import {
+  ACME_DNS01_HOOK_SCRIPT,
   appDir,
   basicAuthSiteFor,
   basicAuthSnippet,
@@ -41,6 +44,7 @@ import {
 } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { DNSSRV_DEFAULT_URL } from "../dnssrv/client";
 import { commandFlags } from "../environments/choice";
 import { environmentPaths } from "../environments/paths";
 import type { NetworkServer } from "../provision/network";
@@ -330,6 +334,36 @@ export interface PreviewsHostInput {
   shared?: { environment: string; app: string; own: boolean; cloudflareOnly: boolean };
 }
 
+const DNSSRV_ACME_TOKEN_RE = /^dnssrv_acme_[0-9A-Za-z_-]{8,200}$/;
+
+function requireDnssrvAcmeToken(
+  deps: Pick<PhaseDeps, "env" | "redactor">,
+  domain: string,
+  command: string,
+): string {
+  const token = deps.env.OPSCREW_DNSSRV_ACME_TOKEN?.trim();
+  if (!token) {
+    throw new OpsCrewError(
+      "CREDENTIALS_MISSING",
+      `OPSCREW_DNSSRV_ACME_TOKEN is missing: wildcard Let's Encrypt previews for *.${domain} on OpsCrew Managed DNS need a host-scoped ACME DNS-01 token bound to _acme-challenge.${domain}. Nothing on the server was changed.`,
+      {
+        hint: `Create an ACME DNS-01 token scoped to _acme-challenge.${domain} in your OpsCrew Managed DNS dashboard, set OPSCREW_DNSSRV_ACME_TOKEN=dnssrv_acme_..., then run \`${command}\` again.`,
+      },
+    );
+  }
+  deps.redactor.addLiteral(token, "OPSCREW_DNSSRV_ACME_TOKEN");
+  if (!DNSSRV_ACME_TOKEN_RE.test(token)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "OPSCREW_DNSSRV_ACME_TOKEN is not in dnssrv_acme_* format. Nothing on the server was changed.",
+      {
+        hint: `Set OPSCREW_DNSSRV_ACME_TOKEN to a valid ACME DNS-01 token (dnssrv_acme_...) scoped to _acme-challenge.${domain}, then run \`${command}\` again.`,
+      },
+    );
+  }
+  return token;
+}
+
 /**
  * The previews' bounds in words (FR-2206), for the host plan's approval; `file` is the values'
  * file.
@@ -347,13 +381,18 @@ function bounds(
   const limits = appMemoryLimits(plan).map((limit) => `${limit.name} ${limit.memoryMb} MB`);
   const names = input.env.valueNames;
   const { shared } = input;
-  const ports =
-    shared === undefined || shared.cloudflareOnly
+  const dnssrv = plan.dns.provider === "dnssrv";
+  const ports = dnssrv
+    ? "the server's web ports (80 and 443) are open to everyone (DNS-only mode; the server's IP is visible in DNS)"
+    : shared === undefined || shared.cloudflareOnly
       ? "the server's web ports accept only Cloudflare"
       : `the server's web ports are open to everyone, as ${shared.environment}'s plan sets them`;
+  const addresses = dnssrv
+    ? `  Addresses: pr-<number>-<random>.${previews.domain}, a random part nobody can guess, served DNS-only via OpsCrew Managed DNS (*.${previews.domain}) with a wildcard Let's Encrypt certificate renewed as root via ACME DNS-01, and marked noindex; ${ports}.`
+    : `  Addresses: pr-<number>-<random>.${previews.domain}, a random part nobody can guess, behind Cloudflare's proxy with the previews' Cloudflare Origin CA certificate, and marked noindex; ${ports}.`;
   return [
     `  At most ${plural(previews.cap, "preview")} at once; a preview with no push for ${plural(previews.lifetimeDays, "day")} is removed.`,
-    `  Addresses: pr-<number>-<random>.${previews.domain}, a random part nobody can guess, behind Cloudflare's proxy with the previews' Cloudflare Origin CA certificate, and marked noindex; ${ports}.`,
+    addresses,
     `  Image: only ${input.imageName}, pinned by digest.`,
     `  Each preview runs ${listText(limits)} (their memory limits), on its own network with its own volumes; its passwords and keys are made on the server for it and never leave it.`,
     typeof previews.seed === "string"
@@ -367,27 +406,70 @@ function bounds(
 /**
  * The previews host plan (`planAddon("previews")`, plan.md "7." step 3): the rendered recipe, the
  * preview key's restricted line and the hourly cleanup on the preview server, and `values.env`
- * from the preview values and the previews' Origin CA certificate with its key (the origin TLS
- * values this run's Cloudflare plan made or kept, `previewTls`), supplied only at apply. Its
- * approval states the standing approval with every bound and the values' names (and, where GitHub
- * enforces no branch rules, that any workflow can read every secret of the repository), and needs
- * `allowDestroy` with `<app>-<env>` typed. A changed recipe is a change the server's facts show;
- * changed values or a new certificate are one when their digest differs from the one this computer
- * kept after the last apply (`secretsChanged`), which is written once the plan is applied.
+ * from the preview values and (on Cloudflare) the previews' Origin CA certificate with its key
+ * (`previewTls`), or (on OpsCrew Managed DNS, #203) the root-owned `dnssrv-acme-tls` wildcard
+ * Let's Encrypt setup run first with `OPSCREW_DNSSRV_ACME_TOKEN` strictly on stdin.
  */
 export async function applyPreviewsHostPlan(
   deps: PhaseDeps,
   plan: DeployPlan,
   input: PreviewsHostInput,
-): Promise<HostPlanOutcome> {
+): Promise<HostPlanOutcome & { tlsApproval?: ApprovalRecord }> {
   const previews = plan.environment?.previews as Previews;
   const { server, repository } = input;
+  const dnssrv = plan.dns.provider === "dnssrv";
   const dir = previewRecipeDir(plan);
   const files = Object.fromEntries(
     input.recipe.map((file) => [file.path.slice(dir.length + 1), file.content]),
   );
-  // The certificate the Cloudflare plan of this run made or kept; a renewed one is a change too.
-  const tls = await readOriginTlsValues(deps);
+  const { shared } = input;
+  // The host's login on a shared server: as root on the user's own, as deploy on one OpsCrew made.
+  const own = shared?.own ?? plan.target.provider === "own";
+  const words =
+    shared !== undefined
+      ? `${shared.environment}'s server`
+      : own
+        ? "your server"
+        : "the preview server";
+
+  let tlsApproval: ApprovalRecord | undefined;
+  let tls: Awaited<ReturnType<typeof readOriginTlsValues>> | undefined;
+  if (dnssrv) {
+    const acmeToken = requireDnssrvAcmeToken(deps, previews.domain, input.command);
+    const dnssrvUrl = deps.env.OPSCREW_DNSSRV_URL?.trim() || DNSSRV_DEFAULT_URL;
+    const acmeEmail = deps.env.OPSCREW_ACME_EMAIL?.trim() || undefined;
+    const tlsPlan = planDnssrvAcmeTls({
+      app: plan.app.name,
+      domain: previews.domain,
+      dnssrvUrl,
+      ...(acmeEmail !== undefined ? { acmeEmail } : {}),
+      tokenSha256: sha256Hex(acmeToken),
+      hookScript: ACME_DNS01_HOOK_SCRIPT,
+    });
+    const tlsOutcome = await approveAndApplyHostPlan(deps, {
+      plan: tlsPlan,
+      remote: server.remote,
+      apply: server.apply,
+      verifyLogin: server.verifyLogin,
+      title: `Configure wildcard Let's Encrypt TLS (*.${previews.domain}) via OpsCrew Managed DNS ACME DNS-01 on ${words}`,
+      server: words,
+      planOf: words,
+      upToDate: `Wildcard Let's Encrypt TLS (*.${previews.domain}) on ${words} is already configured.`,
+      command: input.command,
+      phase: input.phase,
+      intro: [
+        `DNS-only wildcard previews on OpsCrew Managed DNS (*.${previews.domain}): the server's IP is visible in DNS and web ports 80/443 stay open to everyone (no Cloudflare proxy/WAF).`,
+        `OPSCREW_DNSSRV_ACME_TOKEN is scoped to _acme-challenge.${previews.domain} and stored strictly in root-owned 0600 ${DNSSRV_ACME_ENV_FILE}; it is never placed in GitHub Actions and never readable by deploy, opscrew-preview, or preview containers.`,
+      ],
+      secrets: async () => ({ dnssrvAcmeToken: acmeToken }),
+      applying: `Configuring wildcard Let's Encrypt TLS (*.${previews.domain}) on ${words}`,
+    });
+    tlsApproval = tlsOutcome.approval;
+  } else {
+    // The certificate the Cloudflare plan of this run made or kept; a renewed one is a change too.
+    tls = await readOriginTlsValues(deps);
+  }
+
   const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
   const basicAuthSite = basicAuthSiteFor(plan, "caddy", plan.app.name);
   const previewBasicAuth =
@@ -395,12 +477,9 @@ export async function applyPreviewsHostPlan(
       ? basicAuthSnippet("caddy", basicAuthSite, basicAuthEntry)
       : undefined;
   const digest = sha256Hex(
-    `${input.env.values}${tls.ORIGIN_TLS_CERT ?? ""}${previewBasicAuth ?? ""}`,
+    `${input.env.values}${tls?.ORIGIN_TLS_CERT ?? ""}${previewBasicAuth ?? ""}`,
   );
   const kept = await readValidJson(valuesDigestFile(deps), ValuesDigestSchema);
-  const { shared } = input;
-  // The host's login on a shared server: as root on the user's own, as deploy on one OpsCrew made.
-  const own = shared?.own ?? plan.target.provider === "own";
   const hostPlan = planAddon("previews", {
     app: plan.app.name,
     runAs: own ? "root" : "login",
@@ -411,16 +490,11 @@ export async function applyPreviewsHostPlan(
       publicKey: input.key.publicKeyOpenSsh,
       valueNames: input.env.valueNames,
       ...(previewBasicAuth === undefined ? {} : { basicAuth: true }),
+      ...(dnssrv ? { tlsMode: "dnssrv-acme" as const } : {}),
     },
     secretsChanged: kept?.sha256 !== digest,
     ...(shared === undefined ? {} : { shares: shared.app }),
   });
-  const words =
-    shared !== undefined
-      ? `${shared.environment}'s server`
-      : own
-        ? "your server"
-        : "the preview server";
   const outcome = await approveAndApplyHostPlan(deps, {
     plan: hostPlan,
     remote: server.remote,
@@ -448,7 +522,7 @@ export async function applyPreviewsHostPlan(
     ],
     secrets: async () => ({
       previewValues: input.env.values,
-      previewTls: previewTlsOf(tls, input.command),
+      ...(dnssrv ? {} : { previewTls: previewTlsOf(tls ?? {}, input.command) }),
       ...(previewBasicAuth === undefined ? {} : { previewBasicAuth }),
     }),
     applying: `Installing the previews' recipe on ${words}`,
@@ -458,7 +532,7 @@ export async function applyPreviewsHostPlan(
       mode: 0o600,
     });
   }
-  return outcome;
+  return tlsApproval === undefined ? outcome : { ...outcome, tlsApproval };
 }
 
 /**

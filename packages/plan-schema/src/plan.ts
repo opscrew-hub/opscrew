@@ -1950,9 +1950,15 @@ function checkPreviews(
 }
 
 /**
- * A preview environment's DNS: a Cloudflare zone (`previews.domain` is `dns.zone` or below it) behind
- * the proxy, open to Cloudflare only, without a domain or `www.` alias; its one record is the
- * proxied wildcard `*.<domain>`.
+ * A preview environment's DNS:
+ * - On Cloudflare (`dns.provider: "cloudflare"`): a Cloudflare zone (`previews.domain` is
+ *   `dns.zone` or below it) behind the proxy, open to Cloudflare only, without a domain or `www.`
+ *   alias; its one record is the proxied wildcard `*.<domain>`.
+ * - On OpsCrew Managed DNS (`dns.provider: "dnssrv"`, ADR 0026 2026-12-06 amendment, #203): a
+ *   zone in OpsCrew Managed DNS (`previews.domain` is `dns.zone` or below it), DNS-only
+ *   (`proxied: false`, `httpAllowedFrom: "any"`, no `dns.edge`), without a domain or `www.` alias;
+ *   its one record is the DNS-only wildcard `*.<domain>` with a wildcard Let's Encrypt certificate
+ *   issued via ACME DNS-01.
  */
 function checkPreviewDns(
   previews: Previews,
@@ -1960,22 +1966,23 @@ function checkPreviewDns(
   issue: (path: (string | number)[], message: string) => void,
 ): void {
   const { dns } = plan;
-  if (dns.provider !== "cloudflare") {
+  if (dns.provider !== "cloudflare" && dns.provider !== "dnssrv") {
     issue(
       ["dns", "provider"],
-      `must be "cloudflare" with previews: OpsCrew creates the wildcard record *.${previews.domain} in your Cloudflare zone and proxies previews through it; move your domain's DNS to Cloudflare (opscrew domain connect), then set dns.provider to "cloudflare" with dns.zone`,
+      `must be "cloudflare" or "dnssrv" with previews: OpsCrew creates the wildcard record *.${previews.domain} in your Cloudflare zone or OpsCrew Managed DNS zone; set dns.provider to "cloudflare" or "dnssrv" with dns.zone`,
     );
     return;
   }
+  const zoneLabel = dns.provider === "dnssrv" ? "OpsCrew Managed DNS zone" : "Cloudflare zone";
   if (dns.zone === undefined) {
     issue(
       ["dns", "zone"],
-      `is required with previews: the Cloudflare zone the wildcard record *.${previews.domain} goes in; set dns.zone to it`,
+      `is required with previews: the ${zoneLabel} the wildcard record *.${previews.domain} goes in; set dns.zone to it`,
     );
   } else if (previews.domain !== dns.zone && !previews.domain.endsWith(`.${dns.zone}`)) {
     issue(
       ["environment", "previews", "domain"],
-      `must be the zone (${dns.zone}) or a name below it, such as previews.${dns.zone}: the wildcard record goes in that Cloudflare zone; set environment.previews.domain to one of them, or dns.zone to the zone it is in`,
+      `must be the zone (${dns.zone}) or a name below it, such as previews.${dns.zone}: the wildcard record goes in that ${zoneLabel}; set environment.previews.domain to one of them, or dns.zone to the zone it is in`,
     );
   }
   if (dns.domain !== undefined) {
@@ -1984,17 +1991,38 @@ function checkPreviewDns(
       `must be absent with previews: a preview environment serves no hostname of its own, only pr-<number>-<random>.${previews.domain}; remove dns.domain`,
     );
   }
-  if (!dns.proxied) {
-    issue(
-      ["dns", "proxied"],
-      "must be true with previews: behind Cloudflare's proxy a preview's name is in no public certificate, so nobody finds it without the link; set dns.proxied to true",
-    );
-  }
-  if (plan.security.httpAllowedFrom === "any") {
-    issue(
-      ["security", "httpAllowedFrom"],
-      `must be "edge" with previews: the preview server's web ports accept only Cloudflare, so nobody reaches a preview around the proxy; set security.httpAllowedFrom to "edge"`,
-    );
+  if (dns.provider === "cloudflare") {
+    if (!dns.proxied) {
+      issue(
+        ["dns", "proxied"],
+        "must be true with previews: behind Cloudflare's proxy a preview's name is in no public certificate, so nobody finds it without the link; set dns.proxied to true",
+      );
+    }
+    if (plan.security.httpAllowedFrom === "any") {
+      issue(
+        ["security", "httpAllowedFrom"],
+        `must be "edge" with previews: the preview server's web ports accept only Cloudflare, so nobody reaches a preview around the proxy; set security.httpAllowedFrom to "edge"`,
+      );
+    }
+  } else {
+    if (dns.proxied) {
+      issue(
+        ["dns", "proxied"],
+        "must be false with OpsCrew Managed DNS (dnssrv) previews: OpsCrew Managed DNS is DNS-only; set dns.proxied to false",
+      );
+    }
+    if (dns.edge !== undefined) {
+      issue(
+        ["dns", "edge"],
+        "must be absent with OpsCrew Managed DNS (dnssrv) previews: DNS-only previews are served directly with a wildcard ACME DNS-01 certificate; remove dns.edge",
+      );
+    }
+    if (plan.security.httpAllowedFrom !== "any") {
+      issue(
+        ["security", "httpAllowedFrom"],
+        'must be "any" with OpsCrew Managed DNS (dnssrv) previews: OpsCrew Managed DNS is DNS-only, so visitors reach the preview server directly on ports 80/443; set security.httpAllowedFrom to "any"',
+      );
+    }
   }
   if (dns.www) {
     issue(
@@ -3988,7 +4016,8 @@ export type EdgeProviderId = "cloudflare" | "bunny" | "gcore" | "fastly";
 /**
  * The edge proxy provider serving the app for `plan`, or `undefined` when traffic is not proxied
  * through an edge:
- * - preview environments always use `"cloudflare"`;
+ * - Cloudflare preview environments always use `"cloudflare"`; OpsCrew Managed DNS (`dnssrv`)
+ *   previews are DNS-only (`undefined`);
  * - an explicit `dns.edge` overrides the DNS host's own proxy;
  * - otherwise, when `dns.proxied` is true and `dns.provider` is not `"none"`, the DNS host's own
  *   proxy (`"cloudflare"` or `"bunny"`).
@@ -3996,7 +4025,9 @@ export type EdgeProviderId = "cloudflare" | "bunny" | "gcore" | "fastly";
 export function activeEdgeProvider(
   plan: Pick<DeployPlan, "dns" | "environment">,
 ): EdgeProviderId | undefined {
-  if (plan.environment?.previews !== undefined) return "cloudflare";
+  if (plan.environment?.previews !== undefined) {
+    return plan.dns.provider === "cloudflare" ? "cloudflare" : undefined;
+  }
   if (plan.dns.edge !== undefined) return plan.dns.edge;
   if (plan.dns.proxied && plan.dns.provider !== "none" && plan.dns.provider !== "dnssrv") {
     return plan.dns.provider;
