@@ -30,7 +30,7 @@
 
 ## Wave 3: SecOps, Verify/Status, PTR Guidance & Docs
 
-- [ ] T6708 Update `@opscrew/secops` firewall/policy rules to permit plan-declared `publicPorts`
-- [ ] T6709 Surface mail PTR / outbound port-25 guidance, proxied-DNS warnings, and public port
+- [x] T6708 Update `@opscrew/secops` firewall/policy rules to permit plan-declared `publicPorts`
+- [x] T6709 Surface mail PTR / outbound port-25 guidance, proxied-DNS warnings, and public port
   listings in `provision`, `verify`, and `status`
-- [ ] T6710 Write `docs/guide/public-ports.md` and cross-link from README / docs
+- [x] T6710 Write `docs/guide/public-ports.md` and cross-link from README / docs

@@ -29,6 +29,7 @@ import {
   hasDeployment,
   localhostNotSupported,
   portainerClientFor,
+  publicPortsStatusLines,
   serverAddress,
   serverlessNotSupported,
 } from "../shared";
@@ -498,10 +499,12 @@ async function componentsReport(
   plan: DeployPlan,
   options: ComponentStatusOptions & { check?: () => Promise<void> },
 ): Promise<Omit<ComponentStatusReport, "check">> {
+  const publicPortLines = publicPortsStatusLines(plan).map((line) => deps.redactor.redact(line));
   if (!appDeployed(plan)) {
     return {
       lines: joinBlocks(
         ...appServers(plan).map((server) => componentStatusLines(plan, undefined, server)),
+        publicPortLines,
       ),
     };
   }
@@ -512,7 +515,11 @@ async function componentsReport(
   });
   const app = await appServerReport(deps, plan, options, below);
   const network = plan.network;
-  if (network === undefined) return app;
+  if (network === undefined) {
+    return publicPortLines.length === 0
+      ? app
+      : { ...app, lines: joinBlocks(app.lines, publicPortLines) };
+  }
   const extras: { reading: ServerStatus; lines: string[] }[] = [];
   for (const name of extraServers(plan)) {
     extras.push(await extraServerReport(deps, plan, name, options, below));
@@ -537,6 +544,7 @@ async function componentsReport(
     ...app,
     lines: joinBlocks(
       app.lines,
+      publicPortLines,
       ...extras.map((extra) => extra.lines),
       section.map((line) => deps.redactor.redact(line)),
     ),

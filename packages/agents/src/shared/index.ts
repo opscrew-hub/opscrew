@@ -18,6 +18,7 @@ export * from "./plan-file";
 export * from "./portainer-stacks";
 export * from "./provider-text";
 export * from "./public-dns";
+export * from "./public-ports";
 export * from "./remote";
 export * from "./secret-files";
 export * from "./server-address";
