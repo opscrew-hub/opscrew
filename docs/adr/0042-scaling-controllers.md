@@ -597,8 +597,8 @@ None needs a live server.
 
 ## Decisions on the open points
 
-The core's lead settled points 1 to 4 and 7 on 2026-12-04. Points 5 and 6 are product questions
-for the founder.
+The core's lead settled points 1 to 4 and 7 on 2026-12-04. Points 5 and 6 were signed off on
+2026-12-06 (founder & engineering lead).
 
 1. **Where the bundle is built:** a new package, `@opscrew/controllers`, below iac-templates like
    `server-agent`. It receives #137's evaluators as they are, the decision program's entry and the
@@ -611,11 +611,14 @@ for the founder.
    `billing: "kept"` with a constant monthly total. Only the hashed recipe sets it, never the run.
 4. **A latency trigger:** version 1 refuses `request_latency_ms`. A metric source for each front
    proxy is research for a later change.
-5. **Alert delay (founder, open):** the recommendation is to accept the delay, say so in the guide
-   and the install's details, and recommend 046 where the DNS allows it.
-6. **What ships as "autoscaling" first (founder, open):** pull requests 1 to 5, the crash-loop
-   rollback and copy control, go ahead now. Pull request 6, version 1 of the autoscaler, waits for
-   the founder.
+5. **Alert delay (accepted, 2026-12-06):** accept the delay for the default path, disclose it
+   plainly in `docs/guide/scaling.md` and the install plan's approval details, and recommend 046
+   (push/managed alerts) where the DNS and hosting setup allow it.
+6. **What ships as "autoscaling" first (accepted, 2026-12-06):** pull requests 1 to 5 (crash-loop
+   rollback and copy control) and pull request 6 (version 1 kept-pool autoscaling) both ship.
+   Version 1 is clearly labeled as a fixed kept-pool controller (warm copies stopped/started, fixed
+   monthly server cost) and establishes the verified loop, lock, lease, drain, and audit foundation
+   for Version 2 (on-demand cloud pool, PR 7).
 7. **The audit log:** the target's append-only `actions.log`, copied once into the user's audit log
    when `status` reads it, is the controllers' audit record. The address updater (0033) and the
    restore drill (0034) record their changes the same way, on the target, and `opscrew status`
