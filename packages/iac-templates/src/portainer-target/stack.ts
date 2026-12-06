@@ -2,6 +2,7 @@
 
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
+  companionsOf,
   type DeployPlan,
   type PlanService,
   type PortainerWeb,
@@ -510,6 +511,16 @@ export function portainerStackEnvKeys(
   const { web } = portainerTarget(plan.target);
   checkAppEnvNames(plan);
   checkStackServices(plan);
+  const companions = companionsOf(plan);
+  if (companions.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Companion services (companions: ${companions.map((c) => c.name).join(", ")}) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).`,
+      {
+        hint: "Wait for Feature 070 Wave 2 before provisioning a plan with companions so Portainer renders and hardens them instead of silently omitting them.",
+      },
+    );
+  }
   const opscrew = new Set(portainerSecretVariables(plan).map((entry) => entry.variable));
   if (enabledServices(plan).some((service) => service.kind === "postgres")) {
     opscrew.add(PORTAINER_STACK_VARIABLES.dbUser);
@@ -658,6 +669,16 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
   const appWeb = requireWebProcess(plan, "the Portainer stack");
   checkAppEnvNames(plan);
   checkStackServices(plan);
+  const companions = companionsOf(plan);
+  if (companions.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Companion services (companions: ${companions.map((c) => c.name).join(", ")}) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).`,
+      {
+        hint: "Wait for Feature 070 Wave 2 before provisioning a plan with companions so Portainer renders and hardens them instead of silently omitting them.",
+      },
+    );
+  }
   const environment = () => ({
     PORT: String(appWeb.port),
     ...Object.fromEntries(appEnvKeys(plan).map((name) => [name, `\${${name}}`])),

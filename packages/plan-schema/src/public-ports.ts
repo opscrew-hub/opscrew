@@ -98,13 +98,40 @@ export function publicPortsOf(plan: {
 }
 
 /**
- * True when the plan declares any standard TCP mail port (25, 110, 143, 465, 587, 993, 995, 4190).
- * Counts TCP only, matching SMTP/POP3/IMAP/ManageSieve.
+ * Returns every public port declared across `app.publicPorts` and enabled `companions[].publicPorts`
+ * (FR-7002), feeding universally into firewall modules and SecOps checks without hardcoding providers.
+ */
+export function allPublicPortsOf(plan: {
+  readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
+  readonly companions?:
+    | readonly {
+        readonly enabled: boolean;
+        readonly publicPorts?: readonly PublicPort[] | undefined;
+      }[]
+    | undefined;
+}): readonly PublicPort[] {
+  const appPorts = plan.app.publicPorts ?? [];
+  const companionPorts = (plan.companions ?? []).flatMap((companion) =>
+    companion.enabled ? (companion.publicPorts ?? []) : [],
+  );
+  return [...appPorts, ...companionPorts];
+}
+
+/**
+ * True when the plan declares any standard TCP mail port (25, 110, 143, 465, 587, 993, 995, 4190)
+ * on `app.publicPorts` or any enabled companion's `publicPorts`. Counts TCP only, matching
+ * SMTP/POP3/IMAP/ManageSieve.
  */
 export function hasMailPublicPorts(plan: {
   readonly app: { readonly publicPorts?: readonly PublicPort[] | undefined };
+  readonly companions?:
+    | readonly {
+        readonly enabled: boolean;
+        readonly publicPorts?: readonly PublicPort[] | undefined;
+      }[]
+    | undefined;
 }): boolean {
-  return publicPortsOf(plan).some(
+  return allPublicPortsOf(plan).some(
     (entry) => entry.protocol === "tcp" && MAIL_PUBLIC_PORTS.has(entry.port),
   );
 }

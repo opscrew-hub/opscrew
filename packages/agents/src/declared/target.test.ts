@@ -166,6 +166,36 @@ describe("declaredForTarget (066 T6604)", () => {
       "storage.volumes from opscrew/declared.yaml is not used on a hosting account.",
     ]);
   });
+
+  it("strips companions on serverless, hosting, and managed-cloud targets with a clear note (070, FR-7006)", () => {
+    const withCompanions: DeclaredApp = {
+      schemaVersion: 1,
+      companions: [
+        {
+          name: "ml",
+          image: {
+            repository: "ghcr.io/immich-app/immich-machine-learning",
+            tag: "v1.118.0",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          memoryMb: 512,
+          enabled: true,
+          readOnlyRoot: false,
+        },
+      ],
+    };
+    for (const [kind, label] of [
+      ["hosting", "a hosting account"],
+      ["serverless", "Cloudflare hosting"],
+      ["managed-cloud", "AWS"],
+    ] as const) {
+      const result = declaredForTarget(withCompanions, kind, label, "opscrew/declared.yaml");
+      expect(result.declared).toBeUndefined();
+      expect(result.notUsed).toEqual([
+        `companions from opscrew/declared.yaml is not used on ${label}.`,
+      ]);
+    }
+  });
 });
 
 describe("applyDeclared app.migrations following declared releaseCommand (066 T6604)", () => {

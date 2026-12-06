@@ -42,6 +42,7 @@ import {
   APP_SERVER,
   backupsBucketOf,
   type CloudDeployTarget,
+  companionsOf,
   type DeployPlan,
   isCloudTarget,
   isHostingTarget,
@@ -3109,6 +3110,18 @@ export async function runProvision(
         `Multiple persistent volumes (storage.volumes: ${volumes.map((v) => v.name).join(", ")}) are not mounted yet and arrive in the next OpsCrew version.`,
         {
           hint: "Use storage.files or storage.sqlite for now, or wait for Feature 069 Wave 2 before provisioning a plan with storage.volumes.",
+        },
+      );
+    }
+  }
+  if (plan !== undefined) {
+    const companions = companionsOf(plan);
+    if (companions.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Companion services (companions: ${companions.map((c) => c.name).join(", ")}) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).`,
+        {
+          hint: "Wait for Feature 070 Wave 2 before provisioning a plan with companions so OpsCrew renders, hardens, and opens firewalls for them instead of silently omitting them.",
         },
       );
     }

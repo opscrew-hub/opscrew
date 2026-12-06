@@ -530,6 +530,27 @@ describe("applyDeclared", () => {
       expect(again.plan).toEqual(plan);
       expect(again.lines).toEqual(lines);
     });
+
+    it("carries declared companions, switches to recreate when companion publicPorts are set, and notes Wave 2 timing (070, FR-7006)", () => {
+      const digest = `sha256:${"a".repeat(64)}`;
+      const companions = [
+        {
+          name: "postfix",
+          image: { repository: "mailcow/postfix", tag: "1.76", digest },
+          memoryMb: 256,
+          enabled: true,
+          readOnlyRoot: false,
+          publicPorts: [{ port: 25, protocol: "tcp" as const, purpose: "SMTP" }],
+        },
+      ];
+      const { plan, lines } = apply({ companions });
+      expect(plan.companions).toHaveLength(1);
+      expect(plan.companions?.[0]?.name).toBe("postfix");
+      expect(plan.deploy.strategy).toBe("recreate");
+      expect(lines).toContain(
+        `Used companions (postfix) from ${FILE} (provisioning companion containers arrives in Feature 070 Wave 2).`,
+      );
+    });
   });
 
   it("names a further app's own file", () => {

@@ -1046,4 +1046,24 @@ describe("the kept folder (storage.files)", () => {
       "Multiple persistent volumes (storage.volumes: media, config) are not mounted yet and arrive in the next OpsCrew version.",
     );
   });
+
+  it("refuses companions in renderCompose until Wave 2 renders them (070 Wave 1 guard)", () => {
+    const plan = DeployPlanSchema.parse({
+      ...withBuild(withServices([]), "generated-dockerfile"),
+      companions: [
+        {
+          name: "ml",
+          image: {
+            repository: "ghcr.io/immich-app/immich-machine-learning",
+            tag: "v1.118.0",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          memoryMb: 512,
+        },
+      ],
+    });
+    expect(() => renderCompose(plan)).toThrow(
+      "Companion services (companions: ml) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).",
+    );
+  });
 });

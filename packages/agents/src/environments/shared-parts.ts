@@ -27,6 +27,7 @@ const SHARED_PARTS = {
   "storage.sqlite": (plan) => plan.storage?.sqlite,
   "storage.files": (plan) => plan.storage?.files,
   "storage.volumes": (plan) => plan.storage?.volumes,
+  companions: (plan) => plan.companions,
   externalServices: (plan) => plan.externalServices,
   // The source environment's workflow signs, and the promoted one's verify job checks it.
   "supplyChain.sign": (plan) => plan.supplyChain.sign,
@@ -86,7 +87,7 @@ export function withSharedParts(
     publicPorts: _publicPorts,
     ...app
   } = plan.app;
-  const { storage: _storage, ...rest } = plan;
+  const { storage: _storage, companions: _companions, ...rest } = plan;
   const storage = sharedStorage(plan.storage, source);
   return {
     ...rest,
@@ -105,6 +106,7 @@ export function withSharedParts(
     services: [...source.services, ...kept],
     externalServices: source.externalServices,
     ...(Object.keys(storage).length === 0 ? {} : { storage }),
+    ...(source.companions === undefined ? {} : { companions: source.companions }),
     supplyChain: { ...plan.supplyChain, sign: source.supplyChain.sign },
   };
 }

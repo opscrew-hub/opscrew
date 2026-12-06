@@ -125,6 +125,31 @@ describe("the self-hosted monitoring's containers", () => {
       { name: "Grafana Alloy", memoryMb: 224 },
     ]);
   });
+
+  it("includes enabled companion services in appMemoryLimits and excludes disabled ones (070, FR-7006)", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const withCompanions = {
+      ...plan,
+      companions: [
+        {
+          name: "ml",
+          image: { repository: "ghcr.io/immich-app/immich-machine-learning", tag: "v1", digest },
+          memoryMb: 512,
+          enabled: true,
+          readOnlyRoot: false,
+        },
+        {
+          name: "off",
+          image: { repository: "gotenberg/gotenberg", tag: "8", digest },
+          memoryMb: 256,
+          enabled: false,
+          readOnlyRoot: false,
+        },
+      ],
+    };
+    expect(appMemoryLimits(withCompanions)).toContainEqual({ name: "ml", memoryMb: 512 });
+    expect(appMemoryLimits(withCompanions).some((l) => l.name === "off")).toBe(false);
+  });
 });
 
 describe("memoryHeadroom", () => {

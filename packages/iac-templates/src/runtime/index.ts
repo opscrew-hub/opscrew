@@ -6,6 +6,7 @@ import {
   APP_SERVER,
   activeEdgeProvider,
   canaryEnabled,
+  companionsOf,
   type DeployPlan,
   gameServerAgentOf,
   isServerlessTarget,
@@ -233,6 +234,16 @@ export function renderCompose(
   checkServerAgent(plan, o.serverAgent);
   if (plan.target.provider === "portainer") throw notForPortainer();
   if (isServerlessTarget(plan.target)) throw notOnServer(plan.target.provider, "Compose file");
+  const companions = companionsOf(plan);
+  if (companions.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Companion services (companions: ${companions.map((c) => c.name).join(", ")}) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).`,
+      {
+        hint: "Wait for Feature 070 Wave 2 before provisioning a plan with companions so Compose renders and hardens them instead of silently omitting them.",
+      },
+    );
+  }
   const local = plan.target.provider === "localhost";
   const pull = local ? { pull_policy: "missing" } : {};
   const boundsHash = gameAgentBoundsHash(plan);

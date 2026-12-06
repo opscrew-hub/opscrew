@@ -287,3 +287,38 @@ describe("keptEdits: storage.volumes (069, FR-6905)", () => {
     );
   });
 });
+
+describe("keptEdits: companions (070, FR-7006)", () => {
+  const companion = {
+    name: "postfix",
+    image: {
+      repository: "mailcow/postfix",
+      tag: "1.76",
+      digest: `sha256:${"a".repeat(64)}`,
+    },
+    memoryMb: 256,
+    enabled: true,
+    readOnlyRoot: false,
+    publicPorts: [{ port: 25, protocol: "tcp" as const, purpose: "SMTP" }],
+  };
+
+  it("keeps hand-written companions across re-design, forces recreate for companion publicPorts, and drops on site/hosting", () => {
+    const prev = DeployPlanSchema.parse({
+      ...testPlan(),
+      deploy: { ...testPlan().deploy, strategy: "recreate" },
+      companions: [companion],
+    });
+    const kept = keptEdits(testPlan(), prev, prev);
+    expect(kept.plan.companions).toHaveLength(1);
+    expect(kept.plan.deploy.strategy).toBe("recreate");
+    expect(kept.lines).toContain(
+      "Kept companions (postfix) from opscrew/plan.yaml. To remove them, remove companions in opscrew/plan.yaml.",
+    );
+
+    const onSite = keptEdits(sitePlan(), undefined, prev);
+    expect(onSite.plan.companions).toBeUndefined();
+    expect(onSite.lines).toContain(
+      "Left out companions (postfix) from opscrew/plan.yaml: a site without a server has no companion containers.",
+    );
+  });
+});

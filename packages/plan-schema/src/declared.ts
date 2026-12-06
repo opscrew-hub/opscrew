@@ -7,6 +7,7 @@
  * {@link DECLARED_BY_DESIGN}.
  */
 import { z } from "zod";
+import { CompanionsSchema, checkDeclaredCompanions } from "./companions";
 import {
   ComponentNameSchema,
   CronJobSchema,
@@ -313,6 +314,9 @@ export const DeclaredAppSchema = z
       })
       .optional()
       .describe("Persistent folders."),
+    companions: CompanionsSchema.optional().describe(
+      "Additional digest-pinned container services running beside the app (1–24 entries).",
+    ),
     ...byDesign(
       "createdAt",
       "updatedAt",
@@ -345,5 +349,6 @@ export const DeclaredAppSchema = z
   })
   .superRefine((declared, ctx) => {
     checkDeclaredStorageOverlap(declared.storage, ctx);
+    checkDeclaredCompanions(declared, ctx);
   });
 export type DeclaredApp = z.output<typeof DeclaredAppSchema>;

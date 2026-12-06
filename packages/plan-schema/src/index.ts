@@ -15,6 +15,33 @@ export {
   type ProviderCatalogue,
   ProviderCatalogueSchema,
 } from "./catalogue";
+export {
+  AbsContainerPathSchema,
+  allCompanionsOf,
+  COMPANION_CAP_ALLOWLIST,
+  type CompanionCapability,
+  CompanionCapabilitySchema,
+  CompanionEnvSchema,
+  type CompanionHealthCheck,
+  CompanionHealthCheckSchema,
+  type CompanionImage,
+  CompanionImageSchema,
+  type CompanionService,
+  CompanionServiceSchema,
+  CompanionsSchema,
+  type CompanionVolumeMount,
+  CompanionVolumeMountSchema,
+  checkCompanions,
+  checkDeclaredCompanions,
+  companionImageRef,
+  companionMemoryMb,
+  companionsOf,
+  ExecArgvSchema,
+  forbiddenCompanionEnvNameReason,
+  hasCompanions,
+  MAX_COMPANIONS,
+  normalizeContainerPath,
+} from "./companions";
 export * from "./components";
 export * from "./controller-policies";
 export * from "./credentials";
@@ -115,6 +142,7 @@ export {
 } from "./placement";
 export * from "./plan";
 export {
+  allPublicPortsOf,
   formatPublicPort,
   hasMailPublicPorts,
   MAIL_PUBLIC_PORTS,

@@ -162,6 +162,32 @@ describe("scalingRules", () => {
     expect(why).toContain("Local persistent volume exports (exports)");
   });
 
+  it("flags enabled companions as scale-out blockers (070, FR-7006)", async () => {
+    const prices = [await hetznerTable()];
+    const withCompanions = DeployPlanSchema.parse({
+      ...plan,
+      companions: [
+        {
+          name: "ml",
+          image: {
+            repository: "ghcr.io/immich-app/immich-machine-learning",
+            tag: "v1.118.0",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          memoryMb: 512,
+        },
+      ],
+    });
+    const app = server(reading({ cpus: 2 }), history({ loadOverCpus: 0.4 }));
+    const proposals = runScaling(readingsOf(withCompanions, { servers: { app }, prices }));
+    expect(proposals).toHaveLength(1);
+    const [blocked] = proposals;
+    expect(blocked?.id).toBe("size.app.scale-out-blocked");
+    expect(texts(blocked!)).toContain(
+      "Companion container ml runs on a single host and cannot be scaled out with app.servers",
+    );
+  });
+
   it("stays silent when already multi-copy, under normal load, or on unsupported targets", async () => {
     const prices = [await hetznerTable()];
     const busy = server(reading({ cpus: 2 }), history({ loadOverCpus: 0.5 }));

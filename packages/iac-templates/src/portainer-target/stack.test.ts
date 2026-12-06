@@ -1188,4 +1188,24 @@ describe("storage.volumes Wave 1 fail-closed guard", () => {
       "Multiple persistent volumes (storage.volumes: uploads) are not mounted yet and arrive in the next OpsCrew version.",
     );
   });
+
+  it("refuses companions in renderPortainerStack until Wave 2 renders them (070 Wave 1 guard)", () => {
+    const plan = DeployPlanSchema.parse({
+      ...portainerTestPlan(),
+      companions: [
+        {
+          name: "gotenberg",
+          image: {
+            repository: "gotenberg/gotenberg",
+            tag: "8",
+            digest: `sha256:${"b".repeat(64)}`,
+          },
+          memoryMb: 256,
+        },
+      ],
+    });
+    expect(() => renderPortainerStack(plan, ctx)).toThrow(
+      "Companion services (companions: gotenberg) are not rendered yet and arrive in the next OpsCrew version (Feature 070 Wave 2).",
+    );
+  });
 });

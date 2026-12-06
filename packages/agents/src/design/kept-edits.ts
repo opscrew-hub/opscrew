@@ -1,8 +1,11 @@
+import { canonicalJson } from "@opscrew/core";
 import {
+  type CompanionService,
   type DeployPlan,
   formatPublicPort,
   type HealthCheck,
   isHostingTarget,
+  isManagedCloudProvider,
   isServerlessTarget,
   type Migrations,
   onOneServer,
@@ -42,6 +45,7 @@ export function keptEdits(
     );
   let app = fresh.app;
   let storage = fresh.storage;
+  let companions = fresh.companions;
   let deploy = fresh.deploy;
   // Both plans have a server, so the parts it runs with apply to both.
   const servers =
@@ -71,6 +75,11 @@ export function keptEdits(
     if (shared.app.publicPorts !== undefined && shared.app.publicPorts.length > 0) {
       lines.push(
         `Left out app.publicPorts (${showPublicPorts(shared.app.publicPorts)}) from ${file}: a site without a server has no public host ports.`,
+      );
+    }
+    if (shared.companions !== undefined && shared.companions.length > 0) {
+      lines.push(
+        `Left out companions (${showCompanions(shared.companions)}) from ${file}: a site without a server has no companion containers.`,
       );
     }
   } else if (shared !== undefined && servers) {
@@ -211,6 +220,29 @@ export function keptEdits(
         }
       }
     }
+    const sharedCompanions = shared.companions;
+    if (sharedCompanions !== undefined && sharedCompanions.length > 0 && companions === undefined) {
+      if (isHostingTarget(fresh.target)) {
+        lines.push(
+          `Left out companions (${showCompanions(sharedCompanions)}) from ${file}: a hosting account has no Docker containers.`,
+        );
+      } else if (isManagedCloudProvider(fresh.target.provider)) {
+        lines.push(
+          `Left out companions (${showCompanions(sharedCompanions)}) from ${file}: managed cloud targets do not support companion suites.`,
+        );
+      } else {
+        companions = sharedCompanions;
+        const hasCompanionPorts = sharedCompanions.some(
+          (c) => c.enabled && (c.publicPorts?.length ?? 0) > 0,
+        );
+        if (hasCompanionPorts && deploy.strategy !== "recreate") {
+          deploy = { ...deploy, strategy: "recreate", reason: PUBLIC_PORTS_RECREATE_NOTE };
+        }
+        lines.push(
+          `Kept companions (${showCompanions(sharedCompanions)}) from ${file}. To remove them, remove companions in ${file}.`,
+        );
+      }
+    }
   }
 
   const withStorage = (plan: DeployPlan): DeployPlan => ({
@@ -218,6 +250,7 @@ export function keptEdits(
     app,
     deploy,
     ...(storage === undefined ? {} : { storage }),
+    ...(companions === undefined ? {} : { companions }),
   });
 
   if (previous === undefined) return { plan: withStorage(fresh), lines, warnings };
@@ -274,6 +307,17 @@ export function keptEdits(
     ) {
       lines.push(
         `Set storage.volumes to ${nowVolumes === undefined ? "none" : showStorageVolumes(nowVolumes)} as in ${planFile(shared)}: the environments built from the same code share it, so ${showStorageVolumes(ownVolumes)} from ${planFile(previous)} no longer applies.`,
+      );
+    }
+    const ownCompanions = previous.companions;
+    const nowCompanions = companions;
+    if (
+      ownCompanions !== undefined &&
+      !sameCompanions(ownCompanions, nowCompanions) &&
+      sameCompanions(nowCompanions, shared.companions)
+    ) {
+      lines.push(
+        `Set companions to ${nowCompanions === undefined ? "none" : showCompanions(nowCompanions)} as in ${planFile(shared)}: the environments built from the same code share it, so ${showCompanions(ownCompanions)} from ${planFile(previous)} no longer applies.`,
       );
     }
   }
@@ -366,6 +410,19 @@ function sameStorageVolumes(
 /** `storage.volumes` in a line: `vmail (/var/vmail), rspamd (/var/lib/rspamd)`. */
 function showStorageVolumes(volumes: readonly StorageVolume[]): string {
   return volumes.map((v) => `${v.name} (${v.dir})`).join(", ");
+}
+
+/** True when both companion lists are absent or canonically identical. */
+function sameCompanions(
+  a: readonly CompanionService[] | undefined,
+  b: readonly CompanionService[] | undefined,
+): boolean {
+  return canonicalJson(a ?? null) === canonicalJson(b ?? null);
+}
+
+/** `companions` in a line: `postfix, dovecot`. */
+function showCompanions(companions: readonly CompanionService[]): string {
+  return companions.map((c) => c.name).join(", ");
 }
 
 /** True when both are absent or name the same tool and commands. */
