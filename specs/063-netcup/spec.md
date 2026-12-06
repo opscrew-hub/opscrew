@@ -23,7 +23,7 @@ netcup differs from hourly cloud providers in ways OpsCrew must surface plainly 
   fee; 12M/24M contracts have `€0` setup fee.
 - **No official Terraform/OpenTofu provider:** OpsCrew manages the adopted server, SSH key,
   hypervisor firewall policy, and snapshots through its own audited TypeScript SCP connector backed
-  by hash-approved `terraform_data` descriptors (ADR 0029 D8, D10, and proposed D13).
+  by hash-approved `terraform_data` descriptors (ADR 0029 D8, D10, and D14).
 - **Snapshots are included but bound to the server:** copy-on-write snapshots are included in every
   plan and go away when the server contract ends; OpsCrew's encrypted off-site snapshots cover
   durable backups.
@@ -197,5 +197,5 @@ approved server ID, and CCP cancellation instructions.
   is explicitly detected, redacted, kept in memory for the current run, and surfaced to the user
   (FR-6307).
 - **Shared contract coordination:** Any additive change to `packages/contracts` or
-  `packages/providers/registry` for ADR 0029 D13 (portal-ordered server adoption, #217) requires an
+  `packages/providers/registry` for ADR 0029 D14 (portal-ordered server adoption, #217) requires an
   issue and review before merging.

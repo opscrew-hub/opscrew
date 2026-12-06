@@ -1,0 +1,14 @@
+{
+  "contractVersion": 1,
+  "id": "netcup",
+  "order": 110,
+  "defaultImage": "Ubuntu 24.04",
+  "credentials": {
+    "envPrefixes": ["NETCUP"],
+    "redaction": []
+  },
+  "agentPolicy": {
+    "commands": ["netcup-scp", "scpctl"],
+    "configDirs": []
+  }
+}

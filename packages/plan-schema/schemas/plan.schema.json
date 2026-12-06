@@ -413,7 +413,8 @@
                 "vultr",
                 "scaleway",
                 "upcloud",
-                "ionos"
+                "ionos",
+                "netcup"
               ]
             },
             "mode": {
@@ -492,7 +493,8 @@
                     "vultr",
                     "scaleway",
                     "upcloud",
-                    "ionos"
+                    "ionos",
+                    "netcup"
                   ]
                 }
               },
@@ -1606,7 +1608,8 @@
                       "vultr",
                       "scaleway",
                       "upcloud",
-                      "ionos"
+                      "ionos",
+                      "netcup"
                     ]
                   },
                   "mode": {
@@ -4475,7 +4478,8 @@
                         "vultr",
                         "scaleway",
                         "upcloud",
-                        "ionos"
+                        "ionos",
+                        "netcup"
                       ]
                     },
                     "mode": {
@@ -4554,7 +4558,8 @@
                             "vultr",
                             "scaleway",
                             "upcloud",
-                            "ionos"
+                            "ionos",
+                            "netcup"
                           ]
                         }
                       },

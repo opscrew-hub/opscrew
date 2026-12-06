@@ -22,6 +22,7 @@
     "@opscrew/provider-ionos": "workspace:*",
     "@opscrew/provider-kamatera": "workspace:*",
     "@opscrew/provider-linode": "workspace:*",
+    "@opscrew/provider-netcup": "workspace:*",
     "@opscrew/provider-ovhcloud": "workspace:*",
     "@opscrew/provider-scaleway": "workspace:*",
     "@opscrew/provider-upcloud": "workspace:*",

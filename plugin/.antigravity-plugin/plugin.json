@@ -33,6 +33,7 @@
     "scaleway",
     "upcloud",
     "ionos",
+    "netcup",
     "cloudflare",
     "security",
     "supabase"

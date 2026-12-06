@@ -730,7 +730,9 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   ) as Record<string, unknown>;
   return {
     versions: versionsTf(plan, [
-      ...shape.providers.map((provider) => provider.terraform.provider),
+      ...shape.providers
+        .filter((provider) => !provider.terraform.builtinOnly)
+        .map((provider) => provider.terraform.provider),
       ...(zone !== undefined ? [CLOUDFLARE_PROVIDER] : []),
       ...edgeRoots.map((entry) => entry.def.terraform.provider),
     ]),

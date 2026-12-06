@@ -81,6 +81,28 @@ const PlanBeforeSchema = z.looseObject({
 const BeforeIdSchema = z.looseObject({
   id: z.union([z.string().trim().min(1), z.number().int().nonnegative().transform(String)]),
 });
+const BeforeAdoptedIdSchema = z.looseObject({
+  input: z.looseObject({
+    server_id: z.union([z.string().trim().min(1), z.number().int().positive().transform(String)]),
+  }),
+});
+
+/** Matches a planned resource change against a provider's `serverResourceType` (`<type>` or `<type>.<name>`). */
+function matchesServerChange(
+  change: ResourceChange,
+  before: unknown,
+  provider: { id: string; terraform: { serverResourceType: string } },
+): boolean {
+  const spec = provider.terraform.serverResourceType;
+  const [type, name] = spec.split(".");
+  if (change.type !== type) return false;
+  if (name === undefined) return true;
+  if (change.address !== spec && !change.address.endsWith(`.${spec}`)) return false;
+  if (isRecord(before) && isRecord(before.input) && typeof before.input.provider === "string") {
+    return before.input.provider === provider.id;
+  }
+  return true;
+}
 
 /** The servers `approved` deletes or replaces whose provider has `connectorRemoval`, in plan order. */
 function connectorServers(approved: ApprovedPlan): ConnectorServer[] {
@@ -89,11 +111,19 @@ function connectorServers(approved: ApprovedPlan): ConnectorServer[] {
   const changes = json.success ? (json.data.resource_changes ?? []) : [];
   return approved.changes.flatMap((change): ConnectorServer[] => {
     if (change.action !== "delete" && change.action !== "replace") return [];
-    const provider = removing.find((p) => p.terraform.serverResourceType === change.type)?.id;
-    if (provider === undefined || !isCloudProvider(provider)) return [];
     const before = changes.find((c) => c.address === change.address)?.change.before;
-    const parsed = BeforeIdSchema.safeParse(before);
-    const id = parsed.success ? parsed.data.id : undefined;
+    const matched = removing.find((p) => matchesServerChange(change, before, p));
+    if (matched === undefined || !isCloudProvider(matched.id)) return [];
+    const provider = matched.id;
+    const id = matched.terraform.connectorServerAdoption
+      ? (() => {
+          const adopted = BeforeAdoptedIdSchema.safeParse(before);
+          return adopted.success ? adopted.data.input.server_id : undefined;
+        })()
+      : (() => {
+          const direct = BeforeIdSchema.safeParse(before);
+          return direct.success ? direct.data.id : undefined;
+        })();
     const { displayName, serverNoun } = cloudProvider(provider);
     const label = `the ${displayName} ${serverNoun} ${id ?? change.address}`;
     return [{ change, provider, id, label }];

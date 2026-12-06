@@ -283,6 +283,25 @@ describe("validateCloudProvider", () => {
     expect(validateCloudProvider({ ...hetzner, terraform: described })).toBeDefined();
   });
 
+  it("wants connectorServerAdoption paired with terraform_data.server and connectorRemoval (ADR 0029 D14)", () => {
+    const missingBoth = { ...terraform, connectorServerAdoption: true, connectorRemoval: false };
+    const message = failure({ ...hetzner, terraform: missingBoth });
+    expect(message).toContain(
+      "terraform.serverResourceType: must be terraform_data.server with connectorServerAdoption",
+    );
+    expect(message).toContain(
+      "terraform.connectorRemoval: must be true with connectorServerAdoption",
+    );
+    const valid = {
+      ...terraform,
+      connectorServerAdoption: true,
+      builtinOnly: true,
+      serverResourceType: "terraform_data.server",
+      connectorRemoval: true,
+    };
+    expect(validateCloudProvider({ ...hetzner, terraform: valid })).toBeDefined();
+  });
+
   it("wants login caches within the home folder", () => {
     for (const path of ["", "/etc/token", "C:/token", "..\\token", ".cache/../../token"]) {
       const homeCacheFiles = [path];

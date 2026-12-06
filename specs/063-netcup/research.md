@@ -206,7 +206,7 @@ Verified from `https://www.netcup.com/en/server/local-block-storage` and
 Because netcup has **no server-order API** and **no official Terraform provider**, there are two
 possible ways to wire `packages/providers/netcup`:
 
-1. **Option A — Connector-backed adoption with `terraform_data` (Recommended, proposed ADR 0029 D13):**
+1. **Option A — Connector-backed adoption with `terraform_data` (Recommended, ADR 0029 D14):**
    - The vendored `netcup-vps` OpenTofu module uses only OpenTofu's built-in `terraform_data`
      resources (zero unverified third-party provider binaries; zero external binary download on
      `tofu init`):
@@ -232,7 +232,7 @@ possible ways to wire `packages/providers/netcup`:
      ADR 0029 D10), the connector removes the OpsCrew firewall policy and deploy key, clears the
      OpsCrew nickname marker, powers the server `OFF` via `PATCH /api/v1/servers/{serverId}`, and
      prints the CCP cancellation reminder.
-   - **Shared contract impact (minimal, additive):** Requires a small additive ADR 0029 D13 seam
+   - **Shared contract impact (minimal, additive):** Requires a small additive ADR 0029 D14 seam
      for `adoptedServer` / `connectorServerAdoption` (plus allowing built-in-only `terraform_data`
      modules with no third-party `required_providers` entry, or an explicit `builtin` provider
      marker) so `provision` can prompt/resolve an existing SCP server ID before planning and hand
@@ -246,7 +246,7 @@ possible ways to wire `packages/providers/netcup`:
    - Adds a third-party unverified Go provider binary as a runtime dependency of every netcup user.
    - Still cannot solve `destroy` cancellation or avoid core adoption wiring.
 
-**Decision:** **Option A (ADR 0029 D13)** — strictly safer, zero third-party provider binary
+**Decision:** **Option A (ADR 0029 D14)** — strictly safer, zero third-party provider binary
 dependency, full hash-bound plan coverage via `terraform_data` + SecOps firewall/SSH validation,
 and reuses the exact D8 (`connectorFirewall`) and D10 (`connectorRemoval`) patterns already proven
 by Contabo.

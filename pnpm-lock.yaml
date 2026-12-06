@@ -913,6 +913,9 @@ importers:
       '@opscrew/provider-linode':
         specifier: workspace:*
         version: link:../linode
+      '@opscrew/provider-netcup':
+        specifier: workspace:*
+        version: link:../netcup
       '@opscrew/provider-ovhcloud':
         specifier: workspace:*
         version: link:../ovhcloud

@@ -9,7 +9,7 @@
   Keycloak OIDC discovery, and `netcup.com` G12.5 product & storage pages (`specs/063-netcup/research.md`).
 - [x] **T6302** Write feature specification (`specs/063-netcup/spec.md`), implementation plan
   (`specs/063-netcup/plan.md`), and task breakdown (`specs/063-netcup/tasks.md`).
-- [x] **T6303** Open shared-contract issue (#217) for proposed ADR 0029 D13 (portal-ordered /
+- [x] **T6303** Open shared-contract issue (#217) for proposed ADR 0029 D14 (portal-ordered /
   connector-adopted servers + built-in `terraform_data` modules) before editing `packages/contracts`
   or `packages/providers/registry`.
 
@@ -37,25 +37,20 @@
 - [x] **T6307** Implement verified G12.5 static pricing catalog (`src/static-prices.ts` +
   `src/static-prices.test.ts`) for x86 VPS, ARM64 VPS, and Root Server lines across `NUE`, `VIE`,
   `AMS`, `MNZ`, `SIN`, `EU` (1M flexible net EUR prices, `setupFee: 4.20`).
-- [ ] **T6308** Implement `netcupConnector` (`src/connector.ts` + `src/connector.test.ts`)
-  implementing `VpsConnector` (`check`, `offers`, `servers`, `firewalls`) — deferred to Wave 3
-  where `netcup` joins `CloudProviderId` (Wave 2 touches zero shared files).
+- [x] **T6308** Implement `netcupConnector` (`src/connector.ts`, `src/catalog.ts`, `src/definition.test.ts`)
+  implementing `VpsConnector` (`check`, `offers`, `servers`, `firewalls`, `adoption`).
 
-## Wave 3: ADR 0029 D13 Seam, Module, Registration & User Guide (BLOCKED on #217)
+## Wave 3: ADR 0029 D14 Seam, Module, Registration & User Guide (Approved in #217)
 
-> **Gate:** `T6309`–`T6311` are **blocked until #217 (ADR 0029 D13) is decided**. Wave 2 MUST NOT
-> edit `packages/contracts`, `packages/providers/registry`, or any other shared file early.
-
-- [ ] **T6309** *(Blocked on #217)* Land ADR 0029 D13 additive contract seam in
+- [x] **T6309** Land ADR 0029 D14 additive contract seam in
   `docs/adr/0029-cloud-provider-contract.md`, `packages/contracts`, `packages/providers/registry`,
-  `packages/iac-templates`, and `packages/agents`.
-- [ ] **T6310** *(Blocked on #217)* Add `packages/providers/netcup/declaration.json`, vendored
+  `packages/secops`, `packages/iac-templates`, and `packages/agents`.
+- [x] **T6310** Add `packages/providers/netcup/declaration.json`, vendored
   `module/` HCL files, `src/definition.ts`, `src/definition.test.ts`, and `docs/guide/netcup.md`
   (covering CCP ordering, SCP OIDC refresh token setup + account-wide token reach disclosure per
   FR-6308, Local Block Storage, Storage Space vs external S3, and CCP teardown + snapshot loss).
-- [ ] **T6311** *(Blocked on #217)* Run `pnpm gen:providers`, refresh Alloy snapshots if redaction
-  rules are added, and verify `node scripts/provider-fixture-smoke.mjs` + `pnpm check` are 100%
-  green.
+- [x] **T6311** Run `pnpm gen:providers`, verify `node scripts/provider-fixture-smoke.mjs`,
+  `OPSCREW_IT=1` `tofu validate`/`terraform validate` on `netcup`, and `pnpm check` are 100% green.
 
 ## Wave 4: Live Pass (Founder-Gated)
 

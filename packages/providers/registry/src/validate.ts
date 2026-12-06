@@ -162,6 +162,9 @@ const moduleFiles = z.record(z.string(), z.string()).superRefine((files, ctx) =>
 /** The firewall a module describes for its connector to apply (ADR 0029, D8). */
 const CONNECTOR_FIREWALL = "terraform_data.firewall";
 
+/** The server a module records when adopted via its connector (ADR 0029, D14). */
+const CONNECTOR_SERVER = "terraform_data.server";
+
 /** A resource's opening line in `extraShared.resources`: `resource "<type>" "<name>" {`. */
 const RESOURCE_LINE = /^resource "(\w+)" "(\w+)" \{$/;
 
@@ -191,6 +194,8 @@ const terraform = z.object({
   connectorFirewall: z.boolean(),
   connectorBackups: z.boolean(),
   connectorRemoval: z.boolean(),
+  connectorServerAdoption: z.boolean().optional(),
+  builtinOnly: z.boolean().optional(),
   homeCacheFiles: z.array(
     z
       .string()
@@ -344,12 +349,32 @@ const definitionSchema: z.ZodType<Definition> = z
     samples,
   })
   .superRefine((definition, ctx) => {
-    const { connectorFirewall, firewallResourceType } = definition.terraform;
+    const {
+      connectorFirewall,
+      firewallResourceType,
+      connectorServerAdoption,
+      serverResourceType,
+      connectorRemoval,
+    } = definition.terraform;
     if (connectorFirewall && firewallResourceType !== CONNECTOR_FIREWALL) {
       ctx.addIssue({
         code: "custom",
         path: ["terraform", "firewallResourceType"],
         message: `must be ${CONNECTOR_FIREWALL} with connectorFirewall`,
+      });
+    }
+    if (connectorServerAdoption === true && serverResourceType !== CONNECTOR_SERVER) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["terraform", "serverResourceType"],
+        message: `must be ${CONNECTOR_SERVER} with connectorServerAdoption`,
+      });
+    }
+    if (connectorServerAdoption === true && !connectorRemoval) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["terraform", "connectorRemoval"],
+        message: "must be true with connectorServerAdoption",
       });
     }
     if (definition.offering.resize !== (definition.texts.resizeOffline !== undefined)) {

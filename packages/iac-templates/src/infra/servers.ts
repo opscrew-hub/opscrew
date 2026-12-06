@@ -62,8 +62,9 @@ export function extraServerCalls(plan: DeployPlan): ExtraServerCall[] {
   );
 }
 
-/** `provider "<name>" {}` with where its credentials come from, followed by a blank line. */
+/** `provider "<name>" {}` with where its credentials come from, followed by a blank line (comment only for `builtinOnly` providers, ADR 0029 D14). */
 export function providerBlock({ terraform }: CloudProviderDefinition): string[] {
+  if (terraform.builtinOnly) return [`# ${terraform.credentialsComment}`, ""];
   return [`# ${terraform.credentialsComment}`, `provider "${terraform.provider.name}" {}`, ""];
 }
 
