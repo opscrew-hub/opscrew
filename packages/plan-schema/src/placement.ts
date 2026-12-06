@@ -15,6 +15,7 @@ import {
 } from "./enums";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import type { MonitoringSettings } from "./plan";
+import { type StorageVolume, storageVolumesOf } from "./storage-volumes";
 
 /** A device's name on an app's network (`network.devices[].name`). */
 export const DeviceNameSchema = z
@@ -444,6 +445,7 @@ interface PlacementFields {
     | {
         sqlite?: unknown;
         files?: unknown;
+        volumes?: readonly StorageVolume[] | undefined;
       }
     | undefined;
   scaling?:
@@ -573,6 +575,12 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         "is refused with storage.files: local uploads live on one server's disk; move uploads to S3-compatible object storage before adding web copies",
       );
     }
+    if (storageVolumesOf(plan).length > 0) {
+      issue(
+        ["app", "servers"],
+        "is refused with storage.volumes: persistent volumes live on one server's disk; move shared data to S3-compatible object storage or a networked database before adding web copies",
+      );
+    }
     const seenWeb = new Set<string>();
     for (const [i, server] of webCopies.entries()) {
       if (seenWeb.has(server)) {
@@ -623,6 +631,12 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
       issue(
         ["processes", "workers", wi, "servers"],
         "is refused with storage.files: local uploads live on one server's disk, so worker copies on another server cannot reach them; move uploads to S3-compatible object storage before adding worker copies",
+      );
+    }
+    if (storageVolumesOf(plan).length > 0) {
+      issue(
+        ["processes", "workers", wi, "servers"],
+        "is refused with storage.volumes: persistent volumes live on one server's disk, so worker copies on another server cannot reach them; move shared data to S3-compatible object storage or a networked database before adding worker copies",
       );
     }
     for (const [si, server] of wServers.entries()) {
@@ -711,6 +725,12 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         issue(
           ["scaling", "autoscale", "statelessCopies"],
           "cannot autoscale an app with a local kept folder (storage.files)",
+        );
+      }
+      if (storageVolumesOf(plan).length > 0) {
+        issue(
+          ["scaling", "autoscale", "statelessCopies"],
+          "cannot autoscale an app with local persistent volumes (storage.volumes)",
         );
       }
       if (

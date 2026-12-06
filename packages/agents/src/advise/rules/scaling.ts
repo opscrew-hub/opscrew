@@ -55,6 +55,11 @@ export function statelessBlockers(
       `Local persistent files folder (${plan.storage.files.dir}) is bound to one server: move uploads/files to S3-compatible object storage first`,
     );
   }
+  for (const volume of plan.storage?.volumes ?? []) {
+    blockers.push(
+      `Local persistent volume ${volume.name} (${volume.dir}) is bound to one server: move shared data to S3-compatible object storage or a networked service first`,
+    );
+  }
   for (const issue of facts?.statelessIssues ?? []) {
     const label = issue.kind === "local-sessions" ? "Local sessions" : "Local file uploads";
     const where = issue.file === undefined ? "" : ` in ${issue.file}`;

@@ -262,6 +262,27 @@ describe("the shared parts", () => {
     expect(withSharedParts(own, prod)).not.toHaveProperty("storage");
   });
 
+  it("takes the source's storage.volumes, and drops ones the source has not (069, FR-6905)", () => {
+    const volumes = [
+      { name: "media", dir: "media", purpose: "Uploaded media" },
+      { name: "exports", dir: "exports" },
+    ];
+    const withVolumes = DeployPlanSchema.parse({
+      ...prod,
+      services: [],
+      storage: { volumes },
+    });
+    const staging = inEnvironment(testPlan(), "staging");
+    expect(sharedPartsDiffer(withVolumes, staging)).toContain("storage.volumes");
+    expect(withSharedParts(staging, withVolumes).storage).toEqual({ volumes });
+    const own = DeployPlanSchema.parse({
+      ...staging,
+      storage: { volumes: [{ name: "cache", dir: "cache" }] },
+    });
+    expect(sharedPartsDiffer(prod, own)).toContain("storage.volumes");
+    expect(withSharedParts(own, prod)).not.toHaveProperty("storage");
+  });
+
   it("stops a promoted environment's provision preflight naming its source and the parts", async () => {
     const deps = await project({ prod });
     const staging = inEnvironment(prodPlan(), "staging", {

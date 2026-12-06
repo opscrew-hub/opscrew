@@ -141,6 +141,27 @@ describe("scalingRules", () => {
     expect(why).toContain("MEDIA_ROOT");
   });
 
+  it("flags each storage.volumes entry as a scale-out blocker (069, FR-6905)", async () => {
+    const prices = [await hetznerTable()];
+    const withVolumes = DeployPlanSchema.parse({
+      ...plan,
+      storage: {
+        volumes: [
+          { name: "media", dir: "media", purpose: "User media" },
+          { name: "exports", dir: "exports" },
+        ],
+      },
+    });
+    const app = server(reading({ cpus: 2 }), history({ loadOverCpus: 0.4 }));
+    const proposals = runScaling(readingsOf(withVolumes, { servers: { app }, prices }));
+    expect(proposals).toHaveLength(1);
+    const [blocked] = proposals;
+    expect(blocked?.id).toBe("size.app.scale-out-blocked");
+    const why = texts(blocked!);
+    expect(why).toContain("Local persistent volume media (media)");
+    expect(why).toContain("Local persistent volume exports (exports)");
+  });
+
   it("stays silent when already multi-copy, under normal load, or on unsupported targets", async () => {
     const prices = [await hetznerTable()];
     const busy = server(reading({ cpus: 2 }), history({ loadOverCpus: 0.5 }));

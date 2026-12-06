@@ -26,6 +26,7 @@ const SHARED_PARTS = {
   processes: (plan) => plan.processes,
   "storage.sqlite": (plan) => plan.storage?.sqlite,
   "storage.files": (plan) => plan.storage?.files,
+  "storage.volumes": (plan) => plan.storage?.volumes,
   externalServices: (plan) => plan.externalServices,
   // The source environment's workflow signs, and the promoted one's verify job checks it.
   "supplyChain.sign": (plan) => plan.supplyChain.sign,
@@ -52,17 +53,18 @@ export function sharedPartsDiffer(source: DeployPlan, plan: DeployPlan): string[
   return [...services, ...parts];
 }
 
-/** `own` storage with the SQLite and kept folders of `source` in place of its own. */
+/** `own` storage with the SQLite, kept folder and named volumes of `source` in place of its own. */
 export function sharedStorage(
   own: DeployPlan["storage"],
   source: DeployPlan,
 ): NonNullable<DeployPlan["storage"]> {
-  const { sqlite: _sqlite, files: _files, ...ownStorage } = own ?? {};
-  const { sqlite, files } = source.storage ?? {};
+  const { sqlite: _sqlite, files: _files, volumes: _volumes, ...ownStorage } = own ?? {};
+  const { sqlite, files, volumes } = source.storage ?? {};
   return {
     ...ownStorage,
     ...(sqlite === undefined ? {} : { sqlite }),
     ...(files === undefined ? {} : { files }),
+    ...(volumes === undefined ? {} : { volumes }),
   };
 }
 

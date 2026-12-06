@@ -1031,4 +1031,19 @@ describe("the kept folder (storage.files)", () => {
       "storage.files.dir in opscrew/plan.yaml (/var) contains the app's own folder (/var/www/app), so the kept-files volume would hide the app's code from its image.",
     );
   });
+
+  it("refuses storage.volumes until Wave 2 mounts them so no deploy silently loses data", () => {
+    const plan = DeployPlanSchema.parse({
+      ...withBuild(withServices([]), "generated-dockerfile"),
+      storage: {
+        volumes: [
+          { name: "media", dir: "storage/media" },
+          { name: "config", dir: "storage/config" },
+        ],
+      },
+    });
+    expect(() => renderCompose(plan)).toThrow(
+      "Multiple persistent volumes (storage.volumes: media, config) are not mounted yet and arrive in the next OpsCrew version.",
+    );
+  });
 });

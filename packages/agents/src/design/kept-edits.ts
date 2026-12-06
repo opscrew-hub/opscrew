@@ -8,6 +8,7 @@ import {
   onOneServer,
   type PublicPort,
   type Site,
+  type StorageVolume,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { planFile } from "../runners/words";
@@ -61,6 +62,11 @@ export function keptEdits(
           `Left out storage.${kind}.dir ${dir} from ${file}: a site without a server has no persistent volumes.`,
         );
       }
+    }
+    if (shared.storage?.volumes !== undefined && shared.storage.volumes.length > 0) {
+      lines.push(
+        `Left out storage.volumes (${showStorageVolumes(shared.storage.volumes)}) from ${file}: a site without a server has no persistent volumes.`,
+      );
     }
     if (shared.app.publicPorts !== undefined && shared.app.publicPorts.length > 0) {
       lines.push(
@@ -175,6 +181,36 @@ export function keptEdits(
         );
       }
     }
+    const sharedVolumes = shared.storage?.volumes;
+    const freshVolumes = fresh.storage?.volumes;
+    if (
+      sharedVolumes !== undefined &&
+      sharedVolumes.length > 0 &&
+      !sameStorageVolumes(sharedVolumes, freshVolumes)
+    ) {
+      if (hosting) {
+        lines.push(
+          `Left out storage.volumes (${showStorageVolumes(sharedVolumes)}) from ${file}: a hosting account has no container volumes.`,
+        );
+      } else {
+        const keptVolumes: StorageVolume[] = [];
+        for (const volume of sharedVolumes) {
+          if (volume.dir.startsWith("/") && !ownDockerfile) {
+            lines.push(
+              `Left out storage.volumes.${volume.name} (${volume.dir}) from ${file}: an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").`,
+            );
+          } else {
+            keptVolumes.push(volume);
+          }
+        }
+        if (keptVolumes.length > 0) {
+          storage = { ...storage, volumes: keptVolumes };
+          lines.push(
+            `Kept storage.volumes (${showStorageVolumes(keptVolumes)}) from ${file}. To remove them, remove storage.volumes in ${file}.`,
+          );
+        }
+      }
+    }
   }
 
   const withStorage = (plan: DeployPlan): DeployPlan => ({
@@ -227,6 +263,17 @@ export function keptEdits(
       }
       lines.push(
         `Set storage.${kind}.dir to ${nowDir ?? "none"} as in ${planFile(shared)}: the environments built from the same code share it, so ${ownDir} from ${planFile(previous)} no longer applies.`,
+      );
+    }
+    const ownVolumes = previous.storage?.volumes;
+    const nowVolumes = storage?.volumes;
+    if (
+      ownVolumes !== undefined &&
+      !sameStorageVolumes(ownVolumes, nowVolumes) &&
+      sameStorageVolumes(nowVolumes, shared.storage?.volumes)
+    ) {
+      lines.push(
+        `Set storage.volumes to ${nowVolumes === undefined ? "none" : showStorageVolumes(nowVolumes)} as in ${planFile(shared)}: the environments built from the same code share it, so ${showStorageVolumes(ownVolumes)} from ${planFile(previous)} no longer applies.`,
       );
     }
   }
@@ -301,6 +348,24 @@ function samePublicPorts(
 /** `app.publicPorts` in a line: `25/tcp, 465/tcp`. */
 function showPublicPorts(ports: readonly PublicPort[]): string {
   return ports.map(formatPublicPort).join(", ");
+}
+
+/** True when both are absent or list the exact same persistent storage volumes in order. */
+function sameStorageVolumes(
+  a: readonly StorageVolume[] | undefined,
+  b: readonly StorageVolume[] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  return a.every(
+    (entry, i) =>
+      entry.name === b[i]?.name && entry.dir === b[i]?.dir && entry.purpose === b[i]?.purpose,
+  );
+}
+
+/** `storage.volumes` in a line: `vmail (/var/vmail), rspamd (/var/lib/rspamd)`. */
+function showStorageVolumes(volumes: readonly StorageVolume[]): string {
+  return volumes.map((v) => `${v.name} (${v.dir})`).join(", ");
 }
 
 /** True when both are absent or name the same tool and commands. */

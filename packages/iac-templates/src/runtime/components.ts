@@ -14,6 +14,7 @@ import {
   postgresPooler,
   replicasOn,
   requireWebProcess,
+  storageVolumesOf,
 } from "@opscrew/plan-schema";
 import {
   checkServiceVersion,
@@ -557,6 +558,18 @@ export function sqliteVolumeOwner(plan: DeployPlan): string | undefined {
  * @throws OpsCrewError `INVALID_INPUT` for a folder OpsCrew cannot mount.
  */
 export function appVolumes(plan: DeployPlan, own: readonly string[] = []): { volumes?: string[] } {
+  // Feature 069 Wave 1 guard: fail closed until Wave 2 renders and backs up `storage.volumes`
+  // mounts, so no deploy silently writes into an unmounted container directory.
+  const volumes = storageVolumesOf(plan);
+  if (volumes.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Multiple persistent volumes (storage.volumes: ${volumes.map((v) => v.name).join(", ")}) are not mounted yet and arrive in the next OpsCrew version.`,
+      {
+        hint: "Use storage.files or storage.sqlite for now, or wait for Feature 069 Wave 2 before provisioning a plan with storage.volumes.",
+      },
+    );
+  }
   const sqlite = sqliteFolder(plan);
   const files = filesFolder(plan);
   const all = [

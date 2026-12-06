@@ -128,3 +128,15 @@ export {
 } from "./public-ports";
 export * from "./requirements";
 export * from "./scan-config";
+export {
+  hasLocalStorage,
+  MAX_STORAGE_VOLUMES,
+  RESERVED_STORAGE_VOLUME_NAMES,
+  type StorageVolume,
+  StorageVolumeNameSchema,
+  StorageVolumeSchema,
+  StorageVolumesSchema,
+  storageDirsOverlap,
+  storageVolumeKey,
+  storageVolumesOf,
+} from "./storage-volumes";

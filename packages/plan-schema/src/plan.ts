@@ -1,4 +1,3 @@
-import { posix } from "node:path";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { orText } from "@opscrew/core";
 import { z } from "zod";
@@ -26,6 +25,8 @@ import {
   CodeChangeKindSchema,
   CodeChangeStatusSchema,
   CommandLineSchema,
+  cleanRepoPath,
+  cleanStorageDir,
   EnvVarNameSchema,
   FqdnSchema,
   ImageBuilderSchema,
@@ -59,6 +60,7 @@ import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "./placement";
 import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
+import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
 
 /** Services that conflict with a self-hosted Postgres container. */
 const POSTGRES_PROVIDERS = new Set(["postgres", "supabase"]);
@@ -1595,17 +1597,14 @@ function checkHostingTarget(plan: DeployPlanFields, ctx: z.RefinementCtx): void 
       });
     }
   }
-}
-
-/** A repository path without `./` or a trailing `/`: `.` for the folder itself. */
-export function cleanRepoPath(path: string): string {
-  return posix.normalize(path).replace(/\/+$/, "") || ".";
-}
-
-/** A storage folder normalized without trailing `/`: preserves leading `/` for absolute paths. */
-export function cleanStorageDir(path: string): string {
-  if (!path.startsWith("/")) return cleanRepoPath(path);
-  return posix.normalize(path).replace(/\/+$/, "") || "/";
+  if (storageVolumesOf(plan).length > 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["storage", "volumes"],
+      message:
+        "is refused with a hosting account: a hosting account has no container volumes; use storage.files for one relative folder, or choose a server or Portainer target",
+    });
+  }
 }
 
 /**
@@ -1710,6 +1709,12 @@ function checkServerlessTarget(
     issue(
       ["storage", "files"],
       `is refused with ${name}: a kept folder lives on a server's disk, and ${name} has none; keep the app's files in object storage, or choose a server target`,
+    );
+  }
+  if (storageVolumesOf(plan).length > 0) {
+    issue(
+      ["storage", "volumes"],
+      `is refused with ${name}: persistent volumes live on a server's disk, and ${name} has none; keep the app's files in object storage, or choose a server target`,
     );
   }
   if (plan.storage?.objectStorage !== undefined) {
@@ -2447,7 +2452,7 @@ export function snapshotsOn(
       service.enabled &&
       (ONLINE_SNAPSHOT_KINDS.some((kind) => kind === service.kind) || stop.includes(service.name)),
   );
-  if (!copied && plan.storage?.sqlite === undefined && plan.storage?.files === undefined) {
+  if (!copied && !hasLocalStorage(plan)) {
     return false;
   }
   return plan.deploy.snapshots ?? snapshotsByDefault(plan);
@@ -3726,7 +3731,7 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   }
   const workdir =
     plan.app.build?.workdir === undefined ? undefined : cleanStorageDir(plan.app.build.workdir);
-  const checkAbsolute = (kind: "sqlite" | "files", raw: string) => {
+  const checkAbsolute = (path: (string | number)[], raw: string) => {
     if (!raw.startsWith("/")) return;
     if (
       !isHostingTarget(plan.target) &&
@@ -3735,7 +3740,7 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     ) {
       ctx.addIssue({
         code: "custom",
-        path: ["storage", kind, "dir"],
+        path,
         message:
           'an absolute folder in the image is allowed only with your own Dockerfile (app.build.builder "own-dockerfile"); use a folder inside the app such as data',
       });
@@ -3745,7 +3750,7 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     if (workdir !== undefined && (clean === workdir || workdir.startsWith(`${clean}/`))) {
       ctx.addIssue({
         code: "custom",
-        path: ["storage", kind, "dir"],
+        path,
         message:
           clean === workdir
             ? `must not be the app's own folder (${workdir}): a persistent volume there would hide the app's code from its image`
@@ -3753,26 +3758,15 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       });
     }
   };
-  if (plan.storage?.sqlite !== undefined) checkAbsolute("sqlite", plan.storage.sqlite.dir);
+  if (plan.storage?.sqlite !== undefined) {
+    checkAbsolute(["storage", "sqlite", "dir"], plan.storage.sqlite.dir);
+  }
+  const sqlite = plan.storage?.sqlite && cleanStorageDir(plan.storage.sqlite.dir);
   const files = plan.storage?.files;
   if (files !== undefined) {
-    checkAbsolute("files", files.dir);
+    checkAbsolute(["storage", "files", "dir"], files.dir);
     const dir = cleanStorageDir(files.dir);
-    const sqlite = plan.storage?.sqlite && cleanStorageDir(plan.storage.sqlite.dir);
-    const resolveForNesting = (value: string) => {
-      if (value.startsWith("/")) return { abs: true, path: value };
-      if (workdir !== undefined)
-        return { abs: true, path: cleanStorageDir(posix.join(workdir, value)) };
-      return { abs: false, path: value };
-    };
-    const nested = (a: string, b: string) => a === b || a.startsWith(`${b}/`);
-    const resolvedFiles = resolveForNesting(dir);
-    const resolvedSqlite = sqlite === undefined ? undefined : resolveForNesting(sqlite);
-    const overlaps =
-      resolvedSqlite !== undefined &&
-      resolvedFiles.abs === resolvedSqlite.abs &&
-      (nested(resolvedFiles.path, resolvedSqlite.path) ||
-        nested(resolvedSqlite.path, resolvedFiles.path));
+    const overlaps = sqlite !== undefined && storageDirsOverlap(dir, sqlite, workdir);
     const message =
       dir === "."
         ? "must be a folder inside the app, not the app's folder itself: a deploy replaces the app's files; name the folder the app writes to, for example storage"
@@ -3781,6 +3775,48 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
           : undefined;
     if (message !== undefined) {
       ctx.addIssue({ code: "custom", path: ["storage", "files", "dir"], message });
+    }
+  }
+  const filesDir = files === undefined ? undefined : cleanStorageDir(files.dir);
+  const volumes = storageVolumesOf(plan);
+  for (let i = 0; i < volumes.length; i += 1) {
+    const entry = volumes[i]!;
+    const path = ["storage", "volumes", i, "dir"];
+    checkAbsolute(path, entry.dir);
+    const dir = cleanStorageDir(entry.dir);
+    if (dir === ".") continue;
+    if (sqlite !== undefined && storageDirsOverlap(dir, sqlite, workdir)) {
+      ctx.addIssue({
+        code: "custom",
+        path,
+        message: `must be apart from SQLite's folder (storage.sqlite.dir ${sqlite}): each is its own volume; keep the database in a folder of its own`,
+      });
+      continue;
+    }
+    if (filesDir !== undefined && storageDirsOverlap(dir, filesDir, workdir)) {
+      ctx.addIssue({
+        code: "custom",
+        path,
+        message: `must be apart from the kept folder (storage.files.dir ${filesDir}): each is its own volume; give each volume a separate folder`,
+      });
+      continue;
+    }
+    // Same-kind overlaps between entries of `storage.volumes` are already reported by
+    // `StorageVolumesSchema`; when `workdir` is known, also check cross-kind (relative vs absolute).
+    if (workdir !== undefined) {
+      for (let j = 0; j < i; j += 1) {
+        const prev = volumes[j]!;
+        const prevDir = cleanStorageDir(prev.dir);
+        if (prevDir === "." || dir.startsWith("/") === prevDir.startsWith("/")) continue;
+        if (storageDirsOverlap(dir, prevDir, workdir)) {
+          ctx.addIssue({
+            code: "custom",
+            path,
+            message: `overlaps with volume "${prev.name}" (${prevDir}) under workdir ${workdir}: persistent volumes cannot be nested inside each other; give each volume a separate folder`,
+          });
+          break;
+        }
+      }
     }
   }
 }

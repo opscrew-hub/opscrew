@@ -787,9 +787,10 @@ async function componentsFor(
           merge: (planned) => withDeclaredComponents(planned, declared, rawFacts, deps.paths.app),
         }),
   });
-  const { sqlite, files } = designed.components.storage ?? {};
+  const { sqlite, files, volumes } = designed.components.storage ?? {};
   if (sqlite !== undefined) await checkSqliteFolder(deps.paths.root, rawFacts, sqlite.dir);
   if (files !== undefined) await checkKeptFolder(deps.paths.root, rawFacts, files.dir);
+  for (const volume of volumes ?? []) await checkKeptFolder(deps.paths.root, rawFacts, volume.dir);
   const { warnings, ...rest } = designed;
   for (const warning of warnings) warn(warning);
   return rest;
@@ -1463,7 +1464,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       placed: edits.placed,
     });
   let planned = components;
-  let droppedAbsolute: { dropped: ("sqlite" | "files")[]; lines: string[] } = {
+  let droppedAbsolute: { dropped: ("sqlite" | "files" | "volumes")[]; lines: string[] } = {
     dropped: [],
     lines: [],
   };
@@ -1793,6 +1794,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
                   droppedAbsolute.dropped.includes("files") &&
                   (line.startsWith("The app keeps the files it writes in ") ||
                     /^Your Dockerfile also names .+ as a data folder,/.test(line))
+                ) &&
+                !(
+                  droppedAbsolute.dropped.includes("volumes") &&
+                  /^The app keeps (?:the persistent volume|persistent volumes) /.test(line)
                 ),
             ),
             preview.keptChanges ?? [],
@@ -2168,6 +2173,10 @@ function copiedComponentsLine(plan: DeployPlan, source: string): string {
     ...plan.processes.cron.filter((job) => job.enabled).map((job) => `cron job ${job.name}`),
     ...(plan.storage?.sqlite === undefined ? [] : [`SQLite in ${plan.storage.sqlite.dir}/`]),
     ...(plan.storage?.files === undefined ? [] : [`the kept folder ${plan.storage.files.dir}/`]),
+    ...(plan.storage?.volumes ?? []).map(
+      (volume) =>
+        `volume ${volume.name} (${volume.dir.startsWith("/") ? volume.dir : `${volume.dir}/`})`,
+    ),
   ];
   return `Components (copied from ${source}'s plan): ${components.length === 0 ? "none besides the app" : listText(components)}.`;
 }

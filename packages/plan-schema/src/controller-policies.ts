@@ -12,6 +12,7 @@ import { onOneServer } from "./enums";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { replicasOn, servicesOn } from "./placement";
 import type { DeployPlan } from "./plan";
+import { storageVolumesOf } from "./storage-volumes";
 
 /** Conservative default cooldown (seconds) between scaling actions. */
 export const DEFAULT_AUTOSCALE_COOLDOWN_SECONDS = 300;
@@ -153,6 +154,11 @@ export function checkAutoscalePolicyForPlan(
   if (plan.storage?.files !== undefined) {
     issues.push(
       "statelessCopies: cannot autoscale an app with a local kept folder (storage.files)",
+    );
+  }
+  if (storageVolumesOf(plan).length > 0) {
+    issues.push(
+      "statelessCopies: cannot autoscale an app with local persistent volumes (storage.volumes)",
     );
   }
   const webCopies = new Set(plan.app.servers ?? []);

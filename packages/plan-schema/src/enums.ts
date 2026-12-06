@@ -2,6 +2,7 @@
  * Shared enumerations and primitive schemas used by every OpsCrew artefact.
  * The enum values are exhaustive for schema v1 (see data-model.md).
  */
+import { posix } from "node:path";
 import { CLOUD_PROVIDER_IDS, PHASES } from "@opscrew/contracts";
 import { z } from "zod";
 
@@ -300,6 +301,17 @@ export const StorageDirSchema = z.union([RepoPathSchema, AbsoluteStorageDirSchem
 /** True when a storage folder is an absolute POSIX path in the container image. */
 export function isAbsoluteStorageDir(dir: string): boolean {
   return dir.startsWith("/");
+}
+
+/** A repository path without `./` or a trailing `/`: `.` for the folder itself. */
+export function cleanRepoPath(path: string): string {
+  return posix.normalize(path).replace(/\/+$/, "") || ".";
+}
+
+/** A storage folder normalized without trailing `/`: preserves leading `/` for absolute paths. */
+export function cleanStorageDir(path: string): string {
+  if (!path.startsWith("/")) return cleanRepoPath(path);
+  return posix.normalize(path).replace(/\/+$/, "") || "/";
 }
 
 /**

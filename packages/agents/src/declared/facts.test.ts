@@ -224,5 +224,23 @@ describe("withDeclaredFacts", () => {
       });
       expect(laid(found, { storage: { sqlite: { dir: "db" } } })).toEqual(found);
     });
+
+    it("drops colliding detected files when declared.storage.volumes already covers that directory (069, FR-6905)", () => {
+      const detected = makeFacts({ files: { dir: "/var/vmail" } });
+      const covered = laid(detected, {
+        storage: {
+          volumes: [
+            { name: "vmail", dir: "/var/vmail" },
+            { name: "rspamd", dir: "/var/lib/rspamd" },
+          ],
+        },
+      });
+      expect(covered.files).toBeUndefined();
+
+      const disjoint = laid(makeFacts({ files: { dir: "uploads" } }), {
+        storage: { volumes: [{ name: "exports", dir: "exports" }] },
+      });
+      expect(disjoint.files).toEqual({ dir: "uploads" });
+    });
   });
 });

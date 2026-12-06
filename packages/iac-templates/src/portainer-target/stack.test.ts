@@ -1175,3 +1175,17 @@ describe.skipIf(!shWorks())("the updater's loop (sh)", () => {
     expect(run.args).not.toContain("--pinnedpubkey");
   }, 180_000);
 });
+
+describe("storage.volumes Wave 1 fail-closed guard", () => {
+  it("refuses storage.volumes in renderPortainerStack until Wave 2 mounts them", () => {
+    const plan = DeployPlanSchema.parse({
+      ...portainerTestPlan(),
+      storage: {
+        volumes: [{ name: "uploads", dir: "uploads" }],
+      },
+    });
+    expect(() => renderPortainerStack(plan, ctx)).toThrow(
+      "Multiple persistent volumes (storage.volumes: uploads) are not mounted yet and arrive in the next OpsCrew version.",
+    );
+  });
+});

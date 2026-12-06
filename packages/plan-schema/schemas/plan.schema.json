@@ -2741,6 +2741,44 @@
           "required": ["dir"],
           "additionalProperties": false
         },
+        "volumes": {
+          "minItems": 1,
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,30}$",
+                "description": "Unique volume slug (1–31 lower-case letters, digits or hyphens, starting with a letter; not `sqlite` or `files`)."
+              },
+              "dir": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(?!\\/)(?![A-Za-z]:)(?!.*\\\\)(?!(?:.*\\/)?\\.\\.(?:\\/|$)).+$"
+                  },
+                  {
+                    "type": "string",
+                    "pattern": "^\\/[A-Za-z0-9._/-]*$"
+                  }
+                ],
+                "description": "Folder kept across deploys, relative to the app or (with own-dockerfile) an absolute folder in the image."
+              },
+              "purpose": {
+                "description": "Short plain-text description of what the volume stores (for plans, status and snapshots).",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160,
+                "pattern": "^[^\\r\\n\\0]*$"
+              }
+            },
+            "required": ["name", "dir"],
+            "additionalProperties": false
+          },
+          "description": "Named persistent storage volumes kept across deploys (1–16 entries)."
+        },
         "objectStorage": {
           "type": "object",
           "properties": {
