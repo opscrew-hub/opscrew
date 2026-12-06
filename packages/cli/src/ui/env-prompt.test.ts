@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CANCEL, ScriptedPrompts } from "./__fixtures__/harness";
-import { createEnvPrompt } from "./env-prompt";
+import { createEnvBatchPrompt, createEnvPrompt } from "./env-prompt";
 
 /** prod's own local file. */
 const PROD = { environment: "prod", localFile: ".env" };
@@ -97,6 +97,176 @@ describe("createEnvPrompt", () => {
     await expect(ask(question(false))).rejects.toMatchObject({
       code: "APPROVAL_REFUSED",
       hint: expect.stringContaining("`opscrew provision --app docs --env staging` again"),
+    });
+  });
+});
+
+describe("createEnvBatchPrompt (#202)", () => {
+  const q = (
+    name: string,
+    opts: {
+      secret?: boolean;
+      optional?: boolean;
+      keptValueAvailable?: true;
+      localValueAvailable?: boolean;
+    } = {},
+  ) => ({
+    name,
+    secret: opts.secret ?? false,
+    ...PROD,
+    localValueAvailable: opts.localValueAvailable ?? false,
+    ...(opts.keptValueAvailable ? { keptValueAvailable: true as const } : {}),
+    ...(opts.optional !== undefined ? { optional: opts.optional } : {}),
+  });
+
+  it("re-provision defaults to keeping stored values and optional defaults in one step", async () => {
+    const out: string[] = [];
+    const prompts = new ScriptedPrompts(["keep-all"]);
+    const askBatch = createEnvBatchPrompt(prompts, "", (text) => out.push(text));
+    const result = await askBatch(
+      [
+        q("STRIPE_SECRET_KEY", {
+          secret: true,
+          keptValueAvailable: true,
+          localValueAvailable: true,
+        }),
+        q("OPT_FEATURE_FLAG", { optional: true }),
+        q("OPT_TIMEOUT", { optional: true }),
+      ],
+      { hasRecordedValues: true },
+    );
+    expect(result).toEqual({
+      STRIPE_SECRET_KEY: { keep: true },
+      OPT_FEATURE_FLAG: { skip: true },
+      OPT_TIMEOUT: { skip: true },
+    });
+    expect(prompts.calls).toHaveLength(1);
+    expect(prompts.calls[0]?.initial).toBe("keep-all");
+    expect(out.join("")).toContain("opscrew values set <NAME>");
+    expect(out.join("")).toContain("opscrew vars");
+  });
+
+  it("re-provision keep-all only asks brand-new required variables then shows summary", async () => {
+    const out: string[] = [];
+    const prompts = new ScriptedPrompts(["keep-all", "new-secret-val", "confirm"]);
+    const askBatch = createEnvBatchPrompt(prompts, "", (text) => out.push(text));
+    const result = await askBatch(
+      [
+        q("STRIPE_SECRET_KEY", { secret: true, keptValueAvailable: true }),
+        q("NEW_REQUIRED_TOKEN", { secret: true }),
+        q("OPT_DEBUG", { optional: true }),
+      ],
+      { hasRecordedValues: true },
+    );
+    expect(result).toEqual({
+      STRIPE_SECRET_KEY: { keep: true },
+      NEW_REQUIRED_TOKEN: { value: "new-secret-val" },
+      OPT_DEBUG: { skip: true },
+    });
+    expect(prompts.calls.map((c) => c.kind)).toEqual(["select", "password", "select"]);
+    // Secret value must NEVER appear in printed summary or prompt messages.
+    expect(out.join("")).not.toContain("new-secret-val");
+    expect(out.join("")).toContain("NEW_REQUIRED_TOKEN: set (secret, masked)");
+  });
+
+  it("re-provision edit-some lets the user pick specific variables via multiselect", async () => {
+    const prompts = new ScriptedPrompts(["edit-some", ["OPT_TIMEOUT"], "30", "confirm"]);
+    const askBatch = createEnvBatchPrompt(prompts, "");
+    const result = await askBatch(
+      [
+        q("STRIPE_SECRET_KEY", { secret: true, keptValueAvailable: true }),
+        q("OPT_TIMEOUT", { optional: true }),
+      ],
+      { hasRecordedValues: true },
+    );
+    expect(result).toEqual({
+      STRIPE_SECRET_KEY: { keep: true },
+      OPT_TIMEOUT: { value: "30" },
+    });
+    expect(prompts.calls.map((c) => c.kind)).toEqual(["select", "multiselect", "text", "select"]);
+  });
+
+  it("supports going back to the previous variable and editing/unsetting from the summary", async () => {
+    const out: string[] = [];
+    const prompts = new ScriptedPrompts([
+      // review-all
+      "review-all",
+      // Var 1 (API_KEY): type "wrong-first"
+      "wrong-first",
+      // Var 2 (WEBHOOK_SECRET): go back!
+      "back",
+      // Var 1 again (API_KEY, index 0): direct password prompt -> "fixed-first"
+      "fixed-first",
+      // Var 2 (WEBHOOK_SECRET): type -> "hook-secret"
+      "type",
+      "hook-secret",
+      // Summary: edit API_KEY -> type "edited-secret"
+      "edit",
+      "API_KEY",
+      "edited-secret",
+      // Summary: unset WEBHOOK_SECRET
+      "unset",
+      "WEBHOOK_SECRET",
+      // Summary: confirm
+      "confirm",
+    ]);
+    const askBatch = createEnvBatchPrompt(prompts, "", (text) => out.push(text));
+    const result = await askBatch(
+      [q("API_KEY", { secret: true }), q("WEBHOOK_SECRET", { secret: true })],
+      { hasRecordedValues: true },
+    );
+    expect(result).toEqual({
+      API_KEY: { value: "edited-secret" },
+      WEBHOOK_SECRET: { skip: true },
+    });
+    const combinedOutput = `${out.join("")}${JSON.stringify(prompts.calls)}`;
+    for (const secret of ["wrong-first", "fixed-first", "hook-secret", "edited-secret"]) {
+      expect(combinedOutput).not.toContain(secret);
+    }
+  });
+
+  it("first-time provision with optional variables defaults to required-only", async () => {
+    const prompts = new ScriptedPrompts(["required-only", "my-api-key", "confirm"]);
+    const askBatch = createEnvBatchPrompt(prompts, "");
+    const result = await askBatch(
+      [
+        q("API_KEY", { secret: true }),
+        q("OPT_A", { optional: true }),
+        q("OPT_B", { optional: true }),
+      ],
+      { hasRecordedValues: false },
+    );
+    expect(result).toEqual({
+      API_KEY: { value: "my-api-key" },
+      OPT_A: { skip: true },
+      OPT_B: { skip: true },
+    });
+    expect(prompts.calls[0]?.initial).toBe("required-only");
+    expect(prompts.calls).toHaveLength(3);
+  });
+
+  it("first-time provision with a single required variable asks directly without summary friction", async () => {
+    const prompts = new ScriptedPrompts(["single-secret"]);
+    const askBatch = createEnvBatchPrompt(prompts, "");
+    const result = await askBatch([q("STRIPE_SECRET_KEY", { secret: true })], {
+      hasRecordedValues: false,
+    });
+    expect(result).toEqual({ STRIPE_SECRET_KEY: { value: "single-secret" } });
+    expect(prompts.calls).toEqual([
+      {
+        kind: "password",
+        message: "Production value for STRIPE_SECRET_KEY (leave empty to skip)",
+      },
+    ]);
+  });
+
+  it("throws APPROVAL_REFUSED when cancelled at mode select or summary", async () => {
+    const askBatch = createEnvBatchPrompt(new ScriptedPrompts([CANCEL]), " --env staging");
+    await expect(
+      askBatch([q("API_KEY", { secret: true })], { hasRecordedValues: true }),
+    ).rejects.toMatchObject({
+      code: "APPROVAL_REFUSED",
+      hint: expect.stringContaining("`opscrew provision --env staging` again"),
     });
   });
 });

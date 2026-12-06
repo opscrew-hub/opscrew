@@ -1,0 +1,274 @@
+{
+  "manifest_version": "0.3",
+  "name": "opscrew",
+  "display_name": "OpsCrew",
+  "version": "0.2.14",
+  "description": "Scan your app for security issues, compare cloud costs, prepare code, and deploy to your own cloud with OpenTofu or Terraform and approval at every step.",
+  "long_description": "OpsCrew's local stdio MCP server scans your repository for security problems, compares real cloud prices, prepares container deployment files, and deploys to your own cloud server, existing server, Portainer, or hosting account with hash-bound approval at every step. It runs strictly on your computer with zero telemetry. Free read-only tools work immediately with no tokens configured; optional tokens are stored by Claude Desktop in your OS credential store (macOS Keychain or Windows DPAPI). If Claude Desktop cannot render a required approval dialog, OpsCrew changes nothing and gives you the exact terminal command to run.",
+  "author": {
+    "name": "Mihailo Popović",
+    "url": "https://opscrew.dev"
+  },
+  "homepage": "https://opscrew.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/opscrew-hub/opscrew.git"
+  },
+  "license": "Apache-2.0",
+  "icon": "icon.png",
+  "keywords": [
+    "devops",
+    "secops",
+    "deploy",
+    "terraform",
+    "opentofu",
+    "hetzner",
+    "digitalocean",
+    "contabo",
+    "ovhcloud",
+    "kamatera",
+    "linode",
+    "vultr",
+    "scaleway",
+    "upcloud",
+    "ionos",
+    "cloudflare",
+    "security",
+    "supabase"
+  ],
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=22.9.0"
+    }
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server/opscrew.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/server/opscrew.js", "mcp"],
+      "env": {
+        "OPSCREW_MCP_CLIENT": "claude-desktop",
+        "HCLOUD_TOKEN": "${user_config.hcloud_token}",
+        "DIGITALOCEAN_TOKEN": "${user_config.digitalocean_token}",
+        "DIGITALOCEAN_ACCESS_TOKEN": "${user_config.digitalocean_access_token}",
+        "CNTB_OAUTH2_CLIENT_ID": "${user_config.cntb_oauth2_client_id}",
+        "CNTB_OAUTH2_CLIENT_SECRET": "${user_config.cntb_oauth2_client_secret}",
+        "CNTB_OAUTH2_USER": "${user_config.cntb_oauth2_user}",
+        "CNTB_OAUTH2_PASS": "${user_config.cntb_oauth2_pass}",
+        "OVH_ENDPOINT": "${user_config.ovh_endpoint}",
+        "OVH_CLIENT_ID": "${user_config.ovh_client_id}",
+        "OVH_CLIENT_SECRET": "${user_config.ovh_client_secret}",
+        "OVH_CLOUD_PROJECT_SERVICE": "${user_config.ovh_cloud_project_service}",
+        "KAMATERA_API_CLIENT_ID": "${user_config.kamatera_api_client_id}",
+        "KAMATERA_API_SECRET": "${user_config.kamatera_api_secret}",
+        "LINODE_TOKEN": "${user_config.linode_token}",
+        "VULTR_API_KEY": "${user_config.vultr_api_key}",
+        "SCW_ACCESS_KEY": "${user_config.scw_access_key}",
+        "SCW_SECRET_KEY": "${user_config.scw_secret_key}",
+        "SCW_DEFAULT_PROJECT_ID": "${user_config.scw_default_project_id}",
+        "UPCLOUD_TOKEN": "${user_config.upcloud_token}",
+        "IONOS_TOKEN": "${user_config.ionos_token}",
+        "CLOUDFLARE_API_TOKEN": "${user_config.cloudflare_api_token}",
+        "GITHUB_TOKEN": "${user_config.github_token}",
+        "OPSCREW_APP_ENV_FILE": "${user_config.opscrew_app_env_file}"
+      }
+    }
+  },
+  "user_config": {
+    "hcloud_token": {
+      "type": "string",
+      "title": "Hetzner Cloud: HCLOUD_TOKEN (optional)",
+      "description": "Optional Hetzner Cloud credential (HCLOUD_TOKEN). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Hetzner Cloud.",
+      "sensitive": true,
+      "required": false
+    },
+    "digitalocean_token": {
+      "type": "string",
+      "title": "DigitalOcean: DIGITALOCEAN_TOKEN (optional)",
+      "description": "Optional DigitalOcean credential (DIGITALOCEAN_TOKEN). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to DigitalOcean.",
+      "sensitive": true,
+      "required": false
+    },
+    "digitalocean_access_token": {
+      "type": "string",
+      "title": "DigitalOcean: DIGITALOCEAN_ACCESS_TOKEN (optional)",
+      "description": "Optional DigitalOcean credential (DIGITALOCEAN_ACCESS_TOKEN). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to DigitalOcean.",
+      "sensitive": true,
+      "required": false
+    },
+    "cntb_oauth2_client_id": {
+      "type": "string",
+      "title": "Contabo: CNTB_OAUTH2_CLIENT_ID (optional)",
+      "description": "Optional Contabo credential (CNTB_OAUTH2_CLIENT_ID). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Contabo.",
+      "sensitive": true,
+      "required": false
+    },
+    "cntb_oauth2_client_secret": {
+      "type": "string",
+      "title": "Contabo: CNTB_OAUTH2_CLIENT_SECRET (optional)",
+      "description": "Optional Contabo credential (CNTB_OAUTH2_CLIENT_SECRET). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Contabo.",
+      "sensitive": true,
+      "required": false
+    },
+    "cntb_oauth2_user": {
+      "type": "string",
+      "title": "Contabo: CNTB_OAUTH2_USER (optional)",
+      "description": "Optional Contabo credential (CNTB_OAUTH2_USER). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Contabo.",
+      "sensitive": true,
+      "required": false
+    },
+    "cntb_oauth2_pass": {
+      "type": "string",
+      "title": "Contabo: CNTB_OAUTH2_PASS (optional)",
+      "description": "Optional Contabo credential (CNTB_OAUTH2_PASS). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Contabo.",
+      "sensitive": true,
+      "required": false
+    },
+    "ovh_endpoint": {
+      "type": "string",
+      "title": "OVHcloud: OVH_ENDPOINT (optional)",
+      "description": "Optional OVHcloud credential (OVH_ENDPOINT). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to OVHcloud.",
+      "sensitive": true,
+      "required": false
+    },
+    "ovh_client_id": {
+      "type": "string",
+      "title": "OVHcloud: OVH_CLIENT_ID (optional)",
+      "description": "Optional OVHcloud credential (OVH_CLIENT_ID). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to OVHcloud.",
+      "sensitive": true,
+      "required": false
+    },
+    "ovh_client_secret": {
+      "type": "string",
+      "title": "OVHcloud: OVH_CLIENT_SECRET (optional)",
+      "description": "Optional OVHcloud credential (OVH_CLIENT_SECRET). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to OVHcloud.",
+      "sensitive": true,
+      "required": false
+    },
+    "ovh_cloud_project_service": {
+      "type": "string",
+      "title": "OVHcloud: OVH_CLOUD_PROJECT_SERVICE (optional)",
+      "description": "Optional OVHcloud credential (OVH_CLOUD_PROJECT_SERVICE). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to OVHcloud.",
+      "sensitive": true,
+      "required": false
+    },
+    "kamatera_api_client_id": {
+      "type": "string",
+      "title": "Kamatera: KAMATERA_API_CLIENT_ID (optional)",
+      "description": "Optional Kamatera credential (KAMATERA_API_CLIENT_ID). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Kamatera.",
+      "sensitive": true,
+      "required": false
+    },
+    "kamatera_api_secret": {
+      "type": "string",
+      "title": "Kamatera: KAMATERA_API_SECRET (optional)",
+      "description": "Optional Kamatera credential (KAMATERA_API_SECRET). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Kamatera.",
+      "sensitive": true,
+      "required": false
+    },
+    "linode_token": {
+      "type": "string",
+      "title": "Akamai Cloud (Linode): LINODE_TOKEN (optional)",
+      "description": "Optional Akamai Cloud (Linode) credential (LINODE_TOKEN). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Akamai Cloud (Linode).",
+      "sensitive": true,
+      "required": false
+    },
+    "vultr_api_key": {
+      "type": "string",
+      "title": "Vultr: VULTR_API_KEY (optional)",
+      "description": "Optional Vultr credential (VULTR_API_KEY). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Vultr.",
+      "sensitive": true,
+      "required": false
+    },
+    "scw_access_key": {
+      "type": "string",
+      "title": "Scaleway: SCW_ACCESS_KEY (optional)",
+      "description": "Optional Scaleway credential (SCW_ACCESS_KEY). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Scaleway.",
+      "sensitive": true,
+      "required": false
+    },
+    "scw_secret_key": {
+      "type": "string",
+      "title": "Scaleway: SCW_SECRET_KEY (optional)",
+      "description": "Optional Scaleway credential (SCW_SECRET_KEY). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Scaleway.",
+      "sensitive": true,
+      "required": false
+    },
+    "scw_default_project_id": {
+      "type": "string",
+      "title": "Scaleway: SCW_DEFAULT_PROJECT_ID (optional)",
+      "description": "Optional Scaleway credential (SCW_DEFAULT_PROJECT_ID). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Scaleway.",
+      "sensitive": true,
+      "required": false
+    },
+    "upcloud_token": {
+      "type": "string",
+      "title": "UpCloud: UPCLOUD_TOKEN (optional)",
+      "description": "Optional UpCloud credential (UPCLOUD_TOKEN). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to UpCloud.",
+      "sensitive": true,
+      "required": false
+    },
+    "ionos_token": {
+      "type": "string",
+      "title": "IONOS Cloud: IONOS_TOKEN (optional)",
+      "description": "Optional IONOS Cloud credential (IONOS_TOKEN). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to IONOS Cloud.",
+      "sensitive": true,
+      "required": false
+    },
+    "cloudflare_api_token": {
+      "type": "string",
+      "title": "Cloudflare: CLOUDFLARE_API_TOKEN (optional)",
+      "description": "Optional Cloudflare API token for DNS, WAF, Origin CA TLS, or Cloudflare Workers hosting.",
+      "sensitive": true,
+      "required": false
+    },
+    "github_token": {
+      "type": "string",
+      "title": "GitHub: GITHUB_TOKEN (optional)",
+      "description": "Optional GitHub token for setting repository deploy secrets and opening deploy-setup pull requests.",
+      "sensitive": true,
+      "required": false
+    },
+    "opscrew_app_env_file": {
+      "type": "file",
+      "title": "App .env file path: OPSCREW_APP_ENV_FILE (optional)",
+      "description": "Optional path to your local .env file (a path, not a secret). The file it points to is read only by the tools that need it, as in the terminal.",
+      "sensitive": false,
+      "required": false
+    }
+  },
+  "prompts": [
+    {
+      "name": "opscrew-deploy",
+      "description": "Take this repository to a hardened production deployment on your own cloud, server, Portainer, or hosting account with hash-bound approval at every step.",
+      "text": "Run the OpsCrew deployment flow on this repository: start with opscrew_scan and opscrew_detect, guide me through opscrew_interview_questions and opscrew_design_options, prepare the app if needed, and stop before any mutating step until I approve its plan hash (or give me the exact terminal command if dialogs are unsupported)."
+    },
+    {
+      "name": "opscrew-scan",
+      "description": "Run OpsCrew's free security scan on this repository and help fix every finding.",
+      "text": "Run opscrew_scan on this repository, summarize every finding by severity without printing any secret value, and help me fix the issues safely."
+    },
+    {
+      "name": "opscrew-adapt",
+      "description": "Prepare this repository's code for hardened container deployment the OpsCrew way.",
+      "text": "Inspect this repository with opscrew_detect and prepare a production Dockerfile, .dockerignore, health endpoint, and environment-based configuration following OpsCrew's container hardening rules."
+    },
+    {
+      "name": "opscrew-troubleshoot",
+      "description": "Diagnose why a deployed app is failing, slow, or using too many resources (read-only, secrets masked).",
+      "text": "Check opscrew_status, opscrew_logs, and opscrew_advise (read-only, secrets masked) to diagnose why this app is failing or slow and propose concrete next steps."
+    },
+    {
+      "name": "opscrew-snapshots",
+      "description": "Inspect existing data snapshots (read-only) and guide taking or restoring a backup in the terminal.",
+      "text": "Run opscrew_snapshots (read-only) to show existing backups and guide me through the exact terminal command for taking, scheduling, or restoring a snapshot."
+    },
+    {
+      "name": "opscrew-rotate",
+      "description": "Inspect OpsCrew-managed credential ages (read-only) and guide rotating leaked or aging secrets in the terminal.",
+      "text": "Run opscrew_credentials (read-only) to inspect OpsCrew-managed credentials and ages, and guide me through rotating any leaked or aging credential in my terminal with npx opscrew rotate."
+    }
+  ]
+}

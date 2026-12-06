@@ -9,6 +9,7 @@ import {
   orText,
   toPosixRelative,
 } from "@opscrew/core";
+import { siteHosts } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   isCloudProvider,
@@ -23,8 +24,11 @@ import {
   type Requirements,
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { environmentText, repositoryEnvironments } from "../apps/names";
 import type { PhaseDeps } from "../context";
 import { type OwnServerDesignInput, runDesign } from "../design/run";
+import { createDnssrvClient } from "../dnssrv/client";
+import { findDnssrvZone } from "../dnssrv/records";
 import { answersToRequirements } from "../interview/answers";
 import { hasFollowUps, splitFollowUps } from "../interview/follow-ups";
 import {
@@ -123,8 +127,14 @@ export function previewQuestions(
     },
     {
       id: "domain",
-      prompt: "Which domain should previews use? A domain of their own, on Cloudflare.",
-      help: `Each preview gets an address nobody can guess, pr-<number>-<random>.<domain>, behind Cloudflare's proxy. Use a domain used only for previews, not your app's: a second domain costs about $10 a year, and ${BUY} buys one. A name below your app's domain works too, with Cloudflare's paid Advanced Certificate Manager, after a warning.`,
+      prompt:
+        context.prodPlan.dns.provider === "dnssrv"
+          ? "Which domain should previews use? A domain or subdomain in OpsCrew Managed DNS."
+          : "Which domain should previews use? A domain of their own, on Cloudflare.",
+      help:
+        context.prodPlan.dns.provider === "dnssrv"
+          ? `Each preview gets an address nobody can guess, pr-<number>-<random>.<domain>, served DNS-only via OpsCrew Managed DNS with a wildcard Let's Encrypt certificate (ACME DNS-01). Use a dedicated domain or a subdomain such as preview.<your-zone> (note: web ports stay open and the server IP is visible in DNS).`
+          : `Each preview gets an address nobody can guess, pr-<number>-<random>.<domain>, behind Cloudflare's proxy. Use a domain used only for previews, not your app's: a second domain costs about $10 a year, and ${BUY} buys one. A name below your app's domain works too, with Cloudflare's paid Advanced Certificate Manager, after a warning.`,
       kind: "text",
       required: true,
     },
@@ -218,13 +228,85 @@ function seedOf(answers: InterviewAnswers): string | null {
  * Cloudflare token, `PHASE_PRECONDITION` for a domain that is no zone of the token's or a zone
  * with such records.
  */
+const atOrBelow = (name: string, domain: string) => name === domain || name.endsWith(`.${domain}`);
+
+async function previewDnssrvZone(
+  deps: PhaseDeps,
+  domain: string,
+  prodPlan: DeployPlan,
+  command: string,
+): Promise<{ zone: string; dnsProvider: "dnssrv" }> {
+  const again = `then run \`${command}\` again`;
+  const appZone = prodPlan.dns.zone;
+  if (appZone !== undefined && domain === appZone && prodPlan.dns.domain !== undefined) {
+    throw refusedBeforeChange(
+      "INVALID_INPUT",
+      `${domain} is your app's own zone apex in OpsCrew Managed DNS, and previews need either a dedicated zone or a subdomain (such as preview.${appZone}).`,
+      `Give a dedicated preview domain or a subdomain like preview.${appZone} with --domain, ${again}.`,
+    );
+  }
+  const others = await repositoryEnvironments(deps.paths, {
+    ...(deps.paths.app === undefined ? {} : { app: deps.paths.app }),
+    environment: deps.paths.environment,
+  });
+  for (const entry of others) {
+    if (entry.plan === undefined) continue;
+    const theirs = entry.plan.environment?.previews?.domain;
+    if (theirs !== undefined && (atOrBelow(theirs, domain) || atOrBelow(domain, theirs))) {
+      throw refusedBeforeChange(
+        "INVALID_INPUT",
+        `${domain} overlaps with ${theirs}, the previews' domain of ${environmentText(entry)}.`,
+        `Choose another domain for the previews, ${again}.`,
+      );
+    }
+    const host = siteHosts(entry.plan).find((name) => atOrBelow(name, domain));
+    if (host !== undefined) {
+      throw refusedBeforeChange(
+        "INVALID_INPUT",
+        `${domain} overlaps with ${host}, ${environmentText(entry)}'s hostname, and previews take every name below ${domain}.`,
+        `Choose another domain for the previews, ${again}.`,
+      );
+    }
+  }
+  const client = createDnssrvClient(deps);
+  const found = await findDnssrvZone(
+    client,
+    { dns: { provider: "dnssrv", domain, proxied: false, www: false } },
+    deps.reporter,
+  );
+  const wildcard = `*.${domain}`;
+  const foreign = (await client.records(found.zone, wildcard)).filter(
+    (r) => WEB_RECORDS.has(r.type) && r.managedBy !== "opscrew",
+  );
+  if (foreign.length > 0) {
+    throw refusedBeforeChange(
+      "PHASE_PRECONDITION",
+      `Your OpsCrew Managed DNS zone ${found.zone} already has non-OpsCrew records at ${wildcard} (${listText(foreign.map((r) => r.type))}).`,
+      `Delete those records in the OpsCrew Managed DNS dashboard or choose another preview domain, ${again}.`,
+    );
+  }
+  if (appZone !== undefined && domain.endsWith(`.${appZone}`)) {
+    deps.reporter.warn(
+      `Previews at pr-<number>-<random>.${domain} share your app's parent domain ${appZone}: cookies set with Domain=${appZone} reach every preview, and DNS-only mode exposes the server's IP in DNS with ports 80/443 open to everyone.`,
+    );
+  } else {
+    deps.reporter.warn(
+      `Previews on OpsCrew Managed DNS (*.${domain}) run in DNS-only mode: the server's IP is visible in DNS and web ports 80/443 stay open to everyone (no Cloudflare proxy/WAF).`,
+    );
+  }
+  return { zone: found.zone, dnsProvider: "dnssrv" };
+}
+
 async function previewZone(
   deps: PhaseDeps,
   domain: string,
   prodPlan: DeployPlan,
   command: string,
   optIn: Pick<AddEnvironmentOptions, "appZone" | "ask">,
-): Promise<string> {
+): Promise<{ zone: string; dnsProvider: "cloudflare" | "dnssrv" }> {
+  if (prodPlan.dns.provider === "dnssrv") {
+    return previewDnssrvZone(deps, domain, prodPlan, command);
+  }
   const again = `then run \`${command}\` again`;
   const { dns } = prodPlan;
   const appZone =
@@ -271,7 +353,7 @@ async function previewZone(
       domain,
       again: command,
     });
-    return zone.name;
+    return { zone: zone.name, dnsProvider: "cloudflare" };
   }
   if (client === undefined) throw missing("Cloudflare", connector.credentials);
   const zone = await client.findZone(domain);
@@ -297,7 +379,7 @@ async function previewZone(
       `Give a domain used only for previews with --domain (${BUY} buys one), or delete those records in Cloudflare if nothing uses them, ${again}.`,
     );
   }
-  return zone.name;
+  return { zone: zone.name, dnsProvider: "cloudflare" };
 }
 
 /**
@@ -452,7 +534,7 @@ export async function addPreviewEnvironment(
     );
   }
   const previews = parsed.data;
-  const zone = await previewZone(deps, previews.domain, prodPlan, command, {
+  const { zone, dnsProvider } = await previewZone(deps, previews.domain, prodPlan, command, {
     ...(options.appZone !== undefined ? { appZone: options.appZone } : {}),
     ...(ask !== undefined ? { ask } : {}),
   });
@@ -495,20 +577,27 @@ export async function addPreviewEnvironment(
         again: command,
       },
     );
-    inspected = { ...inspected, access: "public", serving: "proxy" };
+    inspected = {
+      ...inspected,
+      access: "public",
+      serving: dnsProvider === "dnssrv" ? "dns-only" : "proxy",
+    };
   }
   await ensureStateDir(paths);
   if (shared === undefined && requirements.provider === "own") {
-    // Served directly behind Cloudflare's proxy with OpsCrew's web filter; GitHub's machines
-    // reach it over SSH.
-    const ownContext = { cloudflareDomain: true };
+    // Served directly (dnssrv) or behind Cloudflare's proxy with OpsCrew's web filter; GitHub's
+    // machines reach it over SSH.
+    const ownContext = { cloudflareDomain: dnsProvider === "cloudflare" };
     let follow = server;
     if (!hasFollowUps(follow) && options.askServer !== undefined) {
       const asked = buildServerQuestions(ownContext).filter((q) => q.id !== "server.serve");
       follow = splitFollowUps(await options.askServer(asked), "server", SERVER_FIELDS);
     }
     const own = answersToOwnServer(
-      { ...follow, values: { ...follow.values, serve: "proxy" } },
+      {
+        ...follow,
+        values: { ...follow.values, serve: dnsProvider === "dnssrv" ? "dns-only" : "proxy" },
+      },
       ownContext,
     );
     if (!own.reachable) {
@@ -558,7 +647,7 @@ export async function addPreviewEnvironment(
     ...options.design,
     ...(inspected !== undefined ? { ownServer: inspected } : {}),
     environment: { deploySource: { from: "main" }, runner: "github", previews },
-    preview: { zone, ...(size !== undefined ? { serverType: size } : {}) },
+    preview: { zone, dnsProvider, ...(size !== undefined ? { serverType: size } : {}) },
   });
   return { requirements, design };
 }

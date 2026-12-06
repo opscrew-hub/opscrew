@@ -1030,7 +1030,10 @@ export async function provisionPortainer(
   // after its bucket, as a token limited to it).
   const storageKey =
     bucket !== undefined && bucket.provider !== "r2"
-      ? await requireStorageKey(deps, plan, services, { command })
+      ? await requireStorageKey(deps, plan, services, {
+          command,
+          ...(options.rotateStorageKey === true ? { rotate: true } : {}),
+        })
       : undefined;
   // The off-server copies' bucket likewise, and the age key the copies are encrypted to, or what
   // makes it, before any change (D16).
@@ -1038,6 +1041,7 @@ export async function provisionPortainer(
     command,
     planOnly: options.planOnly,
     recovery: options.recovery,
+    ...(options.rotateStorageKey === true ? { rotate: true } : {}),
   });
   // 2. Connect with the pinned certificate, inspect read-only, stop on what blocks the deploy.
   const { valueKey, client, inspect, facts } = await connectPortainer(deps, {
@@ -1143,6 +1147,8 @@ export async function provisionPortainer(
             (await requireStorageKey(deps, plan, services, {
               command,
               already: `The bucket ${bucket.bucket} exists; nothing in your Portainer was changed.`,
+              ...(account?.accountId === undefined ? {} : { account: account.accountId }),
+              ...(options.rotateStorageKey === true ? { rotate: true } : {}),
             })));
       environment = await buildAppEnvironment(deps, plan, services, undefined, {
         portainer: true,
@@ -1168,6 +1174,7 @@ export async function provisionPortainer(
       cloudflare: account,
       command,
       already: "Nothing in your Portainer was changed.",
+      ...(options.rotateStorageKey === true ? { rotate: true } : {}),
     }).then(async (setup) => {
       recoveryCopy = setup.recoveryCopy;
       // On the user's own bucket or SFTP machine, a one-off in the Portainer host writes and

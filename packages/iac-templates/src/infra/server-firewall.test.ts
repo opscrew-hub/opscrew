@@ -511,6 +511,15 @@ describe("the server firewall's step, for a provider with no cloud firewall", ()
         { sshSources: [], webSources: ["0.0.0.0/0", "::/0"], wireguardPort: 51820 },
         // Mesh-only server with public SSH closed: keeps SSH on tailscale0 and forwards tailscale0.
         { sshSources: [], webSources: ["0.0.0.0/0", "::/0"], meshSshPort: 22 },
+        // Server with declared public TCP and UDP ports (e.g. game server / mail).
+        {
+          sshSources: ["203.0.113.7/32"],
+          webSources: [],
+          publicPorts: [
+            { port: 25565, protocol: "tcp" },
+            { port: 19132, protocol: "udp" },
+          ],
+        },
       ];
       for (const rules of cases) {
         const result = rulesFile(rules);
@@ -529,17 +538,53 @@ describe("the server firewall's step, for a provider with no cloud firewall", ()
       expect(meshClosed.filter((line) => line.includes("dport 22"))).toEqual([
         'iifname "tailscale0" tcp dport 22 accept',
       ]);
+      const pub = serverFirewallTable(cases[5] as ServerFirewallRules);
+      expect(pub).toContain("tcp dport 25565 accept");
+      expect(pub).toContain("udp dport 19132 accept");
+      expect(pub).toContain(
+        "ct direction original ct status dnat meta l4proto tcp ct original proto-dst 25565 accept",
+      );
+      expect(pub).toContain(
+        "ct direction original ct status dnat meta l4proto udp ct original proto-dst 19132 accept",
+      );
+      // Public-port DNAT rules must appear before the default DNAT drop.
+      expect(
+        pub.indexOf(
+          "ct direction original ct status dnat meta l4proto udp ct original proto-dst 19132 accept",
+        ),
+      ).toBeLessThan(pub.indexOf("ct direction original ct status dnat drop"));
     },
   );
 
   it.skipIf(bashSkip !== undefined)(
     "stops the first boot on a value that is not an address range or a port",
     () => {
-      for (const rules of [
+      const badCases: ServerFirewallRules[] = [
         { sshSources: ["203.0.113.7/32;", "10.0.0.0/8"], webSources: [] },
         { sshSources: [], webSources: ["0.0.0.0/0", "accept"] },
         { sshSources: [], webSources: [], wireguardPort: Number.NaN },
-      ]) {
+        {
+          sshSources: [],
+          webSources: [],
+          publicPorts: [{ port: 0, protocol: "tcp" }],
+        },
+        {
+          sshSources: [],
+          webSources: [],
+          publicPorts: [{ port: 70000, protocol: "udp" }],
+        },
+        {
+          sshSources: [],
+          webSources: [],
+          publicPorts: [{ port: 25565, protocol: "icmp" as unknown as "tcp" }],
+        },
+        {
+          sshSources: [],
+          webSources: [],
+          publicPorts: [{ port: "25565;drop" as unknown as number, protocol: "tcp" }],
+        },
+      ];
+      for (const rules of badCases) {
         const result = rulesFile(rules);
         expect(result.status).not.toBe(0);
         expect(result.stderr).toMatch(/^opscrew: not an? (address range|port): /m);

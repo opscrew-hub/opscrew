@@ -32,6 +32,7 @@ for conf in /etc/wireguard/wg-opscrew*.conf; do
   unit_state "iface $name" "wg-quick@$name.service"
   ip -4 -o addr show dev "$name" | awk -v name="$name" '{ print "iface " name " address " $4 }'
   wg show "$name" peers | sed "s/^/iface $name peer /"
+  wg show "$name" preshared-keys | awk -v name="$name" '$2 != "(none)" && $2 != "" { print "iface " name " pskpeer " $1 }'
 done
 echo "filterunit $(sum_or_dash /etc/systemd/system/opscrew-network-filter@.service)"
 for script in /usr/local/sbin/opscrew-network-filter-wg-opscrew*; do
@@ -66,6 +67,7 @@ UNIT='wg-quick@wg-opscrew0.service'
 WG_DIR='/etc/wireguard'
 CONFIG='/etc/wireguard/wg-opscrew0.conf'
 KEY_FILE='/etc/wireguard/wg-opscrew0.key'
+PSK_DIR='/etc/wireguard/wg-opscrew0.psk'
 OTHERS='wg-opscrew1'
 DROP_IN='/etc/systemd/system/docker.service.d/opscrew-network.conf'
 DROPIN_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IERvY2tlciBzdGFydHMgYWZ0ZXIgT3BzQ3JldydzIFdpcmVHdWFyZCBpbnRlcmZhY2VzLCBzbyB0aGUgc2VydmljZXMKIyBwdWJsaXNoZWQgb24gdGhlaXIgYWRkcmVzc2VzIGNvbWUgdXAgYWZ0ZXIgYSByZWJvb3QuIEl0IHdhbnRzIHRoZW0gd2l0aG91dCByZXF1aXJpbmcgdGhlbTogYW4KIyBpbnRlcmZhY2UgdGhhdCBmYWlscyBkb2VzIG5vdCBzdG9wIHRoZSBhcHAncyBvd24gY29udGFpbmVycy4gb3BzY3JldyBkZXN0cm95IHJlbW92ZXMgdGhpcyBmaWxlLgpbVW5pdF0KV2FudHM9d2ctcXVpY2tAd2ctb3BzY3JldzEuc2VydmljZQpBZnRlcj13Zy1xdWlja0B3Zy1vcHNjcmV3MS5zZXJ2aWNlCg=='
@@ -131,6 +133,7 @@ local_rules() {
 systemctl disable --now --quiet "$UNIT" >/dev/null 2>&1 || true
 if ip link show "$IFACE" >/dev/null 2>&1; then ip link delete "$IFACE"; fi
 rm -f "$CONFIG" "$KEY_FILE"
+rm -rf "$PSK_DIR"
 # Only the rules OpsCrew added for this interface go; your own rules stay.
 if command -v ufw >/dev/null 2>&1; then
   ADDED=$(ufw_added)
@@ -163,6 +166,7 @@ UNIT='wg-quick@wg-opscrew0.service'
 WG_DIR='/etc/wireguard'
 CONFIG='/etc/wireguard/wg-opscrew0.conf'
 KEY_FILE='/etc/wireguard/wg-opscrew0.key'
+PSK_DIR='/etc/wireguard/wg-opscrew0.psk'
 OTHERS='wg-opscrew1'
 DROP_IN='/etc/systemd/system/docker.service.d/opscrew-network.conf'
 DROPIN_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IERvY2tlciBzdGFydHMgYWZ0ZXIgT3BzQ3JldydzIFdpcmVHdWFyZCBpbnRlcmZhY2VzLCBzbyB0aGUgc2VydmljZXMKIyBwdWJsaXNoZWQgb24gdGhlaXIgYWRkcmVzc2VzIGNvbWUgdXAgYWZ0ZXIgYSByZWJvb3QuIEl0IHdhbnRzIHRoZW0gd2l0aG91dCByZXF1aXJpbmcgdGhlbTogYW4KIyBpbnRlcmZhY2UgdGhhdCBmYWlscyBkb2VzIG5vdCBzdG9wIHRoZSBhcHAncyBvd24gY29udGFpbmVycy4gb3BzY3JldyBkZXN0cm95IHJlbW92ZXMgdGhpcyBmaWxlLgpbVW5pdF0KV2FudHM9d2ctcXVpY2tAd2ctb3BzY3JldzEuc2VydmljZQpBZnRlcj13Zy1xdWlja0B3Zy1vcHNjcmV3MS5zZXJ2aWNlCg=='
@@ -228,7 +232,7 @@ verify_state() {
   [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" != enabled ] || return 1
   ! systemctl is-active --quiet "$UNIT" || return 1
   ! ip link show "$IFACE" >/dev/null 2>&1 || return 1
-  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] || return 1
+  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] && [ ! -e "$PSK_DIR" ] || return 1
   if command -v ufw >/dev/null 2>&1; then
     ADDED=$(ufw_added)
     ! has_own_rule "$PORT/udp" "$UDP_COMMENT" || return 1
@@ -254,6 +258,7 @@ UNIT='wg-quick@wg-opscrew0.service'
 WG_DIR='/etc/wireguard'
 CONFIG='/etc/wireguard/wg-opscrew0.conf'
 KEY_FILE='/etc/wireguard/wg-opscrew0.key'
+PSK_DIR='/etc/wireguard/wg-opscrew0.psk'
 OTHERS=''
 DROP_IN='/etc/systemd/system/docker.service.d/opscrew-network.conf'
 DROPIN_B64=''
@@ -319,6 +324,7 @@ local_rules() {
 systemctl disable --now --quiet "$UNIT" >/dev/null 2>&1 || true
 if ip link show "$IFACE" >/dev/null 2>&1; then ip link delete "$IFACE"; fi
 rm -f "$CONFIG" "$KEY_FILE"
+rm -rf "$PSK_DIR"
 # Only the rules OpsCrew added for this interface go; your own rules stay.
 if command -v ufw >/dev/null 2>&1; then
   ADDED=$(ufw_added)
@@ -351,6 +357,7 @@ UNIT='wg-quick@wg-opscrew0.service'
 WG_DIR='/etc/wireguard'
 CONFIG='/etc/wireguard/wg-opscrew0.conf'
 KEY_FILE='/etc/wireguard/wg-opscrew0.key'
+PSK_DIR='/etc/wireguard/wg-opscrew0.psk'
 OTHERS=''
 DROP_IN='/etc/systemd/system/docker.service.d/opscrew-network.conf'
 DROPIN_B64=''
@@ -416,7 +423,7 @@ verify_state() {
   [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" != enabled ] || return 1
   ! systemctl is-active --quiet "$UNIT" || return 1
   ! ip link show "$IFACE" >/dev/null 2>&1 || return 1
-  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] || return 1
+  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] && [ ! -e "$PSK_DIR" ] || return 1
   if command -v ufw >/dev/null 2>&1; then
     ADDED=$(ufw_added)
     ! has_own_rule "$PORT/udp" "$UDP_COMMENT" || return 1
@@ -442,6 +449,7 @@ UNIT='wg-quick@wg-opscrew0.service'
 WG_DIR='/etc/wireguard'
 CONFIG='/etc/wireguard/wg-opscrew0.conf'
 KEY_FILE='/etc/wireguard/wg-opscrew0.key'
+PSK_DIR='/etc/wireguard/wg-opscrew0.psk'
 OTHERS=''
 DROP_IN='/etc/systemd/system/docker.service.d/opscrew-network.conf'
 DROPIN_B64=''
@@ -508,7 +516,7 @@ verify_state() {
   [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" != enabled ] || return 1
   ! systemctl is-active --quiet "$UNIT" || return 1
   ! ip link show "$IFACE" >/dev/null 2>&1 || return 1
-  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] || return 1
+  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] && [ ! -e "$PSK_DIR" ] || return 1
   if command -v ufw >/dev/null 2>&1; then
     ADDED=$(ufw_added)
     ! has_own_rule "$PORT/udp" "$UDP_COMMENT" || return 1
@@ -533,6 +541,7 @@ UNIT='wg-quick@wg-opscrew0.service'
 WG_DIR='/etc/wireguard'
 CONFIG='/etc/wireguard/wg-opscrew0.conf'
 KEY_FILE='/etc/wireguard/wg-opscrew0.key'
+PSK_DIR='/etc/wireguard/wg-opscrew0.psk'
 OTHERS='wg-opscrew1'
 DROP_IN='/etc/systemd/system/docker.service.d/opscrew-network.conf'
 DROPIN_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IERvY2tlciBzdGFydHMgYWZ0ZXIgT3BzQ3JldydzIFdpcmVHdWFyZCBpbnRlcmZhY2VzLCBzbyB0aGUgc2VydmljZXMKIyBwdWJsaXNoZWQgb24gdGhlaXIgYWRkcmVzc2VzIGNvbWUgdXAgYWZ0ZXIgYSByZWJvb3QuIEl0IHdhbnRzIHRoZW0gd2l0aG91dCByZXF1aXJpbmcgdGhlbTogYW4KIyBpbnRlcmZhY2UgdGhhdCBmYWlscyBkb2VzIG5vdCBzdG9wIHRoZSBhcHAncyBvd24gY29udGFpbmVycy4gb3BzY3JldyBkZXN0cm95IHJlbW92ZXMgdGhpcyBmaWxlLgpbVW5pdF0KV2FudHM9d2ctcXVpY2tAd2ctb3BzY3JldzEuc2VydmljZQpBZnRlcj13Zy1xdWlja0B3Zy1vcHNjcmV3MS5zZXJ2aWNlCg=='
@@ -599,7 +608,7 @@ verify_state() {
   [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" != enabled ] || return 1
   ! systemctl is-active --quiet "$UNIT" || return 1
   ! ip link show "$IFACE" >/dev/null 2>&1 || return 1
-  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] || return 1
+  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] && [ ! -e "$PSK_DIR" ] || return 1
   if command -v ufw >/dev/null 2>&1; then
     ADDED=$(ufw_added)
     ! has_own_rule "$PORT/udp" "$UDP_COMMENT" || return 1
@@ -626,12 +635,15 @@ UNIT='wg-quick@wg-opscrew0.service'
 WG_DIR='/etc/wireguard'
 CONFIG='/etc/wireguard/wg-opscrew0.conf'
 KEY_FILE='/etc/wireguard/wg-opscrew0.key'
+PSK_DIR='/etc/wireguard/wg-opscrew0.psk'
 SYNC='/run/opscrew-wg-opscrew0.conf'
 DROP_IN='/etc/systemd/system/docker.service.d/opscrew-network.conf'
 CONFIG_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IHRoaXMgc2VydmVyJ3MgcHJpdmF0ZSBuZXR3b3JrIChXaXJlR3VhcmQpLiBvcHNjcmV3IHByb3Zpc2lvbiByZXdyaXRlcyBpdC4KIyBUaGUgcHJpdmF0ZSBrZXkgaXMgbm90IGluIHRoaXMgZmlsZTogd2ctcXVpY2sgc2V0cyBpdCBmcm9tIC9ldGMvd2lyZWd1YXJkLyVpLmtleSBvbmNlIHRoZQojIGludGVyZmFjZSBpcyB1cC4KW0ludGVyZmFjZV0KQWRkcmVzcyA9IDEwLjIwMC40LjEvMjQKTGlzdGVuUG9ydCA9IDUxODIwClBvc3RVcCA9IHdnIHNldCAlaSBwcml2YXRlLWtleSAvZXRjL3dpcmVndWFyZC8laS5rZXkKCltQZWVyXQojIGRiClB1YmxpY0tleSA9IEhmcnpsSzlweXJYa0VzQ05QZzh5aXphRmc3TVEvSTJ2c1FuS1F6eUQ2MnM9CkFsbG93ZWRJUHMgPSAxMC4yMDAuNC4yLzMyCkVuZHBvaW50ID0gMjAzLjAuMTEzLjIwOjUxODIwCgpbUGVlcl0KIyBsYXB0b3AKUHVibGljS2V5ID0gbm5lMVFvV201aGM3QXpBU3lteTN3SEg1TWlpaUhnOHJRY1lXcEpjL0swND0KQWxsb3dlZElQcyA9IDEwLjIwMC40LjEwMC8zMgo='
 CONFIG_SHA256='2ae53de3592fedc35ea08dddcba5d5814c59915d2326509dffaa585a5f30cb53'
 PEERS_B64='W1BlZXJdCiMgZGIKUHVibGljS2V5ID0gSGZyemxLOXB5clhrRXNDTlBnOHlpemFGZzdNUS9JMnZzUW5LUXp5RDYycz0KQWxsb3dlZElQcyA9IDEwLjIwMC40LjIvMzIKRW5kcG9pbnQgPSAyMDMuMC4xMTMuMjA6NTE4MjAKCltQZWVyXQojIGxhcHRvcApQdWJsaWNLZXkgPSBubmUxUW9XbTVoYzdBekFTeW15M3dISDVNaWlpSGc4clFjWVdwSmMvSzA0PQpBbGxvd2VkSVBzID0gMTAuMjAwLjQuMTAwLzMyCg=='
 PEER_KEYS='HfrzlK9pyrXkEsCNPg8yizaFg7MQ/I2vsQnKQzyD62s= nne1QoWm5hc7AzASymy3wHH5MiiiHg8rQcYWpJc/K04= '
+PSK_PEERS=''
+PSK_PEER_KEYS=''
 DROPIN_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IERvY2tlciBzdGFydHMgYWZ0ZXIgT3BzQ3JldydzIFdpcmVHdWFyZCBpbnRlcmZhY2VzLCBzbyB0aGUgc2VydmljZXMKIyBwdWJsaXNoZWQgb24gdGhlaXIgYWRkcmVzc2VzIGNvbWUgdXAgYWZ0ZXIgYSByZWJvb3QuIEl0IHdhbnRzIHRoZW0gd2l0aG91dCByZXF1aXJpbmcgdGhlbTogYW4KIyBpbnRlcmZhY2UgdGhhdCBmYWlscyBkb2VzIG5vdCBzdG9wIHRoZSBhcHAncyBvd24gY29udGFpbmVycy4gb3BzY3JldyBkZXN0cm95IHJlbW92ZXMgdGhpcyBmaWxlLgpbVW5pdF0KV2FudHM9d2ctcXVpY2tAd2ctb3BzY3JldzAuc2VydmljZQpBZnRlcj13Zy1xdWlja0B3Zy1vcHNjcmV3MC5zZXJ2aWNlCg=='
 DROPIN_SHA256='5eeeb750e941f8eb5f74305a77a1a27b6f937e27214c11d507c72c45c511db89'
 SSH_PORT='22'
@@ -690,13 +702,18 @@ stale_local() {
       case " $LOCAL_PORTS " in *" $port "*) ;; *) echo "$network $port" ;; esac
     done
 }
-# The private key, only when one arrived on standard input, read before anything else can read
-# the session's stdin (apt). Only builtins see it; the key file is root's alone, and the
-# configuration never holds it.
+# The private key and per-peer preshared keys arrive only on standard input, read before
+# anything else can read the session's stdin (apt). Only builtins see them; the key files are
+# root's alone (0600), and the configuration never holds any key.
 key=''
+psks_b64=''
 IFS= read -r key || true
+IFS= read -r psks_b64 || true
 case "$key" in
-  *[!A-Za-z0-9+/=]*) key=''; fail 'The WireGuard key has unexpected characters, so it was not written.' ;;
+  *[!A-Za-z0-9+/=]*) key=''; psks_b64=''; fail 'The WireGuard key has unexpected characters, so it was not written.' ;;
+esac
+case "$psks_b64" in
+  *[!A-Za-z0-9+/=]*) key=''; psks_b64=''; fail 'The WireGuard preshared keys have unexpected characters, so it was not written.' ;;
 esac
 command -v ufw >/dev/null 2>&1 || fail "ufw is not installed, so OpsCrew cannot open the private network's port."
 if ! is_installed wireguard-tools; then
@@ -707,6 +724,7 @@ install -d -m 0700 "$WG_DIR"
 if [ -n "$key" ]; then
   if [ "$(printf '%s\\n' "$key" | wg pubkey)" != "$PUBLIC_KEY" ]; then
     key=''
+    psks_b64=''
     fail 'The WireGuard key that arrived on standard input is not the one the plan names, so it was not written.'
   fi
   (
@@ -717,6 +735,49 @@ if [ -n "$key" ]; then
 fi
 [ -f "$KEY_FILE" ] || fail "No WireGuard key arrived on standard input, and the server has none for $IFACE yet."
 [ "$(wg pubkey < "$KEY_FILE")" = "$PUBLIC_KEY" ] || fail "The server's WireGuard key for $IFACE is not the one the plan names, and no key arrived on standard input."
+if [ -n "$psks_b64" ]; then
+  PSK_TMP="$PSK_DIR.tmp.$$"
+  rm -rf "$PSK_TMP"
+  install -d -m 0700 "$PSK_TMP"
+  (
+    umask 077
+    printf '%s' "$psks_b64" | base64 -d | while IFS=: read -r peer_name peer_psk || [ -n "$peer_name" ]; do
+      [ -n "$peer_name" ] || continue
+      case "$peer_name" in
+        *[!a-z0-9-]*|'') fail 'A WireGuard preshared key peer name is invalid.' ;;
+      esac
+      case "$peer_psk" in
+        *[!A-Za-z0-9+/=]*|'') fail 'A WireGuard preshared key has unexpected characters.' ;;
+      esac
+      printf '%s\\n' "$peer_psk" | write_file "$PSK_TMP/$peer_name.psk" 0600
+    done
+  ) || { rm -rf "$PSK_TMP"; psks_b64=''; exit 3; }
+  install -d -m 0700 "$PSK_DIR"
+  for psk_file in "$PSK_TMP"/*.psk; do
+    [ -f "$psk_file" ] || continue
+    mv -f "$psk_file" "$PSK_DIR/\${psk_file##*/}"
+  done
+  rm -rf "$PSK_TMP"
+  psks_b64=''
+fi
+if [ -n "$PSK_PEERS" ]; then
+  for peer_name in $PSK_PEERS; do
+    [ -f "$PSK_DIR/$peer_name.psk" ] && [ -s "$PSK_DIR/$peer_name.psk" ] || fail "No WireGuard preshared key arrived for peer $peer_name on $IFACE, and none is on the server yet."
+  done
+  for psk_file in "$PSK_DIR"/*.psk; do
+    [ -f "$psk_file" ] || continue
+    base=\${psk_file##*/}
+    base=\${base%.psk}
+    case " $PSK_PEERS " in
+      *" $base "*) ;;
+      *) rm -f "$psk_file" ;;
+    esac
+  done
+elif [ -d "$PSK_DIR" ]; then
+  for psk_file in "$PSK_DIR"/*.psk; do
+    [ -f "$psk_file" ] && fail "The server already has WireGuard preshared keys in $PSK_DIR, and this plan carries none. Refusing to remove them; restore your recovery copy (opscrew secrets restore) or run opscrew rotate network."
+  done
+fi
 printf '%s' "$CONFIG_B64" | base64 -d | write_file "$CONFIG" 0600
 # Docker starts after every OpsCrew interface, and wants them without requiring them.
 install -d -m 0755 "$(dirname "$DROP_IN")"
@@ -730,8 +791,8 @@ elif ! address_ok; then
   systemctl restart "$UNIT" || fail "WireGuard did not come up again on $IFACE; see journalctl -u $UNIT on the server."
 else
   # The peers change without dropping the link. A configuration without the key would wipe the
-  # interface's key, so wg syncconf reads a full one: its key from the key file, in a root-only
-  # file that goes right after.
+  # interface's key, so wg syncconf reads a full one: its key and per-peer preshared keys from
+  # their root-only files, in a root-only file that goes right after.
   trap 'rm -f "$SYNC"' EXIT
   (
     umask 077
@@ -739,7 +800,16 @@ else
       printf '[Interface]\\nPrivateKey = '
       cat "$KEY_FILE"
       printf 'ListenPort = %s\\n\\n' "$PORT"
-      printf '%s' "$PEERS_B64" | base64 -d
+      printf '%s' "$PEERS_B64" | base64 -d | awk -v psk_dir="$PSK_DIR" '
+        { print }
+        /^# [a-z][a-z0-9-]*$/ {
+          f = psk_dir "/" substr($0, 3) ".psk"
+          if ((getline psk < f) > 0) {
+            print "PresharedKey = " psk
+            close(f)
+          }
+        }
+      '
     } > "$SYNC"
   )
   wg syncconf "$IFACE" "$SYNC" || fail "OpsCrew could not update the peers of $IFACE (wg syncconf)."
@@ -780,12 +850,15 @@ UNIT='wg-quick@wg-opscrew0.service'
 WG_DIR='/etc/wireguard'
 CONFIG='/etc/wireguard/wg-opscrew0.conf'
 KEY_FILE='/etc/wireguard/wg-opscrew0.key'
+PSK_DIR='/etc/wireguard/wg-opscrew0.psk'
 SYNC='/run/opscrew-wg-opscrew0.conf'
 DROP_IN='/etc/systemd/system/docker.service.d/opscrew-network.conf'
 CONFIG_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IHRoaXMgc2VydmVyJ3MgcHJpdmF0ZSBuZXR3b3JrIChXaXJlR3VhcmQpLiBvcHNjcmV3IHByb3Zpc2lvbiByZXdyaXRlcyBpdC4KIyBUaGUgcHJpdmF0ZSBrZXkgaXMgbm90IGluIHRoaXMgZmlsZTogd2ctcXVpY2sgc2V0cyBpdCBmcm9tIC9ldGMvd2lyZWd1YXJkLyVpLmtleSBvbmNlIHRoZQojIGludGVyZmFjZSBpcyB1cC4KW0ludGVyZmFjZV0KQWRkcmVzcyA9IDEwLjIwMC40LjEvMjQKTGlzdGVuUG9ydCA9IDUxODIwClBvc3RVcCA9IHdnIHNldCAlaSBwcml2YXRlLWtleSAvZXRjL3dpcmVndWFyZC8laS5rZXkKCltQZWVyXQojIGRiClB1YmxpY0tleSA9IEhmcnpsSzlweXJYa0VzQ05QZzh5aXphRmc3TVEvSTJ2c1FuS1F6eUQ2MnM9CkFsbG93ZWRJUHMgPSAxMC4yMDAuNC4yLzMyCkVuZHBvaW50ID0gMjAzLjAuMTEzLjIwOjUxODIwCgpbUGVlcl0KIyBsYXB0b3AKUHVibGljS2V5ID0gbm5lMVFvV201aGM3QXpBU3lteTN3SEg1TWlpaUhnOHJRY1lXcEpjL0swND0KQWxsb3dlZElQcyA9IDEwLjIwMC40LjEwMC8zMgo='
 CONFIG_SHA256='2ae53de3592fedc35ea08dddcba5d5814c59915d2326509dffaa585a5f30cb53'
 PEERS_B64='W1BlZXJdCiMgZGIKUHVibGljS2V5ID0gSGZyemxLOXB5clhrRXNDTlBnOHlpemFGZzdNUS9JMnZzUW5LUXp5RDYycz0KQWxsb3dlZElQcyA9IDEwLjIwMC40LjIvMzIKRW5kcG9pbnQgPSAyMDMuMC4xMTMuMjA6NTE4MjAKCltQZWVyXQojIGxhcHRvcApQdWJsaWNLZXkgPSBubmUxUW9XbTVoYzdBekFTeW15M3dISDVNaWlpSGc4clFjWVdwSmMvSzA0PQpBbGxvd2VkSVBzID0gMTAuMjAwLjQuMTAwLzMyCg=='
 PEER_KEYS='HfrzlK9pyrXkEsCNPg8yizaFg7MQ/I2vsQnKQzyD62s= nne1QoWm5hc7AzASymy3wHH5MiiiHg8rQcYWpJc/K04= '
+PSK_PEERS=''
+PSK_PEER_KEYS=''
 DROPIN_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IERvY2tlciBzdGFydHMgYWZ0ZXIgT3BzQ3JldydzIFdpcmVHdWFyZCBpbnRlcmZhY2VzLCBzbyB0aGUgc2VydmljZXMKIyBwdWJsaXNoZWQgb24gdGhlaXIgYWRkcmVzc2VzIGNvbWUgdXAgYWZ0ZXIgYSByZWJvb3QuIEl0IHdhbnRzIHRoZW0gd2l0aG91dCByZXF1aXJpbmcgdGhlbTogYW4KIyBpbnRlcmZhY2UgdGhhdCBmYWlscyBkb2VzIG5vdCBzdG9wIHRoZSBhcHAncyBvd24gY29udGFpbmVycy4gb3BzY3JldyBkZXN0cm95IHJlbW92ZXMgdGhpcyBmaWxlLgpbVW5pdF0KV2FudHM9d2ctcXVpY2tAd2ctb3BzY3JldzAuc2VydmljZQpBZnRlcj13Zy1xdWlja0B3Zy1vcHNjcmV3MC5zZXJ2aWNlCg=='
 DROPIN_SHA256='5eeeb750e941f8eb5f74305a77a1a27b6f937e27214c11d507c72c45c511db89'
 SSH_PORT='22'
@@ -859,7 +932,13 @@ verify_state() {
   [ -z "$(stale_local)" ] || return 1
   systemctl is-active --quiet "$UNIT" || return 1
   address_ok || return 1
-  [ "$(wg show "$IFACE" peers 2>/dev/null | sort | tr '\\n' ' ')" = "$PEER_KEYS" ]
+  [ "$(wg show "$IFACE" peers 2>/dev/null | sort | tr '\\n' ' ')" = "$PEER_KEYS" ] || return 1
+  if [ -n "$PSK_PEERS" ] || [ -d "$PSK_DIR" ]; then
+    for peer_name in $PSK_PEERS; do
+      [ -f "$PSK_DIR/$peer_name.psk" ] && [ -s "$PSK_DIR/$peer_name.psk" ] || return 1
+    done
+    [ "$(wg show "$IFACE" preshared-keys 2>/dev/null | awk '$2 != "(none)" && $2 != "" { print $1 }' | sort | tr '\\n' ' ')" = "$PSK_PEER_KEYS" ] || return 1
+  fi
 }
 
 if verify_state >/dev/null 2>&1; then echo state=in-place; else echo state=change; fi
@@ -880,12 +959,15 @@ UNIT='wg-quick@wg-opscrew0.service'
 WG_DIR='/etc/wireguard'
 CONFIG='/etc/wireguard/wg-opscrew0.conf'
 KEY_FILE='/etc/wireguard/wg-opscrew0.key'
+PSK_DIR='/etc/wireguard/wg-opscrew0.psk'
 SYNC='/run/opscrew-wg-opscrew0.conf'
 DROP_IN='/etc/systemd/system/docker.service.d/opscrew-network.conf'
 CONFIG_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IHRoaXMgc2VydmVyJ3MgcHJpdmF0ZSBuZXR3b3JrIChXaXJlR3VhcmQpLiBvcHNjcmV3IHByb3Zpc2lvbiByZXdyaXRlcyBpdC4KIyBUaGUgcHJpdmF0ZSBrZXkgaXMgbm90IGluIHRoaXMgZmlsZTogd2ctcXVpY2sgc2V0cyBpdCBmcm9tIC9ldGMvd2lyZWd1YXJkLyVpLmtleSBvbmNlIHRoZQojIGludGVyZmFjZSBpcyB1cC4KW0ludGVyZmFjZV0KQWRkcmVzcyA9IDEwLjIwMC40LjEvMjQKTGlzdGVuUG9ydCA9IDUxODIwClBvc3RVcCA9IHdnIHNldCAlaSBwcml2YXRlLWtleSAvZXRjL3dpcmVndWFyZC8laS5rZXkKCltQZWVyXQojIGRiClB1YmxpY0tleSA9IEhmcnpsSzlweXJYa0VzQ05QZzh5aXphRmc3TVEvSTJ2c1FuS1F6eUQ2MnM9CkFsbG93ZWRJUHMgPSAxMC4yMDAuNC4yLzMyCkVuZHBvaW50ID0gMjAzLjAuMTEzLjIwOjUxODIwCgpbUGVlcl0KIyBsYXB0b3AKUHVibGljS2V5ID0gbm5lMVFvV201aGM3QXpBU3lteTN3SEg1TWlpaUhnOHJRY1lXcEpjL0swND0KQWxsb3dlZElQcyA9IDEwLjIwMC40LjEwMC8zMgo='
 CONFIG_SHA256='2ae53de3592fedc35ea08dddcba5d5814c59915d2326509dffaa585a5f30cb53'
 PEERS_B64='W1BlZXJdCiMgZGIKUHVibGljS2V5ID0gSGZyemxLOXB5clhrRXNDTlBnOHlpemFGZzdNUS9JMnZzUW5LUXp5RDYycz0KQWxsb3dlZElQcyA9IDEwLjIwMC40LjIvMzIKRW5kcG9pbnQgPSAyMDMuMC4xMTMuMjA6NTE4MjAKCltQZWVyXQojIGxhcHRvcApQdWJsaWNLZXkgPSBubmUxUW9XbTVoYzdBekFTeW15M3dISDVNaWlpSGc4clFjWVdwSmMvSzA0PQpBbGxvd2VkSVBzID0gMTAuMjAwLjQuMTAwLzMyCg=='
 PEER_KEYS='HfrzlK9pyrXkEsCNPg8yizaFg7MQ/I2vsQnKQzyD62s= nne1QoWm5hc7AzASymy3wHH5MiiiHg8rQcYWpJc/K04= '
+PSK_PEERS=''
+PSK_PEER_KEYS=''
 DROPIN_B64='IyBNYW5hZ2VkIGJ5IE9wc0NyZXc6IERvY2tlciBzdGFydHMgYWZ0ZXIgT3BzQ3JldydzIFdpcmVHdWFyZCBpbnRlcmZhY2VzLCBzbyB0aGUgc2VydmljZXMKIyBwdWJsaXNoZWQgb24gdGhlaXIgYWRkcmVzc2VzIGNvbWUgdXAgYWZ0ZXIgYSByZWJvb3QuIEl0IHdhbnRzIHRoZW0gd2l0aG91dCByZXF1aXJpbmcgdGhlbTogYW4KIyBpbnRlcmZhY2UgdGhhdCBmYWlscyBkb2VzIG5vdCBzdG9wIHRoZSBhcHAncyBvd24gY29udGFpbmVycy4gb3BzY3JldyBkZXN0cm95IHJlbW92ZXMgdGhpcyBmaWxlLgpbVW5pdF0KV2FudHM9d2ctcXVpY2tAd2ctb3BzY3JldzAuc2VydmljZQpBZnRlcj13Zy1xdWlja0B3Zy1vcHNjcmV3MC5zZXJ2aWNlCg=='
 DROPIN_SHA256='5eeeb750e941f8eb5f74305a77a1a27b6f937e27214c11d507c72c45c511db89'
 SSH_PORT='22'
@@ -960,7 +1042,13 @@ verify_state() {
   [ -z "$(stale_local)" ] || return 1
   systemctl is-active --quiet "$UNIT" || return 1
   address_ok || return 1
-  [ "$(wg show "$IFACE" peers 2>/dev/null | sort | tr '\\n' ' ')" = "$PEER_KEYS" ]
+  [ "$(wg show "$IFACE" peers 2>/dev/null | sort | tr '\\n' ' ')" = "$PEER_KEYS" ] || return 1
+  if [ -n "$PSK_PEERS" ] || [ -d "$PSK_DIR" ]; then
+    for peer_name in $PSK_PEERS; do
+      [ -f "$PSK_DIR/$peer_name.psk" ] && [ -s "$PSK_DIR/$peer_name.psk" ] || return 1
+    done
+    [ "$(wg show "$IFACE" preshared-keys 2>/dev/null | awk '$2 != "(none)" && $2 != "" { print $1 }' | sort | tr '\\n' ' ')" = "$PSK_PEER_KEYS" ] || return 1
+  fi
 }
 verify_state || fail "$VERIFY_FAILED" 5
 ",

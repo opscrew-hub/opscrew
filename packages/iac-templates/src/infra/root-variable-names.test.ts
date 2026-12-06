@@ -27,9 +27,17 @@ const account = () => testContext({ cloudflare: testCloudflareAccount() });
  */
 function roots(): RenderedFile[][] {
   const moving = movePlan("hetzner");
+  const baseHetzner = testPlan({ provider: "hetzner", domain: "shop.example.com" });
   return [
     renderInfra(
-      testPlan({ provider: "hetzner", domain: "shop.example.com" }),
+      {
+        ...baseHetzner,
+        app: {
+          ...baseHetzner.app,
+          publicPorts: [{ port: 25565, protocol: "tcp", purpose: "Game server" }],
+        },
+        deploy: { ...baseHetzner.deploy, strategy: "recreate" },
+      },
       testContext({ cloudflare: testCloudflare(), checkKeyLine: "check key line" }),
     ),
     renderInfra(testPlan({ provider: "own", domain: "shop.example.com" }), zone()),
@@ -83,6 +91,7 @@ describe("a provider's root variable names", () => {
       "check_key_line",
       "ssh_allowed_cidrs",
       "http_allowed_cidrs",
+      "public_ports",
       "server_ipv4",
       "server_ipv6",
       "previous_server_ipv4",

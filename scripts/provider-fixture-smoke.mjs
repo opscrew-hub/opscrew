@@ -38,6 +38,7 @@ const ALLOWED = [
   /^plugin\/\.codex-plugin\/plugin\.json$/,
   /^plugin\/\.claude-plugin\/plugin\.json$/,
   /^plugin\/\.antigravity-plugin\/plugin\.json$/,
+  /^plugin\/mcpb\/manifest\.json$/,
   /^pnpm-lock\.yaml$/,
   // A provider's redaction entries reach Alloy's masking stages, which these snapshots hold.
   /^packages\/iac-templates\/src\/addons\/__snapshots__\/(?:alloy|addons)\.test\.ts\.snap$/,

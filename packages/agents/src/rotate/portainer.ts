@@ -102,7 +102,7 @@ export async function rotatePortainerServices(
   const { environmentId } = portainerTarget(plan.target);
   const stack = portainerStackName(plan);
   // The rotation never asks for the app's values: one missing shows as a change of the stack.
-  const { askEnv: _ask, ...provision } = options.services?.provision ?? {};
+  const { askEnv: _ask, askEnvBatch: _askBatch, ...provision } = options.services?.provision ?? {};
   let docker: PortainerRotationServices["docker"];
   const connect = async () => {
     if (docker === undefined) {

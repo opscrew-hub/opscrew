@@ -452,3 +452,82 @@ describe("removing only this deployment's records (#187)", () => {
     );
   });
 });
+
+describe("preview environments on OpsCrew Managed DNS (#203)", () => {
+  function dnssrvPreviewPlan(
+    previewDomain = "preview.example.com",
+    zone = "example.com",
+  ): ReturnType<typeof testPlan> {
+    const plan = testPlan();
+    return {
+      ...plan,
+      app: { ...plan.app, name: "shop-preview" },
+      environment: {
+        name: "preview",
+        deploySource: { from: "main" },
+        runner: "github",
+        previews: { cap: 3, lifetimeDays: 7, domain: previewDomain, seed: null },
+      },
+      dns: {
+        provider: "dnssrv" as const,
+        zone,
+        proxied: false,
+        www: false,
+      },
+      security: { ...plan.security, httpAllowedFrom: "any" as const },
+    };
+  }
+
+  it("plans a single wildcard A/AAAA record set at *.<previews.domain> with no www or CAA", () => {
+    const wanted = wantedDnssrvRecords(dnssrvPreviewPlan(), ADDRESS);
+    expect(wanted).toEqual([
+      {
+        hostname: "*.preview.example.com",
+        records: [
+          { type: "A", content: "203.0.113.10", ttl: 300 },
+          { type: "AAAA", content: "2001:db8::10", ttl: 300 },
+        ],
+      },
+    ]);
+  });
+
+  it("preflights, syncs, and removes *.preview.example.com in OpsCrew Managed DNS", async () => {
+    const { deps } = await setup();
+    const dns = new FakeDnssrv(["example.com"]);
+    const plan = dnssrvPreviewPlan();
+
+    const zone = await preflightDnssrv(deps, { client: dns, plan });
+    expect(zone?.zone).toBe("example.com");
+
+    const synced = await syncDnssrvRecords(deps, {
+      client: dns,
+      plan,
+      address: ADDRESS,
+      planOnly: false,
+      command: "opscrew provision --env preview",
+      phase: "provision",
+    });
+    expect(synced.applied).toBe(true);
+    expect(dns.writes).toEqual(["PUT *.preview.example.com A,AAAA"]);
+
+    const removed = await removeDnssrvRecords(deps, {
+      client: dns,
+      plan,
+      command: "opscrew destroy --env preview",
+      phase: "provision",
+      address: ADDRESS,
+    });
+    expect(removed.applied).toBe(true);
+    expect(removed.left).toEqual([]);
+    expect(dns.writes).toContain("DELETE *.preview.example.com A,AAAA");
+  });
+
+  it("refuses a foreign record on *.preview.example.com during preflight", async () => {
+    const { deps } = await setup();
+    const dns = new FakeDnssrv(["example.com"]);
+    dns.add("*.preview.example.com", "A", "198.51.100.99", "user");
+    await expect(preflightDnssrv(deps, { client: dns, plan: dnssrvPreviewPlan() })).rejects.toThrow(
+      /\*\.preview\.example\.com.*OpsCrew did not create/i,
+    );
+  });
+});

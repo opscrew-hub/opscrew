@@ -161,6 +161,7 @@ reason, under what it couldn't read.
 | **A reboot** | A server installed security updates that need a reboot |
 | **Security updates** | Security updates are waiting on a server |
 | **Failing host checks** | One of `secure`'s host checks fails on a server, most severe first |
+| **Email DNS (SPF and DMARC)** | A configured sending domain on the app's zone is missing SPF/DMARC, has duplicate or `+all` records, or still uses monitoring-only DMARC (`p=none`) |
 | **A token expiring** | Your GitHub or Cloudflare token expires within 30 days: make a new one with the same permissions |
 
 ### Components

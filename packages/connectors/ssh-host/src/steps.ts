@@ -89,6 +89,7 @@ import {
   UFW_NETWORK_COMMENT,
   UFW_NETWORK_LOCAL_COMMENT,
   UFW_NETWORK_SSH_COMMENT,
+  UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
   WEB_RULES,
@@ -111,6 +112,7 @@ import {
   dnsUpdaterTimer,
   renderDnsUpdaterScript,
 } from "./dns-updater";
+import { dnssrvAcmeTlsStepScripts } from "./dnssrv-acme-tls";
 import type { AppRecord } from "./facts";
 import { gameAgentStepScripts } from "./game-agent";
 import { giteaStepScripts } from "./gitea";
@@ -127,6 +129,7 @@ import {
   networkKeyPath,
   networkPeerSections,
   networkPort,
+  networkPskDir,
   networkSyncPath,
   networkUnit,
   WIREGUARD_DIR,
@@ -155,6 +158,7 @@ import {
   SERVER_FIREWALL_RULES,
   SERVER_FIREWALL_SERVICE,
   ServerFirewallFieldsSchema,
+  ServerFirewallPublicPortSchema,
   serverFirewallListing,
   serverFirewallNetworksJson,
   serverFirewallRulesFile,
@@ -894,6 +898,10 @@ const UfwParams = z.object({
   install: z.boolean(),
   /** ufw is on with default incoming "allow": set it to deny (after the SSH rule). */
   denyIncoming: z.literal(true).optional(),
+  /** Plan-declared public ports (`<port>/<tcp|udp>`) no existing open rule covers yet. */
+  publicPortAdd: RulesSchema.optional(),
+  /** Previously added `opscrew-public-port` rules no longer in the plan. */
+  publicPortRemove: RulesSchema.optional(),
 });
 
 const UfwUndoParams = z.object({
@@ -991,6 +999,9 @@ if [ "$DISABLE" = true ]; then ufw --force disable >/dev/null; fi`,
     WEB_RULES: WEB_RULES.join(" "),
     SSH_COMMENT: UFW_SSH_COMMENT,
     WEB_COMMENT: UFW_WEB_COMMENT,
+    PUBLIC_ADD: p.publicPortAdd ?? "",
+    PUBLIC_REMOVE: p.publicPortRemove ?? "",
+    PUBLIC_COMMENT: UFW_PUBLIC_PORT_COMMENT,
   };
   // The undo the dead-man runs: delete the rules this change adds, put the default policies back
   // and turn ufw off if it was off.
@@ -1005,6 +1016,8 @@ OPSCREW_UNDO
   policy_lines
   for port in $SSH_PORTS; do if ! has_rule "$port/tcp"; then echo "ufw --force delete allow $port/tcp >/dev/null 2>&1 || true"; fi; done
   for r in $WEB_ADD; do if ! has_rule "$r"; then echo "ufw --force delete allow $r >/dev/null 2>&1 || true"; fi; done
+  for r in $PUBLIC_ADD; do if ! has_rule "$r"; then echo "ufw --force delete allow $r >/dev/null 2>&1 || true"; fi; done
+  for r in $PUBLIC_REMOVE; do if has_own_rule "$r" "$PUBLIC_COMMENT"; then echo "ufw allow $r comment '$PUBLIC_COMMENT' >/dev/null 2>&1 || true"; fi; done
   if [ "$WEB" != true ]; then
     for r in $WEB_RULES; do if has_own_rule "$r" "$WEB_COMMENT"; then echo "ufw allow $r comment '$WEB_COMMENT' >/dev/null 2>&1 || true"; fi; done
   fi
@@ -1013,13 +1026,15 @@ OPSCREW_UNDO
     name: "ufw",
     params: sp,
     helpers: UFW_HELPERS,
-    // SSH_PORTS and WEB_ADD hold only what no existing rule covers (the plan worked that out from
-    // the rules on the server, including source-limited and "limit" rules).
+    // SSH_PORTS, WEB_ADD and PUBLIC_ADD hold only what no existing rule covers (the plan worked
+    // that out from the rules on the server, including source-limited and "limit" rules).
     verify: `  command -v ufw >/dev/null 2>&1 || return 1
   ufw_active || return 1
   ADDED=$(ufw_added)
   for port in $SSH_PORTS; do has_rule "$port/tcp" || return 1; done
   for r in $WEB_ADD; do has_rule "$r" || return 1; done
+  for r in $PUBLIC_ADD; do has_rule "$r" || return 1; done
+  for r in $PUBLIC_REMOVE; do if has_own_rule "$r" "$PUBLIC_COMMENT"; then return 1; fi; done
   if [ "$WEB" != true ]; then
     for r in $WEB_RULES; do if has_own_rule "$r" "$WEB_COMMENT"; then return 1; fi; done
   fi
@@ -1049,6 +1064,12 @@ for port in $SSH_PORTS; do
 done
 for r in $WEB_ADD; do
   if ! has_rule "$r"; then ufw allow "$r" comment "$WEB_COMMENT" >/dev/null; fi
+done
+for r in $PUBLIC_ADD; do
+  if ! has_rule "$r"; then ufw allow "$r" comment "$PUBLIC_COMMENT" >/dev/null; fi
+done
+for r in $PUBLIC_REMOVE; do
+  if has_own_rule "$r" "$PUBLIC_COMMENT"; then ufw --force delete allow "$r" >/dev/null; fi
 done
 if [ "$WEB" != true ]; then
   # Tunnel mode: remove web rules OpsCrew added earlier, never the server's own.
@@ -1508,6 +1529,7 @@ function networkScripts(plan: HostPlan, step: HostStep): StepScripts {
       WG_DIR: WIREGUARD_DIR,
       CONFIG: networkConfigPath(p.interface),
       KEY_FILE: networkKeyPath(p.interface),
+      PSK_DIR: networkPskDir(p.interface),
       SYNC: networkSyncPath(p.interface),
       DROP_IN: NETWORK_DROP_IN,
       CONFIG_B64: base64(config),
@@ -1515,6 +1537,18 @@ function networkScripts(plan: HostPlan, step: HostStep): StepScripts {
       PEERS_B64: base64(networkPeerSections(p.peers)),
       // What `wg show <if> peers | sort | tr '\n' ' '` prints for exactly these peers.
       PEER_KEYS: p.peers
+        .map((peer) => `${peer.publicKey} `)
+        .sort()
+        .join(""),
+      // Peer names that require a 0600 preshared key file under PSK_DIR (never the key values).
+      PSK_PEERS: p.peers
+        .filter((peer) => peer.presharedKey === true)
+        .map((peer) => peer.name)
+        .sort()
+        .join(" "),
+      // Public keys of peers expected to have a live preshared key loaded in WireGuard.
+      PSK_PEER_KEYS: p.peers
+        .filter((peer) => peer.presharedKey === true)
         .map((peer) => `${peer.publicKey} `)
         .sort()
         .join(""),
@@ -1555,14 +1589,25 @@ stale_local() {
   [ -z "$(stale_local)" ] || return 1
   systemctl is-active --quiet "$UNIT" || return 1
   address_ok || return 1
-  [ "$(wg show "$IFACE" peers 2>/dev/null | sort | tr '\\n' ' ')" = "$PEER_KEYS" ]`,
-    apply: `# The private key, only when one arrived on standard input, read before anything else can read
-# the session's stdin (apt). Only builtins see it; the key file is root's alone, and the
-# configuration never holds it.
+  [ "$(wg show "$IFACE" peers 2>/dev/null | sort | tr '\\n' ' ')" = "$PEER_KEYS" ] || return 1
+  if [ -n "$PSK_PEERS" ] || [ -d "$PSK_DIR" ]; then
+    for peer_name in $PSK_PEERS; do
+      [ -f "$PSK_DIR/$peer_name.psk" ] && [ -s "$PSK_DIR/$peer_name.psk" ] || return 1
+    done
+    [ "$(wg show "$IFACE" preshared-keys 2>/dev/null | awk '$2 != "(none)" && $2 != "" { print $1 }' | sort | tr '\\n' ' ')" = "$PSK_PEER_KEYS" ] || return 1
+  fi`,
+    apply: `# The private key and per-peer preshared keys arrive only on standard input, read before
+# anything else can read the session's stdin (apt). Only builtins see them; the key files are
+# root's alone (0600), and the configuration never holds any key.
 key=''
+psks_b64=''
 IFS= read -r key || true
+IFS= read -r psks_b64 || true
 case "$key" in
-  *[!A-Za-z0-9+/=]*) key=''; fail 'The WireGuard key has unexpected characters, so it was not written.' ;;
+  *[!A-Za-z0-9+/=]*) key=''; psks_b64=''; fail 'The WireGuard key has unexpected characters, so it was not written.' ;;
+esac
+case "$psks_b64" in
+  *[!A-Za-z0-9+/=]*) key=''; psks_b64=''; fail 'The WireGuard preshared keys have unexpected characters, so it was not written.' ;;
 esac
 command -v ufw >/dev/null 2>&1 || fail "ufw is not installed, so OpsCrew cannot open the private network's port."
 if ! is_installed wireguard-tools; then
@@ -1573,6 +1618,7 @@ install -d -m 0700 "$WG_DIR"
 if [ -n "$key" ]; then
   if [ "$(printf '%s\\n' "$key" | wg pubkey)" != "$PUBLIC_KEY" ]; then
     key=''
+    psks_b64=''
     fail 'The WireGuard key that arrived on standard input is not the one the plan names, so it was not written.'
   fi
   (
@@ -1583,6 +1629,49 @@ if [ -n "$key" ]; then
 fi
 [ -f "$KEY_FILE" ] || fail "No WireGuard key arrived on standard input, and the server has none for $IFACE yet."
 [ "$(wg pubkey < "$KEY_FILE")" = "$PUBLIC_KEY" ] || fail "The server's WireGuard key for $IFACE is not the one the plan names, and no key arrived on standard input."
+if [ -n "$psks_b64" ]; then
+  PSK_TMP="$PSK_DIR.tmp.$$"
+  rm -rf "$PSK_TMP"
+  install -d -m 0700 "$PSK_TMP"
+  (
+    umask 077
+    printf '%s' "$psks_b64" | base64 -d | while IFS=: read -r peer_name peer_psk || [ -n "$peer_name" ]; do
+      [ -n "$peer_name" ] || continue
+      case "$peer_name" in
+        *[!a-z0-9-]*|'') fail 'A WireGuard preshared key peer name is invalid.' ;;
+      esac
+      case "$peer_psk" in
+        *[!A-Za-z0-9+/=]*|'') fail 'A WireGuard preshared key has unexpected characters.' ;;
+      esac
+      printf '%s\\n' "$peer_psk" | write_file "$PSK_TMP/$peer_name.psk" 0600
+    done
+  ) || { rm -rf "$PSK_TMP"; psks_b64=''; exit 3; }
+  install -d -m 0700 "$PSK_DIR"
+  for psk_file in "$PSK_TMP"/*.psk; do
+    [ -f "$psk_file" ] || continue
+    mv -f "$psk_file" "$PSK_DIR/\${psk_file##*/}"
+  done
+  rm -rf "$PSK_TMP"
+  psks_b64=''
+fi
+if [ -n "$PSK_PEERS" ]; then
+  for peer_name in $PSK_PEERS; do
+    [ -f "$PSK_DIR/$peer_name.psk" ] && [ -s "$PSK_DIR/$peer_name.psk" ] || fail "No WireGuard preshared key arrived for peer $peer_name on $IFACE, and none is on the server yet."
+  done
+  for psk_file in "$PSK_DIR"/*.psk; do
+    [ -f "$psk_file" ] || continue
+    base=\${psk_file##*/}
+    base=\${base%.psk}
+    case " $PSK_PEERS " in
+      *" $base "*) ;;
+      *) rm -f "$psk_file" ;;
+    esac
+  done
+elif [ -d "$PSK_DIR" ]; then
+  for psk_file in "$PSK_DIR"/*.psk; do
+    [ -f "$psk_file" ] && fail "The server already has WireGuard preshared keys in $PSK_DIR, and this plan carries none. Refusing to remove them; restore your recovery copy (opscrew secrets restore) or run opscrew rotate network."
+  done
+fi
 printf '%s' "$CONFIG_B64" | base64 -d | write_file "$CONFIG" 0600
 # Docker starts after every OpsCrew interface, and wants them without requiring them.
 install -d -m 0755 "$(dirname "$DROP_IN")"
@@ -1596,8 +1685,8 @@ elif ! address_ok; then
   systemctl restart "$UNIT" || fail "WireGuard did not come up again on $IFACE; see journalctl -u $UNIT on the server."
 else
   # The peers change without dropping the link. A configuration without the key would wipe the
-  # interface's key, so wg syncconf reads a full one: its key from the key file, in a root-only
-  # file that goes right after.
+  # interface's key, so wg syncconf reads a full one: its key and per-peer preshared keys from
+  # their root-only files, in a root-only file that goes right after.
   trap 'rm -f "$SYNC"' EXIT
   (
     umask 077
@@ -1605,7 +1694,16 @@ else
       printf '[Interface]\\nPrivateKey = '
       cat "$KEY_FILE"
       printf 'ListenPort = %s\\n\\n' "$PORT"
-      printf '%s' "$PEERS_B64" | base64 -d
+      printf '%s' "$PEERS_B64" | base64 -d | awk -v psk_dir="$PSK_DIR" '
+        { print }
+        /^# [a-z][a-z0-9-]*$/ {
+          f = psk_dir "/" substr($0, 3) ".psk"
+          if ((getline psk < f) > 0) {
+            print "PresharedKey = " psk
+            close(f)
+          }
+        }
+      '
     } > "$SYNC"
   )
   wg syncconf "$IFACE" "$SYNC" || fail "OpsCrew could not update the peers of $IFACE (wg syncconf)."
@@ -1630,7 +1728,7 @@ stale_local | while read -r network port; do
   ufw --force delete allow from "$network" to "$HOST_IP" port "$port" proto tcp >/dev/null
 done`,
     failed: "The private network is not as planned on the server.",
-    secrets: { names: ["wireguardKey"], required: false },
+    secrets: { names: ["wireguardKey", "wireguardPresharedKeys"], required: false },
     doing: "setting up the private network",
     timeoutMs: 10 * MINUTE,
   });
@@ -1654,6 +1752,7 @@ function networkRemoveScripts(step: HostStep): StepScripts {
       WG_DIR: WIREGUARD_DIR,
       CONFIG: networkConfigPath(p.interface),
       KEY_FILE: networkKeyPath(p.interface),
+      PSK_DIR: networkPskDir(p.interface),
       OTHERS: p.otherInterfaces.join(" "),
       DROP_IN: NETWORK_DROP_IN,
       DROPIN_B64: dropIn === "" ? "" : base64(dropIn),
@@ -1683,7 +1782,7 @@ local_rules() {
     verify: `  [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" != enabled ] || return 1
   ! systemctl is-active --quiet "$UNIT" || return 1
   ! ip link show "$IFACE" >/dev/null 2>&1 || return 1
-  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] || return 1
+  [ ! -e "$CONFIG" ] && [ ! -e "$KEY_FILE" ] && [ ! -e "$PSK_DIR" ] || return 1
   if command -v ufw >/dev/null 2>&1; then
     ADDED=$(ufw_added)
     ! has_own_rule "$PORT/udp" "$UDP_COMMENT" || return 1
@@ -1694,6 +1793,7 @@ local_rules() {
     apply: `systemctl disable --now --quiet "$UNIT" >/dev/null 2>&1 || true
 if ip link show "$IFACE" >/dev/null 2>&1; then ip link delete "$IFACE"; fi
 rm -f "$CONFIG" "$KEY_FILE"
+rm -rf "$PSK_DIR"
 # Only the rules OpsCrew added for this interface go; your own rules stay.
 if command -v ufw >/dev/null 2>&1; then
   ADDED=$(ufw_added)
@@ -2553,7 +2653,9 @@ export function appRecord(input: {
   deployKey: string;
   home?: HomeMode | undefined;
   second?: SecondAppRecord | undefined;
+  publicPorts?: readonly string[] | undefined;
 }): AppRecord {
+  const publicPorts = [...new Set(input.publicPorts ?? [])].sort();
   return {
     schemaVersion: 1,
     app: input.app,
@@ -2568,6 +2670,7 @@ export function appRecord(input: {
     deployKey: input.deployKey,
     ...(input.home === undefined ? {} : { home: { ipv4: input.home.ipv4 } }),
     ...secondAppFields(input.second),
+    ...(publicPorts.length > 0 ? { publicPorts } : {}),
   };
 }
 
@@ -2631,6 +2734,8 @@ const AppRecordParams = z
     ownProject: z.boolean(),
     /** A home app's `home.ipv4`; absent for an app that is not at home. */
     homeIpv4: z.boolean().optional(),
+    /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
+    publicPorts: words(ServerFirewallPublicPortSchema).optional(),
   })
   .and(SecondAppParams);
 
@@ -4459,12 +4564,14 @@ rm -rf "$DIR" "$TLS_DIR"`,
       publicKey: BareKeySchema,
       valueNames: words(EnvNameSchema),
       basicAuth: z.boolean().optional(),
+      tlsMode: z.enum(["origin-ca", "dnssrv-acme"]).optional(),
       ...RewriteParams.shape,
     }),
   );
   const files = addonFiles(step, RECIPE_FILE_RULES);
   const paths = files.map(([path]) => path);
   const hasBasicAuth = q.basicAuth === true;
+  const externalTls = q.tlsMode === "dnssrv-acme";
   return scripts({
     name: "previews",
     params: {
@@ -4511,20 +4618,11 @@ names=$(printf '%s\\n' "$values" | sed -n 's/=.*//p' | tr '\\n' ' ')
 if [ "\${names% }" != "$VALUE_NAMES" ]; then
   values=''
   fail "The preview values supplied are not the ones this plan lists, so OpsCrew changed nothing."
-fi
-# Then the previews' certificate and its key, one line of base64 each.
-cert=''
-key=''
-IFS= read -r cert || true
-IFS= read -r key || true
-case "$(printf '%s' "$cert" | base64 -d 2>/dev/null)" in
-  "-----BEGIN CERTIFICATE-----"*) ;;
-  *) values=''; key=''; fail "The previews' certificate did not arrive on standard input, so OpsCrew changed nothing." ;;
-esac
-case "$(printf '%s' "$key" | base64 -d 2>/dev/null)" in
-  "-----BEGIN "*"PRIVATE KEY-----"*) ;;
-  *) values=''; key=''; fail "The previews' certificate key did not arrive on standard input, so OpsCrew changed nothing." ;;
-esac${
+fi${
+      externalTls
+        ? ""
+        : `\n# Then the previews' certificate and its key, one line of base64 each.\ncert=''\nkey=''\nIFS= read -r cert || true\nIFS= read -r key || true\ncase "$(printf '%s' "$cert" | base64 -d 2>/dev/null)" in\n  "-----BEGIN CERTIFICATE-----"*) ;;\n  *) values=''; key=''; fail "The previews' certificate did not arrive on standard input, so OpsCrew changed nothing." ;;\nesac\ncase "$(printf '%s' "$key" | base64 -d 2>/dev/null)" in\n  "-----BEGIN "*"PRIVATE KEY-----"*) ;;\n  *) values=''; key=''; fail "The previews' certificate key did not arrive on standard input, so OpsCrew changed nothing." ;;\nesac`
+    }${
       hasBasicAuth
         ? `\nba=''\nIFS= read -r ba || true\n[ -n "$ba" ] || { values=''; key=''; fail "The previews' HTTP Basic Auth snippet did not arrive on standard input, so OpsCrew changed nothing."; }`
         : ""
@@ -4552,10 +4650,11 @@ if [ -n "$values" ]; then printf '%s\\n' "$values"; fi | put "$DIR/values.env" 0
 values=''
 # The previews' certificate for the edge, which reads it as the deploy user.
 if [ -L "$TLS_DIR" ]; then fail "$TLS_DIR is a symbolic link; OpsCrew does not follow it."; fi
-install -d -m 0700 "$TLS_DIR"
-printf '%s' "$cert" | base64 -d | put "$TLS_DIR/origin.pem" 0644
-printf '%s' "$key" | base64 -d | put "$TLS_DIR/origin.key" 0600
-key=''${
+install -d -m 0700 "$TLS_DIR"${
+      externalTls
+        ? `\n[ -s "$TLS_DIR/origin.pem" ] && [ ! -L "$TLS_DIR/origin.pem" ] && [ -s "$TLS_DIR/origin.key" ] && [ ! -L "$TLS_DIR/origin.key" ] || fail "The wildcard certificate in $TLS_DIR was not installed by dnssrv-acme-tls."`
+        : `\nprintf '%s' "$cert" | base64 -d | put "$TLS_DIR/origin.pem" 0644\nprintf '%s' "$key" | base64 -d | put "$TLS_DIR/origin.key" 0600\nkey=''`
+    }${
       hasBasicAuth
         ? `\nprintf '%s' "$ba" | base64 -d | put "$TLS_DIR/basic-auth.caddy" 0600\nba=''`
         : `\nrm -f "$TLS_DIR/basic-auth.caddy"`
@@ -4585,7 +4684,7 @@ fi`,
     secrets: {
       names: [
         "previewValues",
-        "previewTls",
+        ...(externalTls ? ([] as const) : (["previewTls"] as const)),
         ...(hasBasicAuth ? (["previewBasicAuth"] as const) : []),
       ],
       required: true,
@@ -5184,6 +5283,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return postgresColdFenceScripts(plan, step);
     case "uptime-report":
       return uptimeReportScripts(plan, step);
+    case "dnssrv-acme-tls":
+      return dnssrvAcmeTlsStepScripts(step);
     case "previews":
       return previewsScripts(plan, step);
     case "monitoring":

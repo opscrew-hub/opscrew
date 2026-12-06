@@ -129,5 +129,33 @@ export function networkStatusLines(
       `  Warning: ${serviceWords(plan, port.service)} on server ${port.server} is not published on its private address ${port.address}:${port.port}, so ${who} can't reach it. Run \`opscrew provision${flag}\` to fix it.`,
     );
   }
+  if (!meshOnly) {
+    const missingPskServers = links.some(
+      (link) => link.reason === undefined && link.kind === "server" && link.presharedKey === false,
+    );
+    const missingPskDevices = [
+      ...new Set(
+        links
+          .filter(
+            (link) =>
+              link.reason === undefined && link.kind === "device" && link.presharedKey === false,
+          )
+          .map((link) => link.to),
+      ),
+    ];
+    if (missingPskServers) {
+      lines.push(
+        `  Note: Some WireGuard links have no preshared key yet (post-quantum hardening). Run \`opscrew rotate network${flag}\` to install per-peer preshared keys.`,
+      );
+    } else if (missingPskDevices.length === 1) {
+      lines.push(
+        `  Note: Device ${missingPskDevices[0]} has no WireGuard preshared key yet (post-quantum hardening). Run \`opscrew vpn add ${missingPskDevices[0]}${flag} --again\` (or \`opscrew rotate network${flag}\`) to install one.`,
+      );
+    } else if (missingPskDevices.length > 1) {
+      lines.push(
+        `  Note: Devices ${missingPskDevices.join(", ")} have no WireGuard preshared key yet (post-quantum hardening). Run \`opscrew rotate network${flag}\` to install per-peer preshared keys.`,
+      );
+    }
+  }
   return lines;
 }

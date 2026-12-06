@@ -42,6 +42,8 @@ export interface ServerNetworkFacts {
   published: readonly { service: string; port: number; dashboard?: boolean }[];
   /** The port sshd listens on, from the server's facts (`networkSshPort`). */
   sshPort: number;
+  /** Peer names that have a recorded 256-bit preshared key for this server (#196). */
+  presharedPeers?: ReadonlySet<string>;
 }
 
 /** OpsCrew's own interfaces: `wg-opscrew<k>`. */
@@ -170,6 +172,7 @@ export function networkSteps(
       ...(host !== undefined ? { endpoint: wireGuardEndpoint(host, m.port) } : {}),
       allowedIp: `${m.address}/32`,
       keepalive: KEEPALIVE_SECONDS,
+      ...(facts.presharedPeers?.has(m.name) === true ? { presharedKey: true } : {}),
     };
   });
   const devices = hasPublicAddress(plan, server)
@@ -177,6 +180,7 @@ export function networkSteps(
         name: d.name,
         publicKey: d.publicKey,
         allowedIp: `${d.address}/32`,
+        ...(facts.presharedPeers?.has(d.name) === true ? { presharedKey: true } : {}),
       }))
     : [];
   return {

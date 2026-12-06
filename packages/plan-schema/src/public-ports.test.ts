@@ -1,0 +1,315 @@
+import { readFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import type { z } from "zod";
+import {
+  DeclaredAppSchema,
+  DeployPlanSchema,
+  formatPublicPort,
+  hasMailPublicPorts,
+  MAX_PUBLIC_PORTS,
+  PublicPortSchema,
+  PublicPortsSchema,
+  parseArtifact,
+  publicPortsOf,
+  serializeArtifact,
+} from "./index";
+
+const FIXTURES = new URL("./__fixtures__/", import.meta.url);
+const fixture = (name: string) => readFile(new URL(name, FIXTURES), "utf8");
+
+function issuesOf(result: { success: boolean; error?: z.ZodError }) {
+  expect(result.success).toBe(false);
+  return result.error?.issues.map((i) => ({ path: i.path.join("."), message: i.message })) ?? [];
+}
+
+describe("PublicPortSchema & PublicPortsSchema (FR-6701, FR-6702)", () => {
+  it("accepts valid TCP/UDP ports, same port on both protocols, optional containerPort and purpose", () => {
+    const parsed = PublicPortsSchema.parse([
+      { port: 25, protocol: "tcp", containerPort: 2525, purpose: "SMTP inbound" },
+      { port: 27015, protocol: "tcp", purpose: "Game query" },
+      { port: 27015, protocol: "udp", purpose: "Game traffic" },
+    ]);
+    expect(parsed).toEqual([
+      { port: 25, protocol: "tcp", containerPort: 2525, purpose: "SMTP inbound" },
+      { port: 27015, protocol: "tcp", purpose: "Game query" },
+      { port: 27015, protocol: "udp", purpose: "Game traffic" },
+    ]);
+  });
+
+  it("refuses reserved host SSH and web-edge ports (22/tcp, 80/tcp, 443/tcp, 443/udp)", () => {
+    for (const bad of [
+      { port: 22, protocol: "tcp" },
+      { port: 80, protocol: "tcp" },
+      { port: 443, protocol: "tcp" },
+      { port: 443, protocol: "udp" },
+    ] as const) {
+      const issues = issuesOf(PublicPortSchema.safeParse(bad));
+      expect(issues).toEqual([
+        expect.objectContaining({ path: "port", message: expect.stringContaining("reserved") }),
+      ]);
+    }
+    // 22/udp and 80/udp are not reserved for SSH or HTTP/3.
+    expect(PublicPortSchema.safeParse({ port: 22, protocol: "udp" }).success).toBe(true);
+    expect(PublicPortSchema.safeParse({ port: 80, protocol: "udp" }).success).toBe(true);
+  });
+
+  it("refuses duplicate (port, protocol) pairs, empty arrays, and >32 entries", () => {
+    expect(issuesOf(PublicPortsSchema.safeParse([]))).toEqual([
+      expect.objectContaining({ message: expect.stringContaining("at least one") }),
+    ]);
+    expect(
+      issuesOf(
+        PublicPortsSchema.safeParse([
+          { port: 25565, protocol: "tcp" },
+          { port: 25565, protocol: "tcp" },
+        ]),
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        path: "1.port",
+        message: expect.stringContaining("duplicate public port 25565/tcp"),
+      }),
+    ]);
+    const tooMany = Array.from({ length: MAX_PUBLIC_PORTS + 1 }, (_, i) => ({
+      port: 20000 + i,
+      protocol: "udp" as const,
+    }));
+    expect(issuesOf(PublicPortsSchema.safeParse(tooMany))).toEqual([
+      expect.objectContaining({ message: expect.stringContaining(`at most ${MAX_PUBLIC_PORTS}`) }),
+    ]);
+  });
+
+  it("refuses blank or multi-line purpose strings and unknown keys", () => {
+    expect(PublicPortSchema.safeParse({ port: 587, protocol: "tcp", purpose: "   " }).success).toBe(
+      false,
+    );
+    expect(
+      PublicPortSchema.safeParse({ port: 587, protocol: "tcp", purpose: "line1\nline2" }).success,
+    ).toBe(false);
+    expect(PublicPortSchema.safeParse({ port: 587, protocol: "tcp", extra: true }).success).toBe(
+      false,
+    );
+  });
+
+  it("helpers report ports, mail port detection, and concise formatting (FR-6704)", () => {
+    expect(publicPortsOf({ app: {} })).toEqual([]);
+    expect(hasMailPublicPorts({ app: {} })).toBe(false);
+    expect(hasMailPublicPorts({ app: { publicPorts: [{ port: 27015, protocol: "udp" }] } })).toBe(
+      false,
+    );
+    expect(hasMailPublicPorts({ app: { publicPorts: [{ port: 25, protocol: "udp" }] } })).toBe(
+      false,
+    );
+    expect(hasMailPublicPorts({ app: { publicPorts: [{ port: 465, protocol: "tcp" }] } })).toBe(
+      true,
+    );
+    expect(formatPublicPort({ port: 25, protocol: "tcp" })).toBe("25/tcp");
+    expect(formatPublicPort({ port: 25, protocol: "tcp", containerPort: 25 })).toBe("25/tcp");
+    expect(formatPublicPort({ port: 25, protocol: "tcp", containerPort: 2525 })).toBe(
+      "25->2525/tcp",
+    );
+  });
+});
+
+describe("DeployPlan app.publicPorts rules (FR-6702, FR-6703)", () => {
+  async function webPlan() {
+    return parseArtifact("plan", await fixture("plan.yaml"), "plan.yaml");
+  }
+
+  async function noWebPlan() {
+    return parseArtifact("plan", await fixture("plan-no-web.yaml"), "plan-no-web.yaml");
+  }
+
+  it("accepts publicPorts on a created cloud server with recreate (both web and no-web apps)", async () => {
+    const web = await webPlan();
+    const mailPlan = DeployPlanSchema.parse({
+      ...web,
+      app: {
+        ...web.app,
+        publicPorts: [
+          { port: 25, protocol: "tcp", purpose: "SMTP" },
+          { port: 465, protocol: "tcp", purpose: "SMTPS" },
+          { port: 993, protocol: "tcp", purpose: "IMAPS" },
+        ],
+      },
+      deploy: { ...web.deploy, strategy: "recreate" },
+    });
+    expect(publicPortsOf(mailPlan)).toHaveLength(3);
+    expect(hasMailPublicPorts(mailPlan)).toBe(true);
+    expect(parseArtifact("plan", serializeArtifact("plan", mailPlan), "plan.yaml")).toEqual(
+      mailPlan,
+    );
+
+    const noWeb = await noWebPlan();
+    const gamePlan = DeployPlanSchema.parse({
+      ...noWeb,
+      app: {
+        ...noWeb.app,
+        publicPorts: [{ port: 27015, protocol: "udp", purpose: "CS2 gameplay" }],
+      },
+    });
+    expect(publicPortsOf(gamePlan)).toEqual([
+      { port: 27015, protocol: "udp", purpose: "CS2 gameplay" },
+    ]);
+  });
+
+  it("accepts publicPorts on an own server with access: public and no home", async () => {
+    const noWeb = await noWebPlan();
+    const ownPublic = DeployPlanSchema.safeParse({
+      ...noWeb,
+      app: { ...noWeb.app, publicPorts: [{ port: 25565, protocol: "tcp" }] },
+      target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "public" },
+      cost: {
+        monthly: { amount: 0, currency: "EUR" },
+        breakdown: [],
+        pricesIncludeVat: false,
+        source: "static",
+        asOf: "2026-12-06T10:00:00.000Z",
+      },
+    });
+    expect(ownPublic.error?.issues ?? []).toEqual([]);
+  });
+
+  it("refuses rolling deploy strategy when app.publicPorts is set", async () => {
+    const web = await webPlan();
+    const issues = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...web,
+        app: { ...web.app, publicPorts: [{ port: 25, protocol: "tcp" }] },
+        deploy: { ...web.deploy, strategy: "rolling" },
+      }),
+    );
+    expect(issues).toEqual([
+      expect.objectContaining({
+        path: "deploy.strategy",
+        message: expect.stringContaining('"recreate"'),
+      }),
+    ]);
+  });
+
+  it("refuses unsupported targets (own tunnel, own home, portainer, localhost, serverless)", async () => {
+    const web = await webPlan();
+    const base = {
+      ...web,
+      app: { ...web.app, publicPorts: [{ port: 25565, protocol: "tcp" as const }] },
+      deploy: { ...web.deploy, strategy: "recreate" as const },
+      cost: {
+        monthly: { amount: 0, currency: "EUR" as const },
+        breakdown: [],
+        pricesIncludeVat: false,
+        source: "static" as const,
+        asOf: "2026-12-06T10:00:00.000Z",
+      },
+    };
+
+    const tunnel = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...base,
+        target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" },
+      }),
+    );
+    expect(tunnel.some((i) => i.path === "target.access")).toBe(true);
+
+    const localhost = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...base,
+        dns: { provider: "none", proxied: false },
+        target: {
+          provider: "localhost",
+          mode: "local-compose",
+          arch: "amd64",
+          ports: { https: 443, http: 80 },
+          image: "local-build",
+          edge: "caddy",
+        },
+      }),
+    );
+    expect(localhost.some((i) => i.path === "target.provider")).toBe(true);
+
+    const portainer = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...base,
+        target: {
+          provider: "portainer",
+          mode: "portainer-stack",
+          environmentId: 2,
+          arch: "amd64",
+          redeploy: "updater",
+          web: { mode: "caddy" },
+        },
+      }),
+    );
+    expect(portainer.some((i) => i.path === "target.provider")).toBe(true);
+  });
+
+  it("refuses scaling and app.servers when app.publicPorts is set", async () => {
+    const web = await webPlan();
+    const withScaling = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...web,
+        app: { ...web.app, publicPorts: [{ port: 25565, protocol: "tcp" }] },
+        deploy: { ...web.deploy, strategy: "recreate" },
+        scaling: { canary: { enabled: true } },
+      }),
+    );
+    expect(withScaling.some((i) => i.path === "scaling")).toBe(true);
+  });
+
+  it("refuses collisions with WireGuard UDP port and Gitea SSH TCP port", async () => {
+    const web = await webPlan();
+    const wgKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const wgCollision = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...web,
+        app: { ...web.app, publicPorts: [{ port: 51820, protocol: "udp" }] },
+        deploy: { ...web.deploy, strategy: "recreate" },
+        network: {
+          range: "10.200.0.0/24",
+          members: [{ name: "app", address: "10.200.0.1", port: 51820, publicKey: wgKey }],
+        },
+      }),
+    );
+    expect(wgCollision.some((i) => i.path === "app.publicPorts.0.port")).toBe(true);
+
+    const giteaCollision = issuesOf(
+      DeployPlanSchema.safeParse({
+        ...web,
+        app: { ...web.app, publicPorts: [{ port: 2222, protocol: "tcp" }] },
+        deploy: { ...web.deploy, strategy: "recreate" },
+        gitea: {
+          enabled: true,
+          version: "28.4.0",
+          hostname: "git.example.com",
+          adminEmail: "ops@example.com",
+          ssh: { enabled: true, port: 2222 },
+        },
+      }),
+    );
+    expect(giteaCollision.some((i) => i.path === "app.publicPorts.0.port")).toBe(true);
+  });
+
+  it("DeclaredAppSchema accepts valid app.publicPorts and refuses reserved/duplicate ports", () => {
+    const ok = DeclaredAppSchema.parse({
+      schemaVersion: 1,
+      app: {
+        port: 8080,
+        healthPath: "/healthz/live",
+        publicPorts: [
+          { port: 25, protocol: "tcp", purpose: "SMTP" },
+          { port: 465, protocol: "tcp", purpose: "SMTPS" },
+        ],
+      },
+    });
+    expect(ok.app?.publicPorts).toHaveLength(2);
+
+    expect(
+      DeclaredAppSchema.safeParse({
+        schemaVersion: 1,
+        app: {
+          healthCheck: { kind: "process" },
+          publicPorts: [{ port: 22, protocol: "tcp" }],
+        },
+      }).success,
+    ).toBe(false);
+  });
+});

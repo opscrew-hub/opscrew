@@ -17,9 +17,30 @@ ssh_sources='${ssh_sources}'
 web_sources='${web_sources}'
 wireguard_port='${wireguard_port}'
 mesh_ssh_port='${mesh_ssh_port}'
+public_ports='${public_ports}'
 opscrew_fail() {
   echo "opscrew: $*" >&2
   exit 1
+}
+# Parses a validated `<port>/<tcp|udp>` token into `opscrew_port` and `opscrew_proto`.
+opscrew_public_port() {
+  case "$1" in
+    *[!0-9a-z/]* | */*/*) opscrew_fail "not a port: $1" ;;
+    */tcp | */udp) ;;
+    *) opscrew_fail "not a port: $1" ;;
+  esac
+  old_ifs=$IFS
+  IFS=/
+  set -- $1
+  IFS=$old_ifs
+  opscrew_port=$1
+  opscrew_proto=$2
+  case "$opscrew_port" in
+    '' | 0* | *[!0-9]*) opscrew_fail "not a port: $opscrew_port/$opscrew_proto" ;;
+  esac
+  if [ "$opscrew_port" -lt 1 ] || [ "$opscrew_port" -gt 65535 ]; then
+    opscrew_fail "not a port: $opscrew_port/$opscrew_proto"
+  fi
 }
 # A rule's source as nft lists it: one family's every address, or one network.
 opscrew_source() {
@@ -70,6 +91,10 @@ opscrew_firewall_rules() {
   done
   if [ -n "$wireguard_port" ]; then printf '\t\tudp dport %s accept\n' "$wireguard_port"; fi
   if [ -n "$mesh_ssh_port" ]; then printf '\t\tiifname "tailscale0" tcp dport %s accept\n' "$mesh_ssh_port"; fi
+  for entry in $public_ports; do
+    opscrew_public_port "$entry"
+    printf '\t\t%s dport %s accept\n' "$opscrew_proto" "$opscrew_port"
+  done
   printf '\t}\n'
   printf '\tchain forward {\n'
   printf '\t\ttype filter hook forward priority filter; policy accept;\n'
@@ -82,6 +107,10 @@ opscrew_firewall_rules() {
     for dnat in 'tcp ct original proto-dst 80' 'tcp ct original proto-dst 443' 'udp ct original proto-dst 443'; do
       printf '\t\tct direction original ct status dnat meta l4proto %s %s accept\n' "$dnat" "$match"
     done
+  done
+  for entry in $public_ports; do
+    opscrew_public_port "$entry"
+    printf '\t\tct direction original ct status dnat meta l4proto %s ct original proto-dst %s accept\n' "$opscrew_proto" "$opscrew_port"
   done
   printf '\t\tct direction original ct status dnat drop\n'
   # What is left from outside the server to Docker's networks was not DNAT'd by Docker: the replies

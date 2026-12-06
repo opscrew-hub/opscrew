@@ -466,7 +466,7 @@ async function serverPointAtB(
  * client standing for Cloudflare, so an R2 bucket's endpoint is B's.
  */
 function provisionServices(session: MoveSession): ProvisionServices {
-  const { engine, remote, docker, own, portainer, askStorageKey, askEnv, sleep, now } =
+  const { engine, remote, docker, own, portainer, askStorageKey, askEnv, askEnvBatch, sleep, now } =
     session.services;
   return {
     ...(engine === undefined ? {} : { engine }),
@@ -476,6 +476,7 @@ function provisionServices(session: MoveSession): ProvisionServices {
     ...(portainer === undefined ? {} : { portainer }),
     ...(askStorageKey === undefined ? {} : { askStorageKey }),
     ...(askEnv === undefined ? {} : { askEnv }),
+    ...(askEnvBatch === undefined ? {} : { askEnvBatch }),
     ...(sleep === undefined ? {} : { sleep }),
     ...(now === undefined ? {} : { now }),
     github: session.githubApi,

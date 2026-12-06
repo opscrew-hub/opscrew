@@ -41,6 +41,7 @@ export interface MoveServices
     | "askStorageKey"
     // The app's own values, offered from its env file in a terminal (Portainer's stack plans).
     | "askEnv"
+    | "askEnvBatch"
     // The server's GitHub Actions runner in a home server's host plan (the finish's updater).
     | "runnerGitHub"
     | "sleep"

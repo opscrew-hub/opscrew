@@ -73,4 +73,17 @@ describe("the recovery copy's files", () => {
     }
     expect(deps.redactor.redact("https://shop.example.com")).toBe("https://shop.example.com");
   });
+
+  it("keeps saved object-storage keys out of the recovery copy (FR-1318 / 048)", async () => {
+    const deps = await createTestPhaseDeps();
+    expect(isCopyPath("home/storage_key.json")).toBe(false);
+    const file = localPath(deps.paths, "home/storage_key.json");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(
+      file,
+      `${JSON.stringify({ provider: "r2", bucket: "shop-uploads", account: "acc-1", accessKeyId: randomBytes(16).toString("hex"), secretAccessKey: randomBytes(32).toString("hex") })}\n`,
+    );
+    const files = await readLocalFiles(deps.paths, deps.redactor);
+    expect(Object.keys(files)).toEqual([]);
+  });
 });

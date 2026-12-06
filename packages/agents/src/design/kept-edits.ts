@@ -1,14 +1,17 @@
 import {
   type DeployPlan,
+  formatPublicPort,
   type HealthCheck,
   isHostingTarget,
   isServerlessTarget,
   type Migrations,
+  onOneServer,
+  type PublicPort,
   type Site,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { planFile } from "../runners/words";
-import { SQLITE_RECREATE_NOTE } from "./strategy";
+import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE } from "./strategy";
 
 /**
  * `fresh` with the values the user set where design sets them from what analyze detects. The
@@ -59,6 +62,11 @@ export function keptEdits(
         );
       }
     }
+    if (shared.app.publicPorts !== undefined && shared.app.publicPorts.length > 0) {
+      lines.push(
+        `Left out app.publicPorts (${showPublicPorts(shared.app.publicPorts)}) from ${file}: a site without a server has no public host ports.`,
+      );
+    }
   } else if (shared !== undefined && servers) {
     const file = planFile(shared);
     const sharedWeb = webProcessOf(shared);
@@ -82,6 +90,27 @@ export function keptEdits(
     ) {
       kept("app.healthCheck", showHealthCheck(sharedCheck), showHealthCheck(freshCheck), file);
       app = { ...app, healthCheck: sharedCheck };
+    }
+    const sharedPorts = shared.app.publicPorts;
+    const freshPorts = fresh.app.publicPorts;
+    if (sharedPorts !== undefined && !samePublicPorts(sharedPorts, freshPorts)) {
+      const supportsPublicPorts =
+        onOneServer(fresh.target.provider) &&
+        (fresh.target.provider !== "own" ||
+          (fresh.target.access === "public" && fresh.target.home === undefined));
+      if (supportsPublicPorts) {
+        app = { ...app, publicPorts: sharedPorts };
+        if (deploy.strategy !== "recreate") {
+          deploy = { ...deploy, strategy: "recreate", reason: PUBLIC_PORTS_RECREATE_NOTE };
+        }
+        lines.push(
+          `Kept app.publicPorts (${showPublicPorts(sharedPorts)}) from ${file}. To remove them, remove app.publicPorts in ${file}.`,
+        );
+      } else {
+        lines.push(
+          `Left out app.publicPorts (${showPublicPorts(sharedPorts)}) from ${file}: this target does not support public host ports outside the web edge.`,
+        );
+      }
     }
     const before = shared.app.releaseCommand;
     const found = fresh.app.releaseCommand;
@@ -251,6 +280,27 @@ function sameHealthCheck(a: HealthCheck | undefined, b: HealthCheck | undefined)
 /** `app.healthCheck` in a line: `process`, or `command (\`...\`)`. */
 function showHealthCheck(check: HealthCheck): string {
   return check.kind === "process" ? "process" : `command (\`${check.command}\`)`;
+}
+
+/** True when both are absent or list the exact same public ports in order. */
+function samePublicPorts(
+  a: readonly PublicPort[] | undefined,
+  b: readonly PublicPort[] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  return a.every(
+    (entry, i) =>
+      entry.port === b[i]?.port &&
+      entry.protocol === b[i]?.protocol &&
+      entry.containerPort === b[i]?.containerPort &&
+      entry.purpose === b[i]?.purpose,
+  );
+}
+
+/** `app.publicPorts` in a line: `25/tcp, 465/tcp`. */
+function showPublicPorts(ports: readonly PublicPort[]): string {
+  return ports.map(formatPublicPort).join(", ");
 }
 
 /** True when both are absent or name the same tool and commands. */

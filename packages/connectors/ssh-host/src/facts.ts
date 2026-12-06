@@ -52,6 +52,8 @@ export const AppRecordSchema = z.object({
   shares: z.object({ app: z.string() }).optional(),
   /** A second app's project repository (`https://github.com/<owner>/<repo>`), with `shares`. */
   repository: z.string().optional(),
+  /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
+  publicPorts: z.array(z.string()).optional(),
 });
 export type AppRecord = z.infer<typeof AppRecordSchema>;
 
@@ -253,6 +255,8 @@ export const NetworkFactsSchema = z.object({
       addresses: z.array(z.string()),
       /** Its peers' public keys (`wg show <if> peers`). */
       peers: z.array(z.string()),
+      /** Public keys of peers that currently have a non-empty preshared key loaded (never the PSK). */
+      presharedPeers: z.array(z.string()).optional(),
     }),
   ),
   /** SHA-256 of the network filter's templated unit, null when absent. */

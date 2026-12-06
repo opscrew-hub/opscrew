@@ -1254,8 +1254,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // Every preview runs on its one server, so the servers plan.yaml names and the add-ons go.
   const previews = previous?.environment?.previews ?? options.environment?.previews;
   const zone = previous?.dns.zone ?? options.preview?.zone;
+  const previewDnsProvider: "cloudflare" | "dnssrv" =
+    previous?.dns.provider === "dnssrv" ? "dnssrv" : (options.preview?.dnsProvider ?? "cloudflare");
   if (previews !== undefined && zone === undefined) {
-    throw new Error("A preview environment's design needs its Cloudflare zone.");
+    throw new Error("A preview environment's design needs its preview DNS zone.");
   }
   const leftOut =
     previews === undefined || read === undefined ? undefined : previewEdits(read.edits);
@@ -1499,7 +1501,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     // A preview environment's plan has its shape before the previous plan's settings are kept
     // (the schema's rules), and its seed after them.
     const shaped = (plan: DeployPlan) =>
-      previews === undefined ? plan : previewPlan(plan, zone as string, facts);
+      previews === undefined ? plan : previewPlan(plan, zone as string, facts, previewDnsProvider);
     const edited = keptEdits(
       shaped(
         name === "prod"
@@ -1585,6 +1587,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   );
   const networkKeys = Object.values(placement.privateKeys);
   for (const key of networkKeys) deps.redactor.addLiteral(key, "network-key");
+  const networkPsks = Object.values(placement.presharedKeys);
+  for (const psk of networkPsks) deps.redactor.addLiteral(psk, "network-psk");
   // SC-1307: with nothing changed the plan stays as it is, its date and price check included. After
   // a newer interview it is written anyway: its date then says the answers are in it, so the next
   // design keeps what the user edits in plan.yaml instead of taking the answers again.
@@ -1674,7 +1678,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   for (const line of declaredLines) reporter.info(line);
   // What the previews are, and what a preview environment left out of plan.yaml.
   const previewLines = [
-    ...(planPreviews === undefined ? [] : [previewsLine(planPreviews)]),
+    ...(planPreviews === undefined ? [] : [previewsLine(planPreviews, previewDnsProvider)]),
     ...(leftOut ?? []),
   ].map(say);
   for (const line of previewLines) reporter.info(line);
@@ -1708,9 +1712,12 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // A name or hostname another app on the shared server holds stops here, not first in provision.
   if (shares !== undefined) await requireSecondAppFits(deps, shares, plan);
   if (plan !== whole) {
-    // The new network members' private keys stay on this computer, with the generated values.
+    // The new network members' private keys and pair PSKs stay on this computer, with the generated values.
     if (networkKeys.length > 0) {
       await recordGeneratedEntries(deps, "network", placement.privateKeys);
+    }
+    if (networkPsks.length > 0) {
+      await recordGeneratedEntries(deps, "networkPresharedKeys", placement.presharedKeys);
     }
     await writePlan(deps, paths.files.plan, plan);
   }

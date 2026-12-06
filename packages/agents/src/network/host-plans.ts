@@ -23,7 +23,7 @@ export function networkHostPlan(
   plan: DeployPlan,
   name: string,
   facts: HostFacts,
-  input: Pick<ServerNetworkFacts, "endpoints" | "sshPort"> & { alone: boolean },
+  input: Pick<ServerNetworkFacts, "endpoints" | "sshPort" | "presharedPeers"> & { alone: boolean },
   command: string,
 ): HostPlan {
   const { published, localPorts } = serverNetworkInputs(plan, name, input.alone);
@@ -32,6 +32,7 @@ export function networkHostPlan(
     wireguardInterfaces: facts.wireguardInterfaces,
     published,
     sshPort: input.sshPort,
+    ...(input.presharedPeers !== undefined ? { presharedPeers: input.presharedPeers } : {}),
   });
   return planNetwork(
     facts,

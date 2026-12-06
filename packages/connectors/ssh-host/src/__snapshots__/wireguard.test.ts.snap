@@ -33,7 +33,7 @@ write_file() {
 command -v wg >/dev/null 2>&1 || fail 'WireGuard (wg) is not installed on the server.'
 dump=$(wg show "$IFACE" dump) || fail "OpsCrew's WireGuard interface $IFACE is not up on the server."
 # The first line is the interface's own, with its private key; a peer's second field is its
-# preshared key. Only each peer's public key, endpoint, allowed IPs and latest handshake leave.
-printf '%s\\n' "$dump" | sed 1d | cut -f 1,3,4,5
+# preshared key, turned into yes/no here so no private or preshared key ever leaves the server.
+printf '%s\\n' "$dump" | sed 1d | awk -F '\\t' 'NF >= 5 { print $1 "\\t" ($2 != "(none)" && $2 != "" ? "yes" : "no") "\\t" $3 "\\t" $4 "\\t" $5 }'
 "
 `;

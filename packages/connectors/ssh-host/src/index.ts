@@ -168,6 +168,7 @@ export {
   sshdDropIn,
   tunnelDir,
   tunnelProject,
+  UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
 } from "./constants";
@@ -258,6 +259,29 @@ export {
   dnsUpdaterTimer,
   renderDnsUpdaterScript,
 } from "./dns-updater";
+export {
+  DNSSRV_ACME_ENV_DIR,
+  DNSSRV_ACME_ENV_FILE,
+  DNSSRV_ACME_HOOK_SCRIPT,
+  DNSSRV_TLS_SCRIPT,
+  DNSSRV_TLS_SCRIPT_VERSION,
+  DNSSRV_TLS_SERVICE_TEXT,
+  DNSSRV_TLS_SERVICE_UNIT,
+  DNSSRV_TLS_TIMER_TEXT,
+  DNSSRV_TLS_TIMER_UNIT,
+  DnssrvAcmeTlsInstallParamsSchema,
+  DnssrvAcmeTlsRemoveParamsSchema,
+  dnssrvAcmeTlsStepScripts,
+  dnssrvTlsDropInDir,
+  dnssrvTlsDropInPath,
+  dnssrvTlsDropInText,
+  dnssrvTlsFileHashes,
+  dnssrvTlsService,
+  dnssrvTlsTimer,
+  type PlanDnssrvAcmeTlsOptions,
+  planDnssrvAcmeTls,
+  renderDnssrvTlsScript,
+} from "./dnssrv-acme-tls";
 export {
   type AppRecord,
   type AutoscaleFacts,

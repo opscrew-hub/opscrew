@@ -51,6 +51,7 @@ export const HOST_STEP_IDS = [
   "check-key",
   "postgres-cold-fence",
   "uptime-report",
+  "dnssrv-acme-tls",
   "previews",
   "monitoring",
   "beszel",
@@ -564,6 +565,20 @@ const Ipv6NetworkSchema = z
     message: "must be an IPv6 network such as 2001:db8::/32",
   });
 
+/** One plan-declared public port rule for ufw (`<port>/<tcp|udp>`, 1..65535). */
+const PublicPortRuleSchema = z
+  .string()
+  .regex(/^[1-9]\d{0,4}\/(?:tcp|udp)$/, {
+    message: "must be <port>/tcp or <port>/udp such as 25565/tcp",
+  })
+  .refine(
+    (text) => {
+      const port = Number(text.slice(0, text.indexOf("/")));
+      return Number.isInteger(port) && port >= 1 && port <= 65535;
+    },
+    { message: "port must be between 1 and 65535" },
+  );
+
 export const DesiredHostSchema = z
   .strictObject({
     app: AppNameSchema,
@@ -603,6 +618,17 @@ export const DesiredHostSchema = z
      * listening on them is no conflict. Absent: as `access` says.
      */
     web: z.literal(false).optional(),
+    /**
+     * Plan-declared extra public TCP/UDP ports (`app.publicPorts`, feature 067) to open in ufw
+     * as `<port>/<tcp|udp>` (marked with `opscrew-public-port`). Absent: none.
+     */
+    publicPorts: z
+      .array(PublicPortRuleSchema)
+      .max(32)
+      .refine((rules) => new Set(rules).size === rules.length, {
+        message: "must not list the same port and protocol twice",
+      })
+      .optional(),
     /**
      * `false`: public SSH is closed (`network.publicSsh: false`, the `public-ssh` step): SSH answers
      * on the private network's interface only, and the `ufw` step counts that interface's rule as
@@ -806,6 +832,11 @@ export interface ApplySecrets {
    */
   wireguardKey?: string;
   /**
+   * Per-peer 256-bit WireGuard preshared keys by peer name (`network`): delivered strictly on
+   * standard input and written to root-only `0600` files under `/etc/wireguard/<if>.psk/`.
+   */
+  wireguardPresharedKeys?: Record<string, string>;
+  /**
    * The password of a device's database login (`grant`): 16 to 128 letters and digits. It
    * reaches the database only on standard input, inside the login's statements.
    */
@@ -886,6 +917,12 @@ export interface ApplySecrets {
    * ADR 0042 v2): base64-encoded on stdin, verified against `poolWgKeysSha256`, stored root-owned `0600`.
    */
   poolWireguardKeys?: string;
+  /**
+   * Host-scoped OpsCrew Managed DNS ACME DNS-01 token (`dnssrv-acme-tls`, #203): `dnssrv_acme_*`,
+   * delivered only on stdin, verified against `tokenSha256`, and stored strictly in root-owned
+   * `0600` `/etc/opscrew/dnssrv-acme.env`.
+   */
+  dnssrvAcmeToken?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

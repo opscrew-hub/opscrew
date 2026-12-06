@@ -8,6 +8,7 @@ import type { DeployPlan, ProjectFacts, Requirements } from "@opscrew/plan-schem
 import { z } from "zod";
 import type { SlotReading } from "../replica/readings";
 import type { Credential } from "../rotate/inventory";
+import type { EmailDnsReading } from "../secure/email-dns";
 import type { ResourceReading } from "../status";
 
 /**
@@ -325,6 +326,8 @@ export interface Readings {
     credentials?: Credential[];
     /** `secure`'s host checks per server, by the plan's name. */
     hostChecks: Record<string, CheckResult[]>;
+    /** Read-only SPF/DMARC DNS reading when the app configures a sending domain on its zone. */
+    emailDns?: EmailDnsReading;
   };
   /** The scheduled check's issues opened in the period; absent when not read. */
   check?: IssueDates[];

@@ -34,12 +34,14 @@ function untilClosed(stdin: Readable, isProcessStdin: boolean): Promise<void> {
 async function setUp(
   ctx: CliContext,
   action: McpClientsAction,
-  options: { client?: string[]; yes?: boolean },
+  options: { client?: string[]; yes?: boolean; skills?: boolean; skillsDir?: string },
 ): Promise<void> {
   const services = servicesOf(ctx);
   const code = await runMcpClients({
     action,
     clients: options.client,
+    ...(options.skills === true ? { skills: true } : {}),
+    ...(options.skillsDir !== undefined ? { skillsSourceDir: options.skillsDir } : {}),
     yes: options.yes === true,
     interactive: ctx.isInteractive,
     version: ctx.version.replace(/-dev(?:\..*)?$/, ""),
@@ -95,12 +97,25 @@ export function register(program: Command, ctx: CliContext): void {
       "Add OpsCrew's MCP server to Claude Code, Claude Desktop, Codex, Cursor, VS Code and Antigravity (shows each file's change and asks first; writes no token)",
     )
     .option("--client <id...>", clientOption)
+    .option(
+      "--skills",
+      "Also install OpsCrew's standalone Agent Skills into ~/.agents/skills/ for Codex's IDE extension",
+    )
+    .option("--skills-dir <path>", "Path to OpsCrew's plugin/skills directory when using --skills")
     .option("--yes", "Make the changes without asking (a script needs it)")
-    .action((options: { client?: string[]; yes?: boolean }) => setUp(ctx, "install", options));
+    .action((options: { client?: string[]; yes?: boolean; skills?: boolean; skillsDir?: string }) =>
+      setUp(ctx, "install", options),
+    );
   mcp
     .command("uninstall")
     .description("Remove OpsCrew's MCP server from those apps, leaving the rest of their files")
     .option("--client <id...>", clientOption)
+    .option(
+      "--skills",
+      "Also remove OpsCrew-managed standalone skills from ~/.agents/skills/ (leaving unmanaged skills untouched)",
+    )
     .option("--yes", "Make the changes without asking (a script needs it)")
-    .action((options: { client?: string[]; yes?: boolean }) => setUp(ctx, "uninstall", options));
+    .action((options: { client?: string[]; yes?: boolean; skills?: boolean }) =>
+      setUp(ctx, "uninstall", options),
+    );
 }

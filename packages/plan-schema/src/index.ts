@@ -114,5 +114,17 @@ export {
   workerServers,
 } from "./placement";
 export * from "./plan";
+export {
+  formatPublicPort,
+  hasMailPublicPorts,
+  MAIL_PUBLIC_PORTS,
+  MAX_PUBLIC_PORTS,
+  type PublicPort,
+  type PublicPortProtocol,
+  PublicPortProtocolSchema,
+  PublicPortSchema,
+  PublicPortsSchema,
+  publicPortsOf,
+} from "./public-ports";
 export * from "./requirements";
 export * from "./scan-config";

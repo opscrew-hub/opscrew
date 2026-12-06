@@ -1,4 +1,9 @@
-export { ACME_DNS01_ENV_FILE, renderAcmeDns01Hook } from "./acme/dns01";
+export {
+  ACME_DNS01_ENV_FILE,
+  ACME_DNS01_HOOK_SCRIPT,
+  ACME_DNS01_SCRIPT_PATH,
+  renderAcmeDns01Hook,
+} from "./acme/dns01";
 export * from "./addons";
 export { appRoot } from "./app-root";
 export {

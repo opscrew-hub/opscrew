@@ -14,6 +14,7 @@ export function deviceConfig(
   device: string,
   privateKey: string,
   endpoints: Readonly<Record<string, string>>,
+  presharedKeys?: Readonly<Record<string, string>>,
 ): string {
   const entry = plan.network?.devices.find((d) => d.name === device);
   if (plan.network === undefined || entry === undefined) {
@@ -22,11 +23,13 @@ export function deviceConfig(
   const peers = plan.network.members.flatMap((member) => {
     const host = endpoints[member.name];
     if (host === undefined) return [];
+    const psk = presharedKeys?.[member.name];
     return [
       "",
       "[Peer]",
       `# ${member.name}`,
       `PublicKey = ${member.publicKey}`,
+      ...(psk === undefined ? [] : [`PresharedKey = ${psk}`]),
       `Endpoint = ${wireGuardEndpoint(host, member.port)}`,
       `AllowedIPs = ${member.address}/32`,
       `PersistentKeepalive = ${KEEPALIVE_SECONDS}`,

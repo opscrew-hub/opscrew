@@ -30,6 +30,7 @@ import { providerProfile, VPS_PROVIDERS } from "../providers";
 import { renderedServers } from "../provision/disk-guard";
 import type { ProvisionServices } from "../provision/types";
 import { credentialInventory } from "../rotate/inventory";
+import { type EmailDnsReading, inspectEmailDns, type TxtResolver } from "../secure/email-dns";
 import { ownServerHardening } from "../secure/own";
 import { plannedWebSources } from "../secure/server-firewall";
 import { hostChecksFor } from "../secure/servers";
@@ -72,6 +73,8 @@ export interface ReadingsOptions {
   github?: AdviseGitHub | null;
   /** The Cloudflare token's check (default: `CLOUDFLARE_API_TOKEN`'s client; `null`: none set). */
   cloudflare?: Pick<CloudflareClient, "verifyToken"> | null;
+  /** DNS TXT lookup for email authentication checks (default: `node:dns/promises`). */
+  resolveTxt?: TxtResolver;
 }
 
 /** One source's lines for the report: what was read, and what couldn't be, with why. */
@@ -582,6 +585,23 @@ async function readOtherApps(
   };
 }
 
+/** Read-only SPF/DMARC lookup when the app records a sending email address on its DNS zone. */
+async function readEmailDns(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  resolveTxt: TxtResolver | undefined,
+): Promise<Read<EmailDnsReading>> {
+  const what = "email authentication DNS (SPF and DMARC)";
+  try {
+    const value = await inspectEmailDns(deps, plan, resolveTxt !== undefined ? { resolveTxt } : {});
+    if (value === undefined) return { checked: [], notRead: [] };
+    return { value, checked: [`${what} for ${value.domain}`], notRead: [] };
+  } catch (error) {
+    if (!isUserFacingError(error)) throw error;
+    return { checked: [], notRead: [`${what}: ${told(deps)(error)}`] };
+  }
+}
+
 /**
  * Everything advise's rules read about `plan`'s environment, read-only: per server its figures now
  * (as `status` reads them) and its 14 days from the self-hosted stack, `secure`'s host checks, the
@@ -618,7 +638,7 @@ export async function readAdvice(
   // Beside the app on its server: the previews another environment runs there, or the apps from
   // other repositories (a server with those takes no previews).
   const besideMb = (sharedPreviews?.memoryMb ?? 0) + others.memoryMb;
-  const [prices, servers, history, github, cloudflare, credentials, databases, replicas] =
+  const [prices, servers, history, github, cloudflare, credentials, databases, replicas, emailDns] =
     await Promise.all([
       priceLists(deps, deployedPlan, requirements.value),
       Promise.all(names.map((name) => readServer(deps, plan, name, services, flags))),
@@ -630,6 +650,7 @@ export async function readAdvice(
       // Cloudflare's hosting and GitHub Pages run no database of the plan.
       names.length === 0 ? undefined : readDatabases(deps, plan, services, flags),
       readReplicas(deps, plan, services, flags),
+      readEmailDns(deps, deployedPlan, options.resolveTxt),
     ]);
   const read: Lines[] = [
     requirements,
@@ -642,6 +663,7 @@ export async function readAdvice(
     credentials,
     ...(databases === undefined ? [] : [databases]),
     replicas,
+    emailDns,
   ];
   const readings: Readings = {
     at: at.toISOString(),
@@ -670,6 +692,7 @@ export async function readAdvice(
           return checks === undefined ? [] : [[name, checks]];
         }),
       ),
+      ...(emailDns.value === undefined ? {} : { emailDns: emailDns.value }),
     },
     ...(github.check === undefined ? {} : { check: github.check }),
     ...(databases === undefined || databases.databases.length === 0

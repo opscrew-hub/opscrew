@@ -253,6 +253,7 @@ export function parseNetworkState(text: string): NetworkFacts {
       active: false,
       addresses: [],
       peers: [],
+      presharedPeers: [],
     };
     if (field === "config") item.config = value;
     else if (field === "key") item.publicKey = value === "-" ? null : value;
@@ -260,6 +261,10 @@ export function parseNetworkState(text: string): NetworkFacts {
     else if (field === "active") item.active = value === "yes";
     else if (field === "address") item.addresses.push(value);
     else if (field === "peer") item.peers.push(value);
+    else if (field === "pskpeer" && value !== "") {
+      if (item.presharedPeers === undefined) item.presharedPeers = [];
+      item.presharedPeers.push(value);
+    }
     interfaces.set(name, item);
   }
   return {
@@ -508,6 +513,21 @@ export function publishesPort(ports: string, port: number, anyAddress = false): 
     const low = Number(match[2]);
     const high = match[3] ? Number(match[3]) : low;
     return port >= low && port <= high && (anyAddress || !isLoopback(match[1] ?? ""));
+  });
+}
+
+/**
+ * True when a `docker ps` ports column publishes host `port` for the exact protocol `proto`
+ * (`tcp` or `udp`) on any host address (including loopback, since a `0.0.0.0` binding collides
+ * with an existing loopback binding on the same port and protocol).
+ */
+export function publishesHostPort(ports: string, port: number, proto: "tcp" | "udp"): boolean {
+  return ports.split(",").some((mapping) => {
+    const match = /^\s*.*:(\d+)(?:-(\d+))?->\d+(?:-\d+)?\/(tcp|udp)\s*$/.exec(mapping);
+    if (!match || match[3] !== proto) return false;
+    const low = Number(match[1]);
+    const high = match[2] ? Number(match[2]) : low;
+    return port >= low && port <= high;
   });
 }
 

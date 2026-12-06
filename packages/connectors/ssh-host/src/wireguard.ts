@@ -16,6 +16,8 @@ import { APT_FUNCTIONS, buildScript } from "./shell";
 /** A peer of the interface, as the server last saw it. */
 export interface WireGuardPeer {
   publicKey: string;
+  /** Whether a non-empty preshared key is loaded for this peer (never the key value). */
+  presharedKey?: boolean;
   /** Where its packets last came from; absent until it was heard from or given one. */
   endpoint?: string;
   /** Absent when it never completed a handshake. */
@@ -23,7 +25,7 @@ export interface WireGuardPeer {
   allowedIps: string[];
 }
 
-/** The read-only script: the peers' lines of `wg show <if> dump`, without any private key. */
+/** The read-only script: the peers' lines of `wg show <if> dump`, without any private or preshared key. */
 export function readWireGuardScript(iface: string): string {
   return buildScript(
     "wireguard.read",
@@ -32,14 +34,23 @@ export function readWireGuardScript(iface: string): string {
 command -v wg >/dev/null 2>&1 || fail 'WireGuard (wg) is not installed on the server.'
 dump=$(wg show "$IFACE" dump) || fail "OpsCrew's WireGuard interface $IFACE is not up on the server."
 # The first line is the interface's own, with its private key; a peer's second field is its
-# preshared key. Only each peer's public key, endpoint, allowed IPs and latest handshake leave.
-printf '%s\\n' "$dump" | sed 1d | cut -f 1,3,4,5`,
+# preshared key, turned into yes/no here so no private or preshared key ever leaves the server.
+printf '%s\\n' "$dump" | sed 1d | awk -F '\\t' 'NF >= 5 { print $1 "\\t" ($2 != "(none)" && $2 != "" ? "yes" : "no") "\\t" $3 "\\t" $4 "\\t" $5 }'`,
   );
 }
 
-/** A peer's line: public key, endpoint, allowed IPs, latest handshake (Unix seconds, 0: never). */
+/** Legacy 4-column peer line: public key, endpoint, allowed IPs, latest handshake. */
+const LegacyPeerLineSchema = z.tuple([
+  WireGuardKeySchema,
+  z.string().min(1),
+  z.string().min(1),
+  z.string().regex(/^\d{1,12}$/),
+]);
+
+/** 5-column peer line: public key, preshared-key presence (yes|no), endpoint, allowed IPs, latest handshake. */
 const PeerLineSchema = z.tuple([
   WireGuardKeySchema,
+  z.enum(["yes", "no"]),
   z.string().min(1),
   z.string().min(1),
   z.string().regex(/^\d{1,12}$/),
@@ -48,9 +59,24 @@ const PeerLineSchema = z.tuple([
 /** The peers from the script's output; a line that does not fit is left out. */
 export function parseWireGuardPeers(text: string): WireGuardPeer[] {
   return linesOf(text).flatMap((line) => {
-    const parsed = PeerLineSchema.safeParse(line.split("\t"));
-    if (!parsed.success) return [];
-    const [publicKey, endpoint, allowedIps, handshake] = parsed.data;
+    const fields = line.split("\t");
+    const withPsk = PeerLineSchema.safeParse(fields);
+    if (withPsk.success) {
+      const [publicKey, hasPsk, endpoint, allowedIps, handshake] = withPsk.data;
+      const seconds = Number(handshake);
+      return [
+        {
+          publicKey,
+          presharedKey: hasPsk === "yes",
+          ...(endpoint === "(none)" ? {} : { endpoint }),
+          ...(seconds === 0 ? {} : { latestHandshake: new Date(seconds * 1000) }),
+          allowedIps: allowedIps === "(none)" ? [] : allowedIps.split(","),
+        },
+      ];
+    }
+    const legacy = LegacyPeerLineSchema.safeParse(fields);
+    if (!legacy.success) return [];
+    const [publicKey, endpoint, allowedIps, handshake] = legacy.data;
     const seconds = Number(handshake);
     return [
       {

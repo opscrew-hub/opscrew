@@ -32,36 +32,40 @@ const DUMP = readFileSync(
   "utf8",
 ).replace(/\{\{WG:([a-z-]+)\}\}/g, (_, name: string) => KEYS[name] ?? "");
 
-/** What the read script prints for that dump: the peers' public parts only. */
+/** What the read script prints for that dump: the peers' public parts and yes/no for PSK only. */
 const PEER_LINES = DUMP.split("\n")
   .slice(1)
   .filter((line) => line !== "")
   .map((line) => {
     const fields = line.split("\t");
-    return [fields[0], fields[2], fields[3], fields[4]].join("\t");
+    const hasPsk = fields[1] !== "(none)" && fields[1] !== "" ? "yes" : "no";
+    return [fields[0], hasPsk, fields[2], fields[3], fields[4]].join("\t");
   })
   .join("\n");
 
 const PEERS = [
   {
     publicKey: KEYS.db,
+    presharedKey: false,
     endpoint: "203.0.113.20:51820",
     latestHandshake: new Date(1_761_822_000_000),
     allowedIps: ["10.200.4.2/32"],
   },
   {
     publicKey: KEYS.backup,
+    presharedKey: true,
     endpoint: "[2001:db8::7]:51821",
     latestHandshake: new Date(1_761_821_880_000),
     allowedIps: ["10.200.4.3/32", "10.200.9.0/24"],
   },
   {
     publicKey: KEYS.laptop,
+    presharedKey: false,
     endpoint: "203.0.113.77:41234",
     latestHandshake: new Date(1_761_821_940_000),
     allowedIps: ["10.200.4.100/32"],
   },
-  { publicKey: KEYS.phone, allowedIps: ["10.200.4.101/32"] },
+  { publicKey: KEYS.phone, presharedKey: false, allowedIps: ["10.200.4.101/32"] },
 ];
 
 /** A server that answers every command with `answer`, recording what it was sent. */

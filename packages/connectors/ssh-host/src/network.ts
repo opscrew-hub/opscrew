@@ -41,6 +41,16 @@ export function networkKeyPath(iface: string): string {
   return `${WIREGUARD_DIR}/${iface}.key`;
 }
 
+/** Root-only directory (0700) holding per-peer 256-bit preshared key files (`<peer>.psk`, 0600). */
+export function networkPskDir(iface: string): string {
+  return `${WIREGUARD_DIR}/${iface}.psk`;
+}
+
+/** Root-only preshared key file (0600) for one peer on `iface`. */
+export function networkPskPath(iface: string, peer: string): string {
+  return `${networkPskDir(iface)}/${peer}.psk`;
+}
+
 /** The full configuration `wg syncconf` reads (0600 in /run), removed right after. */
 export function networkSyncPath(iface: string): string {
   return `/run/opscrew-${iface}.conf`;
@@ -138,6 +148,11 @@ const PeerSchema = z.strictObject({
   }),
   /** Seconds between keepalives, when this server has no public address. */
   keepalive: z.int().min(1).max(65535).optional(),
+  /**
+   * True when this peer uses a 256-bit post-quantum preshared key stored in
+   * `/etc/wireguard/<iface>.psk/<name>.psk` (0600, delivered over stdin only; never in the plan).
+   */
+  presharedKey: z.boolean().optional(),
 });
 
 /**
@@ -209,6 +224,7 @@ export function networkStepFields(params: NetworkStepParams): HostStep["params"]
     ...(peer.endpoint === undefined ? {} : { endpoint: peer.endpoint }),
     allowedIp: peer.allowedIp,
     ...(peer.keepalive === undefined ? {} : { keepalive: peer.keepalive }),
+    ...(peer.presharedKey === true ? { presharedKey: true } : {}),
   }));
   return {
     interface: params.interface,
@@ -260,16 +276,25 @@ export function networkPeerSections(peers: NetworkStepParams["peers"]): string {
     .join("\n");
 }
 
-/** The interface's configuration in /etc/wireguard: everything but the private key. */
+/** The interface's configuration in /etc/wireguard: everything but the private and preshared keys. */
 export function networkConfig(params: NetworkStepParams): string {
   const peers = networkPeerSections(params.peers);
+  const pskPostUps = sortedPeers(params.peers)
+    .filter((peer) => peer.presharedKey === true)
+    .map(
+      (peer) =>
+        `PostUp = wg set %i peer ${peer.publicKey} preshared-key ${networkPskPath("%i", peer.name)}`,
+    );
+  const postUps = [`PostUp = wg set %i private-key ${WIREGUARD_DIR}/%i.key`, ...pskPostUps].join(
+    "\n",
+  );
   return `# Managed by OpsCrew: this server's private network (WireGuard). opscrew provision rewrites it.
 # The private key is not in this file: wg-quick sets it from ${WIREGUARD_DIR}/%i.key once the
 # interface is up.
 [Interface]
 Address = ${params.address}
 ListenPort = ${params.port}
-PostUp = wg set %i private-key ${WIREGUARD_DIR}/%i.key
+${postUps}
 ${peers === "" ? "" : `\n${peers}`}`;
 }
 

@@ -34,6 +34,8 @@ import {
   type NetworkHostFacts,
   networkHostPlan,
   PREVIOUS_MEMBER,
+  peerPresharedKeys,
+  presharedPairKey,
   publicEndpoints,
 } from "../network";
 import { monitoringOwner } from "../network/owner";
@@ -95,31 +97,54 @@ export function networkBeforeMove(plan: DeployPlan): Network | undefined {
   };
 }
 
-/** The generated values' network keys, by member. */
-async function networkKeys(deps: Pick<PhaseDeps, "paths">): Promise<Record<string, string>> {
-  return (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.network ?? {};
+/** The generated values' network keys and pair PSKs. */
+async function networkValues(deps: Pick<PhaseDeps, "paths">): Promise<{
+  keys: Record<string, string>;
+  presharedKeys: Record<string, string>;
+}> {
+  const values = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+  return {
+    keys: values?.network ?? {},
+    presharedKeys: values?.networkPresharedKeys ?? {},
+  };
 }
 
 /**
  * Records the new `app` member's private key in the generated values once the move is recorded,
- * keeping the old app server's key as `previous` until the move ends.
+ * keeping the old app server's key as `previous` until the move ends, and copying any `app` pair
+ * preshared keys to `previous` so the old app server keeps talking to the other servers until
+ * `--finish`.
  */
 export async function recordMoveKey(
   deps: Pick<PhaseDeps, "paths">,
   privateKey: string,
 ): Promise<void> {
-  const { app } = await networkKeys(deps);
+  const { keys, presharedKeys } = await networkValues(deps);
+  const { app } = keys;
   await recordGeneratedEntries(deps, "network", {
     [APP_SERVER]: privateKey,
     ...(app !== undefined ? { [PREVIOUS_MEMBER]: app } : {}),
   });
+  const copied: Record<string, string> = {};
+  for (const [pair, value] of Object.entries(presharedKeys)) {
+    const parts = pair.split(":");
+    if (parts.length !== 2) continue;
+    const other =
+      parts[0] === APP_SERVER ? parts[1] : parts[1] === APP_SERVER ? parts[0] : undefined;
+    if (other !== undefined && other !== PREVIOUS_MEMBER) {
+      copied[presharedPairKey(PREVIOUS_MEMBER, other)] = value;
+    }
+  }
+  if (Object.keys(copied).length > 0) {
+    await recordGeneratedEntries(deps, "networkPresharedKeys", copied);
+  }
 }
 
 /**
  * The generated values' keys when a move of an app with a private network ends (`move`, whose
  * old member says the move made a new key): after `--finish` the old app server's key goes;
  * after `--abort` it is `app`'s again, or, when this computer never had it, the new server's key
- * goes, so `app` never holds a key its server does not use.
+ * goes, so `app` never holds a key its server does not use. Any `previous` pair preshared keys go.
  */
 export async function endMoveKey(
   deps: Pick<PhaseDeps, "paths">,
@@ -127,11 +152,22 @@ export async function endMoveKey(
   ended: "finished" | "aborted",
 ): Promise<void> {
   if (move.from.member === undefined) return;
-  const previous = (await networkKeys(deps))[PREVIOUS_MEMBER];
+  const { keys, presharedKeys } = await networkValues(deps);
+  const previous = keys[PREVIOUS_MEMBER];
   await recordGeneratedEntries(deps, "network", {
     [PREVIOUS_MEMBER]: undefined,
     ...(ended === "aborted" ? { [APP_SERVER]: previous } : {}),
   });
+  const removePsks: Record<string, undefined> = {};
+  for (const pair of Object.keys(presharedKeys)) {
+    const parts = pair.split(":");
+    if (parts.length === 2 && (parts[0] === PREVIOUS_MEMBER || parts[1] === PREVIOUS_MEMBER)) {
+      removePsks[pair] = undefined;
+    }
+  }
+  if (Object.keys(removePsks).length > 0) {
+    await recordGeneratedEntries(deps, "networkPresharedKeys", removePsks);
+  }
 }
 
 /**
@@ -235,16 +271,24 @@ async function applyNetworkPlans(
   beforeChange?: () => Promise<void>,
 ): Promise<RetargetResult | undefined> {
   const { deps, command } = session;
-  const keys = await networkKeys(deps);
+  const { keys, presharedKeys } = await networkValues(deps);
   for (const server of servers) {
     const { name, facts } = server;
     const member = plan.network?.members.find((m) => m.name === name);
     if (member === undefined) throw new Error(`Server "${name}" is not on the private network.`);
+    const peerPsks = peerPresharedKeys(plan, name, presharedKeys);
+    const hasPeerPsks = Object.keys(peerPsks).length > 0;
+    for (const psk of Object.values(peerPsks)) deps.redactor.addLiteral(psk, "network-psk");
     const hostPlan: HostPlan = networkHostPlan(
       plan,
       name,
       facts,
-      { endpoints, sshPort: server.sshPort, alone: server.alone },
+      {
+        endpoints,
+        sshPort: server.sshPort,
+        alone: server.alone,
+        ...(hasPeerPsks ? { presharedPeers: new Set(Object.keys(peerPsks)) } : {}),
+      },
       command,
     );
     const held = facts.network?.interfaces.find((i) => i.name === networkInterface(member));
@@ -280,7 +324,10 @@ async function applyNetworkPlans(
       command,
       phase: "retarget",
       planOnly: shownOnly,
-      secrets: async () => (key === undefined ? {} : { wireguardKey: key }),
+      secrets: async () => ({
+        ...(key === undefined ? {} : { wireguardKey: key }),
+        ...(hasPeerPsks ? { wireguardPresharedKeys: peerPsks } : {}),
+      }),
       applying: `Changing the private network on server ${name}`,
     });
     if (shownOnly) return pendingStop(session, hash);

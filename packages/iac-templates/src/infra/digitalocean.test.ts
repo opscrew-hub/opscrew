@@ -201,6 +201,10 @@ describe("digitalocean-droplet module", () => {
         "var.wireguard_port[*]",
         'protocol = "udp" port_range = tostring(inbound_rule.value) source_addresses = ["0.0.0.0/0", "::/0"]',
       ],
+      [
+        "var.public_ports",
+        'protocol = inbound_rule.value.protocol port_range = tostring(inbound_rule.value.port) source_addresses = ["0.0.0.0/0", "::/0"]',
+      ],
     ]);
     const webRules = /web_rules = \[([^\]]*)\]/.exec(main)?.[1]?.replace(/\s+/g, " ").trim();
     expect(webRules).toBe(

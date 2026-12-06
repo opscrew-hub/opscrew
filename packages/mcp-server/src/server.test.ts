@@ -577,4 +577,33 @@ describe("createOpscrewMcpServer", () => {
       for (const value of FAKE_VALUES) expect(text, file).not.toContain(value);
     }
   });
+
+  it("allows read-only tools and fails closed on mutating tools with a terminal command when Claude Desktop does not support MCP form elicitation (065 FR-6504)", async () => {
+    const dir = await fixture("lovable-supabase");
+    const h = await connect(dir, {
+      env: { OPSCREW_MCP_CLIENT: "claude-desktop" },
+      createPhaseDeps: (projectDir, extras) =>
+        createTestPhaseDeps({
+          root: projectDir,
+          reporter: extras.reporter,
+          redactor: extras.redactor,
+          clock: { now: () => new Date("2026-10-11T12:00:00.000Z") },
+        }),
+    });
+
+    // Free read-only tools succeed with zero credentials on Claude Desktop.
+    const scan = await h.call("opscrew_scan", { offline: true, top: 20 });
+    expect(scan.isError, textOf(scan)).toBeFalsy();
+    const detected = await h.call("opscrew_detect");
+    expect(detected.isError, textOf(detected)).toBeFalsy();
+
+    // Mutating tool fails closed when the client advertises no elicitation form capability
+    // and tells the user the exact terminal command to run instead.
+    const apply = await h.call("opscrew_apply", {
+      planHash: "a".repeat(64),
+    });
+    expect(apply.isError).toBe(true);
+    expect(textOf(apply)).toContain("dialog");
+    expect(textOf(apply)).toContain("opscrew provision");
+  });
 });

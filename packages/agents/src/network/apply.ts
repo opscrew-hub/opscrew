@@ -1,6 +1,12 @@
+import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { PhaseName } from "@opscrew/contracts";
-import { OpsCrewError, plural } from "@opscrew/core";
-import { type DeployPlan, isMeshOnlyNetwork, networkInterface } from "@opscrew/plan-schema";
+import { listText, OpsCrewError, plural } from "@opscrew/core";
+import {
+  APP_SERVER,
+  type DeployPlan,
+  isMeshOnlyNetwork,
+  networkInterface,
+} from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { NetworkServer } from "../provision/network";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
@@ -12,8 +18,9 @@ import {
   type HostPlanOutcome,
   type HostPlanStep,
 } from "../shared/host-plan";
-import { publicEndpoints } from "./endpoints";
+import { hasPublicAddress, PREVIOUS_MEMBER, publicEndpoints } from "./endpoints";
 import { meshNetworkFilterHostPlan, networkHostPlan } from "./host-plans";
+import { serverPeerPresharedKeys } from "./keys";
 
 /** What every server's network host plan reads on this computer. */
 export interface NetworkPlanInputs {
@@ -21,17 +28,82 @@ export interface NetworkPlanInputs {
   endpoints: Record<string, string>;
   /** The servers' private keys, by name (the generated values' `network`). */
   keys: Record<string, string>;
+  /** Per-peer-pair 256-bit preshared keys, keyed by `presharedPairKey(a, b)`. */
+  presharedKeys?: Record<string, string>;
 }
 
-/** The servers' public addresses and private keys the network's host plans read. */
+/** The servers' public addresses, private keys and preshared keys the network's host plans read. */
 export async function networkPlanInputs(
   deps: PhaseDeps,
   plan: DeployPlan,
 ): Promise<NetworkPlanInputs> {
+  const values = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
   return {
     endpoints: await publicEndpoints(deps, plan),
-    keys: (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.network ?? {},
+    keys: values?.network ?? {},
+    presharedKeys: values?.networkPresharedKeys ?? {},
   };
+}
+
+/**
+ * The preshared keys recorded for `server`'s peers on `plan`'s WireGuard network (including
+ * `previous` during a move and devices when `server` has a public address). Returns an empty map
+ * when no preshared keys are recorded for any peer of `server`.
+ */
+export function peerPresharedKeys(
+  plan: DeployPlan,
+  server: string,
+  all: Readonly<Record<string, string>> | undefined,
+): Record<string, string> {
+  if (all === undefined) return {};
+  const network = plan.network;
+  if (network === undefined) return {};
+  const peers = [
+    ...network.members.filter((m) => m.name !== server).map((m) => m.name),
+    ...(server !== APP_SERVER && plan.retarget?.from.member !== undefined ? [PREVIOUS_MEMBER] : []),
+    ...(hasPublicAddress(plan, server) ? network.devices.map((d) => d.name) : []),
+  ];
+  return serverPeerPresharedKeys(server, peers, all);
+}
+
+/**
+ * Planned WireGuard peers of `server` that already have a preshared key loaded on the server
+ * (`facts.network.interfaces[].presharedPeers`) but have no preshared key recorded locally in
+ * `peerPsks`. Returning any peer here means proceeding without local keys would silently strip
+ * post-quantum hardening and break active WireGuard handshakes.
+ */
+export function missingLoadedPresharedPeers(
+  plan: DeployPlan,
+  server: string,
+  facts: HostFacts,
+  peerPsks: Readonly<Record<string, string>>,
+): string[] {
+  const network = plan.network;
+  if (network === undefined) return [];
+  const member = network.members.find((m) => m.name === server);
+  if (member === undefined) return [];
+  const held = facts.network?.interfaces.find((i) => i.name === networkInterface(member));
+  if (held === undefined || held.presharedPeers === undefined || held.presharedPeers.length === 0) {
+    return [];
+  }
+  const pubToName = new Map<string, string>();
+  for (const m of network.members) {
+    if (m.name !== server) pubToName.set(m.publicKey, m.name);
+  }
+  if (server !== APP_SERVER && plan.retarget?.from.member !== undefined) {
+    pubToName.set(plan.retarget.from.member.publicKey, PREVIOUS_MEMBER);
+  }
+  if (hasPublicAddress(plan, server)) {
+    for (const d of network.devices) pubToName.set(d.publicKey, d.name);
+  }
+  const missing: string[] = [];
+  for (const pubKey of held.presharedPeers) {
+    const peerName = pubToName.get(pubKey);
+    if (peerName !== undefined && peerPsks[peerName] === undefined) {
+      missing.push(peerName);
+    }
+  }
+  return [...new Set(missing)].sort();
 }
 
 /**
@@ -40,7 +112,8 @@ export async function networkPlanInputs(
  * server's name. The server's private key is passed only when its facts say it lacks it or holds
  * another, and registered with the redactor.
  * @throws OpsCrewError `PHASE_PRECONDITION` when the server needs its key and this computer does
- * not have it; Error when the server is not on the network.
+ * not have it, or when the server already holds preshared keys that this computer lacks; Error
+ * when the server is not on the network.
  */
 export function networkPlanStep(
   deps: PhaseDeps,
@@ -77,11 +150,29 @@ export function networkPlanStep(
   }
   const member = plan.network?.members.find((m) => m.name === name);
   if (member === undefined) throw new Error(`Server "${name}" is not on the private network.`);
+  const peerPsks = peerPresharedKeys(plan, name, inputs.presharedKeys);
+  const missingPsks = missingLoadedPresharedPeers(plan, name, facts, peerPsks);
+  if (missingPsks.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Server ${name} already has WireGuard preshared keys loaded for ${listText(missingPsks)}, and this computer does not have them. Refusing to continue because applying without them would remove the preshared keys and break active tunnels. Nothing on server ${name} was changed.`,
+      {
+        hint: "Put OpsCrew's generated values back from your recovery copy (`opscrew secrets restore`) or run `opscrew rotate network` to generate fresh preshared keys for every server together.",
+      },
+    );
+  }
+  const hasPeerPsks = Object.keys(peerPsks).length > 0;
+  for (const psk of Object.values(peerPsks)) deps.redactor.addLiteral(psk, "network-psk");
   const hostPlan = networkHostPlan(
     plan,
     name,
     facts,
-    { endpoints: inputs.endpoints, sshPort: server.sshPort, alone: server.alone },
+    {
+      endpoints: inputs.endpoints,
+      sshPort: server.sshPort,
+      alone: server.alone,
+      ...(hasPeerPsks ? { presharedPeers: new Set(Object.keys(peerPsks)) } : {}),
+    },
     run.command,
   );
   const held = facts.network?.interfaces.find((i) => i.name === networkInterface(member));
@@ -110,7 +201,10 @@ export function networkPlanStep(
     command: run.command,
     phase: run.phase,
     ...(run.planOnly === true ? { planOnly: true } : {}),
-    secrets: async () => (key === undefined ? {} : { wireguardKey: key }),
+    secrets: async () => ({
+      ...(key === undefined ? {} : { wireguardKey: key }),
+      ...(hasPeerPsks ? { wireguardPresharedKeys: peerPsks } : {}),
+    }),
     applying: `Setting up the private network on server ${name}`,
   };
 }

@@ -53,6 +53,33 @@ export function isRuntimeCodeFile(path: string): boolean {
   return isAppCodeFile(path) && !/(?:^|\/)(?:migrations|docs?)\//.test(path);
 }
 
+/** Directories that never hold runtime app code (tests, fixtures, docs). */
+const NON_APP_ENV_DIRS =
+  /(?:^|\/)(?:tests?|__tests__|e2e|cypress|playwright|docs?|fixtures|__fixtures__)\//;
+
+/** True when `path` lies inside a non-app directory (`tests/`, `e2e/`, `fixtures/`, `docs/`, etc.). */
+export function isNonAppEnvDir(path: string): boolean {
+  return NON_APP_ENV_DIRS.test(path);
+}
+
+/**
+ * True when `path` may contribute runtime environment variables to `facts.envVars`. Excludes
+ * test/story files and non-app directories (`tests/`, `__tests__/`, `e2e/`, `cypress/`,
+ * `playwright/`, `fixtures/`, `__fixtures__/`, `docs/`), while keeping runtime app code
+ * (including `plugins/` and `tools/`) and `config/` / `*.config.*` files.
+ */
+export function isEnvSourceFile(path: string): boolean {
+  const name = basenameRel(path);
+  if (
+    /\.(?:test|spec|stories)\.[\w]+$/i.test(name) ||
+    /^(?:test_|conftest)/.test(name) ||
+    /(?:_test|^tests)\.py$/.test(name)
+  ) {
+    return false;
+  }
+  return !isNonAppEnvDir(path);
+}
+
 /** A Python app object such as `app = FastAPI()`, `app = Celery("proj")` or `huey = RedisHuey()`. */
 export interface PythonAppObject {
   framework: "fastapi" | "flask" | "celery" | "huey";

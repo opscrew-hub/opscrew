@@ -237,13 +237,15 @@ prod's data or money.
 
 On a server, provision keeps the values it stored in GitHub on this computer, beside the
 passwords it generated, and in the [recovery copy](secrets-recovery.md); your bucket's storage key
-is never among them. A later provision reuses them: a terminal offers to keep each one your local
-`.env` file has no value for, and in scripts a value in the file `OPSCREW_APP_ENV_FILE` names still
-wins.
+is never among them. A later provision reuses them: in a terminal, OpsCrew defaults to keeping your
+stored values and optional defaults (only prompting for brand-new required variables, or letting you
+pick specific variables to edit or review all with back navigation and a key-name summary before
+saving), and in scripts a value in the file `OPSCREW_APP_ENV_FILE` names still wins.
 
 ### Changing one value
 
-To add or change a value later, you don't need a full provision:
+To add or change a value later, you don't need a full provision (you can also use `opscrew vars` as
+a shorthand alias for `opscrew values`):
 
 ```bash
 npx opscrew values set --env staging STRIPE_SECRET_KEY            # asks for it, without showing it

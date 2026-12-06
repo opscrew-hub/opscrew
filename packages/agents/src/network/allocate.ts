@@ -8,7 +8,13 @@ import {
   type NetworkMember,
   networkInterface,
 } from "@opscrew/plan-schema";
-import { type KeyMaker, x25519KeyPair } from "./keys";
+import {
+  type KeyMaker,
+  type PskMaker,
+  presharedPairKey,
+  wireGuardPresharedKey,
+  x25519KeyPair,
+} from "./keys";
 
 /** WireGuard's own port: the first OpsCrew network on a server listens there. */
 const FIRST_PORT = 51820;
@@ -63,11 +69,16 @@ export interface NetworkHostFacts {
 /** A WireGuard network allocated by {@link allocateNetwork}, always carrying its `/24` `range`. */
 export type WireGuardNetwork = Network & { range: string };
 
-/** {@link allocateNetwork}'s result: the plan's network, and the private keys it made. */
+/** {@link allocateNetwork}'s result: the plan's network, the private keys and pair PSKs it made. */
 export interface AllocatedNetwork {
   network: WireGuardNetwork;
   /** The new members' private keys by member name, for the generated values' `network`. */
   privateKeys: Record<string, string>;
+  /**
+   * Per-peer-pair 256-bit preshared keys (`presharedPairKey(a, b)`) for pairs involving at least
+   * one newly allocated server member, for the generated values' `networkPresharedKeys`.
+   */
+  presharedKeys: Record<string, string>;
 }
 
 /**
@@ -127,6 +138,7 @@ export function allocateNetwork(
   >,
   facts: Readonly<Record<string, NetworkHostFacts>>,
   keys: KeyMaker = x25519KeyPair,
+  psk: PskMaker = wireGuardPresharedKey,
 ): AllocatedNetwork {
   const current = plan.network;
   const range = current?.range ?? networkRange(plan);
@@ -166,6 +178,20 @@ export function allocateNetwork(
     privateKeys[name] = pair.privateKey;
     return { name, address: hostAddress(range, host), port, publicKey: pair.publicKey };
   });
+  const newMembers = new Set(Object.keys(privateKeys));
+  const presharedKeys: Record<string, string> = {};
+  if (newMembers.size > 0 && members.length > 1) {
+    const names = members.map((m) => m.name);
+    for (let i = 0; i < names.length; i += 1) {
+      for (let j = i + 1; j < names.length; j += 1) {
+        const a = names[i] as string;
+        const b = names[j] as string;
+        if (newMembers.has(a) || newMembers.has(b)) {
+          presharedKeys[presharedPairKey(a, b)] = psk();
+        }
+      }
+    }
+  }
   return {
     network: {
       range,
@@ -179,6 +205,7 @@ export function allocateNetwork(
       ...(current?.mesh !== undefined ? { mesh: current.mesh } : {}),
     },
     privateKeys,
+    presharedKeys,
   };
 }
 

@@ -50,7 +50,13 @@ import { appPaths } from "../apps/list";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { readOwnerPlan, senderPlans } from "../monitoring/repository";
-import { monitoringOwner, networkHostPlan, networkRemovalSteps, publicEndpoints } from "../network";
+import {
+  monitoringOwner,
+  networkHostPlan,
+  networkPlanInputs,
+  networkRemovalSteps,
+  peerPresharedKeys,
+} from "../network";
 import { currentOwner, joinedOn, otherServer } from "../network/owner";
 import { planFile } from "../runners/words";
 import {
@@ -319,12 +325,19 @@ async function applyChanges(run: Run, changes: readonly Change[]): Promise<HostP
     } else if ("network" in change) {
       if (input.only !== undefined) {
         const { name, facts, sshPort, alone } = change.network;
-        const endpoints = await publicEndpoints(deps, plan);
+        const inputs = await networkPlanInputs(deps, plan);
+        const peerPsks = peerPresharedKeys(plan, name, inputs.presharedKeys);
+        const hasPeerPsks = Object.keys(peerPsks).length > 0;
         const planned = networkHostPlan(
           plan,
           name,
           facts,
-          { endpoints, sshPort, alone },
+          {
+            endpoints: inputs.endpoints,
+            sshPort,
+            alone,
+            ...(hasPeerPsks ? { presharedPeers: new Set(Object.keys(peerPsks)) } : {}),
+          },
           input.command,
         );
         if (later(planned)) continue;

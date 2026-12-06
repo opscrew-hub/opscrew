@@ -1110,3 +1110,37 @@ describe("planPortainer (servers OpsCrew created)", () => {
     ).toThrow(/invalid parameters/);
   });
 });
+
+describe("stdinOf multi-secret line alignment (#196 review)", () => {
+  it("preserves leading empty lines for multi-secret steps while dropping only trailing empty lines", async () => {
+    const { stdinOf } = await import("./apply");
+    const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+
+    // Previews step: previewValues supplied after omitted previewTls (2 empty lines), trailing previewBasicAuth omitted.
+    expect(
+      stdinOf(["previewTls", "previewValues", "previewBasicAuth"], { previewValues: "FOO=bar\n" }),
+    ).toBe(`\n\n${b64("FOO=bar\n")}\n`);
+
+    // Previews step: previewValues alone before omitted previewBasicAuth drops only the trailing empty line.
+    expect(stdinOf(["previewValues", "previewBasicAuth"], { previewValues: "FOO=bar\n" })).toBe(
+      `${b64("FOO=bar\n")}\n`,
+    );
+
+    // Previews step: previewBasicAuth after omitted previewValues preserves the leading empty line.
+    expect(
+      stdinOf(["previewValues", "previewBasicAuth"], { previewBasicAuth: "basic-auth-snippet" }),
+    ).toBe(`\n${b64("basic-auth-snippet")}\n`);
+
+    // Network step: wireguardKey alone drops trailing empty wireguardPresharedKeys line.
+    expect(stdinOf(["wireguardKey", "wireguardPresharedKeys"], { wireguardKey: "AAAA" })).toBe(
+      "AAAA\n",
+    );
+
+    // Network step: wireguardPresharedKeys alone preserves leading empty wireguardKey line.
+    expect(
+      stdinOf(["wireguardKey", "wireguardPresharedKeys"], {
+        wireguardPresharedKeys: { db: "BBBB" },
+      }),
+    ).toBe(`\n${b64("db:BBBB")}\n`);
+  });
+});
