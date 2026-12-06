@@ -112,12 +112,16 @@ describe("publicPorts warnings, status lines, and verify checks (feature 067)", 
         },
       },
     );
-    // Only TCP ports are TCP-probed (not UDP 19132).
+    // Only TCP ports are TCP-probed (not UDP 19132), and verify notes UDP isn't probed.
     expect(probed).toEqual([25565]);
     expect(checks.find((c) => c.id === "public-ports-declared")?.status).toBe("pass");
     expect(checks.find((c) => c.id === "public-ports-mail-ptr")).toBeUndefined();
     expect(checks.find((c) => c.id === "public-ports-proxied-dns")).toBeUndefined();
     expect(checks.find((c) => c.id === "public-port-25565-tcp")?.status).toBe("pass");
+    expect(checks.find((c) => c.id === "public-ports-udp-unprobed")).toMatchObject({
+      status: "skip",
+      message: expect.stringContaining("19132/udp"),
+    });
   });
 
   it("downgrades unreachable port 25 to warn (ISP outbound-25 blocking) while failing other unreachable TCP ports", async () => {

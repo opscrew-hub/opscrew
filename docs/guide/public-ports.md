@@ -107,6 +107,11 @@ Web proxies such as Cloudflare, Bunny, Fastly, and Gcore only forward HTTP/HTTPS
 `opscrew status`, and `opscrew verify` warn you that clients for your extra ports must connect to
 the server's direct IP address or a DNS-only (`proxied: false`) hostname.
 
+Publishing a DNS-only hostname (for example `mail.example.com` or `play.example.com`) puts your
+server's origin IP address in public DNS, which the proxy otherwise hides. Ports 80 and 443 still
+remain restricted to your proxy's edge addresses (`httpAllowedFrom: "edge"`), so this is a known
+trade-off when serving both proxied web traffic and direct TCP/UDP ports on the same server.
+
 ## Mail server checklist
 
 Whenever `app.publicPorts` includes a mail port (`25`, `110`, `143`, `465`, `587`, `993`, `995`, or

@@ -167,5 +167,18 @@ export async function publicPortsVerifyChecks(
     }
   }
 
+  const udpPorts = ports.filter((entry) => entry.protocol === "udp");
+  if (udpPorts.length > 0) {
+    checks.push(
+      checkResult(
+        "public-ports-udp-unprobed",
+        "UDP public ports are not probed remotely",
+        "info",
+        "skip",
+        `UDP ${udpPorts.length === 1 ? "port" : "ports"} (${udpPorts.map((p) => `${p.port}/udp`).join(", ")}) aren't probed: OpsCrew can't tell a closed UDP port from a quiet one. Test with your app's client.`,
+      ),
+    );
+  }
+
   return checks;
 }
