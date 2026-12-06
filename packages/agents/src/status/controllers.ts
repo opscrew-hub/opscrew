@@ -406,6 +406,18 @@ export async function recordApprovedControllerHash(
   await writeFileAtomic(approvedHashesFile(paths), `${JSON.stringify(next, null, 2)}\n`);
 }
 
+/** Clears a controller's locally recorded approved recipe hash when the controller is removed. */
+export async function clearApprovedControllerHash(
+  paths: Pick<ProjectPaths, "stateDir">,
+  controller: ControllerName,
+): Promise<void> {
+  const existing = await readApprovedControllerHashes(paths);
+  if (existing[controller] === undefined) return;
+  const next: ApprovedControllerHashes = { ...existing };
+  delete next[controller];
+  await writeFileAtomic(approvedHashesFile(paths), `${JSON.stringify(next, null, 2)}\n`);
+}
+
 /** Local state file recording `(time, holder)` keys already copied into the user's audit log. */
 function auditSeenFile(paths: Pick<ProjectPaths, "stateDir">): string {
   return join(paths.stateDir, "controller-audit-seen.json");

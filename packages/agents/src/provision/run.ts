@@ -184,6 +184,7 @@ import {
   reportServerAgent,
   serverAgentOf,
 } from "./agent";
+import { applyAutoscaleController, committedHasAutoscale } from "./autoscale";
 import {
   cancelApprovalNotes,
   cancelFailedNote,
@@ -1361,11 +1362,14 @@ async function provisionFlow(
     plan.gameServer?.agent?.enabled !== true &&
     (plan.gameServer?.agent?.enabled === false ||
       (await committedHasGameAgent(deps.paths.root, plan, deps.runner)));
-  // Capture once before step 4 so removing `scaling.crashLoopRollback` from `plan.yaml` still
-  // removes the controller from a cloud server on the next provision run.
+  // Capture once before step 4 so removing `scaling.crashLoopRollback` or `scaling.autoscale`
+  // from `plan.yaml` still removes the controller on the next provision run.
   const hadCrashLoop =
     plan.scaling?.crashLoopRollback === undefined &&
     (await committedHasCrashLoop(deps.paths.root, deps.paths.files.plan, deps.runner));
+  const hadAutoscale =
+    plan.scaling?.autoscale === undefined &&
+    (await committedHasAutoscale(deps.paths.root, deps.paths.files.plan, deps.runner));
   const ctx = {
     ...(await deploymentRenderContext(deps, {
       plan,
@@ -2195,6 +2199,25 @@ async function provisionFlow(
   const ownReach: ServerReach[] = [];
   for (const run of extraOwn) ownReach.push(await extraOwnReach(deps, run));
   const serverReach = [...cloudReach, ...ownReach];
+
+  // 7d-2. Bounded autoscaling controller (ADR 0042 Follow-up PR 6, v1 kept pool): runs after
+  // extra servers are ready and joined to WireGuard so copy-control SSH keys and known_hosts pin
+  // over the private network.
+  const autoscaleHosts = await applyAutoscaleController(deps, {
+    plan,
+    services,
+    phase,
+    command,
+    hadAutoscale,
+    serverReach,
+  });
+  if (autoscaleHosts.some((outcome) => outcome.approval !== undefined)) {
+    for (const outcome of autoscaleHosts) {
+      if (outcome.approval) approvals.push(approvalEntry(outcome.approval));
+    }
+    plan = record(autoscaleHosts.some((outcome) => outcome.applied) || host?.applied === true);
+    await writePlanIfChanged(deps, persisted(plan));
+  }
 
   // 7e. A preview environment: the previews' recipe on its server, the standing approval GitHub
   // Actions acts under (plan.md "7."), its own host plan approved by its hash with the typed name.

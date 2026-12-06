@@ -1,3 +1,7 @@
+import {
+  AUTOSCALE_CREDENTIAL_DISCLOSURE,
+  AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+} from "@opscrew/connector-ssh-host";
 import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { listText } from "@opscrew/core";
 import { KAMAL_PROXY_MEMORY_MB, managedLoadBalancerCost } from "@opscrew/iac-templates";
@@ -287,4 +291,20 @@ export function loadBalancerDesignLines(plan: Pick<DeployPlan, "target" | "scali
     `Managed load balancer routing (${name}): requests flow from the load balancer straight to each web server's \`app-proxy:18090\`, skipping the front server's reverse proxy (so \`scaling.canary.enabled\`, \`security.basicAuth\`, front-server proxy additions, and front-server \`www\` redirects are not on the request path).`,
   );
   return lines;
+}
+
+/**
+ * Plain-English design disclosures for bounded autoscaling (`scaling.autoscale`, ADR 0042 D3/D4):
+ * - Always states where the copy-control SSH key lives, what it reaches, and who can exceed the
+ *   recipe's limits (`AUTOSCALE_CREDENTIAL_DISCLOSURE`).
+ * - In version 1 kept-pool mode (`billing: "kept"`), states plainly that stopping idle copy
+ *   containers saves no money because the servers stay provisioned (`AUTOSCALE_V1_NO_SAVINGS_NOTICE`).
+ */
+export function autoscaleDesignLines(plan: Pick<DeployPlan, "scaling">): string[] {
+  const policy = plan.scaling?.autoscale;
+  if (policy === undefined) return [];
+  return [
+    ...(policy.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
+    AUTOSCALE_CREDENTIAL_DISCLOSURE,
+  ];
 }

@@ -408,6 +408,29 @@ export const CrashLoopFactsSchema = z.object({
 });
 export type CrashLoopFacts = z.infer<typeof CrashLoopFactsSchema>;
 
+/**
+ * The bounded autoscaling controller on the server (ADR 0042 Follow-up PR 6), as read-only
+ * inspection reads it: shared script/bundle/units mode, owner and SHA-256, script version, and
+ * each app's drop-ins, recipe file, and timer state.
+ */
+export const AutoscaleFactsSchema = z.object({
+  version: z.number().int().positive().nullable(),
+  script: HashedFileSchema.nullable(),
+  bundle: HashedFileSchema.nullable(),
+  service: HashedFileSchema.nullable(),
+  timer: HashedFileSchema.nullable(),
+  instances: z.array(
+    z.object({
+      app: AppNameSchema,
+      dropIn: HashedFileSchema.nullable(),
+      timerDropIn: HashedFileSchema.nullable(),
+      recipe: HashedFileSchema.nullable(),
+      timer: z.object({ enabled: z.boolean(), active: z.boolean() }),
+    }),
+  ),
+});
+export type AutoscaleFacts = z.infer<typeof AutoscaleFactsSchema>;
+
 /** Facts about the server found by `inspectHost`; read-only, zod-validated. */
 export const HostFactsSchema = z.object({
   /** The admin login OpsCrew connected as. */
@@ -751,6 +774,8 @@ export const HostFactsSchema = z.object({
   uptimeReport: UptimeReportFactsSchema.optional(),
   /** The crash-loop rollback controller's shared files and per-app instances (ADR 0042 PR 3). */
   crashLoop: CrashLoopFactsSchema.optional(),
+  /** The bounded autoscaling controller's shared files and per-app instances (ADR 0042 PR 6). */
+  autoscale: AutoscaleFactsSchema.optional(),
   /** Tailscale/Headscale daemon and self-node state, read without root (feature 056). */
   tailscale: z
     .object({
