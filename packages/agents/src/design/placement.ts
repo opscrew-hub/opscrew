@@ -43,6 +43,7 @@ import { designOwnServer, type OwnServersOptions } from "./own-servers";
 import { hasPlacement, type PlacementEdits } from "./placement-edits";
 import { withServerThreads } from "./plan";
 import {
+  autoscaleDesignLines,
   copyLatencyWarnings,
   copyServerLimits,
   loadBalancerDesignLines,
@@ -297,6 +298,7 @@ export async function designPlacement(
     ...(servers.length === 0 ? [] : serverLines(plan, input, designed)),
     ...pgbouncer.lines,
     ...loadBalancerDesignLines(plan),
+    ...autoscaleDesignLines(plan),
     ...hopLines(plan, designed, warnings),
     ...replicaLines(plan),
     ...(await moveLines(deps, plan, moved.move)),

@@ -1,9 +1,9 @@
 /**
  * Policy input schemas for bounded autoscaling and one-time crash-loop rollback (Feature 058).
  *
- * `CrashLoopRollbackPolicySchema` is attached to `DeployPlanSchema` at `scaling.crashLoopRollback`
- * alongside its host-plan installer (ADR 0042 D12). `AutoscalePolicySchema` stays unattached until
- * the autoscaler host-plan installer lands.
+ * Both `CrashLoopRollbackPolicySchema` (`scaling.crashLoopRollback`) and `AutoscalePolicySchema`
+ * (`scaling.autoscale`) are attached to `DeployPlanSchema` alongside their host-plan installers
+ * (ADR 0042 D12).
  */
 import { z } from "zod";
 import { APP_SERVER, ServerNameSchema } from "./components";

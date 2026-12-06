@@ -153,6 +153,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "game-agent": "Game-server action agent bounds manifest (/etc/opscrew/game-agent)",
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
   "crash-loop": "Crash-loop auto-rollback controller (units, script, bundle and recipe)",
+  autoscale: "Bounded autoscaling controller (units, script, bundle and recipe)",
 };
 
 const RUNTIME_FILES_TITLE = "OpsCrew's runtime files of the app";
@@ -923,6 +924,10 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "crash-loop":
       return [
         "The crash-loop auto-rollback controller's recipe, units, script, bundle or timer differs from the approved plan.",
+      ];
+    case "autoscale":
+      return [
+        "The bounded autoscaling controller's recipe, units, script, bundle or timer differs from the approved plan.",
       ];
   }
 }

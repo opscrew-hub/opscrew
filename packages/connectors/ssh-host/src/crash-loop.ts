@@ -1210,9 +1210,10 @@ for a in $APPS; do
   if systemctl is-enabled --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null || systemctl is-active --quiet "opscrew-crash-loop@$a.timer" 2>/dev/null; then left=yes; fi
 done
 if [ "$SHARED" = yes ]; then
-  for f in "$SCRIPT" "$BUNDLE" "$SERVICE_UNIT" "$TIMER_UNIT"; do
+  for f in "$SCRIPT" "$SERVICE_UNIT" "$TIMER_UNIT"; do
     if [ -e "$f" ] || [ -L "$f" ]; then left=yes; fi
   done
+  if [ ! -e "/usr/local/lib/opscrew/autoscale.sh" ] && { [ -e "$BUNDLE" ] || [ -L "$BUNDLE" ]; }; then left=yes; fi
 fi
 if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
       ),
@@ -1228,7 +1229,10 @@ if [ "$left" = no ]; then echo state=in-place; else echo state=change; fi`,
   fi
 done
 if [ "$SHARED" = yes ]; then
-  rm -f "$SCRIPT" "$BUNDLE" "$SERVICE_UNIT" "$TIMER_UNIT"
+  rm -f "$SCRIPT" "$SERVICE_UNIT" "$TIMER_UNIT"
+  if [ ! -e "/usr/local/lib/opscrew/autoscale.sh" ]; then
+    rm -f "$BUNDLE"
+  fi
 fi
 systemctl daemon-reload 2>/dev/null || true`,
       ),
@@ -1243,9 +1247,12 @@ systemctl daemon-reload 2>/dev/null || true`,
   fi
 done
 if [ "$SHARED" = yes ]; then
-  for f in "$SCRIPT" "$BUNDLE" "$SERVICE_UNIT" "$TIMER_UNIT"; do
+  for f in "$SCRIPT" "$SERVICE_UNIT" "$TIMER_UNIT"; do
     [ ! -e "$f" ] || fail "Shared crash-loop file $f still exists." 5
   done
+  if [ ! -e "/usr/local/lib/opscrew/autoscale.sh" ] && [ -e "$BUNDLE" ]; then
+    fail "Shared controller bundle $BUNDLE still exists." 5
+  fi
 fi`,
       ),
       doing: "removing the crash-loop rollback controller",

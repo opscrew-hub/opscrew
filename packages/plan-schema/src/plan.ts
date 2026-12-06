@@ -18,7 +18,7 @@ import {
   StorageSchema,
   serviceOf,
 } from "./components";
-import { CrashLoopRollbackPolicySchema } from "./controller-policies";
+import { AutoscalePolicySchema, CrashLoopRollbackPolicySchema } from "./controller-policies";
 import { CostEstimateSchema, CostItemSchema } from "./design";
 import {
   type CloudProvider,
@@ -112,6 +112,12 @@ export const ScalingSchema = z.strictObject({
    * and then crosses `restartThreshold` within `observationWindowSeconds`.
    */
   crashLoopRollback: CrashLoopRollbackPolicySchema.optional(),
+  /**
+   * Bounded autoscaling controller policy on server targets (ADR 0042 D3, D8, D12).
+   * Version 1 scales stateless web copies (`statelessCopies`, a subset of `app.servers`) on an
+   * edge load balancer within `minCopies..maxCopies`, cooldown, and `monthlyBudgetCap`.
+   */
+  autoscale: AutoscalePolicySchema.optional(),
 });
 export type Scaling = z.output<typeof ScalingSchema>;
 

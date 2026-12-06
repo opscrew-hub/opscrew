@@ -12,6 +12,7 @@ import {
 } from "@opscrew/core";
 import { z } from "zod";
 import { addonTaken, keyFingerprint, ownerGone } from "./addons";
+import { autoscaleStep, autoscaleTeardownStep, autoscaleUndoStep } from "./autoscale";
 import {
   ADDON_KINDS,
   ADDON_NAMES,
@@ -278,6 +279,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "app-record",
   "dns-updater",
   "crash-loop",
+  "autoscale",
   "drills",
   "github-runner",
   "tunnel-connector",
@@ -2185,6 +2187,7 @@ export function planHost(
     buildGameAgentStep(d.app, d.gameAgent, ctx.facts.gameAgentBounds?.[d.app]),
     copyControl.step,
     crashLoopStep(ctx.facts.crashLoop, d.app, d.crashLoop),
+    autoscaleStep(ctx.facts.autoscale, d.app, d.autoscale),
     ownRunnerStep(ctx, d.app, d.runner, d.repositoryUrl),
     tunnelStep(ctx),
     portainerStep(ctx),
@@ -2708,6 +2711,9 @@ export function planTeardown(
   // The app's crash-loop controller, keeping actions.log.
   const crashLoop = crashLoopTeardownStep(f, app);
   if (crashLoop !== undefined) steps.push(crashLoop);
+  // The app's bounded autoscaling controller, keeping actions.log.
+  const autoscale = autoscaleTeardownStep(f, app);
+  if (autoscale !== undefined) steps.push(autoscale);
   // The add-ons the app turned on (or left without a record, with the last app); Beszel's
   // history and the monitoring stack's volumes only with the app's data.
   for (const kind of ADDON_KINDS) {
@@ -2996,6 +3002,9 @@ export function planUndo(
   // Each app's teardown removes its crash-loop controller; what is left goes here.
   const crashLoop = crashLoopUndoStep(f);
   if (crashLoop !== undefined) steps.push(crashLoop);
+  // Each app's teardown removes its autoscaling controller; what is left goes here.
+  const autoscale = autoscaleUndoStep(f);
+  if (autoscale !== undefined) steps.push(autoscale);
   const ufw = entry("ufw");
   if (ufw) {
     const removeRules = rulesToRemove(f, ufw.previous);

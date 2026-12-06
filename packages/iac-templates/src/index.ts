@@ -192,6 +192,8 @@ export {
   snapshotTakenPath,
 } from "./workflow/snapshots";
 export {
+  ACTIVE_COPIES_FILE,
+  ACTIVE_COPIES_NOTICE_PREFIX,
   CONTROLLER_PAUSED_FILE,
   CONTROLLERS_DIR,
   FAILED_DEPLOY_DIR,
