@@ -1,0 +1,160 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose syntax, not JavaScript templates.
+/**
+ * Renders enabled `companions` (feature 070, FR-7007) as hardened Docker Compose services for both
+ * server Compose files (`renderCompose`) and Portainer stacks (`renderPortainerStack`).
+ */
+import {
+  type CompanionHealthCheck,
+  type CompanionService,
+  companionImageRef,
+  companionsOf,
+  type DeployPlan,
+  storageVolumeKey,
+} from "@opscrew/plan-schema";
+import { memoryLimit } from "./components";
+import { composeLiteral, hardened } from "./services";
+
+/** Where companion services are rendered. */
+export interface CompanionRenderOptions {
+  readonly kind: "server" | "portainer";
+  /** Backing service `depends_on` entries available on this host. */
+  readonly backingDependsOn: Readonly<Record<string, { condition: string }>>;
+  /** Additional setup dependencies in Portainer stacks (for example `<service>-init`). */
+  readonly ready?: Readonly<Record<string, { condition: string }>> | undefined;
+}
+
+/** Rendered companion services and any named volumes they mount. */
+export interface RenderedCompanions {
+  /** Companion services keyed by `companion.name`, in plan order. */
+  services: Record<string, object>;
+  /** Deduplicated Compose volume keys mounted by enabled companions. */
+  volumes: string[];
+}
+
+function companionHealthcheck(check: CompanionHealthCheck): object {
+  const test =
+    check.command[0] === "CMD"
+      ? check.command.map(composeLiteral)
+      : ["CMD", ...check.command.map(composeLiteral)];
+  return {
+    test,
+    interval: `${check.intervalSeconds}s`,
+    timeout: `${check.timeoutSeconds}s`,
+    retries: check.retries,
+    ...(check.startPeriodSeconds > 0 ? { start_period: `${check.startPeriodSeconds}s` } : {}),
+  };
+}
+
+function companionEnvironment(
+  companion: CompanionService,
+  kind: "server" | "portainer",
+): Record<string, unknown> {
+  const literalEntries = Object.entries(companion.env ?? {}).map(
+    ([key, value]) => [key, composeLiteral(value)] as const,
+  );
+  const envFrom = companion.envFrom ?? [];
+  if (kind === "portainer") {
+    const combined: Record<string, string> = {};
+    for (const name of envFrom) {
+      combined[name] = `\${${name}}`;
+    }
+    for (const [key, value] of literalEntries) {
+      combined[key] = value;
+    }
+    return Object.keys(combined).length > 0 ? { environment: combined } : {};
+  }
+  return {
+    ...(envFrom.length > 0 ? { env_file: ["app.env"] } : {}),
+    ...(literalEntries.length > 0 ? { environment: Object.fromEntries(literalEntries) } : {}),
+  };
+}
+
+function companionDependsOn(
+  companion: CompanionService,
+  companionsByName: ReadonlyMap<string, CompanionService>,
+  options: CompanionRenderOptions,
+): Record<string, { condition: string }> {
+  const dependsOn: Record<string, { condition: string }> = {};
+  for (const dep of companion.dependsOn ?? []) {
+    const backing = options.backingDependsOn[dep];
+    if (backing !== undefined) {
+      dependsOn[dep] = { ...backing };
+      const initKey = `${dep}-init`;
+      const initDep = options.ready?.[initKey];
+      if (initDep !== undefined) {
+        dependsOn[initKey] = { ...initDep };
+      }
+      continue;
+    }
+    const targetCompanion = companionsByName.get(dep);
+    if (targetCompanion !== undefined) {
+      dependsOn[dep] = {
+        condition:
+          targetCompanion.healthCheck !== undefined ? "service_healthy" : "service_started",
+      };
+    }
+  }
+  return dependsOn;
+}
+
+/**
+ * Renders every enabled companion in `plan.companions` with non-negotiable container hardening
+ * (`no-new-privileges:true`, `cap_drop: [ALL]`, strictly allowlisted `cap_add`, isolated `internal`
+ * network, bounded `json-file` logging, explicit memory limits, `restart: unless-stopped`,
+ * exec-form command/entrypoint/healthcheck, declared `storage.volumes` mounts, and optional public
+ * ports on server targets).
+ */
+export function renderCompanions(
+  plan: DeployPlan,
+  options: CompanionRenderOptions,
+): RenderedCompanions {
+  const enabled = companionsOf(plan);
+  if (enabled.length === 0) return { services: {}, volumes: [] };
+
+  const companionsByName = new Map(enabled.map((companion) => [companion.name, companion]));
+  const services: Record<string, object> = {};
+  const volumeSet = new Set<string>();
+
+  for (const companion of enabled) {
+    const mounts = (companion.volumes ?? []).map((mount) => {
+      const key = storageVolumeKey(mount.volume);
+      volumeSet.add(key);
+      return `${key}:${mount.target}${mount.readOnly ? ":ro" : ""}`;
+    });
+    const ports =
+      options.kind === "server"
+        ? (companion.publicPorts ?? []).map(
+            (entry) => `${entry.port}:${entry.containerPort ?? entry.port}/${entry.protocol}`,
+          )
+        : [];
+    const dependsOn = companionDependsOn(companion, companionsByName, options);
+    const healthcheck =
+      companion.healthCheck === undefined ? undefined : companionHealthcheck(companion.healthCheck);
+    const tmpfs = companion.tmpfs === undefined ? [] : [...companion.tmpfs];
+    const capAdd = companion.capAdd === undefined ? [] : [...companion.capAdd];
+
+    services[companion.name] = {
+      image: companionImageRef(companion.image),
+      restart: "unless-stopped",
+      ...(companion.user === undefined ? {} : { user: companion.user }),
+      ...(companion.entrypoint === undefined
+        ? {}
+        : { entrypoint: companion.entrypoint.map(composeLiteral) }),
+      ...(companion.command === undefined
+        ? {}
+        : { command: companion.command.map(composeLiteral) }),
+      ...companionEnvironment(companion, options.kind),
+      ...(mounts.length > 0 ? { volumes: mounts } : {}),
+      ...(ports.length > 0 ? { ports } : {}),
+      ...(companion.readOnlyRoot ? { read_only: true } : {}),
+      ...(tmpfs.length > 0 ? { tmpfs } : {}),
+      ...(healthcheck === undefined ? {} : { healthcheck }),
+      ...(Object.keys(dependsOn).length > 0 ? { depends_on: dependsOn } : {}),
+      ...memoryLimit(companion.memoryMb),
+      ...hardened({ noCapabilities: true, internal: true }),
+      ...(capAdd.length > 0 ? { cap_add: capAdd } : {}),
+    };
+  }
+
+  return { services, volumes: [...volumeSet] };
+}

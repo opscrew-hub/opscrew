@@ -441,4 +441,71 @@ describe("DeployPlanSchema & DeclaredAppSchema companion cross-field rules (Feat
       },
     ]);
   });
+
+  it("supports numeric user overrides, refuses CMD-SHELL healthchecks, and caps combined public ports at MAX_PUBLIC_PORTS", () => {
+    const withUser = makePlan({
+      companions: [makeCompanion({ name: "ml", user: "1000:1000" })],
+    });
+    expect(withUser.companions?.[0]?.user).toBe("1000:1000");
+
+    const withUidOnly = makePlan({
+      companions: [makeCompanion({ name: "ml", user: "1001" })],
+    });
+    expect(withUidOnly.companions?.[0]?.user).toBe("1001");
+
+    const badUser = DeployPlanSchema.safeParse({
+      ...BASE_PLAN,
+      companions: [makeCompanion({ name: "ml", user: "root" })],
+    });
+    expect(issuesOf(badUser)).toContainEqual(
+      expect.objectContaining({ path: "companions.0.user" }),
+    );
+
+    const badShellHc = DeployPlanSchema.safeParse({
+      ...BASE_PLAN,
+      companions: [
+        makeCompanion({
+          name: "ml",
+          healthCheck: { command: ["CMD-SHELL", "curl -f http://localhost:3000"] },
+        }),
+      ],
+    });
+    expect(issuesOf(badShellHc)).toContainEqual(
+      expect.objectContaining({ path: "companions.0.healthCheck.command.0" }),
+    );
+
+    const emptyCmdHc = DeployPlanSchema.safeParse({
+      ...BASE_PLAN,
+      companions: [
+        makeCompanion({
+          name: "ml",
+          healthCheck: { command: ["CMD"] },
+        }),
+      ],
+    });
+    expect(issuesOf(emptyCmdHc)).toContainEqual(
+      expect.objectContaining({ path: "companions.0.healthCheck.command" }),
+    );
+
+    const appPorts = Array.from({ length: 20 }, (_, i) => ({
+      port: 20000 + i,
+      protocol: "tcp" as const,
+    }));
+    const compPorts = Array.from({ length: 13 }, (_, i) => ({
+      port: 21000 + i,
+      protocol: "tcp" as const,
+    }));
+    const tooManyPorts = DeployPlanSchema.safeParse({
+      ...BASE_PLAN,
+      app: { ...(BASE_PLAN.app as Record<string, unknown>), publicPorts: appPorts },
+      deploy: { ...(BASE_PLAN.deploy as Record<string, unknown>), strategy: "recreate" },
+      companions: [makeCompanion({ name: "mail", publicPorts: compPorts })],
+    });
+    expect(issuesOf(tooManyPorts)).toContainEqual(
+      expect.objectContaining({
+        path: "companions",
+        message: expect.stringContaining("exceeding the limit of 32"),
+      }),
+    );
+  });
 });

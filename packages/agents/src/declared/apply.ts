@@ -361,9 +361,7 @@ function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string)
   }
   if (declared.companions !== undefined && declared.companions.length > 0) {
     const listed = declared.companions.map((c) => c.name).join(", ");
-    lines.push(
-      `Used companions (${listed}) from ${file} (provisioning companion containers arrives in Feature 070 Wave 2).`,
-    );
+    lines.push(`Used companions (${listed}) from ${file}.`);
   }
   return lines;
 }

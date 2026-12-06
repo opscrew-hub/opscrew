@@ -10,6 +10,7 @@
  */
 import type { CheckResult } from "@opscrew/contracts";
 import {
+  allPublicPortsOf,
   type DeployPlan,
   formatPublicPort,
   hasMailPublicPorts,
@@ -32,29 +33,30 @@ function describePublicPort(entry: PublicPort): string {
  * `status`, and `verify`. Empty when the plan declares no public ports.
  */
 export function publicPortsWarnings(plan: DeployPlan): string[] {
-  const ports = publicPortsOf(plan);
+  const ports = allPublicPortsOf(plan);
   if (ports.length === 0) return [];
+  const field = publicPortsOf(plan).length > 0 ? "app.publicPorts" : "companions[].publicPorts";
   const warnings: string[] = [];
   if (plan.dns.proxied) {
     const listed = ports.map((p) => `${p.port}/${p.protocol}`).join(", ");
     warnings.push(
-      `Your domain is behind a web proxy (dns.proxied: true), which forwards only HTTP/HTTPS on ports 80 and 443. Clients connecting to app.publicPorts (${listed}) must connect to the server's direct IP address or a DNS-only (proxied: false) hostname.`,
+      `Your domain is behind a web proxy (dns.proxied: true), which forwards only HTTP/HTTPS on ports 80 and 443. Clients connecting to ${field} (${listed}) must connect to the server's direct IP address or a DNS-only (proxied: false) hostname.`,
     );
   }
   if (hasMailPublicPorts(plan)) {
     warnings.push(
-      "Mail ports are declared in app.publicPorts. Before sending mail from this server: (1) set reverse DNS (PTR) for the server's public IPv4 (and IPv6, if used) in your server provider's console to match your mail hostname; (2) verify outbound TCP port 25 is unblocked on your provider account (many providers block it by default until unlocked via support); (3) publish MX, SPF, DKIM, and DMARC DNS records for your domain.",
+      `Mail ports are declared in ${field}. Before sending mail from this server: (1) set reverse DNS (PTR) for the server's public IPv4 (and IPv6, if used) in your server provider's console to match your mail hostname; (2) verify outbound TCP port 25 is unblocked on your provider account (many providers block it by default until unlocked via support); (3) publish MX, SPF, DKIM, and DMARC DNS records for your domain.`,
     );
   }
   return warnings;
 }
 
 /**
- * Status lines listing `app.publicPorts` (plus any proxied-DNS or mail-PTR notes) for
+ * Status lines listing declared public ports (plus any proxied-DNS or mail-PTR notes) for
  * `opscrew status`. Empty when the plan declares no public ports.
  */
 export function publicPortsStatusLines(plan: DeployPlan): string[] {
-  const ports = publicPortsOf(plan);
+  const ports = allPublicPortsOf(plan);
   if (ports.length === 0) return [];
   const lines = ["Public ports:"];
   for (const entry of ports) {
@@ -67,14 +69,14 @@ export function publicPortsStatusLines(plan: DeployPlan): string[] {
 }
 
 /**
- * Verify checks for `app.publicPorts` (feature 067). Empty when the plan declares no public ports.
+ * Verify checks for declared public ports (features 067 and 070). Empty when the plan declares none.
  */
 export async function publicPortsVerifyChecks(
   plan: DeployPlan,
   address: { ipv4: string } | undefined,
   options: { tcpConnect?: TcpConnect | undefined; timeoutMs?: number | undefined } = {},
 ): Promise<CheckResult[]> {
-  const ports = publicPortsOf(plan);
+  const ports = allPublicPortsOf(plan);
   if (ports.length === 0) return [];
 
   const checks: CheckResult[] = [

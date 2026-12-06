@@ -9,14 +9,15 @@ import { isRecord, listText } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
   activeEdgeProvider,
+  allPublicPortsOf,
   type DeployPlan,
-  publicPortsOf,
   requireWebProcess,
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import { evaluateAwsPlanPolicies } from "./aws";
 import { evaluateAzurePlanPolicies } from "./azure";
+import { evaluateCompanionPolicies } from "./companions";
 import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
 
@@ -186,7 +187,7 @@ function openPortResults(
   const isAppServer =
     prefix === "" || prefix === "module.server." || prefix === "module.server_previous.";
   const declaredSet = isAppServer
-    ? new Set(publicPortsOf(deployPlan).map((p) => `${p.protocol}/${p.port}`))
+    ? new Set(allPublicPortsOf(deployPlan).map((p) => `${p.protocol}/${p.port}`))
     : new Set<string>();
   const open = openPorts(rules, networkPorts, declaredSet);
   const { admin: openAdminPorts, web: openWebPorts } = open;
@@ -905,18 +906,21 @@ export function evaluatePlanPolicies(
     return [
       ...evaluateAwsPlanPolicies(planJson, deployPlan),
       ...evaluateGameServerPolicies(deployPlan),
+      ...evaluateCompanionPolicies(deployPlan),
     ];
   }
   if (deployPlan.target.provider === "azure") {
     return [
       ...evaluateAzurePlanPolicies(planJson, deployPlan),
       ...evaluateGameServerPolicies(deployPlan),
+      ...evaluateCompanionPolicies(deployPlan),
     ];
   }
   if (deployPlan.target.provider === "gcp") {
     return [
       ...evaluateGcpPlanPolicies(planJson, deployPlan),
       ...evaluateGameServerPolicies(deployPlan),
+      ...evaluateCompanionPolicies(deployPlan),
     ];
   }
   const resources = plannedResources(planJson);
@@ -970,6 +974,7 @@ export function evaluatePlanPolicies(
     }
   }
   results.push(...evaluateGameServerPolicies(deployPlan));
+  results.push(...evaluateCompanionPolicies(deployPlan));
   results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));
   return results;
 }

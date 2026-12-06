@@ -141,4 +141,44 @@ describe("publicPorts warnings, status lines, and verify checks (feature 067)", 
     expect(checks.find((c) => c.id === "public-port-993-tcp")?.status).toBe("fail");
     expect(checks.find((c) => c.id === "public-ports-mail-ptr")?.status).toBe("warn");
   });
+
+  it("includes companion publicPorts in warnings, status lines, and verify checks (feature 070)", async () => {
+    const base = planWith({ proxied: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      deploy: { ...base.deploy, strategy: "recreate" },
+      companions: [
+        {
+          name: "postfix",
+          image: {
+            repository: "mailcow/postfix",
+            tag: "1.76",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          memoryMb: 256,
+          publicPorts: [
+            { port: 25, protocol: "tcp", purpose: "SMTP" },
+            { port: 587, protocol: "tcp", purpose: "Submission" },
+          ],
+        },
+      ],
+    });
+    const warnings = publicPortsWarnings(plan);
+    expect(warnings.some((w) => w.includes("companions[].publicPorts (25/tcp, 587/tcp)"))).toBe(
+      true,
+    );
+    expect(
+      warnings.some((w) => w.includes("Mail ports are declared in companions[].publicPorts")),
+    ).toBe(true);
+    const status = publicPortsStatusLines(plan);
+    expect(status).toContain("  - 25/tcp (SMTP)");
+    expect(status).toContain("  - 587/tcp (Submission)");
+    const checks = await publicPortsVerifyChecks(
+      plan,
+      { ipv4: "203.0.113.10" },
+      { tcpConnect: async (_host, port) => port === 587 },
+    );
+    expect(checks.find((c) => c.id === "public-port-587-tcp")?.status).toBe("pass");
+    expect(checks.find((c) => c.id === "public-port-25-tcp")?.status).toBe("warn");
+  });
 });
