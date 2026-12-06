@@ -75,6 +75,7 @@ network_access = true
 ### Time limits
 
 The plugin sets them, so you don't have to:
+
 - **Starting the server:** 120 seconds. Codex's default of 10 seconds is shorter than the first
   download.
 - **Each tool call:** 30 minutes. Codex's default of 60 seconds is much shorter than an apply or a

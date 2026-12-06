@@ -356,7 +356,6 @@ it plans the remaining changes, and asks for your approval of that new plan.
 - **Snapshots:** `npx opscrew destroy` takes a Hetzner snapshot before it deletes the server when
   data lives on the server (here PostgreSQL) or backups are on, because Hetzner deletes a server's
   backups with it. Add `--no-snapshot` to skip it.
-
 - **Snapshots of the data:** `npx opscrew snapshot` copies the app's data, and
   `npx opscrew restore <id>` puts it back without changing the version that runs; they can also be
   taken on a schedule, with an encrypted copy off the server. On

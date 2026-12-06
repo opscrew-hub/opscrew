@@ -5,6 +5,8 @@ an app yet.
 
 ## Where your app runs
 
+### Cloud server providers
+
 <!-- opscrew:generated guide-links -->
 - [Deploy to Hetzner Cloud](hetzner.md)
 - [Deploy to DigitalOcean](digitalocean.md)
@@ -17,6 +19,9 @@ an app yet.
 - [Deploy to UpCloud](upcloud.md)
 - [Deploy to IONOS Cloud](ionos.md)
 <!-- /opscrew:generated -->
+
+### Managed clouds, your own servers, and sites
+
 - [Deploy to Amazon Web Services (AWS)](aws.md)
 - [Deploy to Microsoft Azure](azure.md)
 - [Deploy to Google Cloud (GCP)](gcp.md)

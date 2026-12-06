@@ -23,6 +23,7 @@ SHA-256 hash first, as for every other target.
   server-rendered request hangs on Workers.
 
 Design does not offer Cloudflare's hosting, and says why, when the app needs a server:
+
 - a database, cache, queue, worker, cron job or [SQLite](https://www.sqlite.org/) of its own;
 - a bucket OpsCrew would create;
 - a process that keeps running, such as WebSockets held open or background work;
@@ -236,6 +237,7 @@ zone's redirect rules (Cloudflare's free plan allows 10). See
 
 Every answer carries OpsCrew's security headers: HSTS, `X-Content-Type-Options`,
 `X-Frame-Options` and `Referrer-Policy`.
+
 - **Static files:** the headers go into the site's `_headers` file at each deploy, inside the site's
   own `/*` rule when it has one. A header the site sets itself, or removes with `! Name`, stays the
   site's. The site's own `_headers` and `_redirects` rules are kept.

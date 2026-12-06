@@ -154,6 +154,7 @@ before it writes anything.
 ```
 
 **Codex**, in `config.toml`. The entry sets these besides the command:
+
 - **The start limit:** Codex waits 10 seconds for a server to start by default, less than the first
   download of OpsCrew, so the entry gives it 120.
 - **The call limit:** Codex stops a tool call after 60 seconds by default, much less than an apply
