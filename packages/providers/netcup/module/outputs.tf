@@ -20,7 +20,7 @@ output "server_name" {
 
 output "ssh_key_id" {
   description = "Public deploy key text (netcup registers SSH keys through SCP during adoption)."
-  value       = var.ssh_public_key
+  value       = local.ssh_key_id
 }
 
 output "wanted_firewall" {

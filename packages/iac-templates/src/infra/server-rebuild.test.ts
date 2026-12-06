@@ -2,9 +2,14 @@ import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { MODULE_FILES } from "./modules";
 
-/** The body of `resource "<type>" "this"` in `source`. */
-function resourceBody(source: string, type: string): string {
-  return new RegExp(`resource "${type}" "this" \\{\\n([\\s\\S]*?)\\n\\}`).exec(source)?.[1] ?? "";
+/** The body of `resource "<type>" "<name>"` (default `"this"`) in `source`. */
+function resourceBody(source: string, resourceType: string): string {
+  const [type, name] = resourceType.split(".");
+  return (
+    new RegExp(`resource "${type}" "${name ?? "this"}" \\{\\n([\\s\\S]*?)\\n\\}`).exec(
+      source,
+    )?.[1] ?? ""
+  );
 }
 
 /** The `lifecycle` block of a resource's body. */
@@ -47,6 +52,10 @@ function imageAttribute(main: string, body: string): string | undefined {
   }
   const attribute = [...body.matchAll(/^ {2}(\w+) += (.*)$/gm)].find((m) => reads(m[2] ?? ""));
   if (attribute) return attribute[1];
+  const mapAttribute = [...body.matchAll(/^ {2}(\w+) += \{\n([\s\S]*?)\n {2}\}$/gm)].find((m) =>
+    reads(m[2] ?? ""),
+  );
+  if (mapAttribute) return mapAttribute[1];
   return [...body.matchAll(/^ {2}(\w+) \{\n([\s\S]*?)\n {2}\}$/gm)].find((m) =>
     reads(m[2] ?? ""),
   )?.[1];

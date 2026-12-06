@@ -12,6 +12,12 @@ locals {
     { protocol = "udp", port = "443" },
   ]
   resolved_server_id = var.server_id != "" ? var.server_id : terraform_data.server.id
+  ssh_key_id         = coalesce(var.ssh_key_id, var.ssh_public_key)
+  user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
+    ssh_public_key  = var.ssh_public_key
+    check_key_entry = var.check_key_line == "" ? "" : "\n      - ${jsonencode(var.check_key_line)}"
+    web             = var.web
+  })
 }
 
 # Portal-ordered netcup server adopted through OpsCrew's SCP connector (ADR 0029, D14).
@@ -29,11 +35,13 @@ resource "terraform_data" "server" {
     ipv6_address = var.ipv6_address
     app_tag      = var.app_tag
     ssh_keys     = [var.ssh_public_key]
-    user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
-      ssh_public_key  = var.ssh_public_key
-      check_key_entry = var.check_key_line == "" ? "" : "\n      - ${jsonencode(var.check_key_line)}"
-      web             = var.web
-    })
+    user_data    = local.user_data
+  }
+
+  lifecycle {
+    # Changing image or first-boot template after adoption/snapshot rebuild must never replace the
+    # server record silently.
+    ignore_changes = [input]
   }
 }
 
