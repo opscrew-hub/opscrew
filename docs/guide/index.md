@@ -89,6 +89,7 @@ catalogue. Its schema is
 ## What runs next to your app
 
 - [What runs next to your app: components](components.md)
+- [Companion services (multi-container apps)](companions.md)
 - [Workers and cron jobs](workers-and-cron.md)
 - [Databases](databases.md)
 - [Object storage](object-storage.md)

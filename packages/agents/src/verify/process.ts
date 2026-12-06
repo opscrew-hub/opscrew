@@ -6,7 +6,7 @@
  */
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError, plural } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { companionsOf, type DeployPlan } from "@opscrew/plan-schema";
 import { namedEnvironmentFlag } from "../runners/words";
 import { checkResult } from "../shared";
 import { UNKNOWN_ADDRESS_REMEDIATION } from "./checks";
@@ -36,15 +36,27 @@ export type AppProcessRead =
   | { ok: false; missing: boolean; reason: string };
 
 /**
+ * The fixed read-only command that finds `service`'s container in Compose project `app` (running
+ * or exited, never one-off) and inspects it with {@link APP_INSPECT_FORMAT}.
+ */
+export function serviceInspectCommand(app: string, service: string): string {
+  if (!PROJECT_NAME.test(app)) {
+    throw new OpsCrewError("INTERNAL", `Not a Compose project name: ${app}`);
+  }
+  if (!PROJECT_NAME.test(service)) {
+    throw new OpsCrewError("INTERNAL", `Not a Compose service name: ${service}`);
+  }
+  const missingLabel = service === "app" ? "no app container" : `no ${service} container`;
+  const find = `docker ps -aq --filter label=com.docker.compose.project=${app} --filter label=com.docker.compose.service=${service} --filter label=com.docker.compose.oneoff=False`;
+  return `ids="$(${find})" && id="$(printf '%s\n' "$ids" | head -n 1)" && { [ -n "$id" ] || { echo '${missingLabel}' >&2; exit 1; }; } && docker inspect --format '${APP_INSPECT_FORMAT}' "$id"`;
+}
+
+/**
  * The fixed read-only command that finds `app`'s container in Compose project `app` (running or
  * exited, never one-off) and inspects it with {@link APP_INSPECT_FORMAT}.
  */
 export function appInspectCommand(app: string): string {
-  if (!PROJECT_NAME.test(app)) {
-    throw new OpsCrewError("INTERNAL", `Not a Compose project name: ${app}`);
-  }
-  const find = `docker ps -aq --filter label=com.docker.compose.project=${app} --filter label=com.docker.compose.service=app --filter label=com.docker.compose.oneoff=False`;
-  return `ids="$(${find})" && id="$(printf '%s\n' "$ids" | head -n 1)" && { [ -n "$id" ] || { echo 'no app container' >&2; exit 1; }; } && docker inspect --format '${APP_INSPECT_FORMAT}' "$id"`;
+  return serviceInspectCommand(app, "app");
 }
 
 /** Parses one line of {@link APP_INSPECT_FORMAT}; undefined when unreadable. */
@@ -63,13 +75,14 @@ export function parseAppInspect(stdout: string): AppProcessState | undefined {
   };
 }
 
-/** Reads `app`'s container state over `remote` with one `docker inspect`. */
-export async function readAppProcessState(
+/** Reads `service`'s container state over `remote` with one `docker inspect`. */
+export async function readServiceProcessState(
   remote: RemoteExec,
   app: string,
+  service: string,
   timeoutMs = 30_000,
 ): Promise<AppProcessRead> {
-  const command = appInspectCommand(app);
+  const command = serviceInspectCommand(app, service);
   let result: Awaited<ReturnType<RemoteExec["run"]>>;
   try {
     result = await remote.run(command, { timeoutMs });
@@ -80,11 +93,12 @@ export async function readAppProcessState(
     return { ok: false, missing: false, reason: "the command timed out" };
   }
   if (result.exitCode !== 0) {
-    const missing = result.stderr.includes("no app container");
+    const missingLabel = service === "app" ? "no app container" : `no ${service} container`;
+    const missing = result.stderr.includes(missingLabel);
     return {
       ok: false,
       missing,
-      reason: missing ? "no app container" : `exit code ${result.exitCode}`,
+      reason: missing ? missingLabel : `exit code ${result.exitCode}`,
     };
   }
   const state = parseAppInspect(result.stdout);
@@ -92,6 +106,15 @@ export async function readAppProcessState(
     return { ok: false, missing: false, reason: "Docker returned an unreadable container state" };
   }
   return { ok: true, state };
+}
+
+/** Reads `app`'s container state over `remote` with one `docker inspect`. */
+export async function readAppProcessState(
+  remote: RemoteExec,
+  app: string,
+  timeoutMs = 30_000,
+): Promise<AppProcessRead> {
+  return readServiceProcessState(remote, app, "app", timeoutMs);
 }
 
 /**
@@ -231,4 +254,153 @@ export async function appProcessCheck(
       ? `The app's container is running and healthy (\`${check.command}\`), with no restarts since the last deploy.`
       : "The app's container is running, with no restarts since the last deploy.",
   );
+}
+
+/**
+ * Checks that every enabled companion container (`plan.companions`, Feature 070) is running (and
+ * healthy when it declares `healthCheck`) over the deploy user's shell. Returns `[]` when the plan
+ * has no enabled companions.
+ */
+export async function companionProcessChecks(
+  shell: RemoteExec | undefined,
+  plan: DeployPlan,
+  options: { flag?: string } = {},
+): Promise<CheckResult[]> {
+  const companions = companionsOf(plan);
+  if (companions.length === 0) return [];
+  const flag = options.flag ?? namedEnvironmentFlag(plan);
+  const statusCmd = `opscrew status${flag}`;
+  const verifyCmd = `opscrew verify${flag}`;
+
+  if (shell === undefined) {
+    return [
+      checkResult(
+        "companions-running",
+        "Companion containers are running",
+        "high",
+        "skip",
+        `Skipped companion container checks (${companions.map((c) => c.name).join(", ")}): OpsCrew has no SSH login to the server on this computer.`,
+        {
+          remediation: `Run \`${statusCmd}\` or \`${verifyCmd}\` from the machine with the server's deploy key to verify companion container health.`,
+        },
+      ),
+    ];
+  }
+
+  const results: CheckResult[] = [];
+  for (const companion of companions) {
+    const id = `companion-${companion.name}-running`;
+    const title = `Companion ${companion.name} is running`;
+    const logsCmd = `opscrew logs${flag} --part ${companion.name}`;
+    const read = await readServiceProcessState(shell, plan.app.name, companion.name);
+    if (!read.ok) {
+      results.push(
+        read.missing
+          ? checkResult(
+              id,
+              title,
+              "high",
+              "fail",
+              `No container was found for companion ${companion.name} on the server.`,
+              {
+                remediation: `Check that the latest deploy run succeeded and inspect the server with \`${statusCmd}\`.`,
+              },
+            )
+          : checkResult(
+              id,
+              title,
+              "high",
+              "fail",
+              `Could not check companion ${companion.name} on the server (${read.reason}).`,
+              {
+                remediation: `Check that the server is reachable over SSH (\`${statusCmd}\`), then run \`${verifyCmd}\` again.`,
+              },
+            ),
+      );
+      continue;
+    }
+
+    const { status, restarting, restartCount, health } = read.state;
+    const hasHc = companion.healthCheck !== undefined;
+    const suffix =
+      restartCount > 0 ? ` (${plural(restartCount, "restart")} since the last deploy)` : "";
+
+    if (restarting || status === "restarting") {
+      results.push(
+        checkResult(
+          id,
+          title,
+          "high",
+          "fail",
+          `Companion ${companion.name} is restarting${suffix}.`,
+          {
+            remediation: `Read its logs (\`${logsCmd}\`) to see why it exits, fix its configuration, and deploy again.`,
+          },
+        ),
+      );
+      continue;
+    }
+
+    if (status !== "running") {
+      results.push(
+        checkResult(
+          id,
+          title,
+          "high",
+          "fail",
+          `Companion ${companion.name} is ${status} instead of running${suffix}.`,
+          {
+            remediation: `Read its logs (\`${logsCmd}\`) to see why it stopped, then deploy again.`,
+          },
+        ),
+      );
+      continue;
+    }
+
+    if (hasHc && health !== "healthy") {
+      const detail =
+        health === "starting"
+          ? `Companion ${companion.name} is running, and its health check is still starting${suffix}.`
+          : health === undefined
+            ? `Companion ${companion.name} is running, but Docker reports no health status for its planned healthCheck${suffix}.`
+            : `Companion ${companion.name} is running, but its health check reports ${health} instead of healthy${suffix}.`;
+      results.push(
+        checkResult(id, title, "high", "fail", detail, {
+          remediation: `Read its logs (\`${logsCmd}\`) and run \`${verifyCmd}\` again once healthy.`,
+        }),
+      );
+      continue;
+    }
+
+    if (restartCount > 0) {
+      results.push(
+        checkResult(
+          id,
+          title,
+          "high",
+          "warn",
+          hasHc
+            ? `Companion ${companion.name} is running and healthy, but it restarted ${plural(restartCount, "time")} since the last deploy.`
+            : `Companion ${companion.name} is running, but it restarted ${plural(restartCount, "time")} since the last deploy.`,
+          {
+            remediation: `Read its logs (\`${logsCmd}\`) to see why it restarted (it may have crashed or run out of memory).`,
+          },
+        ),
+      );
+      continue;
+    }
+
+    results.push(
+      checkResult(
+        id,
+        title,
+        "high",
+        "pass",
+        hasHc
+          ? `Companion ${companion.name} is running and healthy, with no restarts since the last deploy.`
+          : `Companion ${companion.name} is running, with no restarts since the last deploy.`,
+      ),
+    );
+  }
+  return results;
 }

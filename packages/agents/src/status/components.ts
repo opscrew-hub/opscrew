@@ -8,6 +8,7 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  companionsOf,
   type DeployPlan,
   poolerName,
   postgresPooler,
@@ -42,6 +43,10 @@ export function plannedComponents(plan: DeployPlan): PlannedComponent[] {
     ...(plan.processes.cron.some((job) => job.enabled)
       ? [{ service: "cron", what: "the cron jobs" }]
       : []),
+    ...companionsOf(plan).map((companion) => ({
+      service: companion.name,
+      what: "the companion",
+    })),
     ...plan.services
       .filter((service) => service.enabled)
       .flatMap((service) => [
@@ -221,12 +226,17 @@ export function componentStatus(
     }
   }
   const showAppHealth = plan.app.healthCheck?.kind === "command";
+  const companionsWithHealth = new Set(
+    companionsOf(plan)
+      .filter((companion) => companion.healthCheck !== undefined)
+      .map((companion) => companion.name),
+  );
   const components = componentsOn(plan, server).map((component) => {
     const found = counts.get(component.service) ?? { containers: 0, running: 0 };
     const includeHealth =
       found.running > 0 &&
       found.health !== undefined &&
-      (component.service === "app" ? showAppHealth : false);
+      (component.service === "app" ? showAppHealth : companionsWithHealth.has(component.service));
     return {
       ...component,
       containers: found.containers,
