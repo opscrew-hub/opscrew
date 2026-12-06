@@ -144,6 +144,8 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "check-key": "The scheduled check's key",
   "postgres-cold-fence": "The replacement PostgreSQL stock-path marker",
   "uptime-report": "The uptime report (the server's checks sent to the Cloudflare uptime Worker)",
+  "dnssrv-acme-tls":
+    "OpsCrew Managed DNS wildcard Let's Encrypt TLS (ACME DNS-01 hook, root-only token, renewal timer)",
   beszel: "Beszel",
   alloy: "Grafana Alloy",
   monitoring: "OpsCrew's monitoring stack",
@@ -153,6 +155,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "game-agent": "Game-server action agent bounds manifest (/etc/opscrew/game-agent)",
   "copy-control": "Copy-control command and forced SSH key (/usr/local/sbin/opscrew-copy-control)",
   "crash-loop": "Crash-loop auto-rollback controller (units, script, bundle and recipe)",
+  autoscale: "Bounded autoscaling controller (units, script, bundle and recipe)",
 };
 
 const RUNTIME_FILES_TITLE = "OpsCrew's runtime files of the app";
@@ -905,6 +908,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "check-key":
     case "postgres-cold-fence":
     case "uptime-report":
+    case "dnssrv-acme-tls":
     case "beszel":
     case "alloy":
     case "monitoring":
@@ -923,6 +927,10 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "crash-loop":
       return [
         "The crash-loop auto-rollback controller's recipe, units, script, bundle or timer differs from the approved plan.",
+      ];
+    case "autoscale":
+      return [
+        "The bounded autoscaling controller's recipe, units, script, bundle or timer differs from the approved plan.",
       ];
   }
 }

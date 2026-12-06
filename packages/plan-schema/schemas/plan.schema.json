@@ -1727,6 +1727,107 @@
           },
           "required": ["app", "environment"],
           "additionalProperties": false
+        },
+        "autoscale": {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,40}$"
+            },
+            "environment": {
+              "type": "string",
+              "pattern": "^(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9]|production|github-pages|modules)$)(?!(?:storage|backups)(?:-|$))(?!(?:.*-)?(?:service|env)(?:-|$))[a-z][a-z0-9-]{0,15}$"
+            },
+            "billing": {
+              "default": "per-copy",
+              "type": "string",
+              "enum": ["per-copy", "kept"]
+            },
+            "statelessCopies": {
+              "minItems": 1,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              }
+            },
+            "minCopies": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "maxCopies": {
+              "type": "integer",
+              "minimum": 2,
+              "maximum": 50
+            },
+            "cooldownSeconds": {
+              "default": 300,
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 86400
+            },
+            "triggers": {
+              "minItems": 1,
+              "maxItems": 5,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "metric": {
+                    "type": "string",
+                    "enum": ["cpu_percent", "memory_percent", "request_latency_ms"]
+                  },
+                  "scaleOutAbove": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "scaleInBelow": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "sustainedSeconds": {
+                    "default": 60,
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 3600
+                  }
+                },
+                "required": ["metric", "scaleOutAbove", "scaleInBelow"],
+                "additionalProperties": false
+              }
+            },
+            "monthlyBudgetCap": {
+              "type": "object",
+              "properties": {
+                "amount": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "currency": {
+                  "type": "string",
+                  "enum": ["EUR", "USD"]
+                }
+              },
+              "required": ["amount", "currency"],
+              "additionalProperties": false
+            },
+            "allowScaleInRemoval": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "app",
+            "environment",
+            "statelessCopies",
+            "minCopies",
+            "maxCopies",
+            "triggers",
+            "monthlyBudgetCap"
+          ],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

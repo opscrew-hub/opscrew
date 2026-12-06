@@ -172,8 +172,10 @@ describe('OpsCrew Managed DNS (dns.provider: "dnssrv") (#187)', () => {
         }),
       ]),
     );
+  });
 
-    const preview = DeployPlanSchema.safeParse(
+  it("accepts PR preview environments on dnssrv (ADR 0026 amendment, #203) and refuses invalid combinations", () => {
+    const valid = DeployPlanSchema.parse(
       basePlan({
         app: { name: "shop-preview", port: 3000, healthPath: "/health", env: [] },
         environment: {
@@ -181,16 +183,63 @@ describe('OpsCrew Managed DNS (dns.provider: "dnssrv") (#187)', () => {
           previews: { domain: "preview.example.com" },
         },
         dns: { provider: "dnssrv", zone: "example.com", proxied: false, www: false },
+        security: { wafCustomRules: false, httpAllowedFrom: "any" },
       }),
     );
-    expect(preview.success).toBe(false);
-    expect(preview.error?.issues).toEqual(
+    expect(valid.dns.provider).toBe("dnssrv");
+    expect(valid.environment?.previews?.domain).toBe("preview.example.com");
+    expect(activeEdgeProvider(valid)).toBeUndefined();
+
+    // Refuses httpAllowedFrom: "edge" on DNS-only dnssrv previews
+    const edgeHttp = DeployPlanSchema.safeParse(
+      basePlan({
+        app: { name: "shop-preview", port: 3000, healthPath: "/health", env: [] },
+        environment: { name: "preview", previews: { domain: "preview.example.com" } },
+        dns: { provider: "dnssrv", zone: "example.com", proxied: false, www: false },
+        security: { wafCustomRules: false, httpAllowedFrom: "edge" },
+      }),
+    );
+    expect(edgeHttp.success).toBe(false);
+    expect(edgeHttp.error?.issues).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          path: ["dns", "provider"],
-          message: expect.stringContaining('must be "cloudflare" with previews'),
+          path: ["security", "httpAllowedFrom"],
+          message: expect.stringContaining(
+            'must be "any" with OpsCrew Managed DNS (dnssrv) previews',
+          ),
         }),
       ]),
     );
+
+    // Refuses proxied: true, dns.edge, dns.www: true, dns.domain, missing dns.zone, and domain outside zone
+    const badCases = [
+      { dns: { provider: "dnssrv", zone: "example.com", proxied: true, www: false } },
+      {
+        dns: { provider: "dnssrv", edge: "bunny", zone: "example.com", proxied: true, www: false },
+      },
+      { dns: { provider: "dnssrv", zone: "example.com", proxied: false, www: true } },
+      {
+        dns: {
+          provider: "dnssrv",
+          domain: "preview.example.com",
+          zone: "example.com",
+          proxied: false,
+          www: false,
+        },
+      },
+      { dns: { provider: "dnssrv", proxied: false, www: false } },
+      { dns: { provider: "dnssrv", zone: "other.example.net", proxied: false, www: false } },
+    ];
+    for (const override of badCases) {
+      const parsed = DeployPlanSchema.safeParse(
+        basePlan({
+          app: { name: "shop-preview", port: 3000, healthPath: "/health", env: [] },
+          environment: { name: "preview", previews: { domain: "preview.example.com" } },
+          security: { wafCustomRules: false, httpAllowedFrom: "any" },
+          ...override,
+        }),
+      );
+      expect(parsed.success, JSON.stringify(override)).toBe(false);
+    }
   });
 });

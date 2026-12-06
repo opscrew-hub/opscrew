@@ -12,10 +12,13 @@ import { commandFlags } from "../environments/choice";
 import {
   allocateNetwork,
   deviceConfig,
+  hasPublicAddress,
   nextDeviceAddress,
+  presharedPairKey,
   publicEndpoints,
   serverNetworkInputs,
   type WireGuardKeyPair,
+  wireGuardPresharedKey,
   x25519KeyPair,
 } from "../network";
 import { requireNoNetworkBesidePreviews } from "../previews/host";
@@ -23,11 +26,16 @@ import { applyNetworkPlans, type NetworkServer } from "../provision/network";
 import {
   outcomeSummary,
   readServerAddresses,
+  readValidJson,
   updateServerAddresses,
   withApprovals,
   writePlanIfChanged,
 } from "../shared";
-import { recordGeneratedEntries } from "../shared/app-secrets";
+import {
+  GeneratedValuesSchema,
+  generatedValuesFile,
+  recordGeneratedEntries,
+} from "../shared/app-secrets";
 import { appServers } from "../shared/servers";
 import { requireNoOtherApps } from "../shares/guard";
 import { memberAddress } from "./grants";
@@ -252,11 +260,18 @@ export async function vpnAdd(
   const endpoints = await publicEndpoints(deps, plan);
   const monitoring = await sharedMonitoringServer(deps, plan, services);
   const keys = services.keys ?? x25519KeyPair;
+  const psk = services.psk ?? wireGuardPresharedKey;
   const created = plan.network === undefined || plan.network.members.length === 0;
   if (created) {
     const facts = Object.fromEntries(servers.map((server) => [server.name, server.facts]));
-    const allocated = allocateNetwork(plan, facts, keys);
+    const allocated = allocateNetwork(plan, facts, keys, psk);
     await recordGeneratedEntries(deps, "network", allocated.privateKeys);
+    if (Object.keys(allocated.presharedKeys).length > 0) {
+      for (const value of Object.values(allocated.presharedKeys)) {
+        deps.redactor.addLiteral(value, "network-psk");
+      }
+      await recordGeneratedEntries(deps, "networkPresharedKeys", allocated.presharedKeys);
+    }
     plan = { ...plan, network: allocated.network };
   }
   const file = deviceConfigFile(deps.paths, device);
@@ -278,9 +293,21 @@ export async function vpnAdd(
         ? [...network.devices, entry]
         : network.devices.map((d) => (d.name === device ? entry : d));
     plan = { ...plan, network: { ...network, devices } };
+    const devicePsks: Record<string, string> = {};
+    const pairPsks: Record<string, string> = {};
+    for (const member of network.members) {
+      if (!hasPublicAddress(plan, member.name)) continue;
+      const value = psk();
+      deps.redactor.addLiteral(value, "network-psk");
+      devicePsks[member.name] = value;
+      pairPsks[presharedPairKey(member.name, device)] = value;
+    }
     // The key's only copy goes into its file before the plan names the device.
-    config = deviceConfig(plan, device, pair.privateKey, endpoints);
+    config = deviceConfig(plan, device, pair.privateKey, endpoints, devicePsks);
     await writeDeviceConfig(file, config);
+    if (Object.keys(pairPsks).length > 0) {
+      await recordGeneratedEntries(deps, "networkPresharedKeys", pairPsks);
+    }
     await writePlanIfChanged(deps, plan);
     deps.reporter.success(
       `Made device ${device}'s key and wrote its WireGuard configuration to ${file}, which only you can read. OpsCrew keeps no other copy of its key.`,
@@ -393,6 +420,17 @@ export async function vpnRemove(
     phase: VPN_PHASE,
   });
   await writePlanIfChanged(deps, withApprovals(after, outcomes.values()));
+  const existingPsks =
+    (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.networkPresharedKeys ??
+    {};
+  const removePsks: Record<string, undefined> = {};
+  for (const member of network.members) {
+    const pairKey = presharedPairKey(member.name, device);
+    if (pairKey in existingPsks) removePsks[pairKey] = undefined;
+  }
+  if (Object.keys(removePsks).length > 0) {
+    await recordGeneratedEntries(deps, "networkPresharedKeys", removePsks);
+  }
   if ((await readServerAddresses(deps.paths)).thisDevice === device) {
     await updateServerAddresses(deps.paths, ({ thisDevice: _gone, ...rest }) => rest);
   }

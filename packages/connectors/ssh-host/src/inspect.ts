@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell and Go templates, not JavaScript templates.
 import type { RemoteExec } from "@opscrew/contracts";
 import { canonicalJson, isRecord, OpsCrewError } from "@opscrew/core";
+import { AUTOSCALE_INSPECT_SNIPPET, parseAutoscaleFacts } from "./autoscale";
 import {
   ADDON_KINDS,
   ADDON_PROJECTS,
@@ -509,6 +510,7 @@ for conf in ${WIREGUARD_DIR}/wg-opscrew*.conf; do
   unit_state "iface $name" "wg-quick@$name.service"
   ip -4 -o addr show dev "$name" | awk -v name="$name" '{ print "iface " name " address " $4 }'
   wg show "$name" peers | sed "s/^/iface $name peer /"
+  wg show "$name" preshared-keys | awk -v name="$name" '$2 != "(none)" && $2 != "" { print "iface " name " pskpeer " $1 }'
 done
 echo "filterunit $(sum_or_dash ${NETWORK_FILTER_UNIT})"
 for script in ${NETWORK_FILTER_SCRIPT_PREFIX}wg-opscrew*; do
@@ -775,6 +777,7 @@ docker_info && printf '%s\\n' "$docker_info_json" | sed -n 's/.*"FirewallBackend
   ["dns-updater-files", DNS_UPDATER_FILES_SNIPPET],
   ["uptime-report", UPTIME_REPORT_SNIPPET],
   ["crash-loop", CRASH_LOOP_INSPECT_SNIPPET],
+  ["autoscale", AUTOSCALE_INSPECT_SNIPPET],
   ["game-agent-bounds", GAME_AGENT_BOUNDS_SNIPPET],
   ["copy-control", COPY_CONTROL_SNIPPET],
   ["tailscale", TAILSCALE_INSPECT_SNIPPET],
@@ -1227,6 +1230,17 @@ export function factsFromOutput(output: string, privilege: HostFacts["privilege"
         cl.timer !== null ||
         cl.instances.length > 0;
       return hasAny ? { crashLoop: cl } : {};
+    })(),
+    ...(() => {
+      const as = parseAutoscaleFacts(text("autoscale"));
+      const hasAny =
+        as.version !== null ||
+        as.script !== null ||
+        as.bundle !== null ||
+        as.service !== null ||
+        as.timer !== null ||
+        as.instances.length > 0;
+      return hasAny ? { autoscale: as } : {};
     })(),
     ...(Object.keys(parseGameAgentBounds(text("game-agent-bounds"))).length > 0
       ? { gameAgentBounds: parseGameAgentBounds(text("game-agent-bounds")) }

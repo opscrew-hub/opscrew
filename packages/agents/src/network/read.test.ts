@@ -5,6 +5,7 @@ import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { updateServerAddresses } from "../shared/server-record";
+import { networkStatusLines } from "../status/network";
 import { createTestPhaseDeps, ScriptedRunner, testKeyMaker } from "../testing";
 import { monitoredPlan, senderPlan, splitPlan, withNetwork } from "./__fixtures__/plans";
 import { allocateNetwork } from "./allocate";
@@ -340,5 +341,36 @@ describe("readNetwork", () => {
     const { network: _n, ...plan } = w.plan;
     expect(await readNetwork(w.deps, plan as DeployPlan, w.services)).toEqual([]);
     expect(w.commands).toEqual([]);
+  });
+
+  it("surfaces WireGuard presharedKey status and advises upgrading legacy peers without leaking keys (#196)", async () => {
+    const w = await world({
+      handshakes: {
+        app: { data: 5, laptop: 60 },
+        data: { app: 10, laptop: 30 },
+      },
+    });
+    const baseRead = w.services.readWireGuard as NonNullable<ReadNetworkServices["readWireGuard"]>;
+    const legacyLinks = await readNetwork(w.deps, w.plan, {
+      ...w.services,
+      async readWireGuard(shell, iface, privilege, rootImage) {
+        const peers = await baseRead(shell, iface, privilege, rootImage);
+        return peers.map((peer) => ({ ...peer, presharedKey: false }));
+      },
+    });
+    expect(legacyLinks.every((link) => link.presharedKey === false)).toBe(true);
+    const legacyStatus = networkStatusLines(w.plan, legacyLinks, []).join("\n");
+    expect(legacyStatus).toContain("opscrew rotate network");
+
+    const hardenedLinks = await readNetwork(w.deps, w.plan, {
+      ...w.services,
+      async readWireGuard(shell, iface, privilege, rootImage) {
+        const peers = await baseRead(shell, iface, privilege, rootImage);
+        return peers.map((peer) => ({ ...peer, presharedKey: true }));
+      },
+    });
+    expect(hardenedLinks.every((link) => link.presharedKey === true)).toBe(true);
+    const hardenedStatus = networkStatusLines(w.plan, hardenedLinks, []).join("\n");
+    expect(hardenedStatus).not.toContain("no preshared key");
   });
 });

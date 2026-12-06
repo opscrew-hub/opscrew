@@ -5,7 +5,7 @@
  * pieces, then the GitHub secrets. The server and everything of its environment stay.
  */
 import { join } from "node:path";
-import { planAddon } from "@opscrew/connector-ssh-host";
+import { planAddon, planDnssrvAcmeTls } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
 import { OpsCrewError, plural } from "@opscrew/core";
 import { APP_SERVER, type DeployPlan } from "@opscrew/plan-schema";
@@ -36,6 +36,7 @@ import {
   teardownSummary,
 } from "./common";
 import { confirmDeletion, deletionSession, discardPlan } from "./deletion";
+import { removeDeploymentRecords } from "./dnssrv";
 import {
   applySharedRemoval,
   planSharedRemoval,
@@ -62,6 +63,7 @@ export async function destroySharedPreviews(
   const services = options.services ?? {};
   const name = plan.app.name;
   const host = plan.environment?.previews?.server?.environment as string;
+  const dnssrv = plan.dns.provider === "dnssrv";
   const stateHere = await hasState(deps.paths);
   if (options.undoHost === true) {
     throw new OpsCrewError(
@@ -72,17 +74,23 @@ export async function destroySharedPreviews(
   }
   if (!hasDeployment(plan) && !(stateHere && plan.deployment.destroyedAt === undefined)) {
     // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
-    const removed = await removeSharedOnly(deps, plan, services);
+    const removed = dnssrv ? undefined : await removeSharedOnly(deps, plan, services);
     if (removed !== undefined) return removed;
     throw nothingDeployed(plan);
   }
-  // 1. Preconditions: without the state OpsCrew cannot remove the wildcard record.
-  if (!stateHere) throw await teardownStateNotHere(deps.paths.root, plan);
-  await requireInfraCode(deps, plan, "the removal of the previews' wildcard record");
+  // 1. Preconditions: Cloudflare previews need local state for the wildcard Terraform resource.
+  if (!dnssrv) {
+    if (!stateHere) throw await teardownStateNotHere(deps.paths.root, plan);
+    await requireInfraCode(deps, plan, "the removal of the previews' wildcard record");
+  }
 
   // 2. Credentials, and the server previews share, through its environment's login.
-  deps.reporter.step(`Checking the login to ${host}'s server, your Cloudflare and GitHub access`);
-  await checkCloudflare(deps, plan, services);
+  deps.reporter.step(
+    dnssrv
+      ? `Checking the login to ${host}'s server and your GitHub access`
+      : `Checking the login to ${host}'s server, your Cloudflare and GitHub access`,
+  );
+  if (!dnssrv) await checkCloudflare(deps, plan, services);
   const github = await resolveGitHub(deps, services);
   const server = await previewServer(deps, plan);
   const reached = await serverForNetwork(
@@ -99,26 +107,30 @@ export async function destroySharedPreviews(
     },
     APP_SERVER,
   );
+  const sharedAddress = await previewServerAddress(server);
 
-  // 3. What goes: the wildcard record (its address only as TF_VAR_*, the host's), and the previews.
+  // 3. What goes: the wildcard record and the previews (plus dnssrv-acme-tls on dnssrv).
   const scope = teardownScope(deps, plan, "own");
-  const setup = await setupEngine(deps, plan, options);
-  const dir = join(deps.paths.root, plan.infra.dir);
-  await ownEngineEnv(
-    deps,
-    { target: ownTarget(plan), address: await previewServerAddress(server) },
-    setup.env,
-  );
-  const iac = deletionSession(scope, { ...setup, dir });
   const place = `${host}'s server`;
   const stays = `${host}'s server and everything of ${host} on it stay as they are.`;
   const words: CloudflareRemovalWords = {
-    what: "wildcard record on Cloudflare",
+    what: dnssrv ? "wildcard record in OpsCrew Managed DNS" : "wildcard record on Cloudflare",
     place,
     tunnelAfter: "",
     stays,
   };
-  const { resources, confirmed } = await previewCloudflareRemoval(iac, words);
+  let iac: ReturnType<typeof deletionSession> | undefined;
+  let resources: ResourceChange[] = [];
+  let confirmed: Awaited<ReturnType<typeof previewCloudflareRemoval>>["confirmed"] | undefined;
+  if (!dnssrv) {
+    const setup = await setupEngine(deps, plan, options);
+    const dir = join(deps.paths.root, plan.infra.dir);
+    await ownEngineEnv(deps, { target: ownTarget(plan), address: sharedAddress }, setup.env);
+    iac = deletionSession(scope, { ...setup, dir });
+    const preview = await previewCloudflareRemoval(iac, words);
+    resources = preview.resources;
+    confirmed = preview.confirmed;
+  }
   const previews = planAddon("previews", {
     app: name,
     runAs: server.plan.target.provider === "own" ? "root" : "login",
@@ -128,9 +140,13 @@ export async function destroySharedPreviews(
       : {}),
     disable: {},
   });
-  const removed = previews.steps.filter((step) => step.state === "change").map((s) => s.title);
-  const shared = await planSharedRemoval(deps, plan, services);
-  const cloudflarePlan = removalDetails(shared);
+  const tlsRemoval = dnssrv ? planDnssrvAcmeTls({ app: name, remove: true }) : undefined;
+  const removed = [
+    ...previews.steps.filter((step) => step.state === "change").map((s) => s.title),
+    ...(tlsRemoval?.steps.filter((step) => step.state === "change").map((s) => s.title) ?? []),
+  ];
+  const shared = dnssrv ? undefined : await planSharedRemoval(deps, plan, services);
+  const cloudflarePlan = shared === undefined ? undefined : removalDetails(shared);
   deps.reporter.info(teardownSummary({ resources, removed, words }));
   if (cloudflarePlan !== undefined) deps.reporter.info(cloudflarePlan);
   await confirmDeletion(
@@ -148,12 +164,13 @@ export async function destroySharedPreviews(
     options.confirm,
   );
 
-  // 4. The previews off the server first, so none starts again; then the record and the rules.
+  // 4. The previews off the server first, so none starts again; then TLS/records/rules.
   let previewsApproval: ApprovalRecord | undefined;
+  let tlsApproval: ApprovalRecord | undefined;
   let removal: CloudflareRemoval | undefined;
   let destroyed: ResourceChange[] = [];
   try {
-    if (removed.length > 0) {
+    if (previews.steps.some((step) => step.state === "change")) {
       const outcome = await approveAndApplyHostPlan(deps, {
         plan: previews,
         remote: reached.remote,
@@ -181,31 +198,65 @@ export async function destroySharedPreviews(
       previewsApproval = outcome.approval;
       deps.reporter.success(`Removed the previews of ${name} from ${place}.`);
     }
-    if (resources.length > 0) {
+    if (tlsRemoval !== undefined) {
+      const tlsOutcome = await approveAndApplyHostPlan(deps, {
+        plan: tlsRemoval,
+        remote: reached.remote,
+        apply: reached.apply,
+        verifyLogin: reached.verifyLogin,
+        title: `Remove OpsCrew Managed DNS wildcard TLS renewal and ACME token for ${name} from ${place}`,
+        server: place,
+        planOf: place,
+        upToDate: `OpsCrew Managed DNS wildcard TLS for ${name} is already removed from ${place}.`,
+        command: COMMAND,
+        phase: "provision",
+        allowDestroy: true,
+        confirmPhrase: name,
+        intro: [
+          `This removes the root-owned wildcard TLS renewal timer, ACME hook, and /etc/opscrew/dnssrv-acme.env from ${place}.`,
+          stays,
+        ],
+        auditAs: "host dnssrv-acme-tls removal",
+        secrets: async () => ({}),
+      });
+      tlsApproval = tlsOutcome.approval;
+    }
+    if (iac !== undefined && confirmed !== undefined && resources.length > 0) {
       removal = await approveCloudflareRemoval(iac, {
         confirmed,
         appChanges: removed.length > 0,
         words,
       });
     }
-    if (removal !== undefined) {
+    if (iac !== undefined && removal !== undefined) {
       destroyed = await applyCloudflareRemoval(iac, removal, services.sleep);
     }
   } finally {
     if (removal !== undefined) await discardPlan(removal.summary);
   }
-  const sharedApproval = await applySharedRemoval(deps, plan, shared);
+  const sharedApproval =
+    shared === undefined ? undefined : await applySharedRemoval(deps, plan, shared);
+  const dnsLeft = dnssrv
+    ? await removeDeploymentRecords(deps, plan, services.dnssrv, sharedAddress)
+    : [];
 
   // 5. The deploy secrets and OpsCrew's record of the deployment; the server is not this one's.
   const secretsRemoved = await removeDeploySecrets(deps, github, {
     plan,
-    done: `The previews are removed from ${place} and Cloudflare.`,
+    done: dnssrv
+      ? `The previews are removed from ${place} and OpsCrew Managed DNS.`
+      : `The previews are removed from ${place} and Cloudflare.`,
     reach: place,
   });
-  await recordTeardown(deps, plan, [previewsApproval, removal?.approval, sharedApproval], {
-    summary: `previews removed from ${place}`,
-    forgetAddress: false,
-  });
+  await recordTeardown(
+    deps,
+    plan,
+    [previewsApproval, tlsApproval, removal?.approval, sharedApproval],
+    {
+      summary: `previews removed from ${place}`,
+      forgetAddress: false,
+    },
+  );
   await deps.audit.append({
     kind: "phase",
     actor: "opscrew",
@@ -217,6 +268,7 @@ export async function destroySharedPreviews(
   deps.reporter.success(`The previews of ${name} are removed. ${stays}`);
   const remaining = [
     stays,
+    ...dnsLeft,
     ...deploySecretsLeft(github, { plan, removed: secretsRemoved }),
     containerImagesLeft(github, plan),
   ];

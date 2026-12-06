@@ -1,4 +1,9 @@
-export { ACME_DNS01_ENV_FILE, renderAcmeDns01Hook } from "./acme/dns01";
+export {
+  ACME_DNS01_ENV_FILE,
+  ACME_DNS01_HOOK_SCRIPT,
+  ACME_DNS01_SCRIPT_PATH,
+  renderAcmeDns01Hook,
+} from "./acme/dns01";
 export * from "./addons";
 export { appRoot } from "./app-root";
 export {
@@ -192,6 +197,8 @@ export {
   snapshotTakenPath,
 } from "./workflow/snapshots";
 export {
+  ACTIVE_COPIES_FILE,
+  ACTIVE_COPIES_NOTICE_PREFIX,
   CONTROLLER_PAUSED_FILE,
   CONTROLLERS_DIR,
   FAILED_DEPLOY_DIR,

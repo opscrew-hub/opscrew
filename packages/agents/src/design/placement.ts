@@ -28,6 +28,7 @@ import {
   hasPublicAddress,
   type KeyMaker,
   type NetworkHostFacts,
+  type PskMaker,
 } from "../network";
 import { databaseSize, serverOps } from "../retarget/server-ops";
 import { planFile } from "../runners/words";
@@ -43,6 +44,7 @@ import { designOwnServer, type OwnServersOptions } from "./own-servers";
 import { hasPlacement, type PlacementEdits } from "./placement-edits";
 import { withServerThreads } from "./plan";
 import {
+  autoscaleDesignLines,
   copyLatencyWarnings,
   copyServerLimits,
   loadBalancerDesignLines,
@@ -83,6 +85,8 @@ function appBackups(target: DeployTarget): boolean {
 export interface PlacementOptions extends OwnServersOptions {
   /** Makes the network's key pairs (default Node's x25519; tests pass a deterministic one). */
   keys?: KeyMaker;
+  /** Makes the network's per-pair preshared keys (default random 256-bit; tests pass a deterministic one). */
+  psk?: PskMaker;
 }
 
 /** {@link designPlacement}'s input. */
@@ -112,6 +116,8 @@ export interface DesignedPlacement {
   plan: DeployPlan;
   /** The new network members' private keys, by member, for the generated values. */
   privateKeys: Record<string, string>;
+  /** The new network pairs' 256-bit preshared keys, by canonical pair key, for the generated values. */
+  presharedKeys: Record<string, string>;
   /** Each server with its size, price and memory, the total, each hop's delay and what moves. */
   lines: string[];
   warnings: string[];
@@ -180,7 +186,7 @@ export async function designPlacement(
     // A service the deployment runs on another server still can't lose it unnoticed.
     designMove({ services: baseWithEdits.services, servers: [] }, input.previous, undefined);
     const plan = edits.monitoring === undefined ? baseWithEdits : placedPlan(baseWithEdits);
-    return { plan, privateKeys: {}, lines: [], warnings: [] };
+    return { plan, privateKeys: {}, presharedKeys: {}, lines: [], warnings: [] };
   }
   const placedServices = baseWithEdits.services.map((service) => {
     const server = edits.placed[service.name];
@@ -269,6 +275,7 @@ export async function designPlacement(
           { ...base, servers, ...(edits.network === undefined ? {} : { network: edits.network }) },
           facts,
           options.keys,
+          options.psk,
         )
       : undefined;
   // Dragonfly's threads follow the vCPUs of the server it runs on.
@@ -297,11 +304,18 @@ export async function designPlacement(
     ...(servers.length === 0 ? [] : serverLines(plan, input, designed)),
     ...pgbouncer.lines,
     ...loadBalancerDesignLines(plan),
+    ...autoscaleDesignLines(plan),
     ...hopLines(plan, designed, warnings),
     ...replicaLines(plan),
     ...(await moveLines(deps, plan, moved.move)),
   ];
-  return { plan, privateKeys: allocated?.privateKeys ?? {}, lines, warnings };
+  return {
+    plan,
+    privateKeys: allocated?.privateKeys ?? {},
+    presharedKeys: allocated?.presharedKeys ?? {},
+    lines,
+    warnings,
+  };
 }
 
 /**

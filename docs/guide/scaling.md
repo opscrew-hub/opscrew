@@ -386,3 +386,77 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   `promote`, or `abort` pull images or send registry tokens. `opscrew canary status` is strictly
   read-only. Canary rollouts do not apply to Portainer, localhost, previews, hosting accounts, or
   serverless sites.
+
+## Bounded autoscaling (version 1: kept server pool)
+
+When your app already runs stateless web copies in `app.servers` behind the front server's edge
+load balancer (`scaling.loadBalancer.kind: edge`), you can opt into OpsCrew's bounded autoscaling
+controller (`scaling.autoscale` in `opscrew/plan.yaml`).
+
+> **Version 1 saves no money:** Version 1 starts and stops app containers on the copy servers you
+> already provisioned and keep paying for, so it saves no money on cloud server bills — it frees
+> capacity during quiet periods and brings standby copies online automatically under load.
+
+```yaml
+scaling:
+  loadBalancer:
+    kind: edge
+    policy: least_conn
+  autoscale:
+    app: shop
+    environment: prod
+    billing: kept
+    statelessCopies: [web-2]
+    minCopies: 1
+    maxCopies: 2
+    cooldownSeconds: 300
+    triggers:
+      - metric: cpu_percent
+        scaleOutAbove: 70
+        scaleInBelow: 25
+        sustainedSeconds: 180
+    monthlyBudgetCap:
+      amount: 50
+      currency: EUR
+    allowScaleInRemoval: true
+```
+
+**How it works and what it enforces:**
+
+- **Where the controller runs and what it can reach:** The autoscaler runs on `app` every 60 seconds
+  as the `deploy` user (`opscrew-autoscale@<app>.timer`). It holds **no cloud, GitHub, or registry
+  credentials**. On `app` it uses Docker (which reaches every container and file on that server). On
+  each server in `statelessCopies`, OpsCrew installs `/usr/local/sbin/opscrew-copy-control` and an
+  SSH key on `app` whose forced command allows only `status`, `stats`, `start`, `stop`, and
+  `rollback` for this app. Anyone with root or `docker` group access on these servers (including the
+  deploy runner) can use that access beyond the recipe's limits.
+- **Strict isolation and preconditions:** Before installing, `opscrew provision` verifies that `app`
+  and every server in `statelessCopies` host only this app (no `target.shares`, no other apps, no
+  PR previews, no other app's deploy runner, and no misplaced copy-control key), that an alert path
+  (the scheduled check key or uptime reports) is installed, that the full kept pool's monthly cost
+  fits within `monthlyBudgetCap`, that `scaling.loadBalancer.kind` is `edge`, that triggers use
+  measured metrics (`cpu_percent` or `memory_percent`), and that your deploy workflow respects
+  `.controllers/active-copies` (so deploys keep stopped copies stopped).
+- **Tamper-evident recipe and isolated decision program:** Every bound, price figure, and date is
+  hashed into the plan's SHA-256 approval hash and pinned into a root-owned systemd drop-in. Before
+  acting, the controller verifies the recipe and decision bundle SHA-256 hashes, coordinates on
+  `.start.lock`, writes a concurrency lease, and evaluates the policy inside an isolated read-only
+  container with `--network none` and no Docker socket.
+- **Safe scale-out and drained scale-in:** On `scale-out`, the controller starts the next declared
+  copy, waits for its HTTP health check on `app-proxy:18090` (holding `.start.lock` for up to about
+  3½ minutes — 30 checks × 5 s timeout + 2 s sleep — so a deploy arriving concurrently waits until
+  the check finishes or times out), adds it to `.controllers/active-copies`, and reloads front
+  upstreams (`start.sh upstreams`). On `scale-in` (only when `allowScaleInRemoval: true`), it
+  removes the copy from `active-copies` and reloads front upstreams **first**, waits
+  `drainSeconds + 2 × healthCheckIntervalSeconds` for in-flight requests to drain, and only then
+  stops the copy container.
+- **Approvals and removal:** Installing or changing `scaling.autoscale` requires typing `<app>-<env>`
+  against the plan's SHA-256 hash; enabling `allowScaleInRemoval: true` additionally requires
+  destructive confirmation (`allowDestroy`). Removing `scaling.autoscale` from `opscrew/plan.yaml`
+  and running `opscrew provision` disables the timer, starts any stopped copies, deletes
+  `.controllers/active-copies`, reloads all copies back into the front upstreams, and keeps
+  `.controllers/actions.log` for audit history.
+- **Inspecting status:** `npx opscrew status` shows the active stateless copies, remaining cooldown,
+  whether the installed recipe hash matches your locally approved hash, and recent actions from
+  `.controllers/actions.log`. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
+  surface through your scheduled check or uptime report path.

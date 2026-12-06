@@ -22,10 +22,14 @@ are.
 
 ## Setting up previews
 
-Previews need a domain of their own on [Cloudflare](cloudflare.md): a zone used only for previews,
-not your app's domain. If your app runs at `shop.example.com`, previews could use `example.net`. A
-domain costs about $10 a year, and [`opscrew domain buy`](domains.md) buys one and sets it up in
-your Cloudflare account. See [Addresses nobody can guess](#addresses-nobody-can-guess) for why.
+Previews use either a domain of their own on [Cloudflare](cloudflare.md) (behind Cloudflare's proxy,
+with a Cloudflare Origin CA wildcard certificate) or a zone / subdomain on
+[OpsCrew Managed DNS](managed-dns.md#preview-environments-on-opscrew-managed-dns) (DNS-only wildcard
+`*.<domain>`, with a wildcard Let's Encrypt certificate renewed as root via ACME DNS-01 using a
+host-scoped `OPSCREW_DNSSRV_ACME_TOKEN`). If your app runs at `shop.example.com` on Cloudflare,
+previews could use `example.net` (a domain costs about $10 a year, and
+[`opscrew domain buy`](domains.md) buys one and sets it up in your Cloudflare account). See
+[Addresses nobody can guess](#addresses-nobody-can-guess) for why.
 Then:
 
 ```bash
@@ -446,6 +450,12 @@ whole domain (`Domain=example.com`) reaches every preview, where a pull request'
 and a preview can set such cookies for your app too. A login cookie set that way could be read by
 anyone who can push a branch. **Choose it** when your app sets its cookies for its own hostname
 only (no `Domain` attribute), and **keep a domain of their own** otherwise.
+
+**Wildcard TLS private key on the preview server:** Because Caddy serves every preview with the
+same wildcard certificate (`/srv/edge/tls/<app>/origin.key`, mode `0600`, owned by `deploy:deploy`),
+the private key is readable by the `deploy` user that runs preview Compose stacks. A compromised
+preview that breaks out of its container to `deploy` could read that key and impersonate another
+preview on `*.<domain>`.
 
 OpsCrew refuses, before anything changes, and says where to fix it:
 

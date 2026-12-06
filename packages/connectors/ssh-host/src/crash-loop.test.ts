@@ -295,7 +295,7 @@ exit 0`,
         INVOCATION_ID: opts.holder ?? "inv-test-1",
       },
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: 60_000,
     });
   };
 

@@ -8,7 +8,7 @@ import { OpsCrewError } from "@opscrew/core";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { createDnssrvClient, type DnssrvClient } from "../dnssrv/client";
-import { removeDnssrvRecords } from "../dnssrv/records";
+import { dnssrvTargetDomain, removeDnssrvRecords } from "../dnssrv/records";
 import type { ServerAddress } from "../shared";
 
 export async function removeDeploymentRecords(
@@ -18,8 +18,9 @@ export async function removeDeploymentRecords(
   /** The deployment's address, read before the teardown forgot it. */
   address: ServerAddress | undefined,
 ): Promise<string[]> {
-  const domain = plan.dns.domain;
+  const domain = dnssrvTargetDomain(plan);
   if (plan.dns.provider !== "dnssrv" || domain === undefined) return [];
+  const label = plan.environment?.previews !== undefined ? `*.${domain}` : domain;
   try {
     const { left } = await removeDnssrvRecords(deps, {
       client: client ?? createDnssrvClient(deps),
@@ -31,14 +32,14 @@ export async function removeDeploymentRecords(
     if (left.length === 0) return [];
     return [
       address === undefined
-        ? `records at ${domain} in OpsCrew Managed DNS (${left.join("; ")}): OpsCrew has no record of this deployment's address on this computer, so it left them; delete them in the OpsCrew dashboard if they were this app's`
-        : `records at ${domain} in OpsCrew Managed DNS that point at another address (${left.join("; ")}): OpsCrew left them, since this deployment did not use that address`,
+        ? `records at ${label} in OpsCrew Managed DNS (${left.join("; ")}): OpsCrew has no record of this deployment's address on this computer, so it left them; delete them in the OpsCrew dashboard if they were this app's`
+        : `records at ${label} in OpsCrew Managed DNS that point at another address (${left.join("; ")}): OpsCrew left them, since this deployment did not use that address`,
     ];
   } catch (error) {
     if (!(error instanceof OpsCrewError)) throw error;
     deps.reporter.warn(error.message);
     return [
-      `the records OpsCrew wrote for ${domain} in OpsCrew Managed DNS: delete them in the OpsCrew dashboard`,
+      `the records OpsCrew wrote for ${label} in OpsCrew Managed DNS: delete them in the OpsCrew dashboard`,
     ];
   }
 }

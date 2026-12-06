@@ -26,6 +26,7 @@ export {
   runDesign,
 } from "./run";
 export {
+  autoscaleDesignLines,
   copyLatencyWarnings,
   copyServerLimits,
   loadBalancerDesignLines,

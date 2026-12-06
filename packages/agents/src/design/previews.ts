@@ -17,8 +17,10 @@ const MAX_PREVIEW_CAP = 20;
 
 /** What design is told about a new preview environment (`opscrew env add --previews`). */
 export interface PreviewDesignInput {
-  /** The preview zone (`previews.domain`), checked by `env add`: the wildcard record `*.<zone>` goes in it. */
+  /** The preview zone (`previews.domain` or its parent zone), checked by `env add`: the wildcard record `*.<previews.domain>` goes in it. */
   zone: string;
+  /** DNS provider for the preview zone (`"cloudflare"` default; `"dnssrv"` for OpsCrew Managed DNS, #203). */
+  dnsProvider?: "cloudflare" | "dnssrv";
   /** The server type the user chose (`--size`): the cap is what its memory holds. */
   serverType?: string;
 }
@@ -198,22 +200,29 @@ export function previewStorageLine(designed: DeployPlan, name: string): string |
  * at a provider (its storage variables come from the values file, {@link previewStorageLine}), and
  * the detected seed command when its `previews` set none (`null` when detection found none).
  */
-export function previewPlan(plan: DeployPlan, zone: string, facts: ProjectFacts): DeployPlan {
+export function previewPlan(
+  plan: DeployPlan,
+  zone: string,
+  facts: ProjectFacts,
+  dnsProvider: "cloudflare" | "dnssrv" = "cloudflare",
+): DeployPlan {
   const { environment } = plan;
   // A later design's block is the previous plan's, which it keeps once this plan is made.
   const previews = environment?.previews;
   const seed = previews?.seed === undefined ? (facts.build.seedCommand ?? null) : previews.seed;
+  const dnssrv = dnsProvider === "dnssrv";
   return {
     ...plan,
     ...previewStorage(plan),
     ...(environment === undefined || previews === undefined
       ? {}
       : { environment: { ...environment, previews: { ...previews, seed } } }),
-    // Each preview's site is a Caddy site serving the previews' Origin CA certificate.
+    // Each preview's site is a Caddy site serving the wildcard certificate in /srv/edge/tls/<app>.
     ...("edge" in plan.target ? { target: { ...plan.target, edge: "caddy" as const } } : {}),
-    // Behind the proxy a preview's name is in no public certificate (research R6).
-    dns: { provider: "cloudflare", zone, proxied: true, www: false },
-    security: { ...plan.security, httpAllowedFrom: "edge" },
+    dns: dnssrv
+      ? { provider: "dnssrv", zone, proxied: false, www: false }
+      : { provider: "cloudflare", zone, proxied: true, www: false },
+    security: { ...plan.security, httpAllowedFrom: dnssrv ? "any" : "edge" },
     supplyChain: { ...plan.supplyChain, sign: false },
     cicd: { ...plan.cicd, deployTags: { enabled: false, release: false } },
   };
@@ -248,10 +257,17 @@ export function previewEdits(edits: PlacementEdits): string[] {
 }
 
 /** What the previews are, in a line: the cap, their addresses, their lifetime and their seed. */
-export function previewsLine(previews: Previews): string {
+export function previewsLine(
+  previews: Previews,
+  dnsProvider: "cloudflare" | "dnssrv" = "cloudflare",
+): string {
   const seed =
     previews.seed === null || previews.seed === undefined
       ? "with no seed command"
       : `seeded once with \`${previews.seed}\``;
-  return `Previews: up to ${plural(previews.cap, "preview")} at once at pr-<number>-<random>.${previews.domain}, behind Cloudflare's proxy, each removed after ${plural(previews.lifetimeDays, "day")} without a push, ${seed}.`;
+  const mode =
+    dnsProvider === "dnssrv"
+      ? "DNS-only via OpsCrew Managed DNS with a wildcard Let's Encrypt certificate (ACME DNS-01)"
+      : "behind Cloudflare's proxy";
+  return `Previews: up to ${plural(previews.cap, "preview")} at once at pr-<number>-<random>.${previews.domain}, ${mode}, each removed after ${plural(previews.lifetimeDays, "day")} without a push, ${seed}.`;
 }

@@ -227,17 +227,24 @@ describe("opscrew vpn on an environment that sends to another environment's moni
       name: "laptop",
       publicKey: pair.publicKey,
       allowedIp: `${device?.address}/32`,
+      presharedKey: true,
     });
     expect(filterRules(monitoring?.plan)).toContain(
       `${MONITORING_GRAFANA_PORT}=${device?.address}`,
     );
     expect(filterRules(monitoring?.plan)).toContain(`${MONITORING_PUSH_PORT}=`);
-    // Its key is staging's, from staging's generated values, passed only on apply.
-    expect(monitoring?.options.secrets).toEqual({ wireguardKey: privateKeys.monitoring });
+    // Its key and laptop PSK are staging's, from staging's generated values, passed only on apply.
+    const monitoringLaptopPsk = monitoring?.options.secrets?.wireguardPresharedKeys?.laptop;
+    expect(monitoringLaptopPsk).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    expect(monitoring?.options.secrets).toEqual({
+      wireguardKey: privateKeys.monitoring,
+      wireguardPresharedKeys: { laptop: monitoringLaptopPsk },
+    });
 
-    // The device's configuration has the monitoring server as a peer.
+    // The device's configuration has the monitoring server as a peer with its PSK.
     const config = await readFile(deviceConfigFile(r.deps.paths, "laptop"), "utf8");
     expect(config).toContain(`AllowedIPs = ${self.address}/32`);
+    expect(config).toContain(`PresharedKey = ${monitoringLaptopPsk}`);
 
     // The output says where Grafana is, and that it shows every environment.
     expect(r.deps.reporter.text()).toContain(
@@ -249,7 +256,11 @@ describe("opscrew vpn on an environment that sends to another environment's moni
       "host-apply",
     ]);
 
-    expectNoLeak(r, result, [pair.privateKey, ...Object.values(privateKeys)]);
+    expectNoLeak(r, result, [
+      pair.privateKey,
+      monitoringLaptopPsk as string,
+      ...Object.values(privateKeys),
+    ]);
   });
 
   it("vpn remove also takes the device off the monitoring server's interface for this network", async () => {
