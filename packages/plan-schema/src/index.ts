@@ -158,6 +158,12 @@ export {
 export * from "./requirements";
 export * from "./scan-config";
 export {
+  publicServiceVariableNames,
+  type ServiceVariables,
+  ServiceVariablesSchema,
+  serviceVariableNames,
+} from "./service-variables";
+export {
   hasLocalStorage,
   MAX_STORAGE_VOLUMES,
   RESERVED_STORAGE_VOLUME_NAMES,

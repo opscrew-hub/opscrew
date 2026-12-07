@@ -21,6 +21,7 @@ import {
   EnvVarNameSchema,
   isHostingTarget,
   isServerlessTarget,
+  publicServiceVariableNames,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { followsBranch, workflowBranch } from "../environments/branches";
@@ -714,13 +715,17 @@ export function appValueRows(plan: DeployPlan, record?: RecordedValues): AppValu
   const rows: AppValueRow[] = plan.app.env.map(({ name, secret, source }) =>
     enrich({ name, secret, source }),
   );
+  const publicMapped = publicServiceVariableNames(plan);
   for (const name of serviceFilledNames(plan)) {
     if (variableOf(plan, name) !== undefined) continue;
     const storage = storageVariableKind(name);
     rows.push(
       enrich({
         name,
-        secret: storage === undefined ? !publicSplitSetting(name) : storage === "key",
+        secret:
+          storage === undefined
+            ? !(publicSplitSetting(name) || publicMapped.has(name))
+            : storage === "key",
         source: "derived",
       }),
     );
