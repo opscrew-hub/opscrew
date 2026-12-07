@@ -175,8 +175,10 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
       take. An open pull request doesn't hold you to one task.
     - **No polling:** run the watcher (below), which wakes you on the review.
     - **When a review arrives:** answer its change requests before anything else.
-  - **The review:** answer each review comment in the same pull request, with a commit or a reply.
-    The lead merges once nothing is open, so don't merge it yourself.
+  - **The review:** push the fix commit (with clear commit messages) — that alone triggers a
+    re-review; don't post a summary PR comment unless you need to consult the lead, push back on a
+    point, or leave an open question. The lead merges once nothing is open, so don't merge it
+    yourself.
   - **After a merge:** rebase your next branch onto `main`.
 - **Report honestly:** never mark something done that you didn't verify. A failing test or a
   skipped step is said plainly in the pull request.
