@@ -61,7 +61,7 @@ The lead asked to check these before proposing any change:
   with `terraform_data.firewall` (D8). The `ServerSnapshotApi` covers create, list, delete and
   rollback (`rebuild`), power and `findAppServers` by tag.
 - **Sizes:** server types are whatever the connector's static catalogue lists; the ladder plus the
-  `c<cores>-m<GiB>-d<GB>` pattern fit `serverType: string`.
+  `c<cores>-m<GiB>-d<GiB>` pattern fit `serverType: string`.
 
 ## What it can't express: ADR 0029 D15 (T7401, T7402)
 
@@ -84,6 +84,11 @@ target never takes a host plan. Neither shape fits, so the smallest additive sea
     be a provider with `serverSetup: "host-plan"`; such a provider is refused as a cloud target,
     in `servers` (extra servers) and as a move's old side. `created` excludes `shares` and requires
     `arch: "amd64"`. No address or LAN fact is ever in it; those stay in `.opscrew/server.json`.
+    No `created` on either side of a move, and no `shares.provider` naming such a provider (v1).
+  - **Requirements (option (a), lead decision 2026-12-07):** `requirements.yaml` names the
+    provider itself, `provider: <id>`, and needs no `region` when its declaration says
+    `host-plan` (plan-schema's `checkRequirements`). Design turns it into an own target with
+    `created` (T7412).
   - The registry accepts a host-plan provider's locations without coordinates (its place is
     unknown, as an own server's: `estimateHop` already returns undefined) and requires
     `connectorRemoval: false`, no `firstBoot`, and no `builtinOnly`.
@@ -225,8 +230,8 @@ The creator's `moduleArguments` map them to the module's `address`, `gateway` an
   undo is skipped (its VM is gone). The template, pool, storage, user and token are untouched.
 
 ### 9. Sizes (`sizes.ts`)
-The pattern itself (`c2-m4-d40`) is the size's name, so a hand-edited size needs no lookup.
-Ladder: `c1-m2-d20`, `c2-m4-d40`, `c4-m8-d80`, `c8-m16-d160`,
+The pattern itself (`c2-m4-d40`: cores, memory in GiB, disk in GiB) is the size's name, so a
+hand-edited size needs no lookup. Ladder: `c1-m2-d20`, `c2-m4-d40`, `c4-m8-d80`, `c8-m16-d160`,
 `cpuType: "dedicated"` (cores are the user's), `architecture: "x86"`, location `node`.
 
 ### 10. Location

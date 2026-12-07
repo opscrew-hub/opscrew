@@ -52,9 +52,10 @@ any of them.
   - **Effort:** high.
 
 - [ ] T7402 (shared: plan-schema) The own target's `created`
-  - **Owns:** `packages/plan-schema/src/plan.ts`, a new `packages/plan-schema/src/created.test.ts`,
-    `packages/plan-schema/src/index.ts`, `packages/plan-schema/schemas/{plan,requirements}.schema.json`
-    (generated).
+  - **Owns:** `packages/plan-schema/src/{plan,requirements}.ts`, a new
+    `packages/plan-schema/src/created.test.ts`, `packages/plan-schema/src/index.ts`,
+    `packages/plan-schema/schemas/{plan,requirements}.schema.json` (generated), and the
+    `OwnDeployTarget` type pin in `schemas.test.ts`.
   - **Reads:** plan "What it can't express"; `OwnTargetSchema`, `CloudTargetSchema`, the `servers`
     and move schemas, `DEFAULT_IMAGES` in `plan.ts`; T7401's declaration field.
   - **Depends:** T7401 (stacked on its branch, same pull request).
@@ -64,7 +65,11 @@ any of them.
       `amd64` refused; each refusal's message says what to change;
     - a `host-plan` provider refused as a cloud target, as an extra server's target and as a
       move's old or new side, with a message pointing to `target.created`;
-    - `CLOUD_TARGET_PROVIDER_IDS` exported (from the generated declarations);
+    - `CLOUD_TARGET_PROVIDER_IDS` exported (from the generated declarations), and
+      `hostPlanProviderIds(declarations)`, the one predicate (the registry reads it too);
+    - (review) no `created` on either side of a move; `shares.provider` never a `host-plan`
+      provider; requirements naming a `host-plan` provider need no `region`
+      (`checkRequirements`, option (a) in the plan);
     - with no `host-plan` declaration yet, the tests use a declaration list injected through the
       refinement's helper, not a package; every existing fixture parses as before.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/plan-schema`.
@@ -167,7 +172,28 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     `packages/agents/src/verify/__fixtures__/plan.ts`,
     `packages/iac-templates/src/__fixtures__/plans.ts`) and any test that then builds a cloud
     target for every provider: only the line that iterates the providers, switched to
-    `CLOUD_TARGET_PROVIDERS` / `CLOUD_TARGET_PROVIDER_IDS`.
+    `CLOUD_TARGET_PROVIDERS` / `CLOUD_TARGET_PROVIDER_IDS`. The production lists of every
+    provider, and their tests, each checked (a site that also needs the `host-plan` provider stays
+    on the full list):
+    - `packages/agents/src/providers/profiles.ts`: `VPS_PROVIDERS` from `CLOUD_TARGET_PROVIDERS`
+      (so `DEFAULT_CLOUD_PROVIDER` and `providerFromTokens` too); `PROFILES`, and so
+      `providerProfile`, keep every provider, as the creator's connector and texts are read there;
+    - `packages/agents/src/init/checks.ts` (found by the check): stays on every provider, as
+      `opscrew init` checks the `host-plan` provider's credentials too (US1 1); its
+      `VPS_PROVIDERS` reads switch to the full list;
+    - `packages/agents/src/advise/rules/cost.ts` and `design/server-changes.ts` (other providers
+      to move to): the target list, through `VPS_PROVIDERS`;
+    - `packages/cli/src/commands/retarget.ts`: `CLOUDS` and the `--to` choices from the target
+      list;
+    - `packages/mcp-server/src/providers.ts`: `CLOUD_IDS` (only the retarget line reads it) from
+      the target list; `packages/mcp-server/src/tools/interview.ts`: stays on every provider (the
+      interview offers the `host-plan` one);
+    - `packages/agents/src/providers/catalogue.ts`: no `serverWithDatabase` suggestion for a
+      `host-plan` provider (it suggests a cloud target); its entry stays;
+    - hints: `design/servers.ts`, `design/own-servers.ts`, `environments/previews.ts` and
+      `vpn/servers.ts` name the target list (through `VPS_PROVIDERS`, or switched from
+      `CLOUD_PROVIDERS`); `hosting/fit.ts` and `providers/connector.ts` stay on every provider
+      (the interview and `requirements.yaml` take the `host-plan` one).
   - **Reads:** plan "What the contract already expresses", design 1–10; netcup's
     `definition.ts`; `docs/guide/provider-packages.md`.
   - **Depends:** T7402, T7407, T7408.
@@ -180,14 +206,16 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
       firewall texts of design 6); samples from the ladder;
     - the registry's conformance tests and SecOps's provider checks pass for it (the VM's key is
       found in the planned VM; if SecOps can't read the nested block, report it);
-    - `pnpm gen:providers` twice is stable; the fixture smoke passes.
+    - `pnpm gen:providers` twice is stable; the fixture smoke passes;
+    - advise never proposes a `host-plan` provider; `retarget --to` refuses one; the MCP retarget
+      list omits it; a test for each.
   - **Verify:** `pnpm gen:providers && node scripts/provider-fixture-smoke.mjs && pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox --filter=@opscrew/providers --filter=@opscrew/plan-schema --filter=@opscrew/secops`.
   - **Effort:** xhigh.
 
 ## Wave 4: the own-server flow for a created server (shared wiring, gated on `target.created`)
 
 - [ ] T7410 The own root renders the creator's module
-  - **Owns:** `packages/iac-templates/src/infra/{own,servers}.ts` and their tests, a new
+  - **Owns:** `packages/iac-templates/src/infra/{own,servers,modules}.ts` and their tests, a new
     `packages/iac-templates/src/infra/created.test.ts` and `src/__fixtures__/created.ts`.
   - **Reads:** design 5, 8; `own.ts`'s extra-server path; `extraServerModules`, `providerBlock`.
   - **Depends:** T7409.
@@ -195,7 +223,9 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     `module "server"` with `created.serverType`, the image (`created.image` or the default), the
     shared variables and design 5's root variables (declared, never in tfvars); outputs the
     server's id and address; the public DNS records still read `var.server_ipv4`; home and tunnel
-    roots render too (snapshots for each of the three); an own root without `created` unchanged.
+    roots render too (snapshots for each of the three); an own root without `created` unchanged;
+    no shared first-boot files beside a `host-plan` provider's module, gated on
+    `setsUpByHostPlan` (ADR 0029 D15's exception to D5).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** high.
 
@@ -214,11 +244,13 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
 
 - [ ] T7412 Design
   - **Owns:** `packages/agents/src/design/own.ts` and its test, a new
-    `packages/agents/src/design/created.ts` and `created.test.ts`.
+    `packages/agents/src/design/created.ts` and `created.test.ts`, and in
+    `packages/agents/src/design/run.ts` only the line that routes `requirements.provider`.
   - **Reads:** spec US1 3; FR-7407; `design/sizing.ts` (`sizeFor`), `design/own.ts`.
   - **Depends:** T7409 (in parallel with T7411).
-  - **Accept:** requirements naming a `host-plan` provider give an own target with `created`
-    (`arch: amd64`, the access from the record), the smallest rung that fits the sizing, unpriced
+  - **Accept:** requirements naming a `host-plan` provider (`provider: <id>` and no `region`,
+    option (a) in the plan) give an own target with `created` (`arch: amd64`, the access from
+    the record), the smallest rung that fits the sizing, unpriced
     with "no price: uses your own hardware"; a previous plan's hand-edited `created.serverType`
     kept; no rung fits: the largest named and the pattern shown for a custom size.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/design`.
@@ -227,7 +259,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
 - [ ] T7413 Provision
   - **Owns:** `packages/agents/src/provision/own.ts` and its test, a new
     `packages/agents/src/provision/created.ts` and `created.test.ts`,
-    `packages/agents/src/shared/{root-variables,firewalls}.ts` and their tests.
+    `packages/agents/src/shared/{root-variables,firewalls,engine}.ts` and their tests.
   - **Reads:** design 1, 5, 6, 8; ADR 0011; the own provision flow and its two approvals.
   - **Depends:** T7410, T7411, T7412.
   - **Accept:** design 8 steps 1–6 on fakes: preflight and the `PROXMOX_VE_INSECURE` refusal
@@ -236,7 +268,9 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     "not reachable from here" stop; host key pinned; `firewalls.sync` with the creator's
     connector (both datacenter states); approval 2 for the host plan; a VM with the app's tag the
     state doesn't know stops provision; the summary names the TLS trust and the CA fingerprint; no
-    API call before approval 1 (SC-7401).
+    API call before approval 1 (SC-7401); with `target.created`, every engine run (provision,
+    destroy, drift) first runs the creator connector's credential check, which refuses the insecure
+    flag, a test for each, with no provider id in shared code.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/provision src/shared`.
   - **Effort:** xhigh.
 

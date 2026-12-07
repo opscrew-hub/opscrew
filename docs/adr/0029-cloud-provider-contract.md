@@ -192,10 +192,20 @@ kinds, not on which cloud.
     `created: { provider, serverType, image? }`.
     - `provider` must declare `host-plan`. Such a provider is refused as a cloud target, as an
       extra server's target and as either side of a move, with a message pointing to
-      `target.created`. plan-schema exports `CLOUD_TARGET_PROVIDER_IDS`, the others.
+      `target.created`. plan-schema exports `CLOUD_TARGET_PROVIDER_IDS`, the others, and
+      `hostPlanProviderIds`, the one place the two kinds are told apart.
     - `created` excludes `shares` and requires `arch: "amd64"`.
+    - No `created` during a move, on either side (`target.created` while `retarget` is set, or
+      `retarget.from.target.created`): moving to or from such a server isn't supported yet.
+    - `target.shares.provider` can't be a `host-plan` provider: a second app on a server
+      OpsCrew created there isn't supported yet.
+    - `requirements.yaml` names the provider itself (`provider: <id>`), with no `region`;
+      design turns it into an own target with `created`.
     - It holds no address and no fact about the user's network: those stay on the user's
       computer, in `.opscrew/server.json`.
+  - **An exception to D5:** such a server has no first boot of OpsCrew's. Its module ships no
+    `cloud-init.yaml.tftpl`, iac-templates writes no shared first-boot file beside it, and the
+    own-server host plans do that work over SSH once the server has booted.
   - **The registry:** a `host-plan` definition needs `connectorRemoval: false` (the plan deletes
     the server), no `firstBoot` and no `builtinOnly: true` (its module creates the server with a
     real Terraform provider). Its locations need no coordinates: where its servers are is

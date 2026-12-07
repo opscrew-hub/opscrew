@@ -151,8 +151,8 @@ adapter; a live pass on the founder's Proxmox host (T7418).
 - **FR-7406 (Template required, never built):** the VM is a full clone of a user-made template
   (found by name, `defaultImage` unless the plan names another), on the template's node. Preflight
   checks the template flag and cloud-init drive (and the guest agent option with DHCP).
-- **FR-7407 (Sizes):** a fixed ladder (S 1 core, 2 GiB, 20 GB; M 2/4/40; L 4/8/80; XL 8/16/160) as
-  `c<cores>-m<GiB>-d<GB>`, any other value of the same pattern accepted; every offer priced 0 and
+- **FR-7407 (Sizes):** a fixed ladder (S 1 core, 2 GiB, 20 GiB; M 2/4/40; L 4/8/80; XL 8/16/160) as
+  `c<cores>-m<GiB>-d<GiB>`, any other value of the same pattern accepted; every offer priced 0 and
   shown as using the user's own hardware.
 - **FR-7408 (Address and login):** a static address and gateway by default, DHCP optional (then the
   module waits for the guest agent within a bounded time). The VM gets the login key OpsCrew uses
