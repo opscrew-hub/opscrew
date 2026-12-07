@@ -131,7 +131,7 @@ On your own server with several OpsCrew apps, those apps share one Grafana Alloy
 (`opscrew-alloy`) configured from `/srv/opscrew/addons/alloy/conf.d/`: each app keeps its own
 `app-<app>.alloy` configuration and its own `0600` Grafana Cloud token under `apps/<app>/`, so
 every app on the server can send to its own Grafana Cloud stack without interfering with the
-others. OpsCrew validates the combined folder with `alloy validate` before reloading and removes
+others. OpsCrew validates the combined folder with `alloy validate` before restarting it and removes
 `opscrew-alloy` only when the last app turns it off. If the first app was set up on an older
 version of OpsCrew in the single-file layout, re-run `npx opscrew addon enable grafana-cloud` (or
 `npx opscrew provision`) in that first app once to switch it to `conf.d/`.

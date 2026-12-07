@@ -285,7 +285,7 @@ repositories) share a single Grafana Alloy container (`opscrew-alloy`) configure
 `/srv/opscrew/addons/alloy/conf.d/`: one shared `00-server.alloy` for host and container
 exporters plus one self-contained `app-<app>.alloy` and `apps/<app>/` credentials folder per app.
 OpsCrew locks the folder during changes, validates the combined folder with `alloy validate`
-before reloading so a bad config never breaks another app, sums the apps' Alloy memory limits,
+before restarting it so a bad config never breaks another app, sums the apps' Alloy memory limits,
 and removes `opscrew-alloy` only when the last app disables it. If the first app was set up on an
 older version of OpsCrew in the single-file layout, re-run `npx opscrew provision` (or
 `npx opscrew addon enable grafana-cloud`) in that first app once to switch it to `conf.d/`. The

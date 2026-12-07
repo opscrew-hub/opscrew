@@ -247,7 +247,7 @@ each: share a server only between apps the same people may change.
 When you remove an app, the others keep running. The edge goes with the last app, and when
 multiple apps on the server use [Grafana Cloud](grafana-cloud.md) or
 [self-hosted monitoring](monitoring.md), they share one Grafana Alloy instance (`conf.d/app-<app>.alloy`
-per app, validated before reload) that also goes only with the last monitored app.
+per app, validated before it restarts) that also goes only with the last monitored app.
 
 A further app doesn't need the server's login typed again: in its interview, choose
 **A server another of your OpsCrew apps runs on** and name the folder of an app already there (see
