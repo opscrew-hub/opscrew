@@ -150,6 +150,7 @@ export function registerGeneratedValues(redactor: Redactor, files: Record<string
   registerNamedValues(
     redactor,
     Object.fromEntries([...recorded].map(([name, value]) => [name.replace(/^[^.]*\./, ""), value])),
+    new Set(),
   );
   for (const [name, value] of generatedLeaves(files[GENERATED_VALUES])) {
     redactor.addLiteral(value, "app-env");

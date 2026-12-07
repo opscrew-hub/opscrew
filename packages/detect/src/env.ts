@@ -2,19 +2,12 @@
  * Environment-variable reference extraction and classification. Only variable names are ever
  * collected; values (including those in `.env.example`) are never kept.
  */
+import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { basenameRel } from "./paths";
 
 /** Prefixes that bundlers inline into client-side code. */
-export const CLIENT_EXPOSED_PREFIXES = [
-  "VITE_",
-  "NEXT_PUBLIC_",
-  "REACT_APP_",
-  "PUBLIC_",
-  "NUXT_PUBLIC_",
-  "EXPO_PUBLIC_",
-  "GATSBY_",
-] as const;
+export const CLIENT_EXPOSED_PREFIXES = CLIENT_ENV_PREFIXES;
 
 const SECRET_MARKERS = [
   "SECRET",

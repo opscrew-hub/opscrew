@@ -2,6 +2,7 @@ import { escapeRegExp } from "@opscrew/core";
 import {
   cleanRepoPath,
   type ImageBuilder,
+  isClientExposedEnvName,
   type ProjectFacts,
   type RuntimeLanguage,
 } from "@opscrew/plan-schema";
@@ -32,22 +33,6 @@ export type DockerStack =
   | "python-fastapi"
   | "python-django"
   | "python-generic";
-
-/** Prefixes of environment variables that frameworks bake into the frontend at build time. */
-export const CLIENT_ENV_PREFIXES = [
-  "VITE_",
-  "NEXT_PUBLIC_",
-  "REACT_APP_",
-  "PUBLIC_",
-  "NUXT_PUBLIC_",
-  "EXPO_PUBLIC_",
-  "GATSBY_",
-] as const;
-
-/** True when a variable is read at build time and shipped to browsers (never put secrets there). */
-export function isClientExposedEnvName(name: string): boolean {
-  return CLIENT_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
-}
 
 /**
  * True when a variable of the plan's `app.env` goes to the image's build, not to the running app:

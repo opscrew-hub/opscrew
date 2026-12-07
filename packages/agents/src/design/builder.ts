@@ -1,16 +1,12 @@
 import type { PhpNeeds } from "@opscrew/detect";
+import { BUILDPACKS_OFFERS, type DockerStack, detectStack } from "@opscrew/iac-templates";
 import {
-  BUILDPACKS_OFFERS,
-  type DockerStack,
-  detectStack,
+  type AppBuild,
+  type DeployPlan,
+  type ImageBuilder,
   isClientExposedEnvName,
-} from "@opscrew/iac-templates";
-import type {
-  AppBuild,
-  DeployPlan,
-  ImageBuilder,
-  ProjectFacts,
-  RuntimeLanguage,
+  type ProjectFacts,
+  type RuntimeLanguage,
 } from "@opscrew/plan-schema";
 import { frameworkName } from "../analyze/names";
 import { offered, RUNTIME_NAMES, resolveRuntime } from "./runtime-version";

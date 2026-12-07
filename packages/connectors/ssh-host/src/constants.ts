@@ -181,6 +181,9 @@ export const PORTAINER_PORT = 9443;
 export const ADDON_KINDS = ["beszel", "alloy", "monitoring"] as const;
 export type AddonKind = (typeof ADDON_KINDS)[number];
 
+/** Compose project name for the self-hosted Headscale coordinator add-on (feature 056 PR 2). */
+export const HEADSCALE_HOST_PROJECT = "opscrew-headscale";
+
 /** The parent of the add-ons' folders on a server the user owns (root's, 0700). */
 export const ADDONS_DIR = `${ADDONS_ROOT}/addons`;
 /** The parent of the add-ons' folders on a server OpsCrew created (the deploy user's). */

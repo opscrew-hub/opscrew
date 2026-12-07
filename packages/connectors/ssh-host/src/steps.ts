@@ -124,6 +124,7 @@ import type { AppRecord } from "./facts";
 import { gameAgentStepScripts } from "./game-agent";
 import { giteaStepScripts } from "./gitea";
 import { GrantParamsSchema, grantEngine, MONITOR_LOGIN } from "./grant";
+import { headscaleStepScripts } from "./headscale";
 import {
   DOCKER_POOLS,
   hostAddress,
@@ -5179,6 +5180,7 @@ const LOGIN_STEPS: ReadonlySet<HostStepId> = new Set([
   "beszel",
   "alloy",
   "gitea",
+  "headscale",
   "deploy-key",
   "app-dirs",
 ]);
@@ -5268,6 +5270,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return addonScripts(plan, step, id);
     case "gitea":
       return giteaStepScripts(step);
+    case "headscale":
+      return headscaleStepScripts(step);
     case "game-agent":
       return gameAgentStepScripts(step);
     case "copy-control":
