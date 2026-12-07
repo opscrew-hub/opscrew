@@ -142,7 +142,7 @@ export async function waitForCloudInit(
             "PROVIDER_ERROR",
             `The server finished its first-boot setup, which ends with one restart for its updates, but it has not restarted within ${durationText(REBOOT_GRACE_MS)}.`,
             {
-              hint: "Its provider's image may lack cloud-init's power_state_change module. Restart the server from its provider's console, then run the same command again.",
+              hint: "cloud-init did not restart it (its image may lack the power_state_change module, or the restart was stopped). Restart the server from its provider's console, then run the same command again.",
             },
           );
         }

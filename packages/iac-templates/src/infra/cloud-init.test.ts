@@ -351,8 +351,9 @@ describe("cloud-init template", () => {
           const root = dir.split("\\").join("/");
           const script = command
             .replace("/usr/local/sbin/opscrew-install-docker --check", String(docker))
-            .replace(/ (\/(?:etc|run|var)\/[^\s;}]+)/g, ` ${root}$1`)
-            .replace(/touch ([^\s;]+)/g, `echo $1 >>${log}`);
+            // Quoted, so a temp folder under a user name with a space still works.
+            .replace(/ (\/(?:etc|run|var)\/[^\s;}]+)/g, ` '${root}$1'`)
+            .replace(/touch ('[^']+'|[^\s;]+)/g, `echo $1 >>'${log}'`);
           spawnSync(sh as string, ["-c", script], { encoding: "utf8" });
           return existsSync(log)
             ? readFileSync(log, "utf8")

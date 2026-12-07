@@ -303,6 +303,7 @@ The apply can also succeed and a later step stop, while OpsCrew waits for the ne
 ```text
 The server at … did not open SSH within 5 minutes.
 The server at … did not finish its first-boot setup: the package install and OpsCrew's setup script failed.
+The server finished its first-boot setup, which ends with one restart for its updates, but it has not restarted within 5 minutes.
 ```
 
 The second message names the steps that failed, as the server recorded its first boot. Before
@@ -317,6 +318,10 @@ the setup again. In a script the run stops with the command that approves it, fo
 new server). Otherwise check the server in [Hetzner Console](https://console.hetzner.cloud) (the
 message gives a command that shows what the server is doing), then run `npx opscrew provision`
 again: it continues where it stopped.
+
+The third message means the setup succeeded, but the one restart it ends with, for the updates
+the server installed, never came. Restart the server from your provider's console, then run the same
+command again: OpsCrew waits for the server to answer and goes on.
 
 ### On AWS, Azure or Google Cloud
 
