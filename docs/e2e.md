@@ -3728,8 +3728,11 @@ Each step below is one numbered test, so a run reads as "N of 11 steps":
    the account must then have exactly one server, named after the app, with no `<app>(n)`
    duplicate, and its address recorded by OpsCrew. On the server, cloud-init's config stage must
    have run (`/var/lib/cloud/instance/scripts/runcmd` exists, and `/var/lib/opscrew-ready` is
-   there), and the first boot's one restart for its updates must have happened under Kamatera's
-   startup script (`last reboot` shows it, and `/run/opscrew-reboot-pending` is gone).
+   there). When its updates needed a restart (`/var/log/cloud-init.log` shows power_state's reboot;
+   the script's `cloud-init clean --logs` makes that log this run's), the restart must have
+   happened under Kamatera's startup script: `last reboot` shows a second boot,
+   `/run/opscrew-reboot-pending` is gone, and `/var/log/opscrew-first-boot.log` has no second run
+   past the done mark.
 4. **Deploy, verify and status.** The deploy-setup pull request is merged and its deploy run must
    succeed. The app must answer on its hostname through Cloudflare; `verify` and `status` must
    pass. A value is written through the app into its SQLite file.
