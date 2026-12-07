@@ -141,11 +141,11 @@ runcmd:
   - [sh, -c, "awk '$5 >= 3071' /etc/ssh/moduli > /etc/ssh/moduli.opscrew"]
   - [sh, -c, "install -d -m 0755 /run/sshd && sshd -t || rm -f /etc/ssh/sshd_config.d/10-opscrew.conf"]
   - [systemctl, restart, ssh]
-  - [sh, -c, "/usr/local/sbin/opscrew-install-docker --check && test -f /etc/ssh/sshd_config.d/10-opscrew.conf && touch /var/lib/opscrew-ready"]
-  # Updates that need a restart (a new kernel): the first boot ends with one reboot (power_state
-  # below), so the server runs them before its first deploy. OpsCrew's wait sees it coming through
-  # this mark in /run, which the restart empties.
-  - [sh, -c, "test ! -f /var/run/reboot-required || touch /run/opscrew-reboot-pending"]
+  # Only when the setup succeeded: updates that need a restart (a new kernel) end the first boot
+  # with one reboot (power_state below), so the server runs them before its first deploy. Its mark
+  # in /run, which the restart empties, comes before the ready mark, so OpsCrew's wait never takes
+  # the server as ready before it rebooted.
+  - [sh, -c, "/usr/local/sbin/opscrew-install-docker --check && test -f /etc/ssh/sshd_config.d/10-opscrew.conf && { test ! -f /run/reboot-required || touch /run/opscrew-reboot-pending; } && touch /var/lib/opscrew-ready"]
 power_state:
   mode: reboot
   delay: now

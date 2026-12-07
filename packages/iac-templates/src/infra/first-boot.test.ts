@@ -54,6 +54,14 @@ describe("a provider that takes the first boot as a startup script", () => {
     expect(script).toContain("cloud-init modules --mode=final");
   });
 
+  it("writes its marker before cloud-init's final stage, whose reboot may end the script (#200)", () => {
+    const script = renderFirstBootScript(renderCloudInit({ sshPublicKey: PUBLIC_KEY, web: false }));
+    const final = script.indexOf("cloud-init modules --mode=final");
+    expect(script.indexOf("install -d -m 0755 /var/lib/opscrew\n")).toBeGreaterThan(-1);
+    expect(script.indexOf("install -d -m 0755 /var/lib/opscrew\n")).toBeLessThan(final);
+    expect(script.indexOf("date -Is >/var/lib/opscrew/first-boot.done")).toBeLessThan(final);
+  });
+
   it.skipIf(shellSkip !== undefined)("is a script the shell accepts", () => {
     const script = renderFirstBootScript(
       renderCloudInit({

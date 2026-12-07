@@ -7,6 +7,7 @@ import {
   NodeCommandRunner,
   OpsCrewError,
   Redactor,
+  resolveGitBashWindows,
   resolveProjectPaths,
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
@@ -272,50 +273,73 @@ describe("waiting for the server", () => {
     );
   });
 
-  it("waits through the first boot's one reboot, and never for an old server's pending reboot (#200)", async () => {
-    // The probe as the server's shell runs it, `test -f` answered from the files there now.
-    const server = (steps: readonly (readonly string[])[]) => {
-      let n = 0;
-      return {
-        host: "h",
-        async run(command: string) {
-          const files = new Set(steps[Math.min(n++, steps.length - 1)]);
-          const script = command.replace(/test -f ([^\s;]+)/g, (_m, path: string) =>
-            files.has(path) ? "true" : "false",
-          );
-          const result = spawnSync("sh", ["-c", script], { encoding: "utf8" });
-          return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
-        },
-      };
-    };
-    const ready = "/var/lib/opscrew-ready";
-    const ended = "/run/cloud-init/result.json";
-    const pending = "/run/opscrew-reboot-pending";
-    const options = { timeoutMs: 60_000, intervalMs: 10_000 };
-    // Ready, a reboot pending, then back up: ready only once the reboot emptied /run.
-    const rebooting = server([[ready, ended, pending], [ready, ended, pending], [ready]]);
-    let probes = 0;
-    const counted = {
-      ...rebooting,
-      run: (command: string) => {
-        probes++;
-        return rebooting.run(command);
+  // The probe as the server's shell runs it, `test -f` answered from the files there at each poll.
+  const sh = process.platform === "win32" ? resolveGitBashWindows(process.env) : "sh";
+  const shAvailable = sh !== undefined && spawnSync(sh, ["-c", "exit 0"]).status === 0;
+  const server = (steps: readonly (readonly string[])[]) => {
+    let n = 0;
+    return {
+      host: "h",
+      probes: () => n,
+      async run(command: string) {
+        const files = new Set(steps[Math.min(n++, steps.length - 1)]);
+        const script = command.replace(/test -f ([^\s;]+)/g, (_m, path: string) =>
+          files.has(path) ? "true" : "false",
+        );
+        const result = spawnSync(sh as string, ["-c", script], { encoding: "utf8" });
+        if (result.error) throw result.error;
+        return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
       },
     };
-    expect(await waitForCloudInit(counted, { ...options, ...clock() })).toBe("ready");
-    expect(probes).toBe(3);
-    // A reboot that never comes: still running at the wait's end, never ready.
-    expect(
-      await waitForCloudInit(server([[ready, ended, pending]]), { ...options, ...clock() }),
-    ).toBe("running");
-    // A server from before this change, with updates of its own waiting: ready as before.
-    expect(
-      await waitForCloudInit(server([[ready, ended, "/var/run/reboot-required"]]), {
-        ...options,
-        ...clock(),
-      }),
-    ).toBe("ready");
-  });
+  };
+  const ready = "/var/lib/opscrew-ready";
+  const ended = "/run/cloud-init/result.json";
+  const pending = "/run/opscrew-reboot-pending";
+
+  it.skipIf(!shAvailable)(
+    `waits through the first boot's one reboot, and never for an old server's pending reboot (#200)${shAvailable ? "" : " (requires sh, or Git for Windows)"}`,
+    async () => {
+      const options = { timeoutMs: 60_000, intervalMs: 10_000 };
+      // A reboot pending, then back up: ready only once the reboot emptied /run.
+      const rebooting = server([[ready, ended, pending], [ready, ended, pending], [ready]]);
+      expect(await waitForCloudInit(rebooting, { ...options, ...clock() })).toBe("ready");
+      expect(rebooting.probes()).toBe(3);
+      // The reboot's mark comes before the ready mark: a poll between them still waits.
+      expect(await waitForCloudInit(server([[pending]]), { ...options, ...clock() })).toBe(
+        "running",
+      );
+      // A reboot that has not come yet: still running at the wait's end, never ready.
+      expect(
+        await waitForCloudInit(server([[ready, ended, pending]]), { ...options, ...clock() }),
+      ).toBe("running");
+      // A server from before this change, with updates of its own waiting: ready as before.
+      expect(
+        await waitForCloudInit(server([[ready, ended, "/run/reboot-required"]]), {
+          ...options,
+          ...clock(),
+        }),
+      ).toBe("ready");
+    },
+  );
+
+  it.skipIf(!shAvailable)(
+    `stops after 5 minutes when cloud-init ended and the first boot's reboot never came (#200)${shAvailable ? "" : " (requires sh, or Git for Windows)"}`,
+    async () => {
+      const options = { timeoutMs: 15 * 60_000, intervalMs: 60_000 };
+      // Still in its last stage, the reboot not yet due: the wait goes on to its end.
+      expect(await waitForCloudInit(server([[ready, pending]]), { ...options, ...clock() })).toBe(
+        "running",
+      );
+      // cloud-init ended at the third poll and the reboot never came.
+      const c = clock();
+      const stuck = server([[pending], [pending], [ready, ended, pending]]);
+      const error = await waitForCloudInit(stuck, { ...options, ...c }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(OpsCrewError);
+      expect((error as OpsCrewError).message).toMatch(/has not restarted within 5 minutes/);
+      expect((error as OpsCrewError).hint).toMatch(/power_state_change/);
+      expect(c.now()).toBe(120_000 + 5 * 60_000);
+    },
+  );
 
   it("fails fast on OpenSSH bad private key permissions instead of polling until timeout", async () => {
     let calls = 0;
