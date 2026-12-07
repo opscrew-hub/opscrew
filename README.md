@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/opscrew-hub/opscrew/main/.github/assets/opscrew-header.gif" alt="OpsCrew: open-source AI DevOps CLI and MCP server for zero-downtime deployments to Hetzner, AWS, GCP, Azure, DigitalOcean, Docker and your own VPS" width="100%">
+  <a href="https://app.opscrew.dev/start?plan=free"><img src="https://raw.githubusercontent.com/opscrew-hub/opscrew/main/.github/assets/opscrew-header.gif" alt="OpsCrew: open-source AI DevOps CLI and MCP server for zero-downtime deployments to Hetzner, AWS, GCP, Azure, DigitalOcean, Docker and your own VPS" width="100%"></a>
 </p>
 
 # OpsCrew: open-source AI DevOps CLI and MCP server
@@ -10,10 +10,6 @@
   <a href="https://docs.opscrew.dev"><img src="https://img.shields.io/badge/docs-docs.opscrew.dev-2ea44f" alt="OpsCrew Documentation"></a>
   <a href="https://github.com/opscrew-hub/opscrew/wiki"><img src="https://img.shields.io/badge/wiki-OpsCrew%20Wiki-8A2BE2" alt="OpsCrew GitHub Wiki"></a>
   <a href="https://opscrew.dev/blog/"><img src="https://img.shields.io/badge/blog-opscrew.dev-informational" alt="OpsCrew Blog"></a>
-</p>
-
-<p align="center">
-  <a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
 </p>
 
 OpsCrew takes a repository on GitHub, GitLab, Gitea, Forgejo, Bitbucket or Azure DevOps to a hardened production deployment with zero downtime, on your own cloud account or VPS. Everything it creates is a plain file committed to your repo: OpenTofu or Terraform, Docker, Caddy or nginx, and the CI/CD workflows.
