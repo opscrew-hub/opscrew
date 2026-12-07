@@ -4,11 +4,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import {
+  ALLOY_COMPOSE_TEMPLATE_FILE,
+  ALLOY_NEEDS_FILE,
+  ALLOY_SERVER_CONFIG,
   type ApplyOptions,
   type AppRecord,
   HostFactsSchema,
   type HostPlan,
   hostPlanHash,
+  needsEnvOf,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, CommandRunner, RemoteExec } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
@@ -1296,7 +1300,10 @@ describe.skipIf(!hasGit)("add-ons on a server the user owns", () => {
     });
     const after = DeployPlanSchema.parse({ ...deployed, observability: { monitoring } });
     // Alloy already sends to the stack alone, as Grafana Cloud's removal plans it.
-    const enable = monitoringAlloy(after, "app");
+    const enable = monitoringAlloy(after, "app", true);
+    const shared = enable.shared!;
+    const appConf = `app-${after.app.name}.alloy`;
+    const needsEnv = needsEnvOf(shared);
     s.host.facts = HostFactsSchema.parse({
       ...s.host.facts,
       containers: [
@@ -1304,11 +1311,24 @@ describe.skipIf(!hasGit)("add-ons on a server the user owns", () => {
         { name: "opscrew-alloy-alloy-1", project: "opscrew-alloy", ports: "", running: true },
       ],
       alloy: {
+        shared: true,
+        sharedVersion: shared.version,
         destinations: ["monitoring"],
-        files: Object.fromEntries(
-          Object.entries(enable.files).map(([name, text]) => [name, sha256Hex(text)]),
-        ),
-        postgresHost: "db",
+        files: {
+          [ALLOY_SERVER_CONFIG]: sha256Hex(enable.files[ALLOY_SERVER_CONFIG]!),
+          [ALLOY_COMPOSE_TEMPLATE_FILE]: sha256Hex(enable.files[ALLOY_COMPOSE_TEMPLATE_FILE]!),
+          Caddyfile: sha256Hex(enable.files.Caddyfile!),
+        },
+        apps: {
+          [after.app.name]: {
+            destinations: ["monitoring"],
+            files: {
+              [appConf]: sha256Hex(enable.files[appConf]!),
+              [ALLOY_NEEDS_FILE]: sha256Hex(needsEnv),
+            },
+            postgresHost: `${after.app.name}-db-1`,
+          },
+        },
       },
     });
     const turnOff = async () => {

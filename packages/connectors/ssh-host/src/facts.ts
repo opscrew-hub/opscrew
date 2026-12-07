@@ -85,7 +85,8 @@ export const HostRecordSchema = z.object({
   addons: z
     .object({
       beszel: z.string().optional(),
-      alloy: z.string().optional(),
+      /** Single app (legacy or 1 owner) or sorted array of participating apps (feature 072). */
+      alloy: z.union([z.string(), z.array(z.string())]).optional(),
       monitoring: z.string().optional(),
     })
     .optional(),
@@ -96,6 +97,13 @@ export const HostRecordSchema = z.object({
   networks: z.record(z.string(), z.string()).optional(),
 });
 export type HostRecord = z.infer<typeof HostRecordSchema>;
+
+/** Normalizes `addons.alloy` (legacy single string or multi-app array) into a list of app names. */
+export function alloyOwners(addons: HostRecord["addons"] | undefined): string[] {
+  const value = addons?.alloy;
+  if (value === undefined) return [];
+  return Array.isArray(value) ? [...value] : [value];
+}
 
 const ListenerSchema = z.object({
   proto: z.enum(["tcp", "udp"]),
@@ -666,6 +674,21 @@ export const HostFactsSchema = z.object({
       destinations: z.array(z.enum(ALLOY_DESTINATIONS)),
       files: z.record(AddonFileNameSchema, z.string().regex(/^[0-9a-f]{64}$/)).default({}),
       postgresHost: z.string().optional(),
+      /** True when Alloy runs in the multi-app shared folder layout (`conf.d/`, feature 072). */
+      shared: z.boolean().optional(),
+      /** Version stamp of the shared server files (`00-server.alloy`, `Caddyfile`, `compose.yaml.tmpl`). */
+      sharedVersion: z.number().int().nonnegative().optional(),
+      /** Per-app state in shared mode, keyed by app name. */
+      apps: z
+        .record(
+          AppNameSchema,
+          z.object({
+            destinations: z.array(z.enum(ALLOY_DESTINATIONS)),
+            files: z.record(AddonFileNameSchema, z.string().regex(/^[0-9a-f]{64}$/)).default({}),
+            postgresHost: z.string().optional(),
+          }),
+        )
+        .optional(),
     })
     .optional(),
   /** Each app's GitHub Actions runner whose folder exists (see {@link runnerOf}). */

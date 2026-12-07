@@ -235,6 +235,9 @@ export const GRAFANA_ADMIN_CREDENTIAL = "grafana_admin_credential";
  */
 export const POSTGRES_MONITOR_CREDENTIAL = "postgres_monitor_credential";
 
+/** Fixed Postgres role name used by Grafana Alloy to read pg_stat_* metrics (`LOGIN` + `pg_monitor`). */
+export const MONITOR_LOGIN = "opscrew_monitor";
+
 /**
  * Alloy's secret files, which inspection never hashes: Grafana Cloud's token, then the monitoring
  * login's data source.
@@ -256,6 +259,19 @@ export const ALLOY_DESTINATIONS_FILE = ".opscrew-destinations";
  * reaches (not secret; inspection reads it instead of the data source).
  */
 export const ALLOY_POSTGRES_HOST_FILE = ".opscrew-postgres-host";
+
+/** Shared multi-app Alloy (feature 072): version stamp for shared files (`00-server.alloy`, `Caddyfile`). */
+export const ALLOY_SHARED_VERSION_FILE = ".opscrew-shared-version";
+/** Shared multi-app Alloy config folder (`00-server.alloy` + `app-<app>.alloy`). */
+export const ALLOY_CONF_DIR = "conf.d";
+/** Shared multi-app Alloy per-app state and secret folder (`apps/<app>/...`). */
+export const ALLOY_APPS_DIR = "apps";
+/** Per-app plain needs file (`apps/<app>/needs.env`) used to assemble shared `compose.yaml`. */
+export const ALLOY_NEEDS_FILE = "needs.env";
+/** Shared server-level Alloy config filename inside `conf.d/`. */
+export const ALLOY_SERVER_CONFIG = "00-server.alloy";
+/** Shared hardened Compose template file placed beside `compose.yaml` in shared Alloy mode. */
+export const ALLOY_COMPOSE_TEMPLATE_FILE = "compose.yaml.tmpl";
 
 /** The text in Beszel's rendered `config.yml` that the host step replaces with the agent token. */
 // biome-ignore lint/suspicious/noTemplateCurlyInString: the placeholder is literal text.

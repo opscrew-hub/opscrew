@@ -6,7 +6,7 @@ import {
   MAX_COMPOSE_BYTES,
   MAX_RECIPE_FILE_BYTES,
 } from "./constants";
-import { canonicalIpv4Cidr, canonicalSshSource } from "./parse";
+import { canonicalIpv4Cidr, canonicalSshSource } from "./ip-parse";
 
 /** Version of the host plan format (`HostPlan.schemaVersion`). */
 export const HOST_PLAN_SCHEMA_VERSION = 1;

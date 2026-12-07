@@ -56,7 +56,12 @@
  * `specs/020-self-hosted-monitoring/contracts/monitoring.md`.
  */
 
-export { keyFingerprint } from "./addons";
+export { alloyLegacyBlocked, keyFingerprint } from "./addons";
+export {
+  needsEnvOf,
+  type SharedAlloyMeta,
+  SharedAlloyMetaSchema,
+} from "./alloy-shared";
 export { applyHostPlan, HostApplyError } from "./apply";
 export {
   AUTOSCALE_COPY_PROXY_PORT,
@@ -136,7 +141,13 @@ export {
 export {
   ADDON_PROJECTS,
   type AddonKind,
+  ALLOY_APPS_DIR,
+  ALLOY_COMPOSE_TEMPLATE_FILE,
+  ALLOY_CONF_DIR,
   ALLOY_DESTINATIONS_FILE,
+  ALLOY_NEEDS_FILE,
+  ALLOY_SERVER_CONFIG,
+  ALLOY_SHARED_VERSION_FILE,
   addonDir,
   appDirs,
   checkKeyComment,
@@ -286,6 +297,7 @@ export {
   type AppRecord,
   type AutoscaleFacts,
   AutoscaleFactsSchema,
+  alloyOwners,
   type CrashLoopFacts,
   CrashLoopFactsSchema,
   type DnsUpdaterConfig,
