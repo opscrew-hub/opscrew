@@ -1187,6 +1187,64 @@ export const ObservabilitySchema = z.strictObject({
 });
 
 /**
+ * Shared cross-field validation for server-wide add-ons (self-hosted Gitea and self-hosted
+ * Headscale): only on a server OpsCrew deploys to, never in a preview environment, with a
+ * hostname distinct from the app's domain and other add-on subdomains, and inside the Cloudflare
+ * zone when Cloudflare DNS is used.
+ */
+function checkServerAddon(
+  plan: DeployPlanFields,
+  ctx: z.RefinementCtx,
+  addon: {
+    field: "gitea" | "headscale";
+    label: string;
+    hostname: string;
+    allowProxied: boolean;
+  },
+): boolean {
+  const { field, label, hostname, allowProxied } = addon;
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path: [field, ...path], message });
+  if (!onOneServer(plan.target.provider)) {
+    issue(
+      ["enabled"],
+      `can be true only on a server: ${label} runs on a cloud server or your own server; set ${field}.enabled to false or choose a server target`,
+    );
+    return false;
+  }
+  if (plan.environment?.previews !== undefined) {
+    issue(
+      ["enabled"],
+      `must be false with previews: ${label} runs on a persistent server, not a preview environment; set ${field}.enabled to false`,
+    );
+    return false;
+  }
+  const { dns } = plan;
+  if (dns.domain !== undefined && (hostname === dns.domain || hostname === `www.${dns.domain}`)) {
+    issue(["hostname"], `must differ from the app's domain (${dns.domain}) and its www. alias`);
+  }
+  for (const { field: otherField, hostname: otherHost } of subdomains(plan)) {
+    if (otherHost !== undefined && hostname === otherHost) {
+      issue(["hostname"], `must differ from ${otherField}.hostname (${otherHost})`);
+    }
+  }
+  if (dns.provider === "cloudflare" && dns.zone !== undefined) {
+    if (hostname !== dns.zone && !hostname.endsWith(`.${dns.zone}`)) {
+      issue(["hostname"], `must be inside ${dns.zone}, the app's Cloudflare zone`);
+    } else if (allowProxied && dns.proxied) {
+      const deep = cloudflareEdgeCoverage(hostname, dns.zone);
+      if (deep !== undefined) {
+        issue(
+          ["hostname"],
+          `must be one level below ${dns.zone}: ${deep.reason}; use a name such as ${deep.suggestion}`,
+        );
+      }
+    }
+  }
+  return true;
+}
+
+/**
  * Self-hosted Gitea's cross-field rules: only on a server OpsCrew deploys to (not serverless,
  * hosting, Portainer, or localhost), never in a preview environment, with a hostname distinct from
  * the app's domain and other add-on subdomains, and covered by Cloudflare's edge certificate when
@@ -1195,102 +1253,60 @@ export const ObservabilitySchema = z.strictObject({
 function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const gitea = giteaOf(plan);
   if (gitea === undefined) return;
-  const issue = (path: string[], message: string) =>
-    ctx.addIssue({ code: "custom", path: ["gitea", ...path], message });
-  if (!onOneServer(plan.target.provider)) {
-    issue(
-      ["enabled"],
-      "can be true only on a server: self-hosted Gitea runs on a cloud server or your own server; set gitea.enabled to false or choose a server target",
-    );
-    return;
-  }
-  if (plan.environment?.previews !== undefined) {
-    issue(
-      ["enabled"],
-      "must be false with previews: self-hosted Gitea runs on a persistent server, not a preview environment; set gitea.enabled to false",
-    );
-    return;
-  }
-  const { dns } = plan;
-  if (
-    dns.domain !== undefined &&
-    (gitea.hostname === dns.domain || gitea.hostname === `www.${dns.domain}`)
-  ) {
-    issue(["hostname"], `must differ from the app's domain (${dns.domain}) and its www. alias`);
-  }
-  for (const { field, hostname } of subdomains(plan)) {
-    if (hostname !== undefined && gitea.hostname === hostname) {
-      issue(["hostname"], `must differ from ${field}.hostname (${hostname})`);
-    }
-  }
-  if (dns.provider === "cloudflare" && dns.zone !== undefined) {
-    if (gitea.hostname !== dns.zone && !gitea.hostname.endsWith(`.${dns.zone}`)) {
-      issue(["hostname"], `must be inside ${dns.zone}, the app's Cloudflare zone`);
-    } else if (dns.proxied) {
-      const deep = cloudflareEdgeCoverage(gitea.hostname, dns.zone);
-      if (deep !== undefined) {
-        issue(
-          ["hostname"],
-          `must be one level below ${dns.zone}: ${deep.reason}; use a name such as ${deep.suggestion}`,
-        );
-      }
-    }
-  }
+  checkServerAddon(plan, ctx, {
+    field: "gitea",
+    label: "self-hosted Gitea",
+    hostname: gitea.hostname,
+    allowProxied: true,
+  });
 }
 
 /**
  * Self-hosted Headscale coordinator's cross-field rules (feature 056 PR 2 / T5609): only on a
- * server OpsCrew deploys to (not serverless, hosting, Portainer, or localhost), never in a
- * preview environment, with a hostname distinct from the app's domain, Gitea, and other add-on
- * subdomains, and inside the Cloudflare zone when Cloudflare DNS is used.
+ * server OpsCrew deploys to, never in a preview environment, never behind Cloudflare's proxy or
+ * Cloudflare Tunnel (both break Tailscale's `/ts2021` Noise upgrade, and a proxied cloud firewall
+ * blocks direct 80/443 access), with `baseDomain` distinct from `hostname` and its parent domains,
+ * and with a hostname distinct from the app's domain, Gitea, and other add-on subdomains.
  */
 function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const headscale = headscaleOf(plan);
   if (headscale === undefined) return;
   const issue = (path: string[], message: string) =>
     ctx.addIssue({ code: "custom", path: ["headscale", ...path], message });
-  if (!onOneServer(plan.target.provider)) {
-    issue(
-      ["enabled"],
-      "can be true only on a server: self-hosted Headscale runs on a cloud server or your own server; set headscale.enabled to false or choose a server target",
-    );
-    return;
-  }
-  if (plan.environment?.previews !== undefined) {
-    issue(
-      ["enabled"],
-      "must be false with previews: self-hosted Headscale runs on a persistent server, not a preview environment; set headscale.enabled to false",
-    );
-    return;
-  }
-  const { dns } = plan;
   if (
-    dns.domain !== undefined &&
-    (headscale.hostname === dns.domain || headscale.hostname === `www.${dns.domain}`)
+    !checkServerAddon(plan, ctx, {
+      field: "headscale",
+      label: "self-hosted Headscale",
+      hostname: headscale.hostname,
+      allowProxied: false,
+    })
   ) {
-    issue(["hostname"], `must differ from the app's domain (${dns.domain}) and its www. alias`);
+    return;
+  }
+  if (plan.dns.provider === "cloudflare" && plan.dns.proxied) {
+    issue(
+      ["enabled"],
+      "cannot run behind Cloudflare's HTTP proxy (dns.proxied: true): Headscale requires direct TLS termination for Tailscale's /ts2021 Noise upgrade, and a proxied cloud firewall only allows Cloudflare ranges to reach ports 80/443; set dns.proxied to false or disable Headscale",
+    );
+  }
+  if (plan.target.provider === "own" && plan.target.access === "tunnel") {
+    issue(
+      ["enabled"],
+      'cannot run in Cloudflare Tunnel mode (target.access: "tunnel"): Headscale requires direct TLS termination for Tailscale\'s /ts2021 Noise upgrade; use direct public access (target.access: "public") or disable Headscale',
+    );
   }
   const gitea = giteaOf(plan);
   if (gitea !== undefined && headscale.hostname === gitea.hostname) {
     issue(["hostname"], `must differ from gitea.hostname (${gitea.hostname})`);
   }
-  for (const { field, hostname } of subdomains(plan)) {
-    if (hostname !== undefined && headscale.hostname === hostname) {
-      issue(["hostname"], `must differ from ${field}.hostname (${hostname})`);
-    }
-  }
-  if (dns.provider === "cloudflare" && dns.zone !== undefined) {
-    if (headscale.hostname !== dns.zone && !headscale.hostname.endsWith(`.${dns.zone}`)) {
-      issue(["hostname"], `must be inside ${dns.zone}, the app's Cloudflare zone`);
-    } else if (dns.proxied) {
-      const deep = cloudflareEdgeCoverage(headscale.hostname, dns.zone);
-      if (deep !== undefined) {
-        issue(
-          ["hostname"],
-          `must be one level below ${dns.zone}: ${deep.reason}; use a name such as ${deep.suggestion}`,
-        );
-      }
-    }
+  if (
+    headscale.hostname === headscale.baseDomain ||
+    headscale.hostname.endsWith(`.${headscale.baseDomain}`)
+  ) {
+    issue(
+      ["baseDomain"],
+      `must not equal headscale.hostname (${headscale.hostname}) or any of its parent domains: Headscale refuses to start when server_url contains dns.base_domain; use an internal domain such as mesh.internal`,
+    );
   }
 }
 

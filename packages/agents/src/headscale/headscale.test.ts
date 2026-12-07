@@ -45,7 +45,8 @@ async function makeWorkspace(approve = true): Promise<{
   const home = path.join(dir, "home");
   const root = path.join(dir, "repo");
   const paths = resolveProjectPaths(root, { homedir: home, env: {} });
-  const base = await readArtifact("plan", PLAN_FIXTURE);
+  const rawBase = await readArtifact("plan", PLAN_FIXTURE);
+  const base = { ...rawBase, dns: { ...rawBase.dns, proxied: false } };
   await writeArtifact("plan", paths.files.plan, base);
 
   const approvals: ApprovalRequest[] = [];
@@ -119,13 +120,30 @@ describe("self-hosted Headscale agent lifecycle", () => {
       baseDomain: "tail.internal",
       adminUsers: ["alice@example.com"],
     });
-    // Fixture plan uses Cloudflare proxied DNS -> warns to set DNS-only for /ts2021 Noise upgrade.
-    expect(warnings.some((w) => w.includes("DNS-only"))).toBe(true);
+    expect(warnings.some((w) => w.includes("Cloudflare"))).toBe(false);
+    expect(warnings).toEqual([expect.stringContaining("--skip-other-apps-check")]);
 
     const saved = await readArtifact("plan", deps.paths.files.plan);
     expect(saved.headscale?.enabled).toBe(true);
     expect(saved.headscale?.version).toBe(HEADSCALE_VERSION);
     expect(saved.headscale?.hostname).toBe("hs.example.com");
+  });
+
+  it("refuses enabling Headscale on a Cloudflare-proxied plan", async () => {
+    const { deps, remote } = await makeWorkspace(true);
+    const plan = await readArtifact("plan", deps.paths.files.plan);
+    const proxied = {
+      ...plan,
+      dns: { ...plan.dns, provider: "cloudflare" as const, proxied: true },
+    };
+
+    await expect(
+      headscaleEnable(deps, proxied, {
+        hostname: "hs.example.com",
+        skipOtherAppsCheck: true,
+        services: { remote },
+      }),
+    ).rejects.toThrow(/dns\.proxied/i);
   });
 
   it("supports --plan-only without modifying plan.yaml or contacting the server", async () => {

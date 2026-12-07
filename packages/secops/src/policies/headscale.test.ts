@@ -47,6 +47,7 @@ async function headscalePlan() {
   const raw = parse(await readFile(PLAN_FIXTURE, "utf8")) as Record<string, unknown>;
   return DeployPlanSchema.parse({
     ...raw,
+    dns: { ...(raw.dns as Record<string, unknown>), proxied: false },
     headscale: {
       enabled: true,
       version: "0.29.8",

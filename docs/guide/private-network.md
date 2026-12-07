@@ -227,9 +227,12 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
   npx opscrew vpn mesh headscale --control-url https://hs.example.com --apply-policy
   ```
 
-  - **Cloudflare DNS note:** if your domain uses Cloudflare proxy (`dns.proxied: true`), create the
-    Headscale hostname record (`hs.example.com`) as **DNS only** (grey cloud) so your server's edge
-    proxy terminates TLS directly for Tailscale's `/ts2021` Noise upgrade.
+  - **Cloudflare proxy and tunnel refusal:** Headscale does not work behind Cloudflare's HTTP proxy
+    (`dns.proxied: true`) or Cloudflare Tunnel (`target.access: "tunnel"`), because both break
+    Tailscale's `/ts2021` Noise upgrade (and a proxied cloud server firewall lets only Cloudflare
+    ranges reach ports 80/443). OpsCrew refuses enabling self-hosted Headscale on proxied Cloudflare
+    or tunnel plans — use direct public DNS (`dns.proxied: false` / `target.access: "public"`) so
+    your server's edge proxy terminates TLS directly.
   - **Sequential minor-version upgrades:** Headscale does not support skipping minor versions
     (for example `0.28` -> `0.30`). OpsCrew tracks the pinned version in `plan.yaml` and on the
     server, refuses skipped minors or downgrades both at plan time and on the host, automatically

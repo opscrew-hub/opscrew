@@ -16,7 +16,8 @@ import {
 const PLAN_FIXTURE = path.resolve(import.meta.dirname, "__fixtures__/plan.yaml");
 
 async function basePlan() {
-  return readArtifact("plan", PLAN_FIXTURE);
+  const plan = await readArtifact("plan", PLAN_FIXTURE);
+  return { ...plan, dns: { ...plan.dns, proxied: false } };
 }
 
 describe("HeadscaleSchema and DeployPlanSchema.headscale", () => {
@@ -56,7 +57,7 @@ describe("HeadscaleSchema and DeployPlanSchema.headscale", () => {
     ).toBe(false);
   });
 
-  it("accepts a valid Headscale coordinator on a cloud or own server plan", async () => {
+  it("accepts a valid Headscale coordinator on a direct cloud or own server plan", async () => {
     const base = await basePlan();
     const plan = DeployPlanSchema.parse({
       ...base,
@@ -92,6 +93,67 @@ describe("HeadscaleSchema and DeployPlanSchema.headscale", () => {
       },
     });
     expect(headscaleOf(disabled)).toBeUndefined();
+  });
+
+  it("refuses Headscale behind Cloudflare HTTP proxy (dns.proxied: true) and in tunnel mode", async () => {
+    const raw = await readArtifact("plan", PLAN_FIXTURE);
+    const proxied = DeployPlanSchema.safeParse({
+      ...raw,
+      dns: { ...raw.dns, provider: "cloudflare", proxied: true },
+      headscale: {
+        enabled: true,
+        version: "0.29.8",
+        hostname: "hs.example.com",
+      },
+    });
+    expect(proxied.success).toBe(false);
+    if (!proxied.success) {
+      expect(
+        proxied.error.issues.some(
+          (i) => i.path.join(".") === "headscale.enabled" && i.message.includes("dns.proxied"),
+        ),
+      ).toBe(true);
+    }
+
+    const tunneled = DeployPlanSchema.safeParse({
+      ...raw,
+      dns: { ...raw.dns, provider: "cloudflare", proxied: false },
+      target: { provider: "own", mode: "vps-compose", arch: "amd64", access: "tunnel" },
+      headscale: {
+        enabled: true,
+        version: "0.29.8",
+        hostname: "hs.example.com",
+      },
+    });
+    expect(tunneled.success).toBe(false);
+    if (!tunneled.success) {
+      expect(
+        tunneled.error.issues.some(
+          (i) => i.path.join(".") === "headscale.enabled" && i.message.includes("tunnel"),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("refuses baseDomain equal to hostname or any of its parent domains", async () => {
+    const base = await basePlan();
+    for (const baseDomain of ["hs.example.com", "example.com"]) {
+      const res = DeployPlanSchema.safeParse({
+        ...base,
+        headscale: {
+          enabled: true,
+          version: "0.29.8",
+          hostname: "hs.example.com",
+          baseDomain,
+        },
+      });
+      expect(res.success, baseDomain).toBe(false);
+      if (!res.success) {
+        expect(res.error.issues.some((i) => i.path.join(".") === "headscale.baseDomain")).toBe(
+          true,
+        );
+      }
+    }
   });
 
   it("refuses Headscale in preview environments", async () => {

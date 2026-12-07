@@ -1,4 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   HEADSCALE_HOST_PROJECT,
@@ -22,6 +25,8 @@ const SAMPLE_CONFIG = `server_url: https://hs.example.com
 listen_addr: 0.0.0.0:8080
 `;
 
+const SAMPLE_POLICY = '{"groups":{"group:opscrew-admins":["admin@"]},"acls":[]}\n';
+
 const SAMPLE_PROXY = [
   {
     filename: "opscrew-headscale.caddy",
@@ -37,7 +42,7 @@ describe("planHeadscale and headscaleStepScripts", () => {
       enable: {
         composeYaml: SAMPLE_COMPOSE,
         configYaml: SAMPLE_CONFIG,
-        initialPolicyJson: '{"groups":{"group:opscrew-admins":["admin@"]},"acls":[]}\n',
+        initialPolicyJson: SAMPLE_POLICY,
         proxy: "caddy",
         proxyFiles: SAMPLE_PROXY,
         hostname: "hs.example.com",
@@ -50,7 +55,7 @@ describe("planHeadscale and headscaleStepScripts", () => {
       enable: {
         composeYaml: SAMPLE_COMPOSE,
         configYaml: SAMPLE_CONFIG,
-        initialPolicyJson: '{"groups":{"group:opscrew-admins":["admin@"]},"acls":[]}\n',
+        initialPolicyJson: SAMPLE_POLICY,
         proxy: "caddy",
         proxyFiles: SAMPLE_PROXY,
         hostname: "hs.example.com",
@@ -65,7 +70,7 @@ describe("planHeadscale and headscaleStepScripts", () => {
     expect(first.steps[0]?.title).toContain("https://hs.example.com");
   });
 
-  it("enforces sequential minor-version upgrade at plan time", () => {
+  it("refuses empty initialPolicyJson", () => {
     expect(() =>
       planHeadscale({
         app: "my-app",
@@ -73,54 +78,24 @@ describe("planHeadscale and headscaleStepScripts", () => {
         enable: {
           composeYaml: SAMPLE_COMPOSE,
           configYaml: SAMPLE_CONFIG,
+          initialPolicyJson: "   ",
           proxy: "caddy",
           proxyFiles: SAMPLE_PROXY,
           hostname: "hs.example.com",
-          previousVersion: "0.28.0",
-          version: "0.30.0",
+          version: "0.29.8",
         },
       }),
-    ).toThrow(/skipping minor versions/i);
-
-    expect(() =>
-      planHeadscale({
-        app: "my-app",
-        runAs: "login",
-        enable: {
-          composeYaml: SAMPLE_COMPOSE,
-          configYaml: SAMPLE_CONFIG,
-          proxy: "caddy",
-          proxyFiles: SAMPLE_PROXY,
-          hostname: "hs.example.com",
-          previousVersion: "0.29.8",
-          version: "0.28.9",
-        },
-      }),
-    ).toThrow(/Downgrading Headscale/i);
-
-    const sequential = planHeadscale({
-      app: "my-app",
-      runAs: "login",
-      enable: {
-        composeYaml: SAMPLE_COMPOSE,
-        configYaml: SAMPLE_CONFIG,
-        proxy: "caddy",
-        proxyFiles: SAMPLE_PROXY,
-        hostname: "hs.example.com",
-        previousVersion: "0.28.5",
-        version: "0.29.8",
-      },
-    });
-    expect(sequential.steps[0]?.title).toContain("sequential upgrade from v0.28.5");
+    ).toThrow(/initial Headscale policy/i);
   });
 
-  it("renders enable scripts with owner guard, on-host upgrade guard, pre-upgrade SQLite backup, and health verify", () => {
+  it("renders enable scripts with owner guard, on-host upgrade guard, fail-closed SQLite backup, and health verify", () => {
     const plan = planHeadscale({
       app: "my-app",
       runAs: "root",
       enable: {
         composeYaml: SAMPLE_COMPOSE,
         configYaml: SAMPLE_CONFIG,
+        initialPolicyJson: SAMPLE_POLICY,
         proxy: "caddy",
         proxyFiles: SAMPLE_PROXY,
         hostname: "hs.example.com",
@@ -133,6 +108,7 @@ describe("planHeadscale and headscaleStepScripts", () => {
     expect(scripts.apply).toContain("check_headscale_upgrade");
     expect(scripts.apply).toContain("db-v${CUR_VER}-to-v${TARGET_VER}-");
     expect(scripts.apply).toContain("docker cp");
+    expect(scripts.apply).toContain("restarted the previous version and aborted");
     expect(scripts.apply).toContain('if [ ! -f "$DIR/config/policy.hujson" ]; then');
     expect(scripts.apply).toContain(`docker compose -p ${HEADSCALE_HOST_PROJECT}`);
     expect(scripts.apply).toContain("caddy reload");
@@ -140,7 +116,7 @@ describe("planHeadscale and headscaleStepScripts", () => {
     expect(scripts.verify).toContain(".version");
   });
 
-  it("keeps data volume by default on disable and marks deleteData only when keepData is false", () => {
+  it("keeps backups, policy.hujson, .version, and volume on keepData disable, and destroys all on deleteData", () => {
     const keepPlan = planHeadscale({
       app: "my-app",
       runAs: "login",
@@ -151,6 +127,11 @@ describe("planHeadscale and headscaleStepScripts", () => {
     const keepScripts = headscaleStepScripts(keepPlan.steps[0] as HostStep);
     expect(keepScripts.apply).not.toContain("down -v");
     expect(keepScripts.apply).not.toContain(`volume rm -f ${HEADSCALE_HOST_VOLUME}`);
+    expect(keepScripts.apply).not.toContain("rm -rf");
+    expect(keepScripts.apply).toContain("compose.yaml");
+    expect(keepScripts.apply).toContain("config/config.yaml");
+    expect(keepScripts.apply).toContain(".owner");
+    expect(keepScripts.verify).not.toContain("[ ! -d");
 
     const dropPlan = planHeadscale({
       app: "my-app",
@@ -161,7 +142,163 @@ describe("planHeadscale and headscaleStepScripts", () => {
     const dropScripts = headscaleStepScripts(dropPlan.steps[0] as HostStep);
     expect(dropScripts.apply).toContain("down -v");
     expect(dropScripts.apply).toContain(`volume rm -f ${HEADSCALE_HOST_VOLUME}`);
+    expect(dropScripts.apply).toContain("rm -rf");
     expect(dropScripts.verify).toContain(`docker volume inspect ${HEADSCALE_HOST_VOLUME}`);
+  });
+
+  it("real POSIX sh: keep-data disable preserves backups, policy.hujson and .version, and blocks later downgrade", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "opscrew-hs-keepdata-"));
+    try {
+      const hsDir = path.join(root, "headscale");
+      const edgeDir = path.join(root, "edge");
+      const binDir = path.join(root, "bin");
+      mkdirSync(path.join(hsDir, "config"), { recursive: true });
+      mkdirSync(path.join(hsDir, "backups"), { recursive: true });
+      mkdirSync(path.join(edgeDir, "sites"), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+
+      const posix = (p: string) => p.replaceAll("\\", "/");
+      writeFileSync(path.join(hsDir, ".owner"), "my-app\n");
+      writeFileSync(path.join(hsDir, ".version"), "0.29.8\n");
+      writeFileSync(path.join(hsDir, "compose.yaml"), SAMPLE_COMPOSE);
+      writeFileSync(path.join(hsDir, "config", "config.yaml"), SAMPLE_CONFIG);
+      writeFileSync(path.join(hsDir, "config", "policy.hujson"), '{"custom":true}\n');
+      writeFileSync(path.join(hsDir, "backups", "db-old.sqlite"), "sqlite-bytes");
+      writeFileSync(path.join(edgeDir, "sites", "opscrew-headscale.caddy"), "site\n");
+
+      // Stub docker binary so scripts execute without touching a real daemon.
+      writeFileSync(path.join(binDir, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+      const keepPlan = planHeadscale({
+        app: "my-app",
+        runAs: "root",
+        disable: { proxy: "caddy", keepData: true },
+      });
+      const keepScripts = headscaleStepScripts(keepPlan.steps[0] as HostStep);
+      const rewritePaths = (s: string) =>
+        s
+          .replaceAll(headscaleHostDir("root"), posix(hsDir))
+          .replaceAll("/srv/edge", posix(edgeDir));
+
+      const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
+      execFileSync("sh", ["-c", rewritePaths(keepScripts.apply)], { env, encoding: "utf8" });
+
+      // Preserved: backups/, config/policy.hujson, .version
+      expect(readFileSync(path.join(hsDir, ".version"), "utf8").trim()).toBe("0.29.8");
+      expect(readFileSync(path.join(hsDir, "config", "policy.hujson"), "utf8")).toBe(
+        '{"custom":true}\n',
+      );
+      expect(readFileSync(path.join(hsDir, "backups", "db-old.sqlite"), "utf8")).toBe(
+        "sqlite-bytes",
+      );
+
+      // Re-enabling with a downgrade (0.28.9) must be refused by the preserved .version marker.
+      const downgradePlan = planHeadscale({
+        app: "my-app",
+        runAs: "root",
+        enable: {
+          composeYaml: SAMPLE_COMPOSE,
+          configYaml: SAMPLE_CONFIG,
+          initialPolicyJson: SAMPLE_POLICY,
+          proxy: "caddy",
+          proxyFiles: SAMPLE_PROXY,
+          hostname: "hs.example.com",
+          version: "0.28.9",
+        },
+      });
+      const downgradeScripts = headscaleStepScripts(downgradePlan.steps[0] as HostStep);
+      let failed = false;
+      let stderr = "";
+      try {
+        execFileSync("sh", ["-c", rewritePaths(downgradeScripts.apply)], {
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        failed = true;
+        stderr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(failed).toBe(true);
+      expect(stderr).toMatch(/downgrade/i);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("real POSIX sh: pre-upgrade backup fails closed on docker cp failure and restarts old version", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "opscrew-hs-backup-fail-"));
+    try {
+      const hsDir = path.join(root, "headscale");
+      const edgeDir = path.join(root, "edge");
+      const binDir = path.join(root, "bin");
+      const logFile = path.join(root, "docker.log");
+      mkdirSync(path.join(hsDir, "config"), { recursive: true });
+      mkdirSync(path.join(edgeDir, "sites"), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+
+      const posix = (p: string) => p.replaceAll("\\", "/");
+      writeFileSync(path.join(hsDir, ".owner"), "my-app\n");
+      writeFileSync(path.join(hsDir, ".version"), "0.28.4\n");
+      writeFileSync(path.join(hsDir, "compose.yaml"), "old-compose\n");
+      writeFileSync(path.join(hsDir, "config", "config.yaml"), "old-config\n");
+      writeFileSync(path.join(hsDir, "config", "policy.hujson"), SAMPLE_POLICY);
+
+      // Stub docker: `ps -aq` returns a CID, `cp` fails, `up -d` is logged.
+      writeFileSync(
+        path.join(binDir, "docker"),
+        `#!/bin/sh
+echo "$*" >> ${JSON.stringify(posix(logFile))}
+case "$*" in
+  *"ps -aq"*) echo "cid-old-123"; exit 0 ;;
+  cp*) exit 1 ;;
+  *) exit 0 ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+
+      const upgradePlan = planHeadscale({
+        app: "my-app",
+        runAs: "root",
+        enable: {
+          composeYaml: SAMPLE_COMPOSE,
+          configYaml: SAMPLE_CONFIG,
+          initialPolicyJson: SAMPLE_POLICY,
+          proxy: "caddy",
+          proxyFiles: SAMPLE_PROXY,
+          hostname: "hs.example.com",
+          version: "0.29.8",
+        },
+      });
+      const scripts = headscaleStepScripts(upgradePlan.steps[0] as HostStep);
+      const script = scripts.apply
+        .replaceAll(headscaleHostDir("root"), posix(hsDir))
+        .replaceAll("/srv/edge", posix(edgeDir));
+      const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
+
+      let failed = false;
+      let stderr = "";
+      try {
+        execFileSync("sh", ["-c", script], {
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        failed = true;
+        stderr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(failed).toBe(true);
+      expect(stderr).toContain("Failed to back up Headscale's SQLite database");
+      // Old version and compose file stayed untouched, and old container was restarted.
+      expect(readFileSync(path.join(hsDir, ".version"), "utf8").trim()).toBe("0.28.4");
+      expect(readFileSync(path.join(hsDir, "compose.yaml"), "utf8")).toBe("old-compose\n");
+      const dockerLog = readFileSync(logFile, "utf8");
+      expect(dockerLog).toContain("up -d");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("enforces sequential minor-version upgrades in real POSIX sh", () => {
@@ -210,8 +347,10 @@ describe("planHeadscale and headscaleStepScripts", () => {
     expect(malformed.stderr).toContain("Invalid Headscale version");
   });
 
-  it("integrates containerized opscrew-headscale detection into tailscale-mesh inspection and policy apply", () => {
-    expect(TAILSCALE_INSPECT_SNIPPET).toContain(`docker compose -p ${HEADSCALE_HOST_PROJECT}`);
+  it("guards containerized opscrew-headscale inspection behind docker_up and wires policy apply", () => {
+    expect(TAILSCALE_INSPECT_SNIPPET).toContain(
+      `docker_up && docker compose -p ${HEADSCALE_HOST_PROJECT}`,
+    );
     const step: HostStep = {
       id: "tailscale-mesh",
       title: "Join Headscale",
@@ -224,7 +363,7 @@ describe("planHeadscale and headscaleStepScripts", () => {
         tags: "tag:opscrew-my-app",
         sshPort: 22,
         acceptDns: false,
-        headscalePolicy: '{"groups":{"group:opscrew-admins":["admin@"]},"acls":[]}\n',
+        headscalePolicy: SAMPLE_POLICY,
       },
     };
     const scripts = tailscaleMeshStepScripts(step);

@@ -888,6 +888,19 @@ function grafanaCheck(plan: DeployPlan, reading: ServerReading): string[] {
  * `OPSCREW_GRAFANA_CLOUD_TOKEN` (or asked), and shows OpsCrew's estimate against the free tier
  * with the host plan, and past it the `--log-sampling` that would fit (never a refusal). A subdomain for Beszel's dashboard goes through Portainer's tunnel and Access path.
  */
+function serverAddonServices<T extends { otherApps?: AddonServices["otherApps"] }>(
+  own: T | undefined,
+  otherApps: AddonServices["otherApps"],
+): { services: T } | Record<string, never> {
+  if (own === undefined && otherApps === undefined) return {};
+  return {
+    services: {
+      ...(own ?? ({} as T)),
+      ...(otherApps === undefined ? {} : { otherApps }),
+    },
+  };
+}
+
 export async function addonEnable(
   deps: PhaseDeps,
   plan: DeployPlan,
@@ -906,16 +919,7 @@ export async function addonEnable(
       ...(options.skipOtherAppsCheck === undefined
         ? {}
         : { skipOtherAppsCheck: options.skipOtherAppsCheck }),
-      ...(options.services?.headscale === undefined && options.services?.otherApps === undefined
-        ? {}
-        : {
-            services: {
-              ...options.services?.headscale,
-              ...(options.services?.otherApps === undefined
-                ? {}
-                : { otherApps: options.services.otherApps }),
-            },
-          }),
+      ...serverAddonServices(options.services?.headscale, options.services?.otherApps),
     });
     const status = await addonStatusOf(deps, plan);
     return {
@@ -940,16 +944,7 @@ export async function addonEnable(
       ...(options.skipOtherAppsCheck === undefined
         ? {}
         : { skipOtherAppsCheck: options.skipOtherAppsCheck }),
-      ...(options.services?.gitea === undefined && options.services?.otherApps === undefined
-        ? {}
-        : {
-            services: {
-              ...options.services?.gitea,
-              ...(options.services?.otherApps === undefined
-                ? {}
-                : { otherApps: options.services.otherApps }),
-            },
-          }),
+      ...serverAddonServices(options.services?.gitea, options.services?.otherApps),
     });
     const status = await addonStatusOf(deps, plan);
     return {
@@ -1053,16 +1048,7 @@ export async function addonDisable(
     const res = await headscaleDisable(deps, plan, {
       ...(options.keepData === undefined ? {} : { keepData: options.keepData }),
       ...(options.planOnly === undefined ? {} : { planOnly: options.planOnly }),
-      ...(options.services?.headscale === undefined && options.services?.otherApps === undefined
-        ? {}
-        : {
-            services: {
-              ...options.services?.headscale,
-              ...(options.services?.otherApps === undefined
-                ? {}
-                : { otherApps: options.services.otherApps }),
-            },
-          }),
+      ...serverAddonServices(options.services?.headscale, options.services?.otherApps),
     });
     const status = await addonStatusOf(deps, plan);
     return {
@@ -1078,16 +1064,7 @@ export async function addonDisable(
     const res = await giteaDisable(deps, plan, {
       ...(options.keepData === undefined ? {} : { keepData: options.keepData }),
       ...(options.planOnly === undefined ? {} : { planOnly: options.planOnly }),
-      ...(options.services?.gitea === undefined && options.services?.otherApps === undefined
-        ? {}
-        : {
-            services: {
-              ...options.services?.gitea,
-              ...(options.services?.otherApps === undefined
-                ? {}
-                : { otherApps: options.services.otherApps }),
-            },
-          }),
+      ...serverAddonServices(options.services?.gitea, options.services?.otherApps),
     });
     const status = await addonStatusOf(deps, plan);
     return {

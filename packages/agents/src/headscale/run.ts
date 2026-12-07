@@ -1,15 +1,12 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import {
   applyHostPlan,
   HEADSCALE_HOST_PROJECT,
-  type HostPlan,
   hostPlanHash,
   normalizeControlUrl,
   planHeadscale,
 } from "@opscrew/connector-ssh-host";
-import type { PolicyResult, RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, OpsCrewError, writeFileAtomic } from "@opscrew/core";
+import type { PolicyResult } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
 import {
   defaultMeshOperatorTag,
   defaultMeshServerTag,
@@ -27,12 +24,15 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluateHeadscalePolicies } from "@opscrew/secops";
+import {
+  addonServerShell,
+  requireExclusiveServerAddon,
+  type ServerAddonServices,
+  saveAddonHostPlan,
+} from "../addons/server-addon";
 import { ADDON_PHASE } from "../addons/settings";
-import { deployUserShell } from "../addons/status";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { refusedBeforeChange } from "../previews/host";
-import { type OtherAppsServices, requireNoOtherApps } from "../shares/guard";
 import {
   HEADSCALE_VERSION,
   type HeadscaleEnableRequest,
@@ -42,12 +42,7 @@ import {
 } from "./settings";
 
 /** Injectable collaborators for self-hosted Headscale commands (fakes in tests). */
-export interface HeadscaleServices {
-  /** Remote shell on the app's server (default: SSH via `deployUserShell`). */
-  remote?: RemoteExec;
-  /** Shared-server other-apps inspection collaborator (tests). */
-  otherApps?: OtherAppsServices;
-}
+export type HeadscaleServices = ServerAddonServices;
 
 export interface HeadscaleEnableOptions extends HeadscaleEnableRequest {
   planOnly?: boolean;
@@ -85,25 +80,6 @@ export interface HeadscaleResult {
   files: string[];
   status: HeadscaleStatus;
   approveCommand: string;
-}
-
-/** Saves a host plan JSON under `.opscrew/plans/host-<hash>.json` so CLI/MCP can reference it. */
-async function saveHostPlan(deps: PhaseDeps, plan: HostPlan, hash: string): Promise<void> {
-  await mkdir(deps.paths.files.plansDir, { recursive: true });
-  await writeFileAtomic(
-    join(deps.paths.files.plansDir, `host-${hash}.json`),
-    `${canonicalJson(plan)}\n`,
-  );
-}
-
-/** Resolves the server shell (`options.services.remote` in tests, real SSH in production). */
-async function serverShell(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  services?: HeadscaleServices,
-): Promise<RemoteExec> {
-  if (services?.remote !== undefined) return services.remote;
-  return deployUserShell(deps, plan, {});
 }
 
 /** Read-only, secret-free status of self-hosted Headscale from `opscrew/plan.yaml`. */
@@ -152,29 +128,6 @@ export function describeHeadscaleStatus(status: HeadscaleStatus, app?: string): 
   return lines.join("\n");
 }
 
-/** ADR 0035 shared-server guard: refuses running/removing singleton Headscale on a shared server. */
-async function requireExclusiveHeadscaleServer(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  flag: string,
-  command: string,
-  actionText: string,
-  options: { skipOtherAppsCheck?: boolean; services?: HeadscaleServices },
-): Promise<void> {
-  const first = plan.target.provider === "own" ? plan.target.shares?.app : undefined;
-  if (first !== undefined) {
-    throw refusedBeforeChange(
-      "PHASE_PRECONDITION",
-      `This app shares the server OpsCrew created for "${first}", and self-hosted Headscale is a server-wide coordinator owned by "${first}".`,
-      `Manage self-hosted Headscale from "${first}"'s repository, or move this app to its own server with \`opscrew retarget${flag}\`.`,
-    );
-  }
-  await requireNoOtherApps(deps, plan, actionText, command, {
-    ...(options.skipOtherAppsCheck === undefined ? {} : { skip: options.skipOtherAppsCheck }),
-    ...(options.services?.otherApps === undefined ? {} : { services: options.services.otherApps }),
-  });
-}
-
 function buildEnableCommand(flag: string, headscale: HeadscaleSettings): string {
   return [
     `opscrew addon enable headscale${flag}`,
@@ -221,12 +174,16 @@ export async function headscaleEnable(
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const command = `opscrew addon enable headscale${flag}`;
   requireHeadscaleTarget(plan, command);
-  await requireExclusiveHeadscaleServer(
+  await requireExclusiveServerAddon(
     deps,
     plan,
     flag,
     command,
-    "running self-hosted Headscale on the server",
+    {
+      label: "self-hosted Headscale",
+      noun: "coordinator",
+      actionText: "running self-hosted Headscale on the server",
+    },
     options,
   );
 
@@ -257,12 +214,6 @@ export async function headscaleEnable(
     );
   }
 
-  if (after.dns.provider === "cloudflare" && after.dns.proxied === true) {
-    deps.reporter.warn(
-      `Cloudflare's HTTP proxy breaks Tailscale's /ts2021 Noise upgrade on some plans. Create the DNS record for ${settings.hostname} as DNS-only (grey cloud) pointing to your server so ${proxy} terminates TLS directly.`,
-    );
-  }
-
   const runAs: "root" | "login" = after.target.provider === "own" ? "root" : "login";
   const hostPlan = planHeadscale({
     app: after.app.name,
@@ -275,11 +226,10 @@ export async function headscaleEnable(
       proxyFiles,
       hostname: settings.hostname,
       version: settings.version,
-      ...(previousVersion !== undefined ? { previousVersion } : {}),
     },
   });
   const hash = hostPlanHash(hostPlan);
-  await saveHostPlan(deps, hostPlan, hash);
+  await saveAddonHostPlan(deps, hostPlan, hash);
   const approveCommand = buildEnableCommand(flag, settings);
 
   if (options.planOnly === true) {
@@ -318,7 +268,7 @@ export async function headscaleEnable(
     );
   }
 
-  const remote = await serverShell(deps, after, options.services);
+  const remote = await addonServerShell(deps, after, options.services);
   const result = await applyHostPlan(remote, hostPlan, {
     approvedHash: hash,
     command,
@@ -364,12 +314,16 @@ export async function headscaleDisable(
   const keepData = options.keepData !== false;
   const command = `opscrew addon disable headscale${flag}${keepData ? "" : " --delete-data"}`;
   requireHeadscaleTarget(plan, command);
-  await requireExclusiveHeadscaleServer(
+  await requireExclusiveServerAddon(
     deps,
     plan,
     flag,
     command,
-    "removing self-hosted Headscale on the server",
+    {
+      label: "self-hosted Headscale",
+      noun: "coordinator",
+      actionText: "removing self-hosted Headscale on the server",
+    },
     options,
   );
 
@@ -397,7 +351,7 @@ export async function headscaleDisable(
     disable: { proxy, keepData },
   });
   const hash = hostPlanHash(hostPlan);
-  await saveHostPlan(deps, hostPlan, hash);
+  await saveAddonHostPlan(deps, hostPlan, hash);
 
   if (options.planOnly === true) {
     return {
@@ -416,12 +370,12 @@ export async function headscaleDisable(
     kind: "host-apply",
     planHash: hash,
     title: keepData
-      ? "Stop and remove self-hosted Headscale container and proxy route (keep data volume)"
+      ? "Stop and remove self-hosted Headscale container and proxy route (keep data volume, backups, policy, and version marker)"
       : "Destroy self-hosted Headscale container, proxy route, AND SQLite database / Noise private key",
     details: [
       `App: ${plan.app.name}`,
       `Resource: ${confirmResource}`,
-      `Data volume: ${keepData ? "kept on server" : "PERMANENTLY DELETED"}`,
+      `Data kept on server: ${keepData ? "Docker volume, pre-upgrade backups (backups/), ACL policy (config/policy.hujson), and version marker (.version)" : "NONE (PERMANENTLY DELETED)"}`,
       `Host plan SHA-256: ${hash}`,
     ].join("\n"),
     ...(!keepData ? { allowDestroy: true, confirmPhrase: confirmResource } : {}),
@@ -434,7 +388,7 @@ export async function headscaleDisable(
     );
   }
 
-  const remote = await serverShell(deps, plan, options.services);
+  const remote = await addonServerShell(deps, plan, options.services);
   const result = await applyHostPlan(remote, hostPlan, {
     approvedHash: hash,
     command,

@@ -2,12 +2,19 @@
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
+  ownerGuardLines,
+  reloadEdgeCommand,
+  type ServerAddonEdgeProxy,
+  ServerAddonEdgeProxySchema,
+} from "./addon-shell";
+import {
   ADDONS_DIR,
   CLOUD_ADDONS_DIR,
   EDGE_DIR,
   HEADSCALE_HOST_PROJECT,
   MAX_COMPOSE_BYTES,
 } from "./constants";
+import { shellQuote } from "./shell";
 import type { HostPlan, HostStep } from "./types";
 import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, HostnameSchema } from "./types";
 
@@ -20,8 +27,8 @@ export const HEADSCALE_HOST_VOLUME = `${HEADSCALE_HOST_PROJECT}_headscale_data`;
 export const HEADSCALE_PROXY_PARAM_PREFIX = "proxy:";
 
 /** Supported server edge proxies for Headscale site installation and reload. */
-export const HeadscaleEdgeProxySchema = z.enum(["caddy", "nginx", "openlitespeed"]);
-export type HeadscaleEdgeProxy = z.infer<typeof HeadscaleEdgeProxySchema>;
+export const HeadscaleEdgeProxySchema = ServerAddonEdgeProxySchema;
+export type HeadscaleEdgeProxy = ServerAddonEdgeProxy;
 
 const HeadscaleVersionSchema = z.string().regex(/^\d+\.\d+\.\d+$/, {
   message: "must be a pinned semver version such as 0.29.8",
@@ -42,18 +49,16 @@ export interface HeadscaleEnablePlanInput {
   composeYaml: string;
   configYaml: string;
   /** Initial least-privilege `policy.hujson` seeded ONLY if no policy file exists yet on host. */
-  initialPolicyJson?: string;
+  initialPolicyJson: string;
   proxy: HeadscaleEdgeProxy;
   proxyFiles: readonly { filename: string; content: string }[];
   hostname: string;
   version: string;
-  /** Previously recorded version in `plan.yaml`, validated for sequential minor upgrade. */
-  previousVersion?: string;
 }
 
 export interface HeadscaleDisablePlanInput {
   proxy: HeadscaleEdgeProxy;
-  /** Default `true` (keep Docker volume). `false` destroys volume (`allowDestroy` required). */
+  /** Default `true` (keep Docker volume, backups, policy, and `.version`). `false` destroys all data (`allowDestroy` required). */
   keepData?: boolean;
 }
 
@@ -62,41 +67,6 @@ export interface PlanHeadscaleOptions {
   runAs: "root" | "login";
   enable?: HeadscaleEnablePlanInput;
   disable?: HeadscaleDisablePlanInput;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-/** Validates a sequential minor-version transition (`major.minor.patch`). */
-function assertSequentialUpgrade(fromVersion: string, toVersion: string): void {
-  const fromParts = fromVersion.split(".").map(Number);
-  const toParts = toVersion.split(".").map(Number);
-  if (fromParts.length !== 3 || toParts.length !== 3) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Invalid Headscale version transition: ${fromVersion} -> ${toVersion}.`,
-    );
-  }
-  const [fMaj, fMin, fPat] = fromParts as [number, number, number];
-  const [tMaj, tMin, tPat] = toParts as [number, number, number];
-  if (
-    tMaj < fMaj ||
-    (tMaj === fMaj && tMin < fMin) ||
-    (tMaj === fMaj && tMin === fMin && tPat < fPat)
-  ) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Downgrading Headscale from ${fromVersion} to ${toVersion} is refused because Headscale database migrations are forward-only; restore a pre-upgrade SQLite backup instead.`,
-    );
-  }
-  if (tMaj > fMaj || tMin > fMin + 1) {
-    const nextMinor = `${fMaj}.${fMin + 1}.x`;
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Headscale does not support skipping minor versions (${fromVersion} -> ${toVersion}). Upgrade one minor release at a time (move to ${nextMinor} first, verify health, then continue).`,
-    );
-  }
 }
 
 /**
@@ -125,7 +95,7 @@ export function planHeadscale(options: PlanHeadscaleOptions): HostPlan {
     const step: HostStep = {
       id: "headscale",
       title: keepData
-        ? "Stop and remove self-hosted Headscale container and proxy route (keep data volume)"
+        ? "Stop and remove self-hosted Headscale container and proxy route (keep data volume, backups, policy, and version marker)"
         : "Remove self-hosted Headscale container, proxy route, and ALL SQLite/Noise key data",
       state: "change",
       scope: "shared",
@@ -157,15 +127,6 @@ export function planHeadscale(options: PlanHeadscaleOptions): HostPlan {
       `Invalid pinned Headscale version: ${input.version} (expected major.minor.patch such as 0.29.8).`,
     );
   }
-  if (input.previousVersion !== undefined) {
-    if (!HeadscaleVersionSchema.safeParse(input.previousVersion).success) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `Invalid previous Headscale version: ${input.previousVersion}.`,
-      );
-    }
-    assertSequentialUpgrade(input.previousVersion, input.version);
-  }
   if (Buffer.byteLength(input.composeYaml, "utf8") > MAX_COMPOSE_BYTES) {
     throw new OpsCrewError("INVALID_INPUT", "The rendered Headscale Compose file is too large.");
   }
@@ -173,10 +134,13 @@ export function planHeadscale(options: PlanHeadscaleOptions): HostPlan {
     throw new OpsCrewError("INVALID_INPUT", "The rendered Headscale config.yaml is too large.");
   }
   if (
-    input.initialPolicyJson !== undefined &&
+    input.initialPolicyJson.trim() === "" ||
     Buffer.byteLength(input.initialPolicyJson, "utf8") > MAX_COMPOSE_BYTES
   ) {
-    throw new OpsCrewError("INVALID_INPUT", "The initial Headscale policy file is too large.");
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The initial Headscale policy file must be non-empty and within the size limit.",
+    );
   }
   const proxy = HeadscaleEdgeProxySchema.parse(input.proxy);
   if (input.proxyFiles.length === 0) {
@@ -198,14 +162,9 @@ export function planHeadscale(options: PlanHeadscaleOptions): HostPlan {
     proxyParams[`${HEADSCALE_PROXY_PARAM_PREFIX}${file.filename}`] = file.content;
   }
 
-  const upgradeSuffix =
-    input.previousVersion !== undefined && input.previousVersion !== input.version
-      ? ` (sequential upgrade from v${input.previousVersion} with pre-upgrade SQLite backup)`
-      : "";
-
   const step: HostStep = {
     id: "headscale",
-    title: `Deploy self-hosted Headscale v${input.version} at https://${input.hostname}${upgradeSuffix}`,
+    title: `Deploy self-hosted Headscale v${input.version} at https://${input.hostname}`,
     state: "change",
     scope: "shared",
     params: {
@@ -218,9 +177,7 @@ export function planHeadscale(options: PlanHeadscaleOptions): HostPlan {
       composeSha256: sha256Hex(input.composeYaml),
       configYaml: input.configYaml,
       configSha256: sha256Hex(input.configYaml),
-      ...(input.initialPolicyJson !== undefined
-        ? { initialPolicyJson: input.initialPolicyJson }
-        : {}),
+      initialPolicyJson: input.initialPolicyJson,
       ...proxyParams,
     },
   };
@@ -232,34 +189,6 @@ export function planHeadscale(options: PlanHeadscaleOptions): HostPlan {
     findings: [],
     steps: [step],
   };
-}
-
-/** Reloads the shared OpsCrew edge proxy container after installing or removing Headscale's site. */
-function reloadEdgeCommand(proxy: HeadscaleEdgeProxy): string {
-  if (proxy === "caddy") {
-    return "docker compose -p opscrew-edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true";
-  }
-  if (proxy === "nginx") {
-    return "docker compose -p opscrew-edge exec -T nginx sh -c 'nginx -t && nginx -s reload' >/dev/null 2>&1 || true";
-  }
-  return "docker compose -p opscrew-edge exec -T openlitespeed sh /etc/opscrew/reload.sh >/dev/null 2>&1 || true";
-}
-
-/**
- * Shell guard that refuses to modify or remove a server-wide Headscale instance owned by another
- * OpsCrew app (`$DIR/.owner` mismatch). Runs before any check decision or mutation.
- */
-function ownerGuardLines(dir: string, owner: string): string[] {
-  return [
-    `OWNER_FILE=${shellQuote(`${dir}/.owner`)}`,
-    'if [ -f "$OWNER_FILE" ]; then',
-    '  CUR_OWNER="$(cat "$OWNER_FILE")"',
-    `  if [ "$CUR_OWNER" != ${shellQuote(owner)} ]; then`,
-    `    echo "Self-hosted Headscale on this server is owned by app \\"$CUR_OWNER\\", not ${shellQuote(owner)}. Refusing to modify or remove another app's Headscale coordinator." >&2`,
-    "    exit 1",
-    "  fi",
-    "fi",
-  ];
 }
 
 /**
@@ -301,8 +230,8 @@ export const HEADSCALE_UPGRADE_GUARD_SH = `check_headscale_upgrade() {
 
 /**
  * Generates check, apply, and verify shell scripts for the `"headscale"` host step.
- * Contains zero secrets; performs an automatic `0600` pre-upgrade SQLite backup whenever the
- * pinned Headscale version advances.
+ * Contains zero secrets; performs an automatic fail-closed `0600` pre-upgrade SQLite backup
+ * whenever the pinned Headscale version advances.
  */
 export function headscaleStepScripts(step: HostStep): {
   doing: string;
@@ -316,22 +245,25 @@ export function headscaleStepScripts(step: HostStep): {
   const dir = headscaleHostDir(runAs);
   const proxy = HeadscaleEdgeProxySchema.parse(step.params.proxy ?? "caddy");
   const remove = step.params.remove === true;
-  const ownerGuard = ownerGuardLines(dir, owner);
+  const ownerGuard = ownerGuardLines(dir, owner, {
+    title: "Self-hosted Headscale",
+    noun: "Headscale coordinator",
+  });
 
   if (remove) {
     const keepData = step.params.keepData !== false;
     const downFlags = keepData ? "" : " -v";
     return {
       doing: keepData
-        ? "removing self-hosted Headscale (keeping data volume)"
+        ? "removing self-hosted Headscale (keeping data volume, backups, policy, and version marker)"
         : "removing self-hosted Headscale and its data volume",
       timeoutMs: 180_000,
       check: [
         "set -eu",
         ...ownerGuard,
-        `if [ -d ${shellQuote(dir)} ] || [ -n "$(docker compose -p ${HEADSCALE_HOST_PROJECT} ps -aq 2>/dev/null || true)" ] || ls ${EDGE_DIR}/sites/opscrew-headscale.* >/dev/null 2>&1${
-          keepData ? "" : ` || docker volume inspect ${HEADSCALE_HOST_VOLUME} >/dev/null 2>&1`
-        }; then`,
+        keepData
+          ? `if [ -f ${shellQuote(`${dir}/compose.yaml`)} ] || [ -f ${shellQuote(`${dir}/config/config.yaml`)} ] || [ -f ${shellQuote(`${dir}/.owner`)} ] || [ -n "$(docker compose -p ${HEADSCALE_HOST_PROJECT} ps -aq 2>/dev/null || true)" ] || ls ${EDGE_DIR}/sites/opscrew-headscale.* >/dev/null 2>&1; then`
+          : `if [ -d ${shellQuote(dir)} ] || [ -n "$(docker compose -p ${HEADSCALE_HOST_PROJECT} ps -aq 2>/dev/null || true)" ] || ls ${EDGE_DIR}/sites/opscrew-headscale.* >/dev/null 2>&1 || docker volume inspect ${HEADSCALE_HOST_VOLUME} >/dev/null 2>&1; then`,
         "  echo state=change",
         "else",
         "  echo state=in-place",
@@ -350,11 +282,25 @@ export function headscaleStepScripts(step: HostStep): {
           : [`docker volume rm -f ${HEADSCALE_HOST_VOLUME} >/dev/null 2>&1 || true`]),
         `rm -f ${EDGE_DIR}/sites/opscrew-headscale.caddy ${EDGE_DIR}/sites/opscrew-headscale.conf ${EDGE_DIR}/sites/opscrew-headscale.vhost ${EDGE_DIR}/sites/opscrew-headscale.map ${EDGE_DIR}/sites/opscrew-headscale.vhconf`,
         reloadEdgeCommand(proxy),
-        `rm -rf ${shellQuote(dir)}`,
+        // Keep backups/, config/policy.hujson, and .version when keepData is true so re-enabling
+        // preserves the user's merged ACL policy, pre-upgrade backups, and upgrade guard.
+        ...(keepData
+          ? [
+              `rm -f ${shellQuote(`${dir}/compose.yaml`)} ${shellQuote(`${dir}/config/config.yaml`)} ${shellQuote(`${dir}/.owner`)}`,
+            ]
+          : [`rm -rf ${shellQuote(dir)}`]),
       ].join("\n"),
       verify: [
         "set -eu",
-        `[ ! -d ${shellQuote(dir)} ] || { echo "Headscale directory still present" >&2; exit 1; }`,
+        ...(keepData
+          ? [
+              `[ ! -f ${shellQuote(`${dir}/compose.yaml`)} ] || { echo "Headscale compose.yaml still present" >&2; exit 1; }`,
+              `[ ! -f ${shellQuote(`${dir}/config/config.yaml`)} ] || { echo "Headscale config.yaml still present" >&2; exit 1; }`,
+              `[ ! -f ${shellQuote(`${dir}/.owner`)} ] || { echo "Headscale owner marker still present" >&2; exit 1; }`,
+            ]
+          : [
+              `[ ! -d ${shellQuote(dir)} ] || { echo "Headscale directory still present" >&2; exit 1; }`,
+            ]),
         `[ -z "$(docker compose -p ${HEADSCALE_HOST_PROJECT} ps -aq 2>/dev/null || true)" ] || { echo "Headscale container still exists" >&2; exit 1; }`,
         ...(keepData
           ? []
@@ -370,8 +316,13 @@ export function headscaleStepScripts(step: HostStep): {
   const composeSha = String(step.params.composeSha256 ?? "");
   const configYaml = String(step.params.configYaml ?? "");
   const configSha = String(step.params.configSha256 ?? "");
-  const initialPolicyJson =
-    typeof step.params.initialPolicyJson === "string" ? step.params.initialPolicyJson : undefined;
+  const initialPolicyJson = step.params.initialPolicyJson;
+  if (typeof initialPolicyJson !== "string" || initialPolicyJson.trim() === "") {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Headscale host step requires a non-empty initialPolicyJson.",
+    );
+  }
 
   const proxyEntries = Object.entries(step.params)
     .filter(([key]) => key.startsWith(HEADSCALE_PROXY_PARAM_PREFIX))
@@ -406,13 +357,7 @@ export function headscaleStepScripts(step: HostStep): {
 
   const b64Compose = Buffer.from(composeYaml, "utf8").toString("base64");
   const b64Config = Buffer.from(configYaml, "utf8").toString("base64");
-  const b64InitialPolicy =
-    initialPolicyJson !== undefined
-      ? Buffer.from(initialPolicyJson, "utf8").toString("base64")
-      : Buffer.from(
-          '{\n  "groups": {\n    "group:opscrew-admins": ["admin@"]\n  },\n  "acls": []\n}\n',
-          "utf8",
-        ).toString("base64");
+  const b64InitialPolicy = Buffer.from(initialPolicyJson, "utf8").toString("base64");
 
   const applyLines = [
     "set -eu",
@@ -429,21 +374,27 @@ export function headscaleStepScripts(step: HostStep): {
     'mkdir -p "$DIR/config"',
     'chmod 700 "$DIR"',
     'chmod 755 "$DIR/config"',
-    // Pre-upgrade SQLite backup: cleanly stop Headscale to flush SQLite WAL, then copy db.sqlite
-    // out of the stopped container with mode 0600 (works as both root and deploy user, distroless-safe).
+    // Fail-closed pre-upgrade SQLite backup: stop Headscale to flush SQLite WAL, require a
+    // container id and a successful non-empty `docker cp` of `db.sqlite` (mode 0600); on any
+    // failure restart the previous version and abort before touching compose/config.
     'if [ -n "$CUR_VER" ] && [ "$CUR_VER" != "$TARGET_VER" ] && [ -f "$DIR/compose.yaml" ]; then',
     '  mkdir -p "$DIR/backups"',
     '  chmod 700 "$DIR/backups"',
-    `  docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$DIR/compose.yaml" stop headscale >/dev/null 2>&1 || true`,
-    `  CID="$(docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$DIR/compose.yaml" ps -aq headscale 2>/dev/null | head -n 1 || true)"`,
-    '  if [ -n "$CID" ]; then',
-    '    STAMP="$(date -u +%Y%m%dT%H%M%SZ)"',
-    '    BACKUP_FILE="$DIR/backups/db-v${CUR_VER}-to-v${TARGET_VER}-${STAMP}.sqlite"',
-    '    if docker cp "$CID:/var/lib/headscale/db.sqlite" "$BACKUP_FILE" >/dev/null 2>&1; then',
-    '      chmod 600 "$BACKUP_FILE"',
-    '      docker cp "$CID:/var/lib/headscale/db.sqlite-wal" "${BACKUP_FILE}-wal" >/dev/null 2>&1 && chmod 600 "${BACKUP_FILE}-wal" || true',
-    "    fi",
+    `  if ! docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$DIR/compose.yaml" stop headscale >/dev/null 2>&1; then`,
+    '    echo "Failed to stop Headscale cleanly for the pre-upgrade SQLite backup; refusing to upgrade from v$CUR_VER to v$TARGET_VER." >&2',
+    "    exit 1",
     "  fi",
+    `  CID="$(docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$DIR/compose.yaml" ps -aq headscale 2>/dev/null | head -n 1 || true)"`,
+    '  STAMP="$(date -u +%Y%m%dT%H%M%SZ)"',
+    '  BACKUP_FILE="$DIR/backups/db-v${CUR_VER}-to-v${TARGET_VER}-${STAMP}.sqlite"',
+    '  if [ -z "$CID" ] || ! docker cp "$CID:/var/lib/headscale/db.sqlite" "$BACKUP_FILE" >/dev/null 2>&1 || [ ! -s "$BACKUP_FILE" ]; then',
+    '    rm -f "$BACKUP_FILE"',
+    `    docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$DIR/compose.yaml" up -d >/dev/null 2>&1 || true`,
+    '    echo "Failed to back up Headscale\'s SQLite database before upgrading from v$CUR_VER to v$TARGET_VER; restarted the previous version and aborted." >&2',
+    "    exit 1",
+    "  fi",
+    '  chmod 600 "$BACKUP_FILE"',
+    '  docker cp "$CID:/var/lib/headscale/db.sqlite-wal" "${BACKUP_FILE}-wal" >/dev/null 2>&1 && chmod 600 "${BACKUP_FILE}-wal" || true',
     "fi",
     `printf '%s\\n' ${shellQuote(owner)} > "$DIR/.owner.tmp"`,
     'chmod 600 "$DIR/.owner.tmp" && mv "$DIR/.owner.tmp" "$DIR/.owner"',

@@ -13,4 +13,4 @@
 
 ## PR 2 (Follow-Up): Self-Hosted Headscale Coordinator Add-On
 
-- [x] **T5609** Deploy and manage a self-hosted Headscale `v0.29.8` coordinator behind TLS on the user's own server through OpsCrew's Caddy edge proxy, with pinned version tracking in `plan.yaml` and sequential minor-version upgrade checks.
+- [ ] **T5609** Deploy and manage a self-hosted Headscale `v0.29.8` coordinator behind TLS on the user's server through OpsCrew's edge proxy (`caddy`, `nginx`, or `openlitespeed`), with pinned version tracking in `plan.yaml` and `.version`, fail-closed pre-upgrade SQLite backups, file-mode policy with SIGHUP, Cloudflare proxy/tunnel refusal, and sequential minor-version upgrade checks.

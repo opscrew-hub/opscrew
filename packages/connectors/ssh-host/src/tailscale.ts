@@ -618,7 +618,7 @@ done`,
  * key or private key.
  */
 export const TAILSCALE_INSPECT_SNIPPET = `if command -v tailscale >/dev/null 2>&1; then echo installed=yes; else echo installed=no; fi
-if command -v headscale >/dev/null 2>&1 || docker compose -p ${HEADSCALE_HOST_PROJECT} ps --status running --services 2>/dev/null | grep -Fxq headscale; then echo headscale=yes; else echo headscale=no; fi
+if command -v headscale >/dev/null 2>&1 || (docker_up && docker compose -p ${HEADSCALE_HOST_PROJECT} ps --status running --services 2>/dev/null | grep -Fxq headscale); then echo headscale=yes; else echo headscale=no; fi
 if systemctl is-active --quiet tailscaled 2>/dev/null; then echo running=yes; else echo running=no; fi
 if [ -f ${TAILSCALE_DOCKER_DROP_IN} ]; then echo dropin=yes; else echo dropin=no; fi
 if command -v tailscale >/dev/null 2>&1; then

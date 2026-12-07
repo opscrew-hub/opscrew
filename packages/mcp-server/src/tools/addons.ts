@@ -243,12 +243,9 @@ export function registerAddonTools(
         adminEmail: z.string().optional().describe("Gitea admin email."),
         database: z.enum(["sqlite", "postgres"]).optional().describe("Gitea DB."),
         webhookPath: z.string().optional().describe("Gitea webhook path."),
-        headscaleVersion: z
-          .string()
-          .optional()
-          .describe("Headscale pinned version (sequential minor upgrades)."),
-        baseDomain: z.string().optional().describe("Headscale MagicDNS base domain."),
-        adminUsers: z.array(z.string()).optional().describe("Headscale admin users."),
+        headscaleVersion: z.string().optional().describe("Headscale version."),
+        baseDomain: z.string().optional().describe("Headscale base domain."),
+        adminUsers: z.array(z.string()).optional().describe("Headscale admins."),
         ...skipOtherAppsCheckInput,
       }),
       annotations: IDEMPOTENT_WRITE,
