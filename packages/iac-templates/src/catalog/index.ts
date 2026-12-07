@@ -2,6 +2,7 @@ import { OpsCrewError } from "@opscrew/core";
 import {
   APP_SERVER,
   type DeployPlan,
+  isClientExposedEnvName,
   type PlanService,
   postgresImageVariant,
   postgresLogins,
@@ -12,7 +13,6 @@ import {
   servicesOn,
   serviceVariableNames,
 } from "@opscrew/plan-schema";
-import { isClientExposedEnvName } from "../docker/stacks";
 import { IMAGES } from "../pins";
 import { planFilePath } from "../workflow/shared";
 import type { ServiceInitStep } from "../workflow/switch";

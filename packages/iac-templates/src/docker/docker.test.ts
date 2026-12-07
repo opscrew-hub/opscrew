@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ProjectFacts } from "@opscrew/plan-schema";
+import { isClientExposedEnvName, type ProjectFacts } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { designProbe } from "../__fixtures__/plans";
 import {
@@ -18,7 +18,6 @@ import {
   detectStack,
   imageReleaseCommand,
   isBuildValue,
-  isClientExposedEnvName,
   releaseCommandInImage,
   renderDockerAssets,
 } from "./index";

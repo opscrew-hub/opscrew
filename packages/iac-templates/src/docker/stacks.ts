@@ -1,6 +1,5 @@
 import { escapeRegExp } from "@opscrew/core";
 import {
-  CLIENT_ENV_PREFIXES,
   cleanRepoPath,
   type ImageBuilder,
   isClientExposedEnvName,
@@ -34,8 +33,6 @@ export type DockerStack =
   | "python-fastapi"
   | "python-django"
   | "python-generic";
-
-export { CLIENT_ENV_PREFIXES, isClientExposedEnvName };
 
 /**
  * True when a variable of the plan's `app.env` goes to the image's build, not to the running app:

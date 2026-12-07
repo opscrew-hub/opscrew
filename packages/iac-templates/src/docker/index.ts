@@ -1,5 +1,5 @@
 import { OpsCrewError } from "@opscrew/core";
-import type { DeployPlan, ProjectFacts } from "@opscrew/plan-schema";
+import { type DeployPlan, isClientExposedEnvName, type ProjectFacts } from "@opscrew/plan-schema";
 import type { PinArch } from "../pins";
 import type { RenderedFile } from "../types";
 import { planFilePath } from "../workflow/shared";
@@ -10,7 +10,6 @@ import {
   detectStack,
   djangoDockerfile,
   fastapiDockerfile,
-  isClientExposedEnvName,
   nextStandaloneDockerfile,
   nodeServerDockerfile,
   pythonGenericDockerfile,
@@ -19,14 +18,12 @@ import {
 
 export type { ResolveImageDigest } from "./images";
 export {
-  CLIENT_ENV_PREFIXES,
   type DockerStack,
   detectStack,
   type ImageBuild,
   type ImageReleaseCommand,
   imageReleaseCommand,
   isBuildValue,
-  isClientExposedEnvName,
   releaseCommandInImage,
 } from "./stacks";
 
