@@ -1,7 +1,14 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell scripts for remote host execution.
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
+import {
+  ownerGuardLines,
+  reloadEdgeCommand,
+  type ServerAddonEdgeProxy,
+  ServerAddonEdgeProxySchema,
+} from "./addon-shell";
 import { ADDONS_DIR, CLOUD_ADDONS_DIR, EDGE_DIR, MAX_COMPOSE_BYTES } from "./constants";
+import { shellQuote } from "./shell";
 import type { HostPlan, HostStep, SecretName } from "./types";
 import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, HostnameSchema } from "./types";
 
@@ -12,8 +19,8 @@ export const GITEA_HOST_PROJECT = "opscrew-gitea";
 export const GITEA_PROXY_PARAM_PREFIX = "proxy:";
 
 /** Supported server edge proxies for Gitea site installation and reload. */
-export const GiteaEdgeProxySchema = z.enum(["caddy", "nginx", "openlitespeed"]);
-export type GiteaEdgeProxy = z.infer<typeof GiteaEdgeProxySchema>;
+export const GiteaEdgeProxySchema = ServerAddonEdgeProxySchema;
+export type GiteaEdgeProxy = ServerAddonEdgeProxy;
 
 const ProxyFilenameSchema = z.string().regex(/^opscrew-gitea\.(?:caddy|conf|vhost|map|vhconf)$/, {
   message: "must be an opscrew-gitea reverse proxy site file name",
@@ -47,10 +54,6 @@ export interface PlanGiteaOptions {
   runAs: "root" | "login";
   enable?: GiteaEnablePlanInput;
   disable?: GiteaDisablePlanInput;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /**
@@ -149,34 +152,6 @@ export function planGitea(options: PlanGiteaOptions): HostPlan {
   };
 }
 
-/** Reloads the shared OpsCrew edge proxy container after installing or removing Gitea's site file. */
-function reloadEdgeCommand(proxy: GiteaEdgeProxy): string {
-  if (proxy === "caddy") {
-    return "docker compose -p opscrew-edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true";
-  }
-  if (proxy === "nginx") {
-    return "docker compose -p opscrew-edge exec -T nginx sh -c 'nginx -t && nginx -s reload' >/dev/null 2>&1 || true";
-  }
-  return "docker compose -p opscrew-edge exec -T openlitespeed sh /etc/opscrew/reload.sh >/dev/null 2>&1 || true";
-}
-
-/**
- * Shell guard that refuses to modify or remove a server-wide Gitea installation owned by another
- * OpsCrew app (`$DIR/.owner` mismatch). Runs before any check decision or mutation.
- */
-function ownerGuardLines(dir: string, owner: string): string[] {
-  return [
-    `OWNER_FILE=${shellQuote(`${dir}/.owner`)}`,
-    'if [ -f "$OWNER_FILE" ]; then',
-    '  CUR_OWNER="$(cat "$OWNER_FILE")"',
-    `  if [ "$CUR_OWNER" != ${shellQuote(owner)} ]; then`,
-    `    echo "Self-hosted Gitea on this server is owned by app \\"$CUR_OWNER\\", not ${shellQuote(owner)}. Refusing to modify or remove another app's Gitea instance." >&2`,
-    "    exit 1",
-    "  fi",
-    "fi",
-  ];
-}
-
 /**
  * Generates check, apply, and verify shell scripts for the `"gitea"` host step.
  * Secrets arrive strictly on stdin as base64-encoded lines (`giteaEnv`, optional
@@ -195,7 +170,10 @@ export function giteaStepScripts(step: HostStep): {
   const dir = giteaHostDir(runAs);
   const proxy = GiteaEdgeProxySchema.parse(step.params.proxy ?? "caddy");
   const remove = step.params.remove === true;
-  const ownerGuard = ownerGuardLines(dir, owner);
+  const ownerGuard = ownerGuardLines(dir, owner, {
+    title: "Self-hosted Gitea",
+    noun: "Gitea instance",
+  });
 
   if (remove) {
     const keepData = step.params.keepData !== false;

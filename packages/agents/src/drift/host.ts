@@ -150,6 +150,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   alloy: "Grafana Alloy",
   monitoring: "OpsCrew's monitoring stack",
   gitea: "Self-hosted Gitea",
+  headscale: "Self-hosted Headscale",
   previews: "The preview recipe, its key and its cleanup",
   "canary-rollout": "Canary rollout (kamal-proxy traffic split)",
   "game-agent": "Game-server action agent bounds manifest (/etc/opscrew/game-agent)",
@@ -915,6 +916,7 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
     case "alloy":
     case "monitoring":
     case "gitea":
+    case "headscale":
     case "previews":
     case "canary-rollout":
       return [];

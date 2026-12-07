@@ -222,3 +222,55 @@ describe("evaluateCompanionPolicies (Feature 070 Wave 2)", () => {
     expect(noAdminBad?.message).toContain("tcp/5432");
   });
 });
+
+describe("the app's own capAdd in the companions' capability policy (#259)", () => {
+  const POLICY = "companions-hardened-no-privileged";
+
+  it("checks app.capAdd against the same allowlist, with or without companions", () => {
+    const appOnly = validPlan({
+      app: { ...validPlan().app, capAdd: ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"] },
+    });
+    const results = evaluateCompanionPolicies(appOnly);
+    expect(results.map((r) => r.policyId)).toEqual([POLICY]);
+    expect(results[0]).toMatchObject({ passed: true, resource: "app" });
+    expect(results[0]?.title).toMatch(/^The app runs hardened/);
+
+    // Bypassing the schema, a capability outside the allowlist is blocked.
+    const raw = { ...appOnly, app: { ...appOnly.app, capAdd: ["CHOWN", "SYS_ADMIN"] } };
+    const blocked = blockingPolicyFailures(evaluateCompanionPolicies(raw as never));
+    expect(blocked.map((r) => r.policyId)).toEqual([POLICY]);
+    expect(blocked[0]?.message).toContain('app: disallowed capability "SYS_ADMIN"');
+
+    // Beside companions, one policy covers both.
+    const both = {
+      ...validPlan({
+        storage: { volumes: [{ name: "vmail", dir: "vmail" }] },
+        companions: [validCompanion()],
+      }),
+      app: { ...appOnly.app, capAdd: ["NET_ADMIN"] },
+    };
+    const failures = blockingPolicyFailures(evaluateCompanionPolicies(both as never));
+    expect(failures.map((r) => r.policyId)).toEqual([POLICY]);
+    expect(failures[0]?.title).toMatch(/^The app and companions run hardened/);
+    expect(failures[0]?.message).toContain('app: disallowed capability "NET_ADMIN"');
+  });
+
+  it("emits nothing new for a plan without app.capAdd", () => {
+    expect(evaluateCompanionPolicies(validPlan())).toEqual([]);
+    const plan = validPlan({
+      storage: { volumes: [{ name: "vmail", dir: "vmail" }] },
+      companions: [validCompanion()],
+    });
+    const policy = evaluateCompanionPolicies(plan).find((r) => r.policyId === POLICY);
+    expect(policy).toEqual({
+      policyId: POLICY,
+      title:
+        "Companions run hardened without privileged mode, host namespaces, or unsafe capabilities",
+      severity: "critical",
+      passed: true,
+      message:
+        "All enabled companions drop all capabilities, stay on the isolated app network, and request only allowlisted capabilities.",
+      resource: "companions",
+    });
+  });
+});

@@ -78,7 +78,11 @@ export function partWords(part: Pick<SnapshotPart, "name" | "kind">): string {
             ? "self-hosted Gitea data"
             : part.kind === "gitea-db"
               ? "self-hosted Gitea PostgreSQL"
-              : serviceSpec(part.kind).title;
+              : part.kind === "game-backups"
+                ? "the game-server agent's world backups"
+                : part.kind === "game-data"
+                  ? "the game's data folder"
+                  : serviceSpec(part.kind).title;
   return `${part.name} (${kind})`;
 }
 

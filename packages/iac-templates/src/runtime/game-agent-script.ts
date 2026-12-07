@@ -15,8 +15,10 @@
  * - stores backups in the isolated `/game-backups` sibling mount (never mounted by `app`),
  *   enforcing `maxCount` and `minFreeDiskMb`;
  * - serializes `game-update` with an in-flight lock, stops the container before backing up for a
- *   consistent world snapshot, starts it to apply the update, and records `backupId`,
- *   `buildBefore`, and `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`);
+ *   consistent world snapshot, then writes the request id atomically to
+ *   `/game-control/update-request` (never on a failed backup) and starts the container, whose
+ *   entrypoint runs the game's own update once per new id, and records `backupId`, `updateRequestId`, `buildBefore`, and
+ *   `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`);
  * - implements bounded redacted `console-stream` and single-line `console-command`;
  * - recursively redacts secrets (including JSON-escaped forms) before serializing replies or
  *   appending JSONL audit entries via `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`.
@@ -34,6 +36,9 @@ const EXPECTED_SHA256 = process.env.OPSCREW_GAME_BOUNDS_SHA256 || "";
 const AUDIT_PATH = process.env.OPSCREW_GAME_AUDIT_LOG || "/var/log/opscrew/game-agent.audit.jsonl";
 const DATA_ROOT = "/game-data";
 const BACKUP_ROOT = "/game-backups";
+const CONTROL_ROOT = "/game-control";
+const UPDATE_REQUEST_FILE = "update-request";
+const UPDATE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const PROJECT = process.env.OPSCREW_PROJECT || "";
 const SERVICE = process.env.OPSCREW_GAME_SERVICE || "app";
 const CONTAINER_NAME = \`\${PROJECT}-\${SERVICE}-1\`;
@@ -258,6 +263,39 @@ function resolveBackupRoot() {
   return fs.realpathSync(BACKUP_ROOT);
 }
 
+function resolveControlRoot() {
+  const st = fs.lstatSync(CONTROL_ROOT, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(\`game-update refused: its control folder \${CONTROL_ROOT} must be a real directory (not a symlink).\`);
+  }
+  return fs.realpathSync(CONTROL_ROOT);
+}
+
+// Writes text to target whole: a new temp file beside it (mode kept), synced, renamed into
+// place. On any failure the temp file is removed before the error goes on.
+function writeAtomic(target, text, mode) {
+  const tmp = \`\${target}.tmp-\${randomBytes(6).toString("hex")}\`;
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, mode);
+  try {
+    try {
+      fs.writeSync(fd, text, undefined, "utf8");
+      fs.fchmodSync(fd, mode);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+// Asks the game for its own update: one line, the request id, renamed into place whole.
+function writeUpdateRequest(controlRoot, requestId) {
+  writeAtomic(path.join(controlRoot, UPDATE_REQUEST_FILE), \`\${requestId}\\n\`, 0o644);
+}
+
 function freeDiskMb(targetDir) {
   const stats = fs.statfsSync(targetDir);
   return Math.floor((Number(stats.bavail) * Number(stats.bsize)) / (1024 * 1024));
@@ -325,16 +363,7 @@ function applyConfigEdit(bounds, relPath, updates) {
   for (const [key, val] of remaining.entries()) {
     next.push(\`\${key}=\${String(val).replace(/[\\r\\n\\0]/g, "")}\`);
   }
-  const tmp = \`\${target}.tmp-\${randomBytes(6).toString("hex")}\`;
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, fileMode);
-  try {
-    fs.writeSync(fd, \`\${next.join("\\n")}\\n\`, undefined, "utf8");
-    fs.fchmodSync(fd, fileMode);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  fs.renameSync(tmp, target);
+  writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode);
 }
 
 function runWorldBackup(bounds) {
@@ -444,6 +473,11 @@ async function handleAction(bounds, request) {
       if (!limits || limits.requireBackupFirst !== true) {
         throw new Error("game-update refused: requireBackupFirst must be true.");
       }
+      if (typeof requestId !== "string" || !UPDATE_REQUEST_ID.test(requestId)) {
+        throw new Error(
+          "game-update refused: the request id must be 1 to 128 letters, digits, '.', '_' or '-', starting with a letter or digit.",
+        );
+      }
       if (updateInFlight) {
         throw new Error("game-update refused: another update is already in flight.");
       }
@@ -455,6 +489,7 @@ async function handleAction(bounds, request) {
       if (dataFreeMb < limits.minFreeDiskMb) {
         throw new Error(\`game-update refused: insufficient free disk (\${dataFreeMb} MB < \${limits.minFreeDiskMb} MB).\`);
       }
+      const controlRoot = resolveControlRoot();
       // Reserve slot synchronously before the first await so concurrent requests cannot race.
       updateInFlight = true;
       lastUpdateAt = now;
@@ -472,6 +507,8 @@ async function handleAction(bounds, request) {
         let backupId;
         try {
           backupId = runWorldBackup(bounds);
+          // Only once the backup is taken: the game's entrypoint runs its own update at the start.
+          writeUpdateRequest(controlRoot, requestId);
         } catch (backupErr) {
           if (wasRunning) {
             await dockerRequest("POST", \`/containers/\${encodeURIComponent(CONTAINER_NAME)}/start\`).catch(() => {});
@@ -488,7 +525,15 @@ async function handleAction(bounds, request) {
         }
         const afterInfo = await refreshSecretsFromContainer();
         const buildAfter = readBuildId(bounds, afterInfo);
-        appendAudit({ requestId, action, backupId, buildBefore, buildAfter, outcome: "ok" });
+        appendAudit({
+          requestId,
+          action,
+          backupId,
+          updateRequestId: requestId,
+          buildBefore,
+          buildAfter,
+          outcome: "ok",
+        });
         return { ok: true, requestId, backupId, buildBefore, buildAfter };
       } finally {
         updateInFlight = false;

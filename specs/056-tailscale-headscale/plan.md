@@ -14,8 +14,14 @@
     - **Headscale:** Explicit `groups["group:opscrew-admins"]` (never `autogroup:admin`), warning explicitly when writing the first policy to an empty allow-all Headscale, validated with `headscale policy check --file` and applied via `headscale policy set --file` or policy file + reload inside the hash-approved `tailscale-mesh` host step (normalizing trailing newlines on `headscale policy get` hash verify).
   - Read-only `tailscale` host inspection (`tailscale status --json --peers=false` + `tailscale debug prefs`) and `tailscale-mesh` drift detection (including detecting a server that left the mesh).
   - Pinned Headscale `v0.29.8` config/compose rendering and user documentation for running Headscale until PR 2 lands.
-- **PR 2 (follow-up 056 PR):**
-  - Deploying and managing the self-hosted Headscale coordinator itself on the user's own server behind TLS through OpsCrew's Caddy edge proxy (with pinned `v0.29.8` image, version tracking in `plan.yaml`, and sequential upgrade checks).
+- **PR 2 (`T5609`, self-hosted Headscale coordinator add-on):**
+  - Deploying and managing a hardened Headscale `v0.29.8` coordinator on the app's cloud or own server behind OpsCrew's edge proxy (`caddy`, `nginx`, or `openlitespeed`, sharing `renderAddonProxySite` with Gitea).
+  - File-mode ACL policy (`config/policy.hujson`, seeded once from `initialPolicyJson` and reloaded via `SIGHUP`, never overwritten on re-enable or deleted on `--keep-data`).
+  - Pinned version tracking in `opscrew/plan.yaml` (`plan.headscale.version`) and on the server (`$DIR/.version`, mode `0600`), with sequential minor-version enforcement in `@opscrew/plan-schema` (`checkHeadscaleUpgrade`) and on-host (`HEADSCALE_UPGRADE_GUARD_SH`).
+  - Fail-closed pre-upgrade SQLite backup (`0600` under `$DIR/backups/`): stops Headscale to flush WAL, requires non-empty container id and non-empty `docker cp` of `db.sqlite`, and restarts the previous version + aborts if backup fails.
+  - `--keep-data` teardown removes only `compose.yaml`, `config/config.yaml`, and `.owner`, leaving `backups/`, `config/policy.hujson`, `.version`, and the Docker volume intact so re-enabling keeps user ACLs and the downgrade/skip guard; `--delete-data` requires `allowDestroy` + typed hostname confirmation.
+  - Refuses Cloudflare proxy (`dns.proxied: true`), Cloudflare Tunnel (`target.access: "tunnel"`), and `baseDomain` equal to or a parent of `hostname` in `checkHeadscale` (`@opscrew/plan-schema`).
+  - Integrates with `shares/first-app.ts` hostname checks, `destroy/own.ts` and `destroy/run.ts` data-loss warnings, SecOps Headscale policies, CLI (`opscrew addon enable/disable headscale`), and MCP (`opscrew_addon_enable` / `opscrew_addon_disable` / `opscrew_addon_status`).
 
 ## Package-by-Package Changes
 

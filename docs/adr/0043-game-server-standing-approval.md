@@ -110,3 +110,41 @@ apply`:
 - Game server administration answers in under a second without weakening Principle I's hash-bound
   boundary for infrastructure, ports, secrets or destructive wipes.
 - Public UDP/TCP game ports remain outside this ADR and arrive with feature 067.
+
+## Amendment (2026-12-07): the control folder through which `game-update` asks for the update
+
+Issue #246. This is how the agent carries out D3's approved action, "running the game's own
+update"; it grants no new write access to game data.
+
+- **The folder.** With `game-update` in `allowedActions`, Compose mounts `./game-control/<dataDir>`
+  from the app's folder read-write at `/game-control` in `opscrew-game-agent` alone, and read-only
+  at `/opscrew-control` in the game's `app` service. Without `game-update`, neither mount exists.
+  The deploy creates the folder as the deploy user.
+- **The request.** After the world backup succeeds and before the game starts again, the agent
+  writes `update-request` there atomically (a temporary file renamed into place): one line, the
+  action's request id (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, refused otherwise before anything
+  stops). The audit entry records it as `updateRequestId`. A failed backup writes no request.
+- **The game's side.** The game image's entrypoint compares the id with the last one it applied,
+  kept in its own data, and runs its own update once for each new id. The guide
+  (`docs/guide/game-server-agent.md`) states the contract for image authors.
+- **What stays.** The agent's `/game-data` mount stays read-only unless `config-edit` is allowed,
+  and `requireBackupFirst`, the in-flight lock, `minIntervalSeconds`, `minFreeDiskMb`, the restart
+  after a failed backup and the before and after build ids are unchanged.
+
+## Amendment (2026-12-07, #259): the game's capabilities and the world in snapshots
+
+Two decisions on how the game's container runs and how its world is kept (decided by the core's
+lead). Neither changes an approval or a plan-hash rule: both are fields of the plan, approved
+with it as before.
+
+- **Capabilities.** The game's `app` container still drops every Linux capability and keeps
+  `no-new-privileges`. Through `app.capAdd` it may add back only the capabilities the companions'
+  allowlist names (`CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `NET_BIND_SERVICE`, `FOWNER`,
+  `FSETID`, `KILL`), for an image that starts as root and drops to its own user; SecOps blocks any
+  other.
+- **The world in snapshots.** Snapshots copy and restore the game's shared data folder
+  (`game-data`), and a game drill's cleanup removes its copy, through the digest-pinned busybox
+  image running as root with no network, with only that folder (or `.drill`) bind-mounted. A
+  restore, or a rollback that restores the snapshot, stops `opscrew-game-agent` with the app and
+  starts it again with the app, so the agent never starts the game or copies its world while the
+  data is put back.

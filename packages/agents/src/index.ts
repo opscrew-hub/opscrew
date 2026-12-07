@@ -17,6 +17,7 @@ export * from "./drift";
 export * from "./environments";
 export * from "./gcp";
 export * from "./gitea";
+export * from "./headscale";
 export { hostingReach } from "./hosting/panels";
 export * from "./init";
 export * from "./interview";

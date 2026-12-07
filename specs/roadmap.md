@@ -252,16 +252,17 @@ hash-bound approval). Deterministic first (thresholds on the figures); a model o
 judgment it adds. Placed by the lead after the figures exist and before AWS, so AWS's
 managed-service choices reuse the same advice; the founder can move it.
 
-## Later, if users ask: monitoring for several apps on one of the user's own servers
+## 072 Multi-app Grafana Alloy monitoring on a shared own server
 
-A server runs one Grafana Alloy, rendered from one app's plan, so a second OpsCrew app on the same
-own server is refused Grafana Cloud and the self-hosted monitoring (017, 020). The founder asked
-for it on 2026-11-04 and left the call to the lead, who left it out of 021: it needs several
-OpsCrew apps on one own server with more than one wanting monitoring, the first app's monitoring
-already shows the whole server, Beszel shows every container, and the change would rework the
-Alloy path just released in 0.2.1. A design that works (one Alloy per server, a configuration
-folder with one file per app, written by that app's own repository) is in
-[021's research R4](021-advise/research.md).
+In progress (#239): [research](072-multi-app-alloy/research.md),
+[spec](072-multi-app-alloy/spec.md), [plan](072-multi-app-alloy/plan.md),
+[tasks](072-multi-app-alloy/tasks.md). Lifts the single-app Grafana Alloy restriction on a user's
+own server (originally noted in [021's research R4](021-advise/research.md)): one shared
+`opscrew-alloy` runs from `/etc/alloy/conf.d` (`00-server.alloy` + one self-contained
+`app-<app>.alloy` per app with prefixed component labels, per-app credentials under `apps/<app>/`,
+version-stamped shared files, `alloy validate` before reload, and multi-app ownership in
+`/etc/opscrew/host.json` removed only with the last app). Beszel and `opscrew-monitoring` stay
+one per server.
 
 ## 022 Preview environments per pull request
 

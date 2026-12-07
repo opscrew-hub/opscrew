@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
-import { CompanionsSchema, checkCompanions } from "./companions";
+import { CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
 import {
   APP_SERVER,
   ComponentNameSchema,
@@ -54,12 +54,19 @@ import { AbsolutePathSchema } from "./facts";
 import { GameServerSchema, gameServerAgentOf } from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
+import { HeadscaleSchema, headscaleOf } from "./headscale";
 import { checkHealthCheck, HealthCheckSchema } from "./health-check";
 import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
-import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "./placement";
+import {
+  checkPlacement,
+  MoveSchema,
+  NetworkSchema,
+  ReplicaRecordSchema,
+  targetName,
+} from "./placement";
 import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
@@ -1187,47 +1194,52 @@ export const ObservabilitySchema = z.strictObject({
 });
 
 /**
- * Self-hosted Gitea's cross-field rules: only on a server OpsCrew deploys to (not serverless,
- * hosting, Portainer, or localhost), never in a preview environment, with a hostname distinct from
- * the app's domain and other add-on subdomains, and covered by Cloudflare's edge certificate when
- * served behind Cloudflare's proxy.
+ * Shared cross-field validation for server-wide add-ons (self-hosted Gitea and self-hosted
+ * Headscale): only on a server OpsCrew deploys to, never in a preview environment, with a
+ * hostname distinct from the app's domain and other add-on subdomains, and inside the Cloudflare
+ * zone when Cloudflare DNS is used.
  */
-function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
-  const gitea = giteaOf(plan);
-  if (gitea === undefined) return;
+function checkServerAddon(
+  plan: DeployPlanFields,
+  ctx: z.RefinementCtx,
+  addon: {
+    field: "gitea" | "headscale";
+    label: string;
+    hostname: string;
+    allowProxied: boolean;
+  },
+): boolean {
+  const { field, label, hostname, allowProxied } = addon;
   const issue = (path: string[], message: string) =>
-    ctx.addIssue({ code: "custom", path: ["gitea", ...path], message });
+    ctx.addIssue({ code: "custom", path: [field, ...path], message });
   if (!onOneServer(plan.target.provider)) {
     issue(
       ["enabled"],
-      "can be true only on a server: self-hosted Gitea runs on a cloud server or your own server; set gitea.enabled to false or choose a server target",
+      `can be true only on a server: ${label} runs on a cloud server or your own server; set ${field}.enabled to false or choose a server target`,
     );
-    return;
+    return false;
   }
   if (plan.environment?.previews !== undefined) {
     issue(
       ["enabled"],
-      "must be false with previews: self-hosted Gitea runs on a persistent server, not a preview environment; set gitea.enabled to false",
+      `must be false with previews: ${label} runs on a persistent server, not a preview environment; set ${field}.enabled to false`,
     );
-    return;
+    return false;
   }
   const { dns } = plan;
-  if (
-    dns.domain !== undefined &&
-    (gitea.hostname === dns.domain || gitea.hostname === `www.${dns.domain}`)
-  ) {
+  if (dns.domain !== undefined && (hostname === dns.domain || hostname === `www.${dns.domain}`)) {
     issue(["hostname"], `must differ from the app's domain (${dns.domain}) and its www. alias`);
   }
-  for (const { field, hostname } of subdomains(plan)) {
-    if (hostname !== undefined && gitea.hostname === hostname) {
-      issue(["hostname"], `must differ from ${field}.hostname (${hostname})`);
+  for (const { field: otherField, hostname: otherHost } of subdomains(plan)) {
+    if (otherHost !== undefined && hostname === otherHost) {
+      issue(["hostname"], `must differ from ${otherField}.hostname (${otherHost})`);
     }
   }
   if (dns.provider === "cloudflare" && dns.zone !== undefined) {
-    if (gitea.hostname !== dns.zone && !gitea.hostname.endsWith(`.${dns.zone}`)) {
+    if (hostname !== dns.zone && !hostname.endsWith(`.${dns.zone}`)) {
       issue(["hostname"], `must be inside ${dns.zone}, the app's Cloudflare zone`);
-    } else if (dns.proxied) {
-      const deep = cloudflareEdgeCoverage(gitea.hostname, dns.zone);
+    } else if (allowProxied && dns.proxied) {
+      const deep = cloudflareEdgeCoverage(hostname, dns.zone);
       if (deep !== undefined) {
         issue(
           ["hostname"],
@@ -1236,6 +1248,95 @@ function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       }
     }
   }
+  return true;
+}
+
+/**
+ * Self-hosted Gitea's cross-field rules: only on a server OpsCrew deploys to (not serverless,
+ * hosting, Portainer, or localhost), never in a preview environment, with a hostname distinct from
+ * the app's domain and other add-on subdomains, and covered by Cloudflare's edge certificate when
+ * served behind Cloudflare's proxy.
+ */
+function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const gitea = giteaOf(plan);
+  if (gitea === undefined) return;
+  checkServerAddon(plan, ctx, {
+    field: "gitea",
+    label: "self-hosted Gitea",
+    hostname: gitea.hostname,
+    allowProxied: true,
+  });
+}
+
+/**
+ * Self-hosted Headscale coordinator's cross-field rules (feature 056 PR 2 / T5609): only on a
+ * server OpsCrew deploys to, never in a preview environment, never behind Cloudflare's proxy or
+ * Cloudflare Tunnel (both break Tailscale's `/ts2021` Noise upgrade, and a proxied cloud firewall
+ * blocks direct 80/443 access), with `baseDomain` distinct from `hostname` and its parent domains,
+ * and with a hostname distinct from the app's domain, Gitea, and other add-on subdomains.
+ */
+function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const headscale = headscaleOf(plan);
+  if (headscale === undefined) return;
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path: ["headscale", ...path], message });
+  if (
+    !checkServerAddon(plan, ctx, {
+      field: "headscale",
+      label: "self-hosted Headscale",
+      hostname: headscale.hostname,
+      allowProxied: false,
+    })
+  ) {
+    return;
+  }
+  if (plan.dns.proxied) {
+    issue(
+      ["enabled"],
+      "cannot run behind an edge proxy (dns.proxied: true): Headscale requires direct TLS termination for Tailscale's /ts2021 Noise upgrade, and a proxied server's firewall only lets the edge reach ports 80/443; set dns.proxied to false or disable Headscale",
+    );
+  }
+  if (plan.target.provider === "own" && plan.target.access === "tunnel") {
+    issue(
+      ["enabled"],
+      'cannot run in Cloudflare Tunnel mode (target.access: "tunnel"): Headscale requires direct TLS termination for Tailscale\'s /ts2021 Noise upgrade; use direct public access (target.access: "public") or disable Headscale',
+    );
+  }
+  const gitea = giteaOf(plan);
+  if (gitea !== undefined && headscale.hostname === gitea.hostname) {
+    issue(["hostname"], `must differ from gitea.hostname (${gitea.hostname})`);
+  }
+  if (
+    headscale.hostname === headscale.baseDomain ||
+    headscale.hostname.endsWith(`.${headscale.baseDomain}`)
+  ) {
+    issue(
+      ["baseDomain"],
+      `must not equal headscale.hostname (${headscale.hostname}) or any of its parent domains: Headscale refuses to start when server_url contains dns.base_domain; use an internal domain such as mesh.internal`,
+    );
+  }
+}
+
+/**
+ * `app.capAdd` only where the app runs as a Compose service: never with a serverless target, a
+ * hosting account or a managed cloud, where OpsCrew runs no container of its own for the app.
+ */
+function checkAppCapAdd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  if (plan.app.capAdd === undefined) return;
+  const { provider } = plan.target;
+  const why = isServerlessProvider(provider)
+    ? `is refused with ${targetName(provider)}: it adds Linux capabilities to the app's container, and ${targetName(provider)} runs no container of the app`
+    : isHostingProvider(provider)
+      ? "is refused with a hosting account: it adds Linux capabilities to the app's container, and a hosting account runs no container"
+      : isManagedCloudProvider(provider)
+        ? "is refused with a managed cloud target: it adds Linux capabilities to the app's container, and the cloud's managed service runs the app without them"
+        : undefined;
+  if (why === undefined) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["app", "capAdd"],
+    message: `${why}; remove app.capAdd, or choose a server target`,
+  });
 }
 
 /**
@@ -1286,6 +1387,34 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       message:
         "cannot run extra copies of app when gameServer.agent.enabled is true: a dedicated game server runs a single stateful container; remove app.servers or disable gameServer.agent",
     });
+  }
+  // The shared game-data folder is mounted at appDataPath in app: no storage folder of the app
+  // may sit there, inside it or around it (relative ones resolved against the image's workdir).
+  const workdir = plan.app.build?.workdir;
+  // Nor over the image's own folder, which the mount would hide (as for storage dirs).
+  if (workdir !== undefined) {
+    const root = cleanStorageDir(workdir);
+    const path = cleanStorageDir(agent.appDataPath);
+    if (path === root || root.startsWith(`${path}/`)) {
+      issue(
+        ["agent", "appDataPath"],
+        path === root
+          ? `must not be the app's own folder (${root}): the shared game-data folder mounted there would hide the app's code from its image; set appDataPath to another folder, such as /data`
+          : `must not contain the app's own folder (${root}): the shared game-data folder mounted at ${path} would hide the app's code from its image; set appDataPath to another folder, such as /data`,
+      );
+    }
+  }
+  const storage = [
+    ["storage.sqlite.dir", plan.storage?.sqlite?.dir],
+    ["storage.files.dir", plan.storage?.files?.dir],
+    ...storageVolumesOf(plan).map((volume, i) => [`storage.volumes[${i}].dir`, volume.dir]),
+  ] as const;
+  for (const [field, dir] of storage) {
+    if (dir === undefined || !storageDirsOverlap(dir, agent.appDataPath, workdir)) continue;
+    issue(
+      ["agent", "appDataPath"],
+      `must be apart from ${field} (${dir}): the shared game-data folder is mounted at ${agent.appDataPath} in the game's container and keeps the game's data there; remove that storage folder, or set appDataPath to another folder`,
+    );
   }
 }
 
@@ -2689,6 +2818,15 @@ const DeployPlanFieldsSchema = z.strictObject({
      * ports (25/465/587/993) or game server ports. Requires `deploy.strategy: "recreate"`.
      */
     publicPorts: PublicPortsSchema.optional(),
+    /**
+     * Linux capabilities added back to the app's container after `cap_drop: [ALL]`, from the
+     * companions' allowlist (for example a LinuxGSM game image's CHOWN, SETUID, SETGID,
+     * DAC_OVERRIDE and FOWNER, which it needs to hand its data folder to its own user). Only where
+     * the app runs as a Compose service: a server, Portainer or this computer. Absent means none.
+     */
+    capAdd: CapAddSchema.optional().describe(
+      "Allowlisted Linux capabilities added back to the app's container after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
+    ),
     buildContext: RepoPathSchema.default("."),
     dockerfile: RepoPathSchema.default("Dockerfile"),
     /**
@@ -2915,6 +3053,8 @@ const DeployPlanFieldsSchema = z.strictObject({
   portainer: PortainerSchema.optional(),
   /** Self-hosted Gitea on the server; absent means off (feature 043 follow-up, issue #70). */
   gitea: GiteaSchema.optional(),
+  /** Self-hosted Headscale mesh coordinator on the server; absent means off (feature 056 PR 2). */
+  headscale: HeadscaleSchema.optional(),
   /** Bounded game-server action agent settings; absent means off (ADR 0043, issue #162). */
   gameServer: GameServerSchema.optional(),
   /** The scheduled check and the Beszel and Grafana Cloud add-ons; absent (or a part absent) is off. */
@@ -3166,7 +3306,9 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   }
   checkSubdomains(plan, ctx);
   checkGitea(plan, ctx);
+  checkHeadscale(plan, ctx);
   checkGameServer(plan, ctx);
+  checkAppCapAdd(plan, ctx);
   checkObservability(plan, ctx);
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);

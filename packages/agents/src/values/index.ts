@@ -12,13 +12,13 @@ import {
   deploySecretNamesFor,
   gitlabEnvironmentName,
   isBuildValue,
-  isClientExposedEnvName,
   providerBucket,
   siteEnvSecret,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   EnvVarNameSchema,
+  isClientExposedEnvName,
   isHostingTarget,
   isServerlessTarget,
   publicServiceVariableNames,

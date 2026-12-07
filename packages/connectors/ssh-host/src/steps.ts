@@ -7,6 +7,13 @@
  */
 import { OpsCrewError, sha256Hex, upperFirst } from "@opscrew/core";
 import { z } from "zod";
+import {
+  alloySecretReadLines,
+  alloySecretWriteLines,
+  COMPOSE_HELPERS,
+  IDS_HELPER,
+} from "./addon-helpers";
+import { sharedAlloyRemoveScripts, sharedAlloyScripts } from "./alloy-shared";
 import { autoscaleStepScripts } from "./autoscale";
 import { autoscalePoolStepScripts } from "./autoscale-pool";
 import { canaryRolloutStepScripts } from "./canary";
@@ -117,6 +124,7 @@ import type { AppRecord } from "./facts";
 import { gameAgentStepScripts } from "./game-agent";
 import { giteaStepScripts } from "./gitea";
 import { GrantParamsSchema, grantEngine, MONITOR_LOGIN } from "./grant";
+import { headscaleStepScripts } from "./headscale";
 import {
   DOCKER_POOLS,
   hostAddress,
@@ -3937,26 +3945,9 @@ function alloyVariant(p: AddonSettings): AddonVariant {
     ],
     dataDirs: ["data"],
     templated: "",
-    read: [
-      readLines([...lines(cloud, "token"), ...lines(postgres, "pgpw")]),
-      ...lines(
-        cloud,
-        `case "$token" in ''|*[!A-Za-z0-9+/=_.-]*) token=''; ${refuse("Grafana Cloud token", "Grafana Alloy")} ;; esac`,
-      ),
-      ...lines(
-        postgres,
-        `case "$pgpw" in ''|*[!A-Za-z0-9]*) pgpw=''; ${refuse("password of the monitoring login", "Grafana Alloy")} ;; esac`,
-      ),
-    ].join("\n"),
+    read: alloySecretReadLines(cloud, postgres).join("\n"),
     write: [
-      ...lines(cloud, `printf '%s' "$token" | put "$DIR/${cloudFile}"`, "token=''"),
-      ...lines(
-        postgres,
-        `printf 'postgresql://${MONITOR_LOGIN}:%s@%s:5432/postgres?sslmode=disable' "$pgpw" "$POSTGRES_HOST" | put "$DIR/${postgresFile}"`,
-        "pgpw=''",
-        // The host again, apart from the secret, for inspection.
-        `printf '%s\\n' "$POSTGRES_HOST" | put "$DIR/${ALLOY_POSTGRES_HOST_FILE}" 0644`,
-      ),
+      ...alloySecretWriteLines("$DIR", cloud, postgres),
       ...lines(
         p.destinations !== undefined,
         `printf '%s\\n' "$DESTINATIONS" | put "$DIR/${ALLOY_DESTINATIONS_FILE}"`,
@@ -4008,31 +3999,9 @@ printf 'TOKEN=%s\\nKEY=%s\\n' "$token" "$HUB_KEY" | put "$DIR/agent.env"`,
   };
 }
 
-/**
- * Shell helpers of the add-on scripts and the monitoring stack's: its Compose project, a file's
- * SHA-256, writing a file or a folder for `$owner` (the deploy user when the step runs as root),
- * and whether every service runs.
- */
-const COMPOSE_HELPERS = `compose() { docker compose -p "$PROJECT" -f "$DIR/compose.yaml" "$@"; }
-sum_of() { sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1; }
-put() {
-  if [ -L "$1" ]; then fail "$1 is a symbolic link; OpsCrew does not follow it."; fi
-  write_file "$1" "\${2:-0600}" "$owner"
-}
-own_dir() {
-  if [ -L "$1" ]; then fail "$1 is a symbolic link; OpsCrew does not follow it."; fi
-  install -d -m "\${2:-0700}" "$1"
-  if [ -n "$owner" ]; then chown "$owner" "$1"; fi
-}
-all_running() {
-  want=$(compose config --services 2>/dev/null | sort) || return 1
-  have=$(compose ps --services --status running 2>/dev/null | sort) || return 1
-  [ -n "$want" ] && [ "$want" = "$have" ]
-}`;
-
 /** Shell helpers of the add-on scripts. */
 const MONITOR_HELPERS = `${COMPOSE_HELPERS}
-ids() { printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u "$USER_NAME")" "$(id -g "$USER_NAME")"; }
+${IDS_HELPER}
 files_ok() {
   [ -f "$DIR/.opscrew-files" ] && [ "$(cat "$DIR/.opscrew-files")" = "$MANIFEST" ] || return 1
   for entry in $PLAIN; do [ "$(sum_of "$DIR/\${entry%%:*}")" = "\${entry#*:}" ] || return 1; done
@@ -4060,6 +4029,12 @@ function addonScripts(
   step: HostStep,
   kind: Exclude<AddonKind, "monitoring">,
 ): StepScripts {
+  if (kind === "alloy" && step.params.shared === true) {
+    if (plan.purpose !== "setup" || step.params.remove === true) {
+      return sharedAlloyRemoveScripts(plan, step);
+    }
+    return sharedAlloyScripts(plan, step);
+  }
   if (plan.purpose !== "setup" || step.params.remove === true) {
     return addonRemoveScripts(plan, step, kind);
   }
@@ -5205,6 +5180,7 @@ const LOGIN_STEPS: ReadonlySet<HostStepId> = new Set([
   "beszel",
   "alloy",
   "gitea",
+  "headscale",
   "deploy-key",
   "app-dirs",
 ]);
@@ -5294,6 +5270,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return addonScripts(plan, step, id);
     case "gitea":
       return giteaStepScripts(step);
+    case "headscale":
+      return headscaleStepScripts(step);
     case "game-agent":
       return gameAgentStepScripts(step);
     case "copy-control":

@@ -574,6 +574,14 @@ export function appVolumes(plan: DeployPlan, own: readonly string[] = []): { vol
   return all.length > 0 ? { volumes: all } : {};
 }
 
+/**
+ * The app service's `cap_add` from `app.capAdd` (the companions' allowlist), placed after
+ * {@link hardened}'s `cap_drop: [ALL]`; nothing without it.
+ */
+export function appCapAdd(plan: DeployPlan): { cap_add?: string[] } {
+  return plan.app.capAdd === undefined ? {} : { cap_add: [...plan.app.capAdd] };
+}
+
 /** Where supercronic finds the crontab in the cron container. */
 const CRONTAB = "/etc/opscrew/crontab";
 
