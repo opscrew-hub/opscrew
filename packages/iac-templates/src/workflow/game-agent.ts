@@ -4,6 +4,7 @@ import {
   GAME_AGENT_AUDIT_LOG_FILE,
   GAME_AGENT_BACKUP_PREFIX,
   GAME_AGENT_BOUNDS_FILE,
+  GAME_AGENT_CONTROL_PREFIX,
   GAME_AGENT_DATA_PREFIX,
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_PROXY_SERVICE,
@@ -31,7 +32,8 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
  * - writes `game-agent.env` via stdin with `umask 077` (never in command args or logs);
  * - records `OPSCREW_DEPLOY_UID` / `OPSCREW_DEPLOY_GID` in `.env` (idempotently, preserving other keys);
  * - pre-creates `game-data/<dataDir>`, `game-data/<dataDir>/<worldDir>` (when set), isolated
- *   sibling `game-backups/<backupLimits.dir>` (when set), and the `game-agent.audit.jsonl` file
+ *   sibling `game-backups/<backupLimits.dir>` (when set), `game-control/<dataDir>` (with
+ *   `game-update`), and the `game-agent.audit.jsonl` file
  *   (`chmod 0640`) so Docker never creates root-owned directories in their place.
  */
 export function gameAgentUploadLines(
@@ -49,6 +51,9 @@ export function gameAgentUploadLines(
     ...(agent.worldDir !== undefined ? [`${dataRoot}/${agent.worldDir}`] : []),
     ...(agent.backupLimits !== undefined
       ? [`${GAME_AGENT_BACKUP_PREFIX}/${agent.backupLimits.dir}`]
+      : []),
+    ...(agent.allowedActions.includes("game-update")
+      ? [`${GAME_AGENT_CONTROL_PREFIX}/${agent.dataDir}`]
       : []),
   ];
   const prepare = `mkdir -p ${dirs.join(" ")} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;

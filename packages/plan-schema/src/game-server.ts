@@ -55,6 +55,7 @@ export const RESERVED_GAME_DATA_DIRS = new Set([
   "tls",
   "opscrew",
   "game-backups",
+  "game-control",
   "backups",
   "crontab",
   "compose.yaml",
@@ -250,8 +251,8 @@ export function gameServerPathIssue(rawPath: string): string | undefined {
 /**
  * Validates `dataDir`: must satisfy {@link gameServerPathIssue} AND never start with a reserved
  * OpsCrew runtime folder name (`game-agent`, `agent`, `edge`, `services`, `tls`, `opscrew`,
- * `game-backups`, `backups`, `crontab`, `compose.yaml`) so the game container can never mount
- * OpsCrew's own agent scripts, proxy Caddyfile, or backup folders (review-177 N3).
+ * `game-backups`, `game-control`, `backups`, `crontab`, `compose.yaml`) so the game container can
+ * never mount OpsCrew's own agent scripts, proxy Caddyfile, or backup folders (review-177 N3).
  */
 export function gameServerDataDirIssue(rawPath: string): string | undefined {
   const baseIssue = gameServerPathIssue(rawPath);

@@ -1502,6 +1502,83 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
     expect(calls()).toEqual([]);
   });
 
+  describe("the game-server agent's world backups", () => {
+    /** {@link BASE} as a game server whose agent keeps world backups in `game-backups/worlds`. */
+    const GAME = withSnapshots(
+      DeployPlanSchema.parse({
+        ...BASE,
+        deploy: { ...BASE.deploy, strategy: "recreate" },
+        gameServer: {
+          agent: {
+            enabled: true,
+            worldDir: "world",
+            allowedActions: ["world-backup"],
+            backupLimits: { dir: "worlds" },
+          },
+        },
+      }),
+      { snapshots: { offsite: { provider: "r2", bucket: "shop-staging-backups" } } },
+    );
+    const backups = () => readdirSync(at("game-backups/worlds")).sort();
+
+    it("copies game-backups/<dir> into the snapshot, off the server with it, and restores it in place", () => {
+      server(GAME);
+      write(at("game-backups/worlds/world-1/level.dat"), "world one");
+      write(at("game-backups/worlds/world-2/level.dat"), "world two");
+      const taken = snap(["take", "manual"], {}, GAME);
+      expect(taken.status, taken.output).toBe(0);
+      const id = taken.stdout;
+      const file = at(`.snapshots/${id}/game-backups.tar`);
+      expect(about(id).services.at(-1)).toEqual({
+        name: "game-backups",
+        kind: "game-backups",
+        file: "game-backups.tar",
+        size: statSync(file).size,
+      });
+
+      // The encrypted off-server copy takes it with the snapshot's other files.
+      write(
+        at(OFFSITE_ENV_FILE),
+        [
+          `OPSCREW_OFFSITE_ENDPOINT=https://${randomBytes(16).toString("hex")}.r2.cloudflarestorage.com`,
+          `OPSCREW_OFFSITE_ACCESS_KEY_ID=${fakeSecret("aws-access-key-id", "offsite")}`,
+          `OPSCREW_OFFSITE_SECRET_ACCESS_KEY=${fakeSecret("aws-secret-access-key", "offsite")}`,
+          `OPSCREW_OFFSITE_RECIPIENT=${generateAgeIdentity().recipient}`,
+          "",
+        ].join("\n"),
+      );
+      if (!windows) chmodSync(at(OFFSITE_ENV_FILE), 0o600);
+      const offsite = snap(["offsite", id], {}, GAME);
+      expect(offsite.status, offsite.output).toBe(0);
+      expect(read(`${work}/uploads.log`)?.split("\n")).toContain(`${id}/game-backups.tar.age`);
+      expect(read(`${work}/bucket/${id}/game-backups.tar.age`)).toBe(`age:\n${read(file)}`);
+
+      // A newer backup and a changed one: the restore puts the snapshot's folder back exactly.
+      write(at("game-backups/worlds/world-3/level.dat"), "world three");
+      write(at("game-backups/worlds/world-1/level.dat"), "changed");
+      approve(id);
+      const restored = snap(["restore", id], {}, GAME);
+      expect(restored.status, restored.output).toBe(0);
+      expect(backups()).toEqual(["world-1", "world-2"]);
+      expect(read(at("game-backups/worlds/world-1/level.dat"))).toBe("world one");
+      expect(read(at("game-backups/worlds/world-2/level.dat"))).toBe("world two");
+      // The copy taken just before the restore keeps the newer backups.
+      const saved = snapshots().find((name) => name !== id) ?? "";
+      expect(about(saved).services.at(-1)).toMatchObject({ file: "game-backups.tar" });
+    });
+
+    it("skips the part while the folder does not exist yet", () => {
+      server(GAME);
+      const taken = snap(["take", "manual"], {}, GAME);
+      expect(taken.status, taken.output).toBe(0);
+      expect(about(taken.stdout).services.at(-1)).toEqual({
+        name: "game-backups",
+        kind: "game-backups",
+        skipped: true,
+      });
+    });
+  });
+
   describe("the schedule's crontab line", () => {
     const scheduled = withSnapshots(BASE, { snapshots: { schedule: { every: "daily" } } });
     const lines = (plan: DeployPlan, server = "app") => [

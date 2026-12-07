@@ -110,3 +110,23 @@ apply`:
 - Game server administration answers in under a second without weakening Principle I's hash-bound
   boundary for infrastructure, ports, secrets or destructive wipes.
 - Public UDP/TCP game ports remain outside this ADR and arrive with feature 067.
+
+## Amendment (2026-12-07): the control folder through which `game-update` asks for the update
+
+Issue #246. This is how the agent carries out D3's approved action, "running the game's own
+update"; it grants no new write access to game data.
+
+- **The folder.** With `game-update` in `allowedActions`, Compose mounts `./game-control/<dataDir>`
+  from the app's folder read-write at `/game-control` in `opscrew-game-agent` alone, and read-only
+  at `/opscrew-control` in the game's `app` service. Without `game-update`, neither mount exists.
+  The deploy creates the folder as the deploy user.
+- **The request.** After the world backup succeeds and before the game starts again, the agent
+  writes `update-request` there atomically (a temporary file renamed into place): one line, the
+  action's request id (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, refused otherwise before anything
+  stops). The audit entry records it as `updateRequestId`. A failed backup writes no request.
+- **The game's side.** The game image's entrypoint compares the id with the last one it applied,
+  kept in its own data, and runs its own update once for each new id. The guide
+  (`docs/guide/game-server-agent.md`) states the contract for image authors.
+- **What stays.** The agent's `/game-data` mount stays read-only unless `config-edit` is allowed,
+  and `requireBackupFirst`, the in-flight lock, `minIntervalSeconds`, `minFreeDiskMb`, the restart
+  after a failed backup and the before and after build ids are unchanged.

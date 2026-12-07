@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, ScriptedApprovalHandler } from "../testing";
 import { splitStagingPlan } from "./__fixtures__/world";
 import type { ColdPostgres } from "./cold-postgres";
-import { approveRestore, type Holder } from "./restore-checks";
+import { approveRestore, type Holder, partWords } from "./restore-checks";
 import type { About } from "./store";
 
 const ID = "20261106T190000Z";
@@ -82,5 +82,13 @@ describe("the restore's approval for a PostgreSQL with a standby (057)", () => {
     expect(details).toContain(REBUILD);
     expect(details).not.toContain(FOLLOWS);
     expect(details).not.toContain("it needs nothing more");
+  });
+});
+
+describe("a part in words", () => {
+  it("names the game-server agent's world backups", () => {
+    expect(partWords({ name: "game-backups", kind: "game-backups" })).toBe(
+      "game-backups (the game-server agent's world backups)",
+    );
   });
 });
