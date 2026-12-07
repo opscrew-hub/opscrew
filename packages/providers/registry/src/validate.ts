@@ -5,7 +5,12 @@ import {
   type CloudProviderDefinition,
 } from "@opscrew/contracts";
 import { isRecord, OpsCrewError, zodIssues } from "@opscrew/core";
-import { CurrencySchema, PlainUrlSchema, RegionSchema } from "@opscrew/plan-schema";
+import {
+  CurrencySchema,
+  hostPlanProviderIds,
+  PlainUrlSchema,
+  RegionSchema,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 
 /** The root variable holding the deploy key's text: a provider with no SSH-key resource uses it. */
@@ -349,7 +354,7 @@ const definitionSchema: z.ZodType<Definition> = z.object({
 function checkedSchema(declarations: Declarations) {
   return definitionSchema.superRefine((definition, ctx) => {
     const declared = declarations.find(({ id }) => id === definition.id);
-    if (declared?.serverSetup === "host-plan") checkHostPlan(definition, ctx);
+    if (hostPlanProviderIds(declarations).has(definition.id)) checkHostPlan(definition, ctx);
     else checkCoordinates(definition, ctx);
     const {
       connectorFirewall,

@@ -73,15 +73,6 @@ describe("the registry", () => {
 });
 
 describe("providers whose servers are set up by host plans (ADR 0029 D15)", () => {
-  it("are told by their declaration, and no other id is one", () => {
-    for (const { id, serverSetup } of CLOUD_PROVIDER_DECLARATIONS) {
-      expect(setsUpByHostPlan(id), id).toBe(serverSetup === "host-plan");
-    }
-    for (const id of ["own", "portainer", "nosuchcloud", ""]) {
-      expect(setsUpByHostPlan(id), id).toBe(false);
-    }
-  });
-
   it("are left out of the cloud targets, which keep the registry's order", () => {
     expect(CLOUD_TARGET_PROVIDERS).toEqual(
       CLOUD_PROVIDERS.filter((provider) => !setsUpByHostPlan(provider.id)),
@@ -105,6 +96,9 @@ describe("providers whose servers are set up by host plans (ADR 0029 D15)", () =
     try {
       const registry = await import("./index");
       expect(registry.setsUpByHostPlan("hetzner")).toBe(true);
+      for (const id of ["digitalocean", "own", "portainer", "nosuchcloud", ""]) {
+        expect(registry.setsUpByHostPlan(id), id).toBe(false);
+      }
       expect(registry.CLOUD_PROVIDERS.map(({ id }) => id)).toEqual(CLOUD_PROVIDER_IDS);
       expect(registry.CLOUD_TARGET_PROVIDERS.map(({ id }) => id)).toEqual(
         CLOUD_TARGET_PROVIDERS.map(({ id }) => id).filter((id) => id !== "hetzner"),

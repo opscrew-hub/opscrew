@@ -6,10 +6,13 @@ import { z } from "zod";
 import {
   CLOUD_TARGET_PROVIDER_IDS,
   CloudProviderSchema,
+  checkRequirements,
   checkServerSetup,
   DeployPlanSchema,
+  hostPlanProviderIds,
   OwnTargetSchema,
   parseArtifact,
+  RequirementsSchema,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -70,6 +73,12 @@ function serverSetupIssues(plan: unknown): Found[] {
     .superRefine((fields, ctx) => checkServerSetup(fields, ctx, DECLARATIONS));
   return found(schema.safeParse(plan).error?.issues);
 }
+
+/** A move from `from` in progress, as `checkServerSetup` reads it. */
+const move = (from: unknown) => ({ from: { target: from } });
+
+/** What a move's old side says when it is a server OpsCrew created on {@link HOST_PLAN}. */
+const OLD_SIDE = `a move from a server OpsCrew created on "${HOST_PLAN}" isn't supported; run opscrew retarget --abort`;
 
 describe("target.created", () => {
   it("is a strict { provider, serverType, image? } on the own target, and optional", () => {
@@ -160,18 +169,12 @@ describe("target.created", () => {
   });
 
   it("is where a provider set up by host plans goes: never a move's old or new side", () => {
-    const move = (from: unknown) => ({ from: { target: from } });
     expect(
       serverSetupIssues({
         target: cloudTarget(FIRST_BOOT),
         retarget: move(cloudTarget(HOST_PLAN)),
       }),
-    ).toEqual([
-      {
-        path: "retarget.from.target.provider",
-        message: `can't be "${HOST_PLAN}" here: a server OpsCrew creates there is set up as your own server; use target.provider "own" with target.created.provider "${HOST_PLAN}"`,
-      },
-    ]);
+    ).toEqual([{ path: "retarget.from.target.provider", message: OLD_SIDE }]);
     expect(
       serverSetupIssues({
         target: cloudTarget(HOST_PLAN),
@@ -188,18 +191,27 @@ describe("target.created", () => {
       serverSetupIssues({ target: cloudTarget(FIRST_BOOT), retarget: move(wrongCreator) }).map(
         ({ path }) => path,
       ),
-    ).toEqual(["retarget.from.target.created.provider", "retarget.from.target.created"]);
+    ).toEqual(["retarget.from.target.created"]);
   });
 
   it("can't be either side of a move yet, saying what to do", () => {
-    const move = (from: unknown) => ({ from: { target: from } });
-    const refusal = `can't go with a move in progress: moving an app to or from a server OpsCrew creates on "${HOST_PLAN}" isn't supported yet; run opscrew destroy, then provision the app on its new target`;
     expect(
       serverSetupIssues({ target: ownTarget(), retarget: move(cloudTarget(FIRST_BOOT)) }),
-    ).toEqual([{ path: "target.created", message: refusal }]);
+    ).toEqual([
+      {
+        path: "target.created",
+        message: `can't go with a move in progress: moving an app to a server OpsCrew creates on "${HOST_PLAN}" isn't supported yet; run opscrew destroy, then provision the app on its new target`,
+      },
+    ]);
     expect(
       serverSetupIssues({ target: cloudTarget(FIRST_BOOT), retarget: move(ownTarget()) }),
-    ).toEqual([{ path: "retarget.from.target.created", message: refusal }]);
+    ).toEqual([{ path: "retarget.from.target.created", message: OLD_SIDE }]);
+    const { created: _shared, ...sharing } = ownTarget({
+      shares: { app: "first-app", provider: HOST_PLAN },
+    });
+    expect(serverSetupIssues({ target: cloudTarget(FIRST_BOOT), retarget: move(sharing) })).toEqual(
+      [{ path: "retarget.from.target.shares.provider", message: OLD_SIDE }],
+    );
     const { created: _created, ...plainOwn } = ownTarget();
     expect(
       serverSetupIssues({ target: plainOwn, retarget: move(cloudTarget(FIRST_BOOT)) }),
@@ -228,6 +240,57 @@ describe("target.created", () => {
       expect(plan.target).not.toHaveProperty("created");
       expect(serverSetupIssues(plan)).toEqual([]);
     }
+  });
+});
+
+describe("requirements naming a provider whose servers are set up by host plans", () => {
+  /** The issues the requirements' refinement helper raises, read against {@link DECLARATIONS}. */
+  const requirementsIssues = (value: unknown) =>
+    found(
+      z
+        .custom<Parameters<typeof checkRequirements>[0]>()
+        .superRefine((fields, ctx) => checkRequirements(fields, ctx, DECLARATIONS))
+        .safeParse(value).error?.issues,
+    );
+
+  it("need no region: design makes the server an own target's created one", () => {
+    expect(requirementsIssues({ provider: HOST_PLAN, dnsProvider: "none" })).toEqual([]);
+    expect(requirementsIssues({ provider: FIRST_BOOT, dnsProvider: "none" })).toEqual([
+      { path: "region", message: `is required when provider is "${FIRST_BOOT}"` },
+    ]);
+    expect(requirementsIssues({ provider: "own", dnsProvider: "other" })).toEqual([
+      { path: "domain", message: 'is required when dnsProvider is "other"' },
+    ]);
+  });
+
+  it("read the generated list in the schema itself", () => {
+    const requirements = {
+      schemaVersion: 1,
+      answeredAt: "2026-12-07T10:00:00.000Z",
+      expectedMonthlyUsers: "<1k",
+      budgetMonthly: { amount: 10, currency: "EUR" },
+      provider: FIRST_BOOT,
+      uptime: "standard",
+      dataCriticality: "important",
+      dnsProvider: "none",
+    };
+    expect(found(RequirementsSchema.safeParse(requirements).error?.issues)).toEqual([
+      { path: "region", message: `is required when provider is "${FIRST_BOOT}"` },
+    ]);
+    expect(RequirementsSchema.safeParse({ ...requirements, region: "eu-central" }).success).toBe(
+      true,
+    );
+  });
+});
+
+describe("hostPlanProviderIds", () => {
+  it("are the declarations' providers whose servers are set up by host plans", () => {
+    expect([...hostPlanProviderIds(DECLARATIONS)]).toEqual([HOST_PLAN]);
+    expect([...hostPlanProviderIds()]).toEqual(
+      CLOUD_PROVIDER_DECLARATIONS.filter(({ serverSetup }) => serverSetup === "host-plan").map(
+        ({ id }) => id,
+      ),
+    );
   });
 });
 

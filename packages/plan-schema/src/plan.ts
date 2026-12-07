@@ -211,7 +211,10 @@ export const PostgresDataGenerationSchema = z.union([
  * up as servers the user owns: created by a plan approved by its hash, then set up by host plans.
  */
 const CreatedServerSchema = z.strictObject({
-  /** A provider whose declaration sets its servers up by host plans (`checkServerSetup`). */
+  /**
+   * A provider whose declaration sets its servers up by host plans (`checkServerSetup`); the
+   * JSON schema's enum lists every cloud provider, as only the plan's refinement narrows it.
+   */
   provider: CloudProviderSchema,
   /** The provider's server size. */
   serverType: z.string().min(1),
@@ -3965,55 +3968,72 @@ interface ServerSetupFields {
   retarget?: { from: { target: ServerSetupTarget } } | undefined;
 }
 
+/** The declarations a refinement reads: the generated list's, or a test's own. */
+type ServerSetupDeclarations = readonly Pick<CloudProviderDeclaration, "id" | "serverSetup">[];
+
+/**
+ * The ids of the cloud server providers among `declarations` whose servers are set up by host
+ * plans (ADR 0029, D15): the one place OpsCrew tells them apart.
+ */
+export function hostPlanProviderIds(
+  declarations: ServerSetupDeclarations = CLOUD_PROVIDER_DECLARATIONS,
+): ReadonlySet<string> {
+  return new Set(
+    declarations.filter(({ serverSetup }) => serverSetup === "host-plan").map(({ id }) => id),
+  );
+}
+
 /**
  * Where a plan names a cloud server provider whose servers are set up by host plans (ADR 0029,
  * D15): only in an own target's `created`, which names no other provider. Never as a cloud
- * target, an extra server's target, a move's old side (its new side is `target`) or a shared
- * server's provider. Not yet on either side of a move. `declarations` are the generated list's; a
- * test passes its own.
+ * target, an extra server's target or a shared server's provider, and not yet on either side of a
+ * move. `declarations` are the generated list's; a test passes its own.
  */
 export function checkServerSetup(
   plan: ServerSetupFields,
   ctx: z.RefinementCtx,
-  declarations: readonly Pick<
-    CloudProviderDeclaration,
-    "id" | "serverSetup"
-  >[] = CLOUD_PROVIDER_DECLARATIONS,
+  declarations: ServerSetupDeclarations = CLOUD_PROVIDER_DECLARATIONS,
 ): void {
-  const hostPlan = new Set(
-    declarations.filter(({ serverSetup }) => serverSetup === "host-plan").map(({ id }) => id),
-  );
+  const hostPlan = hostPlanProviderIds(declarations);
   const issue = (path: (string | number)[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
-  const checkTarget = ({ provider, created, shares }: ServerSetupTarget, path: string[]) => {
-    if (hostPlan.has(provider)) {
-      issue(
-        [...path, "provider"],
-        `can't be "${provider}" here: a server OpsCrew creates there is set up as your own server; use target.provider "own" with target.created.provider "${provider}"`,
-      );
-    }
-    if (shares !== undefined && hostPlan.has(shares.provider)) {
-      issue(
-        [...path, "shares", "provider"],
-        `can't be "${shares.provider}" yet: a second app on a server OpsCrew created on "${shares.provider}" isn't supported; give this app a server of its own and remove target.shares`,
-      );
-    }
-    if (created !== undefined && !hostPlan.has(created.provider)) {
-      issue(
-        [...path, "created", "provider"],
-        `is "${created.provider}", whose servers OpsCrew sets up as a cloud target: set target.provider to "${created.provider}" with its location and size, and remove target.created`,
-      );
-    }
-    if (created !== undefined && plan.retarget !== undefined) {
-      issue(
-        [...path, "created"],
-        `can't go with a move in progress: moving an app to or from a server OpsCrew creates on "${created.provider}" isn't supported yet; run opscrew destroy, then provision the app on its new target`,
-      );
-    }
-  };
-  checkTarget(plan.target, ["target"]);
+  const { provider, created, shares } = plan.target;
+  if (hostPlan.has(provider)) {
+    issue(
+      ["target", "provider"],
+      `can't be "${provider}" here: a server OpsCrew creates there is set up as your own server; use target.provider "own" with target.created.provider "${provider}"`,
+    );
+  }
+  if (shares !== undefined && hostPlan.has(shares.provider)) {
+    issue(
+      ["target", "shares", "provider"],
+      `can't be "${shares.provider}" yet: a second app on a server OpsCrew created on "${shares.provider}" isn't supported; give this app a server of its own and remove target.shares`,
+    );
+  }
+  if (created !== undefined && !hostPlan.has(created.provider)) {
+    issue(
+      ["target", "created", "provider"],
+      `is "${created.provider}", whose servers OpsCrew sets up as a cloud target: set target.provider to "${created.provider}" with its location and size, and remove target.created`,
+    );
+  }
   if (plan.retarget !== undefined) {
-    checkTarget(plan.retarget.from.target, ["retarget", "from", "target"]);
+    if (created !== undefined) {
+      issue(
+        ["target", "created"],
+        `can't go with a move in progress: moving an app to a server OpsCrew creates on "${created.provider}" isn't supported yet; run opscrew destroy, then provision the app on its new target`,
+      );
+    }
+    const from = plan.retarget.from.target;
+    const oldSide = (path: string[], on: string) =>
+      issue(
+        ["retarget", "from", "target", ...path],
+        `a move from a server OpsCrew created on "${on}" isn't supported; run opscrew retarget --abort`,
+      );
+    if (hostPlan.has(from.provider)) oldSide(["provider"], from.provider);
+    if (from.shares !== undefined && hostPlan.has(from.shares.provider)) {
+      oldSide(["shares", "provider"], from.shares.provider);
+    }
+    if (from.created !== undefined) oldSide(["created"], from.created.provider);
   }
   for (const [index, { name, target }] of (plan.servers ?? []).entries()) {
     if (hostPlan.has(target.provider)) {
@@ -4029,10 +4049,10 @@ export function checkServerSetup(
  * The cloud server providers a plan may name as a cloud target, in order: every declared one but
  * those whose servers are set up by host plans (ADR 0029, D15), which only `target.created` names.
  */
-export const CLOUD_TARGET_PROVIDER_IDS: readonly CloudProvider[] =
-  CLOUD_PROVIDER_DECLARATIONS.filter(({ serverSetup }) => serverSetup !== "host-plan").map(
-    ({ id }) => id,
-  );
+export const CLOUD_TARGET_PROVIDER_IDS: readonly CloudProvider[] = (() => {
+  const hostPlan = hostPlanProviderIds();
+  return CLOUD_PROVIDER_DECLARATIONS.map(({ id }) => id).filter((id) => !hostPlan.has(id));
+})();
 
 /**
  * Ubuntu 24.04 LTS image name per cloud provider, used when `target.image` is omitted: each

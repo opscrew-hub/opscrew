@@ -1,3 +1,4 @@
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { z } from "zod";
 import { ComponentNameSchema, StorageSchema } from "./components";
 import {
@@ -14,6 +15,46 @@ import {
   UptimeSchema,
   UserScaleSchema,
 } from "./enums";
+import { hostPlanProviderIds } from "./plan";
+
+/** The fields the requirements' rules across fields read. */
+interface RequirementsRuleFields {
+  provider: string;
+  region?: string | undefined;
+  dnsProvider: string;
+  domain?: string | undefined;
+}
+
+/**
+ * The requirements' rules across fields: a region for a server OpsCrew creates as a cloud target,
+ * and a domain for a DNS provider. A provider whose servers are set up by host plans (ADR 0029,
+ * D15) needs no region: design makes its server an own target's `created` one, on the user's own
+ * hardware. `declarations` are the generated list's; a test passes its own.
+ */
+export function checkRequirements(
+  value: RequirementsRuleFields,
+  ctx: z.RefinementCtx,
+  declarations: Parameters<typeof hostPlanProviderIds>[0] = CLOUD_PROVIDER_DECLARATIONS,
+): void {
+  if (
+    CloudProviderSchema.safeParse(value.provider).success &&
+    !hostPlanProviderIds(declarations).has(value.provider) &&
+    value.region === undefined
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["region"],
+      message: `is required when provider is "${value.provider}"`,
+    });
+  }
+  if (value.dnsProvider !== "none" && value.domain === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["domain"],
+      message: `is required when dnsProvider is "${value.dnsProvider}"`,
+    });
+  }
+}
 
 /** `opscrew/requirements.yaml`: the user's answers from the interview. */
 export const RequirementsSchema = z
@@ -34,7 +75,8 @@ export const RequirementsSchema = z
     provider: DeployProviderSchema,
     /**
      * Where most users are; picks the provider's location. Required only for a server OpsCrew
-     * creates (a cloud server provider's): a server the user owns or runs Portainer on and the
+     * creates as a cloud target: a server the user owns or runs Portainer on, one OpsCrew creates
+     * on the user's own hardware (a provider whose servers are set up by host plans), and the
      * user's own computer and hosting account stay where they are, and the server-less targets
      * have no location, so a region given for them is ignored.
      */
@@ -78,20 +120,5 @@ export const RequirementsSchema = z
     /** Free text from the user. */
     notes: z.string().optional(),
   })
-  .superRefine((value, ctx) => {
-    if (CloudProviderSchema.safeParse(value.provider).success && value.region === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["region"],
-        message: `is required when provider is "${value.provider}"`,
-      });
-    }
-    if (value.dnsProvider !== "none" && value.domain === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["domain"],
-        message: `is required when dnsProvider is "${value.dnsProvider}"`,
-      });
-    }
-  });
+  .superRefine((value, ctx) => checkRequirements(value, ctx));
 export type Requirements = z.infer<typeof RequirementsSchema>;

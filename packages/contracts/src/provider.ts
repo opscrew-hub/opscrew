@@ -270,7 +270,9 @@ export interface ProviderTerraform {
    * How the provider's servers take the shared first-boot setup (ADR 0029, D12): `cloud-init` (the
    * default, and every provider before Kamatera) as `cloud-init.yaml.tftpl` user data, or `script`
    * as a shell script the module passes where the provider takes a startup script (Kamatera, which
-   * has no user data). Both kinds render the same steps, from the same context.
+   * has no user data). Both kinds render the same steps, from the same context. A provider whose
+   * declaration says `serverSetup: "host-plan"` has no first boot: this stays absent (the registry
+   * refuses it), and no shared first-boot file is written beside its module (ADR 0029, D15).
    */
   firstBoot?: "cloud-init" | "script";
   /**

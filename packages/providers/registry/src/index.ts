@@ -2,8 +2,9 @@
  * The built-in cloud server providers (ADR 0029, ADR 0041): the one place OpsCrew reads provider
  * facts from. Every definition in the generated list is validated when this module loads.
  */
-import { CLOUD_PROVIDER_DECLARATIONS, type CloudProviderDefinition } from "@opscrew/contracts";
+import type { CloudProviderDefinition } from "@opscrew/contracts";
 import { listText, OpsCrewError } from "@opscrew/core";
+import { CLOUD_TARGET_PROVIDER_IDS } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDER_DEFINITIONS } from "./generated/definitions";
 import { validateCloudProvider } from "./validate";
 
@@ -12,22 +13,24 @@ export const CLOUD_PROVIDERS: readonly CloudProviderDefinition[] = CLOUD_PROVIDE
   (definition) => validateCloudProvider(definition),
 );
 
+/** True when `id` is one of plan-schema's cloud target providers. */
+const isCloudTargetId = (id: string) =>
+  (CLOUD_TARGET_PROVIDER_IDS as readonly string[]).includes(id);
+
 /**
  * True when the built-in cloud server provider `id` declares its servers set up by host plans
  * (ADR 0029, D15), so a plan names it only in an own target's `created`; false for any other id.
  */
 export function setsUpByHostPlan(id: string): boolean {
-  return CLOUD_PROVIDER_DECLARATIONS.some(
-    (declared) => declared.id === id && declared.serverSetup === "host-plan",
-  );
+  return CLOUD_PROVIDERS.some((provider) => provider.id === id) && !isCloudTargetId(id);
 }
 
 /**
  * The built-in cloud server providers a plan may name as a cloud target, in order: every one but
- * those set up by host plans (ADR 0029, D15).
+ * those set up by host plans (ADR 0029, D15), as plan-schema's `CLOUD_TARGET_PROVIDER_IDS` says.
  */
 export const CLOUD_TARGET_PROVIDERS: readonly CloudProviderDefinition[] = CLOUD_PROVIDERS.filter(
-  (provider) => !setsUpByHostPlan(provider.id),
+  (provider) => isCloudTargetId(provider.id),
 );
 
 /**
