@@ -39,7 +39,7 @@
   - **Verify:** Manual Docker / own-server run with `grafana/alloy:v1.21.3`.
   - **Accept:** All three checks pass (or a follow-up fix lands if `alloy validate` requires `apps/` mounted read-only).
 
-- [ ] **T7207 (lead)** Core lead final review and merge of PR `#242` closing `#239`.
+- [x] **T7207 (lead)** Core lead final review and merge of PR `#242` closing `#239`.
   - **Owns:** Core lead review gate on PR `#242`.
   - **Verify:** Core lead approves and merges into `main`.
   - **Accept:** All review comments resolved and CI green on `main`.
