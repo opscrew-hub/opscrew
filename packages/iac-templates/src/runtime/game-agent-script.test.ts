@@ -1,0 +1,242 @@
+import { randomBytes } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  GAME_AGENT_CONTAINER_BACKUP_DIR,
+  GAME_AGENT_CONTAINER_CONTROL_DIR,
+  GAME_AGENT_CONTAINER_DATA_DIR,
+  GAME_AGENT_UPDATE_REQUEST_FILE,
+} from "./game-agent";
+import { renderGameAgentScript } from "./game-agent-script";
+
+type Reply = Record<string, unknown>;
+interface Agent {
+  handleAction(bounds: object, request: object): Promise<Reply>;
+}
+
+/** The bounds of an agent that may update the game, its build in `version.txt`. */
+const BOUNDS = {
+  schemaVersion: 1,
+  app: "mc",
+  environment: "prod",
+  dataDir: "data",
+  worldDir: "world",
+  allowedActions: ["status", "world-backup", "game-update"],
+  writableConfigs: [],
+  updateLimits: {
+    requireBackupFirst: true,
+    minIntervalSeconds: 60,
+    minFreeDiskMb: 1,
+    buildMarkerPath: "version.txt",
+  },
+  backupLimits: { dir: "worlds", maxCount: 3, minFreeDiskMb: 1 },
+};
+
+let root = "";
+let server: Server | undefined;
+/** The fake Docker API's requests, `<method> <path>` each. */
+let docker: string[] = [];
+/** What the game's entrypoint found when the agent started it. */
+let atStart: { request?: string; backups: string[] }[] = [];
+
+const at = (path: string) => `${root}/${path}`;
+const read = (path: string) => (existsSync(at(path)) ? readFileSync(at(path), "utf8") : undefined);
+const request = () => read(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}`);
+const audit = () =>
+  (read("audit.jsonl") ?? "")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Reply);
+
+/**
+ * A fake Docker API on `socket` for the one game container, running at first: `stop` and `start`
+ * it, and its inspect. On each start it plays a game image's entrypoint as the guide describes it:
+ * it reads `update-request` and, for an id it has not applied yet, runs its own update (the build
+ * in `version.txt` goes up) and keeps the id in its own data.
+ */
+async function fakeDocker(socket: string): Promise<void> {
+  let running = true;
+  server = createServer((req, res) => {
+    const path = req.url ?? "";
+    docker.push(`${req.method} ${path}`);
+    if (req.method === "GET" && path.endsWith("/json")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          Image: "sha256:game",
+          State: { Running: running, Status: running ? "running" : "exited", StartedAt: "t" },
+          Config: { Env: [] },
+        }),
+      );
+      return;
+    }
+    if (req.method === "POST" && path.endsWith("/stop")) {
+      running = false;
+      res.writeHead(204).end();
+      return;
+    }
+    if (req.method === "POST" && path.endsWith("/start")) {
+      const wanted = request()?.trim();
+      atStart.push({
+        ...(wanted === undefined ? {} : { request: request() }),
+        backups: readdirSync(at("game-backups")),
+      });
+      if (wanted !== undefined && wanted !== read("game-data/.last-update")) {
+        const build = Number(read("game-data/version.txt")?.replace("build-", ""));
+        writeFileSync(at("game-data/version.txt"), `build-${build + 1}\n`);
+        writeFileSync(at("game-data/.last-update"), wanted);
+      }
+      running = true;
+      res.writeHead(204).end();
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server?.listen(socket, resolve));
+}
+
+/**
+ * The generated script as a module: its container folders moved under the test's folder, and
+ * `handleAction` exported in place of the outbound connection `main()` would open.
+ */
+async function loadAgent(): Promise<Agent> {
+  let script = renderGameAgentScript();
+  const folders = [
+    ["DATA_ROOT", GAME_AGENT_CONTAINER_DATA_DIR, "game-data"],
+    ["BACKUP_ROOT", GAME_AGENT_CONTAINER_BACKUP_DIR, "game-backups"],
+    ["CONTROL_ROOT", GAME_AGENT_CONTAINER_CONTROL_DIR, "game-control"],
+  ] as const;
+  for (const [name, mount, folder] of folders) {
+    const line = `const ${name} = ${JSON.stringify(mount)};`;
+    expect(script).toContain(line);
+    script = script.replace(line, `const ${name} = ${JSON.stringify(at(folder))};`);
+  }
+  const main = script.indexOf("main().catch(");
+  expect(main).toBeGreaterThan(-1);
+  const file = at(`agent-${randomBytes(4).toString("hex")}.mjs`);
+  writeFileSync(file, `${script.slice(0, main)}export { handleAction };\n`);
+  return (await import(pathToFileURL(file).href)) as Agent;
+}
+
+describe("the game-server agent's game-update", () => {
+  beforeEach(async () => {
+    root = mkdtempSync(join(tmpdir(), "opscrew-game-agent-")).replaceAll("\\", "/");
+    for (const folder of ["game-data/world", "game-backups", "game-control"]) {
+      mkdirSync(at(folder), { recursive: true });
+    }
+    writeFileSync(at("game-data/world/level.dat"), "the world");
+    writeFileSync(at("game-data/version.txt"), "build-1\n");
+    docker = [];
+    atStart = [];
+    const socket =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\opscrew-game-agent-${randomBytes(6).toString("hex")}`
+        : at("docker.sock");
+    await fakeDocker(socket);
+    vi.stubEnv("DOCKER_HOST", socket);
+    vi.stubEnv("OPSCREW_PROJECT", "mc");
+    vi.stubEnv("OPSCREW_GAME_AUDIT_LOG", at("audit.jsonl"));
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await new Promise((resolve) => server?.close(resolve));
+    server = undefined;
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("asks the game for its own update with the request's id, after the backup and before the start", async () => {
+    writeFileSync(at(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}`), "an-earlier-id\n");
+    writeFileSync(at("game-data/.last-update"), "an-earlier-id");
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(BOUNDS, {
+      requestId: "req-0001",
+      action: "game-update",
+    });
+    expect(reply).toMatchObject({
+      ok: true,
+      requestId: "req-0001",
+      buildBefore: "build-1",
+      buildAfter: "build-2",
+    });
+    expect(docker.map((call) => call.replace(/^(\w+) .*\//, "$1 "))).toEqual([
+      "GET json",
+      "POST stop",
+      "POST start",
+      "GET json",
+    ]);
+    // The game found the new id at its start, with the world backup already taken.
+    expect(atStart).toEqual([{ request: "req-0001\n", backups: [reply.backupId] }]);
+    // Written as a temp file renamed into place: nothing else is left in the folder.
+    expect(readdirSync(at("game-control"))).toEqual([GAME_AGENT_UPDATE_REQUEST_FILE]);
+    expect(read(`game-backups/${reply.backupId}/level.dat`)).toBe("the world");
+    expect(read("game-data/world/level.dat")).toBe("the world");
+    expect(audit().at(-1)).toMatchObject({
+      requestId: "req-0001",
+      action: "game-update",
+      backupId: reply.backupId,
+      updateRequestId: "req-0001",
+      buildBefore: "build-1",
+      buildAfter: "build-2",
+      outcome: "ok",
+    });
+  });
+
+  it("asks for no update when the backup fails, and starts the game again", async () => {
+    writeFileSync(at(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}`), "an-earlier-id\n");
+    writeFileSync(at("game-data/.last-update"), "an-earlier-id");
+    const agent = await loadAgent();
+    const bounds = { ...BOUNDS, backupLimits: { ...BOUNDS.backupLimits, minFreeDiskMb: 10 ** 12 } };
+    const reply = await agent.handleAction(bounds, {
+      requestId: "req-0002",
+      action: "game-update",
+    });
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("Insufficient free disk");
+    expect(request()).toBe("an-earlier-id\n");
+    expect(readdirSync(at("game-control"))).toEqual([GAME_AGENT_UPDATE_REQUEST_FILE]);
+    expect(atStart).toEqual([{ request: "an-earlier-id\n", backups: [] }]);
+    expect(read("game-data/version.txt")).toBe("build-1\n");
+    expect(docker.filter((call) => call.startsWith("POST"))).toEqual([
+      "POST /containers/mc-app-1/stop",
+      "POST /containers/mc-app-1/start",
+    ]);
+    expect(audit().at(-1)).toMatchObject({
+      requestId: "req-0002",
+      action: "game-update",
+      outcome: "refused",
+    });
+    expect(audit().at(-1)).not.toHaveProperty("updateRequestId");
+  });
+
+  it("refuses a request id that is not one safe line, or a missing control folder, before stopping the game", async () => {
+    const agent = await loadAgent();
+    for (const requestId of ["two\nlines", "../up", "", "x".repeat(129)]) {
+      const reply = await agent.handleAction(BOUNDS, { requestId, action: "game-update" });
+      expect(reply.ok, requestId).toBe(false);
+      expect(reply.error).toContain("request id");
+    }
+    rmSync(at("game-control"), { recursive: true });
+    const reply = await agent.handleAction(BOUNDS, {
+      requestId: "req-0003",
+      action: "game-update",
+    });
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("game-control");
+    expect(docker.filter((call) => call.startsWith("POST"))).toEqual([]);
+    expect(readdirSync(at("game-backups"))).toEqual([]);
+    expect(existsSync(at("game-control"))).toBe(false);
+  });
+});

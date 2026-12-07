@@ -48,9 +48,9 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
   `./game-data/<dataDir>:/game-data` on both the game service (`app`) and `opscrew-game-agent`
   (mounted `:ro` in `opscrew-game-agent` when `config-edit` is not allowed). Reserved runtime
   folder names (`game-agent`, `agent`, `edge`, `services`, `tls`, `opscrew`, `game-backups`,
-  `backups`, `crontab`, `compose.yaml`) are blocked. All file reads and edits stay confined inside
-  `/game-data` using `O_NOFOLLOW`, `realpath` containment checks, preserved POSIX file modes, and
-  atomic temp-file renames.
+  `game-control`, `backups`, `crontab`, `compose.yaml`) are blocked. All file reads and edits stay
+  confined inside `/game-data` using `O_NOFOLLOW`, `realpath` containment checks, preserved
+  POSIX file modes, and atomic temp-file renames.
 - **`writableConfigs`**: relative paths inside `dataDir` with a flat `key=value` extension
   (`.properties`, `.ini`, `.cfg`, `.conf`, or `.txt`) and exact allowlisted non-secret key names
   (such as `motd`, `difficulty`, `max-players`). Structured formats (`.json`, `.yaml`, `.toml`,
@@ -69,9 +69,64 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
   (default `300`), `minFreeDiskMb` (default `1024`), and an optional `buildMarkerPath` inside
   `dataDir`. Concurrent updates are serialized with an in-flight lock. Each update stops the single
   game container so world files are quiescent, takes a `world-backup` (restarting and aborting if
-  the backup fails), starts the container so its entrypoint applies the update, and records
-  `backupId`, `buildBefore`, and `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in
-  the audit log.
+  the backup fails), asks the game for its own update through the agent's control folder (see
+  [The game's own update](#the-games-own-update-for-game-image-authors)), starts the container so
+  its entrypoint runs the update, and records `backupId`, `updateRequestId`, `buildBefore`, and
+  `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log.
+
+## The game's own update (for game image authors)
+
+OpsCrew never runs a game's updater itself: `game-update` asks the game's own entrypoint to run
+it. A game image supports `game-update` by following this contract.
+
+**The control folder.** With `game-update` in `allowedActions`, the deploy creates
+`./game-control/<dataDir>` in the app's folder on the server and mounts it:
+
+| Where | Path | Access |
+|---|---|---|
+| `opscrew-game-agent` | `/game-control` | read-write (the only folder `game-update` writes) |
+| the game's `app` container | `/opscrew-control` | read-only |
+
+Without `game-update`, neither mount exists. The agent's `/game-data` mount stays read-only unless
+`config-edit` is allowed: asking for an update gives it no write access to world data.
+
+**The request file.** `/opscrew-control/update-request` holds one line: the request id, then a
+newline. An id is 1 to 128 characters of letters, digits, `.`, `_` and `-`, starting with a letter
+or a digit (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`); the agent refuses any other before it stops the
+game. The file is absent until the first `game-update`. The agent writes a temporary file in the
+same folder (`update-request.tmp-<random>`) and renames it into place, so the entrypoint never
+reads half a line; the entrypoint reads `update-request` alone and ignores any other file there.
+
+**When it is written.** `game-update` runs in this order:
+
+1. its checks: the bounds, the request id, the in-flight lock, `minIntervalSeconds`, and
+   `minFreeDiskMb` on `/game-data`;
+2. the game container stops;
+3. the world backup is taken. If it fails, the agent starts the game again, writes no request and
+   refuses the update;
+4. `update-request` gets the new id;
+5. the game container starts again.
+
+So when the entrypoint finds a new id, the world backup is already taken: it does not need to back
+up the world itself.
+
+**What the entrypoint does at each start:**
+
+1. Read `/opscrew-control/update-request` when it exists, without its trailing newline.
+2. Compare it with the last id it applied, which it keeps in its own data under `/game-data` (for
+   example `/game-data/.opscrew-update-applied`), never in `/opscrew-control`, which is read-only.
+3. When the id is new, run the game's own update (for example SteamCMD's `app_update`) once, then
+   record the id as applied, whether the update succeeded or failed, so a restart never runs it
+   again for the same id. A failed update shows as the same `buildBefore` and `buildAfter`; a new
+   `game-update`, with a new id, tries again.
+4. When there is no file, or the id was already applied, update nothing.
+5. Start the game.
+
+To make the audit's `buildBefore` and `buildAfter` show the installed build, write it to the file
+`updateLimits.buildMarkerPath` names, inside `dataDir`. The agent reads `buildAfter` as soon as the
+container has started; an update still running then shows its new build at the next update's
+`buildBefore`. Without a marker, the agent records `<image>@<startedAt>`, which changes at every
+start.
 
 At startup, `opscrew-game-agent` fails closed if `OPSCREW_GAME_BOUNDS_SHA256` is missing,
 malformed, or does not match the SHA-256 digest of `/etc/opscrew/game-agent.bounds.json`.

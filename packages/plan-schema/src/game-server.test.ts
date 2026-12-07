@@ -180,6 +180,7 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     "tls",
     "opscrew",
     "game-backups",
+    "game-control",
     "backups",
     "crontab",
     "compose.yaml",
