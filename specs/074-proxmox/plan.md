@@ -241,6 +241,11 @@ plan.
 - **Decision 9:** location is one fixed `node`, not a live list; the template's node decides.
 - **Decision 5:** both static and DHCP are in v1; static is the default.
 
+Lead decisions (2026-12-07): the ADR 0029 D15 seam is accepted over a cloud target with
+`firstBoot: "ssh"`. The roadmap's entry asks for 009's host setup and tunnel path after the VM is
+created, and only the own-server flow has it. The four deviations above are accepted. Verified TLS
+only (no `insecure` fallback) is the smaller and safer choice.
+
 ## Delivery Waves
 
 - **Wave 1 (shared seam, one PR, the lead reviews it alone):** T7401, T7402.
