@@ -20,6 +20,10 @@ a complete example that never leaves the test suite is the fixture provider in
     `cloudflare-workers`, `github-pages`, `aws`, `azure`, `gcp`, `cloudflare`, `github`).
   - `order`: a whole number above 0 that no other provider uses. Every generated list follows it.
   - `defaultImage`: the server image the provider's module starts from.
+  - `serverSetup` (optional): `first-boot`, the default, when OpsCrew's shared first boot sets up
+    the provider's servers as a cloud target's. `host-plan` when the provider can't hand a server
+    user data: OpsCrew creates the server, then sets it up as a server you own over SSH, and a plan
+    names the provider only in an own target's `created` (ADR 0029, D15).
   - `credentials.envPrefixes`: the upper-case prefixes of the provider's variables. OpsCrew's agent
     never sees a variable that starts with one.
   - `credentials.redaction`: the provider's token formats, each
