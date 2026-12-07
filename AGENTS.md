@@ -6,7 +6,7 @@ Portainer they already run, or a hosting account they already pay for), with Ter
 OpenTofu, and keeps it secure. The cloud server providers it supports are listed in one place, the
 registry (`packages/providers/registry`).
 
-This file is for any AI coding agent working in this repository: Claude Code, Codex, Cursor or
+This file is for any AI coding agent working in this repository: Claude Code, Codex, Grok Build (formerly Cursor) or
 another. Claude Code also reads `CLAUDE.md`, which imports this file. Read
 `.specify/memory/constitution.md` before changing anything; it is the source of truth and
 overrides this file.

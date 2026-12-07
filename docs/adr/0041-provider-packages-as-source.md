@@ -211,6 +211,10 @@ imports, and validation and redaction would then load connector code, which the 
     `mcp-clients.md`, the rotation table, the retarget table, and the README's "built-in" line.
     Each is a block between `<!-- opscrew:generated <name> -->` and `<!-- /opscrew:generated -->`,
     written from the registry.
+  - **Capability lists (2026-12-07):** where shared prose must name the providers that have one
+    capability (live prices, no price API, in-place resize, provider backups, per-GB, included or
+    server-bound snapshots), a generated block lists them from that capability flag in the
+    registry, so the list follows each new provider.
   - **A guard test** fails when a line of shared prose outside a generated block names three or
     more built-in providers.
 - **D10: shared test fakes read provider facts from the definition.**
