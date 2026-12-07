@@ -324,7 +324,7 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
         "(it looked for Claude Code, Claude Desktop, Codex, Grok Build, VS Code and Antigravity), so nothing was changed.",
       );
       expect(result.output).toContain(
-        `name it: \`opscrew mcp ${action} --client <id>\`, where <id> is claude-code, claude-desktop, codex, cursor, vscode or antigravity.`,
+        `name it: \`opscrew mcp ${action} --client <id>\`, where <id> is claude-code, claude-desktop, codex, cursor (Grok Build), vscode or antigravity.`,
       );
       expect(claude.calls).toEqual(["claude --version"]);
       expect(await readdir(home)).toEqual([]);
@@ -495,7 +495,7 @@ describe("opscrew mcp install's refusals", () => {
     await expect(result).rejects.toMatchObject({
       code: "INVALID_INPUT",
       message: `OpsCrew doesn't set up "zed".`,
-      hint: "Name one or more of claude-code, claude-desktop, codex, cursor, vscode and antigravity with --client.",
+      hint: "Name one or more of claude-code, claude-desktop, codex, cursor (Grok Build), vscode and antigravity with --client.",
     });
     expect(await filesUnder(home)).toEqual(new Map());
   });

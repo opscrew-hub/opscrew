@@ -324,7 +324,7 @@ npx opscrew restore --server <id>                  # rebuild the server from it
   where the summary shows the provider's rate and the most the snapshot can cost a month, and after
   it is taken, its billed size and monthly price. Included in the server's price, up to the number
   of snapshots its plan allows, at <!-- opscrew:generated included-snapshot-clouds -->[Contabo](contabo.md) and [netcup](netcup.md)<!-- /opscrew:generated -->.
-  It stays at the provider until you delete it; at
+  It stays at the provider until you delete it (Kamatera hasn't confirmed this yet, see below); at
   <!-- opscrew:generated server-bound-snapshot-clouds -->[Contabo](contabo.md) and [netcup](netcup.md)<!-- /opscrew:generated --> it goes when
   the server does.
 - **Volumes** attached to the server are not in it.

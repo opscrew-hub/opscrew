@@ -140,7 +140,7 @@ describe("opscrew mcp install and uninstall", () => {
     expect(await run(ctx, "mcp", "install", "--client", "windsurf", "--yes")).toBe(2);
     expect(ctx.errors).toContain(`OpsCrew doesn't set up "windsurf".`);
     expect(ctx.errors).toContain(
-      "claude-code, claude-desktop, codex, cursor, vscode and antigravity",
+      "claude-code, claude-desktop, codex, cursor (Grok Build), vscode and antigravity",
     );
     expect(await readdir(home)).toEqual([]);
     expect(calls).toEqual([]);

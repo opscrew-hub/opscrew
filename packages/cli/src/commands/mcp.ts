@@ -6,7 +6,7 @@ import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { promptsOf, servicesOf } from "../deps";
 import { CliExit } from "../exit";
-import { CLIENT_IDS, type McpClientsAction, runMcpClients } from "../mcp-clients";
+import { CLIENT_ID_LABELS, type McpClientsAction, runMcpClients } from "../mcp-clients";
 
 /** Resolves when `stdin` ends or closes, or (for the process's stdin) on SIGINT/SIGTERM. */
 function untilClosed(stdin: Readable, isProcessStdin: boolean): Promise<void> {
@@ -90,7 +90,7 @@ export function register(program: Command, ctx: CliContext): void {
       }
       ctx.stderr("[opscrew mcp] Client disconnected; server stopped.\n");
     });
-  const clientOption = `Only these apps, even when they aren't found: ${CLIENT_IDS.join(", ")}`;
+  const clientOption = `Only these apps, even when they aren't found: ${CLIENT_ID_LABELS.join(", ")}`;
   mcp
     .command("install")
     .description(

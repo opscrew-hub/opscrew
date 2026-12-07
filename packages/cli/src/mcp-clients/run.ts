@@ -5,6 +5,7 @@ import { antigravityInstalledPluginDir, FILE_APPS, type FileApp } from "./apps";
 import { claudeCodeStep } from "./claude-code";
 import { codexSkillsStep } from "./codex-skills";
 import {
+  CLIENT_ID_LABELS,
   CLIENT_IDS,
   type ClientId,
   type McpClientsAction,
@@ -147,7 +148,7 @@ function chosenClients(ids: readonly string[] | undefined): ClientId[] | undefin
     throw new OpsCrewError(
       "INVALID_INPUT",
       `OpsCrew doesn't set up ${orText(unknown.map((id) => `"${id}"`))}.`,
-      { hint: `Name one or more of ${listText([...CLIENT_IDS])} with --client.` },
+      { hint: `Name one or more of ${listText([...CLIENT_ID_LABELS])} with --client.` },
     );
   }
   return CLIENT_IDS.filter((id) => ids.includes(id));
@@ -221,7 +222,7 @@ function fileError(name: string, verb: "read" | "write", file: string, error: un
 
 function nothingFound(action: McpClientsAction): string {
   const what = action === "install" ? "To set one up anyway" : "To remove OpsCrew from one anyway";
-  return `OpsCrew found none of the AI apps it sets up on this computer (it looked for ${listText(APP_NAMES)}), so nothing was changed. ${what}, name it: \`opscrew mcp ${action} --client <id>\`, where <id> is ${orText([...CLIENT_IDS])}.\n`;
+  return `OpsCrew found none of the AI apps it sets up on this computer (it looked for ${listText(APP_NAMES)}), so nothing was changed. ${what}, name it: \`opscrew mcp ${action} --client <id>\`, where <id> is ${orText([...CLIENT_ID_LABELS])}.\n`;
 }
 
 function indented(text: string): string {

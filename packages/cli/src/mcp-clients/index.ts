@@ -4,4 +4,4 @@
  * any file.
  */
 export { runMcpClients } from "./run";
-export { CLIENT_IDS, type McpClientsAction } from "./types";
+export { CLIENT_ID_LABELS, CLIENT_IDS, type McpClientsAction } from "./types";

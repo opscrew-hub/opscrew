@@ -18,8 +18,9 @@ firewalls, SSH keys and snapshots. Its prices come from a dated list, since it h
 - **Contabo's Auto Backup:** a daily backup of the whole server, kept off the server (see
   [Auto Backup](#auto-backup)).
 
-Choose Hetzner Cloud or DigitalOcean instead when you want a server billed by the hour, removed at
-once, resized in place, or backed up by the provider at a price OpsCrew can show.
+Choose another cloud server provider ([the list](index.md#where-your-app-runs)) when you want a
+server billed by the hour, removed at once, resized in place, or backed up by the provider at a
+price OpsCrew can show.
 
 ## The credentials
 
