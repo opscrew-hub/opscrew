@@ -102,20 +102,23 @@ reads half a line; the entrypoint reads `update-request` alone and ignores any o
 
 **When it is written.** `game-update` runs in this order:
 
-1. its checks: the bounds, the request id, the in-flight lock, `minIntervalSeconds`, and
-   `minFreeDiskMb` on `/game-data`;
+1. its checks: the bounds, the request id, the control folder (present and not a link), the
+   in-flight lock, `minIntervalSeconds`, and `minFreeDiskMb` on `/game-data`;
 2. the game container stops;
-3. the world backup is taken. If it fails, the agent starts the game again, writes no request and
-   refuses the update;
+3. the world backup is taken. If it fails, or writing the request fails, the agent starts the game
+   again (only if it was running), writes no request and refuses the update;
 4. `update-request` gets the new id;
-5. the game container starts again.
+5. the game container starts again. If that start fails, the request stays, so the game updates at
+   its next start; the backup is already taken, and the audit shows the update as refused.
 
 So when the entrypoint finds a new id, the world backup is already taken: it does not need to back
 up the world itself.
 
 **What the entrypoint does at each start:**
 
-1. Read `/opscrew-control/update-request` when it exists, without its trailing newline.
+1. Read `/opscrew-control/update-request` when it exists, without its trailing newline, and treat it
+   as data: check it against `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` and ignore it otherwise. Never
+   pass it through `eval` or an unquoted shell expansion.
 2. Compare it with the last id it applied, which it keeps in its own data under `/game-data` (for
    example `/game-data/.opscrew-update-applied`), never in `/opscrew-control`, which is read-only.
 3. When the id is new, run the game's own update (for example SteamCMD's `app_update`) once, then
