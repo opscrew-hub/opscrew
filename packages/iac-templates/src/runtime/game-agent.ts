@@ -9,6 +9,7 @@ import {
   gameServerAgentOf,
   gameServerDataDirIssue,
   gameServerPathIssue,
+  normalizeContainerPath,
   normalizeGameRelativePath,
   onOneServer,
 } from "@opscrew/plan-schema";
@@ -227,8 +228,8 @@ function safeRelativeMountPath(rawPath: string, label: string): string {
 /**
  * Shared folder bind mount added to the `app` Compose service when `gameServer.agent.enabled === true`
  * so the game container and `opscrew-game-agent` operate on the exact same isolated folder
- * (`./game-data/<dataDir>:/game-data`, never colliding with runtime folders like `game-agent/` or
- * `edge/`), and with `game-update` the agent's control folder read-only
+ * (`./game-data/<dataDir>:<appDataPath>`, `/game-data` by default, never colliding with runtime
+ * folders like `game-agent/` or `edge/`), and with `game-update` the agent's control folder read-only
  * (`./game-control/<dataDir>:/opscrew-control:ro`). Returns `[]` when `gameServer.agent` is absent
  * or disabled (keeping existing plans byte-identical).
  */
@@ -237,7 +238,7 @@ export function gameAgentAppVolumes(plan: DeployPlan): string[] {
   if (agent === undefined) return [];
   const dataDir = safeDataMountSubpath(agent.dataDir);
   return [
-    `./${GAME_AGENT_DATA_PREFIX}/${dataDir}:${GAME_AGENT_CONTAINER_DATA_DIR}`,
+    `./${GAME_AGENT_DATA_PREFIX}/${dataDir}:${normalizeContainerPath(agent.appDataPath)}`,
     ...(agent.allowedActions.includes("game-update")
       ? [`./${GAME_AGENT_CONTROL_PREFIX}/${dataDir}:${GAME_AGENT_APP_CONTROL_DIR}:ro`]
       : []),

@@ -130,3 +130,21 @@ update"; it grants no new write access to game data.
 - **What stays.** The agent's `/game-data` mount stays read-only unless `config-edit` is allowed,
   and `requireBackupFirst`, the in-flight lock, `minIntervalSeconds`, `minFreeDiskMb`, the restart
   after a failed backup and the before and after build ids are unchanged.
+
+## Amendment (2026-12-07, #259): the game's capabilities and the world in snapshots
+
+Two decisions on how the game's container runs and how its world is kept (decided by the core's
+lead). Neither changes an approval or a plan-hash rule: both are fields of the plan, approved
+with it as before.
+
+- **Capabilities.** The game's `app` container still drops every Linux capability and keeps
+  `no-new-privileges`. Through `app.capAdd` it may add back only the capabilities the companions'
+  allowlist names (`CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `NET_BIND_SERVICE`, `FOWNER`,
+  `FSETID`, `KILL`), for an image that starts as root and drops to its own user; SecOps blocks any
+  other.
+- **The world in snapshots.** Snapshots copy and restore the game's shared data folder
+  (`game-data`), and a game drill's cleanup removes its copy, through the digest-pinned busybox
+  image running as root with no network, with only that folder (or `.drill`) bind-mounted. A
+  restore, or a rollback that restores the snapshot, stops `opscrew-game-agent` with the app and
+  starts it again with the app, so the agent never starts the game or copies its world while the
+  data is put back.

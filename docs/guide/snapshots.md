@@ -33,6 +33,7 @@ one for its kept folder:
 | The app's SQLite volume | Every SQLite database in it through SQLite's backup API, and its other files as they are, while the app runs |
 | The app's kept folder (`storage.files.dir`: a plain PHP app's `storage/`, [Laravel](https://laravel.com/)'s `storage/app`) | Its files as they are, in one archive (`files.tar`), while the app runs |
 | Named persistent volumes (`storage.volumes`: up to 16 extra app folders) | Each volume as its own gzip archive (`volumes/<name>.tar.gz`), copied live while the app runs; data that needs a consistent dump belongs in `storage.sqlite` or a backing service |
+| The game's shared data folder (`game-data/<dataDir>`, whenever the [game-server agent](game-server-agent.md) runs) | The folder as it is, in one archive (`game-data.tar`), while the game runs; copied and put back by a container as root, so files the game wrote as its own user keep their owners |
 | The [game-server agent's](game-server-agent.md) world backups (`game-backups/<backupLimits.dir>`, when the agent keeps them) | The folder as it is, in one archive (`game-backups.tar`), while the game runs |
 | Every other service with data: RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage | That service alone stops, its files are copied, and it starts again |
 

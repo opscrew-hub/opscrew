@@ -702,6 +702,35 @@ describe("design on Cloudflare's hosting", () => {
     );
   });
 
+  it("drops app.capAdd when the app moves from a server to a target without containers (#259)", async () => {
+    const deps = await project({ example: "static-vite" });
+    await writeArtifact(
+      "requirements",
+      deps.paths.files.requirements,
+      makeRequirements({ dnsProvider: "cloudflare", domain: DOMAIN }),
+    );
+    const { plan } = await runDesign(deps);
+    expect(plan.target.provider).toBe("hetzner");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      app: { ...plan.app, capAdd: ["CHOWN"] },
+    });
+    // On the server, a later design keeps it.
+    expect((await runDesign(deps)).plan.app.capAdd).toEqual(["CHOWN"]);
+    await writeArtifact(
+      "requirements",
+      deps.paths.files.requirements,
+      makeRequirements({
+        provider: "cloudflare-workers",
+        domain: DOMAIN,
+        dnsProvider: "cloudflare",
+      }),
+    );
+    const result = await runDesign(deps);
+    expect(result.plan.target.provider).toBe("cloudflare-workers");
+    expect(result.plan.app.capAdd).toBeUndefined();
+  });
+
   it("leaves a site's port out of a server's plan, and says nothing of it", async () => {
     const deps = await project({ example: "static-vite" });
     const { plan } = await runDesign(deps);

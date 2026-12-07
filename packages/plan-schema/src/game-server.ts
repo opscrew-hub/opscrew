@@ -7,6 +7,7 @@
  * action agent enforces the root-owned read-only bounds manifest locally.
  */
 import { z } from "zod";
+import { AbsContainerPathSchema, normalizeContainerPath } from "./companions";
 
 /** Every day-to-day action the game-server standing approval may permit (ADR 0043 D2). */
 export const GAME_SERVER_ACTIONS = [
@@ -27,6 +28,25 @@ export const GameServerActionSchema = z.enum(GAME_SERVER_ACTIONS);
 
 /** Default relative folder name under `./game-data/` shared between `app` and `opscrew-game-agent`. */
 export const DEFAULT_GAME_DATA_DIR = "data";
+
+/**
+ * Default folder inside the game's container (`app`) at which the shared `./game-data/<dataDir>`
+ * folder is mounted; the agent's own mount stays at this path whatever `appDataPath` says.
+ */
+export const DEFAULT_GAME_APP_DATA_PATH = "/game-data";
+
+/**
+ * The game's container's read-only mount of the agent's control folder (with `game-update`),
+ * which `appDataPath` must stay apart from.
+ */
+export const GAME_APP_CONTROL_PATH = "/opscrew-control";
+
+/** True when two normalized absolute container paths are equal or one is inside the other. */
+export function containerPathsOverlap(a: string, b: string): boolean {
+  const na = normalizeContainerPath(a);
+  const nb = normalizeContainerPath(b);
+  return na === nb || na.startsWith(`${nb}/`) || nb.startsWith(`${na}/`);
+}
 
 /** Default minimum interval (seconds) between `game-update` runs. */
 export const DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS = 300;
@@ -385,6 +405,12 @@ export const GameServerAgentSchema = z
      */
     dataDir: GameServerDataDirSchema.default(DEFAULT_GAME_DATA_DIR),
     /**
+     * Absolute folder inside the game's container (`app`) at which `./game-data/<dataDir>` is
+     * mounted (default `/game-data`), for an image that keeps its data elsewhere (LinuxGSM's
+     * `/data`). The agent still sees the folder at `/game-data`.
+     */
+    appDataPath: AbsContainerPathSchema.default(DEFAULT_GAME_APP_DATA_PATH),
+    /**
      * Relative path of the live world folder inside `/game-data` (for example `"world"`). Required
      * when `"world-backup"` or `"game-update"` is in `allowedActions`; must never overlap
      * `backupLimits.dir`.
@@ -406,6 +432,13 @@ export const GameServerAgentSchema = z
   })
   .superRefine((agent, ctx) => {
     const actions = new Set(agent.allowedActions);
+    if (containerPathsOverlap(agent.appDataPath, GAME_APP_CONTROL_PATH)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["appDataPath"],
+        message: `must be apart from ${GAME_APP_CONTROL_PATH}, where the game's container reads the agent's update requests; choose a folder such as /data`,
+      });
+    }
     if (actions.has("config-edit")) {
       if (agent.writableConfigs === undefined || agent.writableConfigs.length === 0) {
         ctx.addIssue({

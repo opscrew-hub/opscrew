@@ -221,6 +221,26 @@ describe("the game-server agent's game-update", () => {
     expect(audit().at(-1)).not.toHaveProperty("updateRequestId");
   });
 
+  it("leaves no temp file behind when writing the request fails, and both writers share writeAtomic", async () => {
+    // A folder where the request goes: the rename into place fails after the temp file is written.
+    mkdirSync(at(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}/held`), { recursive: true });
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(BOUNDS, {
+      requestId: "req-0004",
+      action: "game-update",
+    });
+    expect(reply.ok).toBe(false);
+    expect(readdirSync(at("game-control"))).toEqual([GAME_AGENT_UPDATE_REQUEST_FILE]);
+    expect(docker.filter((call) => call.startsWith("POST"))).toEqual([
+      "POST /containers/mc-app-1/stop",
+      "POST /containers/mc-app-1/start",
+    ]);
+    // One temp-file writer, used by the update request and the config edit.
+    const script = renderGameAgentScript();
+    expect(script.match(/\.tmp-/g)).toHaveLength(1);
+    expect(script.match(/writeAtomic\(/g)).toHaveLength(3);
+  });
+
   it("refuses a request id that is not one safe line, or a missing control folder, before stopping the game", async () => {
     const agent = await loadAgent();
     for (const requestId of ["two\nlines", "../up", "", "x".repeat(129)]) {

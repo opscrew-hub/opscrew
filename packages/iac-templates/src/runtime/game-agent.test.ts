@@ -397,6 +397,28 @@ describe("when gameServer.agent is enabled", () => {
     }
   });
 
+  it("mounts the shared data folder at appDataPath in app, and at /game-data in the agent", () => {
+    const linuxGsm = gamePlan({
+      enabled: true,
+      dataDir: "mc-data",
+      appDataPath: "/data",
+      worldDir: "world",
+      allowedActions: ["status", "game-update"],
+      updateLimits: { requireBackupFirst: true },
+      backupLimits: { dir: "worlds" },
+    });
+    expect(gameAgentAppVolumes(linuxGsm)).toEqual([
+      "./game-data/mc-data:/data",
+      "./game-control/mc-data:/opscrew-control:ro",
+    ]);
+    const doc = parse(renderCompose(linuxGsm).content) as Compose;
+    expect(doc.services[GAME_AGENT_SERVICE]?.volumes).toContain(
+      "./game-data/mc-data:/game-data:ro",
+    );
+    // The bounds manifest, and so its approved hash, does not carry it.
+    expect(JSON.stringify(buildGameAgentBounds(linuxGsm))).not.toContain("appDataPath");
+  });
+
   it("reflects staging environment and minimal read-only bounds without data mounts or POST routes", () => {
     const staging = recreateBase(inEnvironment(testPlan(), { name: "staging" }));
     const plan = gamePlan(

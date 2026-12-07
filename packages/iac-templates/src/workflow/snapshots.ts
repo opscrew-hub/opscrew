@@ -23,7 +23,7 @@ import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
-import { GAME_AGENT_BACKUP_PREFIX } from "../runtime/game-agent";
+import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { shellQuote } from "../runtime/services";
 import { canaryOnServer, planFilePath, printfFormat, serverLogNote } from "./shared";
 
@@ -86,12 +86,13 @@ export const SNAPSHOT_FUNCTIONS = `OPSCREW_SNAPSHOT_FUNCTIONS=1 . ./${SNAPSHOT_S
 
 /**
  * One part of a snapshot: a service that keeps data, the app's SQLite/kept/named volumes,
- * self-hosted Gitea, or the game-server agent's world backups.
+ * self-hosted Gitea, the game's shared data folder or the game-server agent's world backups.
  */
 export interface SnapshotPart {
   /**
    * The service's name; `sqlite`/`files`/`vol_<name>` for app volumes, `gitea`/`gitea-db` for
-   * self-hosted Gitea, `game-backups` for the game-server agent's world backups.
+   * self-hosted Gitea, `game-data` for the game's shared data folder, `game-backups` for the
+   * game-server agent's world backups.
    */
   name: string;
   kind:
@@ -101,6 +102,7 @@ export interface SnapshotPart {
     | "volume"
     | "gitea"
     | "gitea-db"
+    | "game-data"
     | "game-backups";
   /** Its file in the snapshot's folder (024 plan.md 1.). */
   file: string;
@@ -109,7 +111,8 @@ export interface SnapshotPart {
   /** Compose volume key (`vol_<name_underscored>`) when `kind === "volume"` (feature 069). */
   volumeKey?: string;
   /**
-   * Its folder in the app's folder when `kind === "game-backups"`:
+   * Its folder in the app's folder when `kind === "game-data"`: `game-data/<dataDir>`, which the
+   * game writes as whatever user its image runs as; when `kind === "game-backups"`:
    * `game-backups/<backupLimits.dir>`, owned by the deploy user, whom the agent writes as (ADR 0043).
    */
   folder?: string;
@@ -151,12 +154,14 @@ function redisProtocolKind(kind: string): kind is (typeof REDIS_PROTOCOL_KINDS)[
 /**
  * The parts of a snapshot on `server` (the app's by default, or an extra server's name), in the
  * plan's order: each enabled service placed there, then on the app's server the app's SQLite
- * volume and its kept folder's volume, and last the game-server agent's world backups when it
- * keeps them (`gameServer.agent.backupLimits`, ADR 0043). The four databases' dumps are
- * `<service>.dump`, Valkey's, Redis's and Dragonfly's copies `<service>.rdb`, the SQLite volume
- * `sqlite.tar` (D6), the kept folder `files.tar`, the world backups' folder `game-backups.tar` and
- * every other kind's volumes `<service>.tar` (024 plan.md 1., the store's contract). The kept
- * folder and the world backups are copied while the app runs, as their files are.
+ * volume and its kept folder's volume, and last, with the game-server agent, the game's shared
+ * data folder (its world) and the agent's world backups when it keeps them
+ * (`gameServer.agent.backupLimits`, ADR 0043). The four databases' dumps are `<service>.dump`,
+ * Valkey's, Redis's and Dragonfly's copies `<service>.rdb`, the SQLite volume `sqlite.tar` (D6),
+ * the kept folder `files.tar`, the game's data `game-data.tar`, the world backups' folder
+ * `game-backups.tar` and every other kind's volumes `<service>.tar` (024 plan.md 1., the store's
+ * contract). The kept folder, the game's data and the world backups are copied while the app
+ * runs, as their files are.
  */
 export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): SnapshotPart[] {
   const services = servicesOn(plan, server).map((service): SnapshotPart => {
@@ -214,7 +219,8 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
       volumeKey: key,
     };
   });
-  const worldBackups = gameServerAgentOf(plan)?.backupLimits;
+  const game = gameServerAgentOf(plan);
+  const worldBackups = game?.backupLimits;
   return [
     ...services,
     ...(sqlite === undefined
@@ -225,6 +231,17 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
       : [{ name: "files", kind: "files", file: "files.tar", online: true } as const]),
     ...extraVolumes,
     ...giteaParts,
+    ...(game === undefined
+      ? []
+      : [
+          {
+            name: GAME_AGENT_DATA_PREFIX,
+            kind: "game-data",
+            file: `${GAME_AGENT_DATA_PREFIX}.tar`,
+            online: true,
+            folder: `${GAME_AGENT_DATA_PREFIX}/${game.dataDir}`,
+          } as const,
+        ]),
     ...(worldBackups === undefined
       ? []
       : [
@@ -643,12 +660,18 @@ export function onlineCopy(part: SnapshotPart, file: string): string | undefined
  * The exact restore of `part` ({@link PartRestore}): the four databases as 019 restores them;
  * Valkey and Redis as `dump.rdb` for a cache (removed once it is loaded), and as the base of a new
  * append-only folder for a queue; Dragonfly as its only `dump` file for a queue, and with
- * `DFLY LOAD` while it runs for a cache; the SQLite volume and the kept folder's (the app stopped),
- * the game-server agent's world backups' folder (on a server with the server's own tools,
- * {@link serverRestore}) and every stop-only kind's folders emptied and untarred.
+ * `DFLY LOAD` while it runs for a cache; the SQLite volume, the kept folder's and the game's data
+ * folder (the app stopped) and every stop-only kind's folders emptied and untarred.
+ * @throws Error for the game-server agent's world backups, which a server restores with its own
+ * tools ({@link serverRestore}).
  */
 export function partRestore(part: SnapshotPart): PartRestore {
-  if (part.kind === "sqlite" || part.kind === "files" || part.kind === "game-backups") {
+  if (part.kind === "game-backups") {
+    throw new Error(
+      `The snapshot part ${part.name} (the game-server agent's world backups) is restored with the server's own tools, not in a container.`,
+    );
+  }
+  if (part.kind === "sqlite" || part.kind === "files" || part.kind === "game-data") {
     return {
       stop: false,
       put: (from) => `find /data -mindepth 1 -delete && tar -C /data -xpf ${from}`,
@@ -757,16 +780,27 @@ function logOf(project: RestoreProject | undefined): string {
 /**
  * A server's lines of `part`'s exact restore ({@link partRestore}) from `file`, `$2` its folder: a
  * stop-only kind through `snapshot_untar`, the others stopped and started as their restore says,
- * with `put` and `after` in busybox one-offs and `load` in a one-off of the service, and the
- * game-server agent's world backups with the server's own `find` and `tar`; in `project` when
- * given ({@link RestoreProject}), else in the app's own.
+ * with `put` and `after` in busybox one-offs and `load` in a one-off of the service, the game's
+ * data folder bind-mounted into a busybox one-off (root there, so the game's own owners come back),
+ * and the game-server agent's world backups with the server's own `find` and `tar`; in
+ * `project` when given ({@link RestoreProject}), else in the app's own.
  */
 function serverRestore(part: SnapshotPart, file: string, project?: RestoreProject): string[] {
   const log = logOf(project);
+  if (part.kind === "game-data") {
+    // A drill's copy mounts its own folder beside its Compose file, never the game's.
+    const folder = partFolder(part);
+    const dir =
+      project === undefined ? `"$PWD"/${folder}` : `"$PWD"/"$(dirname ${project.file})"/${folder}`;
+    return [
+      `_game_data=${dir}`,
+      `mkdir -p "$_game_data" && docker run --rm -i --network none -v "$_game_data":/data ${IMAGES.busybox.ref} sh -c ${shellQuote(partRestore(part).put?.("-") ?? "")} < ${file} >> ${log} 2>&1`,
+    ];
+  }
   if (part.kind === "game-backups") {
     // The deploy user's own folder in the app's folder, emptied and untarred in place; a drill
     // restores into its own folder beside its Compose file, never the game's.
-    const folder = gameBackupsFolder(part);
+    const folder = partFolder(part);
     const dir = project === undefined ? folder : `"$(dirname ${project.file})"/${folder}`;
     return [
       `_game_backups=${dir}`,
@@ -874,8 +908,8 @@ function serverRestore(part: SnapshotPart, file: string, project?: RestoreProjec
   ];
 }
 
-/** The world backups' folder of a `game-backups` part; never empty, whose tar is the app's folder. */
-function gameBackupsFolder(part: SnapshotPart): string {
+/** The folder in the app's folder of a `game-data` or `game-backups` part; never empty. */
+function partFolder(part: SnapshotPart): string {
   if (part.folder === undefined || part.folder.length === 0) {
     throw new Error(`The snapshot part ${part.name} names no folder.`);
   }
@@ -897,7 +931,8 @@ export function volumeTar(dir: string): string {
  * R7): the four databases as 019 dumps them; Valkey and Redis with `--rdb` from a one-off of their
  * own image; Dragonfly with `SAVE RDB`, copied out read-only; the SQLite volume with
  * {@link SQLITE_COPY} (exit 3 when it is empty: the part is skipped); the kept folder's volume
- * read-only, as one tar ({@link filesTar}) from busybox; the game-server agent's world backups as
+ * read-only, as one tar ({@link filesTar}) from busybox; the game's data folder likewise, bind-mounted
+ * read-only (exit 3 while it does not exist yet); the game-server agent's world backups as
  * one tar of their folder, the deploy user's own, with the server's `tar` (exit 3 while the folder
  * does not exist yet); every other kind stopped alone, its
  * volumes tarred. An app's volume that does not exist yet (the deploy that adds SQLite or the kept
@@ -926,8 +961,18 @@ function partCommands(part: SnapshotPart, project?: RestoreProject): PartCommand
       restore,
     };
   }
+  if (part.kind === "game-data") {
+    const folder = partFolder(part);
+    return {
+      take: [
+        `[ -d ${folder} ] || return 3`,
+        `docker run --rm --network none -v "$PWD"/${folder}:/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(filesTar("/data"))} < /dev/null > ${file} 2>> ${SNAPSHOT_LOG}`,
+      ],
+      restore,
+    };
+  }
   if (part.kind === "game-backups") {
-    const folder = gameBackupsFolder(part);
+    const folder = partFolder(part);
     return {
       take: [
         `[ -d ${folder} ] || return 3`,

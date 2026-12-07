@@ -236,6 +236,25 @@
           },
           "description": "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports)."
         },
+        "capAdd": {
+          "description": "Allowlisted Linux capabilities added back to the app's container after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
+          "minItems": 1,
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "CHOWN",
+              "SETUID",
+              "SETGID",
+              "DAC_OVERRIDE",
+              "NET_BIND_SERVICE",
+              "FOWNER",
+              "FSETID",
+              "KILL"
+            ]
+          }
+        },
         "buildContext": {
           "default": ".",
           "type": "string",
@@ -4572,6 +4591,13 @@
               "default": "data",
               "type": "string",
               "minLength": 1
+            },
+            "appDataPath": {
+              "default": "/game-data",
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 240,
+              "pattern": "^\\/[A-Za-z0-9._/-]+$"
             },
             "worldDir": {
               "type": "string",

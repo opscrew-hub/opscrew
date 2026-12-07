@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are bash and GitHub Actions syntax, not JavaScript templates.
-import { type DeployPlan, gameServerAgentOf } from "@opscrew/plan-schema";
+import { type DeployPlan, type GameServerAgent, gameServerAgentOf } from "@opscrew/plan-schema";
 import {
   GAME_AGENT_AUDIT_LOG_FILE,
   GAME_AGENT_BACKUP_PREFIX,
@@ -28,6 +28,26 @@ export function gameAgentUploadEnv(plan: DeployPlan): string[] {
 }
 
 /**
+ * The folders the game agent's Compose services bind-mount, relative to the app's folder, which
+ * the deploy (and a restore drill, in its own folder) creates as the deploy user before Compose
+ * would create them as root: `game-data/<dataDir>`, its `<worldDir>` when set,
+ * `game-backups/<backupLimits.dir>` when set, and `game-control/<dataDir>` with `game-update`.
+ */
+export function gameAgentFolders(agent: GameServerAgent): string[] {
+  const dataRoot = `${GAME_AGENT_DATA_PREFIX}/${agent.dataDir}`;
+  return [
+    dataRoot,
+    ...(agent.worldDir !== undefined ? [`${dataRoot}/${agent.worldDir}`] : []),
+    ...(agent.backupLimits !== undefined
+      ? [`${GAME_AGENT_BACKUP_PREFIX}/${agent.backupLimits.dir}`]
+      : []),
+    ...(agent.allowedActions.includes("game-update")
+      ? [`${GAME_AGENT_CONTROL_PREFIX}/${agent.dataDir}`]
+      : []),
+  ];
+}
+
+/**
  * Upload step lines run as the `deploy` user on the app's server before `docker compose up`:
  * - writes `game-agent.env` via stdin with `umask 077` (never in command args or logs);
  * - records `OPSCREW_DEPLOY_UID` / `OPSCREW_DEPLOY_GID` in `.env` (idempotently, preserving other keys);
@@ -45,18 +65,7 @@ export function gameAgentUploadLines(
   if (agent === undefined) return [];
   const ids =
     '{ sed "/^OPSCREW_DEPLOY_[UG]ID=/d" .env 2> /dev/null || true; printf "OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n" "$(id -u)" "$(id -g)"; } > .env.ids && mv -f .env.ids .env';
-  const dataRoot = `${GAME_AGENT_DATA_PREFIX}/${agent.dataDir}`;
-  const dirs = [
-    dataRoot,
-    ...(agent.worldDir !== undefined ? [`${dataRoot}/${agent.worldDir}`] : []),
-    ...(agent.backupLimits !== undefined
-      ? [`${GAME_AGENT_BACKUP_PREFIX}/${agent.backupLimits.dir}`]
-      : []),
-    ...(agent.allowedActions.includes("game-update")
-      ? [`${GAME_AGENT_CONTROL_PREFIX}/${agent.dataDir}`]
-      : []),
-  ];
-  const prepare = `mkdir -p ${dirs.join(" ")} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
+  const prepare = `mkdir -p ${gameAgentFolders(agent).join(" ")} && touch ${GAME_AGENT_AUDIT_LOG_FILE} && chmod 0640 ${GAME_AGENT_AUDIT_LOG_FILE}`;
   return [
     `    printf '${GAME_AGENT_URL_VARIABLE}=%s\\n${GAME_AGENT_TOKEN_SECRET}=%s\\n' "\${${GAME_AGENT_URL_VARIABLE}:-}" "\${${GAME_AGENT_TOKEN_SECRET}:-}" | ${on(`umask 077 && cat > ${dir}/${GAME_AGENT_ENV_FILE}`)}`,
     `    ${on(`cd ${dir} && ${ids} && ${prepare}`)}`,

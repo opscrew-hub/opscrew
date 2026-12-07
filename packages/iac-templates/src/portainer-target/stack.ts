@@ -39,6 +39,7 @@ import { imageEnvironment } from "../railpack-laravel";
 import { type RuntimeContext, siteHosts } from "../runtime";
 import { renderCompanions } from "../runtime/companions";
 import {
+  appCapAdd,
   appVolumes,
   crontab,
   memoryLimit,
@@ -694,6 +695,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...appVolumes(plan),
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
+    ...appCapAdd(plan),
   };
   const services: Record<string, unknown> = { app };
   const release = plan.app.releaseCommand;

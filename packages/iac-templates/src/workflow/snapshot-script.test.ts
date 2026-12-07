@@ -1644,6 +1644,51 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
   });
 });
 
+describe("a restore on a game server (#259)", () => {
+  const GAME = DeployPlanSchema.parse({
+    ...BASE,
+    deploy: { ...BASE.deploy, strategy: "recreate" },
+    gameServer: { agent: { enabled: true, allowedActions: ["status", "restart"] } },
+  });
+  /** The guarded start {@link startApp} ends with: `docker compose start` fails without a container. */
+  const START =
+    'if [ -n "$(docker compose ps -aq opscrew-game-agent 2> /dev/null)" ]; then docker compose start opscrew-game-agent; fi';
+  /** The lines of `snapshot_cmd_<name>` in `plan`'s script. */
+  const command = (plan: DeployPlan, name: string) => {
+    const lines = snapshotScript(plan);
+    const from = lines.indexOf(`snapshot_cmd_${name}() {`);
+    return lines.slice(from, lines.indexOf("}", from) + 1);
+  };
+
+  it("stops the game agent with the app (stopApp) before any part is restored", () => {
+    const restore = command(GAME, "restore");
+    const stop = restore.findIndex(
+      (line) =>
+        line.trim().startsWith("docker compose stop app") && line.endsWith(" opscrew-game-agent"),
+    );
+    const first = restore.findIndex((line) => line.includes('snapshot_restore "$_id"'));
+    expect(stop).toBeGreaterThan(-1);
+    expect(first).toBeGreaterThan(stop);
+    expect(command(BASE, "restore").join("\n")).not.toContain("opscrew-game-agent");
+  });
+
+  it("starts it again wherever the app starts again, never on data it could not put back", () => {
+    const restore = command(GAME, "restore");
+    const starts = restore.filter((line) => line.includes("docker compose start app"));
+    expect(starts.length).toBeGreaterThan(0);
+    for (const line of starts) expect(line).toContain(`; ${START}; fi`);
+    // RESTORE_STUCK: from the failed put-back to the return, nothing starts.
+    const stuck = restore.findIndex((line) => line.includes(`return ${RESTORE_STUCK}`));
+    const putBack = restore.findIndex((line) => line.includes('snapshot_restore "$_saved"'));
+    const tail = restore.slice(putBack + 1, stuck + 1);
+    const failed = tail.findIndex((line) => line.trim() === "fi");
+    expect(tail.slice(failed + 1).join("\n")).not.toContain("docker compose start");
+    // A held restore leaves both stopped: resume starts the agent with the app.
+    expect(command(GAME, "resume").join("\n")).toContain(START);
+    expect(command(BASE, "resume").join("\n")).not.toContain("opscrew-game-agent");
+  });
+});
+
 describe("the script's text", () => {
   /** Whether `sh -n` reads `lines` without a syntax error. */
   const parses = (lines: readonly string[]) =>
