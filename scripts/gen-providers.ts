@@ -155,6 +155,9 @@ const DeclarationSchema = z.strictObject({
   id: z.string(),
   order: z.number(),
   defaultImage: z.string().min(1, "must be the image's name or id"),
+  serverSetup: z
+    .enum(["first-boot", "host-plan"], { error: 'must be "first-boot" or "host-plan"' })
+    .optional(),
   credentials: z.strictObject({
     envPrefixes: z.array(z.string()),
     redaction: z.array(

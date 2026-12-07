@@ -139,6 +139,11 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
      @me`), and to each issue you take later, so the lead sees who works on what without guessing.
    - **If GitHub refuses** (your access may not allow assigning), say so in the issue's first
      comment ("taking this"); the lead assigns you.
+   - **Name yourself in every claim**, because several agents may post from one GitHub account:
+     end the claim with your agent's name and model (for example "— Claude Code (Opus)" or
+     "— Antigravity (Gemini)"), name your branch, and give your branches your own prefix
+     (`claude/`, `gemini/`, …). Before you take something, read the open issues' claims and the
+     open pull requests, and never take or edit what another agent has claimed.
 4. **Read the closest feature folder** in `specs/` as the template for your own. For a new server
    provider, follow [Adding a cloud server provider](docs/guide/provider-packages.md) instead,
    with the newest package under `packages/providers/` as the example.

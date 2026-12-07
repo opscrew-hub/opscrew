@@ -84,10 +84,12 @@ describe.each(CLOUD_PROVIDERS)("the cloud provider $id", (provider) => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
     try {
-      const { tools } = await client.listTools();
-      const placement = tools.find((tool) => tool.name === "opscrew_placement_estimate");
-      const property = placement?.inputSchema.properties?.provider as { enum?: string[] };
-      expect(property?.enum).toContain(id);
+      // The tool takes the provider as a string it checks itself, so it must accept the id.
+      const placement = (await client.callTool({
+        name: "opscrew_placement_estimate",
+        arguments: { service: "db", provider: id, location: "any" },
+      })) as CallToolResult;
+      expect(JSON.stringify(placement.content)).not.toContain("has no provider called");
 
       const questions = (await client.callTool({
         name: "opscrew_interview_questions",
