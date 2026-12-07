@@ -140,6 +140,7 @@ describe("a game server's drill copy (#259)", () => {
     const rm = lines.indexOf("    rm -rf .drill");
     expect(root).toBeGreaterThan(-1);
     expect(rm).toBeGreaterThan(root);
+    expect(lines[root]).toContain("if [ -d .drill ] && [ ! -L .drill ]; then");
     expect(lines[root]).toContain("--user 0:0");
     expect(lines[root]).toContain("--network none");
     // Without the game agent, the drill script is as it was.

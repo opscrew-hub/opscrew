@@ -255,7 +255,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     game === undefined
       ? []
       : [
-          `    if [ -d ${DRILL_DIR} ]; then docker run --rm --network none --user 0:0 --entrypoint find -v "$PWD"/${DRILL_DIR}:/d ${IMAGES.busybox.ref} /d -mindepth 1 -delete > /dev/null 2>&1 || return 1; fi`,
+          `    if [ -d ${DRILL_DIR} ] && [ ! -L ${DRILL_DIR} ]; then docker run --rm --network none --user 0:0 --entrypoint find -v "$PWD"/${DRILL_DIR}:/d ${IMAGES.busybox.ref} /d -mindepth 1 -delete > /dev/null 2>&1 || return 1; fi`,
         ];
   const fill = `${DRILL_DIR}/.fill.sed`;
   const secrets = `${DRILL_DIR}/.secrets.env`;

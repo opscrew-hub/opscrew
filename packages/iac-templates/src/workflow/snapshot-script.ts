@@ -2,6 +2,7 @@
 import {
   APP_SERVER,
   type DeployPlan,
+  gameServerAgentOf,
   keepSnapshotsOf,
   snapshotOffsiteOf,
   snapshotScheduleOf,
@@ -21,6 +22,7 @@ import {
 } from "../offsite";
 import { IMAGES } from "../pins";
 import { extraServer } from "../runtime/components";
+import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
 import { shellQuote } from "../runtime/services";
 import { planFilePath, printfFormat, said } from "./shared";
 import {
@@ -399,14 +401,18 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
  * by the restore either way. Then the parts it restores are copied as they are now (a `manual`
  * snapshot), and each is restored exactly. Once that copy is taken, `saved <id>` on stdout names
  * it. When a restore fails, that copy is put back (exit 1); the app starts again, unless held or the
- * put-back failed too ({@link RESTORE_STUCK}). Each outcome is a message on stderr. On an extra
- * server it neither holds nor stops the app: the CLI holds it first (D8).
+ * put-back failed too ({@link RESTORE_STUCK}). With the game-server agent, it stops and starts
+ * with the app, so it never starts the game or copies its world while the data is put back
+ * (#259). Each outcome is a message on stderr. On an extra server it neither holds nor stops the
+ * app: the CLI holds it first (D8).
  */
 function restoreCommand(plan: DeployPlan, server: string): string[] {
   const folder = appFolder(plan);
   const app = server === APP_SERVER;
   const file = RESTORE_APPROVAL_FILE;
-  const start = app ? [`    if [ -z "$_held" ]; then ${startApp(plan)}; fi`] : [];
+  const agent = app && gameServerAgentOf(plan) !== undefined;
+  const startAgent = agent ? `; docker compose start ${GAME_AGENT_SERVICE}` : "";
+  const start = app ? [`    if [ -z "$_held" ]; then ${startApp(plan)}${startAgent}; fi`] : [];
   const note = `The output of the copies and restores stays on the server in %s/${SNAPSHOT_LOG} (it can quote data, so it is not printed here).`;
   return [
     "snapshot_cmd_restore() {",
@@ -462,6 +468,7 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
           ...holdRequests(plan, []).map((line) => `    ${line}`),
           "  fi",
           `  ${stopApp(plan)}`,
+          ...(agent ? [`  docker compose stop ${GAME_AGENT_SERVICE}`] : []),
         ]
       : []),
     '  _saved="$(snapshot_new_id)"',
@@ -525,6 +532,10 @@ function holdCommands(plan: DeployPlan): string[] {
     "snapshot_cmd_resume() {",
     `  ${ROTATION_STOP}`,
     ...resumeApp(plan).map((line) => `  ${line}`),
+    // A restore while held stopped the game-server agent too.
+    ...(gameServerAgentOf(plan) === undefined
+      ? []
+      : [`  docker compose start ${GAME_AGENT_SERVICE}`]),
     `  rm -f ${RESTORE_HELD}`,
     "}",
   ];

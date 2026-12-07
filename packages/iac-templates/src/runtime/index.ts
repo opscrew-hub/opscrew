@@ -233,6 +233,7 @@ export function renderCompose(
   > = {},
 ): RenderedFile {
   checkServerAgent(plan, o.serverAgent);
+  checkGameServerAgent(plan);
   if (plan.target.provider === "portainer") throw notForPortainer();
   if (isServerlessTarget(plan.target)) throw notOnServer(plan.target.provider, "Compose file");
   const local = plan.target.provider === "localhost";
@@ -380,7 +381,6 @@ export function renderCompose(
     Object.assign(volumes, agent.volumes);
   }
   if (gameServerAgentOf(plan) !== undefined) {
-    checkGameServerAgent(plan);
     const gameAgent = gameAgentServices(plan, o.opscrewVersion);
     Object.assign(services, gameAgent.services);
     Object.assign(networks, gameAgent.networks);

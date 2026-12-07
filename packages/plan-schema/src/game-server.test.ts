@@ -870,6 +870,18 @@ describe("gameServer.agent.appDataPath: where the game's container sees the shar
         ),
       ),
     ).toHaveLength(1);
+    // The image's own folder (build.workdir /app), or a folder around it, would hide its code.
+    expect(at(DeployPlanSchema.safeParse(plan({}, "/app")))).toEqual([
+      "must not be the app's own folder (/app): the shared game-data folder mounted there would hide the app's code from its image; set appDataPath to another folder, such as /data",
+    ]);
+    expect(at(DeployPlanSchema.safeParse(plan({}, "/app/data")))).toEqual([]);
+    const nested = DeployPlanSchema.safeParse({
+      ...plan({}, "/srv"),
+      app: { ...base.app, build: { ...ownBuild, workdir: "/srv/game" } },
+    });
+    expect(at(nested)).toEqual([
+      "must not contain the app's own folder (/srv/game): the shared game-data folder mounted at /srv would hide the app's code from its image; set appDataPath to another folder, such as /data",
+    ]);
     // A disabled agent mounts nothing, so nothing is refused.
     const disabled = DeployPlanSchema.safeParse({
       ...plan({ volumes: [{ name: "world", dir: "/data" }] }),

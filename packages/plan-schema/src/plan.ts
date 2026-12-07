@@ -1391,6 +1391,19 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   // The shared game-data folder is mounted at appDataPath in app: no storage folder of the app
   // may sit there, inside it or around it (relative ones resolved against the image's workdir).
   const workdir = plan.app.build?.workdir;
+  // Nor over the image's own folder, which the mount would hide (as for storage dirs).
+  if (workdir !== undefined) {
+    const root = cleanStorageDir(workdir);
+    const path = cleanStorageDir(agent.appDataPath);
+    if (path === root || root.startsWith(`${path}/`)) {
+      issue(
+        ["agent", "appDataPath"],
+        path === root
+          ? `must not be the app's own folder (${root}): the shared game-data folder mounted there would hide the app's code from its image; set appDataPath to another folder, such as /data`
+          : `must not contain the app's own folder (${root}): the shared game-data folder mounted at ${path} would hide the app's code from its image; set appDataPath to another folder, such as /data`,
+      );
+    }
+  }
   const storage = [
     ["storage.sqlite.dir", plan.storage?.sqlite?.dir],
     ["storage.files.dir", plan.storage?.files?.dir],

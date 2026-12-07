@@ -236,7 +236,6 @@ function safeRelativeMountPath(rawPath: string, label: string): string {
 export function gameAgentAppVolumes(plan: DeployPlan): string[] {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return [];
-  checkGameServerAgent(plan);
   const dataDir = safeDataMountSubpath(agent.dataDir);
   return [
     `./${GAME_AGENT_DATA_PREFIX}/${dataDir}:${normalizeContainerPath(agent.appDataPath)}`,
