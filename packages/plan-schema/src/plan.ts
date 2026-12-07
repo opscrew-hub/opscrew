@@ -1,4 +1,4 @@
-import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
+import { CLOUD_PROVIDER_DECLARATIONS, type CloudProviderDeclaration } from "@opscrew/contracts";
 import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
@@ -207,9 +207,22 @@ export const PostgresDataGenerationSchema = z.union([
 ]);
 
 /**
+ * The server OpsCrew creates for an own target (ADR 0029, D15), at a provider whose servers are set
+ * up as servers the user owns: created by a plan approved by its hash, then set up by host plans.
+ */
+const CreatedServerSchema = z.strictObject({
+  /** A provider whose declaration sets its servers up by host plans (`checkServerSetup`). */
+  provider: CloudProviderSchema,
+  /** The provider's server size. */
+  serverType: z.string().min(1),
+  /** Provider image name; the provider's default (`DEFAULT_IMAGES`) when omitted. */
+  image: z.string().min(1).optional(),
+});
+
+/**
  * A server the user already owns. OpsCrew neither creates nor deletes it and has no say over its
- * location, size, operating system or backups. Its address and SSH login are never committed:
- * they live in OpsCrew's local state (`.opscrew/server.json`).
+ * location, size, operating system or backups, unless it creates it (`created`). Its address and
+ * SSH login are never committed: they live in OpsCrew's local state (`.opscrew/server.json`).
  */
 export const OwnTargetSchema = z
   .strictObject({
@@ -238,6 +251,11 @@ export const OwnTargetSchema = z
         provider: CloudProviderSchema,
       })
       .optional(),
+    /**
+     * The server OpsCrew creates for this app and then sets up as one the user owns (ADR 0029,
+     * D15). No address or LAN fact is ever here.
+     */
+    created: CreatedServerSchema.optional(),
     edge: EdgeSchema,
   })
   .superRefine((target, ctx) => {
@@ -247,6 +265,23 @@ export const OwnTargetSchema = z
         path: ["shares"],
         message:
           'can go only with target.access "public" and no target.home: a server OpsCrew created is reached at its public address',
+      });
+    }
+    if (target.created === undefined) return;
+    if (target.shares !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["created"],
+        message:
+          "can't go with target.shares: OpsCrew creates this server for this app alone; remove target.created to share the other app's server, or target.shares",
+      });
+    }
+    if (target.arch !== "amd64") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["arch"],
+        message:
+          'must be "amd64" with target.created: OpsCrew creates amd64 servers only; set target.arch to "amd64"',
       });
     }
   });
@@ -3110,6 +3145,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
         'must be "edge" when your own server serves the site directly behind Cloudflare\'s proxy (only OpsCrew\'s filter then keeps visitors from reaching the server around Cloudflare); to let everyone reach the server, set dns.proxied to false (DNS only), or use a Cloudflare Tunnel (target.access "tunnel")',
     });
   }
+  checkServerSetup(plan, ctx);
   if (plan.retarget !== undefined) checkRetarget(plan.retarget, plan, ctx);
   if (plan.cloudflareMove !== undefined) checkCloudflareMove(plan.cloudflareMove, plan, ctx);
   if (plan.target.provider === "portainer") checkPortainerTarget(plan.target, plan, ctx);
@@ -3911,6 +3947,75 @@ function checkRetarget(
     }
   }
 }
+
+/** A target as {@link checkServerSetup} reads it: its provider, and an own target's `created`. */
+interface ServerSetupTarget {
+  provider: string;
+  created?: { provider: string } | undefined;
+}
+
+/** The parts of a plan that name a cloud server provider for a server. */
+interface ServerSetupFields {
+  target: ServerSetupTarget;
+  servers?: readonly { name: string; target: { provider: string } }[] | undefined;
+  retarget?: { from: { target: ServerSetupTarget } } | undefined;
+}
+
+/**
+ * Where a plan names a cloud server provider whose servers are set up by host plans (ADR 0029,
+ * D15): only in an own target's `created`, which names no other provider. Never as a cloud
+ * target, an extra server's target or a move's old side (its new side is `target`).
+ * `declarations` are the generated list's; a test passes its own.
+ */
+export function checkServerSetup(
+  plan: ServerSetupFields,
+  ctx: z.RefinementCtx,
+  declarations: readonly Pick<
+    CloudProviderDeclaration,
+    "id" | "serverSetup"
+  >[] = CLOUD_PROVIDER_DECLARATIONS,
+): void {
+  const hostPlan = new Set(
+    declarations.filter(({ serverSetup }) => serverSetup === "host-plan").map(({ id }) => id),
+  );
+  const issue = (path: (string | number)[], message: string) =>
+    ctx.addIssue({ code: "custom", path, message });
+  const checkTarget = ({ provider, created }: ServerSetupTarget, path: string[]) => {
+    if (hostPlan.has(provider)) {
+      issue(
+        [...path, "provider"],
+        `can't be "${provider}" here: a server OpsCrew creates there is set up as your own server; use target.provider "own" with target.created.provider "${provider}"`,
+      );
+    }
+    if (created !== undefined && !hostPlan.has(created.provider)) {
+      issue(
+        [...path, "created", "provider"],
+        `is "${created.provider}", whose servers OpsCrew sets up as a cloud target: set target.provider to "${created.provider}" with its location and size, and remove target.created`,
+      );
+    }
+  };
+  checkTarget(plan.target, ["target"]);
+  if (plan.retarget !== undefined) {
+    checkTarget(plan.retarget.from.target, ["retarget", "from", "target"]);
+  }
+  for (const [index, { name, target }] of (plan.servers ?? []).entries()) {
+    if (hostPlan.has(target.provider)) {
+      issue(
+        ["servers", index, "target", "provider"],
+        `can't be "${target.provider}": a server OpsCrew creates there is set up as your own server, which only the app's server can be (target.created); choose another provider for server ${name}, or keep its services on the app's server`,
+      );
+    }
+  }
+}
+
+/**
+ * The cloud server providers a plan may name as a cloud target, in order: every declared one but
+ * those whose servers are set up by host plans (ADR 0029, D15), which only `target.created` names.
+ */
+export const CLOUD_TARGET_PROVIDER_IDS: readonly CloudProvider[] =
+  CLOUD_PROVIDER_DECLARATIONS.filter(({ serverSetup }) => serverSetup !== "host-plan").map(
+    ({ id }) => id,
+  );
 
 /**
  * Ubuntu 24.04 LTS image name per cloud provider, used when `target.image` is omitted: each
