@@ -80,7 +80,7 @@ any of them.
 Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsconfig.json`,
 `vitest.config.ts`, an empty `src/index.ts`, copied from netcup's) with the refreshed lockfile.
 
-- [ ] T7403 The pinned transport and the API client
+- [x] T7403 The pinned transport and the API client
   - **Owns:** `packages/providers/proxmox/src/{tls,client}.ts` and their tests,
     `packages/providers/proxmox/src/index.ts`.
   - **Reads:** design 1–2; research R2, R7, Decision 7; `packages/providers/netcup/src/client.ts`
@@ -100,7 +100,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** high.
 
-- [ ] T7404 The preflight
+- [x] T7404 The preflight
   - **Owns:** `packages/providers/proxmox/src/checks.ts` and `checks.test.ts`.
   - **Reads:** design 3; research R2, R3, R5; FR-7405, FR-7406.
   - **Depends:** T7403.
@@ -112,7 +112,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** high.
 
-- [ ] T7405 Servers and snapshots
+- [x] T7405 Servers and snapshots
   - **Owns:** `packages/providers/proxmox/src/servers.ts` and `servers.test.ts`.
   - **Reads:** design 7; research R6, Decision 8; `ServerSnapshotApi` in `@opscrew/contracts`.
   - **Depends:** T7403 (in parallel with T7404 and T7406).
@@ -124,7 +124,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** high.
 
-- [ ] T7406 The VM firewall
+- [x] T7406 The VM firewall
   - **Owns:** `packages/providers/proxmox/src/firewalls.ts` and `firewalls.test.ts`.
   - **Reads:** design 6; research R5, Decision 6; `FirewallApi`, `WantedFirewall`; netcup's
     `firewalls.ts` for the sentinel addresses.
@@ -140,7 +140,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** high.
 
-- [ ] T7407 Sizes and the connector
+- [x] T7407 Sizes and the connector
   - **Owns:** `packages/providers/proxmox/src/{sizes,connector}.ts` and their tests.
   - **Reads:** design 3, 9, 10; FR-7407; netcup's `connector.ts` and `catalog.ts`.
   - **Depends:** T7404, T7405, T7406.
@@ -151,7 +151,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** medium.
 
-- [ ] T7408 The module
+- [x] T7408 The module
   - **Owns:** `packages/providers/proxmox/module/**`.
   - **Reads:** design 4–6; research R1, R3, R4; netcup's and another provider's `module/`.
   - **Depends:** none (any time in wave 2).
