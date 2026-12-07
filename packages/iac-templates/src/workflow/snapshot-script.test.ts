@@ -1650,8 +1650,9 @@ describe("a restore on a game server (#259)", () => {
     deploy: { ...BASE.deploy, strategy: "recreate" },
     gameServer: { agent: { enabled: true, allowedActions: ["status", "restart"] } },
   });
-  const STOP = "docker compose stop opscrew-game-agent";
-  const START = "docker compose start opscrew-game-agent";
+  /** The guarded start {@link startApp} ends with: `docker compose start` fails without a container. */
+  const START =
+    'if [ -n "$(docker compose ps -aq opscrew-game-agent 2> /dev/null)" ]; then docker compose start opscrew-game-agent; fi';
   /** The lines of `snapshot_cmd_<name>` in `plan`'s script. */
   const command = (plan: DeployPlan, name: string) => {
     const lines = snapshotScript(plan);
@@ -1659,13 +1660,14 @@ describe("a restore on a game server (#259)", () => {
     return lines.slice(from, lines.indexOf("}", from) + 1);
   };
 
-  it("stops the game agent with the app before any part is restored", () => {
+  it("stops the game agent with the app (stopApp) before any part is restored", () => {
     const restore = command(GAME, "restore");
-    const stopApp = restore.findIndex((line) => line.trim().startsWith("docker compose stop app"));
-    const stop = restore.findIndex((line) => line.trim() === STOP);
+    const stop = restore.findIndex(
+      (line) =>
+        line.trim().startsWith("docker compose stop app") && line.endsWith(" opscrew-game-agent"),
+    );
     const first = restore.findIndex((line) => line.includes('snapshot_restore "$_id"'));
-    expect(stopApp).toBeGreaterThan(-1);
-    expect(stop).toBeGreaterThan(stopApp);
+    expect(stop).toBeGreaterThan(-1);
     expect(first).toBeGreaterThan(stop);
     expect(command(BASE, "restore").join("\n")).not.toContain("opscrew-game-agent");
   });

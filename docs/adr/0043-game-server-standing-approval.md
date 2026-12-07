@@ -133,8 +133,9 @@ update"; it grants no new write access to game data.
 
 ## Amendment (2026-12-07, #259): the game's capabilities and the world in snapshots
 
-Two lead decisions on how the game's container runs and how its world is kept. Neither changes an
-approval or a plan-hash rule: both are fields of the plan, approved with it as before.
+Two decisions on how the game's container runs and how its world is kept (decided by the core's
+lead). Neither changes an approval or a plan-hash rule: both are fields of the plan, approved
+with it as before.
 
 - **Capabilities.** The game's `app` container still drops every Linux capability and keeps
   `no-new-privileges`. Through `app.capAdd` it may add back only the capabilities the companions'
@@ -144,5 +145,6 @@ approval or a plan-hash rule: both are fields of the plan, approved with it as b
 - **The world in snapshots.** Snapshots copy and restore the game's shared data folder
   (`game-data`), and a game drill's cleanup removes its copy, through the digest-pinned busybox
   image running as root with no network, with only that folder (or `.drill`) bind-mounted. A
-  restore stops `opscrew-game-agent` with the app and starts it again with the app, so the agent
-  never starts the game or copies its world while the data is put back.
+  restore, or a rollback that restores the snapshot, stops `opscrew-game-agent` with the app and
+  starts it again with the app, so the agent never starts the game or copies its world while the
+  data is put back.

@@ -562,3 +562,40 @@ describe("the app's server start with a PostgreSQL standby there (057, T5711)", 
     expect(switchCommands(withStandby("box-2"), [])).toEqual(switchCommands(withStandby(), []));
   });
 });
+
+describe("a rollback that restores the snapshot on a game server (#259)", () => {
+  const base = testPlan();
+  const GAME = DeployPlanSchema.parse({
+    ...base,
+    deploy: { ...base.deploy, strategy: "recreate" },
+    gameServer: { agent: { enabled: true, allowedActions: ["status", "restart"] } },
+  });
+  const START =
+    'if [ -n "$(docker compose ps -aq opscrew-game-agent 2> /dev/null)" ]; then docker compose start opscrew-game-agent; fi';
+  const stopsAgent = (line: string) =>
+    line.trim().startsWith("docker compose stop app") && line.endsWith(" opscrew-game-agent");
+
+  it("stops the game agent with the app before the snapshot is restored, and starts it with the app", () => {
+    const start = switchCommands(GAME, []);
+    const stop = start.findIndex(stopsAgent);
+    const restore = start.findIndex((line) => line.includes('snapshot_restore "$target"'));
+    expect(stop).toBeGreaterThan(-1);
+    expect(restore).toBeGreaterThan(stop);
+    // Giving up starts the running version again, the agent with it.
+    const giveUps = start.filter((line) => line.includes("docker compose start app"));
+    expect(giveUps.length).toBeGreaterThan(0);
+    for (const line of giveUps) expect(line).toContain(START);
+    // A plan without the agent is as it was.
+    expect(switchCommands(base, []).join("\n")).not.toContain("opscrew-game-agent");
+  });
+
+  it("puts the data back with the agent stopped in the rollback script, and starts it with the version that ran", () => {
+    const back = rollbackCommands(GAME);
+    const stop = back.findIndex(stopsAgent);
+    const putBack = back.findIndex((line) => line.includes('snapshot_restore "$saved"'));
+    expect(stop).toBeGreaterThan(-1);
+    expect(putBack).toBeGreaterThan(stop);
+    expect(back.slice(putBack).some((line) => line.trim() === START)).toBe(true);
+    expect(rollbackCommands(base).join("\n")).not.toContain("opscrew-game-agent");
+  });
+});
