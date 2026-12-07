@@ -3948,10 +3948,14 @@ function checkRetarget(
   }
 }
 
-/** A target as {@link checkServerSetup} reads it: its provider, and an own target's `created`. */
+/**
+ * A target as {@link checkServerSetup} reads it: its provider, and an own target's `created` and
+ * `shares`.
+ */
 interface ServerSetupTarget {
   provider: string;
   created?: { provider: string } | undefined;
+  shares?: { provider: string } | undefined;
 }
 
 /** The parts of a plan that name a cloud server provider for a server. */
@@ -3964,8 +3968,9 @@ interface ServerSetupFields {
 /**
  * Where a plan names a cloud server provider whose servers are set up by host plans (ADR 0029,
  * D15): only in an own target's `created`, which names no other provider. Never as a cloud
- * target, an extra server's target or a move's old side (its new side is `target`).
- * `declarations` are the generated list's; a test passes its own.
+ * target, an extra server's target, a move's old side (its new side is `target`) or a shared
+ * server's provider. Not yet on either side of a move. `declarations` are the generated list's; a
+ * test passes its own.
  */
 export function checkServerSetup(
   plan: ServerSetupFields,
@@ -3980,17 +3985,29 @@ export function checkServerSetup(
   );
   const issue = (path: (string | number)[], message: string) =>
     ctx.addIssue({ code: "custom", path, message });
-  const checkTarget = ({ provider, created }: ServerSetupTarget, path: string[]) => {
+  const checkTarget = ({ provider, created, shares }: ServerSetupTarget, path: string[]) => {
     if (hostPlan.has(provider)) {
       issue(
         [...path, "provider"],
         `can't be "${provider}" here: a server OpsCrew creates there is set up as your own server; use target.provider "own" with target.created.provider "${provider}"`,
       );
     }
+    if (shares !== undefined && hostPlan.has(shares.provider)) {
+      issue(
+        [...path, "shares", "provider"],
+        `can't be "${shares.provider}" yet: a second app on a server OpsCrew created on "${shares.provider}" isn't supported; give this app a server of its own and remove target.shares`,
+      );
+    }
     if (created !== undefined && !hostPlan.has(created.provider)) {
       issue(
         [...path, "created", "provider"],
         `is "${created.provider}", whose servers OpsCrew sets up as a cloud target: set target.provider to "${created.provider}" with its location and size, and remove target.created`,
+      );
+    }
+    if (created !== undefined && plan.retarget !== undefined) {
+      issue(
+        [...path, "created"],
+        `can't go with a move in progress: moving an app to or from a server OpsCrew creates on "${created.provider}" isn't supported yet; run opscrew destroy, then provision the app on its new target`,
       );
     }
   };

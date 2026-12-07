@@ -188,7 +188,37 @@ describe("target.created", () => {
       serverSetupIssues({ target: cloudTarget(FIRST_BOOT), retarget: move(wrongCreator) }).map(
         ({ path }) => path,
       ),
-    ).toEqual(["retarget.from.target.created.provider"]);
+    ).toEqual(["retarget.from.target.created.provider", "retarget.from.target.created"]);
+  });
+
+  it("can't be either side of a move yet, saying what to do", () => {
+    const move = (from: unknown) => ({ from: { target: from } });
+    const refusal = `can't go with a move in progress: moving an app to or from a server OpsCrew creates on "${HOST_PLAN}" isn't supported yet; run opscrew destroy, then provision the app on its new target`;
+    expect(
+      serverSetupIssues({ target: ownTarget(), retarget: move(cloudTarget(FIRST_BOOT)) }),
+    ).toEqual([{ path: "target.created", message: refusal }]);
+    expect(
+      serverSetupIssues({ target: cloudTarget(FIRST_BOOT), retarget: move(ownTarget()) }),
+    ).toEqual([{ path: "retarget.from.target.created", message: refusal }]);
+    const { created: _created, ...plainOwn } = ownTarget();
+    expect(
+      serverSetupIssues({ target: plainOwn, retarget: move(cloudTarget(FIRST_BOOT)) }),
+    ).toEqual([]);
+  });
+
+  it("can't be shared by a second app yet, saying what to do", () => {
+    const { created: _created, ...plainOwn } = ownTarget();
+    const sharing = (provider: string) => ({
+      ...plainOwn,
+      shares: { app: "first-app", provider },
+    });
+    expect(serverSetupIssues({ target: sharing(HOST_PLAN) })).toEqual([
+      {
+        path: "target.shares.provider",
+        message: `can't be "${HOST_PLAN}" yet: a second app on a server OpsCrew created on "${HOST_PLAN}" isn't supported; give this app a server of its own and remove target.shares`,
+      },
+    ]);
+    expect(serverSetupIssues({ target: sharing(FIRST_BOOT) })).toEqual([]);
   });
 
   it("leaves every existing fixture as it parsed", async () => {
