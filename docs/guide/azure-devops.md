@@ -11,13 +11,15 @@ that only OpsCrew's pipeline may use, and only from the deploy branch.
 
 - A repository in Azure Repos, with `origin` pointing to it. OpsCrew reads these forms:
 
-  | Where | `origin` |
-  |---|---|
-  | Services | `https://dev.azure.com/<organisation>/<project>/_git/<repository>` (also with `<organisation>@` before the host) |
-  | Services, older address | `https://<organisation>.visualstudio.com/<project>/_git/<repository>`, with or without `DefaultCollection/` |
-  | Services, SSH | `git@ssh.dev.azure.com:v3/<organisation>/<project>/<repository>` (or `vs-ssh.visualstudio.com`) |
-  | Server | `https://<host>/<collection>/<project>/_git/<repository>`, or `https://<host>/tfs/<collection>/...` |
-  | Server, SSH | `ssh://<host>:22/<collection>/<project>/_git/<repository>` |
+  - **Services:** `https://dev.azure.com/<organisation>/<project>/_git/<repository>` (also with
+    `<organisation>@` before the host).
+  - **Services, older address:** `https://<organisation>.visualstudio.com/<project>/_git/<repository>`,
+    with or without `DefaultCollection/`.
+  - **Services, SSH:** `git@ssh.dev.azure.com:v3/<organisation>/<project>/<repository>` (or
+    `vs-ssh.visualstudio.com`).
+  - **Server:** `https://<host>/<collection>/<project>/_git/<repository>`, or
+    `https://<host>/tfs/<collection>/...`.
+  - **Server, SSH:** `ssh://<host>:22/<collection>/<project>/_git/<repository>`.
 
   A project name with spaces works as it is. A Server remote over `http://` is refused: the token
   would cross the network in clear text. Point `origin` at the server's `https://` address.
