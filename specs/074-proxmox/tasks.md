@@ -29,7 +29,7 @@ any of them.
 
 ## Wave 1: the seam, ADR 0029 D15 (shared, one PR, the lead reviews it alone)
 
-- [ ] T7401 (shared: contracts, generator, registry) A provider whose servers are set up by host plans
+- [x] T7401 (shared: contracts, generator, registry) A provider whose servers are set up by host plans
   - **Owns:** `docs/adr/0029-cloud-provider-contract.md` (a new D15 section only),
     `packages/contracts/src/provider.ts`, `packages/contracts/src/generated/cloud-providers.ts`
     (generated), `scripts/gen-providers.ts`, `packages/providers/registry/src/{validate,index}.ts`
@@ -51,7 +51,7 @@ any of them.
   - **Verify:** `pnpm gen:providers && git diff --exit-code -- packages/contracts/src/generated && pnpm turbo run typecheck test --filter=@opscrew/contracts --filter=@opscrew/providers && node scripts/provider-fixture-smoke.mjs`.
   - **Effort:** high.
 
-- [ ] T7402 (shared: plan-schema) The own target's `created`
+- [x] T7402 (shared: plan-schema) The own target's `created`
   - **Owns:** `packages/plan-schema/src/{plan,requirements}.ts`, a new
     `packages/plan-schema/src/created.test.ts`, `packages/plan-schema/src/index.ts`,
     `packages/plan-schema/schemas/{plan,requirements}.schema.json` (generated), and the
