@@ -93,3 +93,20 @@
 - Headscale Docs — Policy reference (`autogroup` list, `headscale policy check --file`, `policy get/set`): https://headscale.net/stable/ref/policy/ (checked 2026-12-03)
 - Headscale Docs — Running Headscale in a container (`ghcr.io/juanfont/headscale`): https://headscale.net/stable/setup/install/container/ (checked 2026-12-03)
 - Headscale Docs — Connecting Android & iOS clients: https://headscale.net/stable/usage/connect/android/ and https://headscale.net/stable/usage/connect/ios/ (checked 2026-12-03)
+
+---
+
+## R3. Self-Hosted Headscale Coordinator Add-On (PR 2 / T5609, checked 2026-12-06)
+
+### Official GHCR OCI image manifest & distroless runtime (`v0.29.8`)
+- **Multi-arch OCI index (`linux/amd64`, `linux/arm64`):** `ghcr.io/juanfont/headscale:v0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0` (read directly from GHCR OCI v2 manifest API on 2026-12-06).
+- **Distroless `ko` image:** `Entrypoint: ["/ko-app/headscale"]`, `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/ko-app`, no `/bin/sh`, `curl`, or `wget` inside the container.
+- **Native container healthcheck:** `["CMD", "headscale", "health"]` executes `/ko-app/headscale health` directly without a shell and works with `docker compose up -d --wait`.
+- **SQLite WAL & `v0.29.8` `config-example.yaml`:** Official `v0.29.8` enables `database.sqlite.write_ahead_log: true` and `wal_autocheckpoint: 1000`, `prefixes.allocation: sequential`, `derp.server.enabled: false` with Tailscale's public DERP map (`https://controlplane.tailscale.com/derpmap/default`), `trusted_proxies` for RFC1918/loopback reverse proxies, `tls_cert_path: ""` / `tls_key_path: ""` when TLS is terminated by the edge proxy, `unix_socket: /var/run/headscale/headscale.sock`, `logtail.enabled: false`, and `auto_update.enabled: false`.
+- **Directory bind-mount for atomic policy reloads:** Mounting `./config:/etc/headscale:ro` (holding `config.yaml` and `policy.hujson`) avoids Docker's stale-inode bug when atomically renaming `policy.hujson` on the host, enabling live `SIGHUP` reloads (`docker compose -p opscrew-headscale kill -s HUP headscale`) after `docker compose -p opscrew-headscale exec -T headscale headscale policy check --file ...`.
+- **Pre-upgrade SQLite backup on distroless containers:** Stopping the `headscale` container flushes SQLite WAL cleanly, and `docker cp <cid>:/var/lib/headscale/db.sqlite <backup>` extracts a `0600` backup working identically as both `root` and `deploy` without pulling an auxiliary container image.
+
+### Citations (R3)
+- Headscale `v0.29.8` official `config-example.yaml`: https://raw.githubusercontent.com/juanfont/headscale/v0.29.8/config-example.yaml (checked 2026-12-06)
+- GHCR OCI manifest index for `ghcr.io/juanfont/headscale:v0.29.8`: `https://ghcr.io/v2/juanfont/headscale/manifests/v0.29.8` (checked 2026-12-06)
+- Headscale Docs — Running behind a reverse proxy & container healthchecks: https://headscale.net/stable/ref/reverse-proxy/ and https://headscale.net/stable/setup/install/container/ (checked 2026-12-06)

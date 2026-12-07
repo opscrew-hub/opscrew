@@ -29,7 +29,7 @@ export interface MemoryLimit {
 export type AppMemoryInput = {
   app: Pick<DeployPlan["app"], "memoryMb">;
 } & Pick<DeployPlan, "processes" | "services"> &
-  Partial<Pick<DeployPlan, "observability" | "servers" | "companions">>;
+  Partial<Pick<DeployPlan, "observability" | "servers" | "companions" | "headscale">>;
 
 /**
  * The self-hosted monitoring's containers on the server `server` (`app` or an extra server) of a
@@ -84,6 +84,7 @@ export function appMemoryLimits(plan: AppMemoryInput): MemoryLimit[] {
   const cron = cronMemoryMb(plan);
   const beszel = plan.observability?.beszel;
   const grafana = plan.observability?.grafanaCloud;
+  const headscale = plan.headscale?.enabled === true ? plan.headscale : undefined;
   const monitoring = monitoringLimits(plan, APP_SERVER);
   return [
     { name: "the app", memoryMb: plan.app.memoryMb },
@@ -96,6 +97,7 @@ export function appMemoryLimits(plan: AppMemoryInput): MemoryLimit[] {
       name: companion.name,
       memoryMb: companion.memoryMb,
     })),
+    ...(headscale === undefined ? [] : [{ name: "Headscale", memoryMb: headscale.memoryMb }]),
     ...(beszel?.enabled
       ? [
           {

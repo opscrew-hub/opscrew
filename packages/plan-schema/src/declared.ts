@@ -28,6 +28,11 @@ import {
 import { HealthCheckSchema } from "./health-check";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
+import {
+  checkServiceEntryVariables,
+  checkServiceVariablesUnique,
+  ServiceVariablesSchema,
+} from "./service-variables";
 import { checkDeclaredStorageOverlap } from "./storage-volumes";
 
 /** The message for a field of the plan that only design sets. */
@@ -253,6 +258,9 @@ function declaredService<K extends z.ZodType, O extends z.ZodType>(entry: {
     server: ServerNameSchema.optional().describe(
       "The extra server it runs on; absent: the app's server.",
     ),
+    variables: ServiceVariablesSchema.optional().describe(
+      "App-specific environment variable names mapped from this service's connection settings (url, host, port, database, user, password, replicaUrl, replicaHost, replicaPort).",
+    ),
     ...byDesign("version", "replica", "variable", "reason", "licence"),
   });
 }
@@ -337,6 +345,7 @@ export const DeclaredAppSchema = z
       "supplyChain",
       "portainer",
       "gitea",
+      "headscale",
       "gameServer",
       "observability",
       "credentials",
@@ -350,5 +359,15 @@ export const DeclaredAppSchema = z
   .superRefine((declared, ctx) => {
     checkDeclaredStorageOverlap(declared.storage, ctx);
     checkDeclaredCompanions(declared, ctx);
+    if (declared.services !== undefined) {
+      for (const [i, service] of declared.services.entries()) {
+        checkServiceEntryVariables(service.kind, service.variables, ctx, [
+          "services",
+          i,
+          "variables",
+        ]);
+      }
+      checkServiceVariablesUnique(declared.services, ctx);
+    }
   });
 export type DeclaredApp = z.output<typeof DeclaredAppSchema>;

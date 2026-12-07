@@ -160,8 +160,9 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
 - **Your branch:** work on a branch or a fork.
   - Never push to `main`, never create a tag, never publish anything.
   - The release and its changelog are the core's lead's.
-- **Your pull request:** open one into `main` for each piece that stands on its own (one provider,
-  one task wave). The core's lead reviews it, whoever opened it.
+- **Your pull request:** open **one pull request per feature** into `main` (or at most one per task
+  wave when a later wave is genuinely gated on a core-lead merge or shared-file approval) — never
+  one pull request per individual task. The core's lead reviews it, whoever opened it.
   - **Its description:** what it does, which issues it resolves, how you tested it (the commands and
     their results), and every open question.
   - **Provider changes:** when adding a provider or changing its capabilities, check the matching
@@ -174,8 +175,10 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
       take. An open pull request doesn't hold you to one task.
     - **No polling:** run the watcher (below), which wakes you on the review.
     - **When a review arrives:** answer its change requests before anything else.
-  - **The review:** answer each review comment in the same pull request, with a commit or a reply.
-    The lead merges once nothing is open, so don't merge it yourself.
+  - **The review:** push the fix commit (with clear commit messages) — that alone triggers a
+    re-review; don't post a summary PR comment unless you need to consult the lead, push back on a
+    point, or leave an open question. The lead merges once nothing is open, so don't merge it
+    yourself.
   - **After a merge:** rebase your next branch onto `main`.
 - **Report honestly:** never mark something done that you didn't verify. A failing test or a
   skipped step is said plainly in the pull request.

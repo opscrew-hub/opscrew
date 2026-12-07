@@ -179,10 +179,10 @@ npx opscrew mcp install
 | --- | --- | --- | --- | --- |
 | Control-plane server required | No (runs locally or in CI) | Yes (an always-on UI server) | No (CLI over SSH) | Run by the vendor |
 | Plain IaC and CI/CD in your repo | Yes (OpenTofu and CI workflows) | Kept in the panel's database | Config YAML only | Managed by the platform |
-| Clouds and Git platforms | 10 cloud server providers, AWS, Google Cloud and Azure; GitHub, GitLab, Gitea, Forgejo, Bitbucket and Azure DevOps | Any VPS and Git | Any VPS | The vendor's cloud |
+| Clouds and Git platforms | 11 cloud server providers, AWS, Google Cloud and Azure; GitHub, GitLab, Gitea, Forgejo, Bitbucket and Azure DevOps | Any VPS and Git | Any VPS | The vendor's cloud |
 | Deploys with zero downtime | Built in (`kamal-proxy` with Caddy or nginx) | Built in | Built in (`kamal-proxy`) | Built in |
 | Server hardening and secret scan | Built in (`opscrew scan` and `secure`) | Basic | Manual | Managed |
-| Claude Code, Codex and MCP | Yes | No | No | Partly |
+| Claude Code, Codex and MCP | Yes (plugins and an MCP server) | Yes (official MCP servers) | No | Yes (official MCP servers and agent plugins) |
 | Lock-in if you stop using it | None (your infrastructure keeps running) | Medium (the panel manages the stack) | Low | High |
 
 The Wiki has the full comparison: [OpsCrew vs Coolify, Dokploy, Kamal, Vercel and Heroku](https://github.com/opscrew-hub/opscrew/wiki/OpsCrew-vs-Coolify-Dokploy-Kamal-and-Vercel).
