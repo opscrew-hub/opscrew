@@ -106,6 +106,18 @@ const STATUS: [string, MigrationTool, string, string][] = [
     "version=1a2b3c4d5e6f\nversion=6f5e4d3c2b1a\n",
   ],
   [
+    "Alembic with heads that look like numbers (sorted as text)",
+    "alembic",
+    "9 (head)\n10 (head)\n",
+    "version=10\nversion=9\n",
+  ],
+  [
+    "Alembic with a head that isn't one now and a branch point",
+    "alembic",
+    "visits2\naudit1 (branchpoint)\n",
+    "version=audit1\nversion=visits2\n",
+  ],
+  [
     "Alembic with a revision of its own naming",
     "alembic",
     "\nshop-0002.note:v2 (head)\n\n",
@@ -206,9 +218,11 @@ const FAKE_DOCKER = [
 
 /**
  * Every migration tool (`npx`, `python`, `alembic`, `flask`, `php`, `bin/rails`): logs its words,
- * `FLASK_APP` and its folder in $WORK/tools.log; for a status command, prints $WORK/status.out
- * when the test wrote one, and else (or for a migration) a row of the database, as a migration's
- * output can; prints another row on stderr; exits TOOL_FAIL (default 0).
+ * `FLASK_APP` and its folder in $WORK/tools.log; for a status command, prints
+ * $WORK/status.after-base once an Alembic `@base` down ran, when the test wrote one, else
+ * $WORK/status.out when the test wrote one, and else (or for a migration) a row of the database,
+ * as a migration's output can; prints another row on stderr; exits 1 when its words hold FAIL_ON,
+ * and else TOOL_FAIL (default 0).
  */
 const FAKE_TOOL = [
   "#!/bin/sh",
@@ -216,6 +230,7 @@ const FAKE_TOOL = [
   "status() { printf '%s\\n' \"$*\" | grep -qE '(^| )(runner|showmigrations|current|migrate:list|db:migrate:status|migrate:status|migration:show)( |$)'; }",
   'if status "$@" && [ -f "$WORK/status.after-base" ] && grep -q "@base" "$WORK/tools.log" 2>/dev/null; then cat "$WORK/status.after-base"; elif status "$@" && [ -f "$WORK/status.out" ]; then cat "$WORK/status.out"; else echo "migrated $SECRET_ROW"; fi',
   'echo "the tool read $SECRET_ROW" >&2',
+  'if [ -n "${FAIL_ON:-}" ]; then case "$*" in *"$FAIL_ON"*) exit 1 ;; esac; fi',
   'exit "${TOOL_FAIL:-0}"',
 ].join("\n");
 
@@ -522,6 +537,14 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
         "b100 (head)\na100 (head)\n",
       ],
       [
+        "Alembic with heads that look like numbers",
+        "alembic",
+        "version=10\nversion=9\n",
+        "version=11\nversion=9\n",
+        ["alembic downgrade 10 in ."],
+        "9 (head)\n10 (head)\n",
+      ],
+      [
         "Flask-Migrate with its FLASK_APP",
         "flask-migrate",
         "version=3f1c2b4a5d6e\n",
@@ -605,6 +628,8 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
       ],
       ["knex", "count=2\n", "count=2\n"],
       ["laravel", "count=3\n", "count=3\n"],
+      ["alembic", "version=base\n", "version=base\n"],
+      ["alembic", "version=a100\nversion=b100\n", "version=a100\nversion=b100\n"],
       [
         "django",
         "app=contenttypes 0002_remove_content_type_name\napp=visits 0001_initial\n",
@@ -812,6 +837,21 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
       ["Laravel", "laravel", "count=3\n", "count=5\n", AFTER.laravel.replace("Pending", "[2] Ran")],
       ["Alembic", "alembic", "version=base\n", "version=7c9d1e2f3a4b\n", "1a2b3c4d5e6f\n"],
       [
+        "Alembic with one of two branches not reverted",
+        "alembic",
+        "version=a100\nversion=b100\n",
+        "version=a200\nversion=b200\n",
+        "a100 (head)\nb200 (head)\n",
+      ],
+      [
+        // The status stays the same after the `c100@base` down.
+        "Alembic with a new branch left after its @base down",
+        "alembic",
+        "version=a100\n",
+        "version=a200\nversion=c100\n",
+        "a100 (head)\nc100 (head)\n",
+      ],
+      [
         "Rails with one database",
         "rails",
         "version=20261101000000\n",
@@ -832,7 +872,7 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
       },
     );
 
-    it("Alembic multi-head Phase 2 downgrades a newly introduced independent branch via <rev>@base (073)", () => {
+    it("migrates Alembic's earlier heads down, then a branch the running version added down to its base (073)", () => {
       recorded("version=a100\n", "version=a200\nversion=c100\n");
       write(`${work}/status.out`, "a100 (head)\nc100 (head)\n");
       write(`${work}/status.after-base`, "a100 (head)\n");
@@ -847,18 +887,35 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
       ]);
     });
 
-    it("Alembic multi-head downgrades a brand-new branch even when existing branches did not change (073)", () => {
-      recorded("version=a100\n", "version=a100\nversion=c100\n");
-      write(`${work}/status.out`, "a100 (head)\nc100 (head)\n");
+    it("migrates the branches the running version only added down to their base at once (073)", () => {
+      recorded("version=a100\n", "version=a100\nversion=c100\nversion=d100\n");
       write(`${work}/status.after-base`, "a100 (head)\n");
       const result = rollback(PLANS.alembic);
       expect(result.status, result.output).toBe(0);
       expect(result.output).toContain("OpsCrew migrated the database down with alembic");
       expect(lines("tools.log")).toEqual([
-        "alembic current in .",
         "alembic downgrade c100@base in .",
+        "alembic downgrade d100@base in .",
         "alembic current in .",
       ]);
+    });
+
+    it("fails when Alembic's down of a branch the running version added fails (073)", () => {
+      recorded("version=a100\n", "version=a200\nversion=c100\n");
+      write(`${work}/status.out`, "a100 (head)\nc100 (head)\n");
+      const result = rollback(PLANS.alembic, { FAIL_ON: "@base" });
+      expect(result.status).toBe(1);
+      expect(result.output).toMatch(
+        /^::error::The down migrations with alembic failed\. Their output stays on the server in \S+\/app\/release\.log \(it can quote data from the database, so it is not printed here; opscrew\/RUNBOOK\.md has the SSH command\)\.\nthe step failed\n$/,
+      );
+      expect(lines("tools.log")).toEqual([
+        "alembic downgrade a100 in .",
+        "alembic current in .",
+        "alembic downgrade c100@base in .",
+      ]);
+      // Both downs' output, in the log the error names.
+      expect(read("release.log")?.split(`migrated ${SECRET_ROW}`)).toHaveLength(3);
+      expect(read("release.log")).not.toContain("the release command's output");
     });
 
     it("records nothing without app.migrations", () => {

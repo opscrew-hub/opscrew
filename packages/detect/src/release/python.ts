@@ -215,8 +215,8 @@ async function pyprojectTool(ctx: ReleaseContext): Promise<Record<string, unknow
  * Python release commands, in order: Django `python manage.py migrate --noinput` (from the folder
  * holding `manage.py`), Flask-Migrate `flask db upgrade` (with `migrations/env.py`), Flask-DB
  * `flask db migrate` (with `db/alembic.ini` or `db/env.py`), Alembic `alembic upgrade head` (from
- * the folder holding `alembic.ini`; SQLModel apps use Alembic too; both `upgrade heads` without
- * down migrations when the migrations have several heads), Masonite
+ * the folder holding `alembic.ini`; SQLModel apps use Alembic too; both `upgrade heads` when the
+ * migrations have several heads), Masonite
  * `python craft migrate --force` (with `databases/migrations/`), Aerich `aerich upgrade` (with
  * `[tool.aerich]` in pyproject.toml and migrations in its `location`, `./migrations` by default),
  * Tortoise ORM's own `tortoise migrate` (with `[tool.tortoise]` and a `migrations` package),
