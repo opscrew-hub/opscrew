@@ -95,14 +95,50 @@ describe("fillBlocks", () => {
 });
 
 describe("the generated blocks", () => {
-  it("are the five ADR 0041 D9 names", () => {
+  it("are the five ADR 0041 D9 names, then the capability lists", () => {
     expect([...BLOCK_NAMES]).toEqual([
       "guide-links",
       "readme-clouds",
       "codex-env-vars",
       "rotation-table",
       "retarget-ids",
+      "live-price-clouds",
+      "no-price-api-clouds",
+      "resize-clouds",
+      "backup-clouds",
+      "per-gb-snapshot-clouds",
+      "included-snapshot-clouds",
+      "server-bound-snapshot-clouds",
     ]);
+  });
+
+  it("name the providers with each capability, linked to their guide pages", () => {
+    const names = (block: Parameters<typeof renderBlock>[0]) =>
+      [...renderBlock(block).matchAll(/\[([^\]]+)\]\(([a-z]+)\.md\)/g)].map((m) => m[2]);
+    const ids = (keep: (p: (typeof CLOUD_PROVIDERS)[number]) => boolean) =>
+      CLOUD_PROVIDERS.filter(keep).map(({ id }) => id);
+    expect(names("live-price-clouds")).toEqual(
+      ids((p) => p.texts.design.livePricesVar !== undefined),
+    );
+    expect(names("no-price-api-clouds")).toEqual(
+      ids((p) => p.texts.design.livePricesVar === undefined),
+    );
+    expect(names("resize-clouds")).toEqual(ids((p) => p.offering.resize));
+    expect(names("backup-clouds")).toEqual(ids((p) => p.offering.providerBackups));
+    expect(names("per-gb-snapshot-clouds")).toEqual(
+      ids((p) => p.offering.snapshots.kind === "per-gb"),
+    );
+    expect(names("included-snapshot-clouds")).toEqual(
+      ids((p) => p.offering.snapshots.kind === "included"),
+    );
+    expect(names("server-bound-snapshot-clouds")).toEqual(
+      ids((p) => !p.offering.serverSnapshotsOutliveServer),
+    );
+    expect(names("live-price-clouds")).toContain("hetzner");
+    expect(names("no-price-api-clouds")).toContain("contabo");
+    expect(renderBlock("resize-clouds")).toMatch(
+      /^\[Hetzner Cloud\]\(hetzner\.md\), .+ and \[[^\]]+\]\([a-z]+\.md\)$/,
+    );
   });
 
   it("list every built-in cloud provider in the registry's order", () => {

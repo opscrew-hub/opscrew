@@ -9,7 +9,8 @@ OpsCrew can then give that one service a server of its own. The servers are join
 [private network](private-network.md), the service listens only there, and only the app's servers
 reach it. Your app's code and settings files don't change: only the address the app is given does.
 
-This works on servers: ones OpsCrew creates on [Hetzner Cloud](hetzner.md) or [DigitalOcean](digitalocean.md) (mixed freely), and
+This works on servers: ones OpsCrew creates at any of
+[the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs) (mixed freely), and
 [servers you already have](own-server.md) that the internet reaches at a public address. It doesn't
 apply to a [Portainer](portainer-target.md), [your computer](localhost.md),
 [Cloudflare's hosting](cloudflare-hosting.md) or [GitHub Pages](github-pages.md): design refuses it
@@ -50,8 +51,8 @@ npx opscrew provision   # the plans, each approved by its hash
 ## What it costs
 
 `npx opscrew design` shows each server with its provider, location, size and monthly price, the
-services on it with their memory limits, and the total for the app. An extra server on Hetzner
-Cloud or DigitalOcean is billed like any other server of that size; a server you already have adds
+services on it with their memory limits, and the total for the app. An extra server at a cloud
+provider is billed like any other server of that size; a server you already have adds
 no server cost. A budget you gave in the interview counts every server.
 
 The private network itself costs nothing: OpsCrew sets up [WireGuard](https://www.wireguard.com/) on the servers, with no account

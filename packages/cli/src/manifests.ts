@@ -212,6 +212,16 @@ function readFrom({ envVars, mode }: ProviderCredentials): string {
   return `${listText(names, " and ")}, ${ALL[names.length] ?? `all ${names.length}`}`;
 }
 
+type CloudProvider = (typeof CLOUD_PROVIDERS)[number];
+
+/** The cloud providers `keep` holds for, linked to their guide pages: `[A](a.md), [B](b.md) and …`. */
+function guideClouds(keep: (provider: CloudProvider) => boolean): string {
+  return listText(
+    CLOUD_PROVIDERS.filter(keep).map(({ id, displayName }) => `[${displayName}](${id}.md)`),
+    " and ",
+  );
+}
+
 /** Each generated Markdown block's text, from the registry (ADR 0041 D9). */
 const BLOCKS = {
   /** The guide index's links to each provider's page. */
@@ -238,6 +248,21 @@ const BLOCKS = {
     ].join("\n"),
   /** The cloud providers `opscrew retarget --to` takes. */
   "retarget-ids": () => CLOUD_PROVIDERS.map(({ id }) => `\`${id}\``).join(", "),
+  /** The providers whose prices OpsCrew reads live with their token (`texts.design.livePricesVar`). */
+  "live-price-clouds": () => guideClouds((p) => p.texts.design.livePricesVar !== undefined),
+  /** The providers without a price API, priced from OpsCrew's dated list. */
+  "no-price-api-clouds": () => guideClouds((p) => p.texts.design.livePricesVar === undefined),
+  /** The providers that change a server's size in place (`offering.resize`). */
+  "resize-clouds": () => guideClouds((p) => p.offering.resize),
+  /** The providers whose automated server backups OpsCrew turns on (`offering.providerBackups`). */
+  "backup-clouds": () => guideClouds((p) => p.offering.providerBackups),
+  /** The providers that bill whole-server snapshots per GB. */
+  "per-gb-snapshot-clouds": () => guideClouds((p) => p.offering.snapshots.kind === "per-gb"),
+  /** The providers whose whole-server snapshots are included in the server's price. */
+  "included-snapshot-clouds": () => guideClouds((p) => p.offering.snapshots.kind === "included"),
+  /** The providers that delete a server's whole-server snapshots with the server. */
+  "server-bound-snapshot-clouds": () =>
+    guideClouds((p) => !p.offering.serverSnapshotsOutliveServer),
 } satisfies Record<string, () => string>;
 
 /** The names of the generated Markdown blocks. */

@@ -320,9 +320,13 @@ npx opscrew restore --server <id>                  # rebuild the server from it
   the data your app saved is in the snapshot; data being written at that very moment can still be
   incomplete. `--stop` shuts the server down first and starts it after; you approve that downtime
   first (`--allow-downtime` in a script).
-- **Its price:** the summary shows the provider's rate and the most the snapshot can cost a month.
-  After it is taken, OpsCrew shows its billed size and monthly price. It stays at the provider
-  until you delete it.
+- **Its price:** billed per GB a month at <!-- opscrew:generated per-gb-snapshot-clouds -->[Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [OVHcloud](ovhcloud.md), [Kamatera](kamatera.md), [Akamai Cloud (Linode)](linode.md), [Vultr](vultr.md), [Scaleway](scaleway.md), [UpCloud](upcloud.md) and [IONOS Cloud](ionos.md)<!-- /opscrew:generated -->,
+  where the summary shows the provider's rate and the most the snapshot can cost a month, and after
+  it is taken, its billed size and monthly price. Included in the server's price, up to the number
+  of snapshots its plan allows, at <!-- opscrew:generated included-snapshot-clouds -->[Contabo](contabo.md) and [netcup](netcup.md)<!-- /opscrew:generated -->.
+  It stays at the provider until you delete it; at
+  <!-- opscrew:generated server-bound-snapshot-clouds -->[Contabo](contabo.md) and [netcup](netcup.md)<!-- /opscrew:generated --> it goes when
+  the server does.
 - **Volumes** attached to the server are not in it.
 - **Restoring rebuilds the server in place** from the snapshot: its disk is replaced, so everything
   written since, the app's data, version and settings included, is lost for good. Its addresses
