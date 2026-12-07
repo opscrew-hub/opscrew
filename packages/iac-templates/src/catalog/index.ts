@@ -7,8 +7,10 @@ import {
   postgresLogins,
   postgresPooler,
   postgresReplica,
+  REDIS_PROTOCOL_KINDS,
   type SelfHostedServiceKind,
   servicesOn,
+  serviceVariableNames,
 } from "@opscrew/plan-schema";
 import { isClientExposedEnvName } from "../docker/stacks";
 import { IMAGES } from "../pins";
@@ -152,15 +154,87 @@ export function renderContext(
   return { plan, service, secretRef };
 }
 
+const REDIS_KINDS: ReadonlySet<string> = new Set(REDIS_PROTOCOL_KINDS);
+
+/** Host, port, and password of a Redis-protocol service (Valkey, Redis, Dragonfly) from its address. */
+export function splitRedisSettings(ctx: ServiceContext): {
+  host: string;
+  port: string;
+  password?: string;
+} {
+  const spec = serviceSpec(ctx.service.kind);
+  let login: string | undefined;
+  const probe = spec.address({
+    ...ctx,
+    secretRef: (name) => {
+      login = name;
+      return "secret";
+    },
+  });
+  const parsed = new URL(probe);
+  return {
+    host: parsed.hostname,
+    port: parsed.port,
+    ...(login === undefined ? {} : { password: ctx.secretRef(login) }),
+  };
+}
+
 /**
- * What the app receives from the service of `ctx`: its catalog entry's conventional names, and
- * the app's own detected variable (`ctx.variable`) with the service's address.
+ * What the app receives from the service of `ctx`: its catalog entry's conventional names,
+ * standby replica variables (when placed), the app's own detected variable (`ctx.variable`), and
+ * every app-specific variable mapped in `ctx.service.variables` (feature 071).
  */
 export function appVariables(ctx: ServiceContext): Record<string, string> {
   const spec = serviceSpec(ctx.service.kind);
   const address = spec.address(ctx);
-  const variables = { ...spec.conventionalVariables(ctx, address), ...replicaVariables(ctx) };
-  return ctx.variable === undefined ? variables : { ...variables, [ctx.variable]: address };
+  const replica = postgresReplicaApp(ctx);
+  const variables: Record<string, string> = {
+    ...spec.conventionalVariables(ctx, address),
+    ...replicaVariables(ctx, replica),
+  };
+  if (ctx.variable !== undefined) variables[ctx.variable] = address;
+
+  const mapped = ctx.service.variables;
+  if (mapped === undefined) return variables;
+
+  const db = spec.databaseSettings?.(ctx);
+  const redis =
+    db === undefined && REDIS_KINDS.has(ctx.service.kind) ? splitRedisSettings(ctx) : undefined;
+  const valuesByField: Partial<Record<keyof typeof mapped, string>> = {
+    url: address,
+    ...(db === undefined
+      ? {}
+      : {
+          host: db.host,
+          port: db.port,
+          database: db.database,
+          user: db.user,
+          password: db.password,
+        }),
+    ...(redis === undefined
+      ? {}
+      : {
+          host: redis.host,
+          port: redis.port,
+          ...(redis.password === undefined ? {} : { password: redis.password }),
+        }),
+    ...(replica === undefined
+      ? {}
+      : {
+          replicaUrl: replica.address,
+          replicaHost: replica.settings.host,
+          replicaPort: replica.settings.port,
+        }),
+  };
+  for (const [field, envName] of Object.entries(mapped) as [
+    keyof typeof mapped,
+    string | undefined,
+  ][]) {
+    if (envName === undefined) continue;
+    const value = valuesByField[field];
+    if (value !== undefined) variables[envName] = value;
+  }
+  return variables;
 }
 
 /**
@@ -174,8 +248,10 @@ const REPLICA_VARIABLES = new Set(["DATABASE_REPLICA_URL", "DB_READ_HOST", "DB_R
  * `DATABASE_REPLICA_URL`, and when the app reads `DB_HOST` and this is its {@link splitDatabase},
  * `DB_READ_HOST` and `DB_READ_PORT` too. None without a placed standby.
  */
-function replicaVariables(ctx: ServiceContext): Record<string, string> {
-  const replica = postgresReplicaApp(ctx);
+function replicaVariables(
+  ctx: ServiceContext,
+  replica: ReturnType<typeof postgresReplicaApp>,
+): Record<string, string> {
   if (replica === undefined) return {};
   const split =
     ctx.plan.app.env.some((variable) => variable.name === "DB_HOST") &&
@@ -351,7 +427,7 @@ function directVariables(
   consumerServer = APP_SERVER,
 ): Record<string, string> {
   const running = enabledServices(plan);
-  const own = new Set(running.flatMap((s) => (s.variable === undefined ? [] : [s.variable])));
+  const own = new Set(running.flatMap((s) => serviceVariableNames(s)));
   const context = (service: PlanService, secretRef: (name: string) => string): ServiceContext => ({
     plan,
     service,
@@ -367,17 +443,41 @@ function directVariables(
   const given = new Set<string>();
   const variables: Record<string, string> = {};
   for (const service of running) {
-    const mine = Object.keys(appVariables(context(service, () => ""))).filter(
+    const spec = serviceSpec(service.kind);
+    const serviceOwn = new Set(serviceVariableNames(service));
+    const urlNames = [
+      ...new Set([
+        ...Object.keys(
+          spec.conventionalVariables(
+            context(service, () => ""),
+            "",
+          ),
+        ),
+        ...(service.variable !== undefined ? [service.variable] : []),
+        ...(service.variables?.url !== undefined ? [service.variables.url] : []),
+      ]),
+    ].filter(
       (name) =>
         !given.has(name) &&
         !REPLICA_VARIABLES.has(name) &&
         !isClientExposedEnvName(name) &&
-        (!own.has(name) || service.variable === name),
+        (!own.has(name) || serviceOwn.has(name)),
     );
-    for (const name of mine) given.add(name);
-    if (!has(service) || mine.length === 0) continue;
-    const { address } = direct(service);
-    for (const name of mine) variables[name] = address;
+    for (const name of urlNames) given.add(name);
+    for (const name of serviceOwn) given.add(name);
+    if (!has(service)) continue;
+    const resolved = direct(service);
+    for (const name of urlNames) variables[name] = resolved.address;
+    // Override explicitly mapped split SQL fields for this service (feature 071).
+    const mapped = service.variables;
+    if (mapped !== undefined) {
+      if (mapped.user !== undefined) variables[mapped.user] = resolved.settings.user;
+      if (mapped.password !== undefined) variables[mapped.password] = resolved.settings.password;
+      if (postgresPooler(service)) {
+        if (mapped.host !== undefined) variables[mapped.host] = resolved.settings.host;
+        if (mapped.port !== undefined) variables[mapped.port] = resolved.settings.port;
+      }
+    }
   }
   const reads = new Set(plan.app.env.map((variable) => variable.name));
   const split = reads.has("DB_HOST") ? splitDatabase(plan) : undefined;

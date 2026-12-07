@@ -18,6 +18,7 @@ import {
   siteHosts,
   splitDatabase,
   splitDatabaseSettings,
+  splitRedisSettings,
 } from "@opscrew/iac-templates";
 import {
   cleanStorageDir,
@@ -29,6 +30,7 @@ import {
   REDIS_PROTOCOL_KINDS,
   type SelfHostedServiceKind,
   serviceOf,
+  serviceVariableNames,
 } from "@opscrew/plan-schema";
 import { randomPassword } from "./ssh-keys";
 
@@ -325,9 +327,10 @@ export function serviceAppVariables(
   consumerServer?: string,
 ): Map<string, string> {
   const running = plan.services.filter((service) => service.enabled);
-  const own = new Set(running.flatMap((s) => (s.variable === undefined ? [] : [s.variable])));
+  const own = new Set(running.flatMap((s) => serviceVariableNames(s)));
   const values = new Map<string, string>();
   for (const service of running) {
+    const serviceOwn = new Set(serviceVariableNames(service));
     const variables = appVariables({
       plan,
       service,
@@ -337,7 +340,7 @@ export function serviceAppVariables(
     });
     for (const [name, value] of Object.entries(variables)) {
       if (values.has(name) || isClientExposedEnvName(name)) continue;
-      if (own.has(name) && service.variable !== name) continue;
+      if (own.has(name) && !serviceOwn.has(name)) continue;
       values.set(name, value);
     }
   }
@@ -364,37 +367,20 @@ export function serviceAppVariables(
     );
   }
   const redis = urlService(plan, "redis");
-  if (redis !== undefined) fill(redisSettings(plan, redis, secret, consumerServer));
+  if (redis !== undefined) {
+    const settings = splitRedisSettings({
+      plan,
+      service: redis,
+      secretRef: (name) => secret(redis, name),
+      ...(consumerServer === undefined ? {} : { consumerServer }),
+    });
+    fill({
+      REDIS_HOST: settings.host,
+      REDIS_PORT: settings.port,
+      REDIS_PASSWORD: settings.password,
+    });
+  }
   return values;
-}
-
-/**
- * Laravel's split Redis settings (`REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`) of a Valkey, Redis
- * 8 or Dragonfly: the host and port its address has, and the secret its address logs in with.
- */
-function redisSettings(
-  plan: DeployPlan,
-  service: PlanService,
-  secret: (service: PlanService, name: string) => string,
-  consumerServer?: string,
-): Record<string, string | undefined> {
-  // The address's parts are read with a stand-in for the secret, whatever characters it has.
-  let login: string | undefined;
-  const address = serviceSpec(service.kind).address({
-    plan,
-    service,
-    secretRef: (name) => {
-      login = name;
-      return "secret";
-    },
-    ...(consumerServer === undefined ? {} : { consumerServer }),
-  });
-  const url = new URL(address);
-  return {
-    REDIS_HOST: url.hostname,
-    REDIS_PORT: url.port,
-    REDIS_PASSWORD: login === undefined ? undefined : secret(service, login),
-  };
 }
 
 /**
