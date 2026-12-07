@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { NodeCommandRunner } from "@opscrew/core";
+import { dirname, join } from "node:path";
+import { NodeCommandRunner, resolveGitBashWindows } from "@opscrew/core";
 import { detectEngines } from "@opscrew/iac-engine";
 import { type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
@@ -42,6 +42,17 @@ for (const name of ["tofu", "terraform"]) {
 }
 const template = SERVER_MODULE_FILES["cloud-init.yaml.tftpl"] ?? "";
 
+/** The first boot's last command: the checks, the reboot's mark if updates need it, the ready mark. */
+const READY_COMMAND =
+  "/usr/local/sbin/opscrew-install-docker --check && test -f /etc/ssh/sshd_config.d/10-opscrew.conf && { test ! -f /run/reboot-required || touch /run/opscrew-reboot-pending; } && touch /var/lib/opscrew-ready";
+/** A POSIX shell to run that command with: Git for Windows' bash on Windows, else undefined. */
+const sh = (() => {
+  const candidate = process.platform === "win32" ? resolveGitBashWindows(process.env) : "sh";
+  return candidate !== undefined && spawnSync(candidate, ["-c", "exit 0"]).status === 0
+    ? candidate
+    : undefined;
+})();
+
 /**
  * A check key's line with every character JavaScript's `replace` reads in a replacement string
  * (`$&`, `` $` ``, `$'`, `$1`, `$$`), the HCL template's own (`${`, `%{`), and those `jsonencode`
@@ -58,6 +69,7 @@ interface CloudConfig {
   packages: string[];
   write_files: WriteFile[];
   runcmd: (string | string[])[];
+  power_state?: Record<string, unknown>;
   users: { name: string; ssh_authorized_keys: string[] }[];
 }
 
@@ -313,13 +325,67 @@ describe("cloud-init template", () => {
   it("installs Docker first and marks the server ready only when the install succeeded", () => {
     const first = config.runcmd[0];
     expect(first).toEqual(["/usr/local/sbin/opscrew-install-docker"]);
-    const last = config.runcmd.at(-1);
-    expect(last).toEqual([
-      "sh",
-      "-c",
-      "/usr/local/sbin/opscrew-install-docker --check && test -f /etc/ssh/sshd_config.d/10-opscrew.conf && touch /var/lib/opscrew-ready",
-    ]);
+    // One command: the checks, then the reboot's mark when updates need it (#200), then the ready
+    // mark, so no wait ever sees the ready mark without the reboot's.
+    expect(config.runcmd.at(-1)).toEqual(["sh", "-c", READY_COMMAND]);
     expect(rendered.match(/touch \/var\/lib\/opscrew-ready/g)).toHaveLength(1);
+    expect(rendered.match(/touch \/run\/opscrew-reboot-pending/g)).toHaveLength(1);
+  });
+
+  it.skipIf(sh === undefined)(
+    `writes the reboot's mark only after the checks passed, and before the ready mark (#200)${sh === undefined ? " (requires sh, or Git for Windows)" : ""}`,
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "opscrew-ready-"));
+      try {
+        // The template's last command with its paths under `dir`, `touch` logged in order, and
+        // the Docker check answered by `docker`.
+        const command = String(config.runcmd.at(-1)?.[2]);
+        const run = (docker: boolean, files: readonly string[]) => {
+          rmSync(dir, { recursive: true, force: true });
+          mkdirSync(dir);
+          for (const file of files) {
+            mkdirSync(dirname(join(dir, file)), { recursive: true });
+            writeFileSync(join(dir, file), "");
+          }
+          const log = join(dir, "touched").split("\\").join("/");
+          const root = dir.split("\\").join("/");
+          const script = command
+            .replace("/usr/local/sbin/opscrew-install-docker --check", String(docker))
+            // Quoted, so a temp folder under a user name with a space still works.
+            .replace(/ (\/(?:etc|run|var)\/[^\s;}]+)/g, ` '${root}$1'`)
+            .replace(/touch ('[^']+'|[^\s;]+)/g, `echo $1 >>'${log}'`);
+          spawnSync(sh as string, ["-c", script], { encoding: "utf8" });
+          return existsSync(log)
+            ? readFileSync(log, "utf8")
+                .trim()
+                .split("\n")
+                .map((path) => path.slice(root.length))
+            : [];
+        };
+        const sshd = "/etc/ssh/sshd_config.d/10-opscrew.conf";
+        const reboot = "/run/reboot-required";
+        expect(run(true, [sshd, reboot])).toEqual([
+          "/run/opscrew-reboot-pending",
+          "/var/lib/opscrew-ready",
+        ]);
+        expect(run(true, [sshd])).toEqual(["/var/lib/opscrew-ready"]);
+        // A failed setup is never marked ready, and never reboots.
+        expect(run(false, [sshd, reboot])).toEqual([]);
+        expect(run(true, [reboot])).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("reboots once at the end of the first boot when its updates need a restart (#200)", () => {
+    expect(config.power_state).toEqual({
+      mode: "reboot",
+      delay: "now",
+      message: "OpsCrew: one reboot so the first boot's security updates take effect",
+      timeout: 300,
+      condition: "test -f /run/opscrew-reboot-pending",
+    });
   });
 
   it("prepares what a GitHub Actions runner needs from root on every server: its libraries, deploy's lingering and /srv/runners", () => {
