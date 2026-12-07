@@ -4,7 +4,7 @@
  *
  * - Directory layout under `/srv/opscrew/addons/alloy`:
  *   - `conf.d/00-server.alloy` (shared host exporters + Docker discovery, version-stamped)
- *   - `conf.d/app-<app>.alloy` (per-app self-contained config with `app_<key>_` prefixed labels)
+ *   - `conf.d/app-<app>.alloy` (per-app self-contained config with `app_<key>__<suffix>` labels)
  *   - `Caddyfile` (shared read-only Docker proxy Caddyfile, version-stamped)
  *   - `compose.yaml.tmpl` (hardened Compose template rendered in TS, version-stamped)
  *   - `apps/<app>/needs.env` (plain version/image/memory/networks declaration)
@@ -16,7 +16,8 @@
  *   `alloy validate` in an isolated read-only `--network none` container before touching live files.
  * - Version guard: refuses when `.opscrew-shared-version` on the server is newer than this OpsCrew.
  * - Partial vs final removal: refuses `keepShared: false` if another app's folder appeared in
- *   `$DIR/apps/`; removes `opscrew-alloy` and `$DIR` only when the last app disables it.
+ *   `$DIR/apps/`; removes `opscrew-alloy` and `$DIR` only when the last app leaves, including a
+ *   partial removal (`keepShared: true`) that finds no other app's `needs.env` left.
  */
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
@@ -101,7 +102,7 @@ const SharedAlloyRemoveParamsSchema = z.object({
 });
 
 /** Deterministic plain `needs.env` written into `apps/<app>/needs.env` for server-side Compose assembly. */
-export function renderAlloyNeedsEnv(meta: {
+function renderAlloyNeedsEnv(meta: {
   alloyVersion: string;
   alloyImage: string;
   proxyImage: string;
@@ -190,7 +191,7 @@ scan_apps() {
   sum_alloy=0; max_proxy=0; raw_nets=''
   if [ -d "$DIR/${ALLOY_APPS_DIR}" ] && [ ! -L "$DIR/${ALLOY_APPS_DIR}" ]; then
     for nf in "$DIR/${ALLOY_APPS_DIR}"/*/${ALLOY_NEEDS_FILE}; do
-      if [ ! -f "$nf" ] || [ -L "$nf" ]; then continue; fi
+      if [ ! -f "$nf" ] || [ -L "$nf" ] || [ "$nf" = "\${SKIP_NF:-}" ]; then continue; fi
       v=$(nf_val "$nf" ALLOY_VERSION)
       img=$(nf_val "$nf" ALLOY_IMAGE)
       pimg=$(nf_val "$nf" PROXY_IMAGE)
@@ -242,9 +243,7 @@ assemble_compose() {
   fi
   P_IMG="$best_proxy" P_MEM="\${max_proxy}m" A_IMG="$best_img" A_MEM="\${sum_alloy}m" A_GO="$gomem" NETS="$sorted_nets" awk '
     BEGIN {
-      n = split(ENVIRON["NETS"], nets, /[[:space:]]+/)
-      count = 0
-      for (i = 1; i <= n; i++) if (nets[i] != "") net_list[++count] = nets[i]
+      count = split(ENVIRON["NETS"], nets, " ")
       pending = ""
       has_pending = 0
     }
@@ -262,7 +261,7 @@ assemble_compose() {
           if (count > 0) {
             print pending
             print "      - default"
-            for (i = 1; i <= count; i++) print "      - " net_list[i]
+            for (i = 1; i <= count; i++) print "      - " nets[i]
           }
           has_pending = 0
           next
@@ -272,7 +271,7 @@ assemble_compose() {
             print pending
             print "  default: {}"
             for (i = 1; i <= count; i++) {
-              print "  " net_list[i] ":"
+              print "  " nets[i] ":"
               print "    external: true"
             }
           }
@@ -442,6 +441,7 @@ fi
 ${alloySecretReadLines(cloud, postgres).join("\n")}
 own_dir "$DIR"
 ${LOCK_SH}
+[ -e "$DIR/.opscrew-alloy.lock" ] || fail "Grafana Alloy was removed from this server while this change waited, so OpsCrew changed nothing. Run the command again."
 ${VERSION_GUARD_SH}
 own_dir "$DIR/data"
 own_dir "$DIR/${ALLOY_CONF_DIR}" 0755
@@ -572,18 +572,28 @@ remove_project() {
   ids_c=$(label_ids container "$PROJECT"); [ -z "$ids_c" ] || docker rm -f $ids_c >/dev/null 2>&1 || true
   ids_n=$(label_ids network "$PROJECT"); [ -z "$ids_n" ] || docker network rm $ids_n >/dev/null 2>&1 || true
   ids_v=$(label_ids volume "$PROJECT"); [ -z "$ids_v" ] || docker volume rm $ids_v >/dev/null 2>&1 || true
-}`;
+}
+remove_all() {
+  remove_project
+  rm -rf "$DIR"
+  rm -f "$MASK"
+  if [ -d "$PARENT" ] && [ -z "$(ls -A "$PARENT")" ]; then rmdir "$PARENT"; fi
+  if [ "$RUN_AS" = root ] && [ -d "$ADDONS_ROOT" ] && [ -z "$(ls -A "$ADDONS_ROOT")" ]; then
+    rmdir "$ADDONS_ROOT"
+  fi
+}
+all_gone() { project_gone "$PROJECT" && [ ! -e "$DIR" ] && [ ! -L "$DIR" ]; }`;
 
   const checkBody = `${COMMON_SH}
 ${projectGoneHelper}
 if [ "$KEEP_SHARED" = true ]; then
-  if [ ! -e "$APP_CONF" ] && [ ! -e "$APP_DIR" ] && [ ! -e "$MASK" ] && all_running; then
+  if [ ! -e "$APP_CONF" ] && [ ! -e "$APP_DIR" ] && [ ! -e "$MASK" ] && { all_running || all_gone; }; then
     echo state=in-place
   else
     echo state=change
   fi
 else
-  if project_gone "$PROJECT" && [ ! -e "$DIR" ] && [ ! -L "$DIR" ] && [ ! -e "$MASK" ]; then
+  if all_gone && [ ! -e "$MASK" ]; then
     echo state=in-place
   else
     echo state=change
@@ -593,9 +603,9 @@ fi`;
   const verifyBody = `${COMMON_SH}
 ${projectGoneHelper}
 if [ "$KEEP_SHARED" = true ]; then
-  [ ! -e "$APP_CONF" ] && [ ! -e "$APP_DIR" ] && [ ! -e "$MASK" ] && all_running || fail "This app's Grafana Alloy configuration was not cleanly removed."
+  [ ! -e "$APP_CONF" ] && [ ! -e "$APP_DIR" ] && [ ! -e "$MASK" ] && { all_running || all_gone; } || fail "This app's Grafana Alloy configuration was not cleanly removed."
 else
-  project_gone "$PROJECT" && [ ! -e "$DIR" ] && [ ! -L "$DIR" ] && [ ! -e "$MASK" ] || fail "Grafana Alloy is still on the server."
+  all_gone && [ ! -e "$MASK" ] || fail "Grafana Alloy is still on the server."
 fi`;
 
   const applyBody = `${COMMON_SH}
@@ -620,6 +630,8 @@ if [ "$KEEP_SHARED" = true ]; then
       cp "$existing" "$STAGE/"
     done
   fi
+  # The departing app's needs no longer count, so the rest validate with their own image.
+  SKIP_NF="$APP_DIR/${ALLOY_NEEDS_FILE}"
   scan_apps
   if [ -n "$best_img" ]; then
     validate_conf "$STAGE" "$best_img"
@@ -638,6 +650,9 @@ if [ "$KEEP_SHARED" = true ]; then
       if [ "$i" -ge 30 ]; then fail "Grafana Alloy did not keep all its containers running within a minute."; fi
       sleep 2
     done
+  else
+    # This was the last app after all (another one left after this plan was made).
+    remove_all
   fi
 else
   # Guard against another app joining shared Alloy after this final teardown plan was approved.
@@ -649,13 +664,7 @@ else
       fi
     done
   fi
-  remove_project
-  rm -rf "$DIR"
-  rm -f "$MASK"
-  if [ -d "$PARENT" ] && [ -z "$(ls -A "$PARENT")" ]; then rmdir "$PARENT"; fi
-  if [ "$RUN_AS" = root ] && [ -d "$ADDONS_ROOT" ] && [ -z "$(ls -A "$ADDONS_ROOT")" ]; then
-    rmdir "$ADDONS_ROOT"
-  fi
+  remove_all
 fi`;
 
   return {

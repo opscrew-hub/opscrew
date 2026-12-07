@@ -4498,9 +4498,7 @@ export function planAddon<K extends AddonPlanKind>(
     if (kind === "alloy") {
       const owners = alloyOwners(record?.addons);
       const others = owners.filter((o) => o !== app);
-      const isSharedEnable =
-        enable !== undefined && "shared" in enable && enable.shared !== undefined;
-      if (isSharedEnable) {
+      if ((enable as { shared?: SharedAlloyMeta } | undefined)?.shared !== undefined) {
         if (others.length > 0 && facts.alloy?.shared !== true) {
           const active = others.find((o) => !ownerGone("alloy", o, record?.apps ?? []));
           if (active !== undefined) throw alloyLegacyBlocked(active);

@@ -1303,7 +1303,7 @@ describe.skipIf(!hasGit)("add-ons on a server the user owns", () => {
     const enable = monitoringAlloy(after, "app", true);
     const shared = enable.shared!;
     const appConf = `app-${after.app.name}.alloy`;
-    const needsEnv = needsEnvOf({ ...shared, networks: shared.networks ?? [] });
+    const needsEnv = needsEnvOf(shared);
     s.host.facts = HostFactsSchema.parse({
       ...s.host.facts,
       containers: [

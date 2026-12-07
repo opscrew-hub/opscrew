@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_NEEDS_FILE,
@@ -10,6 +11,7 @@ import {
   ALLOY_SERVER_CONFIG_FILE,
   alloyAppConfigFile,
   renderAlloyCompose,
+  renderSharedAlloyComposeTemplate,
 } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -260,25 +262,135 @@ describe("072: multi-app shared Alloy wiring in @opscrew/agents", () => {
     expect(plan.steps[0]?.params.keepShared).toBe(true);
   });
 
-  it("ships a valid YAML compose.yaml.tmpl whose hardening matches single-app renderAlloyCompose", () => {
+  it("reads each owner's own destinations when monitoring turns off on a shared Alloy", () => {
+    const facts: Pick<HostFacts, "alloy" | "record"> = {
+      record: {
+        schemaVersion: 1,
+        apps: ["blog", "shop"],
+        opscrewVersion: "0.2.15",
+        changes: [],
+        addons: { alloy: ["blog", "shop"] },
+      },
+      alloy: {
+        shared: true,
+        sharedVersion: 1,
+        destinations: ["grafanaCloud", "monitoring"],
+        files: {},
+        apps: {
+          blog: { destinations: ["grafanaCloud"], files: {} },
+          shop: { destinations: ["monitoring"], files: {} },
+        },
+      },
+    };
+    // The union holds "monitoring", but blog's own part sends only to Grafana Cloud.
+    const blogOff = ownPlan("blog", "blog.example.com", false);
+    const shopOff = ownPlan("shop", "shop.example.com", false);
+    expect(shouldRemoveMonitoringAlloy(blogOff, { own: true, facts })).toBe(false);
+    expect(shouldRemoveMonitoringAlloy(shopOff, { own: true, facts })).toBe(true);
+  });
+
+  it("keeps the ssh-host test's Compose template fixture equal to the rendered template", () => {
+    const fixture = readFileSync(
+      new URL(
+        "../../../connectors/ssh-host/src/__fixtures__/alloy-compose.yaml.tmpl",
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    expect(fixture).toBe(renderSharedAlloyComposeTemplate());
+  });
+
+  it("assembles compose.yaml.tmpl as the server does into YAML hardened like single-app renderAlloyCompose", () => {
     const shop = ownPlan("shop", "shop.example.com");
     const shared = monitoringAlloy(shop, APP_SERVER, true);
-    const tmpl = parseYaml(shared.files[ALLOY_COMPOSE_TEMPLATE_FILE] ?? "") as {
-      services: Record<string, Record<string, unknown>>;
-    };
+    const meta = shared.shared as NonNullable<typeof shared.shared>;
+    const networks = [...new Set(meta.networks ?? [])].sort();
+    const assembled = parseYaml(
+      assembleLikeServer(shared.files[ALLOY_COMPOSE_TEMPLATE_FILE] ?? "", {
+        proxyImage: meta.proxyImage,
+        proxyMem: `${meta.proxyMb}m`,
+        alloyImage: meta.image,
+        alloyMem: `${meta.alloyMb}m`,
+        goMem: `${Math.floor((meta.alloyMb * 80) / 100)}MiB`,
+        networks,
+      }),
+    ) as ComposeDoc;
     const single = parseYaml(
       renderAlloyCompose(shop, APP_SERVER, {
         grafanaCloud: GRAFANA_CLOUD,
         monitoring: { address: "front" },
       }),
-    ) as { services: Record<string, Record<string, unknown>> };
+    ) as ComposeDoc;
     for (const svc of ["alloy", "proxy"] as const) {
-      expect(tmpl.services[svc]?.cap_drop).toEqual(single.services[svc]?.cap_drop);
-      expect(tmpl.services[svc]?.security_opt).toEqual(single.services[svc]?.security_opt);
-      expect(tmpl.services[svc]?.logging).toEqual(single.services[svc]?.logging);
-      expect(tmpl.services[svc]?.read_only).toEqual(single.services[svc]?.read_only);
-      expect(tmpl.services[svc]?.tmpfs).toEqual(single.services[svc]?.tmpfs);
-      expect(tmpl.services[svc]?.memswap_limit).toBe(tmpl.services[svc]?.mem_limit);
+      const got = assembled.services[svc];
+      const want = single.services[svc];
+      expect(got?.cap_drop).toEqual(want?.cap_drop);
+      expect(got?.security_opt).toEqual(want?.security_opt);
+      expect(got?.logging).toEqual(want?.logging);
+      expect(got?.read_only).toEqual(want?.read_only);
+      expect(got?.tmpfs).toEqual(want?.tmpfs);
+      expect(got?.mem_limit).toBe(want?.mem_limit);
+      expect(got?.memswap_limit).toBe(got?.mem_limit);
     }
+    expect(assembled.services.alloy?.environment).toEqual(single.services.alloy?.environment);
+    expect(assembled.services.alloy?.networks).toEqual(["default", ...networks]);
+    expect([...((single.services.alloy?.networks as string[]) ?? [])].sort()).toEqual(
+      ["default", ...networks].sort(),
+    );
+    expect(assembled.networks).toEqual(single.networks);
   });
 });
+
+interface ComposeDoc {
+  services: Record<string, Record<string, unknown>>;
+  networks?: Record<string, unknown>;
+}
+
+/**
+ * The server's `assemble_compose` (ssh-host `alloy-shared.ts`) in TypeScript: fills the scalar
+ * `@@...@@` placeholders, quotes included, and expands each `networks:` line followed by a
+ * network placeholder into the sorted list (or drops both lines when there is none).
+ */
+function assembleLikeServer(
+  tmpl: string,
+  v: {
+    proxyImage: string;
+    proxyMem: string;
+    alloyImage: string;
+    alloyMem: string;
+    goMem: string;
+    networks: string[];
+  },
+): string {
+  const scalars = (line: string) =>
+    line
+      .replace(/"?@@PROXY_IMAGE@@"?/g, v.proxyImage)
+      .replace(/"?@@PROXY_MEM@@"?/g, v.proxyMem)
+      .replace(/"?@@ALLOY_IMAGE@@"?/g, v.alloyImage)
+      .replace(/"?@@ALLOY_MEM@@"?/g, v.alloyMem)
+      .replace(/"?@@ALLOY_GOMEMLIMIT@@"?/g, v.goMem);
+  const lines = tmpl.split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] as string;
+    const next = lines[i + 1] ?? "";
+    if (line === "    networks:" && next.includes("@@ALLOY_SERVICE_NETWORKS@@")) {
+      if (v.networks.length > 0) {
+        out.push(line, "      - default", ...v.networks.map((n) => `      - ${n}`));
+      }
+      i++;
+    } else if (line === "networks:" && next.includes("@@ALLOY_TOP_NETWORKS@@")) {
+      if (v.networks.length > 0) {
+        out.push(
+          line,
+          "  default: {}",
+          ...v.networks.flatMap((n) => [`  ${n}:`, "    external: true"]),
+        );
+      }
+      i++;
+    } else {
+      out.push(scalars(line));
+    }
+  }
+  return out.join("\n");
+}

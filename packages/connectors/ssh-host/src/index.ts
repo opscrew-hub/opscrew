@@ -59,7 +59,6 @@
 export { alloyLegacyBlocked, keyFingerprint } from "./addons";
 export {
   needsEnvOf,
-  renderAlloyNeedsEnv,
   type SharedAlloyMeta,
   SharedAlloyMetaSchema,
 } from "./alloy-shared";

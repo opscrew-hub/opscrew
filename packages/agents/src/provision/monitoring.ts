@@ -483,15 +483,6 @@ function grafanaCloudOn(plan: DeployPlan, server: string) {
 /** The add-ons' folder kind on a server: the user's own runs them as root. */
 const runAs = (server: Reached) => (server.own ? "root" : "login") as "root" | "login";
 
-/**
- * What monitoring no longer needs, in reverse of its setup: with monitoring off, Alloy back to
- * Grafana Cloud alone (else removed) where it sends to the stack; the stack and its data on a
- * server of this plan it no longer runs on; another environment's monitoring server this one no
- * longer sends to (or sends to on another interface); with monitoring off, the Postgres login (when
- * this computer kept its password or the marker set before its grant), and then this computer's
- * monitoring values, the login's password or marker kept while a server the deploy has not started
- * the app on still has the login.
- */
 /** True when `plan` (with monitoring turned off) owns a monitoring Alloy config on `server`. */
 export function shouldRemoveMonitoringAlloy(
   plan: DeployPlan,
@@ -503,6 +494,15 @@ export function shouldRemoveMonitoringAlloy(
   return ours && dests?.includes("monitoring") === true;
 }
 
+/**
+ * What monitoring no longer needs, in reverse of its setup: with monitoring off, Alloy back to
+ * Grafana Cloud alone (else removed) where it sends to the stack; the stack and its data on a
+ * server of this plan it no longer runs on; another environment's monitoring server this one no
+ * longer sends to (or sends to on another interface); with monitoring off, the Postgres login (when
+ * this computer kept its password or the marker set before its grant), and then this computer's
+ * monitoring values, the login's password or marker kept while a server the deploy has not started
+ * the app on still has the login.
+ */
 async function removals(run: Run): Promise<Change[]> {
   const { deps, plan, servers, kept, input } = run;
   const monitoring = monitoringOf(plan);

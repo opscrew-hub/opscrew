@@ -78,7 +78,7 @@ export function renderSharedAlloyServerConfig(): string {
 
 /**
  * Self-contained per-app Alloy config (`conf.d/app-<app>.alloy`) for a shared own server.
- * Thin caller over `alloy.ts`'s shared pipeline helpers with `app_<key>_` component labels and
+ * Thin caller over `alloy.ts`'s shared pipeline helpers with `app_<key>__<suffix>` component labels and
  * `/etc/alloy/apps/<app>/` credential paths.
  */
 export function renderAppAlloyConfig(

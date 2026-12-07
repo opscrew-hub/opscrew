@@ -297,31 +297,11 @@ function alloyCompose(plan: DeployPlan, setup: AlloySetup): string {
 }
 
 /**
- * Alloy's `config.alloy` on `server` (`app` or an extra server's name):
- * - **Logs:** the app's Compose project's containers on the server, through the proxy, labelled
- *   `app`, `env` and `service` (and `server` with monitoring). Before anything leaves the server
- *   they pass the app's known values (the masking file each deploy writes, read every 10
- *   seconds), OpsCrew's token patterns (in RE2), then `loki.secretfilter` (Gitleaks' rules).
- * - **Grafana Cloud alone:** the server's CPU, load, memory and root filesystem, kept to an
- *   allow-list, and the lines sampled when `logSampling` is below 100; sent with basic auth, the
- *   token from its file.
- * - **With monitoring** (research R7, "The collector"), every scrape every 15 seconds:
- *   - the server's figures as for Grafana Cloud; each container's from cAdvisor on the cgroups,
- *     named through the proxy for the app's and OpsCrew's projects; the server's network traffic;
- *     Caddy's on the edge's server; Postgres's on its server, as `opscrew_monitor`;
- *   - every masked line and figure to the stack's front at `destinations.monitoring.address`, with
- *     no login (the network's filter and the front stand guard), labelled `app`, `env`, `server`;
- *   - with Grafana Cloud too, its lines sampled on its branch only, and only the server's figures;
- *   - on a server where no app service runs (the monitoring server), figures only: no log source,
- *     masking or Loki writer.
- * @throws Error with no destination, or Grafana Cloud's settings without endpoints.
- */
-/**
  * Naming and credential-path hooks shared between single-app `config.alloy` and multi-app
  * `conf.d/app-<app>.alloy` (feature 072). Single-app mode uses identity labels and `/etc/alloy/*`.
  */
 export interface AlloyPipelineTarget {
-  /** Component label formatter (`(s) => s` in single-app mode, `(s) => `${key}_${s}`` in shared mode). */
+  /** Component label formatter (identity in single-app mode, `app_<key>__<suffix>` in shared mode). */
   id: (suffix: string) => string;
   /** Path to a credential file inside the container (`/etc/alloy/<file>` or `/etc/alloy/apps/<app>/<file>`). */
   cred: (file: string) => string;
@@ -427,6 +407,26 @@ export function renderAlloyPipeline(
   ].join("\n");
 }
 
+/**
+ * Alloy's `config.alloy` on `server` (`app` or an extra server's name):
+ * - **Logs:** the app's Compose project's containers on the server, through the proxy, labelled
+ *   `app`, `env` and `service` (and `server` with monitoring). Before anything leaves the server
+ *   they pass the app's known values (the masking file each deploy writes, read every 10
+ *   seconds), OpsCrew's token patterns (in RE2), then `loki.secretfilter` (Gitleaks' rules).
+ * - **Grafana Cloud alone:** the server's CPU, load, memory and root filesystem, kept to an
+ *   allow-list, and the lines sampled when `logSampling` is below 100; sent with basic auth, the
+ *   token from its file.
+ * - **With monitoring** (research R7, "The collector"), every scrape every 15 seconds:
+ *   - the server's figures as for Grafana Cloud; each container's from cAdvisor on the cgroups,
+ *     named through the proxy for the app's and OpsCrew's projects; the server's network traffic;
+ *     Caddy's on the edge's server; Postgres's on its server, as `opscrew_monitor`;
+ *   - every masked line and figure to the stack's front at `destinations.monitoring.address`, with
+ *     no login (the network's filter and the front stand guard), labelled `app`, `env`, `server`;
+ *   - with Grafana Cloud too, its lines sampled on its branch only, and only the server's figures;
+ *   - on a server where no app service runs (the monitoring server), figures only: no log source,
+ *     masking or Loki writer.
+ * @throws Error with no destination, or Grafana Cloud's settings without endpoints.
+ */
 export function renderAlloyConfig(
   plan: DeployPlan,
   server: string,

@@ -64,10 +64,7 @@ export function alloyDifferences(
       }
       const appConfName = alloyAppConfigFile(plan.app.name);
       const plannedConf = planned.files[appConfName];
-      const plannedNeeds =
-        planned.shared === undefined
-          ? undefined
-          : needsEnvOf({ ...planned.shared, networks: planned.shared.networks ?? [] });
+      const plannedNeeds = planned.shared === undefined ? undefined : needsEnvOf(planned.shared);
       if (
         (plannedConf !== undefined && appFact.files[appConfName] !== sha256Hex(plannedConf)) ||
         (plannedNeeds !== undefined && appFact.files[ALLOY_NEEDS_FILE] !== sha256Hex(plannedNeeds))
