@@ -594,6 +594,14 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   order: number;
   /** The server image OpsCrew uses by default (the definition's `offering.defaultImage`). */
   defaultImage: string;
+  /**
+   * How a server it creates is set up (ADR 0029, D15). `first-boot` (the default when absent):
+   * by OpsCrew's shared first boot, handed to the server as user data or a startup script, so a
+   * plan names the provider as a cloud target. `host-plan`: as a server the user owns, by the
+   * own-server host plans over SSH once it has booted, for a provider that can't hand a server
+   * user data; a plan names it only in an own target's `created`, never as a cloud target.
+   */
+  serverSetup?: "first-boot" | "host-plan";
   credentials: {
     /** Upper-case prefixes of its variables (the definition's `credentials.envPrefixes`). */
     envPrefixes: readonly string[];

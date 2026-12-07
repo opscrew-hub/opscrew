@@ -4,9 +4,15 @@ import { CLOUD_PROVIDER_DECLARATIONS, CLOUD_PROVIDER_IDS } from "@opscrew/contra
 import { listText, OpsCrewError } from "@opscrew/core";
 import { fakeToken } from "@opscrew/core/testing";
 import { type CloudProvider, CloudProviderSchema, DEFAULT_IMAGES } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CLOUD_PROVIDER_DEFINITIONS } from "./generated/definitions";
-import { CLOUD_CREDENTIALS, CLOUD_PROVIDERS, cloudProvider } from "./index";
+import {
+  CLOUD_CREDENTIALS,
+  CLOUD_PROVIDERS,
+  CLOUD_TARGET_PROVIDERS,
+  cloudProvider,
+  setsUpByHostPlan,
+} from "./index";
 import { validateCloudProvider } from "./validate";
 
 /** The guide's folder, where each provider has its page. */
@@ -63,6 +69,50 @@ describe("the registry", () => {
       message: 'OpsCrew does not create servers on "no-such-cloud".',
       hint: `Choose one of its cloud providers: ${listText(CLOUD_PROVIDER_IDS)}.`,
     });
+  });
+});
+
+describe("providers whose servers are set up by host plans (ADR 0029 D15)", () => {
+  it("are told by their declaration, and no other id is one", () => {
+    for (const { id, serverSetup } of CLOUD_PROVIDER_DECLARATIONS) {
+      expect(setsUpByHostPlan(id), id).toBe(serverSetup === "host-plan");
+    }
+    for (const id of ["own", "portainer", "nosuchcloud", ""]) {
+      expect(setsUpByHostPlan(id), id).toBe(false);
+    }
+  });
+
+  it("are left out of the cloud targets, which keep the registry's order", () => {
+    expect(CLOUD_TARGET_PROVIDERS).toEqual(
+      CLOUD_PROVIDERS.filter((provider) => !setsUpByHostPlan(provider.id)),
+    );
+    for (const provider of CLOUD_TARGET_PROVIDERS) {
+      expect(CLOUD_PROVIDERS).toContain(provider);
+    }
+  });
+
+  it("leave a provider declared host-plan out of the cloud targets, but in the registry", async () => {
+    vi.resetModules();
+    vi.doMock("@opscrew/contracts", async (importOriginal) => {
+      const contracts = await importOriginal<typeof import("@opscrew/contracts")>();
+      return {
+        ...contracts,
+        CLOUD_PROVIDER_DECLARATIONS: contracts.CLOUD_PROVIDER_DECLARATIONS.map((declared) =>
+          declared.id === "hetzner" ? { ...declared, serverSetup: "host-plan" } : declared,
+        ),
+      };
+    });
+    try {
+      const registry = await import("./index");
+      expect(registry.setsUpByHostPlan("hetzner")).toBe(true);
+      expect(registry.CLOUD_PROVIDERS.map(({ id }) => id)).toEqual(CLOUD_PROVIDER_IDS);
+      expect(registry.CLOUD_TARGET_PROVIDERS.map(({ id }) => id)).toEqual(
+        CLOUD_TARGET_PROVIDERS.map(({ id }) => id).filter((id) => id !== "hetzner"),
+      );
+    } finally {
+      vi.doUnmock("@opscrew/contracts");
+      vi.resetModules();
+    }
   });
 });
 
