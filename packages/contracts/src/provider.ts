@@ -270,7 +270,9 @@ export interface ProviderTerraform {
    * How the provider's servers take the shared first-boot setup (ADR 0029, D12): `cloud-init` (the
    * default, and every provider before Kamatera) as `cloud-init.yaml.tftpl` user data, or `script`
    * as a shell script the module passes where the provider takes a startup script (Kamatera, which
-   * has no user data). Both kinds render the same steps, from the same context.
+   * has no user data). Both kinds render the same steps, from the same context. A provider whose
+   * declaration says `serverSetup: "host-plan"` has no first boot: this stays absent (the registry
+   * refuses it), and no shared first-boot file is written beside its module (ADR 0029, D15).
    */
   firstBoot?: "cloud-init" | "script";
   /**
@@ -594,6 +596,14 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   order: number;
   /** The server image OpsCrew uses by default (the definition's `offering.defaultImage`). */
   defaultImage: string;
+  /**
+   * How a server it creates is set up (ADR 0029, D15). `first-boot` (the default when absent):
+   * by OpsCrew's shared first boot, handed to the server as user data or a startup script, so a
+   * plan names the provider as a cloud target. `host-plan`: as a server the user owns, by the
+   * own-server host plans over SSH once it has booted, for a provider that can't hand a server
+   * user data; a plan names it only in an own target's `created`, never as a cloud target.
+   */
+  serverSetup?: "first-boot" | "host-plan";
   credentials: {
     /** Upper-case prefixes of its variables (the definition's `credentials.envPrefixes`). */
     envPrefixes: readonly string[];
