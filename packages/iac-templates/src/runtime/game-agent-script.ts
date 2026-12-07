@@ -271,18 +271,29 @@ function resolveControlRoot() {
   return fs.realpathSync(CONTROL_ROOT);
 }
 
+// Writes text to target whole: a new temp file beside it (mode kept), synced, renamed into
+// place. On any failure the temp file is removed before the error goes on.
+function writeAtomic(target, text, mode) {
+  const tmp = \`\${target}.tmp-\${randomBytes(6).toString("hex")}\`;
+  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, mode);
+  try {
+    try {
+      fs.writeSync(fd, text, undefined, "utf8");
+      fs.fchmodSync(fd, mode);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
 // Asks the game for its own update: one line, the request id, renamed into place whole.
 function writeUpdateRequest(controlRoot, requestId) {
-  const target = path.join(controlRoot, UPDATE_REQUEST_FILE);
-  const tmp = \`\${target}.tmp-\${randomBytes(6).toString("hex")}\`;
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o644);
-  try {
-    fs.writeSync(fd, \`\${requestId}\\n\`, undefined, "utf8");
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  fs.renameSync(tmp, target);
+  writeAtomic(path.join(controlRoot, UPDATE_REQUEST_FILE), \`\${requestId}\\n\`, 0o644);
 }
 
 function freeDiskMb(targetDir) {
@@ -352,16 +363,7 @@ function applyConfigEdit(bounds, relPath, updates) {
   for (const [key, val] of remaining.entries()) {
     next.push(\`\${key}=\${String(val).replace(/[\\r\\n\\0]/g, "")}\`);
   }
-  const tmp = \`\${target}.tmp-\${randomBytes(6).toString("hex")}\`;
-  const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, fileMode);
-  try {
-    fs.writeSync(fd, \`\${next.join("\\n")}\\n\`, undefined, "utf8");
-    fs.fchmodSync(fd, fileMode);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  fs.renameSync(tmp, target);
+  writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode);
 }
 
 function runWorldBackup(bounds) {

@@ -91,4 +91,10 @@ describe("a part in words", () => {
       "game-backups (the game-server agent's world backups)",
     );
   });
+
+  it("names the game's shared data folder", () => {
+    expect(partWords({ name: "game-data", kind: "game-data" })).toBe(
+      "game-data (the game's data folder)",
+    );
+  });
 });

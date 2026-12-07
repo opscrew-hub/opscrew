@@ -11,6 +11,7 @@ import {
   DRILL_RECIPE_DIGEST,
   DRILL_RECIPE_DIR,
   DRILL_RECIPE_SCHEDULE,
+  drillCommand,
   drillRecipe,
   drillScheduleHours,
 } from "./script";
@@ -98,5 +99,52 @@ describe("drillRecipe", () => {
   it("names the schedule's period in hours", () => {
     expect(drillScheduleHours("weekly")).toBe(168);
     expect(drillScheduleHours("daily")).toBe(24);
+  });
+});
+
+describe("a game server's drill copy (#259)", () => {
+  const game = DeployPlanSchema.parse({
+    ...BASE,
+    deploy: { ...BASE.deploy, strategy: "recreate" },
+    gameServer: {
+      agent: {
+        enabled: true,
+        dataDir: "mc-data",
+        worldDir: "world",
+        allowedActions: ["status", "game-update"],
+        updateLimits: { requireBackupFirst: true },
+        backupLimits: { dir: "worlds" },
+      },
+    },
+  });
+
+  it("creates the game's folders as the deploy user before Compose creates the copy", () => {
+    const lines = drillCommand(game);
+    const mkdir = lines.findIndex((line) =>
+      line.includes(
+        'mkdir -p "$_drill_dir"/game-data/mc-data "$_drill_dir"/game-data/mc-data/world "$_drill_dir"/game-backups/worlds "$_drill_dir"/game-control/mc-data',
+      ),
+    );
+    const create = lines.findIndex((line) => line.includes(" create >> "));
+    expect(mkdir).toBeGreaterThan(-1);
+    expect(create).toBeGreaterThan(mkdir);
+    expect(lines[mkdir]).toContain("umask 022");
+    expect(lines[mkdir]).toContain("|| drill_finish failed files");
+  });
+
+  it("removes what the game wrote as another user with busybox as root before rm -rf .drill", () => {
+    const lines = drillCommand(game);
+    const root = lines.findIndex(
+      (line) => line.includes('-v "$PWD"/.drill:/d') && line.includes("/d -mindepth 1 -delete"),
+    );
+    const rm = lines.indexOf("    rm -rf .drill");
+    expect(root).toBeGreaterThan(-1);
+    expect(rm).toBeGreaterThan(root);
+    expect(lines[root]).toContain("--user 0:0");
+    expect(lines[root]).toContain("--network none");
+    // Without the game agent, the drill script is as it was.
+    const plain = drillCommand(BASE).join("\n");
+    expect(plain).not.toContain("game-data");
+    expect(plain).not.toContain('"$PWD"/.drill:/d');
   });
 });

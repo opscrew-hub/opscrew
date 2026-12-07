@@ -61,6 +61,7 @@ import {
 import { agentFiles, agentServices, checkServerAgent } from "./agent";
 import { renderCompanions } from "./companions";
 import {
+  appCapAdd,
   appVolumes,
   crontab,
   extraServer,
@@ -292,6 +293,7 @@ export function renderCompose(
     stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
+    ...appCapAdd(plan),
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
   };
   const lbBind = loadBalancerPrivateBind(plan, APP_SERVER, o.loadBalancerStage);
@@ -452,6 +454,7 @@ export function renderServerCompose(
       stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),
+      ...appCapAdd(plan),
       ...(Object.keys(rendered.dependsOn).length > 0
         ? { depends_on: { ...rendered.dependsOn } }
         : {}),

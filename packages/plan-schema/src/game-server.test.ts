@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
 import {
   DECLARED_BY_DESIGN,
+  DEFAULT_GAME_APP_DATA_PATH,
   DEFAULT_GAME_BACKUP_MAX_COUNT,
   DEFAULT_GAME_DATA_DIR,
   DEFAULT_GAME_MIN_FREE_DISK_MB,
@@ -783,5 +784,116 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     });
     expect(parsed.success).toBe(false);
     expect(parsed.error?.issues[0]?.message).toBe(DECLARED_BY_DESIGN);
+  });
+});
+
+describe("gameServer.agent.appDataPath: where the game's container sees the shared data folder", () => {
+  const ownBuild = {
+    builder: "own-dockerfile" as const,
+    chosen: "auto" as const,
+    reason: "Dockerfile found",
+    runtime: { language: "other" as const },
+    probe: "none" as const,
+    workdir: "/app",
+  };
+
+  it("defaults to /game-data and accepts another absolute container folder", () => {
+    expect(GameServerAgentSchema.parse(VALID_FULL_AGENT).appDataPath).toBe(
+      DEFAULT_GAME_APP_DATA_PATH,
+    );
+    expect(DEFAULT_GAME_APP_DATA_PATH).toBe("/game-data");
+    expect(
+      GameServerAgentSchema.parse({ ...VALID_FULL_AGENT, appDataPath: "/data" }).appDataPath,
+    ).toBe("/data");
+  });
+
+  it("refuses a relative, traversing, root, system or control-folder path", () => {
+    for (const appDataPath of [
+      "data",
+      "/",
+      "/etc",
+      "/proc/game",
+      "/data/../etc",
+      "/data:ro",
+      "/game data",
+      "/opscrew-control",
+      "/opscrew-control/world",
+    ]) {
+      const parsed = GameServerAgentSchema.safeParse({ ...VALID_FULL_AGENT, appDataPath });
+      expect(parsed.success, appDataPath).toBe(false);
+      expect(parsed.error?.issues[0]?.path, appDataPath).toEqual(["appDataPath"]);
+    }
+  });
+
+  it("refuses a storage folder of the app at the same path, inside it or around it", async () => {
+    const base = await basePlan();
+    const plan = (storage: Record<string, unknown>, appDataPath = "/data") => ({
+      ...base,
+      app: { ...base.app, build: ownBuild },
+      deploy: recreateDeploy(base),
+      storage,
+      gameServer: { agent: { ...VALID_FULL_AGENT, appDataPath } },
+    });
+    const at = (parsed: ReturnType<typeof DeployPlanSchema.safeParse>) =>
+      (parsed.error?.issues ?? [])
+        .filter((issue) => issue.path.join(".") === "gameServer.agent.appDataPath")
+        .map((issue) => issue.message);
+
+    for (const [storage, field] of [
+      [{ volumes: [{ name: "world", dir: "/data" }] }, "storage.volumes[0].dir"],
+      [{ volumes: [{ name: "saves", dir: "/data/saves" }] }, "storage.volumes[0].dir"],
+      [{ files: { dir: "/srv" }, volumes: [{ name: "x", dir: "/x" }] }, undefined],
+      [{ sqlite: { dir: "/data/db" } }, "storage.sqlite.dir"],
+      [{ files: { dir: "/data" } }, "storage.files.dir"],
+    ] as const) {
+      const messages = at(DeployPlanSchema.safeParse(plan(storage)));
+      if (field === undefined) {
+        expect(messages, JSON.stringify(storage)).toEqual([]);
+        continue;
+      }
+      expect(messages, field).toHaveLength(1);
+      expect(messages[0], field).toContain(field);
+      expect(messages[0], field).toContain("shared game-data folder");
+    }
+    // A folder around it, and a relative one resolved against the image's working folder.
+    expect(
+      at(DeployPlanSchema.safeParse(plan({ files: { dir: "/srv" } }, "/srv/game"))),
+    ).toHaveLength(1);
+    expect(
+      at(DeployPlanSchema.safeParse(plan({ files: { dir: "saves" } }, "/app/saves"))),
+    ).toHaveLength(1);
+    // The default path is checked too.
+    expect(
+      at(
+        DeployPlanSchema.safeParse(
+          plan({ volumes: [{ name: "gd", dir: "/game-data" }] }, "/game-data"),
+        ),
+      ),
+    ).toHaveLength(1);
+    // A disabled agent mounts nothing, so nothing is refused.
+    const disabled = DeployPlanSchema.safeParse({
+      ...plan({ volumes: [{ name: "world", dir: "/data" }] }),
+      gameServer: { agent: { ...VALID_FULL_AGENT, enabled: false, appDataPath: "/data" } },
+    });
+    expect(disabled.error?.issues ?? []).toEqual([]);
+  });
+
+  it("leaves a companion's own mount at the same path alone: it is another container", async () => {
+    const base = await basePlan();
+    const parsed = DeployPlanSchema.safeParse({
+      ...base,
+      deploy: recreateDeploy(base),
+      storage: { volumes: [{ name: "cache", dir: "cache" }] },
+      companions: [
+        {
+          name: "valkey",
+          image: { repository: "valkey/valkey", tag: "8", digest: `sha256:${"a".repeat(64)}` },
+          memoryMb: 128,
+          volumes: [{ volume: "cache", target: "/data" }],
+        },
+      ],
+      gameServer: { agent: { ...VALID_FULL_AGENT, appDataPath: "/data" } },
+    });
+    expect(parsed.error?.issues ?? []).toEqual([]);
   });
 });

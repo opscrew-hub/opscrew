@@ -44,9 +44,9 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
   - `world-backup` (requires `worldDir` and `backupLimits`)
   - `game-update` (requires `worldDir`, `updateLimits` with `requireBackupFirst: true`, and
     `backupLimits`)
-- **`dataDir`** (default `data`): a relative folder mounted under the fixed prefix
-  `./game-data/<dataDir>:/game-data` on both the game service (`app`) and `opscrew-game-agent`
-  (mounted `:ro` in `opscrew-game-agent` when `config-edit` is not allowed). Reserved runtime
+- **`dataDir`** (default `data`): a relative folder under the fixed prefix `./game-data/`,
+  mounted at `appDataPath` in the game service (`app`) and at `/game-data` in
+  `opscrew-game-agent` (`:ro` there when `config-edit` is not allowed). Reserved runtime
   folder names (`game-agent`, `agent`, `edge`, `services`, `tls`, `opscrew`, `game-backups`,
   `game-control`, `backups`, `crontab`, `compose.yaml`) are blocked. All file reads and edits stay
   confined inside `/game-data` using `O_NOFOLLOW`, `realpath` containment checks, preserved
@@ -76,6 +76,46 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
   [The game's own update](#the-games-own-update-for-game-image-authors)), starts the container so
   its entrypoint runs the update, and records `backupId`, `updateRequestId`, `buildBefore`, and
   `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log.
+
+## Images that keep their data elsewhere or start as root
+
+Two optional fields let an image such as a [LinuxGSM](https://linuxgsm.com/) game image run
+unchanged:
+
+- **`gameServer.agent.appDataPath`** (default `/game-data`): the absolute folder inside the game's
+  container at which `./game-data/<dataDir>` is mounted. The agent still sees the same folder at
+  `/game-data`, so `worldDir`, `writableConfigs` and `buildMarkerPath` stay relative to it. It
+  must be an absolute path without `..`, not `/` or a system path (`/etc`, `/proc`, `/sys`,
+  `/dev`, `/var/run`), and apart from `/opscrew-control`. A plan is refused when one of the app's
+  storage folders (`storage.sqlite`, `storage.files` or `storage.volumes`) is that same folder,
+  inside it or around it: the shared game-data folder already keeps the game's data there.
+- **`app.capAdd`**: Linux capabilities added back to the app's container. The app still drops
+  every capability first (`cap_drop: [ALL]`) and keeps `no-new-privileges`; only the companions'
+  allowlist is accepted (`CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `NET_BIND_SERVICE`,
+  `FOWNER`, `FSETID`, `KILL`), and SecOps blocks any other. It works wherever the app runs as a
+  Compose service (a server, Portainer, this computer) and is refused on serverless targets,
+  hosting accounts and managed clouds.
+
+A LinuxGSM image starts as root, hands `/data` to its own user with `chown` and drops to that
+user with `gosu`:
+
+```yaml
+app:
+  capAdd: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]
+gameServer:
+  agent:
+    enabled: true
+    appDataPath: /data
+    worldDir: serverfiles/world
+    allowedActions: [start, stop, restart, status, console-stream, world-backup]
+    backupLimits:
+      dir: worlds
+```
+
+[Snapshots](snapshots.md) hold the shared data folder, the game's world, as `game-data.tar`
+whenever the agent runs. A container copies it and puts it back as root, so the files the game
+wrote as its own user keep their owners. A restore drill puts it into the drill's own folder,
+never over the live one, and removes the copy as root when it ends.
 
 ## The game's own update (for game image authors)
 

@@ -7,6 +7,7 @@
 import {
   APP_SERVER,
   type DeployPlan,
+  gameServerAgentOf,
   poolerName,
   postgresPooler,
   servicesOn,
@@ -19,6 +20,7 @@ import { PREVIEW_SECRET_PLACEHOLDER, previewGenerate, previewSecretFill } from "
 import { wrongTarget } from "../providers";
 import { shellQuote } from "../runtime/services";
 import type { RenderedFile } from "../types";
+import { gameAgentFolders } from "../workflow/game-agent";
 import { planFilePath, said } from "../workflow/shared";
 import {
   databaseCount,
@@ -237,6 +239,24 @@ export function drillCommand(plan: DeployPlan): string[] {
     return service.memoryMb + (postgresPooler(service) ? POOLER_MEMORY_MB : 0);
   };
   const folder = appFolder(plan);
+  // A game server's copy bind-mounts its folders beside its Compose file: made here as the deploy
+  // user (as the deploy makes the live ones) before Compose would make them as root, and what the
+  // game wrote into them as another user removed by root before `rm -rf` (#259).
+  const game = gameServerAgentOf(plan);
+  const gameFolders =
+    game === undefined
+      ? []
+      : [
+          `  (umask 022 && mkdir -p ${gameAgentFolders(game)
+            .map((dir) => `${DIR}/${dir}`)
+            .join(" ")}) || drill_finish failed files`,
+        ];
+  const gameRemoval =
+    game === undefined
+      ? []
+      : [
+          `    if [ -d ${DRILL_DIR} ]; then docker run --rm --network none --user 0:0 --entrypoint find -v "$PWD"/${DRILL_DIR}:/d ${IMAGES.busybox.ref} /d -mindepth 1 -delete > /dev/null 2>&1 || return 1; fi`,
+        ];
   const fill = `${DRILL_DIR}/.fill.sed`;
   const secrets = `${DRILL_DIR}/.secrets.env`;
   const timedOut = `${DRILL_DIR}/.timed-out`;
@@ -335,6 +355,7 @@ export function drillCommand(plan: DeployPlan): string[] {
       : [
           `    if [ -e ${data} ]; then docker run --rm --network none --user 0:0 --entrypoint rm -v /srv/data:/d ${IMAGES.busybox.ref} -rf /d/${name} > /dev/null 2>&1 || return 1; fi`,
         ]),
+    ...gameRemoval,
     `    rm -rf ${DRILL_DIR}`,
     "  }",
     "  drill_left() {",
@@ -524,6 +545,7 @@ export function drillCommand(plan: DeployPlan): string[] {
     "      *) drill_finish failed gone ;;",
     "    esac",
     "  fi",
+    ...gameFolders,
     `  ${compose} create >> ${log} 2>&1 || drill_finish failed start`,
     "  drill_cut_off || drill_finish failed network",
     '  _drill_up=""',

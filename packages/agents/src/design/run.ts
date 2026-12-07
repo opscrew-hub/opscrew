@@ -43,6 +43,7 @@ import {
   infraDirFor,
   isCloudProvider,
   isHostingTarget,
+  isManagedCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
   type MonitoringSettings,
@@ -2435,7 +2436,7 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
  * field design does not derive from the requirements or the facts: `deployment`, `approvals`,
  * `security`, `infra`, `environment`, `cicd.branch`, `cicd.workflowPath`, the git platform
  * ({@link gitPlatformOf}), `app.name`,
- * `app.maxBodyMb`, `dns.www` (for the same domain), what the user sets on the target
+ * `app.maxBodyMb`, `app.capAdd` (where the app still runs as a container), `dns.www` (for the same domain), what the user sets on the target
  * ({@link keptTarget}), and the status of code changes that are still the same change (id, kind
  * and path); and the user's edits of the fields design sets from analysis ({@link keptEdits}). On
  * a server OpsCrew creates, with the domain on Cloudflare in both plans, `dns.proxied` is the
@@ -2513,6 +2514,10 @@ function keepPlanSettings(
       ...fresh.app,
       name: previous.app.name,
       maxBodyMb: previous.app.maxBodyMb,
+      // The capabilities the user added back, where the app still runs as a container.
+      ...(previous.app.capAdd === undefined || serverless || isManagedCloudTarget(fresh.target)
+        ? {}
+        : { capAdd: previous.app.capAdd }),
       ...(userDockerfile ? { dockerfile: previous.app.dockerfile } : {}),
       ...(sharedPaths.length > 0 ? { sharedPaths } : {}),
       env: [

@@ -23,27 +23,61 @@ function policy(
   return { policyId, title, severity, passed, message, resource };
 }
 
+/** The app's own `capAdd` entries outside the allowlist, as violations (#259). */
+function appCapViolations(capAdd: unknown): string[] {
+  if (!Array.isArray(capAdd)) return [];
+  return capAdd
+    .filter((cap) => typeof cap !== "string" || !ALLOWED_CAPS.has(cap))
+    .map((cap) => `app: disallowed capability "${String(cap)}"`);
+}
+
+/**
+ * The capability policy (`companions-hardened-no-privileged`) over the enabled companions'
+ * `violations`, and with `app.capAdd` the app's too, named in its title and resource.
+ */
+function privilegePolicy(violations: string[], companions: number, appCaps: boolean): PolicyResult {
+  const subject = !appCaps ? "Companions" : companions > 0 ? "The app and companions" : "The app";
+  const passing = !appCaps
+    ? "All enabled companions drop all capabilities, stay on the isolated app network, and request only allowlisted capabilities."
+    : `${subject} drop all capabilities and add back only allowlisted ones.`;
+  return policy(
+    "companions-hardened-no-privileged",
+    `${subject} ${subject === "The app" ? "runs" : "run"} hardened without privileged mode, host namespaces, or unsafe capabilities`,
+    "critical",
+    violations.length === 0,
+    violations.length === 0
+      ? passing
+      : `Blocked unsafe ${appCaps ? "container" : "companion container"} privilege(s): ${violations.join("; ")}.`,
+    companions > 0 ? "companions" : "app",
+  );
+}
+
 /**
  * Deterministic SecOps policy checks for multi-container companion services (`plan.companions`,
- * Feature 070, FR-7003, FR-7004, FR-7007).
+ * Feature 070, FR-7003, FR-7004, FR-7007), and the app's own `capAdd` against the same
+ * capability allowlist (#259).
  *
  * Evaluates raw fields defensively so these rules still block unsafe companion definitions even
  * when a caller bypasses `@opscrew/plan-schema` validation. Returns `[]` when `companions` is
- * absent or has no enabled companions.
+ * absent or has no enabled companions and `app.capAdd` is absent; with `app.capAdd` alone, only
+ * the capability policy.
  */
 export function evaluateCompanionPolicies(
   deployPlan: Pick<DeployPlan, "app" | "target" | "deploy" | "companions">,
 ): PolicyResult[] {
+  const appCapAdd = (deployPlan.app as { capAdd?: unknown } | undefined)?.capAdd;
+  const appCaps = appCapAdd !== undefined;
   const rawCompanions = deployPlan.companions as unknown;
-  if (!Array.isArray(rawCompanions) || rawCompanions.length === 0) return [];
   const enabled: Record<string, unknown>[] = [];
-  for (const item of rawCompanions) {
+  for (const item of Array.isArray(rawCompanions) ? rawCompanions : []) {
     if (item !== null && typeof item === "object") {
       const record = item as Record<string, unknown>;
       if (record.enabled !== false) enabled.push(record);
     }
   }
-  if (enabled.length === 0) return [];
+  if (enabled.length === 0) {
+    return appCaps ? [privilegePolicy(appCapViolations(appCapAdd), 0, true)] : [];
+  }
 
   const results: PolicyResult[] = [];
 
@@ -91,17 +125,8 @@ export function evaluateCompanionPolicies(
       }
     }
   }
-  results.push(
-    policy(
-      "companions-hardened-no-privileged",
-      "Companions run hardened without privileged mode, host namespaces, or unsafe capabilities",
-      "critical",
-      privilegeViolations.length === 0,
-      privilegeViolations.length === 0
-        ? "All enabled companions drop all capabilities, stay on the isolated app network, and request only allowlisted capabilities."
-        : `Blocked unsafe companion container privilege(s): ${privilegeViolations.join("; ")}.`,
-    ),
-  );
+  privilegeViolations.push(...appCapViolations(appCapAdd));
+  results.push(privilegePolicy(privilegeViolations, enabled.length, appCaps));
 
   // 3. No raw Docker socket or sensitive host/system mount paths in volumes or tmpfs.
   const mountViolations: string[] = [];

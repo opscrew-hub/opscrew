@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
-import { CompanionsSchema, checkCompanions } from "./companions";
+import { CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
 import {
   APP_SERVER,
   ComponentNameSchema,
@@ -60,7 +60,13 @@ import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
-import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "./placement";
+import {
+  checkPlacement,
+  MoveSchema,
+  NetworkSchema,
+  ReplicaRecordSchema,
+  targetName,
+} from "./placement";
 import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
@@ -1312,6 +1318,28 @@ function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
 }
 
 /**
+ * `app.capAdd` only where the app runs as a Compose service: never with a serverless target, a
+ * hosting account or a managed cloud, where OpsCrew runs no container of its own for the app.
+ */
+function checkAppCapAdd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  if (plan.app.capAdd === undefined) return;
+  const { provider } = plan.target;
+  const why = isServerlessProvider(provider)
+    ? `is refused with ${targetName(provider)}: it adds Linux capabilities to the app's container, and ${targetName(provider)} runs no container of the app`
+    : isHostingProvider(provider)
+      ? "is refused with a hosting account: it adds Linux capabilities to the app's container, and a hosting account runs no container"
+      : isManagedCloudProvider(provider)
+        ? "is refused with a managed cloud target: it adds Linux capabilities to the app's container, and the cloud's managed service runs the app without them"
+        : undefined;
+  if (why === undefined) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["app", "capAdd"],
+    message: `${why}; remove app.capAdd, or choose a server target`,
+  });
+}
+
+/**
  * Rules for the bounded game-server action agent (`plan.gameServer.agent`, ADR 0043, issue #162):
  * runs only on a cloud server OpsCrew creates or a Linux server the user already owns (never on
  * serverless, shared hosting, managed clouds, Portainer, localhost, or preview environments).
@@ -1359,6 +1387,21 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       message:
         "cannot run extra copies of app when gameServer.agent.enabled is true: a dedicated game server runs a single stateful container; remove app.servers or disable gameServer.agent",
     });
+  }
+  // The shared game-data folder is mounted at appDataPath in app: no storage folder of the app
+  // may sit there, inside it or around it (relative ones resolved against the image's workdir).
+  const workdir = plan.app.build?.workdir;
+  const storage = [
+    ["storage.sqlite.dir", plan.storage?.sqlite?.dir],
+    ["storage.files.dir", plan.storage?.files?.dir],
+    ...storageVolumesOf(plan).map((volume, i) => [`storage.volumes[${i}].dir`, volume.dir]),
+  ] as const;
+  for (const [field, dir] of storage) {
+    if (dir === undefined || !storageDirsOverlap(dir, agent.appDataPath, workdir)) continue;
+    issue(
+      ["agent", "appDataPath"],
+      `must be apart from ${field} (${dir}): the shared game-data folder is mounted at ${agent.appDataPath} in the game's container and keeps the game's data there; remove that storage folder, or set appDataPath to another folder`,
+    );
   }
 }
 
@@ -2762,6 +2805,15 @@ const DeployPlanFieldsSchema = z.strictObject({
      * ports (25/465/587/993) or game server ports. Requires `deploy.strategy: "recreate"`.
      */
     publicPorts: PublicPortsSchema.optional(),
+    /**
+     * Linux capabilities added back to the app's container after `cap_drop: [ALL]`, from the
+     * companions' allowlist (for example a LinuxGSM game image's CHOWN, SETUID, SETGID,
+     * DAC_OVERRIDE and FOWNER, which it needs to hand its data folder to its own user). Only where
+     * the app runs as a Compose service: a server, Portainer or this computer. Absent means none.
+     */
+    capAdd: CapAddSchema.optional().describe(
+      "Allowlisted Linux capabilities added back to the app's container after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
+    ),
     buildContext: RepoPathSchema.default("."),
     dockerfile: RepoPathSchema.default("Dockerfile"),
     /**
@@ -3243,6 +3295,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   checkGitea(plan, ctx);
   checkHeadscale(plan, ctx);
   checkGameServer(plan, ctx);
+  checkAppCapAdd(plan, ctx);
   checkObservability(plan, ctx);
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);
