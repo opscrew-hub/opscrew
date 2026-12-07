@@ -10,6 +10,7 @@ import { PREVIOUS_VALUES } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   PostgresDataGenerationSchema,
+  publicServiceVariableNames,
   WireGuardKeySchema,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -137,7 +138,7 @@ export async function registerAppSecrets(
     environment === undefined
       ? await keptSecrets(deps, plan, generated)
       : assembledSecrets(environment);
-  registerNamedValues(deps.redactor, named);
+  registerNamedValues(deps.redactor, named, publicServiceVariableNames(plan));
   // Each service's generated secrets (Postgres's password among them).
   for (const value of secrets) deps.redactor.addLiteral(value, "app-env");
   for (const key of Object.values(generated.network ?? {})) {
@@ -164,19 +165,23 @@ export async function registerAppSecrets(
 
 /**
  * Registers the app's values `named` (by variable name) with the redactor, except the app's
- * address, the split settings that hold no secret and fixed production words.
+ * address, the split settings and mapped service fields (`publicNames`) that hold no secret, and
+ * fixed production words.
  */
 export function registerNamedValues(
   redactor: Pick<Redactor, "addLiteral">,
   named: Readonly<Record<string, string>>,
+  publicNames: ReadonlySet<string>,
 ): void {
   for (const [name, value] of Object.entries(named)) {
-    // Host lists and APP_URL hold the domain (or the address), and DB_HOST and the like a service's
-    // address (a private one on another server), which OpsCrew's own messages show as usual; a
-    // fixed production setting is a plain word (`production`). None is masked.
+    // Host lists and APP_URL hold the domain (or the address), and DB_HOST and the like (plus any
+    // non-secret field mapped through `services[].variables`) hold a service's address or name,
+    // which OpsCrew's own messages show as usual; a fixed production setting is a plain word
+    // (`production`). None is masked.
     if (
       !addressVariable(name) &&
       !publicSplitSetting(name) &&
+      !publicNames.has(name) &&
       fixedProductionValue(name) !== value
     ) {
       redactor.addLiteral(value, "app-env");

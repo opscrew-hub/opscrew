@@ -12,6 +12,7 @@ import {
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
 import { describeGiteaStatus, type GiteaStatus, giteaStatusOf } from "../gitea";
+import { describeHeadscaleStatus, type HeadscaleStatus, headscaleStatusOf } from "../headscale";
 import {
   type MonitoringReading,
   monitoringReadingLines,
@@ -81,11 +82,12 @@ export interface MonitoringState {
   note?: string;
 }
 
-/** All add-ons' states, plus self-hosted monitoring and self-hosted Gitea when present. */
+/** All add-ons' states, plus self-hosted monitoring, Gitea, and Headscale when present. */
 export interface AddonStatus {
   addons: AddonState[];
   monitoring?: MonitoringState;
   gitea?: GiteaStatus;
+  headscale?: HeadscaleStatus;
 }
 
 /** The add-ons' states from the plan and this computer only (nothing is contacted). */
@@ -133,7 +135,11 @@ export async function addonStatusOf(
   const monitoring = monitoringOf(plan);
   const gitea = await giteaStatusOf(deps, plan);
   const giteaField = gitea.enabled || gitea.secretsFileExists ? { gitea } : {};
-  if (monitoring === undefined) return { addons: [beszelState, grafanaState], ...giteaField };
+  const headscale = headscaleStatusOf(plan);
+  const headscaleField = headscale.enabled ? { headscale } : {};
+  if (monitoring === undefined) {
+    return { addons: [beszelState, grafanaState], ...giteaField, ...headscaleField };
+  }
   const { prometheus, loki, grafana: dashboards, front } = monitoring.memoryMb;
   return {
     addons: [beszelState, grafanaState],
@@ -144,6 +150,7 @@ export async function addonStatusOf(
       memoryMb: prometheus + loki + dashboards + front,
     },
     ...giteaField,
+    ...headscaleField,
   };
 }
 
@@ -340,6 +347,9 @@ export async function addonStatus(
   if (status.gitea !== undefined) {
     deps.reporter.info(describeGiteaStatus(status.gitea));
   }
+  if (status.headscale !== undefined) {
+    deps.reporter.info(describeHeadscaleStatus(status.headscale, plan.app.name));
+  }
   return status;
 }
 
@@ -420,10 +430,20 @@ export interface AddonOpenOptions {
 export async function addonOpen(
   deps: PhaseDeps,
   plan: DeployPlan,
-  kind: AddonKind | "monitoring" | "gitea",
+  kind: AddonKind | "monitoring" | "gitea" | "headscale",
   options: AddonOpenOptions = {},
 ): Promise<void> {
   if (kind === "monitoring") return monitoringOpen(deps, plan, options);
+  if (kind === "headscale") {
+    const status = headscaleStatusOf(plan);
+    if (!status.enabled || status.url === undefined) {
+      throw new OpsCrewError("PHASE_PRECONDITION", "Self-hosted Headscale is off for this app.", {
+        hint: "Turn it on with `opscrew addon enable headscale --hostname hs.example.com`.",
+      });
+    }
+    deps.reporter.info(describeHeadscaleStatus(status, plan.app.name));
+    return;
+  }
   if (kind === "gitea") {
     const status = await giteaStatusOf(deps, plan);
     if (!status.enabled || status.url === undefined) {

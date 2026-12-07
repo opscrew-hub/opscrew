@@ -127,9 +127,14 @@ limit:
 - **The read-only Docker proxy** runs as root with the deploy user's group, because Docker's socket
   is root's. It has no network, and only the capability to bind its socket.
 
-On your own server with several OpsCrew apps, Grafana Cloud belongs to the app that turned it on:
-Alloy sends that app's lines and the server's metrics. Turning it on for another app is refused with
-the reason.
+On your own server with several OpsCrew apps, those apps share one Grafana Alloy container
+(`opscrew-alloy`) configured from `/srv/opscrew/addons/alloy/conf.d/`: each app keeps its own
+`app-<app>.alloy` configuration and its own `0600` Grafana Cloud token under `apps/<app>/`, so
+every app on the server can send to its own Grafana Cloud stack without interfering with the
+others. OpsCrew validates the combined folder with `alloy validate` before restarting it and removes
+`opscrew-alloy` only when the last app turns it off. If the first app was set up on an older
+version of OpsCrew in the single-file layout, re-run `npx opscrew addon enable grafana-cloud` (or
+`npx opscrew provision`) in that first app once to switch it to `conf.d/`.
 
 ## No container metrics
 

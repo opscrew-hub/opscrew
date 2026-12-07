@@ -1,15 +1,12 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import {
   applyHostPlan,
   GITEA_HOST_PROJECT,
   giteaHostDir,
-  type HostPlan,
   hostPlanHash,
   planGitea,
 } from "@opscrew/connector-ssh-host";
-import type { PolicyResult, RemoteExec } from "@opscrew/contracts";
-import { canonicalJson, exists, OpsCrewError, writeFileAtomic } from "@opscrew/core";
+import type { PolicyResult } from "@opscrew/contracts";
+import { exists, OpsCrewError } from "@opscrew/core";
 import {
   edgeProxy,
   GITEA_BOT_USER,
@@ -21,12 +18,15 @@ import {
 } from "@opscrew/iac-templates";
 import { type DeployPlan, type GiteaSettings, giteaOf, writeArtifact } from "@opscrew/plan-schema";
 import { blockingPolicyFailures, evaluateGiteaPolicies } from "@opscrew/secops";
+import {
+  addonServerShell,
+  requireExclusiveServerAddon,
+  type ServerAddonServices,
+  saveAddonHostPlan,
+} from "../addons/server-addon";
 import { ADDON_PHASE } from "../addons/settings";
-import { deployUserShell } from "../addons/status";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
-import { refusedBeforeChange } from "../previews/host";
-import { type OtherAppsServices, requireNoOtherApps } from "../shares/guard";
 import {
   ensureGiteaSecrets,
   formatGiteaEnvFiles,
@@ -37,12 +37,7 @@ import {
 import { type GiteaEnableRequest, giteaSettings, requireGiteaTarget, withGitea } from "./settings";
 
 /** Injectable collaborators for self-hosted Gitea commands (fakes in tests). */
-export interface GiteaServices {
-  /** Remote shell on the app's server (default: SSH via `appServerShell`). */
-  remote?: RemoteExec;
-  /** Shared-server other-apps inspection collaborator (tests). */
-  otherApps?: OtherAppsServices;
-}
+export type GiteaServices = ServerAddonServices;
 
 export interface GiteaEnableOptions extends GiteaEnableRequest {
   planOnly?: boolean;
@@ -85,25 +80,6 @@ export interface GiteaResult {
   status: GiteaStatus;
   connection?: GiteaAppConnectionSpec;
   approveCommand: string;
-}
-
-/** Saves a host plan JSON under `.opscrew/plans/host-<hash>.json` so CLI/MCP can reference it. */
-async function saveHostPlan(deps: PhaseDeps, plan: HostPlan, hash: string): Promise<void> {
-  await mkdir(deps.paths.files.plansDir, { recursive: true });
-  await writeFileAtomic(
-    join(deps.paths.files.plansDir, `host-${hash}.json`),
-    `${canonicalJson(plan)}\n`,
-  );
-}
-
-/** Resolves the server shell (`options.services.remote` in tests, real SSH in production). */
-async function serverShell(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  services?: GiteaServices,
-): Promise<RemoteExec> {
-  if (services?.remote !== undefined) return services.remote;
-  return deployUserShell(deps, plan, {});
 }
 
 /** Read-only, secret-free status of self-hosted Gitea from the plan and local state. */
@@ -158,29 +134,6 @@ export function describeGiteaStatus(status: GiteaStatus): string {
   return lines.join("\n");
 }
 
-/** ADR 0035 shared-server guard: refuses running/removing singleton Gitea on a shared server. */
-async function requireExclusiveGiteaServer(
-  deps: PhaseDeps,
-  plan: DeployPlan,
-  flag: string,
-  command: string,
-  actionText: string,
-  options: { skipOtherAppsCheck?: boolean; services?: GiteaServices },
-): Promise<void> {
-  const first = plan.target.provider === "own" ? plan.target.shares?.app : undefined;
-  if (first !== undefined) {
-    throw refusedBeforeChange(
-      "PHASE_PRECONDITION",
-      `This app shares the server OpsCrew created for "${first}", and self-hosted Gitea is a server-wide instance owned by "${first}".`,
-      `Manage self-hosted Gitea from "${first}"'s repository, or move this app to its own server with \`opscrew retarget${flag}\`.`,
-    );
-  }
-  await requireNoOtherApps(deps, plan, actionText, command, {
-    ...(options.skipOtherAppsCheck === undefined ? {} : { skip: options.skipOtherAppsCheck }),
-    ...(options.services?.otherApps === undefined ? {} : { services: options.services.otherApps }),
-  });
-}
-
 function buildEnableCommand(flag: string, gitea: GiteaSettings): string {
   return [
     `opscrew addon enable gitea${flag}`,
@@ -207,12 +160,16 @@ export async function giteaEnable(
   const flag = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
   const command = `opscrew addon enable gitea${flag}`;
   requireGiteaTarget(plan, command);
-  await requireExclusiveGiteaServer(
+  await requireExclusiveServerAddon(
     deps,
     plan,
     flag,
     command,
-    "running self-hosted Gitea on the server",
+    {
+      label: "self-hosted Gitea",
+      noun: "instance",
+      actionText: "running self-hosted Gitea on the server",
+    },
     options,
   );
 
@@ -253,7 +210,7 @@ export async function giteaEnable(
     },
   });
   const hash = hostPlanHash(hostPlan);
-  await saveHostPlan(deps, hostPlan, hash);
+  await saveAddonHostPlan(deps, hostPlan, hash);
   const approveCommand = buildEnableCommand(flag, settings);
 
   if (options.planOnly === true) {
@@ -292,7 +249,7 @@ export async function giteaEnable(
 
   const secrets = await ensureGiteaSecrets(deps, settings.database === "postgres");
   const envSecrets = formatGiteaEnvFiles(secrets, settings.database === "postgres");
-  const remote = await serverShell(deps, after, options.services);
+  const remote = await addonServerShell(deps, after, options.services);
 
   const result = await applyHostPlan(remote, hostPlan, {
     approvedHash: hash,
@@ -358,12 +315,16 @@ export async function giteaDisable(
   const keepData = options.keepData !== false;
   const command = `opscrew addon disable gitea${flag}${keepData ? "" : " --delete-data"}`;
   requireGiteaTarget(plan, command);
-  await requireExclusiveGiteaServer(
+  await requireExclusiveServerAddon(
     deps,
     plan,
     flag,
     command,
-    "removing self-hosted Gitea on the server",
+    {
+      label: "self-hosted Gitea",
+      noun: "instance",
+      actionText: "removing self-hosted Gitea on the server",
+    },
     options,
   );
 
@@ -375,7 +336,7 @@ export async function giteaDisable(
     disable: { proxy, keepData },
   });
   const hash = hostPlanHash(hostPlan);
-  await saveHostPlan(deps, hostPlan, hash);
+  await saveAddonHostPlan(deps, hostPlan, hash);
 
   if (options.planOnly === true) {
     return {
@@ -412,7 +373,7 @@ export async function giteaDisable(
     );
   }
 
-  const remote = await serverShell(deps, plan, options.services);
+  const remote = await addonServerShell(deps, plan, options.services);
   const result = await applyHostPlan(remote, hostPlan, {
     approvedHash: hash,
     command,

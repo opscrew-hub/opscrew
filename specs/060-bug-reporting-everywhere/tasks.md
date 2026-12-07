@@ -23,6 +23,6 @@ the Co-Authored-By trailer.
     `plugin/README.md`.
   - **Accept:** FR-6005.
 
-- [ ] T6003 (lead) Local checks and the pull request
+- [x] T6003 (lead) Local checks and the pull request
   - **Accept:** SC-6001 in Claude Code; Codex by hand or listed for the founder; a fresh review;
     `pnpm check` green after rebasing onto `main` with #110 merged.

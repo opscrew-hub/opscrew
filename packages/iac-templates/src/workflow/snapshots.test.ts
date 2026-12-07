@@ -2214,6 +2214,124 @@ describe("the kept folder's part of a snapshot", () => {
   });
 });
 
+/** {@link staging} as a game server whose agent is set to `agent` (`gameServer.agent`). */
+const gameServer = (agent: Record<string, unknown>) =>
+  DeployPlanSchema.parse({
+    ...staging,
+    deploy: { ...staging.deploy, strategy: "recreate" },
+    gameServer: { agent },
+  });
+/** The game's shared data folder's part with the default `dataDir`. */
+const GAME_DATA_PART = {
+  name: "game-data",
+  kind: "game-data",
+  file: "game-data.tar",
+  online: true,
+  folder: "game-data/data",
+};
+/** A game server whose agent keeps its world backups in `game-backups/worlds`. */
+const worlds = gameServer({
+  enabled: true,
+  worldDir: "world",
+  allowedActions: ["game-update"],
+  updateLimits: { requireBackupFirst: true },
+  backupLimits: { dir: "worlds" },
+});
+
+describe("the game-server agent's world backups in a snapshot", () => {
+  it("are the folder game-backups/<dir>, copied as game-backups.tar while the game runs, last", () => {
+    expect(snapshotParts(worlds)).toEqual([
+      ...snapshotParts(staging),
+      GAME_DATA_PART,
+      {
+        name: "game-backups",
+        kind: "game-backups",
+        file: "game-backups.tar",
+        online: true,
+        folder: "game-backups/worlds",
+      },
+    ]);
+    // Only while the agent keeps world backups.
+    expect(snapshotParts(gameServer({ enabled: true, allowedActions: ["status"] }))).toEqual([
+      ...snapshotParts(staging),
+      GAME_DATA_PART,
+    ]);
+    const disabled = gameServer({
+      enabled: false,
+      worldDir: "world",
+      allowedActions: ["world-backup"],
+      backupLimits: { dir: "worlds" },
+    });
+    expect(snapshotParts(disabled)).toEqual(snapshotParts(staging));
+  });
+
+  it("are restored only with the server's own tools, never through partRestore's busybox", () => {
+    const part = snapshotParts(worlds).find((each) => each.kind === "game-backups");
+    expect(part).toBeDefined();
+    if (part === undefined) return;
+    expect(() => partRestore(part)).toThrow(/restored with the server's own tools/);
+  });
+
+  it("are copied and restored with tar in the app's folder, and a drill's into its own folder", () => {
+    const own = snapshotFunctions(worlds, "app", '"$APPS_DIR"/shop-staging');
+    expect(own).toContain("      [ -d game-backups/worlds ] || return 3");
+    expect(own).toContain(
+      `      tar -C game-backups/worlds -cf - . < /dev/null > .snapshots/"$2"/game-backups.tar 2>> .snapshots/snapshot.log`,
+    );
+    const restore = [
+      "      _game_backups=game-backups/worlds",
+      `      mkdir -p "$_game_backups" && find "$_game_backups" -mindepth 1 -delete && tar -C "$_game_backups" -xpf .snapshots/"$2"/game-backups.tar >> .snapshots/snapshot.log 2>&1`,
+    ];
+    expect(own.join("\n")).toContain(restore.join("\n"));
+    const drill = restoreFunctions(worlds, "app", '"$APPS_DIR"/shop-staging', {
+      name: "shop-staging-drill",
+      file: `.drill/${A}/compose.yaml`,
+      log: `.drill/${A}/restore.log`,
+    });
+    expect(drill.join("\n")).toContain(
+      [
+        `      _game_backups="$(dirname .drill/${A}/compose.yaml)"/game-backups/worlds`,
+        `      mkdir -p "$_game_backups" && find "$_game_backups" -mindepth 1 -delete && tar -C "$_game_backups" -xpf .snapshots/"$2"/game-backups.tar >> .drill/${A}/restore.log 2>&1`,
+      ].join("\n"),
+    );
+    expect(drill).not.toContain(restore[0]);
+  });
+});
+
+describe("the game's shared data folder in a snapshot (#259)", () => {
+  it("is the part game-data, game-data/<dataDir> copied as game-data.tar while the game runs, whenever the agent runs", () => {
+    const mc = gameServer({ enabled: true, dataDir: "mc-data", allowedActions: ["status"] });
+    expect(snapshotParts(mc).at(-1)).toEqual({ ...GAME_DATA_PART, folder: "game-data/mc-data" });
+  });
+
+  it("is copied and restored by busybox as root, the folder bind-mounted, and a drill's into its own folder", () => {
+    const own = snapshotFunctions(worlds, "app", '"$APPS_DIR"/shop-staging');
+    expect(own).toContain("      [ -d game-data/data ] || return 3");
+    expect(own).toContain(
+      `      docker run --rm --network none -v "$PWD"/game-data/data:/data:ro ${IMAGES.busybox.ref} sh -c 'tar -C /data -cf - .' < /dev/null > .snapshots/"$2"/game-data.tar 2>> .snapshots/snapshot.log`,
+    );
+    const restore = [
+      '      _game_data="$PWD"/game-data/data',
+      `      mkdir -p "$_game_data" && docker run --rm -i --network none -v "$_game_data":/data ${IMAGES.busybox.ref} sh -c 'find /data -mindepth 1 -delete && tar -C /data -xpf -' < .snapshots/"$2"/game-data.tar >> .snapshots/snapshot.log 2>&1`,
+    ];
+    expect(own.join("\n")).toContain(restore.join("\n"));
+    const drill = restoreFunctions(worlds, "app", '"$APPS_DIR"/shop-staging', {
+      name: "shop-staging-drill",
+      file: `.drill/${A}/compose.yaml`,
+      log: `.drill/${A}/restore.log`,
+    });
+    expect(drill).toContain(
+      `      _game_data="$PWD"/"$(dirname .drill/${A}/compose.yaml)"/game-data/data`,
+    );
+    expect(drill.join("\n")).toContain(`>> .drill/${A}/restore.log 2>&1`);
+    expect(drill).not.toContain(restore[0]);
+    const part = snapshotParts(worlds).find((each) => each.kind === "game-data");
+    expect(part === undefined ? undefined : partRestore(part).put?.("-")).toBe(
+      "find /data -mindepth 1 -delete && tar -C /data -xpf -",
+    );
+  });
+});
+
 describe("the part restores in another project (a restore drill's copy)", () => {
   const ID = "20261118T120000Z";
   const project = {
@@ -2349,6 +2467,54 @@ describe.skipIf(!shWorks())("a drill's restore on the server", { timeout: 120_00
         readFileSync(at(`.snapshots/${A}/${f}`), "utf8"),
       ),
     ).toEqual(before);
+  });
+
+  it("restores the game agent's world backups into the drill's folder, never the game's own", () => {
+    upload(worlds);
+    write(at("game-backups/worlds/world-1/level.dat"), "world at A");
+    write(at(`.snapshots/${A}/taken`), "2026-11-18T12:00:00Z\n");
+    const tar = spawnSync(
+      "sh",
+      ["-c", `tar -C game-backups/worlds -cf .snapshots/${A}/game-backups.tar .`],
+      { cwd: appDir(), encoding: "utf8" },
+    );
+    expect(tar.status, tar.stderr).toBe(0);
+    const size = statSync(at(`.snapshots/${A}/game-backups.tar`)).size;
+    const services = [
+      { name: "game-backups", kind: "game-backups", file: "game-backups.tar", size },
+    ];
+    const about = {
+      id: A,
+      kind: "release",
+      taken: "2026-11-18T12:00:00Z",
+      version: `sha256:${A}`,
+      services,
+    };
+    write(at(`.snapshots/${A}/about.json`), `${JSON.stringify(about)}\n`);
+    write(at("game-backups/worlds/world-1/level.dat"), "world now");
+    write(at("game-backups/worlds/world-2/level.dat"), "a newer backup");
+    const drill = {
+      name: `${APP}-drill`,
+      file: `.drill/${A}/compose.yaml`,
+      log: `.drill/${A}/restore.log`,
+    };
+    write(at(drill.file), "");
+    const result = run(
+      [
+        'cd "$OPSCREW_APPS_DIR"/shop-staging',
+        'APPS_DIR="$OPSCREW_APPS_DIR"',
+        ...restoreFunctions(worlds, "app", '"$APPS_DIR"/shop-staging', drill),
+        `snapshot_complete ${A} || exit 9`,
+        `snapshot_restore ${A}`,
+      ],
+      B,
+    );
+    expect(result.status, result.output).toBe(0);
+    expect(readdirSync(at(`.drill/${A}/game-backups/worlds`))).toEqual(["world-1"]);
+    expect(read(`.drill/${A}/game-backups/worlds/world-1/level.dat`)).toBe("world at A");
+    expect(readdirSync(at("game-backups/worlds")).sort()).toEqual(["world-1", "world-2"]);
+    expect(read("game-backups/worlds/world-1/level.dat")).toBe("world now");
+    expect(calls().filter((call) => call.includes("compose"))).toEqual([]);
   });
 });
 

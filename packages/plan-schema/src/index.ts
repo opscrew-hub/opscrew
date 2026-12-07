@@ -80,6 +80,20 @@ export {
   giteaOf,
 } from "./gitea";
 export {
+  checkHeadscaleUpgrade,
+  HEADSCALE_DEFAULT_ADMIN_USER,
+  HEADSCALE_DEFAULT_BASE_DOMAIN,
+  HEADSCALE_MEMORY_DEFAULT_MB,
+  HeadscaleAdminUserSchema,
+  HeadscaleSchema,
+  type HeadscaleSemver,
+  type HeadscaleSettings,
+  type HeadscaleUpgradeCheck,
+  HeadscaleVersionSchema,
+  headscaleOf,
+  parseHeadscaleVersion,
+} from "./headscale";
+export {
   type HealthCheck,
   HealthCheckSchema,
   requireWebProcess,
@@ -157,6 +171,12 @@ export {
 } from "./public-ports";
 export * from "./requirements";
 export * from "./scan-config";
+export {
+  publicServiceVariableNames,
+  type ServiceVariables,
+  ServiceVariablesSchema,
+  serviceVariableNames,
+} from "./service-variables";
 export {
   hasLocalStorage,
   MAX_STORAGE_VOLUMES,

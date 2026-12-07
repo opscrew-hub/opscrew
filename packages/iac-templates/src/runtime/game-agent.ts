@@ -9,6 +9,7 @@ import {
   gameServerAgentOf,
   gameServerDataDirIssue,
   gameServerPathIssue,
+  normalizeContainerPath,
   normalizeGameRelativePath,
   onOneServer,
 } from "@opscrew/plan-schema";
@@ -55,6 +56,13 @@ export const GAME_AGENT_DATA_PREFIX = "game-data";
 /** Fixed sibling host subdirectory prefix holding backups (`./game-backups/<dir>`), never mounted in `app`. */
 export const GAME_AGENT_BACKUP_PREFIX = "game-backups";
 
+/**
+ * Fixed sibling host subdirectory prefix of the agent's control folder
+ * (`./game-control/<dataDir>`), there only with `game-update`: writable by `opscrew-game-agent`
+ * alone, read-only in `app`.
+ */
+export const GAME_AGENT_CONTROL_PREFIX = "game-control";
+
 /** File name of the redacted JSONL audit log on the target (ADR 0043 D4). */
 export const GAME_AGENT_AUDIT_LOG_FILE = "game-agent.audit.jsonl";
 
@@ -69,6 +77,21 @@ export const GAME_AGENT_CONTAINER_DATA_DIR = "/game-data";
 
 /** Mount path of the isolated backup folder inside `opscrew-game-agent` alone (never mounted in `app`). */
 export const GAME_AGENT_CONTAINER_BACKUP_DIR = "/game-backups";
+
+/** Mount path of the control folder inside `opscrew-game-agent`, read-write. */
+export const GAME_AGENT_CONTAINER_CONTROL_DIR = "/game-control";
+
+/**
+ * Mount path of the control folder inside the game's `app` container, read-only: its entrypoint
+ * reads {@link GAME_AGENT_UPDATE_REQUEST_FILE} there.
+ */
+export const GAME_AGENT_APP_CONTROL_DIR = "/opscrew-control";
+
+/**
+ * The file in the control folder through which `game-update` asks the game for its own update:
+ * one line, the request's id, written after the world backup and before the game starts again.
+ */
+export const GAME_AGENT_UPDATE_REQUEST_FILE = "update-request";
 
 /** Env file holding ONLY the game-server agent's per-environment bearer token and WebSocket URL. */
 export const GAME_AGENT_ENV_FILE = "game-agent.env";
@@ -205,15 +228,21 @@ function safeRelativeMountPath(rawPath: string, label: string): string {
 /**
  * Shared folder bind mount added to the `app` Compose service when `gameServer.agent.enabled === true`
  * so the game container and `opscrew-game-agent` operate on the exact same isolated folder
- * (`./game-data/<dataDir>:/game-data`, never colliding with runtime folders like `game-agent/` or
- * `edge/`). Returns `[]` when `gameServer.agent` is absent or disabled (keeping existing plans
- * byte-identical).
+ * (`./game-data/<dataDir>:<appDataPath>`, `/game-data` by default, never colliding with runtime
+ * folders like `game-agent/` or `edge/`), and with `game-update` the agent's control folder read-only
+ * (`./game-control/<dataDir>:/opscrew-control:ro`). Returns `[]` when `gameServer.agent` is absent
+ * or disabled (keeping existing plans byte-identical).
  */
 export function gameAgentAppVolumes(plan: DeployPlan): string[] {
   const agent = gameServerAgentOf(plan);
   if (agent === undefined) return [];
   const dataDir = safeDataMountSubpath(agent.dataDir);
-  return [`./${GAME_AGENT_DATA_PREFIX}/${dataDir}:${GAME_AGENT_CONTAINER_DATA_DIR}`];
+  return [
+    `./${GAME_AGENT_DATA_PREFIX}/${dataDir}:${normalizeContainerPath(agent.appDataPath)}`,
+    ...(agent.allowedActions.includes("game-update")
+      ? [`./${GAME_AGENT_CONTROL_PREFIX}/${dataDir}:${GAME_AGENT_APP_CONTROL_DIR}:ro`]
+      : []),
+  ];
 }
 
 /**
@@ -333,8 +362,9 @@ function deployId(name: string): string {
  *   root-owned host bounds manifest `/etc/opscrew/game-agent/<app>/bounds.json` (`:ro`), verifies
  *   `OPSCREW_GAME_BOUNDS_SHA256` (fail-closed) at startup, uses `required: false` for
  *   `game-agent.env` so `docker compose up` never fails before token setup, mounts
- *   `./game-data/<dataDir>:/game-data` (`:ro` when `config-edit` is off) and isolated sibling
- *   `./game-backups/<dir>:/game-backups` (never mounted in `app`), and never mounts
+ *   `./game-data/<dataDir>:/game-data` (`:ro` when `config-edit` is off), isolated sibling
+ *   `./game-backups/<dir>:/game-backups` (never mounted in `app`), with `game-update` its control
+ *   folder `./game-control/<dataDir>:/game-control` (read-only in `app`), and never mounts
  *   `/var/run/docker.sock`, `.env`, `app.env`, `agent.env`, or SSH keys;
  * - `opscrew-game-agent-proxy`: `network_mode: "none"` Caddy proxy exposing only the approved
  *   actions on the single game service container `<project>-app-1` (never `containers/json`).
@@ -387,6 +417,12 @@ export function gameAgentServices(
     // symlink-mount races and preventing a compromised game server from corrupting backups.
     const backupDir = safeRelativeMountPath(agent.backupLimits.dir, "backupLimits.dir");
     volumes.push(`./${GAME_AGENT_BACKUP_PREFIX}/${backupDir}:${GAME_AGENT_CONTAINER_BACKUP_DIR}`);
+  }
+  if (agent.allowedActions.includes("game-update")) {
+    // The one folder game-update writes: its update request for the game's entrypoint, which
+    // `app` mounts read-only. World data stays read-only here unless config-edit is allowed.
+    const dataDir = safeDataMountSubpath(agent.dataDir);
+    volumes.push(`./${GAME_AGENT_CONTROL_PREFIX}/${dataDir}:${GAME_AGENT_CONTAINER_CONTROL_DIR}`);
   }
 
   const service = {
