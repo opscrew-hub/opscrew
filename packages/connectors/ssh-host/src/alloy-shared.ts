@@ -33,9 +33,9 @@ import {
   addonDir,
   EMPTY_MASK,
   MAX_COMPOSE_BYTES,
+  MONITOR_LOGIN,
   maskFilePath,
 } from "./constants";
-import { MONITOR_LOGIN } from "./grant";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
 import type { HostPlan, HostStep, SecretName } from "./types";
@@ -149,10 +149,16 @@ all_running() {
   [ -n "$want" ] && [ "$want" = "$have" ]
 }
 ids() { printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u "$USER_NAME")" "$(id -g "$USER_NAME")"; }
-nf_val() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+nf_val() {
+  _k=$2
+  while IFS='=' read -r _rk _rv || [ -n "$_rk" ]; do
+    if [ "$_rk" = "$_k" ]; then printf '%s' "$_rv"; return 0; fi
+  done < "$1"
+}
 ver_gt() {
-  a1=$(printf '%s' "$1" | cut -d. -f1); a2=$(printf '%s' "$1" | cut -d. -f2); a3=$(printf '%s' "$1" | cut -d. -f3)
-  b1=$(printf '%s' "$2" | cut -d. -f1); b2=$(printf '%s' "$2" | cut -d. -f2); b3=$(printf '%s' "$2" | cut -d. -f3)
+  _a=$1; _b=$2
+  a1=\${_a%%.*}; _ar=\${_a#*.}; a2=\${_ar%%.*}; a3=\${_ar#*.}
+  b1=\${_b%%.*}; _br=\${_b#*.}; b2=\${_br%%.*}; b3=\${_br#*.}
   [ "\${a1:-0}" -gt "\${b1:-0}" ] && return 0
   [ "\${a1:-0}" -lt "\${b1:-0}" ] && return 1
   [ "\${a2:-0}" -gt "\${b2:-0}" ] && return 0

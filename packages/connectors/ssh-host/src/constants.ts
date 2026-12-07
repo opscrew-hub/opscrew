@@ -232,6 +232,9 @@ export const GRAFANA_ADMIN_CREDENTIAL = "grafana_admin_credential";
  */
 export const POSTGRES_MONITOR_CREDENTIAL = "postgres_monitor_credential";
 
+/** Fixed Postgres role name used by Grafana Alloy to read pg_stat_* metrics (`LOGIN` + `pg_monitor`). */
+export const MONITOR_LOGIN = "opscrew_monitor";
+
 /**
  * Alloy's secret files, which inspection never hashes: Grafana Cloud's token, then the monitoring
  * login's data source.

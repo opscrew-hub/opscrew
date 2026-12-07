@@ -44,7 +44,9 @@ const RESERVED_LOGINS = new Set(["app", "root", "postgres", "admin", "healthchec
  * The Postgres login OpsCrew's monitoring reads the database server's statistics with (access
  * `monitor`): `LOGIN`, at most 3 connections and `pg_monitor`, nothing else (feature 020).
  */
-export const MONITOR_LOGIN = "opscrew_monitor";
+import { MONITOR_LOGIN } from "./constants";
+
+export { MONITOR_LOGIN };
 
 /**
  * The `grant` step's parameters (contracts/split-placement.md and contracts/monitoring.md

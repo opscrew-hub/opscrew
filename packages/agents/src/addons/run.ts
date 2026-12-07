@@ -742,7 +742,7 @@ async function runAddonChange(
       // One of each per server: another app's add-on is refused here, before anything changes.
       if (ownRun) addonPlan(addon, after, ownRun);
       if (kind === "grafana-cloud" && monitoringOf(after) !== undefined) {
-        await requireMonitoringAlloy(deps, plan, ownRun, remote);
+        await requireMonitoringAlloy(deps, after, ownRun, remote);
         // The Alloy on Postgres's server reads it with the monitoring login, whose password only
         // provision sets on the server: one made here would never reach the login.
         if (
