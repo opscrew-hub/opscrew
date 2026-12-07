@@ -160,8 +160,9 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
 - **Your branch:** work on a branch or a fork.
   - Never push to `main`, never create a tag, never publish anything.
   - The release and its changelog are the core's lead's.
-- **Your pull request:** open one into `main` for each piece that stands on its own (one provider,
-  one task wave). The core's lead reviews it, whoever opened it.
+- **Your pull request:** open **one pull request per feature** into `main` (or at most one per task
+  wave when a later wave is genuinely gated on a core-lead merge or shared-file approval) — never
+  one pull request per individual task. The core's lead reviews it, whoever opened it.
   - **Its description:** what it does, which issues it resolves, how you tested it (the commands and
     their results), and every open question.
   - **Provider changes:** when adding a provider or changing its capabilities, check the matching
