@@ -64,7 +64,10 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
   `./game-backups/<backupLimits.dir>` mounted at `/game-backups` inside `opscrew-game-agent` alone
   (never mounted in `app`). `world-backup` copies `/game-data/<worldDir>` into a timestamped folder
   inside `/game-backups` after checking `minFreeDiskMb`, and prunes only the oldest `world-*`
-  folders above `maxCount`.
+  folders above `maxCount`. [Snapshots](snapshots.md) hold this folder as `game-backups.tar`, so
+  the encrypted off-server copy (`snapshots.offsite`) takes the world backups off the server too;
+  a restore puts the folder back exactly, and a restore drill restores it into the drill's own
+  folder, never over the live one.
 - **`updateLimits`**: `game-update` requires `requireBackupFirst: true`, `minIntervalSeconds`
   (default `300`), `minFreeDiskMb` (default `1024`), and an optional `buildMarkerPath` inside
   `dataDir`. Concurrent updates are serialized with an in-flight lock. Each update stops the single

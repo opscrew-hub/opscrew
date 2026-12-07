@@ -326,4 +326,26 @@ describe("drillPlan and drillProject", () => {
     expect(document.services.app.volumes).toEqual(["vol_media:/app/storage/media"]);
     expect(document.volumes).toEqual({ vol_media: {} });
   });
+
+  it("accepts the game-server agent's world backups as a part when the agent keeps them", () => {
+    const game = (backups: boolean) =>
+      DeployPlanSchema.parse({
+        ...shop,
+        deploy: { ...shop.deploy, strategy: "recreate" },
+        gameServer: {
+          agent: {
+            enabled: true,
+            worldDir: "world",
+            allowedActions: backups ? ["world-backup"] : ["status"],
+            ...(backups ? { backupLimits: { dir: "worlds" } } : {}),
+          },
+        },
+      });
+    const snapshot = { id: ID, parts: ["db", "game-backups"] };
+    expect(drillPlan(game(true), snapshot).services.map((s) => s.name)).toEqual(["db"]);
+    const files = renderDrill(game(true), snapshot, { image: DIGEST, env: ENV });
+    const document = parse(files.find((file) => file.path.endsWith("compose.yaml"))?.content ?? "");
+    expect(Object.keys(document.services)).toEqual(["app", "db"]);
+    expect(() => drillPlan(game(false), snapshot)).toThrow(/holds game-backups/);
+  });
 });

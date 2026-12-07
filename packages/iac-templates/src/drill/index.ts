@@ -8,6 +8,7 @@
  */
 import {
   type DeployPlan,
+  gameServerAgentOf,
   giteaOf,
   isHostingTarget,
   isServerlessTarget,
@@ -22,6 +23,7 @@ import { wrongTarget } from "../providers";
 import { noStartMigrations } from "../railpack-laravel";
 import { renderCompose } from "../runtime";
 import { renderServices } from "../runtime/components";
+import { GAME_AGENT_BACKUP_PREFIX } from "../runtime/game-agent";
 import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { DIGEST_REF_PATTERN, planFilePath } from "../workflow/shared";
@@ -66,7 +68,8 @@ export interface DrillSnapshot {
   id: string;
   /**
    * The parts it holds (`about.json`'s services with a file): the names of services in the plan,
-   * `sqlite` and `files` for the app's SQLite volume and kept folder.
+   * `sqlite` and `files` for the app's SQLite volume and kept folder, `game-backups` for the
+   * game-server agent's world backups.
    */
   parts: readonly string[];
 }
@@ -137,6 +140,7 @@ export function drillPlan(plan: DeployPlan, snapshot: DrillSnapshot): DeployPlan
     ...storageVolumesOf(plan).map((volume) => storageVolumeKey(volume.name)),
     ...(gitea === undefined ? [] : ["gitea"]),
     ...(gitea?.database === "postgres" ? ["gitea-db"] : []),
+    ...(gameServerAgentOf(plan)?.backupLimits === undefined ? [] : [GAME_AGENT_BACKUP_PREFIX]),
   ];
   for (const part of snapshot.parts) {
     if (!services.some((s) => s.name === part) && !volumes.includes(part)) {
