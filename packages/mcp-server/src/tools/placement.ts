@@ -37,8 +37,9 @@ export function registerPlacementTool(
         ...environmentInput,
         service: z.string().min(1).describe("The service's name in the plan, e.g. db."),
         provider: z
-          .enum(VpsProviderSchema.options)
-          .describe("Where the new server would be: a cloud provider or the user's own."),
+          .string()
+          .min(1)
+          .describe("Where the new server would be: a cloud provider's id, or own for the user's."),
         location: z
           .string()
           .min(1)
@@ -52,8 +53,16 @@ export function registerPlacementTool(
       }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    ({ projectDir, app, environment, service, provider, location, serverType }, ctx) =>
+    ({ projectDir, app, environment, service, provider: given, location, serverType }, ctx) =>
       runTool(deps, ctx, "opscrew_placement_estimate", projectDir, async (call) => {
+        // A plain string, so the tool list does not grow with every provider (issue #9).
+        const parsed = VpsProviderSchema.safeParse(given);
+        if (!parsed.success) {
+          throw new OpsCrewError("INVALID_INPUT", `OpsCrew has no provider called "${given}".`, {
+            hint: `Pass one of: ${VpsProviderSchema.options.join(", ")}.`,
+          });
+        }
+        const provider = parsed.data;
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const plan = await readArtifact("plan", phase.paths.files.plan);

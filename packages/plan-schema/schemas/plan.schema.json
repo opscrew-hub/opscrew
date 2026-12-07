@@ -501,6 +501,37 @@
               "required": ["app", "provider"],
               "additionalProperties": false
             },
+            "created": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "hetzner",
+                    "digitalocean",
+                    "contabo",
+                    "ovhcloud",
+                    "kamatera",
+                    "linode",
+                    "vultr",
+                    "scaleway",
+                    "upcloud",
+                    "ionos",
+                    "netcup"
+                  ]
+                },
+                "serverType": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "image": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": ["provider", "serverType"],
+              "additionalProperties": false
+            },
             "edge": {
               "default": "caddy",
               "type": "string",
@@ -4907,6 +4938,37 @@
                         }
                       },
                       "required": ["app", "provider"],
+                      "additionalProperties": false
+                    },
+                    "created": {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "enum": [
+                            "hetzner",
+                            "digitalocean",
+                            "contabo",
+                            "ovhcloud",
+                            "kamatera",
+                            "linode",
+                            "vultr",
+                            "scaleway",
+                            "upcloud",
+                            "ionos",
+                            "netcup"
+                          ]
+                        },
+                        "serverType": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "image": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "required": ["provider", "serverType"],
                       "additionalProperties": false
                     },
                     "edge": {

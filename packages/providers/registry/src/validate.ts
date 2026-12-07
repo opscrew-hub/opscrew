@@ -1,10 +1,16 @@
 import {
   CLOUD_PROVIDER_CONTRACT_VERSION,
   CLOUD_PROVIDER_DECLARATIONS,
+  type CloudProviderDeclaration,
   type CloudProviderDefinition,
 } from "@opscrew/contracts";
 import { isRecord, OpsCrewError, zodIssues } from "@opscrew/core";
-import { CurrencySchema, PlainUrlSchema, RegionSchema } from "@opscrew/plan-schema";
+import {
+  CurrencySchema,
+  hostPlanProviderIds,
+  PlainUrlSchema,
+  RegionSchema,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 
 /** The root variable holding the deploy key's text: a provider with no SSH-key resource uses it. */
@@ -79,20 +85,13 @@ const regions = z
     notes: z.partialRecord(RegionSchema, z.string()),
     coordinates: z.record(z.string(), z.tuple([z.number(), z.number()])),
   })
-  .superRefine(({ locations, locationNames, coordinates }, ctx) => {
+  .superRefine(({ locations, locationNames }, ctx) => {
     for (const location of new Set(Object.values(locations).flat())) {
       if (!Object.hasOwn(locationNames, location)) {
         ctx.addIssue({
           code: "custom",
           path: ["locationNames", location],
           message: `names no location ${location}`,
-        });
-      }
-      if (!Object.hasOwn(coordinates, location)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["coordinates", location],
-          message: `has no coordinates for ${location}`,
         });
       }
     }
@@ -322,33 +321,41 @@ const texts = z.object({
   }),
 });
 
+/** The declarations a definition is read against: the generated list's (ADR 0041). */
+type Declarations = readonly CloudProviderDeclaration<RegExp>[];
+
 /**
  * The contract's shape. Typed against `CloudProviderDefinition`, so a required field the contract
  * gains and this schema lacks fails the typecheck.
  */
-const definitionSchema: z.ZodType<Definition> = z
-  .object({
-    contractVersion: z.literal(CLOUD_PROVIDER_CONTRACT_VERSION, {
-      error: `must be ${CLOUD_PROVIDER_CONTRACT_VERSION}, the contract version this OpsCrew reads`,
-    }),
-    id: z.string().min(1),
-    displayName: z.string(),
-    name: z.string(),
-    serverNoun: z.string(),
-    sizeNoun: z.string(),
-    consoleUrl: z.string(),
-    accountUrl: z.string(),
-    signupUrl: PlainUrlSchema.optional(),
-    pricingUrl: PlainUrlSchema.optional(),
-    credentials,
-    connector: fn<Definition["connector"]>(),
-    regions,
-    offering,
-    terraform,
-    texts,
-    samples,
-  })
-  .superRefine((definition, ctx) => {
+const definitionSchema: z.ZodType<Definition> = z.object({
+  contractVersion: z.literal(CLOUD_PROVIDER_CONTRACT_VERSION, {
+    error: `must be ${CLOUD_PROVIDER_CONTRACT_VERSION}, the contract version this OpsCrew reads`,
+  }),
+  id: z.string().min(1),
+  displayName: z.string(),
+  name: z.string(),
+  serverNoun: z.string(),
+  sizeNoun: z.string(),
+  consoleUrl: z.string(),
+  accountUrl: z.string(),
+  signupUrl: PlainUrlSchema.optional(),
+  pricingUrl: PlainUrlSchema.optional(),
+  credentials,
+  connector: fn<Definition["connector"]>(),
+  regions,
+  offering,
+  terraform,
+  texts,
+  samples,
+});
+
+/** {@link definitionSchema} with the checks across its parts and against its declaration. */
+function checkedSchema(declarations: Declarations) {
+  return definitionSchema.superRefine((definition, ctx) => {
+    const declared = declarations.find(({ id }) => id === definition.id);
+    if (hostPlanProviderIds(declarations).has(definition.id)) checkHostPlan(definition, ctx);
+    else checkCoordinates(definition, ctx);
     const {
       connectorFirewall,
       firewallResourceType,
@@ -385,15 +392,50 @@ const definitionSchema: z.ZodType<Definition> = z
       });
     }
     checkRootVariables(definition, ctx);
-    checkDeclaration(definition, ctx);
+    checkDeclaration(definition, declared, ctx);
   });
+}
+
+/** Coordinates for every location the regions map to, for the delay estimates. */
+function checkCoordinates({ regions }: Definition, ctx: z.RefinementCtx): void {
+  for (const location of new Set(Object.values(regions.locations).flat())) {
+    if (!Object.hasOwn(regions.coordinates, location)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["regions", "coordinates", location],
+        message: `has no coordinates for ${location}`,
+      });
+    }
+  }
+}
+
+/**
+ * A provider whose servers are set up by host plans (ADR 0029, D15): Terraform deletes its
+ * servers, no first boot is handed to them, and its module creates them with a real provider. Its
+ * locations need no coordinates: OpsCrew doesn't know where its servers are, as for a server the
+ * user owns.
+ */
+function checkHostPlan({ terraform }: Definition, ctx: z.RefinementCtx): void {
+  const refuse = (field: string, problem: string) =>
+    ctx.addIssue({
+      code: "custom",
+      path: ["terraform", field],
+      message: `${problem} with serverSetup host-plan`,
+    });
+  if (terraform.connectorRemoval) refuse("connectorRemoval", "must be false");
+  if (terraform.firstBoot !== undefined) refuse("firstBoot", "must be absent");
+  if (terraform.builtinOnly === true) refuse("builtinOnly", "must not be true");
+}
 
 /**
  * The fields a definition takes from its declaration (ADR 0041 D1, D8) equal the generated list's
  * copy of it, and the list declares the definition at all.
  */
-function checkDeclaration(definition: Definition, ctx: z.RefinementCtx): void {
-  const declared = CLOUD_PROVIDER_DECLARATIONS.find(({ id }) => id === definition.id);
+function checkDeclaration(
+  definition: Definition,
+  declared: CloudProviderDeclaration<RegExp> | undefined,
+  ctx: z.RefinementCtx,
+): void {
   if (declared === undefined) {
     ctx.addIssue({
       code: "custom",
@@ -526,11 +568,15 @@ function checkRootVariables(definition: Definition, ctx: z.RefinementCtx): void 
 }
 
 /**
- * Checks a cloud provider definition against the contract (ADR 0029) and returns it unchanged.
- * Throws an `INTERNAL` error naming the provider's id and the parts that fail.
+ * Checks a cloud provider definition against the contract (ADR 0029) and its declaration in
+ * `declarations` (the generated list's; a test passes its own), and returns it unchanged. Throws
+ * an `INTERNAL` error naming the provider's id and the parts that fail.
  */
-export function validateCloudProvider(candidate: unknown): CloudProviderDefinition {
-  const parsed = definitionSchema.safeParse(candidate);
+export function validateCloudProvider(
+  candidate: unknown,
+  declarations: Declarations = CLOUD_PROVIDER_DECLARATIONS,
+): CloudProviderDefinition {
+  const parsed = checkedSchema(declarations).safeParse(candidate);
   if (parsed.success) return candidate as CloudProviderDefinition;
   const id = isRecord(candidate) && typeof candidate.id === "string" ? candidate.id : undefined;
   const which =
