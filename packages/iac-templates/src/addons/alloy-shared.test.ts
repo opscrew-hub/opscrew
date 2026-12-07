@@ -6,14 +6,16 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { renderAlloyCompose } from "./alloy";
 import {
+  ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_SERVER_CONFIG_FILE,
   ALLOY_SHARED_VERSION,
   alloyAppConfigFile,
   alloyAppKey,
   alloyAppNeeds,
   renderAppAlloyConfig,
-  renderSharedAlloyCompose,
+  renderSharedAlloyComposeTemplate,
   renderSharedAlloyServerConfig,
 } from "./alloy-shared";
 
@@ -93,6 +95,7 @@ describe("072: shared multi-app Grafana Alloy templates", () => {
     const server = renderSharedAlloyServerConfig();
     expect(ALLOY_SHARED_VERSION).toBeGreaterThanOrEqual(1);
     expect(ALLOY_SERVER_CONFIG_FILE).toBe("00-server.alloy");
+    expect(ALLOY_COMPOSE_TEMPLATE_FILE).toBe("compose.yaml.tmpl");
     expect(declaredComponents(server)).toEqual([
       'prometheus.exporter.unix "host"',
       'prometheus.exporter.cadvisor "containers"',
@@ -105,7 +108,57 @@ describe("072: shared multi-app Grafana Alloy templates", () => {
     expect(server).not.toContain("local.file");
   });
 
-  it("produces zero colliding component labels across 00-server.alloy and two apps on the same own server", () => {
+  it("prefixes app keys with app_ so digit-leading names are valid Alloy identifiers and prefix-related names never collide", () => {
+    expect(alloyAppKey("my-shop")).toBe("app_my_shop");
+    expect(alloyAppKey("1shop")).toBe("app_1shop");
+    expect(alloyAppKey("a-b")).toBe("app_a_b");
+    expect(alloyAppKey("a-b-host")).toBe("app_a_b_host");
+    expect(alloyAppConfigFile("1shop")).toBe("app-1shop.alloy");
+
+    const serverCfg = renderSharedAlloyServerConfig();
+    const plans = [
+      makePlan({
+        name: "1shop",
+        domain: "1shop.example.com",
+        postgres: true,
+        grafanaCloud: GRAFANA_CLOUD,
+        monitoring: MONITORING,
+      }),
+      makePlan({
+        name: "a-b",
+        domain: "ab.example.com",
+        postgres: true,
+        grafanaCloud: GRAFANA_CLOUD,
+        monitoring: MONITORING,
+      }),
+      makePlan({
+        name: "a-b-host",
+        domain: "abhost.example.com",
+        postgres: true,
+        grafanaCloud: GRAFANA_CLOUD,
+        monitoring: MONITORING,
+      }),
+    ];
+
+    const all = [
+      ...declaredComponents(serverCfg),
+      ...plans.flatMap((p) =>
+        declaredComponents(
+          renderAppAlloyConfig(p, APP_SERVER, {
+            grafanaCloud: GRAFANA_CLOUD,
+            monitoring: { address: "front" },
+          }),
+        ),
+      ),
+    ];
+    expect(new Set(all).size).toBe(all.length);
+    for (const decl of all) {
+      const label = decl.match(/"([^"]+)"/)?.[1] ?? "";
+      expect(label).toMatch(/^[a-zA-Z_][a-zA-Z0-9_]*$/);
+    }
+  });
+
+  it("keeps service = 'db' labels and isolated credentials/filters when two apps both have a db service", () => {
     const shop = makePlan({
       name: "my-shop",
       domain: "shop.example.com",
@@ -120,9 +173,6 @@ describe("072: shared multi-app Grafana Alloy templates", () => {
       grafanaCloud: { ...GRAFANA_CLOUD, logSampling: 25 },
       monitoring: MONITORING,
     });
-
-    expect(alloyAppKey("my-shop")).toBe("my_shop");
-    expect(alloyAppConfigFile("my-shop")).toBe("app-my-shop.alloy");
 
     const serverCfg = renderSharedAlloyServerConfig();
     const shopCfg = renderAppAlloyConfig(shop, APP_SERVER, {
@@ -141,23 +191,23 @@ describe("072: shared multi-app Grafana Alloy templates", () => {
     ];
     expect(new Set(all).size).toBe(all.length);
 
-    // Each app references shared exporters, its own mask.re, its own credentials under apps/<app>/,
-    // and filters Caddy strictly to its own hostname.
     expect(shopCfg).toContain('filename       = "/rootfs/srv/apps/my-shop/mask.re"');
     expect(shopCfg).toContain('filename  = "/etc/alloy/apps/my-shop/grafana_cloud_credential"');
     expect(shopCfg).toContain('filename  = "/etc/alloy/apps/my-shop/postgres_monitor_credential"');
+    expect(shopCfg).toContain('replacement  = "db"');
     expect(shopCfg).toContain("shop\\\\.example\\\\.com");
     expect(shopCfg).not.toContain("my-blog");
 
     expect(blogCfg).toContain('filename       = "/rootfs/srv/apps/my-blog/mask.re"');
     expect(blogCfg).toContain('filename  = "/etc/alloy/apps/my-blog/grafana_cloud_credential"');
     expect(blogCfg).toContain('filename  = "/etc/alloy/apps/my-blog/postgres_monitor_credential"');
+    expect(blogCfg).toContain('replacement  = "db"');
     expect(blogCfg).toContain("blog\\\\.example\\\\.com");
     expect(blogCfg).toContain("rate = 0.25");
     expect(blogCfg).not.toContain("my-shop");
   });
 
-  it("unions external networks, max memory, and newest image version in renderSharedAlloyCompose", () => {
+  it("computes per-app needs and renders a hardened Compose template matching single-app hardening", () => {
     const shop = makePlan({
       name: "shop",
       domain: "shop.example.com",
@@ -182,39 +232,27 @@ describe("072: shared multi-app Grafana Alloy templates", () => {
     ]);
     expect(blogNeeds.networks).toEqual([]);
 
-    const compose = parse(renderSharedAlloyCompose([shopNeeds, blogNeeds])) as {
-      services: {
-        alloy: {
-          image: string;
-          hostname: string;
-          command: string[];
-          volumes: string[];
-          mem_limit: string;
-          networks: string[];
-        };
-        proxy: { mem_limit: string };
-      };
-      networks: Record<string, { external?: boolean }>;
+    const tmpl = parse(renderSharedAlloyComposeTemplate()) as {
+      services: Record<string, Record<string, unknown>>;
+    };
+    const single = parse(
+      renderAlloyCompose(shop, APP_SERVER, { monitoring: { address: "front" } }),
+    ) as {
+      services: Record<string, Record<string, unknown>>;
     };
 
-    expect(compose.services.alloy.hostname).toBe("opscrew-alloy");
-    expect(compose.services.alloy.image).toContain("v1.22.0");
-    expect(compose.services.alloy.mem_limit).toBe("256m");
-    expect(compose.services.proxy.mem_limit).toBe("48m");
-    expect(compose.services.alloy.command).toContain("/etc/alloy/conf.d");
-    expect(compose.services.alloy.volumes).toContain("./conf.d:/etc/alloy/conf.d:ro");
-    expect(compose.services.alloy.volumes).toContain("./apps:/etc/alloy/apps:ro");
-    expect(compose.services.alloy.networks).toEqual([
-      "default",
-      "opscrew-edge",
-      "opscrew-monitoring-push",
-      "shop_internal",
-    ]);
-    expect(compose.networks).toEqual({
-      default: {},
-      "opscrew-edge": { external: true },
-      "opscrew-monitoring-push": { external: true },
-      shop_internal: { external: true },
-    });
+    // Template carries the exact same hardening controls as single-app renderAlloyCompose.
+    for (const svc of ["alloy", "proxy"] as const) {
+      expect(tmpl.services[svc]?.cap_drop).toEqual(single.services[svc]?.cap_drop);
+      expect(tmpl.services[svc]?.security_opt).toEqual(single.services[svc]?.security_opt);
+      expect(tmpl.services[svc]?.logging).toEqual(single.services[svc]?.logging);
+      expect(tmpl.services[svc]?.read_only).toEqual(single.services[svc]?.read_only);
+      expect(tmpl.services[svc]?.tmpfs).toEqual(single.services[svc]?.tmpfs);
+      expect(tmpl.services[svc]?.memswap_limit).toBe(tmpl.services[svc]?.mem_limit);
+    }
+    expect(tmpl.services.alloy?.hostname).toBe("opscrew-alloy");
+    expect(tmpl.services.alloy?.command).toContain("/etc/alloy/conf.d");
+    expect(tmpl.services.alloy?.volumes).toContain("./conf.d:/etc/alloy/conf.d:ro");
+    expect(tmpl.services.alloy?.volumes).toContain("./apps:/etc/alloy/apps:ro");
   });
 });

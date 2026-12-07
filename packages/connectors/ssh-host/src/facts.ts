@@ -676,8 +676,8 @@ export const HostFactsSchema = z.object({
       postgresHost: z.string().optional(),
       /** True when Alloy runs in the multi-app shared folder layout (`conf.d/`, feature 072). */
       shared: z.boolean().optional(),
-      /** Version stamp of the shared server files (`00-server.alloy`, `Caddyfile`). */
-      sharedVersion: z.number().int().positive().optional(),
+      /** Version stamp of the shared server files (`00-server.alloy`, `Caddyfile`, `compose.yaml.tmpl`). */
+      sharedVersion: z.number().int().nonnegative().optional(),
       /** Per-app state in shared mode, keyed by app name. */
       apps: z
         .record(

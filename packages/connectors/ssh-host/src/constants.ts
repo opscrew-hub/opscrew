@@ -267,6 +267,8 @@ export const ALLOY_APPS_DIR = "apps";
 export const ALLOY_NEEDS_FILE = "needs.env";
 /** Shared server-level Alloy config filename inside `conf.d/`. */
 export const ALLOY_SERVER_CONFIG = "00-server.alloy";
+/** Shared hardened Compose template file placed beside `compose.yaml` in shared Alloy mode. */
+export const ALLOY_COMPOSE_TEMPLATE_FILE = "compose.yaml.tmpl";
 
 /** The text in Beszel's rendered `config.yml` that the host step replaces with the agent token. */
 // biome-ignore lint/suspicious/noTemplateCurlyInString: the placeholder is literal text.

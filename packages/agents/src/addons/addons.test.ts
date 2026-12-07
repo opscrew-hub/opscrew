@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import {
+  ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_NEEDS_FILE,
   ALLOY_SERVER_CONFIG,
   type ApplyOptions,
@@ -11,7 +12,7 @@ import {
   HostFactsSchema,
   type HostPlan,
   hostPlanHash,
-  renderAlloyNeedsEnv,
+  needsEnvOf,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRequest, CommandRunner, RemoteExec } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError, sha256Hex } from "@opscrew/core";
@@ -1302,14 +1303,7 @@ describe.skipIf(!hasGit)("add-ons on a server the user owns", () => {
     const enable = monitoringAlloy(after, "app", true);
     const shared = enable.shared!;
     const appConf = `app-${after.app.name}.alloy`;
-    const needsEnv = renderAlloyNeedsEnv({
-      alloyVersion: shared.alloyVersion,
-      alloyImage: shared.image,
-      proxyImage: shared.proxyImage,
-      alloyMb: shared.alloyMb,
-      proxyMb: shared.proxyMb,
-      networks: shared.networks ?? [],
-    });
+    const needsEnv = needsEnvOf({ ...shared, networks: shared.networks ?? [] });
     s.host.facts = HostFactsSchema.parse({
       ...s.host.facts,
       containers: [
@@ -1322,6 +1316,7 @@ describe.skipIf(!hasGit)("add-ons on a server the user owns", () => {
         destinations: ["monitoring"],
         files: {
           [ALLOY_SERVER_CONFIG]: sha256Hex(enable.files[ALLOY_SERVER_CONFIG]!),
+          [ALLOY_COMPOSE_TEMPLATE_FILE]: sha256Hex(enable.files[ALLOY_COMPOSE_TEMPLATE_FILE]!),
           Caddyfile: sha256Hex(enable.files.Caddyfile!),
         },
         apps: {
@@ -1331,7 +1326,7 @@ describe.skipIf(!hasGit)("add-ons on a server the user owns", () => {
               [appConf]: sha256Hex(enable.files[appConf]!),
               [ALLOY_NEEDS_FILE]: sha256Hex(needsEnv),
             },
-            postgresHost: "db",
+            postgresHost: `${after.app.name}-db-1`,
           },
         },
       },

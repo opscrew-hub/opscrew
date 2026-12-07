@@ -14,6 +14,8 @@
 import { join } from "node:path";
 import {
   type AddonEnable,
+  alloyOwners,
+  type HostFacts,
   type HostPlan,
   hostPlanHash,
   MONITOR_LOGIN,
@@ -24,6 +26,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import { listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import {
+  ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_SERVER_CONFIG_FILE,
   ALLOY_SHARED_VERSION,
   type AlloyDestinations,
@@ -39,6 +42,7 @@ import {
   renderAppAlloyConfig,
   renderMonitoringStack,
   renderProxyCaddyfile,
+  renderSharedAlloyComposeTemplate,
   renderSharedAlloyServerConfig,
 } from "@opscrew/iac-templates";
 import {
@@ -488,15 +492,24 @@ const runAs = (server: Reached) => (server.own ? "root" : "login") as "root" | "
  * monitoring values, the login's password or marker kept while a server the deploy has not started
  * the app on still has the login.
  */
+/** True when `plan` (with monitoring turned off) owns a monitoring Alloy config on `server`. */
+export function shouldRemoveMonitoringAlloy(
+  plan: DeployPlan,
+  server: { own: boolean; facts: Pick<HostFacts, "alloy" | "record"> },
+): boolean {
+  const alloy = server.facts.alloy;
+  const ours = !server.own || alloyOwners(server.facts.record?.addons).includes(plan.app.name);
+  const dests = alloy?.shared ? alloy.apps?.[plan.app.name]?.destinations : alloy?.destinations;
+  return ours && dests?.includes("monitoring") === true;
+}
+
 async function removals(run: Run): Promise<Change[]> {
   const { deps, plan, servers, kept, input } = run;
   const monitoring = monitoringOf(plan);
   const changes: Change[] = [];
   if (monitoring === undefined) {
     for (const server of servers) {
-      const alloy = server.facts.alloy;
-      const ours = !server.own || server.facts.record?.addons?.alloy === plan.app.name;
-      if (ours && alloy?.destinations.includes("monitoring") === true) {
+      if (shouldRemoveMonitoringAlloy(plan, server)) {
         changes.push({ host: await alloyBack(run, server) });
       }
     }
@@ -919,6 +932,7 @@ export function grafanaCloudSharedAlloy(plan: DeployPlan): AddonEnable<"alloy"> 
     files: {
       [ALLOY_SERVER_CONFIG_FILE]: renderSharedAlloyServerConfig(),
       [alloyAppConfigFile(plan.app.name)]: renderAppAlloyConfig(plan, APP_SERVER, destinations),
+      [ALLOY_COMPOSE_TEMPLATE_FILE]: renderSharedAlloyComposeTemplate(),
       Caddyfile: renderProxyCaddyfile("grafana-cloud"),
     },
     server: APP_SERVER,
@@ -970,11 +984,13 @@ export function monitoringAlloy(
       files: {
         [ALLOY_SERVER_CONFIG_FILE]: renderSharedAlloyServerConfig(),
         [alloyAppConfigFile(plan.app.name)]: renderAppAlloyConfig(plan, server, destinations),
+        [ALLOY_COMPOSE_TEMPLATE_FILE]: renderSharedAlloyComposeTemplate(),
         Caddyfile: renderProxyCaddyfile("grafana-cloud"),
       },
       server,
       destinations: destList,
-      ...(postgres === undefined ? {} : { postgresHost: postgres.name }),
+      // Use the unique Compose container name in shared mode so two apps' `db` services never collide on DNS.
+      ...(postgres === undefined ? {} : { postgresHost: `${plan.app.name}-${postgres.name}-1` }),
       shared: {
         version: ALLOY_SHARED_VERSION,
         alloyVersion: needs.version,

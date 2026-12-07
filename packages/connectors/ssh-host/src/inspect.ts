@@ -347,9 +347,10 @@ done
 for d in ${addonDir("alloy", "root")} ${addonDir("alloy", "login")}; do
   if [ -L "$d" ] || [ ! -f "$d/compose.yaml" ]; then continue; fi
   if [ -d "$d/${ALLOY_CONF_DIR}" ] && [ ! -L "$d/${ALLOY_CONF_DIR}" ]; then
-    sv=1
+    sv=0
     if [ -f "$d/${ALLOY_SHARED_VERSION_FILE}" ] && [ ! -L "$d/${ALLOY_SHARED_VERSION_FILE}" ]; then
-      sv=$(head -n 1 "$d/${ALLOY_SHARED_VERSION_FILE}")
+      raw_sv=$(head -n 1 "$d/${ALLOY_SHARED_VERSION_FILE}")
+      case "$raw_sv" in ''|*[!0-9]*) sv=0 ;; *) sv=$raw_sv ;; esac
     fi
     echo "alloyshared $sv"
     for f in "$d"/* "$d/${ALLOY_CONF_DIR}/${ALLOY_SERVER_CONFIG}"; do

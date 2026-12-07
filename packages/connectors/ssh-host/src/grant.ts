@@ -14,7 +14,10 @@
  * statement's two halves, so it is never part of a plan or a script.
  */
 import { z } from "zod";
+import { MONITOR_LOGIN } from "./constants";
 import { ServiceNameSchema } from "./types";
+
+export { MONITOR_LOGIN };
 
 /** The databases whose device logins a host step makes (the Redis-protocol kinds declare theirs). */
 export const GRANT_KINDS = ["postgres", "mysql", "mariadb", "mongodb"] as const;
@@ -39,14 +42,6 @@ const MONGO_ROOT_PASSWORD = `(require("fs").existsSync("${PASSWORD_FILE}") ? req
 
 /** Logins the engines or OpsCrew already use, never a device's: removing one would break the app. */
 const RESERVED_LOGINS = new Set(["app", "root", "postgres", "admin", "healthcheck", "mysql"]);
-
-/**
- * The Postgres login OpsCrew's monitoring reads the database server's statistics with (access
- * `monitor`): `LOGIN`, at most 3 connections and `pg_monitor`, nothing else (feature 020).
- */
-import { MONITOR_LOGIN } from "./constants";
-
-export { MONITOR_LOGIN };
 
 /**
  * The `grant` step's parameters (contracts/split-placement.md and contracts/monitoring.md

@@ -1077,7 +1077,21 @@ export async function applyHostPlan(
     for (const { step } of changes) {
       if (!isAddon(step.id)) continue;
       if (step.id === "alloy") {
-        if (step.params.shared === true) continue;
+        if (step.params.shared === true) {
+          if (isRemoval(valid, step) && step.params.keepShared !== true) {
+            const others = ctx.recorder.alloyOwners().filter((o) => o !== valid.app);
+            const activeOther = others.find(
+              (o) => !ownerGone("alloy", o, ctx.recorder?.apps ?? []),
+            );
+            if (activeOther !== undefined) {
+              throw refuse(
+                `Another app ("${activeOther}") joined Grafana Alloy since this plan was made, so OpsCrew changed nothing.`,
+                `Make a fresh plan with ${opts.command}.`,
+              );
+            }
+          }
+          continue;
+        }
         const owners = ctx.recorder.alloyOwners().filter((o) => o !== valid.app);
         const owner = owners[0];
         if (owner === undefined) continue;

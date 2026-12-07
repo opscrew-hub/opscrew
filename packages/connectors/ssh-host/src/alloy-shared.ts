@@ -4,24 +4,33 @@
  *
  * - Directory layout under `/srv/opscrew/addons/alloy`:
  *   - `conf.d/00-server.alloy` (shared host exporters + Docker discovery, version-stamped)
- *   - `conf.d/app-<app>.alloy` (per-app self-contained config with prefixed labels)
+ *   - `conf.d/app-<app>.alloy` (per-app self-contained config with `app_<key>_` prefixed labels)
  *   - `Caddyfile` (shared read-only Docker proxy Caddyfile, version-stamped)
+ *   - `compose.yaml.tmpl` (hardened Compose template rendered in TS, version-stamped)
  *   - `apps/<app>/needs.env` (plain version/image/memory/networks declaration)
  *   - `apps/<app>/.opscrew-destinations`, optional `.opscrew-postgres-host`
  *   - `apps/<app>/grafana_cloud_credential` and/or `postgres_monitor_credential` (`0600`)
- *   - `compose.yaml` (deterministically assembled from all `apps/* /needs.env`)
- * - Fail-closed validation: stages combined `conf.d/*.alloy` and runs `alloy validate` in an
- *   isolated read-only `--network none` container before touching live `conf.d/` or restarting.
- * - Partial vs final removal: keeps Alloy running for remaining apps after re-validating and
- *   re-assembling `compose.yaml`; removes `opscrew-alloy` and `/srv/opscrew/addons/alloy` only
- *   when the last app disables it.
+ *   - `compose.yaml` (deterministically assembled from `compose.yaml.tmpl` + all `apps/* /needs.env`)
+ * - Serialised with `flock -w 300` on `$DIR/.opscrew-alloy.lock` on both apply and remove.
+ * - Fail-closed validation: pulls image if needed, stages combined `conf.d/*.alloy`, and runs
+ *   `alloy validate` in an isolated read-only `--network none` container before touching live files.
+ * - Version guard: refuses when `.opscrew-shared-version` on the server is newer than this OpsCrew.
+ * - Partial vs final removal: refuses `keepShared: false` if another app's folder appeared in
+ *   `$DIR/apps/`; removes `opscrew-alloy` and `$DIR` only when the last app disables it.
  */
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
+  alloySecretReadLines,
+  alloySecretWriteLines,
+  COMPOSE_HELPERS,
+  IDS_HELPER,
+} from "./addon-helpers";
+import {
   ADDON_PROJECTS,
   ADDONS_ROOT,
   ALLOY_APPS_DIR,
+  ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_CONF_DIR,
   ALLOY_DESTINATIONS,
   ALLOY_DESTINATIONS_FILE,
@@ -32,28 +41,27 @@ import {
   ALLOY_SHARED_VERSION_FILE,
   addonDir,
   EMPTY_MASK,
-  MAX_COMPOSE_BYTES,
-  MONITOR_LOGIN,
   maskFilePath,
 } from "./constants";
 import { buildScript } from "./shell";
 import type { StepScripts } from "./steps";
-import type { HostPlan, HostStep, SecretName } from "./types";
+import {
+  AppNameSchema,
+  ComposeTextSchema,
+  type HostPlan,
+  type HostStep,
+  type SecretName,
+  ServerNameSchema,
+  ServiceNameSchema,
+} from "./types";
 
 const RunAsSchema = z.enum(["root", "login"]);
-const AppNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
-const ServerNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
-const ServiceNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
-const ComposeTextSchema = z
-  .string()
-  .min(1)
-  .max(MAX_COMPOSE_BYTES)
-  .refine((text) => !text.includes("\0"));
 
 const MINUTE = 60_000;
 const NETWORK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 const IMAGE_REF_RE = /^[a-z0-9./:_-]+(?:@sha256:[0-9a-f]{64})?$/i;
 const SEMVER_RE = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
+const DEFAULT_SHARED_VERSION = 1;
 
 /** Schema for shared multi-app Alloy metadata supplied in `planAddon("alloy", { enable: { shared } })`. */
 export const SharedAlloyMetaSchema = z.strictObject({
@@ -89,6 +97,7 @@ const SharedAlloyRemoveParamsSchema = z.object({
   keepData: z.boolean(),
   shared: z.literal(true),
   keepShared: z.boolean(),
+  sharedVersion: z.number().int().positive().default(DEFAULT_SHARED_VERSION),
 });
 
 /** Deterministic plain `needs.env` written into `apps/<app>/needs.env` for server-side Compose assembly. */
@@ -112,6 +121,20 @@ export function renderAlloyNeedsEnv(meta: {
   ].join("\n");
 }
 
+/** Renders `needs.env` directly from {@link SharedAlloyMeta} (or its input shape with optional `networks`). */
+export function needsEnvOf(
+  meta: Omit<SharedAlloyMeta, "networks"> & { networks?: readonly string[] },
+): string {
+  return renderAlloyNeedsEnv({
+    alloyVersion: meta.alloyVersion,
+    alloyImage: meta.image,
+    proxyImage: meta.proxyImage,
+    alloyMb: meta.alloyMb,
+    proxyMb: meta.proxyMb,
+    networks: meta.networks ?? [],
+  });
+}
+
 function invalid(step: HostStep, detail: string): OpsCrewError {
   return new OpsCrewError(
     "INVALID_INPUT",
@@ -123,6 +146,18 @@ function base64(text: string): string {
   return Buffer.from(text, "utf8").toString("base64");
 }
 
+const LOCK_SH = `exec 9>"$DIR/.opscrew-alloy.lock"
+flock -w 300 9 || fail "Another app's Grafana Alloy change did not finish within five minutes, so OpsCrew changed nothing."`;
+
+const VERSION_GUARD_SH = `cur_sv=0
+if [ -f "$DIR/${ALLOY_SHARED_VERSION_FILE}" ] && [ ! -L "$DIR/${ALLOY_SHARED_VERSION_FILE}" ]; then
+  raw_sv=$(head -n 1 "$DIR/${ALLOY_SHARED_VERSION_FILE}")
+  case "$raw_sv" in ''|*[!0-9]*) cur_sv=0 ;; *) cur_sv=$raw_sv ;; esac
+fi
+if [ "$cur_sv" -gt "$SHARED_VERSION" ]; then
+  fail "Grafana Alloy on this server uses a newer shared layout (v$cur_sv) than this OpsCrew supports (v$SHARED_VERSION). Update OpsCrew and try again; nothing was changed."
+fi`;
+
 const COMMON_SH = `fail() { echo "$*" >&2; exit 1; }
 write_file() {
   target=$1; mode=$2; owner=\${3:-}
@@ -132,23 +167,8 @@ write_file() {
   if [ -n "$owner" ]; then chown "$owner" "$tmp"; fi
   mv -f "$tmp" "$target"
 }
-compose() { docker compose -p "$PROJECT" -f "$DIR/compose.yaml" "$@"; }
-sum_of() { sha256sum "$1" 2>/dev/null | cut -d ' ' -f 1; }
-put() {
-  if [ -L "$1" ]; then fail "$1 is a symbolic link; OpsCrew does not follow it."; fi
-  write_file "$1" "\${2:-0600}" "$owner"
-}
-own_dir() {
-  if [ -L "$1" ]; then fail "$1 is a symbolic link; OpsCrew does not follow it."; fi
-  install -d -m "\${2:-0700}" "$1"
-  if [ -n "$owner" ]; then chown "$owner" "$1"; fi
-}
-all_running() {
-  want=$(compose config --services 2>/dev/null | sort) || return 1
-  have=$(compose ps --services --status running 2>/dev/null | sort) || return 1
-  [ -n "$want" ] && [ "$want" = "$have" ]
-}
-ids() { printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u "$USER_NAME")" "$(id -g "$USER_NAME")"; }
+${COMPOSE_HELPERS}
+${IDS_HELPER}
 nf_val() {
   _k=$2
   while IFS='=' read -r _rk _rv || [ -n "$_rk" ]; do
@@ -165,117 +185,114 @@ ver_gt() {
   [ "\${a2:-0}" -lt "\${b2:-0}" ] && return 1
   [ "\${a3:-0}" -gt "\${b3:-0}" ]
 }
-pick_alloy_image() {
-  best_ver=''; best_img=''
+scan_apps() {
+  best_ver=\${1:-}; best_img=\${2:-}; best_proxy=''
+  sum_alloy=0; max_proxy=0; raw_nets=''
   if [ -d "$DIR/${ALLOY_APPS_DIR}" ] && [ ! -L "$DIR/${ALLOY_APPS_DIR}" ]; then
     for nf in "$DIR/${ALLOY_APPS_DIR}"/*/${ALLOY_NEEDS_FILE}; do
       if [ ! -f "$nf" ] || [ -L "$nf" ]; then continue; fi
       v=$(nf_val "$nf" ALLOY_VERSION)
       img=$(nf_val "$nf" ALLOY_IMAGE)
-      if [ -z "$v" ] || [ -z "$img" ]; then continue; fi
-      if [ -z "$best_ver" ] || ver_gt "$v" "$best_ver"; then
-        best_ver=$v
-        best_img=$img
+      pimg=$(nf_val "$nf" PROXY_IMAGE)
+      amb=$(nf_val "$nf" ALLOY_MB)
+      pmb=$(nf_val "$nf" PROXY_MB)
+      nets=$(nf_val "$nf" NETWORKS)
+      if [ -n "$v" ] && [ -n "$img" ]; then
+        if [ -z "$best_ver" ] || ver_gt "$v" "$best_ver"; then
+          best_ver=$v
+          best_img=$img
+          best_proxy=$pimg
+        elif [ -z "$best_proxy" ] && [ -n "$pimg" ]; then
+          best_proxy=$pimg
+        fi
       fi
+      sum_alloy=$((sum_alloy + \${amb:-0}))
+      if [ "\${pmb:-0}" -gt "$max_proxy" ]; then max_proxy=$pmb; fi
+      if [ -n "$nets" ]; then raw_nets="$raw_nets $nets"; fi
     done
   fi
-  printf '%s' "$best_img"
+}
+validate_conf() {
+  _stage=$1; _img=$2; _err="$DIR/.validate-err.$$"
+  rm -f "$_err"
+  if ! docker image inspect "$_img" >/dev/null 2>&1; then
+    if ! docker pull "$_img" >/dev/null 2>"$_err"; then
+      _msg=$(tail -n 5 "$_err" 2>/dev/null | tr '\\n' ' ')
+      rm -f "$_err"
+      rm -rf "$_stage"
+      fail "Could not pull Grafana Alloy image $_img: \${_msg:-docker pull failed}. OpsCrew left the running Grafana Alloy unchanged."
+    fi
+  fi
+  if ! docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true -v "$_stage:/etc/alloy/conf.d:ro" "$_img" validate /etc/alloy/conf.d >/dev/null 2>"$_err"; then
+    _msg=$(tail -n 5 "$_err" 2>/dev/null | tr '\\n' ' ')
+    rm -f "$_err"
+    rm -rf "$_stage"
+    fail "Grafana Alloy rejected the combined configuration in $DIR/${ALLOY_CONF_DIR} (alloy validate failed): \${_msg:-unknown error}. OpsCrew left the running Grafana Alloy unchanged."
+  fi
+  rm -f "$_err"
 }
 assemble_compose() {
-  best_ver=''; best_img=''; best_proxy=''
-  max_alloy=0; max_proxy=0; raw_nets=''
-  for nf in "$DIR/${ALLOY_APPS_DIR}"/*/${ALLOY_NEEDS_FILE}; do
-    if [ ! -f "$nf" ] || [ -L "$nf" ]; then continue; fi
-    v=$(nf_val "$nf" ALLOY_VERSION)
-    img=$(nf_val "$nf" ALLOY_IMAGE)
-    pimg=$(nf_val "$nf" PROXY_IMAGE)
-    amb=$(nf_val "$nf" ALLOY_MB)
-    pmb=$(nf_val "$nf" PROXY_MB)
-    nets=$(nf_val "$nf" NETWORKS)
-    if [ -z "$best_ver" ] || ver_gt "$v" "$best_ver"; then
-      best_ver=$v
-      best_img=$img
-      best_proxy=$pimg
-    fi
-    if [ "\${amb:-0}" -gt "$max_alloy" ]; then max_alloy=$amb; fi
-    if [ "\${pmb:-0}" -gt "$max_proxy" ]; then max_proxy=$pmb; fi
-    if [ -n "$nets" ]; then raw_nets="$raw_nets $nets"; fi
-  done
+  scan_apps
   [ -n "$best_img" ] || fail "No monitored app needs file was found in $DIR/${ALLOY_APPS_DIR}."
-  gomem=$((max_alloy * 80 / 100))MiB
+  [ -f "$DIR/${ALLOY_COMPOSE_TEMPLATE_FILE}" ] && [ ! -L "$DIR/${ALLOY_COMPOSE_TEMPLATE_FILE}" ] || fail "Missing shared Compose template $DIR/${ALLOY_COMPOSE_TEMPLATE_FILE}."
+  gomem=$((sum_alloy * 80 / 100))MiB
   sorted_nets=''
   if [ -n "$raw_nets" ]; then
-    sorted_nets=$(printf '%s\\n' $raw_nets | grep -v '^$' | sort -u)
+    sorted_nets=$(printf '%s\\n' $raw_nets | grep -v '^$' | sort -u | tr '\\n' ' ')
   fi
-  {
-    printf '# Generated by OpsCrew (shared Alloy); assembled from each monitored app on this server.\\n'
-    printf 'name: %s\\n' "$PROJECT"
-    printf 'services:\\n'
-    printf '  proxy:\\n'
-    printf '    image: %s\\n' "$best_proxy"
-    printf '    restart: unless-stopped\\n'
-    printf '    user: "0:\${OPSCREW_DEPLOY_GID}"\\n'
-    printf '    network_mode: none\\n'
-    printf '    volumes:\\n'
-    printf '      - ./Caddyfile:/etc/caddy/Caddyfile:ro\\n'
-    printf '      - /var/run/docker.sock:/var/run/docker.sock\\n'
-    printf '      - docker_ro:/run/opscrew-docker-ro\\n'
-    printf '    read_only: true\\n'
-    printf '    tmpfs:\\n'
-    printf '      - /data\\n'
-    printf '      - /config\\n'
-    printf '    cap_add:\\n'
-    printf '      - NET_BIND_SERVICE\\n'
-    printf '    mem_limit: %sm\\n' "$max_proxy"
-    printf '    cap_drop:\\n'
-    printf '      - ALL\\n'
-    printf '    security_opt:\\n'
-    printf '      - no-new-privileges:true\\n'
-    printf '  alloy:\\n'
-    printf '    image: %s\\n' "$best_img"
-    printf '    restart: unless-stopped\\n'
-    printf '    hostname: %s\\n' "$PROJECT"
-    printf '    user: "\${OPSCREW_DEPLOY_UID}:\${OPSCREW_DEPLOY_GID}"\\n'
-    printf '    command:\\n'
-    printf '      - run\\n'
-    printf '      - --storage.path=/var/lib/%s\\n' "$PROJECT"
-    printf '      - --disable-reporting\\n'
-    printf '      - --server.http.listen-addr=127.0.0.1:12345\\n'
-    printf '      - /etc/alloy/conf.d\\n'
-    printf '    environment:\\n'
-    printf '      GOMEMLIMIT: %s\\n' "$gomem"
-    printf '    volumes:\\n'
-    printf '      - ./conf.d:/etc/alloy/conf.d:ro\\n'
-    printf '      - ./apps:/etc/alloy/apps:ro\\n'
-    printf '      - ./data:/var/lib/%s\\n' "$PROJECT"
-    printf '      - docker_ro:/run/opscrew-docker-ro\\n'
-    printf '      - /:/rootfs:ro\\n'
-    printf '      - /sys:/sys:ro\\n'
-    printf '    depends_on:\\n'
-    printf '      - proxy\\n'
-    printf '    read_only: true\\n'
-    printf '    tmpfs:\\n'
-    printf '      - /tmp\\n'
-    printf '    mem_limit: %sm\\n' "$max_alloy"
-    printf '    cap_drop:\\n'
-    printf '      - ALL\\n'
-    printf '    security_opt:\\n'
-    printf '      - no-new-privileges:true\\n'
-    if [ -n "$sorted_nets" ]; then
-      printf '    networks:\\n'
-      printf '      - default\\n'
-      for net in $sorted_nets; do
-        printf '      - %s\\n' "$net"
-      done
-      printf 'networks:\\n'
-      printf '  default: {}\\n'
-      for net in $sorted_nets; do
-        printf '  %s:\\n    external: true\\n' "$net"
-      done
-    fi
-    printf 'volumes:\\n'
-    printf '  docker_ro: {}\\n'
-  } | put "$DIR/compose.yaml" 0644
+  P_IMG="$best_proxy" P_MEM="\${max_proxy}m" A_IMG="$best_img" A_MEM="\${sum_alloy}m" A_GO="$gomem" NETS="$sorted_nets" awk '
+    BEGIN {
+      n = split(ENVIRON["NETS"], nets, /[[:space:]]+/)
+      count = 0
+      for (i = 1; i <= n; i++) if (nets[i] != "") net_list[++count] = nets[i]
+      pending = ""
+      has_pending = 0
+    }
+    function sub_scalars(s) {
+      gsub(/"?@@PROXY_IMAGE@@"?/, ENVIRON["P_IMG"], s)
+      gsub(/"?@@PROXY_MEM@@"?/, ENVIRON["P_MEM"], s)
+      gsub(/"?@@ALLOY_IMAGE@@"?/, ENVIRON["A_IMG"], s)
+      gsub(/"?@@ALLOY_MEM@@"?/, ENVIRON["A_MEM"], s)
+      gsub(/"?@@ALLOY_GOMEMLIMIT@@"?/, ENVIRON["A_GO"], s)
+      return s
+    }
+    {
+      if (has_pending) {
+        if (index($0, "@@ALLOY_SERVICE_NETWORKS@@") > 0) {
+          if (count > 0) {
+            print pending
+            print "      - default"
+            for (i = 1; i <= count; i++) print "      - " net_list[i]
+          }
+          has_pending = 0
+          next
+        }
+        if (index($0, "@@ALLOY_TOP_NETWORKS@@") > 0) {
+          if (count > 0) {
+            print pending
+            print "  default: {}"
+            for (i = 1; i <= count; i++) {
+              print "  " net_list[i] ":"
+              print "    external: true"
+            }
+          }
+          has_pending = 0
+          next
+        }
+        print sub_scalars(pending)
+        has_pending = 0
+      }
+      if ($0 == "    networks:" || $0 == "networks:") {
+        pending = $0
+        has_pending = 1
+        next
+      }
+      print sub_scalars($0)
+    }
+    END {
+      if (has_pending) print sub_scalars(pending)
+    }
+  ' "$DIR/${ALLOY_COMPOSE_TEMPLATE_FILE}" | put "$DIR/compose.yaml" 0644
 }`;
 
 /**
@@ -293,10 +310,12 @@ export function sharedAlloyScripts(plan: HostPlan, step: HostStep): StepScripts 
   const serverCfg = step.params[`file:${ALLOY_SERVER_CONFIG}`];
   const appCfg = step.params[`file:${appConfName}`];
   const caddyfile = step.params["file:Caddyfile"];
+  const composeTmpl = step.params[`file:${ALLOY_COMPOSE_TEMPLATE_FILE}`];
   for (const [name, content] of [
     [ALLOY_SERVER_CONFIG, serverCfg],
     [appConfName, appCfg],
     ["Caddyfile", caddyfile],
+    [ALLOY_COMPOSE_TEMPLATE_FILE, composeTmpl],
   ] as const) {
     if (!ComposeTextSchema.safeParse(content).success) {
       throw invalid(step, `file:${name}`);
@@ -344,35 +363,8 @@ export function sharedAlloyScripts(plan: HostPlan, step: HostStep): StepScripts 
   const needsSha = sha256Hex(needsEnv);
   const serverCfgSha = sha256Hex(serverCfg as string);
   const caddySha = sha256Hex(caddyfile as string);
+  const composeTmplSha = sha256Hex(composeTmpl as string);
   const appManifest = `${appConfName}:${appConfSha} ${ALLOY_NEEDS_FILE}:${needsSha}`;
-
-  const readSecretLines: string[] = [];
-  if (cloud) {
-    readSecretLines.push(
-      "token=''",
-      "IFS= read -r token || true",
-      `case "$token" in ''|*[!A-Za-z0-9+/=_.-]*) token=''; fail 'No valid Grafana Cloud token arrived on standard input, so Grafana Alloy was not set up.' ;; esac`,
-    );
-  }
-  if (postgres) {
-    readSecretLines.push(
-      "pgpw=''",
-      "IFS= read -r pgpw || true",
-      `case "$pgpw" in ''|*[!A-Za-z0-9]*) pgpw=''; fail 'No valid password of the monitoring login arrived on standard input, so Grafana Alloy was not set up.' ;; esac`,
-    );
-  }
-
-  const writeSecretLines: string[] = [];
-  if (cloud) {
-    writeSecretLines.push(`printf '%s' "$token" | put "$APP_DIR/${cloudFile}"`, "token=''");
-  }
-  if (postgres) {
-    writeSecretLines.push(
-      `printf 'postgresql://${MONITOR_LOGIN}:%s@%s:5432/postgres?sslmode=disable' "$pgpw" "$POSTGRES_HOST" | put "$APP_DIR/${postgresFile}"`,
-      "pgpw=''",
-      `printf '%s\\n' "$POSTGRES_HOST" | put "$APP_DIR/${ALLOY_POSTGRES_HOST_FILE}" 0644`,
-    );
-  }
 
   const params = {
     DIR: dir,
@@ -389,6 +381,8 @@ export function sharedAlloyScripts(plan: HostPlan, step: HostStep): StepScripts 
     SERVER_CFG_SHA: serverCfgSha,
     CADDY_B64: base64(caddyfile as string),
     CADDY_SHA: caddySha,
+    COMPOSE_TMPL_B64: base64(composeTmpl as string),
+    COMPOSE_TMPL_SHA: composeTmplSha,
     APP_CFG_B64: base64(appCfg as string),
     APP_CFG_SHA: appConfSha,
     NEEDS_B64: base64(needsEnv),
@@ -405,7 +399,7 @@ export function sharedAlloyScripts(plan: HostPlan, step: HostStep): StepScripts 
   const verifyHelper = `app_files_ok() {
   [ -d "$DIR/${ALLOY_CONF_DIR}" ] && [ ! -L "$DIR/${ALLOY_CONF_DIR}" ] || return 1
   [ -f "$DIR/${ALLOY_CONF_DIR}/${ALLOY_SERVER_CONFIG}" ] || return 1
-  [ -f "$DIR/Caddyfile" ] && [ -f "$DIR/compose.yaml" ] || return 1
+  [ -f "$DIR/Caddyfile" ] && [ -f "$DIR/${ALLOY_COMPOSE_TEMPLATE_FILE}" ] && [ -f "$DIR/compose.yaml" ] || return 1
   [ -f "$APP_DIR/.opscrew-files" ] && [ "$(cat "$APP_DIR/.opscrew-files")" = "$APP_MANIFEST" ] || return 1
   [ "$(sum_of "$DIR/${ALLOY_CONF_DIR}/$APP_CONF_NAME")" = "$APP_CFG_SHA" ] || return 1
   [ "$(sum_of "$APP_DIR/${ALLOY_NEEDS_FILE}")" = "$NEEDS_SHA" ] || return 1
@@ -418,11 +412,10 @@ export function sharedAlloyScripts(plan: HostPlan, step: HostStep): StepScripts 
   [ "$(cat "$DIR/.env" 2>/dev/null)" = "$(ids)" ] || return 1
   sv=$(cat "$DIR/${ALLOY_SHARED_VERSION_FILE}" 2>/dev/null || printf '0')
   case "$sv" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$sv" -ge "$SHARED_VERSION" ] || return 1
-  if [ "$sv" -eq "$SHARED_VERSION" ]; then
-    [ "$(sum_of "$DIR/${ALLOY_CONF_DIR}/${ALLOY_SERVER_CONFIG}")" = "$SERVER_CFG_SHA" ] || return 1
-    [ "$(sum_of "$DIR/Caddyfile")" = "$CADDY_SHA" ] || return 1
-  fi
+  [ "$sv" -eq "$SHARED_VERSION" ] || return 1
+  [ "$(sum_of "$DIR/${ALLOY_CONF_DIR}/${ALLOY_SERVER_CONFIG}")" = "$SERVER_CFG_SHA" ] || return 1
+  [ "$(sum_of "$DIR/Caddyfile")" = "$CADDY_SHA" ] || return 1
+  [ "$(sum_of "$DIR/${ALLOY_COMPOSE_TEMPLATE_FILE}")" = "$COMPOSE_TMPL_SHA" ] || return 1
 }`;
 
   const checkBody = `${COMMON_SH}
@@ -446,23 +439,14 @@ if [ "$RUN_AS" = root ]; then
   install -d -m 0700 "$PARENT"
   owner="$(id -u "$USER_NAME"):$(id -g "$USER_NAME")"
 fi
-${readSecretLines.join("\n")}
+${alloySecretReadLines(cloud, postgres).join("\n")}
 own_dir "$DIR"
+${LOCK_SH}
+${VERSION_GUARD_SH}
 own_dir "$DIR/data"
 own_dir "$DIR/${ALLOY_CONF_DIR}" 0755
 own_dir "$DIR/${ALLOY_APPS_DIR}" 0755
 own_dir "$APP_DIR" 0750
-
-# Check shared version stamp: an older OpsCrew never overwrites newer shared files.
-cur_sv=0
-if [ -f "$DIR/${ALLOY_SHARED_VERSION_FILE}" ] && [ ! -L "$DIR/${ALLOY_SHARED_VERSION_FILE}" ]; then
-  raw_sv=$(head -n 1 "$DIR/${ALLOY_SHARED_VERSION_FILE}")
-  case "$raw_sv" in ''|*[!0-9]*) cur_sv=0 ;; *) cur_sv=$raw_sv ;; esac
-fi
-update_shared=false
-if [ "$cur_sv" -le "$SHARED_VERSION" ] || [ ! -f "$DIR/${ALLOY_CONF_DIR}/${ALLOY_SERVER_CONFIG}" ]; then
-  update_shared=true
-fi
 
 # Snapshot files before changes so we recreate only when needed.
 before_compose=$(sum_of "$DIR/compose.yaml")
@@ -480,40 +464,20 @@ for existing in "$DIR/${ALLOY_CONF_DIR}"/*.alloy; do
     cp "$existing" "$STAGE/"
   fi
 done
-if [ "$update_shared" = true ]; then
-  printf '%s' "$SERVER_CFG_B64" | base64 -d | put "$STAGE/${ALLOY_SERVER_CONFIG}" 0644
-fi
+printf '%s' "$SERVER_CFG_B64" | base64 -d | put "$STAGE/${ALLOY_SERVER_CONFIG}" 0644
 printf '%s' "$APP_CFG_B64" | base64 -d | put "$STAGE/$APP_CONF_NAME" 0644
-val_img=$ALLOY_IMAGE
-best_existing_ver=''
-if [ -d "$DIR/${ALLOY_APPS_DIR}" ] && [ ! -L "$DIR/${ALLOY_APPS_DIR}" ]; then
-  for nf in "$DIR/${ALLOY_APPS_DIR}"/*/${ALLOY_NEEDS_FILE}; do
-    if [ ! -f "$nf" ] || [ -L "$nf" ]; then continue; fi
-    v=$(nf_val "$nf" ALLOY_VERSION)
-    img=$(nf_val "$nf" ALLOY_IMAGE)
-    if [ -n "$v" ] && [ -n "$img" ] && ver_gt "$v" "$ALLOY_VERSION"; then
-      if [ -z "$best_existing_ver" ] || ver_gt "$v" "$best_existing_ver"; then
-        best_existing_ver=$v
-        val_img=$img
-      fi
-    fi
-  done
-fi
-if ! docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true -v "$STAGE:/etc/alloy/conf.d:ro" "$val_img" validate /etc/alloy/conf.d >/dev/null 2>&1; then
-  rm -rf "$STAGE"
-  fail "Grafana Alloy rejected the combined configuration in $DIR/${ALLOY_CONF_DIR} (alloy validate failed), so OpsCrew left the running Grafana Alloy unchanged."
-fi
+scan_apps "$ALLOY_VERSION" "$ALLOY_IMAGE"
+validate_conf "$STAGE" "$best_img"
 
 # Validation passed: commit staged config files and per-app state/secrets.
-if [ "$update_shared" = true ]; then
-  mv -f "$STAGE/${ALLOY_SERVER_CONFIG}" "$DIR/${ALLOY_CONF_DIR}/${ALLOY_SERVER_CONFIG}"
-  printf '%s' "$CADDY_B64" | base64 -d | put "$DIR/Caddyfile" 0644
-  printf '%s\\n' "$SHARED_VERSION" | put "$DIR/${ALLOY_SHARED_VERSION_FILE}" 0644
-fi
+mv -f "$STAGE/${ALLOY_SERVER_CONFIG}" "$DIR/${ALLOY_CONF_DIR}/${ALLOY_SERVER_CONFIG}"
+printf '%s' "$CADDY_B64" | base64 -d | put "$DIR/Caddyfile" 0644
+printf '%s' "$COMPOSE_TMPL_B64" | base64 -d | put "$DIR/${ALLOY_COMPOSE_TEMPLATE_FILE}" 0644
+printf '%s\\n' "$SHARED_VERSION" | put "$DIR/${ALLOY_SHARED_VERSION_FILE}" 0644
 mv -f "$STAGE/$APP_CONF_NAME" "$DIR/${ALLOY_CONF_DIR}/$APP_CONF_NAME"
 rm -rf "$STAGE"
 
-${writeSecretLines.join("\n")}
+${alloySecretWriteLines("$APP_DIR", cloud, postgres).join("\n")}
 for f in $STALE_APP_FILES; do rm -f "$APP_DIR/$f"; done
 printf '%s\\n' "$DESTINATIONS" | put "$APP_DIR/${ALLOY_DESTINATIONS_FILE}" 0644
 printf '%s' "$NEEDS_B64" | base64 -d | put "$APP_DIR/${ALLOY_NEEDS_FILE}" 0644
@@ -580,6 +544,7 @@ export function sharedAlloyRemoveScripts(plan: HostPlan, step: HostStep): StepSc
   const appSubdir = `${dir}/${ALLOY_APPS_DIR}/${app}`;
   const appConf = `${dir}/${ALLOY_CONF_DIR}/app-${app}.alloy`;
   const params = {
+    APP: app,
     DIR: dir,
     PARENT: dir.slice(0, dir.lastIndexOf("/")),
     APP_DIR: appSubdir,
@@ -588,6 +553,7 @@ export function sharedAlloyRemoveScripts(plan: HostPlan, step: HostStep): StepSc
     RUN_AS: p.runAs,
     USER_NAME: "deploy",
     PROJECT: ADDON_PROJECTS.alloy,
+    SHARED_VERSION: p.sharedVersion,
     KEEP_SHARED: p.keepShared,
     MASK: maskFilePath(app),
     ADDONS_ROOT,
@@ -638,6 +604,10 @@ owner=''
 if [ "$RUN_AS" = root ]; then
   owner="$(id -u "$USER_NAME"):$(id -g "$USER_NAME")"
 fi
+if [ -d "$DIR" ] && [ ! -L "$DIR" ]; then
+  ${LOCK_SH}
+  ${VERSION_GUARD_SH}
+fi
 if [ "$KEEP_SHARED" = true ]; then
   # Stage remaining conf.d files without this app and validate before touching live Alloy.
   STAGE="$DIR/.stage-conf.d.$$"
@@ -650,12 +620,9 @@ if [ "$KEEP_SHARED" = true ]; then
       cp "$existing" "$STAGE/"
     done
   fi
-  val_img=$(pick_alloy_image)
-  if [ -n "$val_img" ]; then
-    if ! docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true -v "$STAGE:/etc/alloy/conf.d:ro" "$val_img" validate /etc/alloy/conf.d >/dev/null 2>&1; then
-      rm -rf "$STAGE"
-      fail "Grafana Alloy rejected the remaining configuration in $DIR/${ALLOY_CONF_DIR} after removing $APP_CONF_NAME, so OpsCrew left the running Grafana Alloy unchanged."
-    fi
+  scan_apps
+  if [ -n "$best_img" ]; then
+    validate_conf "$STAGE" "$best_img"
   fi
   rm -rf "$STAGE"
   rm -f "$APP_CONF" "$MASK"
@@ -673,6 +640,15 @@ if [ "$KEEP_SHARED" = true ]; then
     done
   fi
 else
+  # Guard against another app joining shared Alloy after this final teardown plan was approved.
+  if [ -d "$DIR/${ALLOY_APPS_DIR}" ] && [ ! -L "$DIR/${ALLOY_APPS_DIR}" ]; then
+    for other in "$DIR/${ALLOY_APPS_DIR}"/*; do
+      if [ ! -e "$other" ] && [ ! -L "$other" ]; then continue; fi
+      if [ "\${other##*/}" != "$APP" ]; then
+        fail "Another app joined Grafana Alloy since this plan was made, so OpsCrew changed nothing. Make a fresh plan."
+      fi
+    done
+  fi
   remove_project
   rm -rf "$DIR"
   rm -f "$MASK"

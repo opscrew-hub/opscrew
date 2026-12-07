@@ -12,13 +12,14 @@ import {
 } from "@opscrew/core";
 import { z } from "zod";
 import { addonTaken, alloyLegacyBlocked, keyFingerprint, ownerGone } from "./addons";
-import { renderAlloyNeedsEnv, type SharedAlloyMeta, SharedAlloyMetaSchema } from "./alloy-shared";
+import { needsEnvOf, type SharedAlloyMeta, SharedAlloyMetaSchema } from "./alloy-shared";
 import { autoscaleStep, autoscaleTeardownStep, autoscaleUndoStep } from "./autoscale";
 import {
   ADDON_KINDS,
   ADDON_NAMES,
   ADDON_PROJECTS,
   type AddonKind,
+  ALLOY_COMPOSE_TEMPLATE_FILE,
   ALLOY_DESTINATIONS,
   ALLOY_NEEDS_FILE,
   ALLOY_SERVER_CONFIG,
@@ -4498,11 +4499,7 @@ export function planAddon<K extends AddonPlanKind>(
       const owners = alloyOwners(record?.addons);
       const others = owners.filter((o) => o !== app);
       const isSharedEnable =
-        enable !== undefined &&
-        typeof enable === "object" &&
-        enable !== null &&
-        "shared" in enable &&
-        (enable as { shared?: unknown }).shared !== undefined;
+        enable !== undefined && "shared" in enable && enable.shared !== undefined;
       if (isSharedEnable) {
         if (others.length > 0 && facts.alloy?.shared !== true) {
           const active = others.find((o) => !ownerGone("alloy", o, record?.apps ?? []));
@@ -4861,21 +4858,22 @@ function runsAsPlanned(
     const appConf = settings.files[appConfName];
     const serverCfg = settings.files[ALLOY_SERVER_CONFIG];
     const caddyfile = settings.files.Caddyfile;
-    if (appConf === undefined || serverCfg === undefined || caddyfile === undefined) return false;
-    const needsEnv = renderAlloyNeedsEnv({
-      alloyVersion: settings.shared.alloyVersion,
-      alloyImage: settings.shared.image,
-      proxyImage: settings.shared.proxyImage,
-      alloyMb: settings.shared.alloyMb,
-      proxyMb: settings.shared.proxyMb,
-      networks: settings.shared.networks,
-    });
+    const composeTmpl = settings.files[ALLOY_COMPOSE_TEMPLATE_FILE];
+    if (
+      appConf === undefined ||
+      serverCfg === undefined ||
+      caddyfile === undefined ||
+      composeTmpl === undefined
+    ) {
+      return false;
+    }
+    const needsEnv = needsEnvOf(settings.shared);
     const sv = alloy.sharedVersion ?? 0;
     const sharedOk =
-      sv > settings.shared.version ||
-      (sv === settings.shared.version &&
-        alloy.files[ALLOY_SERVER_CONFIG] === sha256Hex(serverCfg) &&
-        alloy.files.Caddyfile === sha256Hex(caddyfile));
+      sv === settings.shared.version &&
+      alloy.files[ALLOY_SERVER_CONFIG] === sha256Hex(serverCfg) &&
+      alloy.files.Caddyfile === sha256Hex(caddyfile) &&
+      alloy.files[ALLOY_COMPOSE_TEMPLATE_FILE] === sha256Hex(composeTmpl);
     return (
       sharedOk &&
       sameList(appFact.destinations, wantedDest) &&

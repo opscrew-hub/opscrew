@@ -278,6 +278,19 @@ plans of your next `npx opscrew provision`.
   silent server long before that.
 - **[Beszel](beszel.md):** both run side by side and share nothing.
 
+## Several apps on your own server
+
+Multiple OpsCrew apps sharing one of your own servers (in the same repository or separate
+repositories) share a single Grafana Alloy container (`opscrew-alloy`) configured from
+`/srv/opscrew/addons/alloy/conf.d/`: one shared `00-server.alloy` for host and container
+exporters plus one self-contained `app-<app>.alloy` and `apps/<app>/` credentials folder per app.
+OpsCrew locks the folder during changes, validates the combined folder with `alloy validate`
+before reloading so a bad config never breaks another app, sums the apps' Alloy memory limits,
+and removes `opscrew-alloy` only when the last app disables it. If the first app was set up on an
+older version of OpsCrew in the single-file layout, re-run `npx opscrew provision` (or
+`npx opscrew addon enable grafana-cloud`) in that first app once to switch it to `conf.d/`. The
+self-hosted monitoring stack itself (`opscrew-monitoring`) and Beszel remain one per server.
+
 ## What it doesn't do
 
 - **Say what to change:** that is [`opscrew advise`](advise.md), which reads 14 days of the stack's
@@ -287,16 +300,6 @@ plans of your next `npx opscrew provision`.
   included.
 - **Run in a [Portainer](https://www.portainer.io/), on your computer, or on [Cloudflare](https://www.cloudflare.com/)'s hosting or [GitHub Pages](https://pages.github.com/):** OpsCrew
   doesn't manage those hosts, or there is no host.
-- **Two apps on one of your own servers:** multiple OpsCrew apps sharing one of your own servers
-  (in the same repository or separate repositories) share a single Grafana Alloy container
-  (`opscrew-alloy`) configured from `/srv/opscrew/addons/alloy/conf.d/`: one shared
-  `00-server.alloy` for host/container exporters plus one self-contained `app-<app>.alloy` and
-  `apps/<app>/` credentials folder per app. OpsCrew validates the combined folder with
-  `alloy validate` before reloading so a bad config never breaks another app, and removes
-  `opscrew-alloy` only when the last app disables it. If the first app was set up on an older
-  version of OpsCrew in the single-file layout, re-run `npx opscrew provision` (or
-  `npx opscrew addon enable grafana-cloud`) in that first app once to switch it to `conf.d/`. The
-  self-hosted monitoring stack itself (`opscrew-monitoring`) and Beszel remain one per server.
 - **Reach it from the internet,** for example on a subdomain: only your devices and the tunnel.
 - **Traces, dashboards for databases other than Postgres, and backups of the stack's data.**
 - **Deploys and rollbacks** don't touch the stack or the agents; a deploy only refreshes the masking

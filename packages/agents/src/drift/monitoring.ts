@@ -8,7 +8,7 @@ import {
   ALLOY_NEEDS_FILE,
   type HostFacts,
   inspectHost,
-  renderAlloyNeedsEnv,
+  needsEnvOf,
 } from "@opscrew/connector-ssh-host";
 import { errorText, isUserFacingError, listText, sha256Hex } from "@opscrew/core";
 import { alloyAppConfigFile, IMAGES, renderMonitoringStack } from "@opscrew/iac-templates";
@@ -67,14 +67,7 @@ export function alloyDifferences(
       const plannedNeeds =
         planned.shared === undefined
           ? undefined
-          : renderAlloyNeedsEnv({
-              alloyVersion: planned.shared.alloyVersion,
-              alloyImage: planned.shared.image,
-              proxyImage: planned.shared.proxyImage,
-              alloyMb: planned.shared.alloyMb,
-              proxyMb: planned.shared.proxyMb,
-              networks: planned.shared.networks ?? [],
-            });
+          : needsEnvOf({ ...planned.shared, networks: planned.shared.networks ?? [] });
       if (
         (plannedConf !== undefined && appFact.files[appConfName] !== sha256Hex(plannedConf)) ||
         (plannedNeeds !== undefined && appFact.files[ALLOY_NEEDS_FILE] !== sha256Hex(plannedNeeds))
