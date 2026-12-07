@@ -1346,7 +1346,8 @@ for a model too weak for the Code-change agent.
   `deploy.resources` for memory limits, overlay networks, no `depends_on` conditions, and no
   `env_file: stack.env`. Do it when users with Swarm ask. 018's research chose WireGuard plus
   Compose over Swarm for OpsCrew's own servers.
-- **Proxmox VE as a provider, maybe** (founder, 2026-10-15): OpsCrew creates the VM through the
+- **074 Proxmox VE as a provider** (started 2026-12-07:
+  [specs/074-proxmox/](074-proxmox/); founder, 2026-10-15): OpsCrew creates the VM through the
   Proxmox API from a cloud-init template, then 009's host setup and tunnel path (Terraform
   provider `bpg/proxmox` to be researched). Until then, Proxmox users create a VM themselves and
   use their own server (009) or their Portainer (010).

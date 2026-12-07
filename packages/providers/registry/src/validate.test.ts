@@ -1,3 +1,4 @@
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { definition as hetzner } from "@opscrew/provider-hetzner";
 import { describe, expect, it } from "vitest";
@@ -7,10 +8,13 @@ import { validateCloudProvider } from "./validate";
 const { credentials, regions, terraform } = hetzner;
 const { resizeOffline: _resizeOffline, ...withoutResize } = hetzner.texts;
 
-/** The message `validateCloudProvider` throws for `candidate`. */
-function failure(candidate: unknown): string {
+/** The message `validateCloudProvider` throws for `candidate`, read against `declarations`. */
+function failure(
+  candidate: unknown,
+  declarations: typeof CLOUD_PROVIDER_DECLARATIONS = CLOUD_PROVIDER_DECLARATIONS,
+): string {
   try {
-    validateCloudProvider(candidate);
+    validateCloudProvider(candidate, declarations);
   } catch (error) {
     expect(error).toBeInstanceOf(OpsCrewError);
     expect((error as OpsCrewError).code).toBe("INTERNAL");
@@ -425,5 +429,49 @@ describe("validateCloudProvider", () => {
     expect(failure({ ...hetzner, terraform: withoutLbModule })).toContain(
       "terraform.loadBalancerModule: is required when declaration.json declares loadBalancer.",
     );
+  });
+
+  describe("a provider whose servers are set up by host plans (ADR 0029 D15)", () => {
+    /** The generated declarations, with the definition built here declared `host-plan`. */
+    const declarations = CLOUD_PROVIDER_DECLARATIONS.map((declared) =>
+      declared.id === hetzner.id ? { ...declared, serverSetup: "host-plan" as const } : declared,
+    );
+    const withTerraform = (edit: Record<string, unknown>) => ({
+      ...hetzner,
+      terraform: { ...terraform, ...edit },
+    });
+
+    it("is accepted with its locations without coordinates, which a first-boot one needs", () => {
+      const placeless = { ...hetzner, regions: { ...regions, coordinates: {} } };
+      expect(validateCloudProvider(placeless, declarations)).toBe(placeless);
+      expect(validateCloudProvider(hetzner, declarations)).toBe(hetzner);
+      expect(failure(placeless)).toContain("regions.coordinates.nbg1: has no coordinates for nbg1");
+    });
+
+    it("refuses removal through the connector", () => {
+      const removed = withTerraform({ connectorRemoval: true });
+      expect(failure(removed, declarations)).toContain(
+        "terraform.connectorRemoval: must be false with serverSetup host-plan",
+      );
+      expect(validateCloudProvider(removed)).toBe(removed);
+    });
+
+    it.each(["cloud-init", "script"])("refuses a first boot (%s)", (firstBoot) => {
+      const booted = withTerraform({ firstBoot });
+      expect(failure(booted, declarations)).toContain(
+        "terraform.firstBoot: must be absent with serverSetup host-plan",
+      );
+      expect(validateCloudProvider(booted)).toBe(booted);
+    });
+
+    it("refuses a module of built-in resources only", () => {
+      const builtin = withTerraform({ builtinOnly: true });
+      expect(failure(builtin, declarations)).toContain(
+        "terraform.builtinOnly: must not be true with serverSetup host-plan",
+      );
+      expect(validateCloudProvider(builtin)).toBe(builtin);
+      const thirdParty = withTerraform({ builtinOnly: false });
+      expect(validateCloudProvider(thirdParty, declarations)).toBe(thirdParty);
+    });
   });
 });

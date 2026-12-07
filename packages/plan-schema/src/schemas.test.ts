@@ -617,6 +617,9 @@ describe("DeployPlan target on a server the user owns", () => {
       access: "public" | "tunnel";
       home?: { ipv4: boolean } | undefined;
       shares?: { app: string; provider: CloudProvider } | undefined;
+      created?:
+        | { provider: CloudProvider; serverType: string; image?: string | undefined }
+        | undefined;
       edge: "caddy" | "nginx" | "openlitespeed";
     }>();
     expectTypeOf<CloudDeployTarget["image"]>().toEqualTypeOf<string>();

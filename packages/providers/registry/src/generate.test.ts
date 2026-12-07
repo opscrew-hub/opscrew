@@ -130,6 +130,15 @@ describe("collectDeclarations", () => {
     expect(dirs).toEqual([...dirs].sort());
   });
 
+  it("reads how a provider's servers are set up when it says so, and leaves it absent otherwise", () => {
+    const [fixture] = collectDeclarations([FIXTURE]);
+    expect(fixture).not.toHaveProperty("serverSetup");
+    for (const serverSetup of ["first-boot", "host-plan"]) {
+      const dir = copyFixture({ declaration: (declaration) => ({ ...declaration, serverSetup }) });
+      expect(collectDeclarations([dir])[0]?.serverSetup).toBe(serverSetup);
+    }
+  });
+
   it("sorts the providers by order, then id", () => {
     const early = copyAs("earlycloud", 5);
     const forward = collectDeclarations([FIXTURE, early]);
@@ -287,6 +296,16 @@ describe("collectDeclarations", () => {
       expect(message).toContain(problem);
     });
 
+    it("a server set-up OpsCrew doesn't have", () => {
+      const dir = copyFixture({
+        declaration: (declaration) => ({ ...declaration, serverSetup: "ssh" }),
+      });
+      const message = refusal([dir]);
+      expect(message).toContain(slash(dir));
+      expect(message).toContain('serverSetup must be "first-boot" or "host-plan"');
+      expect(message).toContain("Fix:");
+    });
+
     it("a missing field", () => {
       const dir = copyFixture({ declaration: ({ defaultImage: _, ...d }) => d });
       expect(refusal([dir])).toContain("the declaration has no defaultImage");
@@ -438,6 +457,19 @@ describe("the rendered outputs", () => {
     const list = await loadContractsList("contracts", renderContractsList(declarations));
     expect(list.CLOUD_PROVIDER_IDS).toEqual(["earlycloud", "fixturecloud"]);
     expect(list.CLOUD_PROVIDER_DECLARATIONS).toEqual(declarations);
+  });
+
+  it("copy a declared server set-up after the default image, and write none when it is absent", async () => {
+    const hostPlan = copyFixture({
+      declaration: (declaration) => ({ ...declaration, serverSetup: "host-plan" }),
+    });
+    const declarations = collectDeclarations([hostPlan]);
+    const text = renderContractsList(declarations);
+    expect(text).toContain('    defaultImage: "ubuntu-24.04",\n    serverSetup: "host-plan",\n');
+    const list = await loadContractsList("server-setup", text);
+    expect(list.CLOUD_PROVIDER_DECLARATIONS).toEqual(declarations);
+    expect(list.CLOUD_PROVIDER_DECLARATIONS[0]?.serverSetup).toBe("host-plan");
+    expect(renderContractsList(collectDeclarations([FIXTURE]))).not.toContain("serverSetup");
   });
 
   it("write a pattern's literal as a built-in RegExp's, so a subclass can't put code in it", async () => {
