@@ -7,11 +7,17 @@ import type {
 } from "@opscrew/contracts";
 import { isRecord, listText } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
-import { activeEdgeProvider, type DeployPlan, requireWebProcess } from "@opscrew/plan-schema";
+import {
+  activeEdgeProvider,
+  allPublicPortsOf,
+  type DeployPlan,
+  requireWebProcess,
+} from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import { evaluateAwsPlanPolicies } from "./aws";
 import { evaluateAzurePlanPolicies } from "./azure";
+import { evaluateCompanionPolicies } from "./companions";
 import { evaluateGameServerPolicies } from "./game-server";
 import { evaluateGcpPlanPolicies } from "./gcp";
 
@@ -77,12 +83,23 @@ export function plannedResources(planJson: unknown): PlannedResourceJson[] {
   return out;
 }
 
-/** True when an attribute has a non-empty known value or will be set during apply. */
+/** Reads a possibly dotted attribute path (e.g. `ssh_keys` or `input.ssh_keys`) from a nested record. */
+function readAttr(root: Record<string, unknown>, attribute: string): unknown {
+  if (!attribute.includes(".")) return root[attribute];
+  let current: unknown = root;
+  for (const segment of attribute.split(".")) {
+    if (!isRecord(current)) return undefined;
+    current = current[segment];
+  }
+  return current;
+}
+
+/** True when an attribute (or dotted path) has a non-empty known value or will be set during apply. */
 function isSet(resource: PlannedResourceJson, attribute: string): boolean {
-  const value = resource.values[attribute];
-  if (Array.isArray(value)) return value.length > 0 || resource.unknown[attribute] !== undefined;
+  const value = readAttr(resource.values, attribute);
+  const unknown = readAttr(resource.unknown, attribute);
+  if (Array.isArray(value)) return value.length > 0 || unknown !== undefined;
   if (value !== undefined && value !== null && value !== "") return true;
-  const unknown = resource.unknown[attribute];
   return unknown === true || (Array.isArray(unknown) && unknown.length > 0);
 }
 
@@ -98,16 +115,19 @@ function result(
 }
 
 /**
- * Ports open to the whole internet: ones that must never be public, web ports, SSH and the private
- * network's WireGuard ports (`wireguard`, the UDP ports the plan's network members listen on).
+ * Ports open to the whole internet: ones that must never be public, web ports, SSH, the private
+ * network's WireGuard ports (`wireguard`, the UDP ports the plan's network members listen on), and
+ * plan-declared extra public app ports (`declaredPublicPorts`, as `"<protocol>/<port>"`).
  */
 function openPorts(
   rules: PlannedFirewallRule[],
   wireguard: ReadonlySet<string> = new Set(),
-): { admin: string[]; web: string[]; ssh: boolean; wireguard: string[] } {
+  declaredPublicPorts: ReadonlySet<string> = new Set(),
+): { admin: string[]; web: string[]; ssh: boolean; wireguard: string[]; declared: string[] } {
   const admin: string[] = [];
   const web: string[] = [];
   const network: string[] = [];
+  const declared: string[] = [];
   let ssh = false;
   for (const rule of rules) {
     if ((rule.direction ?? "in") !== "in") continue;
@@ -122,12 +142,14 @@ function openPorts(
         : protocol === "udp"
           ? PUBLIC_UDP_PORTS
           : new Set<string>();
+    const spec = `${protocol}/${port || "any"}`;
     if (protocol === "udp" && wireguard.has(port)) network.push(port);
-    else if (!allowed.has(port)) admin.push(`${protocol}/${port || "any"}`);
+    else if (declaredPublicPorts.has(spec)) declared.push(spec);
+    else if (!allowed.has(port)) admin.push(spec);
     else if (port === "80" || port === "443") web.push(`${protocol}/${port}`);
     else ssh = true;
   }
-  return { admin, web, ssh, wireguard: network };
+  return { admin, web, ssh, wireguard: network, declared };
 }
 
 /** SSH (port 22) may be open to the whole internet only when the plan allows it. */
@@ -160,13 +182,25 @@ function openPortResults(
   deployPlan: DeployPlan,
 ): PolicyResult[] {
   const networkPorts = new Set((deployPlan.network?.members ?? []).map((m) => String(m.port)));
-  const open = openPorts(rules, networkPorts);
+  const prefix = modulePrefix(firewall.address);
+  // Plan-declared public ports apply only to the app server (never extra database/worker servers).
+  const isAppServer =
+    prefix === "" || prefix === "module.server." || prefix === "module.server_previous.";
+  const declaredSet = isAppServer
+    ? new Set(allPublicPortsOf(deployPlan).map((p) => `${p.protocol}/${p.port}`))
+    : new Set<string>();
+  const open = openPorts(rules, networkPorts, declaredSet);
   const { admin: openAdminPorts, web: openWebPorts } = open;
   const wireguard = [...new Set(open.wireguard)];
+  const declared = [...new Set(open.declared)];
   const tunnel =
     wireguard.length === 0
       ? ""
       : `, and the private network's WireGuard ${wireguard.length === 1 ? "port" : "ports"} (UDP ${wireguard.join(", ")}),`;
+  const declaredText =
+    declared.length === 0
+      ? ""
+      : `, plus declared public ${declared.length === 1 ? "port" : "ports"} (${declared.join(", ")})`;
   const out = [
     result(
       "no-open-admin-ports",
@@ -174,7 +208,7 @@ function openPortResults(
       "critical",
       openAdminPorts.length === 0,
       openAdminPorts.length === 0
-        ? `Only ports 22, 80 and 443${tunnel} accept traffic from anywhere.`
+        ? `Only ports 22, 80 and 443${tunnel}${declaredText} accept traffic from anywhere.`
         : `These ports are open to the whole internet: ${openAdminPorts.join(", ")}. Databases, caches and admin panels must never be public; remove those rules.`,
       firewall.address,
     ),
@@ -200,7 +234,9 @@ function openPortResults(
 
 /** What differs between the providers whose servers the policies check. */
 interface ProviderChecks extends ProviderSecOps {
-  /** Resource type of the server, and of its cloud firewall (or `<type>.<name>`). */
+  /** Cloud provider id (used to disambiguate shared `<type>.<name>` server resources such as `terraform_data.server`). */
+  id: string;
+  /** Resource type of the server (or `<type>.<name>`), and of its cloud firewall (or `<type>.<name>`). */
   server: string;
   firewall: string;
   /** Whether the server has delete and rebuild protection to check. */
@@ -210,6 +246,7 @@ interface ProviderChecks extends ProviderSecOps {
 /** The registry's providers, in its order: the order the results are reported in. */
 const PROVIDERS: readonly ProviderChecks[] = CLOUD_PROVIDERS.map((provider) => ({
   ...provider.texts.secops,
+  id: provider.id,
   server: provider.terraform.serverResourceType,
   firewall: provider.terraform.firewallResourceType,
   deleteProtection: provider.offering.deleteProtection,
@@ -230,7 +267,7 @@ function serverFirewallScript(values: Record<string, unknown>): string | undefin
   );
 }
 
-/** The networks a server's own firewall lets in: SSH's, the web ports' and WireGuard's port. */
+/** The networks a server's own firewall lets in: SSH's, the web ports', WireGuard's port, mesh SSH, and declared public ports. */
 export interface ServerFirewallNetworks {
   ssh: string[];
   web: string[];
@@ -238,6 +275,8 @@ export interface ServerFirewallNetworks {
   wireguard: string;
   /** The TCP SSH port admitted on `tailscale0` (with forward accept), or `""`/undefined for none. */
   meshSsh?: string | undefined;
+  /** Plan-declared public ports as `<port>/<tcp|udp>` (e.g. `["25565/tcp", "19132/udp"]`); omitted when empty. */
+  publicPorts?: string[] | undefined;
 }
 
 /**
@@ -301,25 +340,36 @@ function scriptNetworks(script: string | undefined): ServerFirewallNetworks | un
   const [ssh, web, wireguard] = ["ssh_sources", "web_sources", "wireguard_port"].map(value);
   if (ssh === undefined || web === undefined || wireguard === undefined) return undefined;
   const meshSsh = value("mesh_ssh_port");
+  const publicPortsRaw = value("public_ports");
+  const publicPorts = publicPortsRaw === undefined ? [] : words(publicPortsRaw);
   return {
     ssh: words(ssh),
     web: words(web),
     wireguard,
     ...(meshSsh !== undefined && meshSsh !== "" ? { meshSsh } : {}),
+    ...(publicPorts.length > 0 ? { publicPorts } : {}),
   };
 }
 
 /** Converts {@link ServerFirewallNetworks} into {@link PlannedFirewallRule}s for port/SSH checks. */
 function serverFirewallRulesFromNetworks(networks: ServerFirewallNetworks): PlannedFirewallRule[] {
-  const { ssh, web, wireguard } = networks;
+  const { ssh, web, wireguard, publicPorts = [] } = networks;
   const rule = (protocol: string, port: string, sources: string[]) =>
     sources.length === 0 ? [] : [{ direction: "in", protocol, port, source_ips: sources }];
+  const publicRules = publicPorts.flatMap((spec) => {
+    const slash = spec.indexOf("/");
+    if (slash <= 0) return [];
+    const port = spec.slice(0, slash);
+    const protocol = spec.slice(slash + 1);
+    return rule(protocol, port, [...OPEN_TO_ALL]);
+  });
   return [
     ...rule("tcp", "22", ssh),
     ...rule("tcp", "80", web),
     ...rule("tcp", "443", web),
     ...rule("udp", "443", web),
     ...(wireguard === "" ? [] : rule("udp", wireguard, [...OPEN_TO_ALL])),
+    ...publicRules,
   ];
 }
 
@@ -375,22 +425,25 @@ const Networks = z.array(z.string());
  * module calls, each read on its own ({@link ModuleCallSchema}) so that another module's call
  * never decides whether this one's can be read.
  */
+const PlannedPublicPort = z.object({ port: z.number(), protocol: z.string() });
 const PlannedNetworksSchema = z.object({
   variables: z.object({
     ssh_allowed_cidrs: z.object({ value: Networks }),
     http_allowed_cidrs: z.object({ value: Networks }).optional(),
+    public_ports: z.object({ value: z.array(PlannedPublicPort) }).optional(),
   }),
   configuration: z.object({
     root_module: z.object({ module_calls: z.record(z.string(), z.unknown()) }),
   }),
 });
-/** What a server module's call says of its web ports and its WireGuard port. */
+/** What a server module's call says of its web ports, WireGuard port, mesh SSH, and public ports. */
 const ModuleCallSchema = z.object({
   expressions: z
     .object({
       web: z.object({ constant_value: z.boolean() }).optional(),
       wireguard_port: z.object({ constant_value: z.union([z.number(), z.string()]) }).optional(),
       mesh_ssh_port: z.object({ constant_value: z.union([z.number(), z.string()]) }).optional(),
+      public_ports: z.unknown().optional(),
     })
     .optional(),
 });
@@ -398,8 +451,9 @@ const ModuleCallSchema = z.object({
 /**
  * The networks the plan gives the server at `address` (`module.<call>.<type>.<name>`): the root's
  * `ssh_allowed_cidrs`, its `http_allowed_cidrs` unless the module call closes the web ports
- * (`web = false`, an extra server), and the module call's `wireguard_port`. Undefined when the plan
- * JSON doesn't say them.
+ * (`web = false`, an extra server), the module call's `wireguard_port` and `mesh_ssh_port`, and
+ * the root's `public_ports` when the module call passes them. Undefined when the plan JSON doesn't
+ * say them.
  */
 function plannedNetworks(planJson: unknown, address: string): ServerFirewallNetworks | undefined {
   const call = /^module\.([^.]+)\./.exec(address)?.[1];
@@ -414,11 +468,16 @@ function plannedNetworks(planJson: unknown, address: string): ServerFirewallNetw
   if (web === undefined) return undefined;
   const port = module.expressions?.wireguard_port?.constant_value;
   const meshPort = module.expressions?.mesh_ssh_port?.constant_value;
+  const publicPorts =
+    module.expressions?.public_ports !== undefined && variables.public_ports !== undefined
+      ? variables.public_ports.value.map((p) => `${p.port}/${p.protocol}`)
+      : [];
   return {
     ssh: variables.ssh_allowed_cidrs.value,
     web,
     wireguard: port === undefined ? "" : String(port),
     ...(meshPort === undefined ? {} : { meshSsh: String(meshPort) }),
+    ...(publicPorts.length > 0 ? { publicPorts } : {}),
   };
 }
 
@@ -545,6 +604,12 @@ export function serverFirewallUpdates(
         ...networkDifference("the web ports", provider.noun, current.web, planned.web),
         ...portDifference(provider.noun, current.wireguard, planned.wireguard),
         ...meshSshDifference(provider.noun, current.meshSsh, planned.meshSsh),
+        ...networkDifference(
+          "public ports",
+          provider.noun,
+          current.publicPorts ?? [],
+          planned.publicPorts ?? [],
+        ),
       ];
       if (differences.length === 0) continue;
       out.push({
@@ -625,6 +690,7 @@ function storedFirewallResult(
     ...networkDifference("the web ports", noun, stored.web, planned.web),
     ...portDifference(noun, stored.wireguard, planned.wireguard),
     ...meshSshDifference(noun, stored.meshSsh, planned.meshSsh),
+    ...networkDifference("public ports", noun, stored.publicPorts ?? [], planned.publicPorts ?? []),
   ];
   if (differences.length === 0) {
     return {
@@ -679,6 +745,23 @@ function isFirewall(
 }
 
 /**
+ * Whether `resource` is a provider's server: of its `serverResourceType`, or for `<type>.<name>`
+ * (such as `terraform_data.server` with `connectorServerAdoption`, ADR 0029 D14) of that type and
+ * name, scoped to `input.provider` when present.
+ */
+function isServer(resource: PlannedResourceJson, providerId: string, serverType: string): boolean {
+  const [type, name] = serverType.split(".");
+  if (resource.type !== type) return false;
+  if (name === undefined) return true;
+  if (resource.name !== name) return false;
+  const input = resource.values.input;
+  if (isRecord(input) && typeof input.provider === "string") {
+    return input.provider === providerId;
+  }
+  return true;
+}
+
+/**
  * The server and firewall policies of one provider (spec 004 plan "Security checks"). A provider
  * whose firewall is the server's own (`firewallCheck` `server`) has no firewall resource: the rules
  * of each server the plan creates are read from its first-boot script and checked as a cloud
@@ -695,7 +778,7 @@ function providerPolicies(
   options?: EvaluatePlanPoliciesOptions,
 ): PolicyResult[] {
   const results: PolicyResult[] = [];
-  const servers = resources.filter((r) => r.type === provider.server);
+  const servers = resources.filter((r) => isServer(r, provider.id, provider.server));
   const serverModules = new Set(servers.map((server) => modulePrefix(server.address)));
   const onServer = provider.firewallCheck === "server";
   const firewalls = onServer
@@ -823,18 +906,21 @@ export function evaluatePlanPolicies(
     return [
       ...evaluateAwsPlanPolicies(planJson, deployPlan),
       ...evaluateGameServerPolicies(deployPlan),
+      ...evaluateCompanionPolicies(deployPlan),
     ];
   }
   if (deployPlan.target.provider === "azure") {
     return [
       ...evaluateAzurePlanPolicies(planJson, deployPlan),
       ...evaluateGameServerPolicies(deployPlan),
+      ...evaluateCompanionPolicies(deployPlan),
     ];
   }
   if (deployPlan.target.provider === "gcp") {
     return [
       ...evaluateGcpPlanPolicies(planJson, deployPlan),
       ...evaluateGameServerPolicies(deployPlan),
+      ...evaluateCompanionPolicies(deployPlan),
     ];
   }
   const resources = plannedResources(planJson);
@@ -888,6 +974,7 @@ export function evaluatePlanPolicies(
     }
   }
   results.push(...evaluateGameServerPolicies(deployPlan));
+  results.push(...evaluateCompanionPolicies(deployPlan));
   results.push(...environmentProtectionPolicies(resources, deployPlan, planJson));
   return results;
 }

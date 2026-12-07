@@ -5,6 +5,7 @@ import {
   type SelfHostedServiceKind,
   type ServiceKind,
   ServiceKindSchema,
+  storageDirsOverlap,
 } from "@opscrew/plan-schema";
 import { STANDS_FOR, workerName } from "../design/components";
 
@@ -95,11 +96,22 @@ export function withDeclaredFacts(
     hostedServices: _hosted,
     port: detectedPort,
     healthEndpoint: detectedHealth,
+    files: detectedFiles,
     ...rest
   } = facts;
   const noWeb = app?.healthCheck !== undefined;
   const port = noWeb ? undefined : (app?.port ?? detectedPort);
   const healthEndpoint = noWeb ? undefined : (app?.healthPath ?? detectedHealth);
+  // If `declared.storage.volumes` already covers the folder analyze detected as `files` (and
+  // `declared.storage.files` is absent), drop the detected `files` so design does not emit an
+  // overlapping `storage.files` next to `storage.volumes`.
+  const filesOverlappedByVolumes =
+    storage?.files === undefined &&
+    detectedFiles !== undefined &&
+    (storage?.volumes ?? []).some((volume) =>
+      storageDirsOverlap(detectedFiles.dir, volume.dir, facts.build.workdir),
+    );
+  const files = storage?.files ?? (filesOverlappedByVolumes ? undefined : detectedFiles);
   return {
     ...rest,
     ...(port === undefined ? {} : { port }),
@@ -108,6 +120,6 @@ export function withDeclaredFacts(
     services,
     ...(hosted !== undefined && hosted.length > 0 ? { hostedServices: hosted } : {}),
     ...(workers === undefined ? {} : { workers }),
-    ...(storage?.files === undefined ? {} : { files: storage.files }),
+    ...(files === undefined ? {} : { files }),
   };
 }

@@ -38,6 +38,7 @@ const ALLOWED = [
   /^plugin\/\.codex-plugin\/plugin\.json$/,
   /^plugin\/\.claude-plugin\/plugin\.json$/,
   /^plugin\/\.antigravity-plugin\/plugin\.json$/,
+  /^plugin\/mcpb\/manifest\.json$/,
   /^pnpm-lock\.yaml$/,
   // A provider's redaction entries reach Alloy's masking stages, which these snapshots hold.
   /^packages\/iac-templates\/src\/addons\/__snapshots__\/(?:alloy|addons)\.test\.ts\.snap$/,
@@ -269,11 +270,13 @@ async function smoke() {
     }),
   );
   try {
-    const { tools } = await client.listTools();
-    const placement = tools.find((tool) => tool.name === "opscrew_placement_estimate");
+    const placement = await client.callTool({
+      name: "opscrew_placement_estimate",
+      arguments: { service: "db", provider: ID, location: "any" },
+    });
     check(
-      placement?.inputSchema.properties?.provider?.enum?.includes(ID) === true,
-      `mcp over stdio lists opscrew_placement_estimate with ${ID} in its enum`,
+      !JSON.stringify(placement.content).includes("has no provider called"),
+      `mcp over stdio: opscrew_placement_estimate accepts ${ID} as its provider`,
     );
   } finally {
     await client.close();

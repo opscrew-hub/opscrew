@@ -399,6 +399,25 @@ describe("the app's healthcheck", () => {
     expect(service.restart).toBe("unless-stopped");
   });
 
+  it("publishes declared app.publicPorts on app only, with optional containerPort remapping (067)", () => {
+    const base = plan({ release: "migrate" });
+    const withPorts = {
+      ...base,
+      app: {
+        ...base.app,
+        publicPorts: [
+          { port: 25, protocol: "tcp" as const, containerPort: 2525, purpose: "SMTP" },
+          { port: 465, protocol: "tcp" as const, purpose: "SMTPS" },
+          { port: 27015, protocol: "udp" as const, purpose: "Game traffic" },
+        ],
+      },
+      deploy: { ...base.deploy, strategy: "recreate" as const },
+    };
+    const services = parse(renderCompose(withPorts).content).services;
+    expect(services.app.ports).toEqual(["25:2525/tcp", "465:465/tcp", "27015:27015/udp"]);
+    expect(services.release.ports).toBeUndefined();
+  });
+
   it("adds neither to the one-off release service", () => {
     const { release } = parse(renderCompose(plan({ release: "migrate" })).content).services;
     expect(release.healthcheck).toBeUndefined();

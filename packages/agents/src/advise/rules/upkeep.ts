@@ -10,16 +10,18 @@ import { listText, plural } from "@opscrew/core";
 import { credentialMaxAgeDaysOf } from "@opscrew/plan-schema";
 import { couldNotRun } from "@opscrew/secops";
 import type { CredentialDate } from "../../rotate/inventory";
+import { emailDnsLocation } from "../../secure/email-dns";
 import { type Proposal, type Readings, THRESHOLDS } from "../types";
 import { PLAN, withoutStop } from "./shared";
 
-/** The upkeep and security proposals: Dependabot, security updates, host checks, tokens, ages. */
+/** The upkeep and security proposals: Dependabot, security updates, host checks, email DNS, tokens, ages. */
 export function upkeepRules(readings: Readings): Proposal[] {
   return [
     ...dependabotProposals(readings),
     ...Object.entries(readings.upkeep.hostChecks).flatMap(([server, results]) =>
       hostProposals(readings, server, results),
     ),
+    ...emailDnsProposals(readings),
     ...tokenProposals(readings),
     ...ageProposals(readings),
   ];
@@ -259,4 +261,166 @@ function ageProposals(readings: Readings): Proposal[] {
       },
     ];
   });
+}
+
+/**
+ * SPF and DMARC authentication proposals when the app configures a sending email address on its
+ * own DNS zone (#201). Guides tightening monitoring-only DMARC (`p=none`) to `quarantine`/`reject`.
+ */
+function emailDnsProposals(readings: Readings): Proposal[] {
+  const email = readings.upkeep.emailDns;
+  if (email === undefined) return [];
+  const basis = { kind: "one-reading" as const, at: readings.at };
+  const where = emailDnsLocation(readings.plan);
+  const proposals: Proposal[] = [];
+  const { domain, zone, spf, dmarc } = email;
+
+  if (spf.status === "missing") {
+    proposals.push({
+      id: "security.env.email-spf",
+      category: "security",
+      urgency: "when-convenient",
+      title: `Add an SPF TXT record for ${domain}`,
+      reasons: [
+        {
+          text: `No \`v=spf1\` TXT record was found on ${spf.lookedUp.join(" or ")} for the sending domain in ${email.variable}`,
+          basis,
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: `Add a single SPF TXT record in ${where} authorising your email provider (for example \`v=spf1 include:<provider-spf> ~all\`)`,
+      },
+    });
+  } else if (spf.status === "multiple") {
+    const host = spf.checkedHost ?? domain;
+    proposals.push({
+      id: "security.env.email-spf",
+      category: "security",
+      urgency: "soon",
+      title: `Merge duplicate SPF TXT records on ${host}`,
+      reasons: [
+        {
+          text: `${host} has ${spf.count} separate \`v=spf1\` TXT records, which causes receivers to return an SPF PermError`,
+          basis,
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: `Combine all \`include:\` entries into one \`v=spf1\` TXT record on ${host} in ${where} and delete the duplicates`,
+      },
+    });
+  } else if (spf.status === "permissive") {
+    const host = spf.checkedHost ?? domain;
+    proposals.push({
+      id: "security.env.email-spf",
+      category: "security",
+      urgency: "soon",
+      title: `Tighten the permissive SPF record on ${host}`,
+      reasons: [
+        {
+          text: `The SPF record on ${host} uses \`+all\` (or bare \`all\`), allowing any server on the internet to pass SPF as ${domain}`,
+          basis,
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: `Update the SPF TXT record on ${host} in ${where} to end with \`~all\` or \`-all\``,
+      },
+    });
+  } else if (spf.status === "neutral") {
+    const host = spf.checkedHost ?? domain;
+    proposals.push({
+      id: "security.env.email-spf",
+      category: "security",
+      urgency: "when-convenient",
+      title: `Tighten the neutral SPF record (\`?all\`) on ${host}`,
+      reasons: [
+        {
+          text: `The SPF record on ${host} uses \`?all\` (neutral), giving receivers no instruction for unauthorised senders claiming to be @${domain}`,
+          basis,
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: `Update the SPF TXT record on ${host} in ${where} to end with \`~all\` or \`-all\``,
+      },
+    });
+  }
+
+  const quarantineTxt = `v=DMARC1; p=quarantine; rua=mailto:dmarc@${zone}`;
+  const rejectTxt = `v=DMARC1; p=reject; rua=mailto:dmarc@${zone}`;
+  if (dmarc.status === "missing") {
+    proposals.push({
+      id: "security.env.email-dmarc",
+      category: "security",
+      urgency: "soon",
+      title: `Add a DMARC TXT record at ${dmarc.recordName}`,
+      reasons: [
+        {
+          text: `No DMARC policy exists at ${dmarc.recordName} for ${domain}, so receivers have no instruction to reject spoofed mail claiming to be @${domain}`,
+          basis,
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: `Add a TXT record at ${dmarc.recordName} in ${where} starting with \`v=DMARC1; p=none; rua=mailto:dmarc@${zone}\`, verify delivery, then tighten to \`p=quarantine\` and \`p=reject\``,
+      },
+    });
+  } else if (dmarc.status === "multiple") {
+    proposals.push({
+      id: "security.env.email-dmarc",
+      category: "security",
+      urgency: "soon",
+      title: `Remove duplicate DMARC TXT records at ${dmarc.recordName}`,
+      reasons: [
+        {
+          text: `${dmarc.recordName} has ${dmarc.count} separate \`v=DMARC1\` TXT records, so receiving servers ignore DMARC`,
+          basis,
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: `Keep only one \`v=DMARC1\` TXT record at ${dmarc.recordName} in ${where}`,
+      },
+    });
+  } else if (dmarc.status === "invalid") {
+    proposals.push({
+      id: "security.env.email-dmarc",
+      category: "security",
+      urgency: "soon",
+      title: `Fix the invalid DMARC TXT record at ${dmarc.recordName}`,
+      reasons: [
+        {
+          text: `The DMARC record at ${dmarc.recordName} is missing a valid \`p=\` policy (\`none\`, \`quarantine\`, or \`reject\`)`,
+          basis,
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: `Update the TXT record at ${dmarc.recordName} in ${where} to a valid policy such as \`${quarantineTxt}\``,
+      },
+    });
+  } else if (dmarc.status === "monitoring-only") {
+    proposals.push({
+      id: "security.env.email-dmarc-tighten",
+      category: "security",
+      urgency: "when-convenient",
+      title: `Tighten DMARC at ${dmarc.recordName} from monitoring-only to quarantine or reject`,
+      reasons: [
+        {
+          text: `${dmarc.recordName} currently uses \`p=${dmarc.policy}\`${dmarc.policy !== "none" ? " with pct=0" : ""}, which only monitors and still delivers spoofed @${domain} email`,
+          basis,
+        },
+      ],
+      apply: {
+        kind: "manual",
+        text: dmarc.hasRua
+          ? `Once your \`rua=\` aggregate reports confirm legitimate email passes SPF/DKIM alignment, update ${dmarc.recordName} in ${where} to \`p=quarantine\` and then \`p=reject\``
+          : `Confirm legitimate email passes SPF/DKIM alignment, then update ${dmarc.recordName} in ${where} to \`${quarantineTxt}\` and later \`${rejectTxt}\``,
+      },
+    });
+  }
+
+  return proposals;
 }

@@ -18,7 +18,7 @@ import { workerName } from "../design/components";
 import { NO_WEB_RECREATE_NOTE } from "../design/plan";
 import { newPostgresOptions } from "../design/postgres-logins";
 import { migrationsInImage } from "../design/release";
-import { SQLITE_RECREATE_NOTE } from "../design/strategy";
+import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE } from "../design/strategy";
 import { declaredKinds, detectedKind } from "./facts";
 
 type Worker = DeployPlan["processes"]["workers"][number];
@@ -167,7 +167,12 @@ function serviceWith(
       ...base,
       name,
       options: { ...base.options, ...own.options },
-      ...defined({ enabled: own.enabled, memoryMb: own.memoryMb, server: own.server }),
+      ...defined({
+        enabled: own.enabled,
+        memoryMb: own.memoryMb,
+        server: own.server,
+        variables: own.variables,
+      }),
     },
     `services.${name}`,
     file,
@@ -235,7 +240,7 @@ export function withDeclaredComponents<T extends DeclaredParts>(
   const storage = declared.storage;
   const stored = {
     ...parts.storage,
-    ...defined({ sqlite: storage?.sqlite, files: storage?.files }),
+    ...defined({ sqlite: storage?.sqlite, files: storage?.files, volumes: storage?.volumes }),
   };
   return {
     ...parts,
@@ -355,6 +360,14 @@ function overrideLines(declared: DeclaredApp, facts: ProjectFacts, file: string)
   }
   used("storage.sqlite.dir", declared.storage?.sqlite?.dir, facts.sqlite?.dir);
   used("storage.files.dir", declared.storage?.files?.dir, facts.files?.dir);
+  if (declared.storage?.volumes !== undefined && declared.storage.volumes.length > 0) {
+    const listed = declared.storage.volumes.map((v) => `${v.name} (${v.dir})`).join(", ");
+    lines.push(`Used storage.volumes (${listed}) from ${file}.`);
+  }
+  if (declared.companions !== undefined && declared.companions.length > 0) {
+    const listed = declared.companions.map((c) => c.name).join(", ");
+    lines.push(`Used companions (${listed}) from ${file}.`);
+  }
   return lines;
 }
 
@@ -414,23 +427,32 @@ export function applyDeclared(
     port: prevPort,
     healthPath: prevHealthPath,
     healthCheck: prevHealthCheck,
+    publicPorts: prevPublicPorts,
     ...restApp
   } = merged.app;
   const noWeb = own.healthCheck !== undefined;
   const port = noWeb ? undefined : (own.port ?? prevPort);
   const healthPath = noWeb ? undefined : (own.healthPath ?? prevHealthPath);
   const healthCheck = own.port !== undefined ? undefined : (own.healthCheck ?? prevHealthCheck);
+  const publicPorts = own.publicPorts ?? prevPublicPorts;
+  const companions = declared.companions ?? merged.companions;
+  const hasCompanionPorts = (companions ?? []).some(
+    (c) => c.enabled && (c.publicPorts?.length ?? 0) > 0,
+  );
+  const hasPublicPorts = (publicPorts !== undefined && publicPorts.length > 0) || hasCompanionPorts;
   const sqlite = merged.storage?.sqlite !== undefined && merged.deploy.strategy !== "recreate";
   const applied = checked(
     DeployPlanSchema,
     {
       ...merged,
+      ...(companions === undefined ? {} : { companions }),
       app: {
         ...restApp,
         ...defined({
           port,
           healthPath,
           healthCheck,
+          publicPorts,
           buildContext: own.buildContext,
           dockerfile: own.dockerfile,
           releaseCommand: own.releaseCommand,
@@ -443,9 +465,17 @@ export function applyDeclared(
       ...(noWeb ? { dns: { provider: "none", proxied: false } } : {}),
       ...(noWeb && merged.deploy.strategy !== "recreate"
         ? { deploy: { ...merged.deploy, strategy: "recreate", reason: NO_WEB_RECREATE_NOTE } }
-        : sqlite
-          ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
-          : {}),
+        : hasPublicPorts && merged.deploy.strategy !== "recreate"
+          ? {
+              deploy: {
+                ...merged.deploy,
+                strategy: "recreate",
+                reason: PUBLIC_PORTS_RECREATE_NOTE,
+              },
+            }
+          : sqlite
+            ? { deploy: { ...merged.deploy, strategy: "recreate", reason: SQLITE_RECREATE_NOTE } }
+            : {}),
     },
     "",
     file,

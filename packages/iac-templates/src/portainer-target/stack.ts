@@ -2,9 +2,11 @@
 
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
+  companionsOf,
   type DeployPlan,
   type PlanService,
   type PortainerWeb,
+  RESERVED_PREFIXES,
   requireWebProcess,
   type SelfHostedServiceKind,
   snapshotOffsiteOf,
@@ -35,7 +37,9 @@ import { previousValueVariables } from "../previous-values";
 import { portainerTarget } from "../providers";
 import { imageEnvironment } from "../railpack-laravel";
 import { type RuntimeContext, siteHosts } from "../runtime";
+import { renderCompanions } from "../runtime/companions";
 import {
+  appCapAdd,
   appVolumes,
   crontab,
   memoryLimit,
@@ -363,15 +367,6 @@ function stampService(snapshots: boolean): object {
   };
 }
 
-/**
- * Prefixes the app's variables may not use in a stack: OpsCrew's own values, and the settings
- * Docker Compose reads from the environment it runs in (`COMPOSE_PROJECT_NAME`, `COMPOSE_FILE`, …).
- */
-const RESERVED_PREFIXES = [
-  { prefix: "OPSCREW_", reason: "OpsCrew keeps for its own values in the stack's environment" },
-  { prefix: "COMPOSE_", reason: "Docker Compose reads as its own settings" },
-] as const;
-
 /** A stack OpsCrew creates in Portainer from a string (never a file in the repository). */
 export interface PortainerStackFile {
   /** Portainer stack name, also the Compose project name. */
@@ -442,6 +437,11 @@ function appEnvKeys(plan: DeployPlan): string[] {
   for (const variable of plan.app.env) {
     if (variable.name === "PORT" || isBuildValue(variable)) continue;
     names.add(variable.name);
+  }
+  for (const companion of companionsOf(plan)) {
+    for (const name of companion.envFrom ?? []) {
+      if (name !== "PORT") names.add(name);
+    }
   }
   return [...names].sort();
 }
@@ -527,13 +527,26 @@ export function portainerStackEnvKeys(
 }
 
 /** Named volumes of the app stack, in the order the stack declares them: the stamp's is last. */
-function volumeNames(plan: DeployPlan, services: RenderedServices, web: PortainerWeb): string[] {
-  return [
+function volumeNames(
+  plan: DeployPlan,
+  services: RenderedServices,
+  web: PortainerWeb,
+  extraVolumes: readonly string[] = [],
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const volume of [
     ...services.volumes,
+    ...extraVolumes,
     ...(web.mode === "caddy" ? ["caddy_data", "caddy_config"] : []),
     ...snapshotVolumes(plan),
     VERSION_VOLUME,
-  ];
+  ]) {
+    if (seen.has(volume)) continue;
+    seen.add(volume);
+    out.push(volume);
+  }
+  return out;
 }
 
 /**
@@ -682,6 +695,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     ...appVolumes(plan),
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
+    ...appCapAdd(plan),
   };
   const services: Record<string, unknown> = { app };
   const release = plan.app.releaseCommand;
@@ -708,6 +722,11 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     appDependsOn.release = { condition: "service_completed_successfully" };
   }
   if (Object.keys(appDependsOn).length > 0) app.depends_on = appDependsOn;
+  const companions = renderCompanions(plan, {
+    kind: "portainer",
+    backingDependsOn: backing.dependsOn,
+    ready,
+  });
   Object.assign(
     services,
     renderProcesses(plan, {
@@ -722,6 +741,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       dependsOn: appDependsOn,
       crontab: { configs: [STACK_CRONTAB] },
     }),
+    companions.services,
     backing.services,
     snapshots.services,
   );
@@ -797,7 +817,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
     );
   }
 
-  const volumes = volumeNames(plan, backing, web);
+  const volumes = volumeNames(plan, backing, web, companions.volumes);
   const document = {
     name: portainerStackName(plan),
     services,

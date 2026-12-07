@@ -1,4 +1,4 @@
-import type { DeployPlan, Migrations } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema, type Migrations } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { sitePlan, testPlan } from "../testing";
 import { keptEdits } from "./kept-edits";
@@ -177,6 +177,148 @@ describe("keptEdits: storage.sqlite and storage.files (#143)", () => {
     );
     expect(lines).toContain(
       "Kept storage.files.dir uploads from opscrew/plan.yaml; analyze found none. To remove it, remove storage.files in opscrew/plan.yaml.",
+    );
+  });
+});
+
+describe("keptEdits: app.publicPorts (067, FR-6705)", () => {
+  it("keeps app.publicPorts on server targets with recreate and drops them on serverless targets", () => {
+    const fresh = plan(DJANGO);
+    const prev = DeployPlanSchema.parse({
+      ...fresh,
+      app: {
+        ...fresh.app,
+        publicPorts: [
+          { port: 25, protocol: "tcp", purpose: "SMTP" },
+          { port: 27015, protocol: "udp" },
+        ],
+      },
+      deploy: { ...fresh.deploy, strategy: "recreate" },
+    });
+
+    const kept = keptEdits(fresh, prev, prev);
+    expect(kept.plan.app.publicPorts).toEqual(prev.app.publicPorts);
+    expect(kept.plan.deploy.strategy).toBe("recreate");
+    expect(
+      kept.lines.some((line) => line.includes("Kept app.publicPorts (25/tcp, 27015/udp)")),
+    ).toBe(true);
+
+    const onSite = keptEdits(sitePlan(), undefined, prev);
+    expect(onSite.plan.app.publicPorts).toBeUndefined();
+    expect(
+      onSite.lines.some((line) => line.includes("Left out app.publicPorts (25/tcp, 27015/udp)")),
+    ).toBe(true);
+  });
+});
+
+describe("keptEdits: storage.volumes (069, FR-6905)", () => {
+  const volumes = [
+    { name: "vmail", dir: "/var/vmail", purpose: "Mailboxes" },
+    { name: "exports", dir: "exports" },
+  ];
+
+  function planWithBuilder(
+    builder: "own-dockerfile" | "railpack",
+    withVolumes = false,
+  ): DeployPlan {
+    const base = testPlan();
+    return {
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder,
+          chosen: "auto",
+          reason: "test",
+          runtime: { language: "python", version: "3.12" },
+          probe: "python",
+          ...(builder === "own-dockerfile" ? { workdir: "/app" } : {}),
+        },
+      },
+      deploy: { ...base.deploy, strategy: "rolling" },
+      ...(withVolumes ? { storage: { volumes } } : {}),
+    };
+  }
+
+  it("keeps hand-written storage.volumes across re-design without forcing recreate strategy", () => {
+    const fresh = planWithBuilder("own-dockerfile", false);
+    const prev = planWithBuilder("own-dockerfile", true);
+    const { plan: kept, lines, warnings } = keptEdits(fresh, prev, prev);
+    expect(kept.storage).toEqual({ volumes });
+    expect(kept.deploy.strategy).toBe("rolling");
+    expect(warnings).toEqual([]);
+    expect(lines).toContain(
+      "Kept storage.volumes (vmail (/var/vmail), exports (exports)) from opscrew/plan.yaml. To remove them, remove storage.volumes in opscrew/plan.yaml.",
+    );
+  });
+
+  it("drops absolute volume entries when builder switches away from own-dockerfile and keeps relative ones", () => {
+    const fresh = planWithBuilder("railpack", false);
+    const prev = planWithBuilder("own-dockerfile", true);
+    const { plan: kept, lines } = keptEdits(fresh, prev, prev);
+    expect(kept.storage).toEqual({ volumes: [{ name: "exports", dir: "exports" }] });
+    expect(lines).toContain(
+      'Left out storage.volumes.vmail (/var/vmail) from opscrew/plan.yaml: an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").',
+    );
+    expect(lines).toContain(
+      "Kept storage.volumes (exports (exports)) from opscrew/plan.yaml. To remove them, remove storage.volumes in opscrew/plan.yaml.",
+    );
+  });
+
+  it("drops storage.volumes on serverless and hosting targets with clear notes", () => {
+    const prev = planWithBuilder("own-dockerfile", true);
+    const onSite = keptEdits(sitePlan(), undefined, prev);
+    expect(onSite.plan.storage).toBeUndefined();
+    expect(onSite.lines).toContain(
+      "Left out storage.volumes (vmail (/var/vmail), exports (exports)) from opscrew/plan.yaml: a site without a server has no persistent volumes.",
+    );
+
+    const hostingFresh = DeployPlanSchema.parse({
+      ...testPlan(),
+      services: [],
+      processes: { workers: [], cron: [] },
+      dns: { provider: "none", domain: "shop.example.com", proxied: false, www: false },
+      target: { provider: "hosting", panel: "cpanel", app: "php", webRoot: "public" },
+    });
+    const onHosting = keptEdits(hostingFresh, undefined, prev);
+    expect(onHosting.plan.storage).toBeUndefined();
+    expect(onHosting.lines).toContain(
+      "Left out storage.volumes (vmail (/var/vmail), exports (exports)) from opscrew/plan.yaml: a hosting account has no container volumes.",
+    );
+  });
+});
+
+describe("keptEdits: companions (070, FR-7006)", () => {
+  const companion = {
+    name: "postfix",
+    image: {
+      repository: "mailcow/postfix",
+      tag: "1.76",
+      digest: `sha256:${"a".repeat(64)}`,
+    },
+    memoryMb: 256,
+    enabled: true,
+    readOnlyRoot: false,
+    publicPorts: [{ port: 25, protocol: "tcp" as const, purpose: "SMTP" }],
+  };
+
+  it("keeps hand-written companions across re-design, forces recreate for companion publicPorts, and drops on site/hosting", () => {
+    const prev = DeployPlanSchema.parse({
+      ...testPlan(),
+      deploy: { ...testPlan().deploy, strategy: "recreate" },
+      companions: [companion],
+    });
+    const kept = keptEdits(testPlan(), prev, prev);
+    expect(kept.plan.companions).toHaveLength(1);
+    expect(kept.plan.deploy.strategy).toBe("recreate");
+    expect(kept.lines).toContain(
+      "Kept companions (postfix) from opscrew/plan.yaml. To remove them, remove companions in opscrew/plan.yaml.",
+    );
+
+    const onSite = keptEdits(sitePlan(), undefined, prev);
+    expect(onSite.plan.companions).toBeUndefined();
+    expect(onSite.lines).toContain(
+      "Left out companions (postfix) from opscrew/plan.yaml: a site without a server has no companion containers.",
     );
   });
 });

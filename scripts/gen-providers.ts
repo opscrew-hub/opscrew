@@ -155,6 +155,9 @@ const DeclarationSchema = z.strictObject({
   id: z.string(),
   order: z.number(),
   defaultImage: z.string().min(1, "must be the image's name or id"),
+  serverSetup: z
+    .enum(["first-boot", "host-plan"], { error: 'must be "first-boot" or "host-plan"' })
+    .optional(),
   credentials: z.strictObject({
     envPrefixes: z.array(z.string()),
     redaction: z.array(
@@ -191,6 +194,12 @@ const DeclarationSchema = z.strictObject({
     .refine((lb) => lb.sizes.includes(lb.defaultSize), {
       path: ["defaultSize"],
       message: "must be one of sizes",
+    })
+    .optional(),
+  controllerToken: z
+    .strictObject({
+      isolation: z.enum(["project"]),
+      envVar: z.string().regex(PREFIX, "must be an upper-case environment variable name"),
     })
     .optional(),
 });

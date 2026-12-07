@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { OpsCrewError } from "@opscrew/core";
 import { IMAGES, portainerSnapshotsVolume } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { PORTAINER_HOST, portainerPlan } from "../testing";
@@ -81,6 +81,37 @@ describe.skipIf(!SH_AVAILABLE)("a snapshot by hand in the user's Portainer", () 
     expect(files?.mounts[0]).toEqual({
       type: "volume",
       source: `${STACK}_files`,
+      target: "/files",
+      readOnly: true,
+    });
+  });
+
+  it("copies storage.volumes under volumes/<name>.tar.gz by a busybox one-off with no network (feature 069)", async () => {
+    const base = stagingPlan([{ kind: "postgres", name: "db" }], {
+      base: portainerPlan({ deployed: true }),
+    });
+    const planWithVolumes = DeployPlanSchema.parse({
+      ...base,
+      storage: {
+        volumes: [{ name: "media", dir: "storage/media" }],
+      },
+    });
+    const world = await portainerWorld(planWithVolumes);
+    const taken = await take(world);
+
+    expect(taken.services).toEqual([
+      { name: "db", kind: "postgres", state: "copied", size: 15 },
+      { name: "vol_media", kind: "volume", state: "copied", size: 28 },
+    ]);
+    expect(world.deps.reporter.text()).toContain(
+      "- vol_media (persistent volume) in your Portainer, while it runs",
+    );
+    const vol = ranWith(world, "tar -C /files -czf - .");
+    expect(vol?.image).toBe(IMAGES.busybox.ref);
+    expect(vol?.network).toBe("none");
+    expect(vol?.mounts[0]).toEqual({
+      type: "volume",
+      source: `${STACK}_vol_media`,
       target: "/files",
       readOnly: true,
     });

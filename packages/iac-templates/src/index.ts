@@ -1,3 +1,9 @@
+export {
+  ACME_DNS01_ENV_FILE,
+  ACME_DNS01_HOOK_SCRIPT,
+  ACME_DNS01_SCRIPT_PATH,
+  renderAcmeDns01Hook,
+} from "./acme/dns01";
 export * from "./addons";
 export { appRoot } from "./app-root";
 export {
@@ -24,6 +30,7 @@ export {
   serviceUrlKind,
   splitDatabase,
   splitDatabaseSettings,
+  splitRedisSettings,
   sqlDatabases,
   workerVariables,
 } from "./catalog";
@@ -54,6 +61,7 @@ export {
   type VercelRoutingTranslation,
 } from "./edge/vercel-routing";
 export * from "./gitea";
+export * from "./headscale";
 export * from "./hosting";
 export * from "./infra";
 export { CAA_ISSUERS, caaIssuers, DNS_STATE_RENAMES } from "./infra/cloudflare";
@@ -99,15 +107,23 @@ export {
   agentUnavailable,
 } from "./runtime/agent";
 export {
+  companionEnvFile,
+  filterCompanionEnv,
+  writeCompanionEnvFilesScript,
+} from "./runtime/companions";
+export {
   buildGameAgentBounds,
   checkGameServerAgent,
+  GAME_AGENT_APP_CONTROL_DIR,
   GAME_AGENT_AUDIT_LOG_FILE,
   GAME_AGENT_BACKUP_PREFIX,
   GAME_AGENT_BOUNDS_FILE,
   GAME_AGENT_CONTAINER_AUDIT_LOG_PATH,
   GAME_AGENT_CONTAINER_BACKUP_DIR,
   GAME_AGENT_CONTAINER_BOUNDS_PATH,
+  GAME_AGENT_CONTAINER_CONTROL_DIR,
   GAME_AGENT_CONTAINER_DATA_DIR,
+  GAME_AGENT_CONTROL_PREFIX,
   GAME_AGENT_DATA_PREFIX,
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_HOST_BOUNDS_DIR,
@@ -116,6 +132,7 @@ export {
   GAME_AGENT_PROXY_MEMORY_MB,
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  GAME_AGENT_UPDATE_REQUEST_FILE,
   type GameAgentBoundsManifest,
   gameAgentApprovalNote,
   gameAgentAppVolumes,
@@ -191,6 +208,8 @@ export {
   snapshotTakenPath,
 } from "./workflow/snapshots";
 export {
+  ACTIVE_COPIES_FILE,
+  ACTIVE_COPIES_NOTICE_PREFIX,
   CONTROLLER_PAUSED_FILE,
   CONTROLLERS_DIR,
   FAILED_DEPLOY_DIR,

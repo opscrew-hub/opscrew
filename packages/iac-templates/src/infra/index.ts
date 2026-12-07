@@ -6,6 +6,7 @@ import type {
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
   APP_SERVER,
+  allPublicPortsOf,
   type CloudDeployTarget,
   type DeployPlan,
   type DeployTarget,
@@ -77,12 +78,20 @@ export {
 export { FIRST_BOOT_LOG } from "./first-boot";
 export { MOVE_LAYOUTS, type MoveLayoutName, moveLayout } from "./layouts";
 export {
+  POOL_WG_FIRST_OCTET,
+  type PoolInfraRootInput,
+  type PoolStaticMeshPeer,
+  poolStaticMeshPeers,
+  renderPoolInfraRoot,
+} from "./pool";
+export {
   managesPortainerRecords,
   PORTAINER_WEBHOOK_PATH,
   portainerWebhookHostname,
 } from "./portainer";
 export {
   SERVER_FIREWALL_TABLE,
+  type ServerFirewallPublicPort,
   type ServerFirewallRules,
   serverFirewallTable,
 } from "./server-firewall";
@@ -437,6 +446,7 @@ function mainTf(
   if (zone !== undefined) lines.push(...CLOUDFLARE_PROVIDER_BLOCK);
   for (const entry of edgeRoots) lines.push(...edgeProviderBlock(entry.def));
   const borrowed = borrowedShared(shape.extras, shape.shared);
+  const publicPorts = allPublicPortsOf(plan);
   for (const server of shape.servers) {
     const previous = server.slot === "server_previous";
     // The old app server: `server_previous`, or `server` again while an abort renames it back.
@@ -459,6 +469,7 @@ function mainTf(
             ...(shared?.appTag === undefined ? {} : { appTag: shared.appTag }),
           }),
           ...lbFirewallArg,
+          ...(publicPorts.length > 0 ? [["public_ports", "var.public_ports"] as const] : []),
           ...(old ? previousWireguardArgument(plan) : wireguardArgument(plan, APP_SERVER)),
           ...meshSshArgument(plan, server.provider),
           ...(shared === undefined ? [] : [["ssh_key_id", shared.sshKeyId] as const]),
@@ -542,6 +553,15 @@ function variables(
             type: "list(string)",
             description: "Networks allowed to reach ports 80 and 443.",
           },
+          ...(allPublicPortsOf(plan).length > 0
+            ? [
+                {
+                  name: "public_ports",
+                  type: "list(object({ port = number, protocol = string }))",
+                  description: "Additional public TCP/UDP ports opened on the app server firewall.",
+                },
+              ]
+            : []),
         ]
       : []),
   ];
@@ -691,7 +711,13 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
     Object.assign(values, serverTfvars(prefix, target));
   }
   if (hasModules(shape)) Object.assign(values, keyTfvars(plan, ctx));
-  if (shape.servers.length > 0) values.http_allowed_cidrs = httpAllowedCidrs(plan, ctx);
+  const publicPorts = allPublicPortsOf(plan);
+  if (shape.servers.length > 0) {
+    values.http_allowed_cidrs = httpAllowedCidrs(plan, ctx);
+    if (publicPorts.length > 0) {
+      values.public_ports = publicPorts.map(({ port, protocol }) => ({ port, protocol }));
+    }
+  }
   const checkKey = ctx.checkKeyLine !== undefined;
   const zone = serverZoneUse(plan);
   const edgeRoots = thirdPartyEdgeRoots(plan, shape, ctx, zone === "records");
@@ -704,7 +730,9 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   ) as Record<string, unknown>;
   return {
     versions: versionsTf(plan, [
-      ...shape.providers.map((provider) => provider.terraform.provider),
+      ...shape.providers
+        .filter((provider) => !provider.terraform.builtinOnly)
+        .map((provider) => provider.terraform.provider),
       ...(zone !== undefined ? [CLOUDFLARE_PROVIDER] : []),
       ...edgeRoots.map((entry) => entry.def.terraform.provider),
     ]),

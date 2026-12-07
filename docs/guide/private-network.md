@@ -114,6 +114,30 @@ It makes a new key, so import the new file (or scan the new QR code with `--qr`)
 tunnel. Running `vpn add` for a device that exists, without `--again`, writes no new configuration:
 OpsCrew keeps no copy of a device's key, so it can't show an old configuration again.
 
+## Post-quantum hardening (preshared keys)
+
+WireGuard adds an optional symmetric 256-bit `PresharedKey` on top of Curve25519 handshakes to
+protect recorded traffic against future quantum decryption ("harvest now, decrypt later").
+
+- **Per-peer-pair keys:** OpsCrew generates a unique 256-bit preshared key for every pair of peers
+  (each server-to-server link and each server-to-device link), never a single shared network key.
+- **Zero secrets in plans or git:** preshared keys are stored only in your local `0600`
+  `generated_values.json` (and included in your encrypted [recovery copy](secrets-recovery.md)), in
+  root-only `0600` files under `/etc/wireguard/<interface>.psk/` on each server (delivered over SSH
+  standard input after hash approval, never in host plans, `opscrew/plan.yaml`, logs, or audit
+  entries), and as `PresharedKey` inside each device's `0600` `.conf` file.
+- **Rotation and upgrading older networks:** `npx opscrew rotate network` generates fresh WireGuard
+  keys and fresh per-pair preshared keys for every server and device, approving every server's host
+  plan before applying any of them so links stay symmetric. Existing networks created before
+  preshared keys keep working without interruption; `npx opscrew status` and `npx opscrew drift`
+  note when peers have no preshared key yet and advise running `npx opscrew rotate network` (or
+  `npx opscrew vpn add <device> --again` for a single device) to upgrade them.
+- **Keep every provisioning CLI up to date together:** once a network uses preshared keys, update
+  every CLI and CI workflow that provisions that network to the same version before running
+  `npx opscrew provision`. An older CLI predating preshared keys does not know about them and would
+  rewrite WireGuard configurations without them; a current CLI without the local keys refuses
+  instead and points you to `npx opscrew secrets restore` or `npx opscrew rotate network`.
+
 ## What can go wrong
 
 - **The tunnel is on, but nothing answers:** `npx opscrew vpn list` shows when the device last
@@ -183,16 +207,49 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
     reload) inside the hash-approved host plan when `headscale` is present on the server (or with
     `--apply-policy`). Writing the first policy to an empty Headscale tailnet explicitly warns that
     it switches the whole tailnet from allow-all to only the approved rules.
-- **Self-hosted Headscale (`v0.29.8`, BSD-3-Clause):** until OpsCrew adds automatic Headscale
-  deployment behind Caddy in a follow-up update, run `npx opscrew vpn mesh headscale
-  --control-url https://headscale.example.com --headscale-config --plan-only` to print the
-  hardened `config.yaml` and `compose.yaml` (`ghcr.io/juanfont/headscale:v0.29.8`, behind your
-  HTTPS reverse proxy). Mint a reusable server key with `headscale preauthkeys create --user <user>
-  --reusable --expiration 1h --tags tag:opscrew-<app>`, and connect desktop/mobile clients with the
-  official Tailscale apps using your custom login server
-  (`--login-server=https://headscale.example.com` or **Use an alternate server** on Android/iOS).
-  When upgrading Headscale later, upgrade one minor version at a time (for example `0.28` ->
-  `0.29`) and back up its database first.
+- **Self-hosted Headscale coordinator add-on (`v0.29.8`, BSD-3-Clause):** OpsCrew can deploy and
+  manage a hardened Headscale coordinator right on your server behind OpsCrew's HTTPS reverse proxy
+  (`opscrew-edge`: Caddy, nginx, or OpenLiteSpeed), pinned by image digest with SQLite WAL storage,
+  loopback-only gRPC and metrics, zero public container ports, and tracked version in
+  `opscrew/plan.yaml`:
+
+  ```bash
+  # Deploy self-hosted Headscale behind your server's HTTPS edge proxy (hash-approved host plan)
+  npx opscrew addon enable headscale --hostname hs.example.com
+
+  # Create a user and mint a reusable, non-ephemeral tagged pre-auth key on the server
+  docker compose -p opscrew-headscale exec headscale headscale users create ops
+  docker compose -p opscrew-headscale exec headscale headscale preauthkeys create \
+    --user ops --reusable --expiration 1h --tags tag:opscrew-<app>
+
+  # Join servers and apply merged least-privilege ACLs directly against the coordinator
+  export OPSCREW_MESH_AUTHKEY="hskey-auth-..."
+  npx opscrew vpn mesh headscale --control-url https://hs.example.com --apply-policy
+  ```
+
+  - **No edge proxy or tunnel in front:** Headscale does not work behind an edge proxy
+    (`dns.proxied: true`, whether Cloudflare, Bunny.net, Gcore or Fastly) or Cloudflare Tunnel
+    (`target.access: "tunnel"`), because both break Tailscale's `/ts2021` Noise upgrade (and a
+    proxied server's firewall lets only the edge reach ports 80/443). OpsCrew refuses enabling
+    self-hosted Headscale on such plans: use direct public DNS (`dns.proxied: false` /
+    `target.access: "public"`) so your server's own proxy terminates TLS directly.
+  - **Sequential minor-version upgrades:** Headscale does not support skipping minor versions
+    (for example `0.28` -> `0.30`). OpsCrew tracks the pinned version in `plan.yaml` and on the
+    server, refuses skipped minors or downgrades both at plan time and on the host, automatically
+    stops Headscale to take a `0600` pre-upgrade SQLite backup before starting the new release, and
+    verifies `headscale health`. Upgrade one minor release at a time with
+    `npx opscrew addon enable headscale --headscale-version <next-version>`.
+  - **Connecting desktop and mobile clients:** use the official Tailscale apps with your custom
+    login server (`tailscale up --login-server=https://hs.example.com`, or **Use an alternate
+    server** / **Alternate Coordination Server** on Android and iOS).
+  - **Removing the coordinator:** run `npx opscrew addon disable headscale` (keeps the SQLite
+    database and Noise key volume, the pre-upgrade backups in `backups/`, your ACL policy in
+    `config/policy.hujson` and the version marker by default; enable the same version again
+    before upgrading; add `--delete-data` to permanently delete them with
+    typed hostname confirmation). OpsCrew refuses disabling the coordinator while `network.mesh`
+    still points to it — run `npx opscrew vpn mesh headscale --remove` first.
+  - To print standalone templates without deploying the add-on, run `npx opscrew vpn mesh headscale
+    --control-url https://headscale.example.com --headscale-config --plan-only`.
 - **Auth key hygiene:** OpsCrew never accepts an auth key or OAuth secret as a CLI flag and never
   writes them to `opscrew/plan.yaml`, cloud-init, Terraform state, host plans, or logs. The auth
   key is read from `OPSCREW_MESH_AUTHKEY`, `TS_AUTHKEY`, or a hidden prompt only after you approve

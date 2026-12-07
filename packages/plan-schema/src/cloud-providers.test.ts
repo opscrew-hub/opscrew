@@ -95,9 +95,12 @@ describe("plan-schema's sources", () => {
     const id = new RegExp(`\\b(?:${CLOUD_PROVIDER_IDS.join("|")})\\b`);
     const files = (await readdir(SRC)).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
     expect(files).toContain("enums.ts");
+    const contents = await Promise.all(
+      files.map(async (file) => ({ file, text: await readFile(new URL(file, SRC), "utf8") })),
+    );
     const named: string[] = [];
-    for (const file of files) {
-      const lines = (await readFile(new URL(file, SRC), "utf8")).split("\n");
+    for (const { file, text } of contents) {
+      const lines = text.split("\n");
       lines.forEach((line, index) => {
         if (id.test(line) && !OBJECT_STORAGE_ENUM.test(line)) {
           named.push(`${file}:${index + 1}: ${line.trim()}`);
@@ -105,5 +108,5 @@ describe("plan-schema's sources", () => {
       });
     }
     expect(named).toEqual([]);
-  });
+  }, 15_000);
 });

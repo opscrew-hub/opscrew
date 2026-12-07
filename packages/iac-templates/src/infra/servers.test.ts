@@ -457,7 +457,7 @@ describe("the server modules", () => {
       '{ description = "HTTP", protocol = "tcp", port = "80" }, { description = "HTTPS", protocol = "tcp", port = "443" }, { description = "HTTP/3", protocol = "udp", port = "443" },',
     );
     const dynamic = [
-      ...main.matchAll(/dynamic "rule" \{\s*for_each = ([^\n]*)\s*content \{([^}]*)\}/g),
+      ...main.matchAll(/dynamic "rule" \{\s*for_each = ([^\n]*)\s*content \{\n([\s\S]*?)\n {4}\}/g),
     ].map((m) => [m[1], (m[2] ?? "").replace(/\s+/g, " ").trim()]);
     expect(dynamic).toEqual([
       [
@@ -471,6 +471,10 @@ describe("the server modules", () => {
       [
         "var.wireguard_port[*]",
         'description = "WireGuard" direction = "in" protocol = "udp" port = tostring(rule.value) source_ips = ["0.0.0.0/0", "::/0"]',
+      ],
+      [
+        "var.public_ports",
+        'description = "Public ${rule.value.port}/${rule.value.protocol}" direction = "in" protocol = rule.value.protocol port = tostring(rule.value.port) source_ips = ["0.0.0.0/0", "::/0"]',
       ],
     ]);
     // Ping stays a fixed rule.

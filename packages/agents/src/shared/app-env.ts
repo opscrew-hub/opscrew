@@ -6,7 +6,6 @@ import {
   type DatabaseSettings,
   type GeneratedSecret,
   isBuildValue,
-  isClientExposedEnvName,
   PREVIOUS_VALUES,
   type PreviewSecretFormat,
   previewSecret,
@@ -18,17 +17,20 @@ import {
   siteHosts,
   splitDatabase,
   splitDatabaseSettings,
+  splitRedisSettings,
 } from "@opscrew/iac-templates";
 import {
   cleanStorageDir,
   type DeployPlan,
   type HostListKind,
   hostListKind,
+  isClientExposedEnvName,
   isHostingTarget,
   type PlanService,
   REDIS_PROTOCOL_KINDS,
   type SelfHostedServiceKind,
   serviceOf,
+  serviceVariableNames,
 } from "@opscrew/plan-schema";
 import { randomPassword } from "./ssh-keys";
 
@@ -116,8 +118,8 @@ export interface EnvQuestion {
   /** True when {@link localFile} has a value the user may reuse for the environment. */
   localValueAvailable: boolean;
   /**
-   * True when OpsCrew keeps a value of the variable from an earlier run (`app_values.json`) and the
-   * local file has none, so the user may keep it (`{ keep: true }`); absent otherwise.
+   * True when OpsCrew keeps a value of the variable from an earlier run (`app_values.json`),
+   * so the user may keep it (`{ keep: true }`); absent otherwise.
    */
   keptValueAvailable?: true;
   /**
@@ -125,6 +127,15 @@ export interface EnvQuestion {
    * keeps that default. Always set by {@link assembleAppEnv}.
    */
   optional?: boolean;
+}
+
+/** Context passed to {@link AssembleAppEnvOptions.askBatch} for the whole interactive prompt. */
+export interface EnvBatchContext {
+  /**
+   * True when OpsCrew already recorded values from an earlier run (`app_values.json`), so an
+   * interactive re-provision can default to keeping stored values and optional defaults.
+   */
+  hasRecordedValues: boolean;
 }
 
 // The host lists (`design` plans them as `derived`, `assembleAppEnv` fills them), from plan-schema,
@@ -316,9 +327,10 @@ export function serviceAppVariables(
   consumerServer?: string,
 ): Map<string, string> {
   const running = plan.services.filter((service) => service.enabled);
-  const own = new Set(running.flatMap((s) => (s.variable === undefined ? [] : [s.variable])));
+  const own = new Set(running.flatMap((s) => serviceVariableNames(s)));
   const values = new Map<string, string>();
   for (const service of running) {
+    const serviceOwn = new Set(serviceVariableNames(service));
     const variables = appVariables({
       plan,
       service,
@@ -328,7 +340,7 @@ export function serviceAppVariables(
     });
     for (const [name, value] of Object.entries(variables)) {
       if (values.has(name) || isClientExposedEnvName(name)) continue;
-      if (own.has(name) && service.variable !== name) continue;
+      if (own.has(name) && !serviceOwn.has(name)) continue;
       values.set(name, value);
     }
   }
@@ -355,37 +367,20 @@ export function serviceAppVariables(
     );
   }
   const redis = urlService(plan, "redis");
-  if (redis !== undefined) fill(redisSettings(plan, redis, secret, consumerServer));
+  if (redis !== undefined) {
+    const settings = splitRedisSettings({
+      plan,
+      service: redis,
+      secretRef: (name) => secret(redis, name),
+      ...(consumerServer === undefined ? {} : { consumerServer }),
+    });
+    fill({
+      REDIS_HOST: settings.host,
+      REDIS_PORT: settings.port,
+      REDIS_PASSWORD: settings.password,
+    });
+  }
   return values;
-}
-
-/**
- * Laravel's split Redis settings (`REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`) of a Valkey, Redis
- * 8 or Dragonfly: the host and port its address has, and the secret its address logs in with.
- */
-function redisSettings(
-  plan: DeployPlan,
-  service: PlanService,
-  secret: (service: PlanService, name: string) => string,
-  consumerServer?: string,
-): Record<string, string | undefined> {
-  // The address's parts are read with a stand-in for the secret, whatever characters it has.
-  let login: string | undefined;
-  const address = serviceSpec(service.kind).address({
-    plan,
-    service,
-    secretRef: (name) => {
-      login = name;
-      return "secret";
-    },
-    ...(consumerServer === undefined ? {} : { consumerServer }),
-  });
-  const url = new URL(address);
-  return {
-    REDIS_HOST: url.hostname,
-    REDIS_PORT: url.port,
-    REDIS_PASSWORD: login === undefined ? undefined : secret(service, login),
-  };
 }
 
 /**
@@ -621,6 +616,19 @@ export interface AssembleAppEnvOptions {
   /** Interactive prompt; when absent, values come from `dotenvText` only. */
   ask?: (question: EnvQuestion) => Promise<EnvAnswer>;
   /**
+   * Interactive batch prompt for all user-supplied variables at once (CLI wizard with keep-all
+   * re-provision, back navigation, and summary/edit confirmation). Takes precedence over `ask`.
+   */
+  askBatch?: (
+    questions: readonly EnvQuestion[],
+    context: EnvBatchContext,
+  ) => Promise<Readonly<Record<string, EnvAnswer>>>;
+  /**
+   * True when OpsCrew already recorded values from an earlier run (`app_values.json`), even when
+   * every optional variable was left unset. Passed to {@link askBatch}.
+   */
+  hasRecordedValues?: boolean;
+  /**
    * The environment an interactive run is for, and the local file its values are offered from,
    * which `ask`'s questions name (default prod's `.env`).
    */
@@ -781,6 +789,31 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       : { user: "app", name: "app", password: secret(postgres, "password") };
   for (const [name, value] of serviceAppVariables(plan, secret)) app.set(name, value);
 
+  const interactive = options.ask !== undefined || options.askBatch !== undefined;
+  const applyResolvedValue = (
+    variable: DeployPlan["app"]["env"][number],
+    value: string | undefined,
+    users: boolean,
+  ) => {
+    if (value === undefined) {
+      (variable.optional === true ? defaulted : missing).push(variable.name);
+      return;
+    }
+    if (isBuildValue(variable)) {
+      if (/[\r\n]/.test(value)) {
+        throw new OpsCrewError("INVALID_INPUT", `${variable.name} must be a single line.`);
+      }
+      (variable.secret ? buildSecrets : build).set(variable.name, value);
+    } else {
+      (users && templates ? own : app).set(variable.name, value);
+    }
+  };
+  const pendingQuestions: {
+    variable: DeployPlan["app"]["env"][number];
+    question: EnvQuestion;
+    keptValue: string | undefined;
+  }[] = [];
+
   for (const variable of plan.app.env) {
     if (app.has(variable.name) || variable.name === "PORT") continue;
     const optional = variable.optional === true;
@@ -804,7 +837,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     // The file of a non-interactive run holds production values; the local `.env` of an
     // interactive run holds development ones (`APP_ENV=local`), so it never overrides a default,
     // nor a preview's values file, whose generated values the preview server makes.
-    const userValue = options.ask || templates ? undefined : local.get(variable.name);
+    const userValue = interactive || templates ? undefined : local.get(variable.name);
     const format = GENERATED_FORMATS.get(variable.name);
     /** The value is the user's own, which preview templates keep apart. */
     let users = false;
@@ -829,6 +862,22 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       const generate = options.password ?? (() => newGeneratedValue(variable.name));
       value = userValue ?? options.previous?.env?.[variable.name] ?? generate();
       if (userValue === undefined) generatedEnv[variable.name] = value;
+    } else if (options.askBatch !== undefined) {
+      const keptValue = options.kept?.[variable.name];
+      pendingQuestions.push({
+        variable,
+        keptValue,
+        question: {
+          name: variable.name,
+          secret: variable.secret,
+          environment: options.local?.environment ?? "prod",
+          localFile: options.local?.file ?? ".env",
+          localValueAvailable: local.has(variable.name),
+          ...(keptValue === undefined ? {} : { keptValueAvailable: true as const }),
+          optional,
+        },
+      });
+      continue;
     } else if (options.ask) {
       const keptValue = options.kept?.[variable.name];
       const answer = await options.ask({
@@ -837,10 +886,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
         environment: options.local?.environment ?? "prod",
         localFile: options.local?.file ?? ".env",
         localValueAvailable: local.has(variable.name),
-        // A local value the user may have changed is offered as before 048.
-        ...(keptValue === undefined || local.has(variable.name)
-          ? {}
-          : { keptValueAvailable: true as const }),
+        ...(keptValue === undefined ? {} : { keptValueAvailable: true as const }),
         optional,
       });
       if ("useLocal" in answer) value = local.get(variable.name);
@@ -851,17 +897,25 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       value = local.get(variable.name) ?? options.kept?.[variable.name];
       users = true;
     }
-    if (value === undefined) {
-      (optional ? defaulted : missing).push(variable.name);
-      continue;
-    }
-    if (isBuildValue(variable)) {
-      if (/[\r\n]/.test(value)) {
-        throw new OpsCrewError("INVALID_INPUT", `${variable.name} must be a single line.`);
-      }
-      (variable.secret ? buildSecrets : build).set(variable.name, value);
-    } else {
-      (users && templates ? own : app).set(variable.name, value);
+    applyResolvedValue(variable, value, users);
+  }
+
+  if (options.askBatch !== undefined && pendingQuestions.length > 0) {
+    const answers = await options.askBatch(
+      pendingQuestions.map((entry) => entry.question),
+      {
+        hasRecordedValues:
+          options.hasRecordedValues === true ||
+          (options.kept !== undefined && Object.keys(options.kept).length > 0),
+      },
+    );
+    for (const { variable, keptValue } of pendingQuestions) {
+      const answer = answers[variable.name] ?? { skip: true };
+      let value: string | undefined;
+      if ("useLocal" in answer) value = local.get(variable.name);
+      else if ("keep" in answer) value = keptValue;
+      else if ("value" in answer) value = answer.value;
+      applyResolvedValue(variable, value, false);
     }
   }
 
@@ -880,7 +934,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
     generatedEnv[variable] = kept;
   }
 
-  if (missing.length > 0 && !options.ask && !templates) {
+  if (missing.length > 0 && !interactive && !templates) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `Production values are missing for: ${missing.join(", ")}.`,

@@ -14,6 +14,7 @@ export const CLOUD_PROVIDER_IDS = [
   "scaleway",
   "upcloud",
   "ionos",
+  "netcup",
 ] as const;
 
 /** The id of a built-in cloud server provider. */
@@ -43,6 +44,10 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       currency: "EUR",
       minHealthIntervalSeconds: 3,
       sourceFiltering: false,
+    },
+    controllerToken: {
+      isolation: "project",
+      envVar: "OPSCREW_CONTROLLER_HCLOUD_TOKEN",
     },
   },
   {
@@ -195,6 +200,20 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     agentPolicy: {
       commands: ["ionosctl"],
       configDirs: ["ionosctl"],
+    },
+  },
+  {
+    contractVersion: 1,
+    id: "netcup",
+    order: 110,
+    defaultImage: "Ubuntu 24.04",
+    credentials: {
+      envPrefixes: ["NETCUP"],
+      redaction: [],
+    },
+    agentPolicy: {
+      commands: ["netcup-scp", "scpctl"],
+      configDirs: [],
     },
   },
 ];

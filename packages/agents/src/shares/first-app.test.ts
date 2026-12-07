@@ -220,5 +220,15 @@ describe("hostDescription", () => {
       },
     });
     expect(hostDescription(withGitea).hostnames).toEqual(["git.example.com", "shop.example.com"]);
+    const withHeadscale = DeployPlanSchema.parse({
+      ...base,
+      portainer: undefined,
+      dns: { ...base.dns, proxied: false },
+      headscale: { enabled: true, version: "0.29.8", hostname: "hs.example.com" },
+    });
+    expect(hostDescription(withHeadscale).hostnames).toEqual([
+      "hs.example.com",
+      "shop.example.com",
+    ]);
   });
 });

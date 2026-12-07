@@ -215,6 +215,18 @@ export interface ProviderTerraform {
    */
   connectorRemoval: boolean;
   /**
+   * True when servers are ordered in the provider's portal and adopted through the connector's
+   * `adoption` API after hash-bound plan approval, recorded in `terraform_data.server` (ADR 0029,
+   * D14). Requires `serverResourceType === "terraform_data.server"` and `connectorRemoval: true`.
+   */
+  connectorServerAdoption?: boolean;
+  /**
+   * True when the vendored server module uses only built-in OpenTofu/Terraform resources
+   * (`terraform_data`) and requires no third-party provider binary (ADR 0029, D14). `iac-templates`
+   * omits `required_providers` and `provider "<name>" {}` for this provider.
+   */
+  builtinOnly?: boolean;
+  /**
    * Attributes the provider fills in from a relationship OpsCrew manages on the other resource
    * (Hetzner mirrors the server's `firewall_ids` into the firewall's `apply_to`); drift ignores
    * them.
@@ -258,7 +270,9 @@ export interface ProviderTerraform {
    * How the provider's servers take the shared first-boot setup (ADR 0029, D12): `cloud-init` (the
    * default, and every provider before Kamatera) as `cloud-init.yaml.tftpl` user data, or `script`
    * as a shell script the module passes where the provider takes a startup script (Kamatera, which
-   * has no user data). Both kinds render the same steps, from the same context.
+   * has no user data). Both kinds render the same steps, from the same context. A provider whose
+   * declaration says `serverSetup: "host-plan"` has no first boot: this stays absent (the registry
+   * refuses it), and no shared first-boot file is written beside its module (ADR 0029, D15).
    */
   firstBoot?: "cloud-init" | "script";
   /**
@@ -275,7 +289,20 @@ export interface ProviderTerraform {
    * (026's takeover); absent, the quoted id. OVHcloud imports an instance as `<project>/<id>`, so
    * its expression reads the project from its root variable (ADR 0029, D11).
    */
+  /**
+   * The HCL expression of the `id` of the `import` block that takes over the server `serverId`
+   * (026's takeover); absent, the quoted id. OVHcloud imports an instance as `<project>/<id>`, so
+   * its expression reads the project from its root variable (ADR 0029, D11).
+   */
   importId?(serverId: string): string;
+  /**
+   * Optional HCL resource block renderer for an on-demand autoscaling cloud pool root
+   * (`infra/pool`, ADR 0042 v2). Required by `@opscrew/providers` whenever `declaration.json`
+   * declares `controllerToken`. Must define `resource "<serverResourceType>" "copy"` iterated
+   * over `var.active_copies` and tag every created resource with `managed-by=opscrew` and
+   * `opscrew-pool=<app>`.
+   */
+  poolResourcesHcl?(input: { app: string; environment: string; wgPort: number }): string;
 }
 
 /**
@@ -546,6 +573,14 @@ export interface ProviderLoadBalancerDeclaration {
   sourceFiltering: boolean;
 }
 
+/** Optional scoped controller-token capability for on-demand autoscaling pools (ADR 0042 D5). */
+export interface ProviderControllerTokenDeclaration {
+  /** How the provider isolates the controller token (one dedicated project holding only the pool). */
+  isolation: "project";
+  /** Environment variable supplying the pool controller token at provision/rotate time. */
+  envVar: string;
+}
+
 /**
  * The facts about a cloud server provider that the layers below the registry need (ADR 0041 D1,
  * D13): plain data in `declaration.json` at the package's root, which OpsCrew reads and never
@@ -561,6 +596,14 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   order: number;
   /** The server image OpsCrew uses by default (the definition's `offering.defaultImage`). */
   defaultImage: string;
+  /**
+   * How a server it creates is set up (ADR 0029, D15). `first-boot` (the default when absent):
+   * by OpsCrew's shared first boot, handed to the server as user data or a startup script, so a
+   * plan names the provider as a cloud target. `host-plan`: as a server the user owns, by the
+   * own-server host plans over SSH once it has booted, for a provider that can't hand a server
+   * user data; a plan names it only in an own target's `created`, never as a cloud target.
+   */
+  serverSetup?: "first-boot" | "host-plan";
   credentials: {
     /** Upper-case prefixes of its variables (the definition's `credentials.envPrefixes`). */
     envPrefixes: readonly string[];
@@ -580,6 +623,8 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   };
   /** Optional managed cloud load balancer capability (Feature 058 Wave A); absent if unsupported. */
   loadBalancer?: ProviderLoadBalancerDeclaration;
+  /** Optional scoped controller-token capability for on-demand pools (ADR 0042 v2); absent if unsupported. */
+  controllerToken?: ProviderControllerTokenDeclaration;
 }
 
 /**

@@ -9,9 +9,14 @@ import { probePrivilege } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
 import { errorText, isUserFacingError, listText } from "@opscrew/core";
 import { IMAGES, publishedOnNetwork } from "@opscrew/iac-templates";
-import { APP_SERVER, type DeployPlan, networkInterface } from "@opscrew/plan-schema";
 import {
-  HOST_CHECKS,
+  APP_SERVER,
+  allPublicPortsOf,
+  type DeployPlan,
+  networkInterface,
+} from "@opscrew/plan-schema";
+import {
+  cloudHostChecks,
   type HostCheck,
   type OwnServerHardening,
   ownServerHostChecks,
@@ -49,8 +54,18 @@ export function hostChecksFor(
 ): HostCheck[] {
   const firewall =
     hardening === undefined ? serverFirewallCheck(plan, server, httpAllowedCidrs) : undefined;
+  const publicTcpPorts =
+    server === APP_SERVER
+      ? allPublicPortsOf(plan)
+          .filter((entry) => entry.protocol === "tcp")
+          .map((entry) => entry.port)
+      : [];
   return [
-    ...(hardening === undefined ? HOST_CHECKS : ownServerHostChecks(hardening)),
+    ...(hardening === undefined
+      ? cloudHostChecks(publicTcpPorts)
+      : ownServerHostChecks(
+          publicTcpPorts.length > 0 ? { ...hardening, publicTcpPorts } : hardening,
+        )),
     ...(firewall === undefined ? [] : [firewall]),
     ...(plan.environment?.previews === undefined ? serverServiceChecks(plan, server) : []),
   ];

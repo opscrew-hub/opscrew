@@ -57,7 +57,7 @@ import {
   runPhaseCommand,
   runPlanOnlyCommand,
 } from "../ui/deploy";
-import { createEnvPrompt } from "../ui/env-prompt";
+import { createEnvBatchPrompt, createEnvPrompt } from "../ui/env-prompt";
 import { addEnvOption, type ChosenEnvironment, chooseEnvironment } from "../ui/environment";
 import { printNextSteps } from "../ui/output";
 import { cancelled, type UiPrompts } from "../ui/prompts";
@@ -102,6 +102,8 @@ export interface InfraFlags {
   finishMove?: boolean;
   /** `--skip-other-apps-check`: go on without the look for other apps on the server. */
   skipOtherAppsCheck?: boolean;
+  /** `--rotate-storage-key`: replace the saved object-storage key instead of reusing it. */
+  rotateStorageKey?: boolean;
   /** `--app <key>`: the repository's app. */
   app?: string;
   /** `--env <name>`: the app's environment. */
@@ -506,10 +508,12 @@ export async function runInfraCommand(
           ? {}
           : { pagesVerification: flags.pagesVerification }),
         ...(flags.skipOtherAppsCheck === true ? { skipOtherAppsCheck: true } : {}),
+        ...(flags.rotateStorageKey === true ? { rotateStorageKey: true } : {}),
         services: {
           ...(ctx.isInteractive
             ? {
                 askEnv: createEnvPrompt(promptsOf(ctx), flag),
+                askEnvBatch: createEnvBatchPrompt(promptsOf(ctx), flag, ctx.stdout),
                 askCheckWebhook: checkWebhookPrompt(promptsOf(ctx)),
                 askStorageKey: createStorageKeyPrompt(promptsOf(ctx), ctx.stdout),
                 askPagesVerification: pagesVerificationPrompt(promptsOf(ctx)),
@@ -1027,6 +1031,10 @@ export function register(program: Command, ctx: CliContext): void {
     .option(
       "--pages-verification <value>",
       "GitHub Pages: the value of GitHub's domain verification record, which GitHub shows in your account's Pages settings once you add the domain there (a terminal asks for it; it replaces a recorded one)",
+    )
+    .option(
+      "--rotate-storage-key",
+      "Replace the saved object-storage key (re-prompt in a terminal or read from OPSCREW_STORAGE_* / OPSCREW_OFFSITE_* environment variables)",
     )
     .addOption(skipOtherAppsOption())
     .action((flags: InfraFlags) =>

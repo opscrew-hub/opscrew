@@ -363,6 +363,7 @@ async function copyOnline(
   const { service } = part;
   const file = `${folder}/${part.file}`;
   const script = [
+    ...(part.file.includes("/") ? [`mkdir -p ${folder}/volumes`] : []),
     `t=${file}.tmp`,
     `(umask 077 && ${part.copy}); r=$?`,
     `if [ "$r" = 0 ] && mv "$t" ${file}; then exit 0; fi`,
@@ -586,6 +587,9 @@ function finishScript(
       ? `  printf '{"name":"${part.name}","kind":"${part.kind}","file":"${part.file}","size":%s${part.image === undefined ? "" : `,"image":"${part.image}"`}}' "$(stat -c %s ${folder}/${part.file})"`
       : `  printf '{"name":"${part.name}","kind":"${part.kind}","skipped":true}'`,
   ]);
+  const permissions = parts.some((part) => part.file.includes("/"))
+    ? `chown -R 0:0 ${folder} && find ${folder} -type d -exec chmod 700 {} + && find ${folder} -type f -exec chmod 600 {} +`
+    : `chown -R 0:0 ${folder} && chmod 600 ${folder}/* && chmod 700 ${folder}`;
   return [
     "set -e",
     "{",
@@ -594,7 +598,7 @@ function finishScript(
     "  printf ']}\\n'",
     `} > ${folder}/.about`,
     `mv ${folder}/.about ${folder}/about.json`,
-    `chown -R 0:0 ${folder} && chmod 600 ${folder}/* && chmod 700 ${folder}`,
+    permissions,
     `rm -rf ${DIR}/${id} && mv ${folder} ${DIR}/${id}`,
   ].join("\n");
 }

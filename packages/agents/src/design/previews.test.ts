@@ -292,6 +292,40 @@ describe("designing a preview environment of an app with a bucket", () => {
     );
     expect(said).not.toContain("Object storage for the app's files, in the private bucket");
   });
+
+  it("keeps storage.volumes on a preview environment while dropping provider objectStorage (069, FR-6905)", () => {
+    const base = testPlan();
+    const volumes = [
+      { name: "media", dir: "media", purpose: "Uploaded media" },
+      { name: "exports", dir: "exports" },
+    ];
+    const withStorage = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, name: "shop-preview" },
+      environment: {
+        name: "preview",
+        deploySource: { from: "main" },
+        previews: { domain: "previews.example.com", cap: 3, lifetimeDays: 7 },
+      },
+      dns: { provider: "cloudflare", zone: "previews.example.com", proxied: true, www: false },
+      security: { ...base.security, httpAllowedFrom: "edge" },
+      supplyChain: { ...base.supplyChain, sign: false },
+      cicd: { ...base.cicd, deployTags: { enabled: false, release: false } },
+      storage: {
+        volumes,
+        objectStorage: {
+          provider: "r2",
+          bucket: "shop-uploads",
+          region: "auto",
+          cors: false,
+          expected: { storageGb: 10, egressGbPerMonth: 50 },
+          price: { monthly: 0, currency: "USD", source: "static", checkedOn: "2026-10-11" },
+        },
+      },
+    });
+    const shaped = previewPlan(withStorage, "previews.example.com", nextPostgresFacts());
+    expect(shaped.storage).toEqual({ volumes });
+  });
 });
 
 describe("previewMemoryText", () => {

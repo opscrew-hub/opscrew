@@ -22,6 +22,7 @@ import {
   backupsBucketOf,
   type DeployPlan,
   giteaOf,
+  headscaleOf,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { planUptimeTeardown } from "../check/uptime";
@@ -439,6 +440,15 @@ function dataLoss(plan: DeployPlan, facts: HostFacts): string {
     sharesOf(plan) === undefined
   ) {
     lost.push(`self-hosted Gitea's repositories and database (${giteaOf(plan)?.hostname})`);
+  }
+  if (
+    headscaleOf(plan) !== undefined &&
+    otherApps(plan, facts).length === 0 &&
+    sharesOf(plan) === undefined
+  ) {
+    lost.push(
+      `self-hosted Headscale's SQLite database and Noise private key (${headscaleOf(plan)?.hostname})`,
+    );
   }
   const undone =
     snapshots === undefined

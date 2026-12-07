@@ -66,7 +66,7 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   - `055` Environment password protection — HTTP Basic Auth & Cloudflare Access (`#81`).
   - `056` Tailscale and Headscale private mesh network (`#82`).
   - `057` Database replicas and standby failover (`#83`).
-  - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`). Constitution 1.13.0 permits the two Wave B recipes. Live provider boot benchmarks are still needed to choose cooldowns.
+  - `058` Scaling Phase 2 — managed cloud load balancers, canary rollouts, autoscaling recipes & crash-loop auto-rollback (`#84`, `#194`). Constitution 1.13.0 permits the two Wave B recipes. ADR 0042 open points 5 & 6 and the Version 2 on-demand cloud pool D3/D5 amendment were signed off on 2026-12-06 (alert delay accepted with guide/plan disclosure and 046 recommendation; v1 kept-pool and v2 on-demand cloud pool autoscaling approved to ship with target-enforced recipe bounds and isolated project controller tokens). Live provider boot benchmarks are still needed to choose cooldowns.
   - `059` Azure DevOps git platform adapter (`#85`).
   - **A bounded standing approval for a game server's day-to-day actions** (the founder,
     2026-12-04: in 0.2.14). An ADR in the style of 0026, 0033, 0034 and 0042; the constitution's
@@ -107,8 +107,25 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   `app.healthPath` are required. A worker-only app, such as a chat bot, can now run with a health
   check that isn't HTTP (the process is running, or a command succeeds), and with no edge or
   domain.
-- **Later, when needed:** more than one persistent folder per app; database settings under
-  app-specific variable names; containers from images outside OpsCrew's service catalog.
+- **`069` Multiple persistent storage volumes per app** (the founder, 2026-12-06; unblocks catalog
+  blocker `G4`, [#225](https://github.com/opscrew-hub/opscrew/issues/225)). Additive
+  `storage.volumes` list (1–16 named persistent volumes per app) in `DeployPlanSchema` and
+  `DeclaredAppSchema`, with collision-free `vol_<name>` keys, overlap/target/scaling guards,
+  Compose & Portainer mounts, image build directory preparation, and full
+  snapshot/restore/drill/retarget coverage. [specs/069-storage-volumes/](069-storage-volumes/)
+- **`070` Multi-container companion services from pinned images** (the founder, 2026-12-06;
+  unblocks catalog blocker `G6`, [#226](https://github.com/opscrew-hub/opscrew/issues/226); builds
+  on `067` and `069`). Optional `companions` list (1–24 digest-pinned container services) beside
+  `app`, with explicit memory accounting, shared `storage.volumes` mounts, acyclic `dependsOn`,
+  optional `publicPorts`, and non-negotiable container hardening (`cap_drop: [ALL]`,
+  `no-new-privileges`, no `privileged` or raw `docker.sock`). [specs/070-companions/](070-companions/)
+- **`071` Database and service settings under app-specific variable names** (2026-12-06;
+  [#238](https://github.com/opscrew-hub/opscrew/issues/238)). Optional `services[].variables` map
+  on `PlanServiceSchema` and `DeclaredAppSchema` mapping SQL and Redis-protocol connection fields
+  (`url`, `host`, `port`, `database`, `user`, `password`, and PostgreSQL `replicaUrl`/`replicaHost`/`replicaPort`)
+  to app-specific environment variable names (such as `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`,
+  `KC_DB_URL_HOST`, `MB_DB_PASS`, `QUEUE_BULL_REDIS_HOST`), with full `logins: separate`, PgBouncer,
+  Portainer, rotation, and multi-server support. [specs/071-service-variable-names/](071-service-variable-names/)
 
 
 ## 019 Rollback
@@ -235,16 +252,17 @@ hash-bound approval). Deterministic first (thresholds on the figures); a model o
 judgment it adds. Placed by the lead after the figures exist and before AWS, so AWS's
 managed-service choices reuse the same advice; the founder can move it.
 
-## Later, if users ask: monitoring for several apps on one of the user's own servers
+## 072 Multi-app Grafana Alloy monitoring on a shared own server
 
-A server runs one Grafana Alloy, rendered from one app's plan, so a second OpsCrew app on the same
-own server is refused Grafana Cloud and the self-hosted monitoring (017, 020). The founder asked
-for it on 2026-11-04 and left the call to the lead, who left it out of 021: it needs several
-OpsCrew apps on one own server with more than one wanting monitoring, the first app's monitoring
-already shows the whole server, Beszel shows every container, and the change would rework the
-Alloy path just released in 0.2.1. A design that works (one Alloy per server, a configuration
-folder with one file per app, written by that app's own repository) is in
-[021's research R4](021-advise/research.md).
+In progress (#239): [research](072-multi-app-alloy/research.md),
+[spec](072-multi-app-alloy/spec.md), [plan](072-multi-app-alloy/plan.md),
+[tasks](072-multi-app-alloy/tasks.md). Lifts the single-app Grafana Alloy restriction on a user's
+own server (originally noted in [021's research R4](021-advise/research.md)): one shared
+`opscrew-alloy` runs from `/etc/alloy/conf.d` (`00-server.alloy` + one self-contained
+`app-<app>.alloy` per app with prefixed component labels, per-app credentials under `apps/<app>/`,
+version-stamped shared files, `alloy validate` before reload, and multi-app ownership in
+`/etc/opscrew/host.json` removed only with the last app). Beszel and `opscrew-monitoring` stay
+one per server.
 
 ## 022 Preview environments per pull request
 
@@ -1303,12 +1321,14 @@ for a model too weak for the Code-change agent.
   marketplace, an operations knowledge base, chaos testing, and compliance evidence reports until
   a customer asks. Sharding a database too: the app must be written for it, it pays off only far
   beyond one large server, and AWS's managed databases (034) serve apps that big.
-- **Down migrations for Alembic projects with several heads, if users ask** (founder, 2026-11-06,
-  from 019's database rollback): Alembic's several bases or `branch_labels`, which modular
-  codebases use on purpose; no widely used package is known to ship its own branch. Since T1943
-  they deploy with `alembic upgrade heads` and their rollback offers the snapshot or keep. Down
-  migrations would record one revision per head and migrate each branch down
-  (`alembic downgrade <branch>@<rev>`, to check against a real container).
+- **073 Down migrations for Alembic projects with several heads** (in progress, #241):
+  [research](073-alembic-multi-head/research.md), [spec](073-alembic-multi-head/spec.md),
+  [plan](073-alembic-multi-head/plan.md), [tasks](073-alembic-multi-head/tasks.md). Extends
+  Alembic and Flask-Migrate migration recording and rollback to multi-head projects (multiple bases
+  or `branch_labels`): records one sorted `version=<rev>` line per head, downgrades changed target
+  revisions and steps newly added branches down one revision at a time (`<head>@-1`), verifies
+  exact state match fail-closed, and emits `app.migrations` during detection alongside
+  `upgrade heads`.
 - **A password in front of an environment, as a follow-up to 022** (founder, 2026-11-05, from
   022; kept for later as 022's follow-up, founder, 2026-11-06): HTTP basic authentication in the
   Caddy site (a bcrypt hash made on the user's computer; the health route left open), opt-in per
@@ -1334,7 +1354,8 @@ for a model too weak for the Code-change agent.
   `deploy.resources` for memory limits, overlay networks, no `depends_on` conditions, and no
   `env_file: stack.env`. Do it when users with Swarm ask. 018's research chose WireGuard plus
   Compose over Swarm for OpsCrew's own servers.
-- **Proxmox VE as a provider, maybe** (founder, 2026-10-15): OpsCrew creates the VM through the
+- **074 Proxmox VE as a provider** (started 2026-12-07:
+  [specs/074-proxmox/](074-proxmox/); founder, 2026-10-15): OpsCrew creates the VM through the
   Proxmox API from a cloud-init template, then 009's host setup and tunnel path (Terraform
   provider `bpg/proxmox` to be researched). Until then, Proxmox users create a VM themselves and
   use their own server (009) or their Portainer (010).

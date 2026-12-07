@@ -4,7 +4,13 @@ import { describe, expect, it } from "vitest";
 import { testKeyMaker } from "../testing";
 import { monitoredPlan, senderPlan, splitPlan, withNetwork } from "./__fixtures__/plans";
 import { allocateNetwork, networkRange, nextDeviceAddress } from "./allocate";
-import { x25519KeyPair } from "./keys";
+import {
+  generatePairPresharedKeys,
+  presharedPairKey,
+  serverPeerPresharedKeys,
+  wireGuardPresharedKey,
+  x25519KeyPair,
+} from "./keys";
 
 /** The number of an IPv4 address. */
 function n(address: string): number {
@@ -36,6 +42,62 @@ describe("x25519KeyPair", () => {
     }).x;
     expect(Buffer.from(x ?? "", "base64url").toString("base64")).toBe(pair.publicKey);
     expect(x25519KeyPair().privateKey).not.toBe(pair.privateKey);
+  });
+});
+
+describe("preshared keys (#196)", () => {
+  it("generates unique 256-bit base64 preshared keys and canonicalizes peer pairs symmetrically", () => {
+    const a = wireGuardPresharedKey();
+    const b = wireGuardPresharedKey();
+    expect(WireGuardKeySchema.safeParse(a).success).toBe(true);
+    expect(WireGuardKeySchema.safeParse(b).success).toBe(true);
+    expect(a).not.toBe(b);
+    expect(presharedPairKey("app", "data")).toBe("app:data");
+    expect(presharedPairKey("data", "app")).toBe("app:data");
+    let seq = 0;
+    const makePsk = () => Buffer.alloc(32, ++seq).toString("base64");
+    const pairs = generatePairPresharedKeys(
+      ["app", "data", "cache"],
+      new Set(["cache"]),
+      {},
+      makePsk,
+    );
+    expect(Object.keys(pairs).sort()).toEqual(["app:cache", "cache:data"]);
+    expect(serverPeerPresharedKeys("app", ["data", "cache"], pairs)).toEqual({
+      cache: pairs["app:cache"],
+    });
+    expect(serverPeerPresharedKeys("cache", ["app", "data"], pairs)).toEqual({
+      app: pairs["app:cache"],
+      data: pairs["cache:data"],
+    });
+  });
+
+  it("allocateNetwork generates per-pair PSKs only for newly allocated server pairs and keeps them out of network", () => {
+    const first = allocateNetwork(splitPlan(), {}, testKeyMaker("first"));
+    expect(Object.keys(first.presharedKeys)).toEqual(["app:data"]);
+    expect(WireGuardKeySchema.safeParse(first.presharedKeys["app:data"]).success).toBe(true);
+    expect(JSON.stringify(first.network)).not.toContain(first.presharedKeys["app:data"] as string);
+
+    // Re-allocating unchanged members generates no new PSKs.
+    const unchanged = allocateNetwork(
+      withNetwork(splitPlan(), first.network),
+      {},
+      testKeyMaker("again"),
+    );
+    expect(unchanged.presharedKeys).toEqual({});
+
+    // Adding a third server generates PSKs only for pairs involving the new server.
+    const expanded = allocateNetwork(
+      {
+        ...splitPlan(),
+        servers: [...(splitPlan().servers ?? []), { ...DATA_SERVER, name: "queue" }],
+        network: first.network,
+      },
+      {},
+      testKeyMaker("third"),
+    );
+    expect(Object.keys(expanded.presharedKeys).sort()).toEqual(["app:queue", "data:queue"]);
+    expect(expanded.presharedKeys["app:queue"]).not.toBe(expanded.presharedKeys["data:queue"]);
   });
 });
 

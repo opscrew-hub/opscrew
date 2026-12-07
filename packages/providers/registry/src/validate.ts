@@ -1,10 +1,16 @@
 import {
   CLOUD_PROVIDER_CONTRACT_VERSION,
   CLOUD_PROVIDER_DECLARATIONS,
+  type CloudProviderDeclaration,
   type CloudProviderDefinition,
 } from "@opscrew/contracts";
 import { isRecord, OpsCrewError, zodIssues } from "@opscrew/core";
-import { CurrencySchema, PlainUrlSchema, RegionSchema } from "@opscrew/plan-schema";
+import {
+  CurrencySchema,
+  hostPlanProviderIds,
+  PlainUrlSchema,
+  RegionSchema,
+} from "@opscrew/plan-schema";
 import { z } from "zod";
 
 /** The root variable holding the deploy key's text: a provider with no SSH-key resource uses it. */
@@ -79,20 +85,13 @@ const regions = z
     notes: z.partialRecord(RegionSchema, z.string()),
     coordinates: z.record(z.string(), z.tuple([z.number(), z.number()])),
   })
-  .superRefine(({ locations, locationNames, coordinates }, ctx) => {
+  .superRefine(({ locations, locationNames }, ctx) => {
     for (const location of new Set(Object.values(locations).flat())) {
       if (!Object.hasOwn(locationNames, location)) {
         ctx.addIssue({
           code: "custom",
           path: ["locationNames", location],
           message: `names no location ${location}`,
-        });
-      }
-      if (!Object.hasOwn(coordinates, location)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["coordinates", location],
-          message: `has no coordinates for ${location}`,
         });
       }
     }
@@ -162,6 +161,9 @@ const moduleFiles = z.record(z.string(), z.string()).superRefine((files, ctx) =>
 /** The firewall a module describes for its connector to apply (ADR 0029, D8). */
 const CONNECTOR_FIREWALL = "terraform_data.firewall";
 
+/** The server a module records when adopted via its connector (ADR 0029, D14). */
+const CONNECTOR_SERVER = "terraform_data.server";
+
 /** A resource's opening line in `extraShared.resources`: `resource "<type>" "<name>" {`. */
 const RESOURCE_LINE = /^resource "(\w+)" "(\w+)" \{$/;
 
@@ -191,6 +193,8 @@ const terraform = z.object({
   connectorFirewall: z.boolean(),
   connectorBackups: z.boolean(),
   connectorRemoval: z.boolean(),
+  connectorServerAdoption: z.boolean().optional(),
+  builtinOnly: z.boolean().optional(),
   homeCacheFiles: z.array(
     z
       .string()
@@ -232,6 +236,7 @@ const terraform = z.object({
   moduleArguments: fn<Definition["terraform"]["moduleArguments"]>(),
   rootVariables: z.array(rootVariable).optional(),
   importId: fn<NonNullable<Definition["terraform"]["importId"]>>().optional(),
+  poolResourcesHcl: fn<NonNullable<Definition["terraform"]["poolResourcesHcl"]>>().optional(),
   extraShared: z
     .object({
       resources: lines,
@@ -316,39 +321,67 @@ const texts = z.object({
   }),
 });
 
+/** The declarations a definition is read against: the generated list's (ADR 0041). */
+type Declarations = readonly CloudProviderDeclaration<RegExp>[];
+
 /**
  * The contract's shape. Typed against `CloudProviderDefinition`, so a required field the contract
  * gains and this schema lacks fails the typecheck.
  */
-const definitionSchema: z.ZodType<Definition> = z
-  .object({
-    contractVersion: z.literal(CLOUD_PROVIDER_CONTRACT_VERSION, {
-      error: `must be ${CLOUD_PROVIDER_CONTRACT_VERSION}, the contract version this OpsCrew reads`,
-    }),
-    id: z.string().min(1),
-    displayName: z.string(),
-    name: z.string(),
-    serverNoun: z.string(),
-    sizeNoun: z.string(),
-    consoleUrl: z.string(),
-    accountUrl: z.string(),
-    signupUrl: PlainUrlSchema.optional(),
-    pricingUrl: PlainUrlSchema.optional(),
-    credentials,
-    connector: fn<Definition["connector"]>(),
-    regions,
-    offering,
-    terraform,
-    texts,
-    samples,
-  })
-  .superRefine((definition, ctx) => {
-    const { connectorFirewall, firewallResourceType } = definition.terraform;
+const definitionSchema: z.ZodType<Definition> = z.object({
+  contractVersion: z.literal(CLOUD_PROVIDER_CONTRACT_VERSION, {
+    error: `must be ${CLOUD_PROVIDER_CONTRACT_VERSION}, the contract version this OpsCrew reads`,
+  }),
+  id: z.string().min(1),
+  displayName: z.string(),
+  name: z.string(),
+  serverNoun: z.string(),
+  sizeNoun: z.string(),
+  consoleUrl: z.string(),
+  accountUrl: z.string(),
+  signupUrl: PlainUrlSchema.optional(),
+  pricingUrl: PlainUrlSchema.optional(),
+  credentials,
+  connector: fn<Definition["connector"]>(),
+  regions,
+  offering,
+  terraform,
+  texts,
+  samples,
+});
+
+/** {@link definitionSchema} with the checks across its parts and against its declaration. */
+function checkedSchema(declarations: Declarations) {
+  return definitionSchema.superRefine((definition, ctx) => {
+    const declared = declarations.find(({ id }) => id === definition.id);
+    if (hostPlanProviderIds(declarations).has(definition.id)) checkHostPlan(definition, ctx);
+    else checkCoordinates(definition, ctx);
+    const {
+      connectorFirewall,
+      firewallResourceType,
+      connectorServerAdoption,
+      serverResourceType,
+      connectorRemoval,
+    } = definition.terraform;
     if (connectorFirewall && firewallResourceType !== CONNECTOR_FIREWALL) {
       ctx.addIssue({
         code: "custom",
         path: ["terraform", "firewallResourceType"],
         message: `must be ${CONNECTOR_FIREWALL} with connectorFirewall`,
+      });
+    }
+    if (connectorServerAdoption === true && serverResourceType !== CONNECTOR_SERVER) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["terraform", "serverResourceType"],
+        message: `must be ${CONNECTOR_SERVER} with connectorServerAdoption`,
+      });
+    }
+    if (connectorServerAdoption === true && !connectorRemoval) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["terraform", "connectorRemoval"],
+        message: "must be true with connectorServerAdoption",
       });
     }
     if (definition.offering.resize !== (definition.texts.resizeOffline !== undefined)) {
@@ -359,15 +392,50 @@ const definitionSchema: z.ZodType<Definition> = z
       });
     }
     checkRootVariables(definition, ctx);
-    checkDeclaration(definition, ctx);
+    checkDeclaration(definition, declared, ctx);
   });
+}
+
+/** Coordinates for every location the regions map to, for the delay estimates. */
+function checkCoordinates({ regions }: Definition, ctx: z.RefinementCtx): void {
+  for (const location of new Set(Object.values(regions.locations).flat())) {
+    if (!Object.hasOwn(regions.coordinates, location)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["regions", "coordinates", location],
+        message: `has no coordinates for ${location}`,
+      });
+    }
+  }
+}
+
+/**
+ * A provider whose servers are set up by host plans (ADR 0029, D15): Terraform deletes its
+ * servers, no first boot is handed to them, and its module creates them with a real provider. Its
+ * locations need no coordinates: OpsCrew doesn't know where its servers are, as for a server the
+ * user owns.
+ */
+function checkHostPlan({ terraform }: Definition, ctx: z.RefinementCtx): void {
+  const refuse = (field: string, problem: string) =>
+    ctx.addIssue({
+      code: "custom",
+      path: ["terraform", field],
+      message: `${problem} with serverSetup host-plan`,
+    });
+  if (terraform.connectorRemoval) refuse("connectorRemoval", "must be false");
+  if (terraform.firstBoot !== undefined) refuse("firstBoot", "must be absent");
+  if (terraform.builtinOnly === true) refuse("builtinOnly", "must not be true");
+}
 
 /**
  * The fields a definition takes from its declaration (ADR 0041 D1, D8) equal the generated list's
  * copy of it, and the list declares the definition at all.
  */
-function checkDeclaration(definition: Definition, ctx: z.RefinementCtx): void {
-  const declared = CLOUD_PROVIDER_DECLARATIONS.find(({ id }) => id === definition.id);
+function checkDeclaration(
+  definition: Definition,
+  declared: CloudProviderDeclaration<RegExp> | undefined,
+  ctx: z.RefinementCtx,
+): void {
   if (declared === undefined) {
     ctx.addIssue({
       code: "custom",
@@ -436,6 +504,39 @@ function checkDeclaration(definition: Definition, ctx: z.RefinementCtx): void {
       }
     }
   }
+  if (declared.controllerToken !== undefined) {
+    if (definition.offering.billing.model !== "hourly" || definition.offering.billing.setupFee) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["offering", "billing"],
+        message: "controllerToken requires hourly billing with setupFee: false (ADR 0042 D3)",
+      });
+    }
+    if (definition.offering.removal.kind !== "delete") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["offering", "removal"],
+        message:
+          'controllerToken requires immediate deletion (removal.kind: "delete", ADR 0042 D3)',
+      });
+    }
+    if (typeof definition.connector({ env: {} }).probeControllerToken !== "function") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["connector"],
+        message:
+          "connector must implement probeControllerToken when declaration.json declares controllerToken (ADR 0042 D5)",
+      });
+    }
+    if (typeof definition.terraform.poolResourcesHcl !== "function") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["terraform", "poolResourcesHcl"],
+        message:
+          "terraform.poolResourcesHcl is required when declaration.json declares controllerToken (ADR 0042 v2)",
+      });
+    }
+  }
 }
 
 /**
@@ -467,11 +568,15 @@ function checkRootVariables(definition: Definition, ctx: z.RefinementCtx): void 
 }
 
 /**
- * Checks a cloud provider definition against the contract (ADR 0029) and returns it unchanged.
- * Throws an `INTERNAL` error naming the provider's id and the parts that fail.
+ * Checks a cloud provider definition against the contract (ADR 0029) and its declaration in
+ * `declarations` (the generated list's; a test passes its own), and returns it unchanged. Throws
+ * an `INTERNAL` error naming the provider's id and the parts that fail.
  */
-export function validateCloudProvider(candidate: unknown): CloudProviderDefinition {
-  const parsed = definitionSchema.safeParse(candidate);
+export function validateCloudProvider(
+  candidate: unknown,
+  declarations: Declarations = CLOUD_PROVIDER_DECLARATIONS,
+): CloudProviderDefinition {
+  const parsed = checkedSchema(declarations).safeParse(candidate);
   if (parsed.success) return candidate as CloudProviderDefinition;
   const id = isRecord(candidate) && typeof candidate.id === "string" ? candidate.id : undefined;
   const which =

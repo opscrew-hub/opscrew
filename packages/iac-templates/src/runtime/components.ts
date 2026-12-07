@@ -14,6 +14,8 @@ import {
   postgresPooler,
   replicasOn,
   requireWebProcess,
+  storageVolumeKey,
+  storageVolumesOf,
 } from "@opscrew/plan-schema";
 import {
   checkServiceVersion,
@@ -33,7 +35,7 @@ import { runtimeDir } from "../runtime-dir";
 import { BESZEL_PORT, PORTAINER_PORT } from "../tunnel";
 import type { RenderContext, RenderedFile } from "../types";
 import { BUILDPACKS_RUN_USER, RAILPACK_USER } from "../workflow/build";
-import { filesFolder, planFilePath, sqliteFolder } from "../workflow/shared";
+import { filesFolder, planFilePath, sqliteFolder, storageVolumeFolders } from "../workflow/shared";
 import { RUBY_WITHOUT_RUBYOPT } from "./healthcheck";
 import { placedReplica, servicesRunningOn } from "./move";
 import { dashboardAddress, publishablePrivateAddress, publishedAddress } from "./network";
@@ -369,6 +371,9 @@ export function renderServices(
   if (server === APP_SERVER) {
     if (plan.storage?.sqlite !== undefined) rendered.volumes.push(SQLITE_VOLUME);
     if (plan.storage?.files !== undefined) rendered.volumes.push(FILES_VOLUME);
+    for (const volume of storageVolumesOf(plan)) {
+      rendered.volumes.push(storageVolumeKey(volume.name));
+    }
   }
   return rendered;
 }
@@ -559,12 +564,22 @@ export function sqliteVolumeOwner(plan: DeployPlan): string | undefined {
 export function appVolumes(plan: DeployPlan, own: readonly string[] = []): { volumes?: string[] } {
   const sqlite = sqliteFolder(plan);
   const files = filesFolder(plan);
+  const extra = storageVolumeFolders(plan);
   const all = [
     ...own,
     ...(sqlite === undefined ? [] : [`${SQLITE_VOLUME}:${sqlite}`]),
     ...(files === undefined ? [] : [`${FILES_VOLUME}:${files}`]),
+    ...extra.map((volume) => `${volume.key}:${volume.folder}`),
   ];
   return all.length > 0 ? { volumes: all } : {};
+}
+
+/**
+ * The app service's `cap_add` from `app.capAdd` (the companions' allowlist), placed after
+ * {@link hardened}'s `cap_drop: [ALL]`; nothing without it.
+ */
+export function appCapAdd(plan: DeployPlan): { cap_add?: string[] } {
+  return plan.app.capAdd === undefined ? {} : { cap_add: [...plan.app.capAdd] };
 }
 
 /** Where supercronic finds the crontab in the cron container. */

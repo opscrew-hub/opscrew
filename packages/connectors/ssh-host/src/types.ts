@@ -6,7 +6,7 @@ import {
   MAX_COMPOSE_BYTES,
   MAX_RECIPE_FILE_BYTES,
 } from "./constants";
-import { canonicalIpv4Cidr, canonicalSshSource } from "./parse";
+import { canonicalIpv4Cidr, canonicalSshSource } from "./ip-parse";
 
 /** Version of the host plan format (`HostPlan.schemaVersion`). */
 export const HOST_PLAN_SCHEMA_VERSION = 1;
@@ -51,14 +51,18 @@ export const HOST_STEP_IDS = [
   "check-key",
   "postgres-cold-fence",
   "uptime-report",
+  "dnssrv-acme-tls",
   "previews",
   "monitoring",
   "beszel",
   "alloy",
   "gitea",
+  "headscale",
   "game-agent",
   "copy-control",
   "crash-loop",
+  "autoscale",
+  "autoscale-pool",
   "grant",
   "canary-rollout",
 ] as const;
@@ -441,6 +445,79 @@ export type DesiredCrashLoop = z.infer<typeof DesiredCrashLoopSchema>;
 export type DesiredCrashLoopInput = z.input<typeof DesiredCrashLoopSchema>;
 
 /**
+ * Desired bounded autoscaling controller on the app's primary server (`DesiredHost.autoscale`,
+ * ADR 0042 Follow-up PR 6). Every bound, price table and date is hashed into `hostPlanHash`.
+ */
+export const DesiredAutoscaleSchema = z.strictObject({
+  environment: z.string().regex(/^[a-z][a-z0-9-]{0,15}$/, {
+    message: "must be an environment name such as prod or staging",
+  }),
+  server: ServerNameSchema.default("app"),
+  poolMode: z.enum(["kept", "on-demand"]).optional(),
+  billing: z.enum(["per-copy", "kept"]).default("kept"),
+  statelessCopies: z.array(ServerNameSchema).min(1),
+  minCopies: z.number().int().min(1).max(50),
+  maxCopies: z.number().int().min(2).max(50),
+  cooldownSeconds: z.number().int().min(60).max(86_400).default(300),
+  triggers: z
+    .array(
+      z.strictObject({
+        metric: z.enum(["cpu_percent", "memory_percent"]),
+        scaleOutAbove: z.number().finite().positive(),
+        scaleInBelow: z.number().finite().nonnegative(),
+        sustainedSeconds: z.number().int().min(0).max(3600).default(60),
+      }),
+    )
+    .min(1)
+    .max(5),
+  monthlyBudgetCap: z.strictObject({
+    amount: z.number().finite().positive(),
+    currency: z.enum(["EUR", "USD"]),
+  }),
+  allowScaleInRemoval: z.boolean().default(false),
+  pricing: z.union([
+    z.strictObject({
+      billing: z.literal("kept"),
+      provider: z.string().min(1),
+      serverType: z.string().min(1),
+      monthlyTotal: z.number().finite().nonnegative(),
+      currency: z.enum(["EUR", "USD"]),
+      asOf: z.string().min(1),
+    }),
+    z.strictObject({
+      billing: z.literal("per-copy"),
+      provider: z.string().min(1),
+      serverType: z.string().min(1),
+      unitMonthlyCost: z.number().finite().positive(),
+      fixedMonthlyCost: z.number().finite().nonnegative(),
+      currency: z.enum(["EUR", "USD"]),
+      asOf: z.string().min(1),
+    }),
+  ]),
+  copies: z
+    .array(
+      z.strictObject({
+        name: ServerNameSchema,
+        address: z.string().regex(/^\d{1,3}(?:\.\d{1,3}){3}$/),
+        sshPort: z.number().int().min(1).max(65535).default(22),
+        hostKey: z.string().min(1).optional(),
+      }),
+    )
+    .min(1),
+  drainSeconds: z.number().int().min(0).max(3600).default(15),
+  healthCheckPath: z.string().startsWith("/").default("/"),
+  healthCheckIntervalSeconds: z.number().int().min(5).max(300).default(10),
+  primaryHost: z.string().min(1).optional(),
+  copyKeySha256: Sha256Schema,
+  timerIntervalSec: z.number().int().min(10).max(3600).default(60),
+  nodeImage: z.string().regex(/^[a-z0-9][a-z0-9._:/-]+@sha256:[0-9a-f]{64}$/, {
+    message: "must be a pinned image digest (<repo>@sha256:<64 hex>)",
+  }),
+});
+export type DesiredAutoscale = z.infer<typeof DesiredAutoscaleSchema>;
+export type DesiredAutoscaleInput = z.input<typeof DesiredAutoscaleSchema>;
+
+/**
  * The app's scheduled restore drills (`DesiredHost.drills`, ADR 0034): `files`, the copy's files as
  * `drillRecipe` in `@opscrew/iac-templates` renders them, by path in `.drill-recipe/` of the app's
  * folder (`compose.yaml`, `app.env`, `services/<service>/<file>` and `schedule`, which says
@@ -489,6 +566,20 @@ const Ipv6NetworkSchema = z
     message: "must be an IPv6 network such as 2001:db8::/32",
   });
 
+/** One plan-declared public port rule for ufw (`<port>/<tcp|udp>`, 1..65535). */
+const PublicPortRuleSchema = z
+  .string()
+  .regex(/^[1-9]\d{0,4}\/(?:tcp|udp)$/, {
+    message: "must be <port>/tcp or <port>/udp such as 25565/tcp",
+  })
+  .refine(
+    (text) => {
+      const port = Number(text.slice(0, text.indexOf("/")));
+      return Number.isInteger(port) && port >= 1 && port <= 65535;
+    },
+    { message: "port must be between 1 and 65535" },
+  );
+
 export const DesiredHostSchema = z
   .strictObject({
     app: AppNameSchema,
@@ -528,6 +619,17 @@ export const DesiredHostSchema = z
      * listening on them is no conflict. Absent: as `access` says.
      */
     web: z.literal(false).optional(),
+    /**
+     * Plan-declared extra public TCP/UDP ports (`app.publicPorts`, feature 067) to open in ufw
+     * as `<port>/<tcp|udp>` (marked with `opscrew-public-port`). Absent: none.
+     */
+    publicPorts: z
+      .array(PublicPortRuleSchema)
+      .max(32)
+      .refine((rules) => new Set(rules).size === rules.length, {
+        message: "must not list the same port and protocol twice",
+      })
+      .optional(),
     /**
      * `false`: public SSH is closed (`network.publicSsh: false`, the `public-ssh` step): SSH answers
      * on the private network's interface only, and the `ufw` step counts that interface's rule as
@@ -635,6 +737,12 @@ export const DesiredHostSchema = z
      * Absent: any crash-loop controller the app has on this server is removed (keeping actions.log).
      */
     crashLoop: DesiredCrashLoopSchema.optional(),
+    /**
+     * Bounded autoscaling controller (`autoscale` step, ADR 0042 Follow-up PR 6).
+     * Absent: any autoscaling controller the app has on this server is removed (keeping actions.log
+     * and starting every stopped copy).
+     */
+    autoscale: DesiredAutoscaleSchema.optional(),
     /** A server at home (see {@link HomeModeSchema}), kept in the app's record. */
     home: HomeModeSchema.optional(),
     /**
@@ -725,6 +833,11 @@ export interface ApplySecrets {
    */
   wireguardKey?: string;
   /**
+   * Per-peer 256-bit WireGuard preshared keys by peer name (`network`): delivered strictly on
+   * standard input and written to root-only `0600` files under `/etc/wireguard/<if>.psk/`.
+   */
+  wireguardPresharedKeys?: Record<string, string>;
+  /**
    * The password of a device's database login (`grant`): 16 to 128 letters and digits. It
    * reaches the database only on standard input, inside the login's statements.
    */
@@ -790,6 +903,27 @@ export interface ApplySecrets {
    * passed via `tailscale up --auth-key=file:/run/opscrew-tailscale.key` (mode 0600, removed on exit).
    */
   tailscaleAuthKey?: string;
+  /**
+   * Scoped cloud controller token for an on-demand autoscaling pool (`autoscale-pool`, ADR 0042 v2):
+   * delivered only on stdin, verified against `controllerTokenSha256`, stored root-owned `0600`.
+   */
+  controllerToken?: string;
+  /**
+   * Dedicated OpenTofu state encryption passphrase for the on-demand pool root (`autoscale-pool`,
+   * ADR 0042 v2): never shared with the main root, delivered only on stdin, stored root-owned `0600`.
+   */
+  poolStatePassphrase?: string;
+  /**
+   * Pre-assigned static WireGuard private keys JSON for on-demand pool slots (`autoscale-pool`,
+   * ADR 0042 v2): base64-encoded on stdin, verified against `poolWgKeysSha256`, stored root-owned `0600`.
+   */
+  poolWireguardKeys?: string;
+  /**
+   * Host-scoped OpsCrew Managed DNS ACME DNS-01 token (`dnssrv-acme-tls`, #203): `dnssrv_acme_*`,
+   * delivered only on stdin, verified against `tokenSha256`, and stored strictly in root-owned
+   * `0600` `/etc/opscrew/dnssrv-acme.env`.
+   */
+  dnssrvAcmeToken?: string;
 }
 
 export type SecretName = keyof ApplySecrets;

@@ -92,11 +92,19 @@ export function declaredForTarget(
 
   if (declared.processes !== undefined) unused("processes");
   if (declared.services !== undefined) unused("services");
+  if (declared.companions !== undefined) unused("companions");
   const keepStorage = kind === "hosting";
-  if (!keepStorage && declared.storage !== undefined) unused("storage");
+  let keptStorage: DeclaredApp["storage"];
+  if (!keepStorage && declared.storage !== undefined) {
+    unused("storage");
+  } else if (keepStorage && declared.storage !== undefined) {
+    const { volumes, ...restStorage } = declared.storage;
+    if (volumes !== undefined) unused("storage.volumes");
+    if (Object.keys(restStorage).length > 0) keptStorage = restStorage;
+  }
 
   const hasApp = Object.keys(keptApp).length > 0;
-  const hasStorage = keepStorage && declared.storage !== undefined;
+  const hasStorage = keptStorage !== undefined;
   if (!hasApp && !hasStorage) {
     return { declared: undefined, notUsed };
   }
@@ -104,7 +112,7 @@ export function declaredForTarget(
     declared: {
       schemaVersion: declared.schemaVersion,
       ...(hasApp ? { app: keptApp as DeclaredWeb } : {}),
-      ...(hasStorage ? { storage: declared.storage } : {}),
+      ...(hasStorage ? { storage: keptStorage } : {}),
     },
     notUsed,
   };

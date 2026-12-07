@@ -1,0 +1,725 @@
+/**
+ * Provisioning, copy-control setup, and isolation enforcement for the bounded autoscaling
+ * controller (Feature 058 Wave B, ADR 0042 Follow-up PR 6 — version 1 kept pool).
+ *
+ * Enforces {@link controllerInstallIssues} across `app` AND every server in `statelessCopies`
+ * before any host plan is shown or applied, discloses ADR 0042 D3 ("saves no money" in kept-pool
+ * mode) and D4 (where the copy-control SSH key lives, what it reaches, and who can exceed recipe
+ * limits), installs `opscrew-copy-control` on each copy server, and requires SHA-256 hash-bound
+ * approval with `confirmPhrase: "<app>-<env>"` and `allowDestroy: policy.allowScaleInRemoval === true`
+ * (ADR 0042 D10).
+ */
+import { join, relative } from "node:path";
+import {
+  AUTOSCALE_CREDENTIAL_DISCLOSURE,
+  AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
+  AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+  type AutoscaleFacts,
+  applyHostPlan,
+  autoscaleRecipeText,
+  COPY_CONTROL_PRIVATE_KEY_REL,
+  copyControlPublicKeySha256,
+  type DesiredAutoscale,
+  type HostPlan,
+  inspectAutoscale,
+  normalizeCopyControlPublicKey,
+  planAutoscale,
+  planCopyControl,
+} from "@opscrew/connector-ssh-host";
+import type { PhaseName, RemoteExec } from "@opscrew/contracts";
+import { type ControllerInstallFacts, controllerInstallIssues } from "@opscrew/controllers";
+import { OpsCrewError, readTextIfExists, sha256Hex } from "@opscrew/core";
+import {
+  ACTIVE_COPIES_NOTICE_PREFIX,
+  IMAGES,
+  KEPT_START_SCRIPT,
+  shellQuote,
+} from "@opscrew/iac-templates";
+import { APP_SERVER, type DeployPlan, onOneServer, workflowPathFor } from "@opscrew/plan-schema";
+import type { PhaseDeps } from "../context";
+import { convertMoney, roundCents } from "../design/cost";
+import { approveAndApplyHostPlan, type HostAdapterApi, type HostPlanOutcome } from "../shared";
+import { loginShell } from "../shared/servers";
+import { deployShell } from "../status/certificates";
+import { clearApprovedControllerHash, recordApprovedControllerHash } from "../status/controllers";
+import { buildCloudIsolationProbeCommand, parseCloudIsolationProbe } from "./crash-loop";
+import type { ServerReach } from "./secrets";
+import type { ProvisionServices } from "./types";
+
+/** Inspected isolation, alert-path, and installed-controller context for one server. */
+export interface AutoscaleServerContext {
+  otherApps: readonly string[];
+  sharedWithPreviews: boolean;
+  otherAppRunner: boolean;
+  copyKeyMisplaced: boolean;
+  hasAlertPath: boolean;
+  autoscaleFacts?: AutoscaleFacts | undefined;
+}
+
+/** Optional overrides for testing {@link applyAutoscaleController} without live SSH. */
+export interface AutoscaleHostOverrides {
+  inspectApp?: (remote: RemoteExec, app: string) => Promise<AutoscaleServerContext>;
+  inspectCopy?: (
+    remote: RemoteExec,
+    app: string,
+    server: string,
+  ) => Promise<Omit<AutoscaleServerContext, "autoscaleFacts">>;
+  ensureCopyKey?: (
+    remote: RemoteExec,
+    app: string,
+  ) => Promise<{ publicKey: string; sha256: string }>;
+  apply?: HostAdapterApi["apply"];
+  copyRemote?: (server: string) => Promise<RemoteExec>;
+  appRemote?: () => Promise<RemoteExec | undefined>;
+}
+
+/** Typed confirmation phrase `<app>-<env>` required by ADR 0042 D10. */
+export function autoscaleConfirmPhrase(plan: Pick<DeployPlan, "app" | "environment">): string {
+  const env = plan.environment?.name ?? "prod";
+  return `${plan.app.name}-${env}`;
+}
+
+/**
+ * Formats one pinned `known_hosts` line for a copy's WireGuard address (and non-22 SSH port) from
+ * any known-hosts text already pinned for that server, preserving the exact key algorithm and body.
+ */
+export function knownHostLineForAddress(
+  address: string,
+  sshPort: number,
+  knownHostsLines: readonly string[] | undefined,
+): string | undefined {
+  if (knownHostsLines === undefined) return undefined;
+  const hostPattern = sshPort === 22 ? address : `[${address}]:${sshPort}`;
+  for (const raw of knownHostsLines) {
+    const trimmed = raw.trim();
+    if (trimmed === "" || trimmed.startsWith("#")) continue;
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 3) continue;
+    const keyType = parts[1] ?? "";
+    const keyBody = parts[2] ?? "";
+    if (keyType === "" || keyBody === "") continue;
+    return `${hostPattern} ${keyType} ${keyBody}`;
+  }
+  return undefined;
+}
+
+/**
+ * Builds the dated pricing table and full-pool monthly cost figure required by ADR 0042 D8 &
+ * decided point 3 from `plan.cost` (converted into `policy.monthlyBudgetCap.currency`).
+ */
+export function autoscalePricingOf(
+  plan: Pick<DeployPlan, "target" | "servers" | "cost" | "scaling">,
+  nowIso?: string,
+): {
+  pricing: DesiredAutoscale["pricing"];
+  fullPoolMonthlyCost: { amount: number; currency: "EUR" | "USD" };
+} {
+  const policy = plan.scaling?.autoscale;
+  if (policy === undefined) {
+    throw new OpsCrewError("INVALID_INPUT", "Plan has no scaling.autoscale policy.");
+  }
+  const currency = policy.monthlyBudgetCap.currency;
+  const provider = plan.target.provider;
+  const serverType =
+    provider === "own"
+      ? "own"
+      : "serverType" in plan.target && typeof plan.target.serverType === "string"
+        ? plan.target.serverType
+        : "server";
+  const asOf = (plan.cost?.asOf ?? nowIso ?? new Date().toISOString()).slice(0, 10);
+
+  const rawTotal =
+    plan.cost?.monthly !== undefined ? convertMoney(plan.cost.monthly, currency).amount : 0;
+  const monthlyTotal = roundCents(Math.max(0, rawTotal));
+  const fullPoolMonthlyCost = { amount: monthlyTotal, currency };
+
+  if (policy.billing === "kept") {
+    return {
+      pricing: {
+        billing: "kept",
+        provider,
+        serverType,
+        monthlyTotal,
+        currency,
+        asOf,
+      },
+      fullPoolMonthlyCost,
+    };
+  }
+
+  const totalWebServers = 1 + policy.statelessCopies.length;
+  const breakdown = plan.cost?.breakdown ?? [];
+  const serverCosts = breakdown
+    .filter((line) => !/load balancer|dns|backup/i.test(line.item))
+    .map((line) => convertMoney(line.monthly, currency).amount)
+    .filter((n) => Number.isFinite(n) && n > 0);
+  const unitMonthlyCost = roundCents(
+    serverCosts.length > 0
+      ? Math.max(...serverCosts)
+      : Math.max(0.01, monthlyTotal / totalWebServers),
+  );
+  const fixedMonthlyCost = roundCents(
+    Math.max(0, monthlyTotal - unitMonthlyCost * totalWebServers),
+  );
+  return {
+    pricing: {
+      billing: "per-copy",
+      provider,
+      serverType,
+      unitMonthlyCost,
+      fixedMonthlyCost,
+      currency,
+      asOf,
+    },
+    fullPoolMonthlyCost,
+  };
+}
+
+/**
+ * Approval disclosure lines required by Constitution I & ADR 0042 D3/D4/D10: states where the
+ * copy-control key lives, what it reaches, who can exceed recipe limits, that version 1 kept-pool
+ * autoscaling saves no money, and every approved policy bound + dated pricing figure.
+ */
+export function autoscaleApprovalDetails(
+  plan: Pick<DeployPlan, "app" | "environment" | "target" | "servers" | "cost" | "scaling">,
+  options: { timerIntervalSec?: number; nowIso?: string } = {},
+): string[] {
+  const policy = plan.scaling?.autoscale;
+  if (policy === undefined) return [];
+  const interval = options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC;
+  const { pricing } = autoscalePricingOf(plan, options.nowIso);
+  const triggersSummary = policy.triggers
+    .map(
+      (t) => `${t.metric} > ${t.scaleOutAbove}% / < ${t.scaleInBelow}% for ${t.sustainedSeconds}s`,
+    )
+    .join("; ");
+  const priceSummary =
+    pricing.billing === "kept"
+      ? `kept pool ${pricing.monthlyTotal.toFixed(2)} ${pricing.currency}/mo (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})`
+      : `${pricing.unitMonthlyCost.toFixed(2)} ${pricing.currency}/copy/mo + ${pricing.fixedMonthlyCost.toFixed(2)} fixed (${pricing.provider}/${pricing.serverType}, as of ${pricing.asOf})`;
+  const lines = [
+    AUTOSCALE_CREDENTIAL_DISCLOSURE,
+    ...(policy.billing === "kept" ? [AUTOSCALE_V1_NO_SAVINGS_NOTICE] : []),
+    `Autoscaler bounds for ${policy.app} (${policy.environment}) on server "${APP_SERVER}": minCopies=${policy.minCopies}, maxCopies=${policy.maxCopies}, statelessCopies=[${policy.statelessCopies.join(", ")}], triggers=[${triggersSummary}], cooldownSeconds=${policy.cooldownSeconds}s, monthlyBudgetCap=${policy.monthlyBudgetCap.amount} ${policy.monthlyBudgetCap.currency}/mo, allowScaleInRemoval=${policy.allowScaleInRemoval}, timerInterval=${interval}s, pricing=${priceSummary}.`,
+  ];
+  if (policy.allowScaleInRemoval) {
+    lines.push(
+      "Destructive scale-in enabled (`allowScaleInRemoval: true`): this approval requires destructive confirmation (`allowDestroy`) with the typed phrase.",
+    );
+  }
+  return lines;
+}
+
+/**
+ * Converts `plan.scaling.autoscale` + WireGuard copy addresses + pinned host keys into
+ * {@link DesiredAutoscale} for `planAutoscale` / `planHost`.
+ */
+export function desiredAutoscaleOf(
+  plan: Pick<
+    DeployPlan,
+    "app" | "environment" | "target" | "servers" | "network" | "cost" | "scaling" | "dns"
+  >,
+  options: {
+    copyKeySha256: string;
+    hostKeys?: Readonly<Record<string, readonly string[]>>;
+    sshPorts?: Readonly<Record<string, number>>;
+    timerIntervalSec?: number;
+    nodeImage?: string;
+    nowIso?: string;
+  },
+): DesiredAutoscale | undefined {
+  const policy = plan.scaling?.autoscale;
+  if (policy === undefined) return undefined;
+  const { pricing } = autoscalePricingOf(plan, options.nowIso);
+  const members = plan.network?.members ?? [];
+  const copies: DesiredAutoscale["copies"] = [];
+
+  for (const name of policy.statelessCopies) {
+    const member = members.find((m) => m.name === name);
+    if (member === undefined) {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `Cannot configure autoscaling: copy server "${name}" has no private WireGuard address in opscrew/plan.yaml. Nothing was changed.`,
+        {
+          hint: "Run `opscrew provision` so the private WireGuard network assigns addresses to every copy server, then configure autoscaling.",
+        },
+      );
+    }
+    const sshPort = options.sshPorts?.[name] ?? 22;
+    const hostKey = knownHostLineForAddress(member.address, sshPort, options.hostKeys?.[name]);
+    copies.push({
+      name,
+      address: member.address,
+      sshPort,
+      ...(hostKey !== undefined ? { hostKey } : {}),
+    });
+  }
+
+  const triggers: DesiredAutoscale["triggers"] = [];
+  for (const t of policy.triggers) {
+    if (t.metric === "request_latency_ms") {
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        'Version 1 autoscaling cannot measure "request_latency_ms"; use "cpu_percent" or "memory_percent". Nothing was changed.',
+      );
+    }
+    triggers.push({
+      metric: t.metric,
+      scaleOutAbove: t.scaleOutAbove,
+      scaleInBelow: t.scaleInBelow,
+      sustainedSeconds: t.sustainedSeconds,
+    });
+  }
+
+  const primaryHost = plan.dns.domain;
+  const healthCheckPath = plan.app.healthPath ?? "/";
+  const healthCheckIntervalSeconds = Math.max(
+    5,
+    Math.min(300, plan.scaling?.loadBalancer?.healthCheckIntervalSeconds ?? 10),
+  );
+  return {
+    environment: policy.environment,
+    server: APP_SERVER,
+    billing: policy.billing,
+    statelessCopies: [...policy.statelessCopies],
+    minCopies: policy.minCopies,
+    maxCopies: policy.maxCopies,
+    cooldownSeconds: policy.cooldownSeconds,
+    triggers,
+    monthlyBudgetCap: {
+      amount: policy.monthlyBudgetCap.amount,
+      currency: policy.monthlyBudgetCap.currency,
+    },
+    allowScaleInRemoval: policy.allowScaleInRemoval,
+    pricing,
+    copies,
+    drainSeconds: 15,
+    healthCheckPath,
+    healthCheckIntervalSeconds,
+    ...(primaryHost !== undefined && primaryHost !== "" ? { primaryHost } : {}),
+    copyKeySha256: options.copyKeySha256,
+    timerIntervalSec: options.timerIntervalSec ?? AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
+    nodeImage: options.nodeImage ?? IMAGES.nodeAlpine.ref,
+  };
+}
+
+/**
+ * Enforces {@link controllerInstallIssues} for `scaling.autoscale` across `app` and all copy
+ * servers before any host plan is shown or applied.
+ * @throws OpsCrewError `PHASE_PRECONDITION` listing every plain-English refusal when any check fails.
+ */
+export function requireValidAutoscaleInstall(
+  plan: Pick<
+    DeployPlan,
+    | "app"
+    | "target"
+    | "services"
+    | "servers"
+    | "storage"
+    | "move"
+    | "environment"
+    | "observability"
+    | "scaling"
+  >,
+  facts: ControllerInstallFacts,
+): void {
+  const issues = controllerInstallIssues(plan, facts);
+  if (issues.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Cannot install the bounded autoscaling controller: ${issues.join(" ")} Nothing was changed.`,
+    {
+      hint: "Fix the isolation, budget, or alert-path precondition(s) above, then run provision again.",
+    },
+  );
+}
+
+/**
+ * True when the committed plan file (`HEAD:<planRelPath>`, falling back to on-disk) declares
+ * `autoscale:`. Mirrors {@link committedHasCrashLoop} so removing `scaling.autoscale` from
+ * `opscrew/plan.yaml` still removes the controller and restores all stopped copies.
+ */
+export async function committedHasAutoscale(
+  root: string,
+  planPath: string,
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<boolean> {
+  const relPath = relative(root, planPath).replaceAll("\\", "/");
+  if (runner !== undefined && relPath.length > 0 && !relPath.startsWith("..")) {
+    try {
+      const res = await runner.run("git", ["show", `HEAD:${relPath}`], { cwd: root });
+      if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+        return /\bautoscale\s*:/.test(res.stdout);
+      }
+    } catch {
+      // Fall back to on-disk plan file when not inside a git checkout with HEAD.
+    }
+  }
+  const onDisk = await readTextIfExists(planPath);
+  return onDisk !== undefined && /\bautoscale\s*:/.test(onDisk);
+}
+
+/**
+ * Verifies that the environment's deploy workflow keeps `.controllers/start.sh` and respects
+ * `.controllers/active-copies` (`opscrew-active-copies:`) before installing the autoscaler
+ * (ADR 0042 Consequences). Checks `HEAD:<workflowPath>` first when inside git.
+ */
+export async function requireDeployWorkflowSupportsAutoscale(
+  root: string,
+  plan: Pick<DeployPlan, "app" | "environment" | "cicd">,
+  runner?: Pick<PhaseDeps["runner"], "run">,
+): Promise<void> {
+  const wfPath =
+    plan.cicd.workflowPath ||
+    workflowPathFor(plan.app.key, plan.environment?.name, plan.cicd.provider);
+  let workflowText: string | undefined;
+  let fromCommitted = false;
+  if (runner !== undefined) {
+    try {
+      const res = await runner.run("git", ["show", `HEAD:${wfPath}`], { cwd: root });
+      if (res.exitCode === 0 && res.stdout.trim().length > 0) {
+        workflowText = res.stdout;
+        fromCommitted = true;
+      }
+    } catch {
+      // Fall back to on-disk workflow when not inside a git checkout with HEAD.
+    }
+  }
+  if (workflowText === undefined) {
+    workflowText = await readTextIfExists(join(root, wfPath));
+  }
+  const supported =
+    workflowText?.includes(KEPT_START_SCRIPT) === true &&
+    workflowText.includes(ACTIVE_COPIES_NOTICE_PREFIX);
+  if (supported) return;
+  const where = fromCommitted
+    ? `The committed deploy workflow (${wfPath})`
+    : `The deploy workflow (${wfPath})`;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Cannot install the bounded autoscaling controller: ${where} does not support ${KEPT_START_SCRIPT} and .controllers/active-copies yet. Nothing was changed.`,
+    {
+      hint: "Run `opscrew provision` and merge its pull request so the deploy workflow respects `.controllers/active-copies`, then install the autoscaler.",
+    },
+  );
+}
+
+/**
+ * Ensures the app's copy-control SSH keypair exists on `app` at `/srv/apps/<app>/.controllers/copy-control.key`
+ * (mode `0600`, generated directly on `app` so the private key never leaves `app` or enters git/plans/logs)
+ * and returns ONLY the public key line and its SHA-256 fingerprint (ADR 0042 D4).
+ */
+export async function ensureCopyControlKeyOnApp(
+  remote: RemoteExec,
+  app: string,
+): Promise<{ publicKey: string; sha256: string }> {
+  const keyPath = `/srv/apps/${app}/${COPY_CONTROL_PRIVATE_KEY_REL}`;
+  const pubPath = `${keyPath}.pub`;
+  const ctrlDir = `/srv/apps/${app}/.controllers`;
+  const comment = `opscrew-copy-control:${app}`;
+  const body = [
+    "set -eu",
+    `CTRL=${shellQuote(ctrlDir)}`,
+    `KEY=${shellQuote(keyPath)}`,
+    `PUB=${shellQuote(pubPath)}`,
+    `COMMENT=${shellQuote(comment)}`,
+    'if [ -L "$CTRL" ] || [ -L "$KEY" ] || [ -L "$PUB" ]; then echo "refusing symlink" >&2; exit 2; fi',
+    'mkdir -p "$CTRL"',
+    'if [ ! -f "$KEY" ]; then umask 077; ssh-keygen -q -t ed25519 -N "" -C "$COMMENT" -f "$KEY"; fi',
+    'chmod 0600 "$KEY"',
+    'if [ ! -f "$PUB" ]; then ssh-keygen -y -f "$KEY" > "$PUB"; fi',
+    'chmod 0644 "$PUB"',
+    'cat "$PUB"',
+  ].join("\n");
+  const res = await remote.run(`sh -c ${shellQuote(body)}`, { timeoutMs: 30_000 });
+  if (res.exitCode !== 0 || res.stdout.trim() === "") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew could not read or create the copy-control SSH public key on the app server (exit ${res.exitCode}). Nothing was changed.`,
+      { hint: "Verify SSH access as deploy on the app server and run provision again." },
+    );
+  }
+  const publicKey = normalizeCopyControlPublicKey(res.stdout.trim());
+  return { publicKey, sha256: copyControlPublicKeySha256(publicKey) };
+}
+
+/** Read-only probe checking whether a copy-control key exists in `authorized_keys` without forced command. */
+function buildCopyKeyMisplacedProbeCommand(): string {
+  const body = [
+    'ak="$(getent passwd deploy 2>/dev/null | cut -d: -f6)/.ssh/authorized_keys"',
+    "misplaced=no",
+    'if [ -f "$ak" ] && [ ! -L "$ak" ]; then',
+    '  while IFS= read -r line || [ -n "$line" ]; do',
+    '    case "$line" in',
+    "      *opscrew-copy-control*)",
+    '        case "$line" in',
+    '          command="/usr/local/sbin/opscrew-copy-control *"*) ;;',
+    "          *) misplaced=yes ;;",
+    "        esac",
+    "        ;;",
+    "    esac",
+    '  done < "$ak"',
+    "fi",
+    'echo "copy_key_misplaced:$misplaced"',
+  ].join("\n");
+  return `sh -c ${shellQuote(body)}`;
+}
+
+async function defaultInspectServerContext(
+  remote: RemoteExec,
+  app: string,
+  includeAutoscale: boolean,
+  privilege: "root" | "docker",
+  rootImage: string,
+): Promise<AutoscaleServerContext> {
+  const autoscaleFacts = includeAutoscale
+    ? await inspectAutoscale(remote, privilege, rootImage)
+    : undefined;
+  const isoRes = await remote.run(buildCloudIsolationProbeCommand(app), { timeoutMs: 30_000 });
+  if (isoRes.exitCode !== 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew could not inspect the server's isolation and alert-path state (exit ${isoRes.exitCode}). Nothing was changed.`,
+      { hint: "Verify SSH access and run provision again." },
+    );
+  }
+  const keyRes = await remote.run(buildCopyKeyMisplacedProbeCommand(), { timeoutMs: 15_000 });
+  const misplaced = keyRes.exitCode === 0 && keyRes.stdout.includes("copy_key_misplaced:yes");
+  return {
+    ...parseCloudIsolationProbe(isoRes.stdout),
+    copyKeyMisplaced: misplaced,
+    ...(autoscaleFacts !== undefined ? { autoscaleFacts } : {}),
+  };
+}
+
+/**
+ * Installs, updates, or removes the bounded autoscaling controller (`scaling.autoscale`) on `app`
+ * and `opscrew-copy-control` on every server in `statelessCopies` via SHA-256 hash-approved host
+ * plans (ADR 0042 Follow-up PR 6).
+ *
+ * Works uniformly for cloud VPS pools and multi-server own-server pools after the private
+ * WireGuard network is live.
+ */
+export async function applyAutoscaleController(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    services: Pick<ProvisionServices, "remote" | "own">;
+    phase: PhaseName;
+    command: string;
+    planOnly?: boolean;
+    hadAutoscale?: boolean;
+    serverReach?: readonly ServerReach[];
+    host?: AutoscaleHostOverrides;
+  },
+): Promise<HostPlanOutcome[]> {
+  const { plan } = input;
+  if (!onOneServer(plan.target.provider)) return [];
+  const policy = plan.scaling?.autoscale;
+  const enabled = policy !== undefined;
+  const hadAutoscale =
+    enabled ||
+    input.host?.inspectApp !== undefined ||
+    (input.hadAutoscale ??
+      (await committedHasAutoscale(deps.paths.root, deps.paths.files.plan, deps.runner)));
+  if (!enabled && !hadAutoscale) return [];
+
+  if (enabled) {
+    await requireDeployWorkflowSupportsAutoscale(deps.paths.root, plan, deps.runner);
+  }
+
+  const appRemote =
+    input.host?.appRemote !== undefined
+      ? await input.host.appRemote()
+      : await deployShell(deps, plan, input.services);
+  if (appRemote === undefined) {
+    if (input.planOnly === true) {
+      deps.reporter.info(
+        "The server does not exist yet, so the bounded autoscaling controller host plan will be shown and approved once the server is created.",
+      );
+      return [];
+    }
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew could not connect to the app server over SSH to configure the bounded autoscaling controller. Nothing was changed.",
+      { hint: `Run \`${input.command}\` again once the server is reachable over SSH.` },
+    );
+  }
+
+  const rootImage = IMAGES.caddy.ref;
+  const inspectApp =
+    input.host?.inspectApp ??
+    ((r: RemoteExec, app: string) =>
+      defaultInspectServerContext(r, app, true, "docker", rootImage));
+  const appCtx = await inspectApp(appRemote, plan.app.name);
+  await deps.audit.append({
+    kind: "remote-exec",
+    actor: "opscrew",
+    action: "inspect server isolation, alert path, and autoscaling controller state (read-only)",
+    target: APP_SERVER,
+    decision: "allow",
+  });
+
+  const baseApply = input.host?.apply ?? input.services.own?.host?.apply ?? applyHostPlan;
+  const phrase = autoscaleConfirmPhrase(plan);
+  const outcomes: HostPlanOutcome[] = [];
+
+  if (!enabled) {
+    const installed = appCtx.autoscaleFacts?.instances.some(
+      (item) =>
+        item.app === plan.app.name &&
+        (item.dropIn !== null || item.recipe !== null || item.timer.enabled || item.timer.active),
+    );
+    if (!installed) return [];
+    const removePlan = planAutoscale({
+      app: plan.app.name,
+      remove: true,
+      facts: appCtx.autoscaleFacts,
+    });
+    const outcome = await approveAndApplyHostPlan(deps, {
+      plan: removePlan,
+      remote: appRemote,
+      apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+      verifyLogin: async () => true,
+      title: `Remove bounded autoscaling controller for "${plan.app.name}"`,
+      server: "the app server",
+      planOf: "the bounded autoscaling controller",
+      upToDate: `No bounded autoscaling controller is installed for "${plan.app.name}".`,
+      command: input.command,
+      phase: input.phase,
+      // Removal starts stopped copies and restores upstreams; it destroys nothing (ADR 0042 D10).
+      confirmPhrase: phrase,
+      ...(input.planOnly === true ? { planOnly: true } : {}),
+      secrets: async () => ({}),
+      applying: `Removing bounded autoscaling controller for "${plan.app.name}"`,
+    });
+    if (outcome.applied) {
+      await clearApprovedControllerHash(deps.paths, "autoscale");
+    }
+    outcomes.push(outcome);
+    return outcomes;
+  }
+
+  // Inspect every declared stateless copy server so isolation holds across the WHOLE pool (ADR 0042 D4).
+  const copyRemotes = new Map<string, RemoteExec>();
+  const allOtherApps = new Set<string>(appCtx.otherApps);
+  let sharedWithPreviews = appCtx.sharedWithPreviews;
+  let otherAppRunner = appCtx.otherAppRunner;
+  let copyKeyMisplaced = appCtx.copyKeyMisplaced;
+
+  for (const copyServer of policy.statelessCopies) {
+    const copyRemote =
+      input.host?.copyRemote !== undefined
+        ? await input.host.copyRemote(copyServer)
+        : (await loginShell(deps, plan, copyServer, input.services)).remote;
+    copyRemotes.set(copyServer, copyRemote);
+
+    const extra = plan.servers?.find((s) => s.name === copyServer);
+    const copyPrivilege: "root" | "docker" = extra?.target.provider === "own" ? "root" : "docker";
+    const inspectCopy =
+      input.host?.inspectCopy ??
+      ((r: RemoteExec, app: string) =>
+        defaultInspectServerContext(r, app, false, copyPrivilege, rootImage));
+    const copyCtx = await inspectCopy(copyRemote, plan.app.name, copyServer);
+    await deps.audit.append({
+      kind: "remote-exec",
+      actor: "opscrew",
+      action: `inspect copy server "${copyServer}" isolation state (read-only)`,
+      target: copyServer,
+      decision: "allow",
+    });
+    for (const other of copyCtx.otherApps) allOtherApps.add(other);
+    if (copyCtx.sharedWithPreviews) sharedWithPreviews = true;
+    if (copyCtx.otherAppRunner) otherAppRunner = true;
+    if (copyCtx.copyKeyMisplaced) copyKeyMisplaced = true;
+  }
+
+  const { fullPoolMonthlyCost } = autoscalePricingOf(plan);
+  requireValidAutoscaleInstall(plan, {
+    autoscale: policy,
+    otherApps: [...allOtherApps],
+    sharedWithPreviews,
+    otherAppRunner,
+    copyKeyMisplaced,
+    hasAlertPath: appCtx.hasAlertPath,
+    fullPoolMonthlyCost,
+  });
+
+  // Ensure copy-control SSH keypair on `app` (private key never leaves `app`).
+  const ensureKey = input.host?.ensureCopyKey ?? ensureCopyControlKeyOnApp;
+  const copyKey = await ensureKey(appRemote, plan.app.name);
+
+  // Install `opscrew-copy-control` + forced-command key on every stateless copy server.
+  for (const copyServer of policy.statelessCopies) {
+    const copyRemote = copyRemotes.get(copyServer);
+    if (copyRemote === undefined) continue;
+    const copyPlan: HostPlan = planCopyControl({
+      app: plan.app.name,
+      enabled: true,
+      publicKey: copyKey.publicKey,
+    });
+    const copyOutcome = await approveAndApplyHostPlan(deps, {
+      plan: copyPlan,
+      remote: copyRemote,
+      apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+      verifyLogin: async () => true,
+      title: `Install copy-control command on server "${copyServer}" for "${plan.app.name}"`,
+      server: `server "${copyServer}"`,
+      planOf: `copy-control on "${copyServer}"`,
+      upToDate: `Copy-control on server "${copyServer}" for "${plan.app.name}" is already up to date.`,
+      command: input.command,
+      phase: input.phase,
+      ...(input.planOnly === true ? { planOnly: true } : {}),
+      secrets: async () => ({}),
+      applying: `Installing copy-control on server "${copyServer}"`,
+    });
+    outcomes.push(copyOutcome);
+  }
+
+  // Build pinned host keys map from serverReach (if provided).
+  const hostKeys: Record<string, readonly string[]> = {};
+  for (const reach of input.serverReach ?? []) {
+    hostKeys[reach.name] = reach.knownHosts
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+  }
+
+  const desired = desiredAutoscaleOf(plan, {
+    copyKeySha256: copyKey.sha256,
+    hostKeys,
+  });
+  if (desired === undefined) return outcomes;
+
+  const hostPlan = planAutoscale({
+    app: plan.app.name,
+    desired,
+    facts: appCtx.autoscaleFacts,
+  });
+  const intro = autoscaleApprovalDetails(plan);
+  const autoscaleOutcome = await approveAndApplyHostPlan(deps, {
+    plan: hostPlan,
+    remote: appRemote,
+    apply: (r, p, opts) => baseApply(r, p, { ...opts, rootImage }),
+    verifyLogin: async () => true,
+    title: `Install bounded autoscaling controller for "${plan.app.name}"`,
+    server: "the app server",
+    planOf: "the bounded autoscaling controller",
+    upToDate: `The bounded autoscaling controller for "${plan.app.name}" is already up to date.`,
+    ...(intro.length > 0 ? { intro } : {}),
+    command: input.command,
+    phase: input.phase,
+    // ADR 0042 D10: typed `<app>-<env>` + destructive allowDestroy ONLY when allowScaleInRemoval is true.
+    confirmPhrase: phrase,
+    ...(policy.allowScaleInRemoval ? { allowDestroy: true } : {}),
+    ...(input.planOnly === true ? { planOnly: true } : {}),
+    secrets: async () => ({}),
+    applying: `Installing bounded autoscaling controller for "${plan.app.name}"`,
+  });
+  if (autoscaleOutcome.applied || hostPlan.steps.every((step) => step.state === "in-place")) {
+    const recipeSha256 = sha256Hex(autoscaleRecipeText(plan.app.name, desired));
+    await recordApprovedControllerHash(deps.paths, "autoscale", recipeSha256);
+  }
+  outcomes.push(autoscaleOutcome);
+  return outcomes;
+}

@@ -11,13 +11,13 @@ that only OpsCrew's pipeline may use, and only from the deploy branch.
 
 - A repository in Azure Repos, with `origin` pointing to it. OpsCrew reads these forms:
 
-  | Where | `origin` |
+  | <span style="white-space: nowrap">Where</span> | `origin` |
   |---|---|
-  | Services | `https://dev.azure.com/<organisation>/<project>/_git/<repository>` (also with `<organisation>@` before the host) |
-  | Services, older address | `https://<organisation>.visualstudio.com/<project>/_git/<repository>`, with or without `DefaultCollection/` |
-  | Services, SSH | `git@ssh.dev.azure.com:v3/<organisation>/<project>/<repository>` (or `vs-ssh.visualstudio.com`) |
-  | Server | `https://<host>/<collection>/<project>/_git/<repository>`, or `https://<host>/tfs/<collection>/...` |
-  | Server, SSH | `ssh://<host>:22/<collection>/<project>/_git/<repository>` |
+  | <span style="white-space: nowrap">Services</span> | `https://dev.azure.com/<organisation>/<project>/_git/<repository>` (also with `<organisation>@` before the host) |
+  | <span style="white-space: nowrap">Services, older address</span> | `https://<organisation>.visualstudio.com/<project>/_git/<repository>`, with or without `DefaultCollection/` |
+  | <span style="white-space: nowrap">Services, SSH</span> | `git@ssh.dev.azure.com:v3/<organisation>/<project>/<repository>` (or `vs-ssh.visualstudio.com`) |
+  | <span style="white-space: nowrap">Server</span> | `https://<host>/<collection>/<project>/_git/<repository>`, or `https://<host>/tfs/<collection>/...` |
+  | <span style="white-space: nowrap">Server, SSH</span> | `ssh://<host>:22/<collection>/<project>/_git/<repository>` |
 
   A project name with spaces works as it is. A Server remote over `http://` is refused: the token
   would cross the network in clear text. Point `origin` at the server's `https://` address.
@@ -81,11 +81,11 @@ name in lower case, with each run of other characters than letters and digits ma
 repository `My Web` gives `my-web`, and OpsCrew names its resources with it too.
 `registryHost` has the shape of its registry:
 
-| `registry` | `registryHost` | `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` |
+| <span style="white-space: nowrap">`registry`</span> | `registryHost` | `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` |
 |---|---|---|
-| `acr` | `<name>.azurecr.io`, or `<name>.azurecr.io/<namespace>` | A repository-scoped token's name and one of its passwords, allowed to read and write the app's repository only |
-| `ghcr` | `ghcr.io/<owner>` | Your GitHub user name, and a classic token with `write:packages` |
-| `docker-hub` | `docker.io/<namespace>` | Your Docker Hub user name, and an access token with read and write access |
+| <span style="white-space: nowrap">`acr`</span> | `<name>.azurecr.io`, or `<name>.azurecr.io/<namespace>` | A repository-scoped token's name and one of its passwords, allowed to read and write the app's repository only |
+| <span style="white-space: nowrap">`ghcr`</span> | `ghcr.io/<owner>` | Your GitHub user name, and a classic token with `write:packages` |
+| <span style="white-space: nowrap">`docker-hub`</span> | `docker.io/<namespace>` | Your Docker Hub user name, and an access token with read and write access |
 
 Set `OPSCREW_REGISTRY_USER` and `OPSCREW_REGISTRY_TOKEN` before `opscrew provision`. It reads them
 before it changes anything and stores both as secret variables in the deploy's variable group. The

@@ -210,13 +210,24 @@ describe("opscrew vpn add", () => {
       { server: "app", rootImage: IMAGES.caddy.ref },
       { server: "data", rootImage: IMAGES.caddy.ref },
     ]);
+    const generated = await readValidJson(generatedValuesFile(w.deps), GeneratedValuesSchema);
+    const appLaptopPsk = generated?.networkPresharedKeys?.["app:laptop"];
+    const dataLaptopPsk = generated?.networkPresharedKeys?.["data:laptop"];
+    expect(appLaptopPsk).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    expect(dataLaptopPsk).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    expect(appLaptopPsk).not.toBe(dataLaptopPsk);
     for (const apply of w.applies) {
       expect(peersOf(apply.plan)).toContainEqual({
         name: "laptop",
         publicKey: pair.publicKey,
         allowedIp: `${PREFIX}.100/32`,
+        presharedKey: true,
       });
-      expect(apply.options.secrets).toEqual({ wireguardKey: privateKeys[apply.server] });
+      const expectedPsk = apply.server === "app" ? appLaptopPsk : dataLaptopPsk;
+      expect(apply.options.secrets).toEqual({
+        wireguardKey: privateKeys[apply.server],
+        wireguardPresharedKeys: { laptop: expectedPsk },
+      });
     }
 
     // The plan: the device's public key and address, and the two approvals.
@@ -245,14 +256,27 @@ describe("opscrew vpn add", () => {
     const config = await readFile(file, "utf8");
     expect(config).toContain(`PrivateKey = ${pair.privateKey}`);
     expect(config).toContain(`Address = ${PREFIX}.100/32`);
+    expect(config).toContain(`PresharedKey = ${appLaptopPsk}`);
+    expect(config).toContain(`PresharedKey = ${dataLaptopPsk}`);
     expect(config).toContain(`Endpoint = ${APP_IPV4}:51820`);
     expect(config).toContain(`Endpoint = ${DATA_IPV4}:51820`);
     if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(result.qr).toBe(config);
 
-    // The private key is in that file and the QR text only.
+    // The private key is in that file and the QR text only; PSKs stay out of plans, logs, and audit.
     const { qr: _qr, ...rest } = result;
     expect(await everything(w, rest)).not.toContain(pair.privateKey);
+    const nonSecret = [
+      w.deps.reporter.text(),
+      JSON.stringify(w.deps.audit.entries),
+      JSON.stringify(w.handler.requests),
+      JSON.stringify(w.applies.map((a) => a.plan)),
+      await readFile(w.deps.paths.files.plan, "utf8"),
+      await readFile(serverAddressesFile(w.deps.paths), "utf8"),
+      JSON.stringify(rest),
+    ].join("\n");
+    expect(nonSecret).not.toContain(appLaptopPsk as string);
+    expect(nonSecret).not.toContain(dataLaptopPsk as string);
     expect(w.deps.reporter.text()).toContain(file);
     expect(w.deps.reporter.text()).toContain(`app ${PREFIX}.1, data ${PREFIX}.2`);
   });
@@ -310,8 +334,13 @@ describe("opscrew vpn add", () => {
     });
     const generated = await readValidJson(generatedValuesFile(w.deps), GeneratedValuesSchema);
     expect(generated?.network).toEqual({ app: server?.privateKey });
+    const appLaptopPsk = generated?.networkPresharedKeys?.["app:laptop"];
+    expect(appLaptopPsk).toMatch(/^[A-Za-z0-9+/]{43}=$/);
     expect(w.applies.map((a) => a.server)).toEqual(["app"]);
-    expect(w.applies[0]?.options.secrets).toEqual({ wireguardKey: server?.privateKey });
+    expect(w.applies[0]?.options.secrets).toEqual({
+      wireguardKey: server?.privateKey,
+      wireguardPresharedKeys: { laptop: appLaptopPsk },
+    });
     expect(result.written).toBe(true);
     // The cloud firewall opens WireGuard's port only through the infrastructure plan.
     expect(w.deps.reporter.text()).toContain("UDP 51820");

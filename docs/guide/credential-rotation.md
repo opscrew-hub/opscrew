@@ -228,6 +228,7 @@ Each cloud provider's token, by the provider's id:
 | `scaleway` | `SCW_ACCESS_KEY`, `SCW_SECRET_KEY` and `SCW_DEFAULT_PROJECT_ID`, all three |
 | `upcloud` | `UPCLOUD_TOKEN` |
 | `ionos` | `IONOS_TOKEN` |
+| `netcup` | `NETCUP_SCP_REFRESH_TOKEN` |
 <!-- /opscrew:generated -->
 
 The other tokens:
@@ -306,6 +307,7 @@ and says to run `npx opscrew secrets restore` first.
 Database dumps and cache copies hold no passwords, so they restore as they are.
 
 Two kinds of snapshot do hold the old passwords:
+
 - a copy of a service taken by stopping it (RabbitMQ, Neo4j, Kafka, Redpanda, OpenSearch,
   Elasticsearch, Garage);
 - a [whole-server snapshot](snapshots.md).

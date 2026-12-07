@@ -244,6 +244,27 @@ describe.skipIf(GIT === undefined)("runAdapt with the plan's builder", () => {
     expect(lines.slice(user + 2, user + 4)).toEqual(["WORKDIR /app/uploads", "WORKDIR /app"]);
   });
 
+  it("makes every storage.volumes folder as the app's user in the generated Dockerfile (feature 069)", async () => {
+    const on = await adapt((plan) => ({
+      ...withBuild(plan, node24),
+      storage: {
+        volumes: [
+          { name: "media", dir: "storage/media" },
+          { name: "app-cache", dir: "storage/cache" },
+        ],
+      },
+    }));
+    const lines = (await on.read("Dockerfile")).split("\n");
+    const user = lines.indexOf("USER node");
+    expect(lines.slice(user + 1, user + 6)).toEqual([
+      "# The persistent volume media (storage.volumes (media) in opscrew/plan.yaml), made as the app's user: Docker gives a new volume on it the folder's owner.",
+      "WORKDIR /app/storage/media",
+      "# The persistent volume app-cache (storage.volumes (app-cache) in opscrew/plan.yaml), made as the app's user: Docker gives a new volume on it the folder's owner.",
+      "WORKDIR /app/storage/cache",
+      "WORKDIR /app",
+    ]);
+  });
+
   it("checks the user's own Dockerfile against the baseline and lists each finding with its fix", async () => {
     const own = 'FROM node:22-alpine\nWORKDIR /app\nCOPY . .\nCMD ["node", "server.js"]\n';
     const yours = build("own-dockerfile", { language: "node", version: "22" });

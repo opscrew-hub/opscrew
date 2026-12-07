@@ -37,12 +37,17 @@ import {
 } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
+  allPublicPortsOf,
   type DeployPlan,
   gameServerAgentOf,
   type OwnDeployTarget,
   servicesOn,
 } from "@opscrew/plan-schema";
-import { blockingPolicyFailures, evaluateGameServerPolicies } from "@opscrew/secops";
+import {
+  blockingPolicyFailures,
+  evaluateCompanionPolicies,
+  evaluateGameServerPolicies,
+} from "@opscrew/secops";
 import type { CheckKey } from "../check/key";
 import type { PhaseDeps } from "../context";
 import { sharedAccessWarning } from "../design/own";
@@ -432,12 +437,14 @@ export async function desiredHost(
   const crashLoop = desiredCrashLoopOf(plan);
   const first =
     run.target.shares === undefined ? undefined : (run.first ?? (await readFirst(deps)));
+  const publicPorts = allPublicPortsOf(plan).map((entry) => `${entry.port}/${entry.protocol}`);
   return {
     ...(await hostLogin(deps, run, input)),
     hostnames: siteHosts(plan),
     services: plan.services.filter((service) => service.enabled).map((service) => service.name),
     memoryMb: appMemoryMb(plan),
     access: run.target.access,
+    ...(publicPorts.length > 0 ? { publicPorts } : {}),
     ...(tunnel !== undefined ? { tunnel } : {}),
     ...(portainer !== undefined ? { portainer } : {}),
     ...(Object.keys(sysctl).length > 0 ? { sysctl } : {}),
@@ -1330,6 +1337,14 @@ export async function applyOwnHostPlan(
       "PHASE_PRECONDITION",
       `The plan fails ${gameServerBlocking.length} game-server security ${gameServerBlocking.length === 1 ? "policy" : "policies"}: ${gameServerBlocking.map((p) => p.title).join("; ")}. Nothing was changed.`,
       { hint: gameServerBlocking.map((p) => p.message).join(" ") },
+    );
+  }
+  const companionBlocking = blockingPolicyFailures(evaluateCompanionPolicies(input.plan));
+  if (companionBlocking.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The plan fails ${companionBlocking.length} companion security ${companionBlocking.length === 1 ? "policy" : "policies"}: ${companionBlocking.map((p) => p.title).join("; ")}. Nothing was changed.`,
+      { hint: companionBlocking.map((p) => p.message).join(" ") },
     );
   }
   if (input.plan.scaling?.crashLoopRollback !== undefined) {

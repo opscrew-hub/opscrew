@@ -10,6 +10,7 @@ import { PREVIOUS_VALUES } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
   PostgresDataGenerationSchema,
+  publicServiceVariableNames,
   WireGuardKeySchema,
 } from "@opscrew/plan-schema";
 import { z } from "zod";
@@ -71,6 +72,8 @@ export const GeneratedValuesSchema = z.object({
   services: z.record(z.string(), z.record(z.string(), z.string().min(1))).optional(),
   /** The private network's WireGuard private keys, by member (`app` or an extra server's name). */
   network: z.record(z.string(), z.string().min(1)).optional(),
+  /** Per-peer-pair 256-bit WireGuard preshared keys, by sorted pair key (`a:b`, #196). */
+  networkPresharedKeys: z.record(z.string(), z.string().min(1)).optional(),
   /** Each device login's password, by `<device>/<service>`. */
   grants: z.record(z.string(), z.string().min(1)).optional(),
   /** The self-hosted monitoring's values; damaged ones read as none (writing them stops). */
@@ -91,6 +94,7 @@ export const GeneratedValuesSchema = z.object({
 const GeneratedFileSchema = z.looseObject({
   services: GeneratedValuesSchema.shape.services,
   network: z.record(z.string(), WireGuardKeySchema).optional(),
+  networkPresharedKeys: z.record(z.string(), WireGuardKeySchema).optional(),
   grants: GeneratedValuesSchema.shape.grants,
   monitoring: MonitoringValuesSchema.optional(),
 });
@@ -134,11 +138,14 @@ export async function registerAppSecrets(
     environment === undefined
       ? await keptSecrets(deps, plan, generated)
       : assembledSecrets(environment);
-  registerNamedValues(deps.redactor, named);
+  registerNamedValues(deps.redactor, named, publicServiceVariableNames(plan));
   // Each service's generated secrets (Postgres's password among them).
   for (const value of secrets) deps.redactor.addLiteral(value, "app-env");
   for (const key of Object.values(generated.network ?? {})) {
     deps.redactor.addLiteral(key, "network-key");
+  }
+  for (const psk of Object.values(generated.networkPresharedKeys ?? {})) {
+    deps.redactor.addLiteral(psk, "network-psk");
   }
   for (const password of Object.values(generated.grants ?? {})) {
     deps.redactor.addLiteral(password, "app-env");
@@ -158,19 +165,23 @@ export async function registerAppSecrets(
 
 /**
  * Registers the app's values `named` (by variable name) with the redactor, except the app's
- * address, the split settings that hold no secret and fixed production words.
+ * address, the split settings and mapped service fields (`publicNames`) that hold no secret, and
+ * fixed production words.
  */
 export function registerNamedValues(
   redactor: Pick<Redactor, "addLiteral">,
   named: Readonly<Record<string, string>>,
+  publicNames: ReadonlySet<string>,
 ): void {
   for (const [name, value] of Object.entries(named)) {
-    // Host lists and APP_URL hold the domain (or the address), and DB_HOST and the like a service's
-    // address (a private one on another server), which OpsCrew's own messages show as usual; a
-    // fixed production setting is a plain word (`production`). None is masked.
+    // Host lists and APP_URL hold the domain (or the address), and DB_HOST and the like (plus any
+    // non-secret field mapped through `services[].variables`) hold a service's address or name,
+    // which OpsCrew's own messages show as usual; a fixed production setting is a plain word
+    // (`production`). None is masked.
     if (
       !addressVariable(name) &&
       !publicSplitSetting(name) &&
+      !publicNames.has(name) &&
       fixedProductionValue(name) !== value
     ) {
       redactor.addLiteral(value, "app-env");
@@ -259,7 +270,7 @@ export async function changeGenerated(
  */
 export async function recordGeneratedEntries(
   deps: Pick<PhaseDeps, "paths">,
-  field: "network" | "grants",
+  field: "network" | "networkPresharedKeys" | "grants",
   entries: Record<string, string | undefined>,
 ): Promise<void> {
   await changeGenerated(deps, (values) => {

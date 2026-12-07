@@ -2325,4 +2325,47 @@ describe.skipIf(!findExecutable("git"))("runProvision and Dependabot's configura
       `- \`.github/dependabot.yml\` is yours and stays as it is; OpsCrew's would also update: ${missing}.`,
     );
   });
+  it("provisions a plan carrying companions and renders them in compose.yaml and terraform.tfvars.json (070 Wave 2)", async () => {
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder: "generated-dockerfile",
+          chosen: "auto",
+          reason: "test",
+          runtime: { language: "node", version: "22" },
+          probe: "node",
+        },
+      },
+      deploy: { ...base.deploy, strategy: "recreate" },
+      storage: { volumes: [{ name: "vmail", dir: "vmail" }] },
+      companions: [
+        {
+          name: "postfix",
+          image: {
+            repository: "mailcow/postfix",
+            tag: "1.76",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          memoryMb: 256,
+          volumes: [{ volume: "vmail", target: "/var/vmail" }],
+          publicPorts: [{ port: 25, protocol: "tcp", purpose: "SMTP" }],
+        },
+      ],
+    });
+    const { deps, root, services } = await setup({ plan });
+    await runProvision(deps, { services, planOnly: true });
+    const compose = await readFile(join(root, "opscrew/runtime/compose.yaml"), "utf8");
+    expect(compose).toContain("postfix:");
+    expect(compose).toContain(`mailcow/postfix:1.76@sha256:${"a".repeat(64)}`);
+    expect(compose).toContain("25:25/tcp");
+    expect(compose).toContain("vol_vmail:/var/vmail");
+    const tfvars = JSON.parse(
+      await readFile(join(root, plan.infra.dir, "terraform.tfvars.json"), "utf8"),
+    ) as { public_ports?: { port: number; protocol: string }[] };
+    expect(tfvars.public_ports).toEqual([{ port: 25, protocol: "tcp" }]);
+    expect(deps.reporter.text()).toContain("Mail ports are declared in companions[].publicPorts");
+  });
 });

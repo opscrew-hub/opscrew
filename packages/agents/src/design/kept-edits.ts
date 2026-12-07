@@ -1,14 +1,21 @@
+import { canonicalJson } from "@opscrew/core";
 import {
+  type CompanionService,
   type DeployPlan,
+  formatPublicPort,
   type HealthCheck,
   isHostingTarget,
+  isManagedCloudProvider,
   isServerlessTarget,
   type Migrations,
+  onOneServer,
+  type PublicPort,
   type Site,
+  type StorageVolume,
   webProcessOf,
 } from "@opscrew/plan-schema";
 import { planFile } from "../runners/words";
-import { SQLITE_RECREATE_NOTE } from "./strategy";
+import { PUBLIC_PORTS_RECREATE_NOTE, SQLITE_RECREATE_NOTE } from "./strategy";
 
 /**
  * `fresh` with the values the user set where design sets them from what analyze detects. The
@@ -38,6 +45,7 @@ export function keptEdits(
     );
   let app = fresh.app;
   let storage = fresh.storage;
+  let companions = fresh.companions;
   let deploy = fresh.deploy;
   // Both plans have a server, so the parts it runs with apply to both.
   const servers =
@@ -58,6 +66,21 @@ export function keptEdits(
           `Left out storage.${kind}.dir ${dir} from ${file}: a site without a server has no persistent volumes.`,
         );
       }
+    }
+    if (shared.storage?.volumes !== undefined && shared.storage.volumes.length > 0) {
+      lines.push(
+        `Left out storage.volumes (${showStorageVolumes(shared.storage.volumes)}) from ${file}: a site without a server has no persistent volumes.`,
+      );
+    }
+    if (shared.app.publicPorts !== undefined && shared.app.publicPorts.length > 0) {
+      lines.push(
+        `Left out app.publicPorts (${showPublicPorts(shared.app.publicPorts)}) from ${file}: a site without a server has no public host ports.`,
+      );
+    }
+    if (shared.companions !== undefined && shared.companions.length > 0) {
+      lines.push(
+        `Left out companions (${showCompanions(shared.companions)}) from ${file}: a site without a server has no companion containers.`,
+      );
     }
   } else if (shared !== undefined && servers) {
     const file = planFile(shared);
@@ -82,6 +105,27 @@ export function keptEdits(
     ) {
       kept("app.healthCheck", showHealthCheck(sharedCheck), showHealthCheck(freshCheck), file);
       app = { ...app, healthCheck: sharedCheck };
+    }
+    const sharedPorts = shared.app.publicPorts;
+    const freshPorts = fresh.app.publicPorts;
+    if (sharedPorts !== undefined && !samePublicPorts(sharedPorts, freshPorts)) {
+      const supportsPublicPorts =
+        onOneServer(fresh.target.provider) &&
+        (fresh.target.provider !== "own" ||
+          (fresh.target.access === "public" && fresh.target.home === undefined));
+      if (supportsPublicPorts) {
+        app = { ...app, publicPorts: sharedPorts };
+        if (deploy.strategy !== "recreate") {
+          deploy = { ...deploy, strategy: "recreate", reason: PUBLIC_PORTS_RECREATE_NOTE };
+        }
+        lines.push(
+          `Kept app.publicPorts (${showPublicPorts(sharedPorts)}) from ${file}. To remove them, remove app.publicPorts in ${file}.`,
+        );
+      } else {
+        lines.push(
+          `Left out app.publicPorts (${showPublicPorts(sharedPorts)}) from ${file}: this target does not support public host ports outside the web edge.`,
+        );
+      }
     }
     const before = shared.app.releaseCommand;
     const found = fresh.app.releaseCommand;
@@ -146,6 +190,59 @@ export function keptEdits(
         );
       }
     }
+    const sharedVolumes = shared.storage?.volumes;
+    const freshVolumes = fresh.storage?.volumes;
+    if (
+      sharedVolumes !== undefined &&
+      sharedVolumes.length > 0 &&
+      !sameStorageVolumes(sharedVolumes, freshVolumes)
+    ) {
+      if (hosting) {
+        lines.push(
+          `Left out storage.volumes (${showStorageVolumes(sharedVolumes)}) from ${file}: a hosting account has no container volumes.`,
+        );
+      } else {
+        const keptVolumes: StorageVolume[] = [];
+        for (const volume of sharedVolumes) {
+          if (volume.dir.startsWith("/") && !ownDockerfile) {
+            lines.push(
+              `Left out storage.volumes.${volume.name} (${volume.dir}) from ${file}: an absolute folder in the image applies only with your own Dockerfile (app.build.builder "own-dockerfile").`,
+            );
+          } else {
+            keptVolumes.push(volume);
+          }
+        }
+        if (keptVolumes.length > 0) {
+          storage = { ...storage, volumes: keptVolumes };
+          lines.push(
+            `Kept storage.volumes (${showStorageVolumes(keptVolumes)}) from ${file}. To remove them, remove storage.volumes in ${file}.`,
+          );
+        }
+      }
+    }
+    const sharedCompanions = shared.companions;
+    if (sharedCompanions !== undefined && sharedCompanions.length > 0 && companions === undefined) {
+      if (isHostingTarget(fresh.target)) {
+        lines.push(
+          `Left out companions (${showCompanions(sharedCompanions)}) from ${file}: a hosting account has no Docker containers.`,
+        );
+      } else if (isManagedCloudProvider(fresh.target.provider)) {
+        lines.push(
+          `Left out companions (${showCompanions(sharedCompanions)}) from ${file}: managed cloud targets do not support companion suites.`,
+        );
+      } else {
+        companions = sharedCompanions;
+        const hasCompanionPorts = sharedCompanions.some(
+          (c) => c.enabled && (c.publicPorts?.length ?? 0) > 0,
+        );
+        if (hasCompanionPorts && deploy.strategy !== "recreate") {
+          deploy = { ...deploy, strategy: "recreate", reason: PUBLIC_PORTS_RECREATE_NOTE };
+        }
+        lines.push(
+          `Kept companions (${showCompanions(sharedCompanions)}) from ${file}. To remove them, remove companions in ${file}.`,
+        );
+      }
+    }
   }
 
   const withStorage = (plan: DeployPlan): DeployPlan => ({
@@ -153,6 +250,7 @@ export function keptEdits(
     app,
     deploy,
     ...(storage === undefined ? {} : { storage }),
+    ...(companions === undefined ? {} : { companions }),
   });
 
   if (previous === undefined) return { plan: withStorage(fresh), lines, warnings };
@@ -198,6 +296,28 @@ export function keptEdits(
       }
       lines.push(
         `Set storage.${kind}.dir to ${nowDir ?? "none"} as in ${planFile(shared)}: the environments built from the same code share it, so ${ownDir} from ${planFile(previous)} no longer applies.`,
+      );
+    }
+    const ownVolumes = previous.storage?.volumes;
+    const nowVolumes = storage?.volumes;
+    if (
+      ownVolumes !== undefined &&
+      !sameStorageVolumes(ownVolumes, nowVolumes) &&
+      sameStorageVolumes(nowVolumes, shared.storage?.volumes)
+    ) {
+      lines.push(
+        `Set storage.volumes to ${nowVolumes === undefined ? "none" : showStorageVolumes(nowVolumes)} as in ${planFile(shared)}: the environments built from the same code share it, so ${showStorageVolumes(ownVolumes)} from ${planFile(previous)} no longer applies.`,
+      );
+    }
+    const ownCompanions = previous.companions;
+    const nowCompanions = companions;
+    if (
+      ownCompanions !== undefined &&
+      !sameCompanions(ownCompanions, nowCompanions) &&
+      sameCompanions(nowCompanions, shared.companions)
+    ) {
+      lines.push(
+        `Set companions to ${nowCompanions === undefined ? "none" : showCompanions(nowCompanions)} as in ${planFile(shared)}: the environments built from the same code share it, so ${showCompanions(ownCompanions)} from ${planFile(previous)} no longer applies.`,
       );
     }
   }
@@ -251,6 +371,58 @@ function sameHealthCheck(a: HealthCheck | undefined, b: HealthCheck | undefined)
 /** `app.healthCheck` in a line: `process`, or `command (\`...\`)`. */
 function showHealthCheck(check: HealthCheck): string {
   return check.kind === "process" ? "process" : `command (\`${check.command}\`)`;
+}
+
+/** True when both are absent or list the exact same public ports in order. */
+function samePublicPorts(
+  a: readonly PublicPort[] | undefined,
+  b: readonly PublicPort[] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  return a.every(
+    (entry, i) =>
+      entry.port === b[i]?.port &&
+      entry.protocol === b[i]?.protocol &&
+      entry.containerPort === b[i]?.containerPort &&
+      entry.purpose === b[i]?.purpose,
+  );
+}
+
+/** `app.publicPorts` in a line: `25/tcp, 465/tcp`. */
+function showPublicPorts(ports: readonly PublicPort[]): string {
+  return ports.map(formatPublicPort).join(", ");
+}
+
+/** True when both are absent or list the exact same persistent storage volumes in order. */
+function sameStorageVolumes(
+  a: readonly StorageVolume[] | undefined,
+  b: readonly StorageVolume[] | undefined,
+): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  return a.every(
+    (entry, i) =>
+      entry.name === b[i]?.name && entry.dir === b[i]?.dir && entry.purpose === b[i]?.purpose,
+  );
+}
+
+/** `storage.volumes` in a line: `vmail (/var/vmail), rspamd (/var/lib/rspamd)`. */
+function showStorageVolumes(volumes: readonly StorageVolume[]): string {
+  return volumes.map((v) => `${v.name} (${v.dir})`).join(", ");
+}
+
+/** True when both companion lists are absent or canonically identical. */
+function sameCompanions(
+  a: readonly CompanionService[] | undefined,
+  b: readonly CompanionService[] | undefined,
+): boolean {
+  return canonicalJson(a ?? null) === canonicalJson(b ?? null);
+}
+
+/** `companions` in a line: `postfix, dovecot`. */
+function showCompanions(companions: readonly CompanionService[]): string {
+  return companions.map((c) => c.name).join(", ");
 }
 
 /** True when both are absent or name the same tool and commands. */

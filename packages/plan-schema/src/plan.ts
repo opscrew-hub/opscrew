@@ -1,10 +1,10 @@
-import { posix } from "node:path";
-import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
+import { CLOUD_PROVIDER_DECLARATIONS, type CloudProviderDeclaration } from "@opscrew/contracts";
 import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
 import { AwsTargetSchema, isAwsGravitonInstanceType } from "./aws";
 import { AzureTargetSchema } from "./azure";
+import { CapAddSchema, CompanionsSchema, checkCompanions } from "./companions";
 import {
   APP_SERVER,
   ComponentNameSchema,
@@ -13,12 +13,11 @@ import {
   poolerName,
   postgresImageVariant,
   postgresPooler,
-  REDIS_PROTOCOL_KINDS,
   ServerNameSchema,
   StorageSchema,
   serviceOf,
 } from "./components";
-import { CrashLoopRollbackPolicySchema } from "./controller-policies";
+import { AutoscalePolicySchema, CrashLoopRollbackPolicySchema } from "./controller-policies";
 import { CostEstimateSchema, CostItemSchema } from "./design";
 import {
   type CloudProvider,
@@ -26,6 +25,8 @@ import {
   CodeChangeKindSchema,
   CodeChangeStatusSchema,
   CommandLineSchema,
+  cleanRepoPath,
+  cleanStorageDir,
   EnvVarNameSchema,
   FqdnSchema,
   ImageBuilderSchema,
@@ -40,6 +41,7 @@ import {
   onOneServer,
   PlanHashSchema,
   PortSchema,
+  REDIS_PROTOCOL_KINDS,
   RegistrarSchema,
   RepoPathSchema,
   RuntimeLanguageSchema,
@@ -52,12 +54,22 @@ import { AbsolutePathSchema } from "./facts";
 import { GameServerSchema, gameServerAgentOf } from "./game-server";
 import { GcpTargetSchema } from "./gcp";
 import { GiteaSchema, giteaOf } from "./gitea";
+import { HeadscaleSchema, headscaleOf } from "./headscale";
 import { checkHealthCheck, HealthCheckSchema } from "./health-check";
 import { checkHome } from "./home";
 import { MigrationsSchema } from "./migrations";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
-import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "./placement";
+import {
+  checkPlacement,
+  MoveSchema,
+  NetworkSchema,
+  ReplicaRecordSchema,
+  targetName,
+} from "./placement";
+import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
+import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
+import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
 
 /** Services that conflict with a self-hosted Postgres container. */
 const POSTGRES_PROVIDERS = new Set(["postgres", "supabase"]);
@@ -112,6 +124,12 @@ export const ScalingSchema = z.strictObject({
    * and then crosses `restartThreshold` within `observationWindowSeconds`.
    */
   crashLoopRollback: CrashLoopRollbackPolicySchema.optional(),
+  /**
+   * Bounded autoscaling controller policy on server targets (ADR 0042 D3, D8, D12).
+   * Version 1 scales stateless web copies (`statelessCopies`, a subset of `app.servers`) on an
+   * edge load balancer within `minCopies..maxCopies`, cooldown, and `monthlyBudgetCap`.
+   */
+  autoscale: AutoscalePolicySchema.optional(),
 });
 export type Scaling = z.output<typeof ScalingSchema>;
 
@@ -197,9 +215,25 @@ export const PostgresDataGenerationSchema = z.union([
 ]);
 
 /**
+ * The server OpsCrew creates for an own target (ADR 0029, D15), at a provider whose servers are set
+ * up as servers the user owns: created by a plan approved by its hash, then set up by host plans.
+ */
+const CreatedServerSchema = z.strictObject({
+  /**
+   * A provider whose declaration sets its servers up by host plans (`checkServerSetup`); the
+   * JSON schema's enum lists every cloud provider, as only the plan's refinement narrows it.
+   */
+  provider: CloudProviderSchema,
+  /** The provider's server size. */
+  serverType: z.string().min(1),
+  /** Provider image name; the provider's default (`DEFAULT_IMAGES`) when omitted. */
+  image: z.string().min(1).optional(),
+});
+
+/**
  * A server the user already owns. OpsCrew neither creates nor deletes it and has no say over its
- * location, size, operating system or backups. Its address and SSH login are never committed:
- * they live in OpsCrew's local state (`.opscrew/server.json`).
+ * location, size, operating system or backups, unless it creates it (`created`). Its address and
+ * SSH login are never committed: they live in OpsCrew's local state (`.opscrew/server.json`).
  */
 export const OwnTargetSchema = z
   .strictObject({
@@ -228,6 +262,11 @@ export const OwnTargetSchema = z
         provider: CloudProviderSchema,
       })
       .optional(),
+    /**
+     * The server OpsCrew creates for this app and then sets up as one the user owns (ADR 0029,
+     * D15). No address or LAN fact is ever here.
+     */
+    created: CreatedServerSchema.optional(),
     edge: EdgeSchema,
   })
   .superRefine((target, ctx) => {
@@ -237,6 +276,23 @@ export const OwnTargetSchema = z
         path: ["shares"],
         message:
           'can go only with target.access "public" and no target.home: a server OpsCrew created is reached at its public address',
+      });
+    }
+    if (target.created === undefined) return;
+    if (target.shares !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["created"],
+        message:
+          "can't go with target.shares: OpsCrew creates this server for this app alone; remove target.created to share the other app's server, or target.shares",
+      });
+    }
+    if (target.arch !== "amd64") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["arch"],
+        message:
+          'must be "amd64" with target.created: OpsCrew creates amd64 servers only; set target.arch to "amd64"',
       });
     }
   });
@@ -1138,47 +1194,52 @@ export const ObservabilitySchema = z.strictObject({
 });
 
 /**
- * Self-hosted Gitea's cross-field rules: only on a server OpsCrew deploys to (not serverless,
- * hosting, Portainer, or localhost), never in a preview environment, with a hostname distinct from
- * the app's domain and other add-on subdomains, and covered by Cloudflare's edge certificate when
- * served behind Cloudflare's proxy.
+ * Shared cross-field validation for server-wide add-ons (self-hosted Gitea and self-hosted
+ * Headscale): only on a server OpsCrew deploys to, never in a preview environment, with a
+ * hostname distinct from the app's domain and other add-on subdomains, and inside the Cloudflare
+ * zone when Cloudflare DNS is used.
  */
-function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
-  const gitea = giteaOf(plan);
-  if (gitea === undefined) return;
+function checkServerAddon(
+  plan: DeployPlanFields,
+  ctx: z.RefinementCtx,
+  addon: {
+    field: "gitea" | "headscale";
+    label: string;
+    hostname: string;
+    allowProxied: boolean;
+  },
+): boolean {
+  const { field, label, hostname, allowProxied } = addon;
   const issue = (path: string[], message: string) =>
-    ctx.addIssue({ code: "custom", path: ["gitea", ...path], message });
+    ctx.addIssue({ code: "custom", path: [field, ...path], message });
   if (!onOneServer(plan.target.provider)) {
     issue(
       ["enabled"],
-      "can be true only on a server: self-hosted Gitea runs on a cloud server or your own server; set gitea.enabled to false or choose a server target",
+      `can be true only on a server: ${label} runs on a cloud server or your own server; set ${field}.enabled to false or choose a server target`,
     );
-    return;
+    return false;
   }
   if (plan.environment?.previews !== undefined) {
     issue(
       ["enabled"],
-      "must be false with previews: self-hosted Gitea runs on a persistent server, not a preview environment; set gitea.enabled to false",
+      `must be false with previews: ${label} runs on a persistent server, not a preview environment; set ${field}.enabled to false`,
     );
-    return;
+    return false;
   }
   const { dns } = plan;
-  if (
-    dns.domain !== undefined &&
-    (gitea.hostname === dns.domain || gitea.hostname === `www.${dns.domain}`)
-  ) {
+  if (dns.domain !== undefined && (hostname === dns.domain || hostname === `www.${dns.domain}`)) {
     issue(["hostname"], `must differ from the app's domain (${dns.domain}) and its www. alias`);
   }
-  for (const { field, hostname } of subdomains(plan)) {
-    if (hostname !== undefined && gitea.hostname === hostname) {
-      issue(["hostname"], `must differ from ${field}.hostname (${hostname})`);
+  for (const { field: otherField, hostname: otherHost } of subdomains(plan)) {
+    if (otherHost !== undefined && hostname === otherHost) {
+      issue(["hostname"], `must differ from ${otherField}.hostname (${otherHost})`);
     }
   }
   if (dns.provider === "cloudflare" && dns.zone !== undefined) {
-    if (gitea.hostname !== dns.zone && !gitea.hostname.endsWith(`.${dns.zone}`)) {
+    if (hostname !== dns.zone && !hostname.endsWith(`.${dns.zone}`)) {
       issue(["hostname"], `must be inside ${dns.zone}, the app's Cloudflare zone`);
-    } else if (dns.proxied) {
-      const deep = cloudflareEdgeCoverage(gitea.hostname, dns.zone);
+    } else if (allowProxied && dns.proxied) {
+      const deep = cloudflareEdgeCoverage(hostname, dns.zone);
       if (deep !== undefined) {
         issue(
           ["hostname"],
@@ -1187,6 +1248,95 @@ function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       }
     }
   }
+  return true;
+}
+
+/**
+ * Self-hosted Gitea's cross-field rules: only on a server OpsCrew deploys to (not serverless,
+ * hosting, Portainer, or localhost), never in a preview environment, with a hostname distinct from
+ * the app's domain and other add-on subdomains, and covered by Cloudflare's edge certificate when
+ * served behind Cloudflare's proxy.
+ */
+function checkGitea(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const gitea = giteaOf(plan);
+  if (gitea === undefined) return;
+  checkServerAddon(plan, ctx, {
+    field: "gitea",
+    label: "self-hosted Gitea",
+    hostname: gitea.hostname,
+    allowProxied: true,
+  });
+}
+
+/**
+ * Self-hosted Headscale coordinator's cross-field rules (feature 056 PR 2 / T5609): only on a
+ * server OpsCrew deploys to, never in a preview environment, never behind Cloudflare's proxy or
+ * Cloudflare Tunnel (both break Tailscale's `/ts2021` Noise upgrade, and a proxied cloud firewall
+ * blocks direct 80/443 access), with `baseDomain` distinct from `hostname` and its parent domains,
+ * and with a hostname distinct from the app's domain, Gitea, and other add-on subdomains.
+ */
+function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  const headscale = headscaleOf(plan);
+  if (headscale === undefined) return;
+  const issue = (path: string[], message: string) =>
+    ctx.addIssue({ code: "custom", path: ["headscale", ...path], message });
+  if (
+    !checkServerAddon(plan, ctx, {
+      field: "headscale",
+      label: "self-hosted Headscale",
+      hostname: headscale.hostname,
+      allowProxied: false,
+    })
+  ) {
+    return;
+  }
+  if (plan.dns.proxied) {
+    issue(
+      ["enabled"],
+      "cannot run behind an edge proxy (dns.proxied: true): Headscale requires direct TLS termination for Tailscale's /ts2021 Noise upgrade, and a proxied server's firewall only lets the edge reach ports 80/443; set dns.proxied to false or disable Headscale",
+    );
+  }
+  if (plan.target.provider === "own" && plan.target.access === "tunnel") {
+    issue(
+      ["enabled"],
+      'cannot run in Cloudflare Tunnel mode (target.access: "tunnel"): Headscale requires direct TLS termination for Tailscale\'s /ts2021 Noise upgrade; use direct public access (target.access: "public") or disable Headscale',
+    );
+  }
+  const gitea = giteaOf(plan);
+  if (gitea !== undefined && headscale.hostname === gitea.hostname) {
+    issue(["hostname"], `must differ from gitea.hostname (${gitea.hostname})`);
+  }
+  if (
+    headscale.hostname === headscale.baseDomain ||
+    headscale.hostname.endsWith(`.${headscale.baseDomain}`)
+  ) {
+    issue(
+      ["baseDomain"],
+      `must not equal headscale.hostname (${headscale.hostname}) or any of its parent domains: Headscale refuses to start when server_url contains dns.base_domain; use an internal domain such as mesh.internal`,
+    );
+  }
+}
+
+/**
+ * `app.capAdd` only where the app runs as a Compose service: never with a serverless target, a
+ * hosting account or a managed cloud, where OpsCrew runs no container of its own for the app.
+ */
+function checkAppCapAdd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
+  if (plan.app.capAdd === undefined) return;
+  const { provider } = plan.target;
+  const why = isServerlessProvider(provider)
+    ? `is refused with ${targetName(provider)}: it adds Linux capabilities to the app's container, and ${targetName(provider)} runs no container of the app`
+    : isHostingProvider(provider)
+      ? "is refused with a hosting account: it adds Linux capabilities to the app's container, and a hosting account runs no container"
+      : isManagedCloudProvider(provider)
+        ? "is refused with a managed cloud target: it adds Linux capabilities to the app's container, and the cloud's managed service runs the app without them"
+        : undefined;
+  if (why === undefined) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["app", "capAdd"],
+    message: `${why}; remove app.capAdd, or choose a server target`,
+  });
 }
 
 /**
@@ -1237,6 +1387,34 @@ function checkGameServer(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       message:
         "cannot run extra copies of app when gameServer.agent.enabled is true: a dedicated game server runs a single stateful container; remove app.servers or disable gameServer.agent",
     });
+  }
+  // The shared game-data folder is mounted at appDataPath in app: no storage folder of the app
+  // may sit there, inside it or around it (relative ones resolved against the image's workdir).
+  const workdir = plan.app.build?.workdir;
+  // Nor over the image's own folder, which the mount would hide (as for storage dirs).
+  if (workdir !== undefined) {
+    const root = cleanStorageDir(workdir);
+    const path = cleanStorageDir(agent.appDataPath);
+    if (path === root || root.startsWith(`${path}/`)) {
+      issue(
+        ["agent", "appDataPath"],
+        path === root
+          ? `must not be the app's own folder (${root}): the shared game-data folder mounted there would hide the app's code from its image; set appDataPath to another folder, such as /data`
+          : `must not contain the app's own folder (${root}): the shared game-data folder mounted at ${path} would hide the app's code from its image; set appDataPath to another folder, such as /data`,
+      );
+    }
+  }
+  const storage = [
+    ["storage.sqlite.dir", plan.storage?.sqlite?.dir],
+    ["storage.files.dir", plan.storage?.files?.dir],
+    ...storageVolumesOf(plan).map((volume, i) => [`storage.volumes[${i}].dir`, volume.dir]),
+  ] as const;
+  for (const [field, dir] of storage) {
+    if (dir === undefined || !storageDirsOverlap(dir, agent.appDataPath, workdir)) continue;
+    issue(
+      ["agent", "appDataPath"],
+      `must be apart from ${field} (${dir}): the shared game-data folder is mounted at ${agent.appDataPath} in the game's container and keeps the game's data there; remove that storage folder, or set appDataPath to another folder`,
+    );
   }
 }
 
@@ -1588,17 +1766,14 @@ function checkHostingTarget(plan: DeployPlanFields, ctx: z.RefinementCtx): void 
       });
     }
   }
-}
-
-/** A repository path without `./` or a trailing `/`: `.` for the folder itself. */
-export function cleanRepoPath(path: string): string {
-  return posix.normalize(path).replace(/\/+$/, "") || ".";
-}
-
-/** A storage folder normalized without trailing `/`: preserves leading `/` for absolute paths. */
-export function cleanStorageDir(path: string): string {
-  if (!path.startsWith("/")) return cleanRepoPath(path);
-  return posix.normalize(path).replace(/\/+$/, "") || "/";
+  if (storageVolumesOf(plan).length > 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["storage", "volumes"],
+      message:
+        "is refused with a hosting account: a hosting account has no container volumes; use storage.files for one relative folder, or choose a server or Portainer target",
+    });
+  }
 }
 
 /**
@@ -1703,6 +1878,12 @@ function checkServerlessTarget(
     issue(
       ["storage", "files"],
       `is refused with ${name}: a kept folder lives on a server's disk, and ${name} has none; keep the app's files in object storage, or choose a server target`,
+    );
+  }
+  if (storageVolumesOf(plan).length > 0) {
+    issue(
+      ["storage", "volumes"],
+      `is refused with ${name}: persistent volumes live on a server's disk, and ${name} has none; keep the app's files in object storage, or choose a server target`,
     );
   }
   if (plan.storage?.objectStorage !== undefined) {
@@ -1950,9 +2131,15 @@ function checkPreviews(
 }
 
 /**
- * A preview environment's DNS: a Cloudflare zone (`previews.domain` is `dns.zone` or below it) behind
- * the proxy, open to Cloudflare only, without a domain or `www.` alias; its one record is the
- * proxied wildcard `*.<domain>`.
+ * A preview environment's DNS:
+ * - On Cloudflare (`dns.provider: "cloudflare"`): a Cloudflare zone (`previews.domain` is
+ *   `dns.zone` or below it) behind the proxy, open to Cloudflare only, without a domain or `www.`
+ *   alias; its one record is the proxied wildcard `*.<domain>`.
+ * - On OpsCrew Managed DNS (`dns.provider: "dnssrv"`, ADR 0026 2026-12-06 amendment, #203): a
+ *   zone in OpsCrew Managed DNS (`previews.domain` is `dns.zone` or below it), DNS-only
+ *   (`proxied: false`, `httpAllowedFrom: "any"`, no `dns.edge`), without a domain or `www.` alias;
+ *   its one record is the DNS-only wildcard `*.<domain>` with a wildcard Let's Encrypt certificate
+ *   issued via ACME DNS-01.
  */
 function checkPreviewDns(
   previews: Previews,
@@ -1960,22 +2147,23 @@ function checkPreviewDns(
   issue: (path: (string | number)[], message: string) => void,
 ): void {
   const { dns } = plan;
-  if (dns.provider !== "cloudflare") {
+  if (dns.provider !== "cloudflare" && dns.provider !== "dnssrv") {
     issue(
       ["dns", "provider"],
-      `must be "cloudflare" with previews: OpsCrew creates the wildcard record *.${previews.domain} in your Cloudflare zone and proxies previews through it; move your domain's DNS to Cloudflare (opscrew domain connect), then set dns.provider to "cloudflare" with dns.zone`,
+      `must be "cloudflare" or "dnssrv" with previews: OpsCrew creates the wildcard record *.${previews.domain} in your Cloudflare zone or OpsCrew Managed DNS zone; set dns.provider to "cloudflare" or "dnssrv" with dns.zone`,
     );
     return;
   }
+  const zoneLabel = dns.provider === "dnssrv" ? "OpsCrew Managed DNS zone" : "Cloudflare zone";
   if (dns.zone === undefined) {
     issue(
       ["dns", "zone"],
-      `is required with previews: the Cloudflare zone the wildcard record *.${previews.domain} goes in; set dns.zone to it`,
+      `is required with previews: the ${zoneLabel} the wildcard record *.${previews.domain} goes in; set dns.zone to it`,
     );
   } else if (previews.domain !== dns.zone && !previews.domain.endsWith(`.${dns.zone}`)) {
     issue(
       ["environment", "previews", "domain"],
-      `must be the zone (${dns.zone}) or a name below it, such as previews.${dns.zone}: the wildcard record goes in that Cloudflare zone; set environment.previews.domain to one of them, or dns.zone to the zone it is in`,
+      `must be the zone (${dns.zone}) or a name below it, such as previews.${dns.zone}: the wildcard record goes in that ${zoneLabel}; set environment.previews.domain to one of them, or dns.zone to the zone it is in`,
     );
   }
   if (dns.domain !== undefined) {
@@ -1984,17 +2172,38 @@ function checkPreviewDns(
       `must be absent with previews: a preview environment serves no hostname of its own, only pr-<number>-<random>.${previews.domain}; remove dns.domain`,
     );
   }
-  if (!dns.proxied) {
-    issue(
-      ["dns", "proxied"],
-      "must be true with previews: behind Cloudflare's proxy a preview's name is in no public certificate, so nobody finds it without the link; set dns.proxied to true",
-    );
-  }
-  if (plan.security.httpAllowedFrom === "any") {
-    issue(
-      ["security", "httpAllowedFrom"],
-      `must be "edge" with previews: the preview server's web ports accept only Cloudflare, so nobody reaches a preview around the proxy; set security.httpAllowedFrom to "edge"`,
-    );
+  if (dns.provider === "cloudflare") {
+    if (!dns.proxied) {
+      issue(
+        ["dns", "proxied"],
+        "must be true with previews: behind Cloudflare's proxy a preview's name is in no public certificate, so nobody finds it without the link; set dns.proxied to true",
+      );
+    }
+    if (plan.security.httpAllowedFrom === "any") {
+      issue(
+        ["security", "httpAllowedFrom"],
+        `must be "edge" with previews: the preview server's web ports accept only Cloudflare, so nobody reaches a preview around the proxy; set security.httpAllowedFrom to "edge"`,
+      );
+    }
+  } else {
+    if (dns.proxied) {
+      issue(
+        ["dns", "proxied"],
+        "must be false with OpsCrew Managed DNS (dnssrv) previews: OpsCrew Managed DNS is DNS-only; set dns.proxied to false",
+      );
+    }
+    if (dns.edge !== undefined) {
+      issue(
+        ["dns", "edge"],
+        "must be absent with OpsCrew Managed DNS (dnssrv) previews: DNS-only previews are served directly with a wildcard ACME DNS-01 certificate; remove dns.edge",
+      );
+    }
+    if (plan.security.httpAllowedFrom !== "any") {
+      issue(
+        ["security", "httpAllowedFrom"],
+        'must be "any" with OpsCrew Managed DNS (dnssrv) previews: OpsCrew Managed DNS is DNS-only, so visitors reach the preview server directly on ports 80/443; set security.httpAllowedFrom to "any"',
+      );
+    }
   }
   if (dns.www) {
     issue(
@@ -2412,7 +2621,7 @@ export function snapshotsOn(
       service.enabled &&
       (ONLINE_SNAPSHOT_KINDS.some((kind) => kind === service.kind) || stop.includes(service.name)),
   );
-  if (!copied && plan.storage?.sqlite === undefined && plan.storage?.files === undefined) {
+  if (!copied && !hasLocalStorage(plan)) {
     return false;
   }
   return plan.deploy.snapshots ?? snapshotsByDefault(plan);
@@ -2604,6 +2813,20 @@ const DeployPlanFieldsSchema = z.strictObject({
      * exclusive with `port` and `healthPath`.
      */
     healthCheck: HealthCheckSchema.optional(),
+    /**
+     * Extra public TCP/UDP ports exposed on the server outside the web edge (067), such as mail
+     * ports (25/465/587/993) or game server ports. Requires `deploy.strategy: "recreate"`.
+     */
+    publicPorts: PublicPortsSchema.optional(),
+    /**
+     * Linux capabilities added back to the app's container after `cap_drop: [ALL]`, from the
+     * companions' allowlist (for example a LinuxGSM game image's CHOWN, SETUID, SETGID,
+     * DAC_OVERRIDE and FOWNER, which it needs to hand its data folder to its own user). Only where
+     * the app runs as a Compose service: a server, Portainer or this computer. Absent means none.
+     */
+    capAdd: CapAddSchema.optional().describe(
+      "Allowlisted Linux capabilities added back to the app's container after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
+    ),
     buildContext: RepoPathSchema.default("."),
     dockerfile: RepoPathSchema.default("Dockerfile"),
     /**
@@ -2661,6 +2884,7 @@ const DeployPlanFieldsSchema = z.strictObject({
   externalServices: z.array(ServiceKindSchema),
   /** Persistent storage; absent when the app keeps no files. */
   storage: StorageSchema.optional(),
+  companions: CompanionsSchema.optional(),
   cost: PlanCostSchema,
   codeChanges: z.array(
     z.strictObject({
@@ -2829,6 +3053,8 @@ const DeployPlanFieldsSchema = z.strictObject({
   portainer: PortainerSchema.optional(),
   /** Self-hosted Gitea on the server; absent means off (feature 043 follow-up, issue #70). */
   gitea: GiteaSchema.optional(),
+  /** Self-hosted Headscale mesh coordinator on the server; absent means off (feature 056 PR 2). */
+  headscale: HeadscaleSchema.optional(),
   /** Bounded game-server action agent settings; absent means off (ADR 0043, issue #162). */
   gameServer: GameServerSchema.optional(),
   /** The scheduled check and the Beszel and Grafana Cloud add-ons; absent (or a part absent) is off. */
@@ -3063,6 +3289,7 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
         'must be "edge" when your own server serves the site directly behind Cloudflare\'s proxy (only OpsCrew\'s filter then keeps visitors from reaching the server around Cloudflare); to let everyone reach the server, set dns.proxied to false (DNS only), or use a Cloudflare Tunnel (target.access "tunnel")',
     });
   }
+  checkServerSetup(plan, ctx);
   if (plan.retarget !== undefined) checkRetarget(plan.retarget, plan, ctx);
   if (plan.cloudflareMove !== undefined) checkCloudflareMove(plan.cloudflareMove, plan, ctx);
   if (plan.target.provider === "portainer") checkPortainerTarget(plan.target, plan, ctx);
@@ -3071,13 +3298,17 @@ const DeployPlanObjectSchema = DeployPlanFieldsSchema.superRefine((plan, ctx) =>
   if (isHostingTarget(plan.target)) checkHostingTarget(plan, ctx);
   checkHome(plan, ctx);
   checkHealthCheck(plan, ctx);
+  checkPublicPorts(plan, ctx);
+  checkCompanions(plan, ctx);
   if (environment !== undefined) checkEnvironment(environment, plan, ctx);
   if (environment?.previews !== undefined) {
     checkPreviews(environment, environment.previews, plan, ctx);
   }
   checkSubdomains(plan, ctx);
   checkGitea(plan, ctx);
+  checkHeadscale(plan, ctx);
   checkGameServer(plan, ctx);
+  checkAppCapAdd(plan, ctx);
   checkObservability(plan, ctx);
   checkCloudflareEdgeNames(plan, ctx);
   checkComponents(plan, ctx);
@@ -3650,19 +3881,26 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     unique(worker.name, ["processes", "workers", i, "name"]);
   }
   for (const [i, service] of plan.services.entries()) unique(service.name, ["services", i, "name"]);
-  // One variable holds one address: two running services cannot both fill it.
-  const variables = new Map<string, string>();
+  // One variable holds one value: two running services cannot both fill it (neither via `variable` nor `variables`),
+  // and a mapped service variable cannot collide with a non-derived (`user` or `generated`) `app.env` entry.
+  checkServiceVariablesUnique(plan.services, ctx);
+  const ownEnv = new Map(
+    plan.app.env
+      .filter((variable) => variable.source !== "derived")
+      .map((variable) => [variable.name, variable.source]),
+  );
   for (const [i, service] of plan.services.entries()) {
-    if (!service.enabled || service.variable === undefined) continue;
-    const other = variables.get(service.variable);
-    if (other !== undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["services", i, "variable"],
-        message: `"${service.variable}" already gets the address of the service ${other}; give each service its own variable`,
-      });
+    if (!service.enabled) continue;
+    for (const [field, envName] of serviceVariableEntries(service)) {
+      const source = ownEnv.get(envName);
+      if (source !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["services", i, "variables", field],
+          message: `"${envName}" on service "${service.name}" collides with app.env entry "${envName}" (source: "${source}"); remove or rename one of them`,
+        });
+      }
     }
-    variables.set(service.variable, service.name);
   }
   if (serviceOf(plan, "postgres")) {
     plan.externalServices.forEach((service, i) => {
@@ -3685,7 +3923,7 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   }
   const workdir =
     plan.app.build?.workdir === undefined ? undefined : cleanStorageDir(plan.app.build.workdir);
-  const checkAbsolute = (kind: "sqlite" | "files", raw: string) => {
+  const checkAbsolute = (path: (string | number)[], raw: string) => {
     if (!raw.startsWith("/")) return;
     if (
       !isHostingTarget(plan.target) &&
@@ -3694,7 +3932,7 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     ) {
       ctx.addIssue({
         code: "custom",
-        path: ["storage", kind, "dir"],
+        path,
         message:
           'an absolute folder in the image is allowed only with your own Dockerfile (app.build.builder "own-dockerfile"); use a folder inside the app such as data',
       });
@@ -3704,7 +3942,7 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     if (workdir !== undefined && (clean === workdir || workdir.startsWith(`${clean}/`))) {
       ctx.addIssue({
         code: "custom",
-        path: ["storage", kind, "dir"],
+        path,
         message:
           clean === workdir
             ? `must not be the app's own folder (${workdir}): a persistent volume there would hide the app's code from its image`
@@ -3712,26 +3950,15 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       });
     }
   };
-  if (plan.storage?.sqlite !== undefined) checkAbsolute("sqlite", plan.storage.sqlite.dir);
+  if (plan.storage?.sqlite !== undefined) {
+    checkAbsolute(["storage", "sqlite", "dir"], plan.storage.sqlite.dir);
+  }
+  const sqlite = plan.storage?.sqlite && cleanStorageDir(plan.storage.sqlite.dir);
   const files = plan.storage?.files;
   if (files !== undefined) {
-    checkAbsolute("files", files.dir);
+    checkAbsolute(["storage", "files", "dir"], files.dir);
     const dir = cleanStorageDir(files.dir);
-    const sqlite = plan.storage?.sqlite && cleanStorageDir(plan.storage.sqlite.dir);
-    const resolveForNesting = (value: string) => {
-      if (value.startsWith("/")) return { abs: true, path: value };
-      if (workdir !== undefined)
-        return { abs: true, path: cleanStorageDir(posix.join(workdir, value)) };
-      return { abs: false, path: value };
-    };
-    const nested = (a: string, b: string) => a === b || a.startsWith(`${b}/`);
-    const resolvedFiles = resolveForNesting(dir);
-    const resolvedSqlite = sqlite === undefined ? undefined : resolveForNesting(sqlite);
-    const overlaps =
-      resolvedSqlite !== undefined &&
-      resolvedFiles.abs === resolvedSqlite.abs &&
-      (nested(resolvedFiles.path, resolvedSqlite.path) ||
-        nested(resolvedSqlite.path, resolvedFiles.path));
+    const overlaps = sqlite !== undefined && storageDirsOverlap(dir, sqlite, workdir);
     const message =
       dir === "."
         ? "must be a folder inside the app, not the app's folder itself: a deploy replaces the app's files; name the folder the app writes to, for example storage"
@@ -3740,6 +3967,48 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
           : undefined;
     if (message !== undefined) {
       ctx.addIssue({ code: "custom", path: ["storage", "files", "dir"], message });
+    }
+  }
+  const filesDir = files === undefined ? undefined : cleanStorageDir(files.dir);
+  const volumes = storageVolumesOf(plan);
+  for (let i = 0; i < volumes.length; i += 1) {
+    const entry = volumes[i]!;
+    const path = ["storage", "volumes", i, "dir"];
+    checkAbsolute(path, entry.dir);
+    const dir = cleanStorageDir(entry.dir);
+    if (dir === ".") continue;
+    if (sqlite !== undefined && storageDirsOverlap(dir, sqlite, workdir)) {
+      ctx.addIssue({
+        code: "custom",
+        path,
+        message: `must be apart from SQLite's folder (storage.sqlite.dir ${sqlite}): each is its own volume; keep the database in a folder of its own`,
+      });
+      continue;
+    }
+    if (filesDir !== undefined && storageDirsOverlap(dir, filesDir, workdir)) {
+      ctx.addIssue({
+        code: "custom",
+        path,
+        message: `must be apart from the kept folder (storage.files.dir ${filesDir}): each is its own volume; give each volume a separate folder`,
+      });
+      continue;
+    }
+    // Same-kind overlaps between entries of `storage.volumes` are already reported by
+    // `StorageVolumesSchema`; when `workdir` is known, also check cross-kind (relative vs absolute).
+    if (workdir !== undefined) {
+      for (let j = 0; j < i; j += 1) {
+        const prev = volumes[j]!;
+        const prevDir = cleanStorageDir(prev.dir);
+        if (prevDir === "." || dir.startsWith("/") === prevDir.startsWith("/")) continue;
+        if (storageDirsOverlap(dir, prevDir, workdir)) {
+          ctx.addIssue({
+            code: "custom",
+            path,
+            message: `overlaps with volume "${prev.name}" (${prevDir}) under workdir ${workdir}: persistent volumes cannot be nested inside each other; give each volume a separate folder`,
+          });
+          break;
+        }
+      }
     }
   }
 }
@@ -3831,6 +4100,109 @@ function checkRetarget(
     }
   }
 }
+
+/**
+ * A target as {@link checkServerSetup} reads it: its provider, and an own target's `created` and
+ * `shares`.
+ */
+interface ServerSetupTarget {
+  provider: string;
+  created?: { provider: string } | undefined;
+  shares?: { provider: string } | undefined;
+}
+
+/** The parts of a plan that name a cloud server provider for a server. */
+interface ServerSetupFields {
+  target: ServerSetupTarget;
+  servers?: readonly { name: string; target: { provider: string } }[] | undefined;
+  retarget?: { from: { target: ServerSetupTarget } } | undefined;
+}
+
+/** The declarations a refinement reads: the generated list's, or a test's own. */
+type ServerSetupDeclarations = readonly Pick<CloudProviderDeclaration, "id" | "serverSetup">[];
+
+/**
+ * The ids of the cloud server providers among `declarations` whose servers are set up by host
+ * plans (ADR 0029, D15): the one place OpsCrew tells them apart.
+ */
+export function hostPlanProviderIds(
+  declarations: ServerSetupDeclarations = CLOUD_PROVIDER_DECLARATIONS,
+): ReadonlySet<string> {
+  return new Set(
+    declarations.filter(({ serverSetup }) => serverSetup === "host-plan").map(({ id }) => id),
+  );
+}
+
+/**
+ * Where a plan names a cloud server provider whose servers are set up by host plans (ADR 0029,
+ * D15): only in an own target's `created`, which names no other provider. Never as a cloud
+ * target, an extra server's target or a shared server's provider, and not yet on either side of a
+ * move. `declarations` are the generated list's; a test passes its own.
+ */
+export function checkServerSetup(
+  plan: ServerSetupFields,
+  ctx: z.RefinementCtx,
+  declarations: ServerSetupDeclarations = CLOUD_PROVIDER_DECLARATIONS,
+): void {
+  const hostPlan = hostPlanProviderIds(declarations);
+  const issue = (path: (string | number)[], message: string) =>
+    ctx.addIssue({ code: "custom", path, message });
+  const { provider, created, shares } = plan.target;
+  if (hostPlan.has(provider)) {
+    issue(
+      ["target", "provider"],
+      `can't be "${provider}" here: a server OpsCrew creates there is set up as your own server; use target.provider "own" with target.created.provider "${provider}"`,
+    );
+  }
+  if (shares !== undefined && hostPlan.has(shares.provider)) {
+    issue(
+      ["target", "shares", "provider"],
+      `can't be "${shares.provider}" yet: a second app on a server OpsCrew created on "${shares.provider}" isn't supported; give this app a server of its own and remove target.shares`,
+    );
+  }
+  if (created !== undefined && !hostPlan.has(created.provider)) {
+    issue(
+      ["target", "created", "provider"],
+      `is "${created.provider}", whose servers OpsCrew sets up as a cloud target: set target.provider to "${created.provider}" with its location and size, and remove target.created`,
+    );
+  }
+  if (plan.retarget !== undefined) {
+    if (created !== undefined) {
+      issue(
+        ["target", "created"],
+        `can't go with a move in progress: moving an app to a server OpsCrew creates on "${created.provider}" isn't supported, and OpsCrew never starts such a move, so this plan was edited by hand; remove retarget or target.created from opscrew/plan.yaml (or restore the file with git) and run the command again`,
+      );
+    }
+    const from = plan.retarget.from.target;
+    const oldSide = (path: string[], on: string) =>
+      issue(
+        ["retarget", "from", "target", ...path],
+        `a move from a server OpsCrew created on "${on}" isn't supported, and OpsCrew never starts such a move, so this plan was edited by hand; remove retarget from opscrew/plan.yaml (or restore the file with git) and run the command again`,
+      );
+    if (hostPlan.has(from.provider)) oldSide(["provider"], from.provider);
+    if (from.shares !== undefined && hostPlan.has(from.shares.provider)) {
+      oldSide(["shares", "provider"], from.shares.provider);
+    }
+    if (from.created !== undefined) oldSide(["created"], from.created.provider);
+  }
+  for (const [index, { name, target }] of (plan.servers ?? []).entries()) {
+    if (hostPlan.has(target.provider)) {
+      issue(
+        ["servers", index, "target", "provider"],
+        `can't be "${target.provider}": a server OpsCrew creates there is set up as your own server, which only the app's server can be (target.created); choose another provider for server ${name}, or keep its services on the app's server`,
+      );
+    }
+  }
+}
+
+/**
+ * The cloud server providers a plan may name as a cloud target, in order: every declared one but
+ * those whose servers are set up by host plans (ADR 0029, D15), which only `target.created` names.
+ */
+export const CLOUD_TARGET_PROVIDER_IDS: readonly CloudProvider[] = (() => {
+  const hostPlan = hostPlanProviderIds();
+  return CLOUD_PROVIDER_DECLARATIONS.map(({ id }) => id).filter((id) => !hostPlan.has(id));
+})();
 
 /**
  * Ubuntu 24.04 LTS image name per cloud provider, used when `target.image` is omitted: each
@@ -3988,7 +4360,8 @@ export type EdgeProviderId = "cloudflare" | "bunny" | "gcore" | "fastly";
 /**
  * The edge proxy provider serving the app for `plan`, or `undefined` when traffic is not proxied
  * through an edge:
- * - preview environments always use `"cloudflare"`;
+ * - Cloudflare preview environments always use `"cloudflare"`; OpsCrew Managed DNS (`dnssrv`)
+ *   previews are DNS-only (`undefined`);
  * - an explicit `dns.edge` overrides the DNS host's own proxy;
  * - otherwise, when `dns.proxied` is true and `dns.provider` is not `"none"`, the DNS host's own
  *   proxy (`"cloudflare"` or `"bunny"`).
@@ -3996,7 +4369,9 @@ export type EdgeProviderId = "cloudflare" | "bunny" | "gcore" | "fastly";
 export function activeEdgeProvider(
   plan: Pick<DeployPlan, "dns" | "environment">,
 ): EdgeProviderId | undefined {
-  if (plan.environment?.previews !== undefined) return "cloudflare";
+  if (plan.environment?.previews !== undefined) {
+    return plan.dns.provider === "cloudflare" ? "cloudflare" : undefined;
+  }
   if (plan.dns.edge !== undefined) return plan.dns.edge;
   if (plan.dns.proxied && plan.dns.provider !== "none" && plan.dns.provider !== "dnssrv") {
     return plan.dns.provider;

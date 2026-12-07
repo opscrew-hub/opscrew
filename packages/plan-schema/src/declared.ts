@@ -7,6 +7,7 @@
  * {@link DECLARED_BY_DESIGN}.
  */
 import { z } from "zod";
+import { CompanionsSchema, checkDeclaredCompanions } from "./companions";
 import {
   ComponentNameSchema,
   CronJobSchema,
@@ -26,6 +27,13 @@ import {
 } from "./enums";
 import { HealthCheckSchema } from "./health-check";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
+import { PublicPortsSchema } from "./public-ports";
+import {
+  checkServiceEntryVariables,
+  checkServiceVariablesUnique,
+  ServiceVariablesSchema,
+} from "./service-variables";
+import { checkDeclaredStorageOverlap } from "./storage-volumes";
 
 /** The message for a field of the plan that only design sets. */
 export const DECLARED_BY_DESIGN = "is set by design, not declared; remove it";
@@ -145,6 +153,9 @@ const DeclaredWebSchema = z
     healthCheck: HealthCheckSchema.optional().describe(
       "Health check for an app without a web process (process or command); never with port, healthPath or maxBodyMb.",
     ),
+    publicPorts: PublicPortsSchema.optional().describe(
+      "Extra public TCP/UDP ports exposed on the server outside the web edge (such as mail or game ports).",
+    ),
     buildContext: RepoPathSchema.optional().describe(
       "The folder the image is built from, relative to the repository.",
     ),
@@ -163,7 +174,7 @@ const DeclaredWebSchema = z
       .optional()
       .describe("The app's variables, merged by name with the ones detection finds."),
     build: DeclaredBuildSchema.optional().describe("How the app's image is built."),
-    ...byDesign("name", "key", "sharedPaths", "migrations", "servers"),
+    ...byDesign("name", "key", "sharedPaths", "migrations", "servers", "capAdd"),
   })
   .superRefine((app, ctx) => {
     if (
@@ -247,6 +258,9 @@ function declaredService<K extends z.ZodType, O extends z.ZodType>(entry: {
     server: ServerNameSchema.optional().describe(
       "The extra server it runs on; absent: the app's server.",
     ),
+    variables: ServiceVariablesSchema.optional().describe(
+      "App-specific environment variable names mapped from this service's connection settings (url, host, port, database, user, password, replicaUrl, replicaHost, replicaPort).",
+    ),
     ...byDesign("version", "replica", "variable", "reason", "licence"),
   });
 }
@@ -272,66 +286,88 @@ const DeclaredServiceSchema = z.discriminatedUnion(
  * `opscrew/declared.yaml`: what is declared about the app, used over what analyse detects field
  * by field; lists merge by name.
  */
-export const DeclaredAppSchema = z.strictObject({
-  schemaVersion: z.literal(1).describe("The format's version: 1."),
-  app: DeclaredWebSchema.optional().describe("The web process and its image."),
-  processes: z
-    .strictObject({
-      workers: z
-        .array(DeclaredWorkerSchema)
-        .optional()
-        .describe("Processes that run from the app's image beside the web process."),
-      cron: z
-        .array(DeclaredCronJobSchema)
-        .optional()
-        .describe("Scheduled jobs: a command in the app's image, or a GET on one of its routes."),
-    })
-    .optional()
-    .describe("Workers and cron jobs, merged by name with the ones detection finds."),
-  services: z
-    .array(DeclaredServiceSchema)
-    .optional()
-    .describe("Backing services OpsCrew runs, merged by name with the ones detection finds."),
-  storage: z
-    .strictObject({
-      sqlite: StorageSchema.shape.sqlite.describe(
-        "SQLite's database folder, relative to the app or (with own-dockerfile) an absolute folder in the image.",
-      ),
-      files: StorageSchema.shape.files.describe(
-        "A folder kept across deploys, relative to the app or (with own-dockerfile) an absolute folder in the image.",
-      ),
-      ...byDesign("objectStorage"),
-    })
-    .optional()
-    .describe("Persistent folders."),
-  ...byDesign(
-    "createdAt",
-    "updatedAt",
-    "environment",
-    "target",
-    "servers",
-    "scaling",
-    "deploy",
-    "snapshots",
-    "externalServices",
-    "cost",
-    "codeChanges",
-    "infra",
-    "dns",
-    "cicd",
-    "security",
-    "network",
-    "supplyChain",
-    "portainer",
-    "gitea",
-    "gameServer",
-    "observability",
-    "credentials",
-    "approvals",
-    "deployment",
-    "retarget",
-    "cloudflareMove",
-    "move",
-  ),
-});
+export const DeclaredAppSchema = z
+  .strictObject({
+    schemaVersion: z.literal(1).describe("The format's version: 1."),
+    app: DeclaredWebSchema.optional().describe("The web process and its image."),
+    processes: z
+      .strictObject({
+        workers: z
+          .array(DeclaredWorkerSchema)
+          .optional()
+          .describe("Processes that run from the app's image beside the web process."),
+        cron: z
+          .array(DeclaredCronJobSchema)
+          .optional()
+          .describe("Scheduled jobs: a command in the app's image, or a GET on one of its routes."),
+      })
+      .optional()
+      .describe("Workers and cron jobs, merged by name with the ones detection finds."),
+    services: z
+      .array(DeclaredServiceSchema)
+      .optional()
+      .describe("Backing services OpsCrew runs, merged by name with the ones detection finds."),
+    storage: z
+      .strictObject({
+        sqlite: StorageSchema.shape.sqlite.describe(
+          "SQLite's database folder, relative to the app or (with own-dockerfile) an absolute folder in the image.",
+        ),
+        files: StorageSchema.shape.files.describe(
+          "A folder kept across deploys, relative to the app or (with own-dockerfile) an absolute folder in the image.",
+        ),
+        volumes: StorageSchema.shape.volumes.describe(
+          "Named persistent storage volumes kept across deploys (1–16 entries), relative to the app or (with own-dockerfile) an absolute folder in the image.",
+        ),
+        ...byDesign("objectStorage"),
+      })
+      .optional()
+      .describe("Persistent folders."),
+    companions: CompanionsSchema.optional().describe(
+      "Additional digest-pinned container services running beside the app (1–24 entries).",
+    ),
+    ...byDesign(
+      "createdAt",
+      "updatedAt",
+      "environment",
+      "target",
+      "servers",
+      "scaling",
+      "deploy",
+      "snapshots",
+      "externalServices",
+      "cost",
+      "codeChanges",
+      "infra",
+      "dns",
+      "cicd",
+      "security",
+      "network",
+      "supplyChain",
+      "portainer",
+      "gitea",
+      "headscale",
+      "gameServer",
+      "observability",
+      "credentials",
+      "approvals",
+      "deployment",
+      "retarget",
+      "cloudflareMove",
+      "move",
+    ),
+  })
+  .superRefine((declared, ctx) => {
+    checkDeclaredStorageOverlap(declared.storage, ctx);
+    checkDeclaredCompanions(declared, ctx);
+    if (declared.services !== undefined) {
+      for (const [i, service] of declared.services.entries()) {
+        checkServiceEntryVariables(service.kind, service.variables, ctx, [
+          "services",
+          i,
+          "variables",
+        ]);
+      }
+      checkServiceVariablesUnique(declared.services, ctx);
+    }
+  });
 export type DeclaredApp = z.output<typeof DeclaredAppSchema>;

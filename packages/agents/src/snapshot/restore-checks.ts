@@ -72,11 +72,17 @@ export function partWords(part: Pick<SnapshotPart, "name" | "kind">): string {
       ? "the app's SQLite files"
       : part.kind === "files"
         ? "the app's kept folder"
-        : part.kind === "gitea"
-          ? "self-hosted Gitea data"
-          : part.kind === "gitea-db"
-            ? "self-hosted Gitea PostgreSQL"
-            : serviceSpec(part.kind).title;
+        : part.kind === "volume"
+          ? "persistent volume"
+          : part.kind === "gitea"
+            ? "self-hosted Gitea data"
+            : part.kind === "gitea-db"
+              ? "self-hosted Gitea PostgreSQL"
+              : part.kind === "game-backups"
+                ? "the game-server agent's world backups"
+                : part.kind === "game-data"
+                  ? "the game's data folder"
+                  : serviceSpec(part.kind).title;
   return `${part.name} (${kind})`;
 }
 

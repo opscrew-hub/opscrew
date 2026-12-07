@@ -50,6 +50,7 @@ Nothing is posted until you approve the exact report.
 After a successful post, OpsCrew remembers the GitHub **username** (never a token) in your user
 settings (`~/.opscrew/settings.json`, or `$OPSCREW_HOME/settings.json`). Every app on that
 computer uses the same setting.
+
 - **The next report:** it offers that account, shown with the draft, and you can still change it.
 - **When that account is signed out or removed:** OpsCrew keeps the draft and asks you to choose.
   It never switches accounts by itself.

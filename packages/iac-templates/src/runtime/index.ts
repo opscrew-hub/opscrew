@@ -9,6 +9,7 @@ import {
   type DeployPlan,
   gameServerAgentOf,
   isServerlessTarget,
+  publicPortsOf,
   requireWebProcess,
   webProcessOf,
 } from "@opscrew/plan-schema";
@@ -58,7 +59,9 @@ import {
   WORKER_DB_ENV,
 } from "../workflow/shared";
 import { agentFiles, agentServices, checkServerAgent } from "./agent";
+import { renderCompanions } from "./companions";
 import {
+  appCapAdd,
   appVolumes,
   crontab,
   extraServer,
@@ -230,6 +233,7 @@ export function renderCompose(
   > = {},
 ): RenderedFile {
   checkServerAgent(plan, o.serverAgent);
+  checkGameServerAgent(plan);
   if (plan.target.provider === "portainer") throw notForPortainer();
   if (isServerlessTarget(plan.target)) throw notOnServer(plan.target.provider, "Compose file");
   const local = plan.target.provider === "localhost";
@@ -268,10 +272,18 @@ export function renderCompose(
     env_file: ["app.env", ...files],
     ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
   });
+  const publicPorts = publicPortsOf(plan);
   const app: Record<string, unknown> = {
     image,
     ...pull,
     restart: "unless-stopped",
+    ...(publicPorts.length > 0
+      ? {
+          ports: publicPorts.map(
+            (entry) => `${entry.port}:${entry.containerPort ?? entry.port}/${entry.protocol}`,
+          ),
+        }
+      : {}),
     ...(gameServerAgentOf(plan)?.allowedActions.includes("console-command") === true
       ? { stdin_open: true }
       : {}),
@@ -282,6 +294,7 @@ export function renderCompose(
     stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
     ...memoryLimit(plan.app.memoryMb),
     ...hardened({ noCapabilities: true, internal: true }),
+    ...appCapAdd(plan),
     ...(Object.keys(backing.dependsOn).length > 0 ? { depends_on: backing.dependsOn } : {}),
   };
   const lbBind = loadBalancerPrivateBind(plan, APP_SERVER, o.loadBalancerStage);
@@ -320,6 +333,10 @@ export function renderCompose(
   const releaseFiles = hasReleaseDbEnv(plan) ? [RELEASE_DB_ENV.file] : [];
   if (release !== undefined) services.release = oneOff("release", release, releaseFiles);
   if (o.seed !== undefined) services.seed = oneOff("seed", o.seed);
+  const companions = renderCompanions(plan, {
+    kind: "server",
+    backingDependsOn: backing.dependsOn,
+  });
   Object.assign(
     services,
     renderProcesses(plan, {
@@ -330,6 +347,7 @@ export function renderCompose(
       dependsOn: backing.dependsOn,
       crontab: local ? { configs: [STACK_CRONTAB] } : { volumes: [SERVER_CRONTAB.mount] },
     }),
+    companions.services,
     backing.services,
   );
 
@@ -340,10 +358,11 @@ export function renderCompose(
       : {}),
   };
   const volumes: Record<string, object> = Object.fromEntries(
-    [...(web !== undefined ? ["kamal-proxy-config"] : []), ...backing.volumes].map((volume) => [
-      volume,
-      {},
-    ]),
+    [
+      ...(web !== undefined ? ["kamal-proxy-config"] : []),
+      ...backing.volumes,
+      ...companions.volumes,
+    ].map((volume) => [volume, {}]),
   );
   const networks: Record<string, object> = {
     internal: {},
@@ -362,7 +381,6 @@ export function renderCompose(
     Object.assign(volumes, agent.volumes);
   }
   if (gameServerAgentOf(plan) !== undefined) {
-    checkGameServerAgent(plan);
     const gameAgent = gameAgentServices(plan, o.opscrewVersion);
     Object.assign(services, gameAgent.services);
     Object.assign(networks, gameAgent.networks);
@@ -436,6 +454,7 @@ export function renderServerCompose(
       stop_grace_period: `${plan.deploy.drainSeconds + 5}s`,
       ...memoryLimit(plan.app.memoryMb),
       ...hardened({ noCapabilities: true, internal: true }),
+      ...appCapAdd(plan),
       ...(Object.keys(rendered.dependsOn).length > 0
         ? { depends_on: { ...rendered.dependsOn } }
         : {}),

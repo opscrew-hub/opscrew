@@ -28,17 +28,22 @@ import {
   appCopyServers,
   type DeployPlan,
   isMeshOnlyNetwork,
+  networkInterface,
   servicesOn,
 } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import {
+  hasPublicAddress,
   meshNetworkFilterHostPlan,
+  missingLoadedPresharedPeers,
   networkHostPlan,
+  peerPresharedKeys,
   publicEndpoints,
   tailscaleMeshHostPlan,
 } from "../network";
 import type { ProvisionServices } from "../provision/types";
-import { committedText } from "../shared";
+import { committedText, readValidJson } from "../shared";
+import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { networkSshPort } from "../shared/server-address";
 import { appServers, hasExtraServers } from "../shared/servers";
 import { serverShell } from "../status/servers";
@@ -97,16 +102,29 @@ function networkDifferences(
   plan: DeployPlan,
   name: string,
   facts: HostFacts,
-  input: { endpoints: Readonly<Record<string, string>>; sshPort: number; own: boolean },
+  input: {
+    endpoints: Readonly<Record<string, string>>;
+    presharedKeys: Readonly<Record<string, string>>;
+    sshPort: number;
+    own: boolean;
+  },
 ): HostDifference[] {
   const network = plan.network;
   if (network === undefined || !network.members.some((m) => m.name === name)) return [];
   const alone = !input.own || otherActiveApps(facts.apps, plan.app.name).length === 0;
+  const peerPsks = peerPresharedKeys(plan, name, input.presharedKeys);
+  const missingPsks = missingLoadedPresharedPeers(plan, name, facts, peerPsks);
+  const effectivePskPeers = new Set([...Object.keys(peerPsks), ...missingPsks]);
   const hostPlan = networkHostPlan(
     plan,
     name,
     facts,
-    { endpoints: input.endpoints, sshPort: input.sshPort, alone },
+    {
+      endpoints: input.endpoints,
+      sshPort: input.sshPort,
+      alone,
+      ...(effectivePskPeers.size > 0 ? { presharedPeers: effectivePskPeers } : {}),
+    },
     "opscrew provision",
   );
   return [
@@ -118,6 +136,16 @@ function networkDifferences(
         detail: networkDetail(facts, step),
         restoredByProvision: true,
       })),
+    ...(missingPsks.length > 0
+      ? [
+          {
+            area: "network" as const,
+            title: AREA_TITLES.network,
+            detail: `Server ${name} has WireGuard preshared keys loaded for ${missingPsks.join(", ")}, which are missing from this computer's generated values. Restore your recovery copy (\`opscrew secrets restore\`) before running \`opscrew provision\`, or run \`opscrew rotate network\` to generate fresh preshared keys for every server together.`,
+            restoredByProvision: false,
+          },
+        ]
+      : []),
     ...hostPlan.findings.map((finding) => ({
       area: "server" as const,
       title: "What OpsCrew found",
@@ -263,6 +291,34 @@ async function extraServerFiles(
  * title names its server. A server OpsCrew cannot reach adds a note to `notes` and the rest of
  * the report stands. None without a network.
  */
+/**
+ * True when `facts` reports live WireGuard peers for `name` that have no preshared key loaded and
+ * have no preshared key recorded locally (a pre-PSK legacy deployment).
+ */
+function hasLegacyPeersWithoutPsk(
+  plan: DeployPlan,
+  name: string,
+  facts: HostFacts,
+  presharedKeys: Readonly<Record<string, string>>,
+): boolean {
+  const network = plan.network;
+  const member = network?.members.find((m) => m.name === name);
+  if (network === undefined || member === undefined || facts.network === null) return false;
+  const held = facts.network.interfaces.find((item) => item.name === networkInterface(member));
+  if (held === undefined || held.presharedPeers === undefined) return false;
+  const livePeers = new Set(held.peers);
+  const loadedPsk = new Set(held.presharedPeers);
+  const recorded = peerPresharedKeys(plan, name, presharedKeys);
+  const plannedPeers = [
+    ...network.members.filter((m) => m.name !== name),
+    ...(hasPublicAddress(plan, name) ? network.devices : []),
+  ];
+  return plannedPeers.some(
+    (peer) =>
+      livePeers.has(peer.publicKey) && !loadedPsk.has(peer.publicKey) && !(peer.name in recorded),
+  );
+}
+
 export async function serversDrift(
   deps: PhaseDeps,
   plan: DeployPlan,
@@ -273,6 +329,7 @@ export async function serversDrift(
   const inspect = options.inspect ?? inspectHost;
   const hasWireGuard = plan.network.members.length > 0;
   let endpoints: Record<string, string> = {};
+  let presharedKeys: Record<string, string> = {};
   if (hasWireGuard) {
     try {
       endpoints = await publicEndpoints(deps, plan);
@@ -281,8 +338,12 @@ export async function serversDrift(
       notes.push(`OpsCrew could not compare the app's servers. ${errorText(error)}`);
       return [];
     }
+    presharedKeys =
+      (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))
+        ?.networkPresharedKeys ?? {};
   }
   const differences: HostDifference[] = [];
+  let legacyWithoutPsk = false;
   for (const name of appServers(plan)) {
     try {
       const shell = await serverShell(deps, plan, name, options.services ?? {});
@@ -297,10 +358,14 @@ export async function serversDrift(
             : `OpsCrew could not read the private network's state on server ${name} (its login does not become root without a password), so its tailscale0 filter was not compared.`,
         );
       }
+      if (hasWireGuard && hasLegacyPeersWithoutPsk(plan, name, facts, presharedKeys)) {
+        legacyWithoutPsk = true;
+      }
       const found = [
         ...(hasWireGuard && facts.network !== null
           ? networkDifferences(plan, name, facts, {
               endpoints,
+              presharedKeys,
               sshPort,
               own,
             })
@@ -313,6 +378,11 @@ export async function serversDrift(
       if (!isUserFacingError(error)) throw error;
       notes.push(`OpsCrew could not compare server ${name}. ${errorText(error)}`);
     }
+  }
+  if (legacyWithoutPsk) {
+    notes.push(
+      "Some WireGuard peers on the private network have no preshared key yet (post-quantum hardening). Run `opscrew rotate network` to generate and install per-peer preshared keys.",
+    );
   }
   return differences;
 }

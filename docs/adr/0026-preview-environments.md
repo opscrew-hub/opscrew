@@ -92,3 +92,25 @@ workflow would be no bound at all.
     add-on) then keeps previews' names out of public certificates, provided Total TLS is off. The
     domain's cookies are shared with previews, and the user is told so.
   - Without either opt-in, nothing changes: previews get a server and a zone of their own.
+- **2026-12-06, OpsCrew Managed DNS (`dnssrv`) wildcard previews (#203; accepted 2026-12-06, founder & engineering lead).** D6 gains a DNS-only
+  opt-in for zones in OpsCrew Managed DNS (`dns.provider: "dnssrv"`):
+  - **One DNS-only wildcard record:** OpsCrew writes one wildcard A/AAAA record
+    `*.<previews.domain>` (`dns.proxied: false`, `security.httpAllowedFrom: "any"`,
+    `dns.www: false`) through the hash-approved `dnssrv` records plan. GitHub Actions holds no DNS
+    management token.
+  - **One wildcard Let's Encrypt certificate via ACME DNS-01:** Instead of a Cloudflare Origin CA
+    certificate, the preview server obtains and renews one Let's Encrypt wildcard certificate for
+    `*.<previews.domain>` using the host-scoped `OPSCREW_DNSSRV_ACME_TOKEN` (bound strictly to
+    `_acme-challenge.<previews.domain>`) and OpsCrew's root-owned ACME DNS-01 helper
+    (`/usr/local/lib/opscrew/opscrew-acme-dns01` + systemd renewal timer). The token is delivered
+    only on stdin at apply time and stored strictly in root-owned `0600`
+    `/etc/opscrew/dnssrv-acme.env` on the preview server — never in CI/GitHub Actions, never in
+    plans, logs, or the repository, and never readable by the `deploy` user, `opscrew-preview`, or
+    any preview container. The root renewal hook publishes only the resulting certificate and key
+    into `/srv/edge/tls/<app>/origin.pem` (`0644`) and `origin.key` (`0600`, `deploy:deploy`), so
+    individual `pr-<n>-<random>.<previews.domain>` names stay out of public Certificate
+    Transparency logs and Let's Encrypt's per-domain weekly rate limit does not apply.
+  - **Tradeoffs disclosed at setup and approval:** Unlike Cloudflare-proxied previews, DNS-only
+    `dnssrv` previews publish the preview server's IP address in DNS and accept direct HTTP/HTTPS
+    traffic (`httpAllowedFrom: "any"`). Without `dns.provider: "dnssrv"`, Cloudflare previews stay
+    unchanged.

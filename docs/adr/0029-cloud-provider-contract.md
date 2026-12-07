@@ -141,6 +141,84 @@ kinds, not on which cloud.
     and name the time between the server's start and the rules. The rules aren't updated after the
     first boot: changing the networks of an existing server waits for a host plan, approved by hash,
     that updates them (a follow-up).
+- **D14: a provider whose servers are ordered in its portal and adopted through its connector**
+  (feature 063, netcup; engineering lead decision on issue #217, 2026-12-06).
+  - **Why:** some cloud server providers (such as netcup) have no server-creation or contract-cancellation
+    API and no official OpenTofu/Terraform provider: users order servers in the Customer Control Panel
+    (CCP) and manage firewalls, SSH keys, snapshots, power, and OS images through the Server Control
+    Panel (SCP) REST API.
+  - **`terraform.connectorServerAdoption`:** optional boolean (default `false`). When `true`:
+    - the vendored server module records the adopted server in `terraform_data.server` (so
+      `serverResourceType` MUST be `"terraform_data.server"`) and `connectorRemoval` MUST be `true`
+      (because OpenTofu/Terraform cannot release or cancel a portal-ordered server);
+    - the connector exposes optional `adoption?: ServerAdoptionApi` (`listAdoptable`, `adopt`,
+      `release`) alongside `servers` and `firewalls`.
+  - **`terraform.builtinOnly`:** optional boolean (default `false`). When `true`, the vendored
+    server module uses only OpenTofu/Terraform built-in `terraform_data` resources (no third-party
+    provider binary), so `iac-templates` omits `required_providers` entries and `provider "<name>" {}`
+    blocks for that provider.
+  - **Safety invariants (constitution I & IV):**
+    - Every mutation (`adopt`, `release`, `cancelServer`, firewall sync, snapshots, power) targets
+      strictly the approved numeric `serverId`, never a mutable nickname or display name.
+    - `adopt` defaults `reinstall: false` and never wipes or reinstalls an existing server unless
+      explicitly opted in.
+    - `release` / `cancelServer` requires `allowDestroy` + typed confirmation, detaches OpsCrew's
+      firewall and ownership marker, powers off gracefully, and reminds the user to cancel billing
+      in the provider's Customer Control Panel (and that provider snapshots end with contract
+      cancellation).
+    - SecOps plan checks (`evaluatePlanPolicies`) still inspect `terraform_data.server` (SSH key
+      presence) and `terraform_data.firewall` (attached firewall and inbound rules) via
+      `<type>.<name>` matching, scoped to `input.provider` when present.
+    - No code outside `@opscrew/providers` branches on the provider's id; all behavior gates on
+      `definition.terraform.connectorServerAdoption` and `definition.terraform.builtinOnly`.
+- **D15: a provider whose servers are set up as servers the user owns** (feature 074, Proxmox VE;
+  the core's lead's decision, 2026-12-07, over a cloud target with a first boot over SSH).
+  - **Why** (074's research, Decisions 2 and 5):
+    - **No user data:** the provider's API can't hand a new server OpsCrew's shared first boot,
+      as user data (D5) or a startup script (D12), without SSH and sudo on the hypervisor, which
+      OpsCrew never asks for. A cloud target has no other way to set its server up: the server is
+      ready when its first boot ends.
+    - **The way in:** the server is on the user's own network, which the internet reaches
+      directly, through a home router, or not at all. Only an own target has those ways in
+      (`access`, `home`, ADR 0033); a cloud target is always public.
+    - **Neither shape fits:** an own target never creates its server, and a cloud target never
+      takes a host plan (ADR 0011). So the server is created like a cloud server, by a plan
+      approved by its hash, and then set up as a server the user owns.
+  - **The declaration's `serverSetup`:** `first-boot` (absent means it, as for every provider
+    before D15) or `host-plan`. It is in `declaration.json`, not the definition, because
+    plan-schema, below the registry, must refuse the wrong target for such a provider (ADR 0041
+    D1). The generator checks it and copies it; an absent one stays absent in the generated list.
+  - **The plan's `own.created`:** an own target may name the server OpsCrew creates for it,
+    `created: { provider, serverType, image? }`.
+    - `provider` must declare `host-plan`. Such a provider is refused as a cloud target, as an
+      extra server's target and as either side of a move, with a message pointing to
+      `target.created`. plan-schema exports `CLOUD_TARGET_PROVIDER_IDS`, the others, and
+      `hostPlanProviderIds`, the one place the two kinds are told apart.
+    - `created` excludes `shares` and requires `arch: "amd64"`.
+    - No `created` during a move, on either side (`target.created` while `retarget` is set, or
+      `retarget.from.target.created`): moving to or from such a server isn't supported yet.
+    - `target.shares.provider` can't be a `host-plan` provider: a second app on a server
+      OpsCrew created there isn't supported yet.
+    - `requirements.yaml` names the provider itself (`provider: <id>`), with no `region`;
+      design turns it into an own target with `created`.
+    - It holds no address and no fact about the user's network: those stay on the user's
+      computer, in `.opscrew/server.json`.
+  - **An exception to D5:** such a server has no first boot of OpsCrew's. Its module ships no
+    `cloud-init.yaml.tftpl`, iac-templates writes no shared first-boot file beside it, and the
+    own-server host plans do that work over SSH once the server has booted.
+  - **The registry:** a `host-plan` definition needs `connectorRemoval: false` (the plan deletes
+    the server), no `firstBoot` and no `builtinOnly: true` (its module creates the server with a
+    real Terraform provider). Its locations need no coordinates: where its servers are is
+    unknown, as an own server's is, so the delay estimate (`estimateHop`) has none. It exports
+    `CLOUD_TARGET_PROVIDERS` (every definition but the `host-plan` ones) and
+    `setsUpByHostPlan(id)`.
+  - **Consumers gate on `target.created`** and on `setsUpByHostPlan`, never on an id:
+    - the own root renders the creator's server module;
+    - provision plans and applies it (approval 1 by hash), waits for SSH and pins the host key,
+      then runs the existing own-server host plan (approval 2 by hash);
+    - destroy deletes the server through the root's plan, with `allowDestroy` and the typed
+      name, and skips the host undo, as the server is gone;
+    - snapshots and the firewall (D8) go through the creator's connector.
 
 ## Consequences
 

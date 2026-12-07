@@ -2,6 +2,7 @@ import { escapeRegExp } from "@opscrew/core";
 import {
   cleanRepoPath,
   type ImageBuilder,
+  isClientExposedEnvName,
   type ProjectFacts,
   type RuntimeLanguage,
 } from "@opscrew/plan-schema";
@@ -32,22 +33,6 @@ export type DockerStack =
   | "python-fastapi"
   | "python-django"
   | "python-generic";
-
-/** Prefixes of environment variables that frameworks bake into the frontend at build time. */
-export const CLIENT_ENV_PREFIXES = [
-  "VITE_",
-  "NEXT_PUBLIC_",
-  "REACT_APP_",
-  "PUBLIC_",
-  "NUXT_PUBLIC_",
-  "EXPO_PUBLIC_",
-  "GATSBY_",
-] as const;
-
-/** True when a variable is read at build time and shipped to browsers (never put secrets there). */
-export function isClientExposedEnvName(name: string): boolean {
-  return CLIENT_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
-}
 
 /**
  * True when a variable of the plan's `app.env` goes to the image's build, not to the running app:
@@ -110,12 +95,14 @@ export const GENERATED_USERS = {
   python: { name: "app", uid: 10001, owner: "10001:10001" },
 } as const;
 
-/** The folders of the image a volume keeps, absolute: SQLite's and the kept folder's. */
+/** The folders of the image a volume keeps, absolute: SQLite's, the kept folder's, and extra volumes. */
 export interface KeptFolders {
   /** SQLite's folder (`storage.sqlite`). */
   sqlite?: string | undefined;
   /** The kept folder (`storage.files`). */
   files?: string | undefined;
+  /** Additional named persistent volumes (`storage.volumes`, feature 069). */
+  volumes?: ReadonlyArray<{ name: string; folder: string }> | undefined;
 }
 
 /**
@@ -134,6 +121,13 @@ function runAs(user: string, kept: KeptFolders, planFile: string): string[] {
   const folders = [
     ...made(kept.sqlite, "SQLite's folder", "storage.sqlite"),
     ...made(kept.files, "The kept folder", "storage.files"),
+    ...(kept.volumes ?? []).flatMap((volume) =>
+      made(
+        volume.folder,
+        `The persistent volume ${volume.name}`,
+        `storage.volumes (${volume.name})`,
+      ),
+    ),
   ];
   return folders.length === 0 ? [`USER ${user}`] : [`USER ${user}`, ...folders, "WORKDIR /app"];
 }

@@ -15,6 +15,34 @@ export {
   type ProviderCatalogue,
   ProviderCatalogueSchema,
 } from "./catalogue";
+export {
+  AbsContainerPathSchema,
+  allCompanionsOf,
+  COMPANION_CAP_ALLOWLIST,
+  type CompanionCapability,
+  CompanionCapabilitySchema,
+  CompanionEnvSchema,
+  type CompanionHealthCheck,
+  CompanionHealthCheckSchema,
+  type CompanionImage,
+  CompanionImageSchema,
+  type CompanionService,
+  CompanionServiceSchema,
+  CompanionsSchema,
+  CompanionUserSchema,
+  type CompanionVolumeMount,
+  CompanionVolumeMountSchema,
+  checkCompanions,
+  checkDeclaredCompanions,
+  companionImageRef,
+  companionMemoryMb,
+  companionsOf,
+  ExecArgvSchema,
+  forbiddenCompanionEnvNameReason,
+  hasCompanions,
+  MAX_COMPANIONS,
+  normalizeContainerPath,
+} from "./companions";
 export * from "./components";
 export * from "./controller-policies";
 export * from "./credentials";
@@ -51,6 +79,20 @@ export {
   type GiteaWebhookSettings,
   giteaOf,
 } from "./gitea";
+export {
+  checkHeadscaleUpgrade,
+  HEADSCALE_DEFAULT_ADMIN_USER,
+  HEADSCALE_DEFAULT_BASE_DOMAIN,
+  HEADSCALE_MEMORY_DEFAULT_MB,
+  HeadscaleAdminUserSchema,
+  HeadscaleSchema,
+  type HeadscaleSemver,
+  type HeadscaleSettings,
+  type HeadscaleUpgradeCheck,
+  HeadscaleVersionSchema,
+  headscaleOf,
+  parseHeadscaleVersion,
+} from "./headscale";
 export {
   type HealthCheck,
   HealthCheckSchema,
@@ -114,5 +156,36 @@ export {
   workerServers,
 } from "./placement";
 export * from "./plan";
+export {
+  allPublicPortsOf,
+  formatPublicPort,
+  hasMailPublicPorts,
+  MAIL_PUBLIC_PORTS,
+  MAX_PUBLIC_PORTS,
+  type PublicPort,
+  type PublicPortProtocol,
+  PublicPortProtocolSchema,
+  PublicPortSchema,
+  PublicPortsSchema,
+  publicPortsOf,
+} from "./public-ports";
 export * from "./requirements";
 export * from "./scan-config";
+export {
+  publicServiceVariableNames,
+  type ServiceVariables,
+  ServiceVariablesSchema,
+  serviceVariableNames,
+} from "./service-variables";
+export {
+  hasLocalStorage,
+  MAX_STORAGE_VOLUMES,
+  RESERVED_STORAGE_VOLUME_NAMES,
+  type StorageVolume,
+  StorageVolumeNameSchema,
+  StorageVolumeSchema,
+  StorageVolumesSchema,
+  storageDirsOverlap,
+  storageVolumeKey,
+  storageVolumesOf,
+} from "./storage-volumes";

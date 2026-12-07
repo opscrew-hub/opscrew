@@ -15,7 +15,7 @@ import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
 import { CliExit, REFUSED_EXIT_CODE } from "../exit";
 import { chooseApp } from "../ui/app";
 import { collect, runPhaseCommand } from "../ui/deploy";
-import { createEnvPrompt } from "../ui/env-prompt";
+import { createEnvBatchPrompt, createEnvPrompt } from "../ui/env-prompt";
 import { printNextSteps } from "../ui/output";
 import type { UiPrompts } from "../ui/prompts";
 import { createStorageKeyPrompt } from "../ui/storage-key-prompt";
@@ -194,6 +194,7 @@ async function runMove(
     ...(ctx.isInteractive
       ? {
           askEnv: createEnvPrompt(prompts, appFlag),
+          askEnvBatch: createEnvBatchPrompt(prompts, appFlag, ctx.stdout),
           askStorageKey: createStorageKeyPrompt(prompts, ctx.stdout),
           askUpdaterToken: createUpdaterTokenPrompt(ctx, prompts),
         }

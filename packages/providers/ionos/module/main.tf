@@ -60,6 +60,11 @@ locals {
       for port in var.wireguard_port[*] :
       { name = "WireGuard", protocol = "UDP", port = port, cidr = "0.0.0.0/0" }
     ],
+    # Plan-declared public app ports (IPv4 only on IONOS, matching the server's NIC).
+    [
+      for p in var.public_ports :
+      { name = "Public ${p.port}/${upper(p.protocol)}", protocol = upper(p.protocol), port = p.port, cidr = "0.0.0.0/0" }
+    ],
   )
 }
 

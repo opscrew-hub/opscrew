@@ -17,7 +17,7 @@ locals {
       { protocol = "TCP", port = 80 },
       { protocol = "TCP", port = 443 },
       { protocol = "UDP", port = 443 },
-    ] : [
+      ] : [
       for cidr in var.http_allowed_cidrs : {
         protocol = rule.protocol
         port     = rule.port
@@ -31,6 +31,16 @@ locals {
       for cidr in ["0.0.0.0/0", "::/0"] : {
         protocol = "UDP"
         port     = port
+        ip_range = cidr
+      }
+    ]
+  ])
+
+  public_port_rules = flatten([
+    for p in var.public_ports : [
+      for cidr in ["0.0.0.0/0", "::/0"] : {
+        protocol = upper(p.protocol)
+        port     = p.port
         ip_range = cidr
       }
     ]
@@ -103,6 +113,17 @@ resource "scaleway_instance_security_group" "this" {
   # WireGuard answers nothing without a valid key, and devices roam, so it is open to all.
   dynamic "inbound_rule" {
     for_each = local.wireguard_rules
+    content {
+      action   = "accept"
+      protocol = inbound_rule.value.protocol
+      port     = inbound_rule.value.port
+      ip_range = inbound_rule.value.ip_range
+    }
+  }
+
+  # Plan-declared public app ports (for example SMTP/IMAP, game servers, streams).
+  dynamic "inbound_rule" {
+    for_each = local.public_port_rules
     content {
       action   = "accept"
       protocol = inbound_rule.value.protocol

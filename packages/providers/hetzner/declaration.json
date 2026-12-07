@@ -18,5 +18,9 @@
     "currency": "EUR",
     "minHealthIntervalSeconds": 3,
     "sourceFiltering": false
+  },
+  "controllerToken": {
+    "isolation": "project",
+    "envVar": "OPSCREW_CONTROLLER_HCLOUD_TOKEN"
   }
 }

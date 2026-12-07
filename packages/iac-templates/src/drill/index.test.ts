@@ -307,4 +307,60 @@ describe("drillPlan and drillProject", () => {
     });
     expect(drillPlan(withRelease, { id: ID, parts: [] }).app.releaseCommand).toBeUndefined();
   });
+
+  it("accepts storage.volumes parts in drillPlan and mounts them in renderDrill (feature 069)", () => {
+    const withVolumes = DeployPlanSchema.parse({
+      ...shop,
+      storage: {
+        volumes: [{ name: "media", dir: "storage/media" }],
+      },
+    });
+    const drill = drillPlan(withVolumes, { id: ID, parts: ["db", "vol_media"] });
+    expect(drill.app.name).toBe("shop-drill");
+    const files = renderDrill(
+      withVolumes,
+      { id: ID, parts: ["db", "vol_media"] },
+      { image: DIGEST, env: ENV },
+    );
+    const document = parse(files.find((file) => file.path.endsWith("compose.yaml"))?.content ?? "");
+    expect(document.services.app.volumes).toEqual(["vol_media:/app/storage/media"]);
+    expect(document.volumes).toEqual({ vol_media: {} });
+  });
+
+  it("accepts the game-server agent's world backups as a part when the agent keeps them", () => {
+    const game = (backups: boolean) =>
+      DeployPlanSchema.parse({
+        ...shop,
+        deploy: { ...shop.deploy, strategy: "recreate" },
+        gameServer: {
+          agent: {
+            enabled: true,
+            worldDir: "world",
+            allowedActions: backups ? ["world-backup"] : ["status"],
+            ...(backups ? { backupLimits: { dir: "worlds" } } : {}),
+          },
+        },
+      });
+    const snapshot = { id: ID, parts: ["db", "game-backups"] };
+    expect(drillPlan(game(true), snapshot).services.map((s) => s.name)).toEqual(["db"]);
+    const files = renderDrill(game(true), snapshot, { image: DIGEST, env: ENV });
+    const document = parse(files.find((file) => file.path.endsWith("compose.yaml"))?.content ?? "");
+    expect(Object.keys(document.services)).toEqual(["app", "db"]);
+    expect(() => drillPlan(game(false), snapshot)).toThrow(/holds game-backups/);
+  });
+
+  it("accepts the game's shared data folder as a part whenever the agent runs (#259)", () => {
+    const game = (enabled: boolean) =>
+      DeployPlanSchema.parse({
+        ...shop,
+        deploy: { ...shop.deploy, strategy: "recreate" },
+        gameServer: { agent: { enabled, appDataPath: "/data", allowedActions: ["status"] } },
+      });
+    const snapshot = { id: ID, parts: ["db", "game-data"] };
+    expect(drillPlan(game(true), snapshot).services.map((s) => s.name)).toEqual(["db"]);
+    const files = renderDrill(game(true), snapshot, { image: DIGEST, env: ENV });
+    const document = parse(files.find((file) => file.path.endsWith("compose.yaml"))?.content ?? "");
+    expect(document.services.app.volumes).toEqual(["./game-data/data:/data"]);
+    expect(() => drillPlan(game(false), snapshot)).toThrow(/holds game-data/);
+  });
 });

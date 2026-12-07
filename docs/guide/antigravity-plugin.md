@@ -60,9 +60,11 @@ If you want only OpsCrew's MCP tools in Antigravity's global `~/.gemini/config/m
 npx opscrew mcp install --client antigravity
 ```
 
-> **Use either the plugin or the global MCP entry, not both.** Running `npx opscrew mcp install`
-> without `--client` also detects Antigravity and writes `~/.gemini/config/mcp_config.json`; if
-> the Antigravity plugin is already installed, Antigravity will see two `opscrew` MCP servers.
+> **Use either the plugin or the global MCP entry, not both.** When you run `npx opscrew mcp install`
+> with no `--client` flag and OpsCrew's Antigravity plugin is already installed in
+> `~/.gemini/config/plugins/opscrew/`, OpsCrew automatically skips writing
+> `~/.gemini/config/mcp_config.json` so Antigravity does not load two `opscrew` MCP servers. Passing
+> `--client antigravity` explicitly while the plugin is installed prints a warning naming both files.
 > Remove the global entry with `npx opscrew mcp uninstall --client antigravity` when using the
 > plugin.
 

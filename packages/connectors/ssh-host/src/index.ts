@@ -56,8 +56,70 @@
  * `specs/020-self-hosted-monitoring/contracts/monitoring.md`.
  */
 
-export { keyFingerprint } from "./addons";
+export { alloyLegacyBlocked, keyFingerprint } from "./addons";
+export {
+  needsEnvOf,
+  type SharedAlloyMeta,
+  SharedAlloyMetaSchema,
+} from "./alloy-shared";
 export { applyHostPlan, HostApplyError } from "./apply";
+export {
+  AUTOSCALE_COPY_PROXY_PORT,
+  AUTOSCALE_CREDENTIAL_DISCLOSURE,
+  AUTOSCALE_DEFAULT_TIMER_INTERVAL_SEC,
+  AUTOSCALE_INSPECT_SNIPPET,
+  AUTOSCALE_LEASE_TTL_MS,
+  AUTOSCALE_SCRIPT,
+  AUTOSCALE_SCRIPT_VERSION,
+  AUTOSCALE_SERVICE_TEXT,
+  AUTOSCALE_SERVICE_UNIT,
+  AUTOSCALE_TIMER_TEXT,
+  AUTOSCALE_TIMER_UNIT,
+  AUTOSCALE_USER,
+  AUTOSCALE_V1_NO_SAVINGS_NOTICE,
+  AutoscaleInstallParamsSchema,
+  AutoscaleRemoveParamsSchema,
+  autoscaleControllersDir,
+  autoscaleFileHashes,
+  autoscaleRecipePath,
+  autoscaleRecipeText,
+  autoscaleService,
+  autoscaleServiceDropInDir,
+  autoscaleServiceDropInPath,
+  autoscaleServiceDropInText,
+  autoscaleStep,
+  autoscaleStepScripts,
+  autoscaleTeardownStep,
+  autoscaleTimer,
+  autoscaleTimerDropInDir,
+  autoscaleTimerDropInPath,
+  autoscaleTimerDropInText,
+  autoscaleUndoStep,
+  inspectAutoscale,
+  type PlanAutoscaleOptions,
+  parseAutoscaleFacts,
+  planAutoscale,
+  renderAutoscaleScript,
+} from "./autoscale";
+export {
+  AUTOSCALE_POOL_ACTION_SCRIPT,
+  AUTOSCALE_POOL_SCRIPT_VERSION,
+  AUTOSCALE_POOL_SECRETS_ROOT,
+  AUTOSCALE_V2_CREDENTIAL_DISCLOSURE,
+  AutoscalePoolInstallParamsSchema,
+  AutoscalePoolRemoveParamsSchema,
+  AutoscalePoolRotateTokenParamsSchema,
+  autoscalePoolActionScriptSha256,
+  autoscalePoolPassphraseFile,
+  autoscalePoolRootDir,
+  autoscalePoolSecretsDir,
+  autoscalePoolStepScripts,
+  autoscalePoolTokenFile,
+  autoscalePoolWgKeysFile,
+  type PlanAutoscalePoolOptions,
+  planAutoscalePool,
+  renderAutoscalePoolActionScript,
+} from "./autoscale-pool";
 export {
   CANARY_ACTIONS,
   type CanaryAction,
@@ -79,7 +141,13 @@ export {
 export {
   ADDON_PROJECTS,
   type AddonKind,
+  ALLOY_APPS_DIR,
+  ALLOY_COMPOSE_TEMPLATE_FILE,
+  ALLOY_CONF_DIR,
   ALLOY_DESTINATIONS_FILE,
+  ALLOY_NEEDS_FILE,
+  ALLOY_SERVER_CONFIG,
+  ALLOY_SHARED_VERSION_FILE,
   addonDir,
   appDirs,
   checkKeyComment,
@@ -111,6 +179,7 @@ export {
   sshdDropIn,
   tunnelDir,
   tunnelProject,
+  UFW_PUBLIC_PORT_COMMENT,
   UFW_SSH_COMMENT,
   UFW_WEB_COMMENT,
 } from "./constants";
@@ -202,7 +271,33 @@ export {
   renderDnsUpdaterScript,
 } from "./dns-updater";
 export {
+  DNSSRV_ACME_ENV_DIR,
+  DNSSRV_ACME_ENV_FILE,
+  DNSSRV_ACME_HOOK_SCRIPT,
+  DNSSRV_TLS_SCRIPT,
+  DNSSRV_TLS_SCRIPT_VERSION,
+  DNSSRV_TLS_SERVICE_TEXT,
+  DNSSRV_TLS_SERVICE_UNIT,
+  DNSSRV_TLS_TIMER_TEXT,
+  DNSSRV_TLS_TIMER_UNIT,
+  DnssrvAcmeTlsInstallParamsSchema,
+  DnssrvAcmeTlsRemoveParamsSchema,
+  dnssrvAcmeTlsStepScripts,
+  dnssrvTlsDropInDir,
+  dnssrvTlsDropInPath,
+  dnssrvTlsDropInText,
+  dnssrvTlsFileHashes,
+  dnssrvTlsService,
+  dnssrvTlsTimer,
+  type PlanDnssrvAcmeTlsOptions,
+  planDnssrvAcmeTls,
+  renderDnssrvTlsScript,
+} from "./dnssrv-acme-tls";
+export {
   type AppRecord,
+  type AutoscaleFacts,
+  AutoscaleFactsSchema,
+  alloyOwners,
   type CrashLoopFacts,
   CrashLoopFactsSchema,
   type DnsUpdaterConfig,
@@ -243,6 +338,19 @@ export {
 } from "./gitea";
 export { type GrantParams, GrantParamsSchema, MONITOR_LOGIN } from "./grant";
 export { hostPlanHash } from "./hash";
+export {
+  HEADSCALE_HOST_PROJECT,
+  HEADSCALE_HOST_VOLUME,
+  HEADSCALE_PROXY_PARAM_PREFIX,
+  HEADSCALE_UPGRADE_GUARD_SH,
+  type HeadscaleDisablePlanInput,
+  type HeadscaleEdgeProxy,
+  type HeadscaleEnablePlanInput,
+  headscaleHostDir,
+  headscaleStepScripts,
+  type PlanHeadscaleOptions,
+  planHeadscale,
+} from "./headscale";
 export {
   agreedIpv4,
   detectHomeNetwork,
@@ -347,6 +455,9 @@ export {
   type ApplyOptions,
   type ApplyResult,
   type ApplySecrets,
+  type DesiredAutoscale,
+  type DesiredAutoscaleInput,
+  DesiredAutoscaleSchema,
   type DesiredCrashLoop,
   type DesiredCrashLoopInput,
   DesiredCrashLoopSchema,

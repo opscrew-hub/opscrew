@@ -54,6 +54,7 @@ function holdsLogins(kind: string): boolean {
   return (
     kind !== "sqlite" &&
     kind !== "files" &&
+    kind !== "volume" &&
     !ONLINE_SNAPSHOT_KINDS.some((online) => online === kind)
   );
 }

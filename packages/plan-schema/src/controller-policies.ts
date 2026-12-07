@@ -1,16 +1,19 @@
 /**
  * Policy input schemas for bounded autoscaling and one-time crash-loop rollback (Feature 058).
  *
- * `CrashLoopRollbackPolicySchema` is attached to `DeployPlanSchema` at `scaling.crashLoopRollback`
- * alongside its host-plan installer (ADR 0042 D12). `AutoscalePolicySchema` stays unattached until
- * the autoscaler host-plan installer lands.
+ * Both `CrashLoopRollbackPolicySchema` (`scaling.crashLoopRollback`) and `AutoscalePolicySchema`
+ * (`scaling.autoscale`) are attached to `DeployPlanSchema` alongside their host-plan installers
+ * (ADR 0042 D12).
  */
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { z } from "zod";
+import { hasCompanions } from "./companions";
 import { APP_SERVER, ServerNameSchema } from "./components";
 import { onOneServer } from "./enums";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { replicasOn, servicesOn } from "./placement";
 import type { DeployPlan } from "./plan";
+import { storageVolumesOf } from "./storage-volumes";
 
 /** Conservative default cooldown (seconds) between scaling actions. */
 export const DEFAULT_AUTOSCALE_COOLDOWN_SECONDS = 300;
@@ -25,6 +28,10 @@ export type AutoscaleMetric = (typeof AUTOSCALE_METRICS)[number];
 /** Billing mode set in the hashed autoscaling recipe (ADR 0042 decided point 3). */
 export const AUTOSCALE_BILLING_MODES = ["per-copy", "kept"] as const;
 export type AutoscaleBillingMode = (typeof AUTOSCALE_BILLING_MODES)[number];
+
+/** Pool lifecycle mode (ADR 0042 D3): `"kept"` (v1 pre-provisioned copies) or `"on-demand"` (v2 cloud pool). */
+export const AUTOSCALE_POOL_MODES = ["kept", "on-demand"] as const;
+export type AutoscalePoolMode = (typeof AUTOSCALE_POOL_MODES)[number];
 
 /**
  * Immutable OCI image reference pinned by SHA-256 digest (`<repository>@sha256:<64 hex>`).
@@ -71,6 +78,7 @@ export const AutoscalePolicySchema = z
   .strictObject({
     app: AppNameSchema,
     environment: EnvironmentNameSchema,
+    poolMode: z.enum(AUTOSCALE_POOL_MODES).default("kept"),
     billing: z.enum(AUTOSCALE_BILLING_MODES).default("per-copy"),
     statelessCopies: z
       .array(ServerNameSchema)
@@ -131,7 +139,8 @@ export type CrashLoopRollbackPolicyInput = z.input<typeof CrashLoopRollbackPolic
 /** Checks an {@link AutoscalePolicy} against a concrete {@link DeployPlan}. */
 export function checkAutoscalePolicyForPlan(
   policy: AutoscalePolicyInput,
-  plan: Pick<DeployPlan, "app" | "services" | "servers" | "storage" | "move">,
+  plan: Pick<DeployPlan, "app" | "services" | "servers" | "storage" | "move"> &
+    Partial<Pick<DeployPlan, "companions">>,
 ): { ok: true; policy: AutoscalePolicy } | { ok: false; issues: string[] } {
   const parsed = AutoscalePolicySchema.safeParse(policy);
   if (!parsed.success) {
@@ -149,25 +158,59 @@ export function checkAutoscalePolicyForPlan(
       "statelessCopies: cannot autoscale an app with a local kept folder (storage.files)",
     );
   }
+  if (storageVolumesOf(plan).length > 0) {
+    issues.push(
+      "statelessCopies: cannot autoscale an app with local persistent volumes (storage.volumes)",
+    );
+  }
+  if (hasCompanions(plan)) {
+    issues.push("statelessCopies: cannot autoscale an app with companion containers (companions)");
+  }
   const webCopies = new Set(plan.app.servers ?? []);
-  for (const server of parsed.data.statelessCopies) {
-    if (!webCopies.has(server)) {
-      issues.push(
-        `statelessCopies: "${server}" is not declared in app.servers (${[...webCopies].join(", ") || "none"})`,
-      );
-      continue;
+  const persistentServers = new Set((plan.servers ?? []).map((s) => s.name));
+  if (parsed.data.poolMode === "on-demand") {
+    if (parsed.data.billing !== "per-copy") {
+      issues.push('billing: on-demand pools must use billing: "per-copy" (hourly cloud billing)');
     }
-    const hostedServices = servicesOn(plan, server);
-    if (hostedServices.length > 0) {
-      issues.push(
-        `statelessCopies: "${server}" hosts stateful service(s) (${hostedServices.map((s) => s.name).join(", ")}) and cannot be managed as a stateless copy`,
-      );
+    for (const server of parsed.data.statelessCopies) {
+      if (persistentServers.has(server)) {
+        issues.push(
+          `statelessCopies: "${server}" is already declared in plan.servers; on-demand pool copies are managed exclusively by the pool OpenTofu root (ADR 0042 D3)`,
+        );
+      }
+      const hostedServices = servicesOn(plan, server);
+      if (hostedServices.length > 0) {
+        issues.push(
+          `statelessCopies: "${server}" hosts stateful service(s) (${hostedServices.map((s) => s.name).join(", ")}) and cannot be managed as a stateless copy`,
+        );
+      }
+      const hostedReplicas = replicasOn(plan, server);
+      if (hostedReplicas.length > 0) {
+        issues.push(
+          `statelessCopies: "${server}" hosts database replica(s) (${hostedReplicas.map((r) => r.name).join(", ")}) and cannot be managed as a stateless copy`,
+        );
+      }
     }
-    const hostedReplicas = replicasOn(plan, server);
-    if (hostedReplicas.length > 0) {
-      issues.push(
-        `statelessCopies: "${server}" hosts database replica(s) (${hostedReplicas.map((r) => r.name).join(", ")}) and cannot be managed as a stateless copy`,
-      );
+  } else {
+    for (const server of parsed.data.statelessCopies) {
+      if (!webCopies.has(server)) {
+        issues.push(
+          `statelessCopies: "${server}" is not declared in app.servers (${[...webCopies].join(", ") || "none"})`,
+        );
+        continue;
+      }
+      const hostedServices = servicesOn(plan, server);
+      if (hostedServices.length > 0) {
+        issues.push(
+          `statelessCopies: "${server}" hosts stateful service(s) (${hostedServices.map((s) => s.name).join(", ")}) and cannot be managed as a stateless copy`,
+        );
+      }
+      const hostedReplicas = replicasOn(plan, server);
+      if (hostedReplicas.length > 0) {
+        issues.push(
+          `statelessCopies: "${server}" hosts database replica(s) (${hostedReplicas.map((r) => r.name).join(", ")}) and cannot be managed as a stateless copy`,
+        );
+      }
     }
   }
   if (issues.length > 0) {
@@ -202,8 +245,14 @@ export interface ControllerInstallFacts {
   /**
    * Monthly total of the whole kept pool (every server in the environment, running or not), in the
    * policy's currency (0 for own servers already paid for), checked against `monthlyBudgetCap` (D8).
+   * For `poolMode: "on-demand"`, represents the minimum baseline monthly cost (`minCopies`).
    */
   fullPoolMonthlyCost?: { amount: number; currency: "EUR" | "USD" };
+  /**
+   * True only after the provider's read-only `probeControllerToken` confirmed the pool token is
+   * isolated to this app's pool (required when `autoscale.poolMode === "on-demand"`, ADR 0042 D5).
+   */
+  controllerTokenProbed?: boolean;
 }
 
 /**
@@ -357,8 +406,21 @@ export function controllerInstallIssues(
       }
       if (policy.triggers.some((t) => t.metric === "request_latency_ms")) {
         issues.push(
-          'Version 1 autoscaling cannot measure "request_latency_ms"; use "cpu_percent" or "memory_percent".',
+          'Autoscaling cannot measure "request_latency_ms" yet; use "cpu_percent" or "memory_percent".',
         );
+      }
+      if (policy.poolMode === "on-demand") {
+        const decl = CLOUD_PROVIDER_DECLARATIONS.find((p) => p.id === plan.target.provider);
+        if (decl?.controllerToken === undefined) {
+          issues.push(
+            `Provider "${plan.target.provider}" does not declare a scoped controllerToken capability for on-demand autoscaling pools; use poolMode: "kept" instead.`,
+          );
+        }
+        if (facts.controllerTokenProbed !== true) {
+          issues.push(
+            "On-demand cloud pool installation requires probeControllerToken to verify the controller token is isolated to this app's pool (Constitution Principle I, ADR 0042 D5).",
+          );
+        }
       }
       if (facts.fullPoolMonthlyCost === undefined) {
         issues.push(

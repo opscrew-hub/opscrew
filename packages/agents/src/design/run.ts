@@ -43,6 +43,7 @@ import {
   infraDirFor,
   isCloudProvider,
   isHostingTarget,
+  isManagedCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
   type MonitoringSettings,
@@ -787,9 +788,10 @@ async function componentsFor(
           merge: (planned) => withDeclaredComponents(planned, declared, rawFacts, deps.paths.app),
         }),
   });
-  const { sqlite, files } = designed.components.storage ?? {};
+  const { sqlite, files, volumes } = designed.components.storage ?? {};
   if (sqlite !== undefined) await checkSqliteFolder(deps.paths.root, rawFacts, sqlite.dir);
   if (files !== undefined) await checkKeptFolder(deps.paths.root, rawFacts, files.dir);
+  for (const volume of volumes ?? []) await checkKeptFolder(deps.paths.root, rawFacts, volume.dir);
   const { warnings, ...rest } = designed;
   for (const warning of warnings) warn(warning);
   return rest;
@@ -1254,8 +1256,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // Every preview runs on its one server, so the servers plan.yaml names and the add-ons go.
   const previews = previous?.environment?.previews ?? options.environment?.previews;
   const zone = previous?.dns.zone ?? options.preview?.zone;
+  const previewDnsProvider: "cloudflare" | "dnssrv" =
+    previous?.dns.provider === "dnssrv" ? "dnssrv" : (options.preview?.dnsProvider ?? "cloudflare");
   if (previews !== undefined && zone === undefined) {
-    throw new Error("A preview environment's design needs its Cloudflare zone.");
+    throw new Error("A preview environment's design needs its preview DNS zone.");
   }
   const leftOut =
     previews === undefined || read === undefined ? undefined : previewEdits(read.edits);
@@ -1461,7 +1465,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       placed: edits.placed,
     });
   let planned = components;
-  let droppedAbsolute: { dropped: ("sqlite" | "files")[]; lines: string[] } = {
+  let droppedAbsolute: { dropped: ("sqlite" | "files" | "volumes")[]; lines: string[] } = {
     dropped: [],
     lines: [],
   };
@@ -1499,7 +1503,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     // A preview environment's plan has its shape before the previous plan's settings are kept
     // (the schema's rules), and its seed after them.
     const shaped = (plan: DeployPlan) =>
-      previews === undefined ? plan : previewPlan(plan, zone as string, facts);
+      previews === undefined ? plan : previewPlan(plan, zone as string, facts, previewDnsProvider);
     const edited = keptEdits(
       shaped(
         name === "prod"
@@ -1585,6 +1589,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   );
   const networkKeys = Object.values(placement.privateKeys);
   for (const key of networkKeys) deps.redactor.addLiteral(key, "network-key");
+  const networkPsks = Object.values(placement.presharedKeys);
+  for (const psk of networkPsks) deps.redactor.addLiteral(psk, "network-psk");
   // SC-1307: with nothing changed the plan stays as it is, its date and price check included. After
   // a newer interview it is written anyway: its date then says the answers are in it, so the next
   // design keeps what the user edits in plan.yaml instead of taking the answers again.
@@ -1674,7 +1680,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   for (const line of declaredLines) reporter.info(line);
   // What the previews are, and what a preview environment left out of plan.yaml.
   const previewLines = [
-    ...(planPreviews === undefined ? [] : [previewsLine(planPreviews)]),
+    ...(planPreviews === undefined ? [] : [previewsLine(planPreviews, previewDnsProvider)]),
     ...(leftOut ?? []),
   ].map(say);
   for (const line of previewLines) reporter.info(line);
@@ -1708,9 +1714,12 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // A name or hostname another app on the shared server holds stops here, not first in provision.
   if (shares !== undefined) await requireSecondAppFits(deps, shares, plan);
   if (plan !== whole) {
-    // The new network members' private keys stay on this computer, with the generated values.
+    // The new network members' private keys and pair PSKs stay on this computer, with the generated values.
     if (networkKeys.length > 0) {
       await recordGeneratedEntries(deps, "network", placement.privateKeys);
+    }
+    if (networkPsks.length > 0) {
+      await recordGeneratedEntries(deps, "networkPresharedKeys", placement.presharedKeys);
     }
     await writePlan(deps, paths.files.plan, plan);
   }
@@ -1786,6 +1795,10 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
                   droppedAbsolute.dropped.includes("files") &&
                   (line.startsWith("The app keeps the files it writes in ") ||
                     /^Your Dockerfile also names .+ as a data folder,/.test(line))
+                ) &&
+                !(
+                  droppedAbsolute.dropped.includes("volumes") &&
+                  /^The app keeps (?:the persistent volume|persistent volumes) /.test(line)
                 ),
             ),
             preview.keptChanges ?? [],
@@ -2161,6 +2174,13 @@ function copiedComponentsLine(plan: DeployPlan, source: string): string {
     ...plan.processes.cron.filter((job) => job.enabled).map((job) => `cron job ${job.name}`),
     ...(plan.storage?.sqlite === undefined ? [] : [`SQLite in ${plan.storage.sqlite.dir}/`]),
     ...(plan.storage?.files === undefined ? [] : [`the kept folder ${plan.storage.files.dir}/`]),
+    ...(plan.storage?.volumes ?? []).map(
+      (volume) =>
+        `volume ${volume.name} (${volume.dir.startsWith("/") ? volume.dir : `${volume.dir}/`})`,
+    ),
+    ...(plan.companions ?? [])
+      .filter((companion) => companion.enabled)
+      .map((companion) => `companion ${companion.name}`),
   ];
   return `Components (copied from ${source}'s plan): ${components.length === 0 ? "none besides the app" : listText(components)}.`;
 }
@@ -2416,7 +2436,7 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
  * field design does not derive from the requirements or the facts: `deployment`, `approvals`,
  * `security`, `infra`, `environment`, `cicd.branch`, `cicd.workflowPath`, the git platform
  * ({@link gitPlatformOf}), `app.name`,
- * `app.maxBodyMb`, `dns.www` (for the same domain), what the user sets on the target
+ * `app.maxBodyMb`, `app.capAdd` (where the app still runs as a container), `dns.www` (for the same domain), what the user sets on the target
  * ({@link keptTarget}), and the status of code changes that are still the same change (id, kind
  * and path); and the user's edits of the fields design sets from analysis ({@link keptEdits}). On
  * a server OpsCrew creates, with the domain on Cloudflare in both plans, `dns.proxied` is the
@@ -2494,6 +2514,10 @@ function keepPlanSettings(
       ...fresh.app,
       name: previous.app.name,
       maxBodyMb: previous.app.maxBodyMb,
+      // The capabilities the user added back, where the app still runs as a container.
+      ...(previous.app.capAdd === undefined || serverless || isManagedCloudTarget(fresh.target)
+        ? {}
+        : { capAdd: previous.app.capAdd }),
       ...(userDockerfile ? { dockerfile: previous.app.dockerfile } : {}),
       ...(sharedPaths.length > 0 ? { sharedPaths } : {}),
       env: [

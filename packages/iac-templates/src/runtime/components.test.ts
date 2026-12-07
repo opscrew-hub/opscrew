@@ -1031,4 +1031,108 @@ describe("the kept folder (storage.files)", () => {
       "storage.files.dir in opscrew/plan.yaml (/var) contains the app's own folder (/var/www/app), so the kept-files volume would hide the app's code from its image.",
     );
   });
+
+  it("renders collision-free vol_<name> mounts and top-level volumes for storage.volumes (feature 069)", () => {
+    const plan = DeployPlanSchema.parse({
+      ...withApp(withServices([{ kind: "postgres" }]), {
+        builder: "generated-dockerfile",
+        workers: [{ name: "worker", command: "node worker.js", source: "library", count: 1 }],
+        cron: [{ name: "cleanup", schedule: "0 * * * *", command: "node cleanup.js" }],
+      }),
+      app: {
+        ...withApp(withServices([{ kind: "postgres" }]), { builder: "generated-dockerfile" }).app,
+        releaseCommand: "node migrate.js",
+      },
+      storage: {
+        files: { dir: "uploads" },
+        volumes: [
+          { name: "media", dir: "storage/media", purpose: "User media" },
+          { name: "app-cache", dir: "storage/cache" },
+        ],
+      },
+    });
+    const compose = parse(renderCompose(plan).content) as {
+      services: Record<string, Service>;
+      volumes: Record<string, unknown>;
+    };
+    const expected = [
+      "files:/app/uploads",
+      "vol_media:/app/storage/media",
+      "vol_app_cache:/app/storage/cache",
+    ];
+    expect(compose.services.app?.volumes).toEqual(expected);
+    expect(compose.services.worker?.volumes).toEqual(expected);
+    expect(compose.services.release?.volumes).toEqual(expected);
+    expect(compose.services.cron?.volumes).toEqual(expect.arrayContaining(expected));
+    expect(Object.keys(compose.volumes)).toEqual(
+      expect.arrayContaining(["files", "vol_media", "vol_app_cache"]),
+    );
+
+    const ownBase = withBuild(withServices([]), "own-dockerfile");
+    const ownAbsolute = DeployPlanSchema.parse({
+      ...ownBase,
+      app: {
+        ...ownBase.app,
+        build: {
+          ...(ownBase.app.build as NonNullable<DeployPlan["app"]["build"]>),
+          workdir: "/var/www/app",
+        },
+      },
+      storage: {
+        volumes: [
+          { name: "vmail", dir: "/var/vmail" },
+          { name: "rspamd", dir: "/var/lib/rspamd" },
+        ],
+      },
+    });
+    const ownCompose = parse(renderCompose(ownAbsolute).content) as {
+      services: Record<string, Service>;
+      volumes: Record<string, unknown>;
+    };
+    expect(ownCompose.services.app?.volumes).toEqual([
+      "vol_vmail:/var/vmail",
+      "vol_rspamd:/var/lib/rspamd",
+    ]);
+    expect(ownCompose.volumes).toEqual({
+      "kamal-proxy-config": {},
+      vol_vmail: {},
+      vol_rspamd: {},
+    });
+
+    // Defense-in-depth: an unvalidated ancestor folder in storage.volumes is refused.
+    const ancestor = { ...ownAbsolute, storage: { volumes: [{ name: "bad", dir: "/var/www" }] } };
+    expect(() => renderCompose(ancestor)).toThrow(
+      "storage.volumes[0].dir (bad) in opscrew/plan.yaml (/var/www) contains the app's own folder (/var/www/app), so the volume would hide the app's code from its image.",
+    );
+  });
+
+  it("renders companions in renderCompose on the internal network with declared volumes (070 Wave 2)", () => {
+    const plan = DeployPlanSchema.parse({
+      ...withBuild(withServices([]), "generated-dockerfile"),
+      storage: { volumes: [{ name: "models", dir: "models" }] },
+      companions: [
+        {
+          name: "ml",
+          image: {
+            repository: "ghcr.io/immich-app/immich-machine-learning",
+            tag: "v1.118.0",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          memoryMb: 512,
+          volumes: [{ volume: "models", target: "/cache" }],
+        },
+      ],
+    });
+    const doc = parse(renderCompose(plan).content);
+    expect(doc.services.ml).toMatchObject({
+      image: `ghcr.io/immich-app/immich-machine-learning:v1.118.0@sha256:${"a".repeat(64)}`,
+      restart: "unless-stopped",
+      volumes: ["vol_models:/cache"],
+      mem_limit: "512m",
+      memswap_limit: "512m",
+      cap_drop: ["ALL"],
+      networks: ["internal"],
+    });
+    expect(doc.volumes).toMatchObject({ vol_models: {} });
+  });
 });

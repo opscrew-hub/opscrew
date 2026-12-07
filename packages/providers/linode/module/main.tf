@@ -76,6 +76,19 @@ resource "linode_firewall" "this" {
     }
   }
 
+  # Plan-declared public app ports (for example SMTP/IMAP, game servers, streams).
+  dynamic "inbound" {
+    for_each = var.public_ports
+    content {
+      label    = "allow-public-${inbound.value.protocol}-${inbound.value.port}"
+      action   = "ACCEPT"
+      protocol = upper(inbound.value.protocol)
+      ports    = tostring(inbound.value.port)
+      ipv4     = ["0.0.0.0/0"]
+      ipv6     = ["::/0"]
+    }
+  }
+
   lifecycle {
     # The instance attaches this firewall at creation via firewall_id; Linode mirrors that
     # attachment into linodes, which is not set here.

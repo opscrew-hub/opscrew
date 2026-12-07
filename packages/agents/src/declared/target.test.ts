@@ -135,6 +135,67 @@ describe("declaredForTarget (066 T6604)", () => {
       "services from opscrew/declared.yaml is not used on a hosting account.",
     );
   });
+
+  it("strips storage.volumes on hosting accounts while keeping sqlite and files (069, FR-6905)", () => {
+    const withVolumes: DeclaredApp = {
+      schemaVersion: 1,
+      storage: {
+        files: { dir: "uploads" },
+        volumes: [{ name: "media", dir: "media" }],
+      },
+    };
+    const result = declaredForTarget(
+      withVolumes,
+      "hosting",
+      "a hosting account",
+      "opscrew/declared.yaml",
+    );
+    expect(result.declared?.storage).toEqual({ files: { dir: "uploads" } });
+    expect(result.notUsed).toEqual([
+      "storage.volumes from opscrew/declared.yaml is not used on a hosting account.",
+    ]);
+
+    const onlyVolumes = declaredForTarget(
+      { schemaVersion: 1, storage: { volumes: [{ name: "media", dir: "media" }] } },
+      "hosting",
+      "a hosting account",
+      "opscrew/declared.yaml",
+    );
+    expect(onlyVolumes.declared).toBeUndefined();
+    expect(onlyVolumes.notUsed).toEqual([
+      "storage.volumes from opscrew/declared.yaml is not used on a hosting account.",
+    ]);
+  });
+
+  it("strips companions on serverless, hosting, and managed-cloud targets with a clear note (070, FR-7006)", () => {
+    const withCompanions: DeclaredApp = {
+      schemaVersion: 1,
+      companions: [
+        {
+          name: "ml",
+          image: {
+            repository: "ghcr.io/immich-app/immich-machine-learning",
+            tag: "v1.118.0",
+            digest: `sha256:${"a".repeat(64)}`,
+          },
+          memoryMb: 512,
+          enabled: true,
+          readOnlyRoot: false,
+        },
+      ],
+    };
+    for (const [kind, label] of [
+      ["hosting", "a hosting account"],
+      ["serverless", "Cloudflare hosting"],
+      ["managed-cloud", "AWS"],
+    ] as const) {
+      const result = declaredForTarget(withCompanions, kind, label, "opscrew/declared.yaml");
+      expect(result.declared).toBeUndefined();
+      expect(result.notUsed).toEqual([
+        `companions from opscrew/declared.yaml is not used on ${label}.`,
+      ]);
+    }
+  });
 });
 
 describe("applyDeclared app.migrations following declared releaseCommand (066 T6604)", () => {

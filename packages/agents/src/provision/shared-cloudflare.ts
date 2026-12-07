@@ -129,6 +129,7 @@ export async function writeCloudflareRecord(
  * and the zone itself (`previews.domain`, research R6); none for another environment.
  */
 export function previewZoneNames(plan: DeployPlan): string[] {
+  if (plan.dns.provider !== "cloudflare") return [];
   const zone = plan.environment?.previews?.domain;
   return zone === undefined ? [] : [`*.${zone}`, zone];
 }

@@ -1,5 +1,11 @@
 import { formatMoney, listText } from "@opscrew/core";
-import { type DeployPlan, webProcessOf } from "@opscrew/plan-schema";
+import {
+  companionsOf,
+  type DeployPlan,
+  storageVolumeKey,
+  storageVolumesOf,
+  webProcessOf,
+} from "@opscrew/plan-schema";
 import { dataDirs, enabledServices, serviceSpec } from "../catalog";
 import { additionsPath, appDir, EDGE_PROXIES, type EdgeProxy, edgeProxy } from "../edge";
 import { CAA_ISSUERS } from "../infra/cloudflare";
@@ -84,6 +90,16 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
       const spec = serviceSpec(service.kind);
       return `| \`${service.name}\` | ${spec.title} ${service.version} (${spec.licence.id}) | ${service.memoryMb} MB | ${dataPlace(plan, service)} |`;
     }),
+    ...companionsOf(plan).map((companion) => {
+      const mounts = (companion.volumes ?? []).map(
+        (m) =>
+          `\`${project}_${storageVolumeKey(m.volume)}\` (\`${m.target}\`${m.readOnly ? ", ro" : ""})`,
+      );
+      const ports = (companion.publicPorts ?? []).map((p) => `${p.port}/${p.protocol}`);
+      const image = `${companion.image.repository}:${companion.image.tag}`;
+      const runs = `${cell(`\`${image}\``)}${ports.length > 0 ? ` (${ports.join(", ")})` : ""}`;
+      return `| \`${companion.name}\` | ${runs} | ${companion.memoryMb} MB | ${mounts.join(", ")} |`;
+    }),
   ];
   const lines = [
     "## Components",
@@ -130,6 +146,19 @@ export function componentsSection(plan: DeployPlan, environments?: readonly stri
     lines.push(
       `The app's kept folder \`${files.dir}/\` is on the Docker volume \`${project}_${FILES_VOLUME}\`, which every deploy keeps: the web process,`,
       "its workers and its cron all see the same files.",
+      "",
+    );
+  }
+  const extraVolumes = storageVolumesOf(plan);
+  if (extraVolumes.length > 0) {
+    lines.push(
+      "Additional persistent volumes kept across deploys (shared by the app, its workers and its cron):",
+      "",
+      ...extraVolumes.map((volume) => {
+        const pathLabel = volume.dir.startsWith("/") ? volume.dir : `${volume.dir}/`;
+        const purpose = volume.purpose === undefined ? "" : ` — ${volume.purpose}`;
+        return `- \`${volume.name}\` (\`${pathLabel}\`) on Docker volume \`${project}_${storageVolumeKey(volume.name)}\`${purpose}`;
+      }),
       "",
     );
   }

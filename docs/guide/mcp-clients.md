@@ -33,12 +33,12 @@ user the terminal command to run.
 
 | App | What OpsCrew changes | Approval dialogs in the chat |
 |---|---|---|
-| Claude Code | Its [plugin](claude-code-plugin.md), with OpsCrew's skills: `claude plugin marketplace add opscrew-hub/opscrew`, then `claude plugin install opscrew@opscrew` (`update` when another version is installed) | Yes |
-| Claude Desktop | `claude_desktop_config.json` in `%APPDATA%\Claude\` on Windows, `~/Library/Application Support/Claude/` on macOS, `~/.config/Claude/` on Linux (`$XDG_CONFIG_HOME/Claude/` when that is set) | Not documented |
-| Codex (the CLI, the IDE extension and the desktop app share the file) | `~/.codex/config.toml` (`$CODEX_HOME/config.toml` when that is set) | Yes |
+| Claude Code (CLI, Desktop, VS Code, JetBrains) | Its [plugin](claude-code-plugin.md), with OpsCrew's skills: `claude plugin marketplace add opscrew-hub/opscrew`, then `claude plugin install opscrew@opscrew` (`update` when another version is installed) | Yes |
+| Claude Desktop | [Desktop Extension (`.mcpb`)](#claude-desktop-extension-mcpb) (reproducible bundle with OS Keychain/DPAPI token settings), or `claude_desktop_config.json` in `%APPDATA%\Claude\` on Windows, `~/Library/Application Support/Claude/` on macOS, `~/.config/Claude/` on Linux (`$XDG_CONFIG_HOME/Claude/` when that is set) | Not documented (falls back to terminal when unsupported) |
+| Codex (the CLI, the IDE extension and the desktop app share the file) | `~/.codex/config.toml` (`$CODEX_HOME/config.toml` when that is set); add `--skills` for standalone skills in `~/.agents/skills/` for the IDE extension | Yes |
 | Cursor | `~/.cursor/mcp.json` | Yes |
 | VS Code (GitHub Copilot) | `~/.copilot/mcp-config.json` (`$COPILOT_HOME/mcp-config.json` when that is set) | Yes, during an active turn |
-| Google Antigravity (App, CLI, IDE and VS Code extension) | `~/.gemini/config/mcp_config.json` (or install [the Antigravity plugin](antigravity-plugin.md) for skills too; reload VS Code after installing) | Not documented (falls back to terminal when unsupported) |
+| Google Antigravity (App, CLI, IDE and VS Code extension) | `~/.gemini/config/mcp_config.json` (skipped automatically when [the Antigravity plugin](antigravity-plugin.md) is already installed in `~/.gemini/config/plugins/opscrew/`; reload VS Code after installing) | Not documented (falls back to terminal when unsupported) |
 
 Claude Desktop from the Microsoft Store keeps its file under
 `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\` (from users' reports; Anthropic's
@@ -63,6 +63,35 @@ you can answer ([how approvals work](claude-code-plugin.md#how-approvals-work)).
 show the dialog changes nothing: the tool stops and names the command to run in your terminal.
 Claude Desktop's documentation doesn't say whether it shows these dialogs, so where none appears,
 run the command it names in your terminal.
+
+## Claude Desktop Extension (`.mcpb`)
+
+Instead of editing `claude_desktop_config.json` by hand, you can install OpsCrew in Claude Desktop
+as a self-contained Desktop Extension (`.mcpb`, `manifest_version: "0.3"`):
+
+- **Code-signed releases:** published OpsCrew `.mcpb` releases are code-signed with an X.509
+  Code Signing certificate using the official `modelcontextprotocol/mcpb` PKCS#7 detached signature
+  trailer (`MCPB_SIG_V1`...`MCPB_SIG_END`) and published alongside their SHA-256 checksum. Verify
+  a downloaded release before installing with `mcpb verify opscrew-<version>.mcpb` or
+  `node scripts/pack-mcpb.mjs --verify opscrew-<version>.mcpb`. OpsCrew does not distribute
+  unsigned `.mcpb` releases.
+- **Reproducible local build from source (developers):** build the CLI bundle and pack the
+  deterministic `.mcpb` archive with `pnpm --filter opscrew run build && node scripts/pack-mcpb.mjs`
+  (two consecutive unsigned local builds produce identical bytes; pass `--sign-cert <pem> --sign-key <pem> [--sign-intermediate <pem>]`
+  to attach the `MCPB_SIG_V1` PKCS#7 signature trailer). Local unsigned builds are for development
+  testing only and trigger Claude Desktop's unsigned-extension warning.
+- **Zero tokens needed to start, OS credential store when you add them:** every credential field in
+  the extension's settings (`user_config`, generated from OpsCrew's provider registry for all
+  built-in cloud providers plus Cloudflare and GitHub) is optional (`required: false`) and marked
+  `sensitive: true`, so Claude Desktop stores any token you enter in macOS Keychain or Windows DPAPI
+  rather than plain text in `claude_desktop_config.json` or `HKCU\Environment`. Free read-only tools
+  (`opscrew_scan`, `opscrew_detect`, `opscrew_design_options`) work immediately with everything blank.
+- **`OPSCREW_APP_ENV_FILE`:** offered as an optional file-path picker (`sensitive: false`, because
+  it is a path rather than a secret). The `.env` file it points to is read only by the tools that
+  need it, just as in the terminal.
+- **Approvals stay fail-closed:** the bundled server sets `OPSCREW_MCP_CLIENT=claude-desktop`. If
+  your Claude Desktop version cannot display MCP elicitation forms, mutating tools refuse without
+  changing anything and print the exact `npx opscrew ...` command to run in your terminal.
 
 ## Your tokens
 
@@ -125,6 +154,7 @@ before it writes anything.
 ```
 
 **Codex**, in `config.toml`. The entry sets these besides the command:
+
 - **The start limit:** Codex waits 10 seconds for a server to start by default, less than the first
   download of OpsCrew, so the entry gives it 120.
 - **The call limit:** Codex stops a tool call after 60 seconds by default, much less than an apply
@@ -161,6 +191,7 @@ env_vars = [
   "SCW_DEFAULT_PROJECT_ID",
   "UPCLOUD_TOKEN",
   "IONOS_TOKEN",
+  "NETCUP_SCP_REFRESH_TOKEN",
   "CLOUDFLARE_API_TOKEN",
   "OPSCREW_CLOUDFLARE_DEPLOY_TOKEN",
   "OPSCREW_NEW_CLOUDFLARE_API_TOKEN",

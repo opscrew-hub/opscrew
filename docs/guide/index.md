@@ -5,6 +5,8 @@ an app yet.
 
 ## Where your app runs
 
+### Cloud server providers
+
 <!-- opscrew:generated guide-links -->
 - [Deploy to Hetzner Cloud](hetzner.md)
 - [Deploy to DigitalOcean](digitalocean.md)
@@ -16,7 +18,11 @@ an app yet.
 - [Deploy to Scaleway](scaleway.md)
 - [Deploy to UpCloud](upcloud.md)
 - [Deploy to IONOS Cloud](ionos.md)
+- [Deploy to netcup](netcup.md)
 <!-- /opscrew:generated -->
+
+### Managed clouds, your own servers, and sites
+
 - [Deploy to Amazon Web Services (AWS)](aws.md)
 - [Deploy to Microsoft Azure](azure.md)
 - [Deploy to Google Cloud (GCP)](gcp.md)
@@ -71,6 +77,7 @@ catalogue. Its schema is
 
 - [Declaring your app: `opscrew/declared.yaml`](declared-app.md)
 - [Apps without a web process](apps-without-web.md)
+- [Public ports outside the web edge](public-ports.md)
 - [How OpsCrew builds your app's image](builders.md)
 - [When a push deploys your app](when-deploys-run.md)
 - [Deploys without downtime](zero-downtime.md)
@@ -82,6 +89,7 @@ catalogue. Its schema is
 ## What runs next to your app
 
 - [What runs next to your app: components](components.md)
+- [Companion services (multi-container apps)](companions.md)
 - [Workers and cron jobs](workers-and-cron.md)
 - [Databases](databases.md)
 - [Object storage](object-storage.md)

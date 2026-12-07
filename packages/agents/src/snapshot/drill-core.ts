@@ -150,7 +150,10 @@ export async function drillImage(
 /** Restored services of the stop-only kinds, whose copied files keep production's logins. */
 export function ownLogins(parts: readonly SnapshotPart[]): string[] {
   return parts
-    .filter((part) => !part.online && part.kind !== "sqlite" && part.kind !== "files")
+    .filter(
+      (part) =>
+        !part.online && part.kind !== "sqlite" && part.kind !== "files" && part.kind !== "volume",
+    )
     .map((part) => part.name);
 }
 

@@ -637,6 +637,43 @@ describe("the parts and environments for a snapshot by hand", () => {
     );
   });
 
+  it("copies storage.volumes under volumes/<name>.tar.gz with gzip tar and preserves directory permissions (feature 069)", () => {
+    const withVolumes = DeployPlanSchema.parse({
+      ...withFiles(scheduledPlan, { dir: "uploads" }),
+      storage: {
+        ...scheduledPlan.storage,
+        files: { dir: "uploads" },
+        volumes: [{ name: "media", dir: "storage/media" }],
+      },
+    });
+    const volPart = portainerSnapshotParts(withVolumes).find((p) => p.name === "vol_media");
+    expect(volPart).toEqual({
+      name: "vol_media",
+      kind: "volume",
+      file: "volumes/media.tar.gz",
+      online: true,
+      volumeKey: "vol_media",
+      image: IMAGES.busybox.ref,
+      mounts: [{ volume: "vol_media", target: "/files", readOnly: true }],
+      copy: `tar -C /files -czf - . > "$t"`,
+    });
+    const rendered = render(withVolumes).stack;
+    const volService = rendered.services["snapshots-vol_media"];
+    expect(volService?.volumes).toEqual(["vol_media:/files:ro", "snapshots:/snapshots"]);
+    expect(volService?.mem_limit).toBe("32m");
+    const volScript = script(volService);
+    expect(volScript).toContain('mkdir -p "$1" "$1"/volumes');
+    expect(volScript).toContain('t="$1"/volumes/media.tar.gz.tmp');
+    expect(shParses(volScript)).toBe(true);
+    const finScript = script(rendered.services.snapshots);
+    expect(finScript).toContain(
+      `printf '{"name":"vol_media","kind":"volume","file":"volumes/media.tar.gz","size":%s}' "$(stat -c %s "$1"/volumes/media.tar.gz)"`,
+    );
+    expect(finScript).toContain('find "$1" -type d -exec chmod 700 {} +');
+    expect(finScript).toContain('find "$1" -type f -exec chmod 600 {} +');
+    expect(shParses(finScript)).toBe(true);
+  });
+
   it("gives each service's environment as the stack does, its secrets as stack variables", () => {
     const [db, queue] = scheduledPlan.services;
     if (db === undefined || queue === undefined) throw new Error("The plan has no services.");

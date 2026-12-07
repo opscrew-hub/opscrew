@@ -19,6 +19,7 @@ import {
   APPS_DIR,
   additionsPath,
   appDir,
+  appProxyAlias,
   BASIC_AUTH_FILE,
   EDGE_DIR,
   EDGE_PROJECT,
@@ -46,6 +47,8 @@ import {
 import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
 import { hostSettingsServices, siteHosts } from "../runtime";
+import { writeCompanionEnvFilesScript } from "../runtime/companions";
+import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -65,6 +68,7 @@ import { portRepair } from "./servers";
 import {
   appFlag,
   canaryOnServer,
+  companionServices,
   environmentName,
   healthPath,
   opscrew,
@@ -299,9 +303,32 @@ export const CONTROLLERS_DIR = ".controllers";
 
 /**
  * The deploy's kept start script in the app's folder (mode 0700, owned by the deploy user;
- * ADR 0042 D7), invoked by the crash-loop controller as `.controllers/start.sh <digest> rollback`.
+ * ADR 0042 D7), invoked by the crash-loop controller as `.controllers/start.sh <digest> rollback`
+ * and by the autoscaler as `.controllers/start.sh upstreams` (ADR 0042 D8).
  */
 export const KEPT_START_SCRIPT = `${CONTROLLERS_DIR}/start.sh`;
+
+/**
+ * Active stateless copy server names (one lower-case server name per line) managed by the
+ * autoscaling controller on `app` (ADR 0042 D8). When absent, all planned copies in `app.servers`
+ * stay active.
+ */
+export const ACTIVE_COPIES_FILE = `${CONTROLLERS_DIR}/active-copies`;
+
+/** Non-secret notice line emitted by `start.sh` when {@link ACTIVE_COPIES_FILE} is present. */
+export const ACTIVE_COPIES_NOTICE_PREFIX = "opscrew-active-copies:";
+
+/**
+ * True when `plan` balances remote web copies through the front server's reverse proxy (ADR 0039
+ * & ADR 0042 D3/D8), so `start.sh` supports `upstreams` mode and `.controllers/active-copies`.
+ */
+function edgeAutoscaleCopies(plan: DeployPlan): boolean {
+  return (
+    hasRemoteAppCopies(plan) &&
+    !usesManagedLoadBalancer(plan) &&
+    (plan.app.servers?.length ?? 0) > 0
+  );
+}
 
 /**
  * The pause marker written by an automatic crash-loop rollback on the server (ADR 0042 D7).
@@ -725,20 +752,34 @@ export function startProcesses(services: readonly string[], failed: readonly str
 }
 
 /**
- * Stops the app's web, workers and cron, the containers of its image ({@link processServices}),
- * as the data under them changes.
+ * Stops the app's web, workers, cron, enabled companions ({@link processServices},
+ * {@link companionServices}) and the game-server agent, as the data under them changes (restore,
+ * retarget, database rollback): the agent never starts the game or copies its world meanwhile.
  */
 export function stopApp(plan: DeployPlan): string {
-  return `docker compose stop ${["app", ...processServices(plan)].join(" ")}`;
+  const game = gameServerAgentOf(plan) === undefined ? [] : [GAME_AGENT_SERVICE];
+  return `docker compose stop ${["app", ...processServices(plan), ...companionServices(plan), ...game].join(" ")}`;
+}
+
+/**
+ * Starts the game-server agent {@link stopApp} stopped, when it has a container (`docker compose
+ * start` fails for a service without one); nothing without the agent.
+ */
+function startGameAgent(plan: DeployPlan): string | undefined {
+  if (gameServerAgentOf(plan) === undefined) return undefined;
+  return `if [ -n "$(docker compose ps -aq ${GAME_AGENT_SERVICE} 2> /dev/null)" ]; then docker compose start ${GAME_AGENT_SERVICE}; fi`;
 }
 
 /**
  * Starts the stopped web again, with the workers and cron that ran ({@link PREVIOUS_PROCESSES},
- * which {@link recordProcesses} wrote before {@link stopApp}).
+ * which {@link recordProcesses} wrote before {@link stopApp}), any enabled companions and the
+ * game-server agent ({@link startGameAgent}).
  */
 export function startApp(plan: DeployPlan): string {
   const processes = processServices(plan).length > 0;
-  return `docker compose start app${processes ? ` $(cat ${PREVIOUS_PROCESSES} 2> /dev/null || true)` : ""}`;
+  const companions = companionServices(plan);
+  const game = startGameAgent(plan);
+  return `docker compose start app${processes ? ` $(cat ${PREVIOUS_PROCESSES} 2> /dev/null || true)` : ""}${companions.length > 0 ? ` ${companions.join(" ")}` : ""}${game === undefined ? "" : `; ${game}`}`;
 }
 
 /** The edge's Compose project, from any folder: `edge up -d`, `edge exec -T kamal-proxy …`. */
@@ -846,14 +887,13 @@ export function startLock(plan: DeployPlan, timedOut?: string): string[] {
       ? `if command -v flock > /dev/null 2>&1; then ${take}; fi`
       : take;
   if (timedOut === undefined) {
-    // When ADR 0042's crash-loop controller invokes `.controllers/start.sh <digest> rollback`,
-    // the caller already holds `.start.lock` on another fd; re-locking on fd 7 would deadlock.
-    return [
-      `if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then`,
-      `  exec 7> ${START_LOCK}`,
-      `  ${acquire}`,
-      "fi",
-    ];
+    // When ADR 0042's controllers invoke `.controllers/start.sh <digest> rollback` or
+    // `.controllers/start.sh upstreams`, the caller already holds `.start.lock` on another fd;
+    // re-locking on fd 7 would deadlock.
+    const guard = edgeAutoscaleCopies(plan)
+      ? `if { [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; } && { [ "\${OPSCREW_CONTROLLER_LOCKED:-}" != 1 ] || [ "\${1:-}" != upstreams ]; }; then`
+      : `if [ "\${OPSCREW_CONTROLLER_ROLLBACK:-}" != 1 ] || [ "\${2:-deploy}" != rollback ]; then`;
+    return [guard, `  exec 7> ${START_LOCK}`, `  ${acquire}`, "fi"];
   }
   return [`exec 7> ${START_LOCK}`, acquire];
 }
@@ -1512,6 +1552,62 @@ export interface EdgeFiles {
  * local runner keeps the edge's), there is no certbot, and the lock is taken only where `flock`
  * exists (Git for Windows and macOS have none; the local deploy serialises itself there).
  */
+/**
+ * POSIX sh function `filter_active_upstreams <site-file>` emitted for multi-copy edge apps
+ * (ADR 0042 D8): when {@link ACTIVE_COPIES_FILE} exists on `app`, filters the copied edge site
+ * file so only primary `app` plus the copy servers listed in `active-copies` receive traffic.
+ * When `active-copies` is absent, leaves the site file untouched (all planned copies active).
+ */
+function filterActiveUpstreamsFunction(plan: DeployPlan): string[] {
+  const proxy = edgeProxy(plan);
+  const alias = appProxyAlias(plan.app.name);
+  const copies = (plan.app.servers ?? []).map((name, idx) => ({
+    name,
+    upstream: `${privateAddress(plan, name)}:${APP_COPY_PROXY_PORT}`,
+    worker: `proxy::${alias}-${idx + 1}`,
+  }));
+  const body =
+    proxy === "openlitespeed"
+      ? [
+          `  _workers="proxy::${alias}-0"`,
+          ...copies.map(
+            (copy) =>
+              `  case "$_active" in *" ${copy.name} "*) _workers="$_workers, ${copy.worker}" ;; esac`,
+          ),
+          '  _tmp="${_site}.upstreams"',
+          `  WORKERS="$_workers" awk '/^[ \\t]*workers[ \\t]+/ { match($0, /^[ \\t]*workers[ \\t]+/); print substr($0, 1, RLENGTH) ENVIRON["WORKERS"]; next } { print }' "$_site" > "$_tmp" && mv -f "$_tmp" "$_site"`,
+        ]
+      : [
+          '  _drop=" "',
+          ...copies.map(
+            (copy) =>
+              `  case "$_active" in *" ${copy.name} "*) ;; *) _drop="\${_drop}${copy.upstream} " ;; esac`,
+          ),
+          '  if [ "$_drop" != " " ]; then',
+          '    _tmp="${_site}.upstreams"',
+          ...(proxy === "caddy"
+            ? [
+                `    DROP="$_drop" awk '/^[ \\t]*reverse_proxy / { out = ""; match($0, /^[ \\t]*/); indent = substr($0, 1, RLENGTH); n = split($0, parts, /[ \\t]+/); for (i = 1; i <= n; i++) { if (parts[i] == "") continue; if (index(ENVIRON["DROP"], " " parts[i] " ") > 0) continue; out = (out == "" ? parts[i] : out " " parts[i]) } print indent out; next } { print }' "$_site" > "$_tmp" && mv -f "$_tmp" "$_site"`,
+              ]
+            : [
+                `    DROP="$_drop" awk '/^[ \\t]*server[ \\t]+/ { if (index(ENVIRON["DROP"], " " $2 " ") > 0) next } { print }' "$_site" > "$_tmp" && mv -f "$_tmp" "$_site"`,
+              ]),
+          "  fi",
+        ];
+  return [
+    "filter_active_upstreams() {",
+    '  _site="$1"',
+    `  [ -f ${ACTIVE_COPIES_FILE} ] || return 0`,
+    '  _active=" "',
+    '  while IFS= read -r _ac_line || [ -n "$_ac_line" ]; do',
+    '    case "$_ac_line" in "" | -* | *[!a-z0-9-]*) continue ;; esac',
+    '    _active="${_active}${_ac_line} "',
+    `  done < ${ACTIVE_COPIES_FILE}`,
+    ...body,
+    "}",
+  ];
+}
+
 function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
   if (webProcessOf(plan) === undefined) {
     const app = plan.app.name;
@@ -1637,17 +1733,23 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
           `  printf 'OPSCREW_DEPLOY_UID=%s\\nOPSCREW_DEPLOY_GID=%s\\n' "$(id -u)" "$(id -g)" > ${EDGE}/.env`,
         ]
       : [];
+  const filterUpstreams = edgeAutoscaleCopies(plan);
   const installSite = certbot
     ? [
         `  if ${certbotRun(`--entrypoint test certbot -f ${certbotLive(app)}/fullchain.pem`)}; then`,
         `    cp edge/sites/${app}.${ext} ${site}`,
+        ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
         "    first=0",
         "  else",
         `    cp edge/sites/${app}.http.${ext} ${site}`,
+        ...(filterUpstreams ? [`    filter_active_upstreams ${site}`] : []),
         "    first=1",
         "  fi",
       ]
-    : [`  cp edge/sites/${app}.${ext} ${site}`];
+    : [
+        `  cp edge/sites/${app}.${ext} ${site}`,
+        ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
+      ];
   let certificate: string[] = [];
   if (certbot && o.certbot !== undefined) {
     const hosts = o.certbot.hosts;
@@ -1682,6 +1784,7 @@ function edgeCommands(plan: DeployPlan, o: EdgeFiles): string[] {
       "  fi",
       `  ${certbotRun(`--entrypoint sh certbot -c ${shellQuote(certbotRenewBefore(app))}`)}`,
       `  cp edge/sites/${app}.${ext} ${site}`,
+      ...(filterUpstreams ? [`  filter_active_upstreams ${site}`] : []),
       `  if ! ${RELOAD[proxy]}; then`,
       `    if [ -f ${PREVIOUS_EDGE} ]; then`,
       ...restoreFiles("      "),
@@ -2267,6 +2370,7 @@ export function switchCommands(
           "fi",
         ];
   const hasWeb = webProcessOf(plan) !== undefined;
+  const autoscaleCopies = o.preview !== true && hasWeb && edgeAutoscaleCopies(plan);
   const hosts = hasWeb ? proxyHosts(plan, edgeFiles.localhost) : "";
   /** The switch by `p`'s strategy, which names it when the new copy fails its health check. */
   const switchBy = (p: DeployPlan) => {
@@ -2344,6 +2448,20 @@ export function switchCommands(
     `cd ${appFolder(plan)}`,
     ...(agent ? progressFunctions(LOGOUT) : []),
     ...startLock(plan),
+    ...(autoscaleCopies
+      ? [
+          EDGE_FUNCTION,
+          ...filterActiveUpstreamsFunction(plan),
+          "install_edge() {",
+          ...edgeCommands(plan, edgeFiles),
+          "}",
+          'if [ "${1:-}" = upstreams ]; then',
+          '  _switch_mode=""; old=""; new=""',
+          "  install_edge",
+          "  exit 0",
+          "fi",
+        ]
+      : []),
     ...heldRefusal(plan, o),
     ...(o.preview === true ? [] : moveRollbackRefusal()),
     ...controllerPauseRefusal(plan, o),
@@ -2359,16 +2477,14 @@ export function switchCommands(
     ...activeRolloutRefusal(plan, o),
     ...(canary ? canaryPercentCheck() : []),
     ...keepFailed(plan),
-    EDGE_FUNCTION,
+    ...(autoscaleCopies ? [] : [EDGE_FUNCTION]),
     ...pull,
     ...(canary && preReleaseServices.length > 0
       ? ['if [ "$MODE" != canary ]; then', ...preReleaseServices.map((line) => `  ${line}`), "fi"]
       : preReleaseServices),
     ...(hasWeb
       ? [
-          "install_edge() {",
-          ...edgeCommands(plan, edgeFiles),
-          "}",
+          ...(autoscaleCopies ? [] : ["install_edge() {", ...edgeCommands(plan, edgeFiles), "}"]),
           // A move to the server keeps the app off its empty services until its data is copied;
           // start per-app kamal-proxy (empty, no routes) before install_edge so OpenLiteSpeed resolves
           // <app>-kamal-proxy on opscrew-edge during reload without starting `app`.
@@ -2406,6 +2522,10 @@ export function switchCommands(
         ]
       : record),
     ...(data ? databaseStep(plan, others, agent) : []),
+    ...writeCompanionEnvFilesScript(plan),
+    ...(companionServices(plan).length > 0
+      ? [`docker compose up -d --wait ${companionServices(plan).join(" ")}`]
+      : []),
     ...(agent ? ["progress start running"] : []),
     ...switching,
     // FR-6808: only once the no-web container passes its checks, remove any earlier web site files
@@ -2419,6 +2539,18 @@ export function switchCommands(
       'keep_failed "$service" "$id" "process $service"',
     ]),
     ...writeReleaseRecord(o),
+    ...(autoscaleCopies
+      ? [
+          `if [ -f ${ACTIVE_COPIES_FILE} ]; then`,
+          '  _ac_csv=""',
+          '  while IFS= read -r _ac_name || [ -n "$_ac_name" ]; do',
+          '    case "$_ac_name" in "" | -* | *[!a-z0-9-]*) continue ;; esac',
+          '    _ac_csv="${_ac_csv:+$_ac_csv,}$_ac_name"',
+          `  done < ${ACTIVE_COPIES_FILE}`,
+          `  printf '%s%s\\n' ${shellQuote(ACTIVE_COPIES_NOTICE_PREFIX)} "$_ac_csv"`,
+          "fi",
+        ]
+      : []),
     `echo finished > ${START_OUTCOME}`,
     ...(agent ? ["progress switch done"] : []),
   ];
@@ -2882,6 +3014,8 @@ export function rollbackCommands(
         : {},
     ),
     ...restoreProcesses(processServices(plan)),
+    // The game-server agent a database rollback stopped with the app (stopApp).
+    ...(startGameAgent(plan) === undefined ? [] : [startGameAgent(plan) as string]),
   ];
   const data = databaseRollback(plan, o);
   return [
@@ -3104,6 +3238,7 @@ export function copyServerPrepullCommands(plan: DeployPlan, server: string): str
  */
 export function copyServerSwitchCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
+  const edgeCopy = isWebCopy && !usesManagedLoadBalancer(plan);
   const canary = isWebCopy && canaryOnServer(plan);
   const workers = processServices(plan, server);
   const hosts = proxyHosts(plan, undefined);
@@ -3133,6 +3268,20 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
         "fi",
       ]
     : [];
+  const inactiveBranch = edgeCopy
+    ? [
+        'if [ "$MODE" = inactive ]; then',
+        `  ${writeEnvFor(plan, server)}`,
+        "  docker compose up --no-start --no-deps app",
+        ...startProcesses(workers, [
+          `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
+          'keep_failed "$service" "$id" "process $service"',
+        ]).map((line) => `  ${line}`),
+        `  echo finished > ${START_OUTCOME}`,
+        "  exit 0",
+        "fi",
+      ]
+    : [];
   return [
     ...SCRIPT_ROOTS,
     "set -eu",
@@ -3142,7 +3291,11 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     `echo started > ${START_OUTCOME}`,
     ...(isWebCopy ? activeRolloutRefusal(plan) : []),
     'target="${1:-}"',
-    ...(canary ? ['MODE="${2:-deploy}"', 'CANARY_PERCENT="${3:-}"'] : []),
+    ...(canary
+      ? ['MODE="${2:-deploy}"', 'CANARY_PERCENT="${3:-}"']
+      : edgeCopy
+        ? ['MODE="${2:-deploy}"']
+        : []),
     ...IMAGE_REF,
     'if [ -z "$target" ] || ! image_ref "$target"; then',
     `  echo ${shellQuote(`::error::The deploy step of the copy server ${server} was given no image digest it can use, so nothing changed there. Run the workflow again.`)}`,
@@ -3157,6 +3310,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     'export APP_IMAGE="$target"',
     'RUN_IMAGE="$target"',
     ...keepFailed(plan),
+    ...inactiveBranch,
     ...(canary ? canaryStartLines(plan, false) : []),
     ...recordProcesses(workers),
     ...(isWebCopy

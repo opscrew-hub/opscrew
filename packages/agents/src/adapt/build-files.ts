@@ -7,6 +7,7 @@ import {
   type RenderedFile,
   renderDockerAssets,
   sqliteFolder,
+  storageVolumeFolders,
   supercronicArch,
 } from "@opscrew/iac-templates";
 import {
@@ -71,7 +72,13 @@ export async function renderDockerFiles(
     ...(supercronic === undefined ? {} : { supercronic }),
     // The SQLite and kept folders' volumes take the owner of these folders in the image OpsCrew's
     // Dockerfile builds.
-    ...(dockerfile ? { sqliteFolder: sqliteFolder(plan), filesFolder: filesFolder(plan) } : {}),
+    ...(dockerfile
+      ? {
+          sqliteFolder: sqliteFolder(plan),
+          filesFolder: filesFolder(plan),
+          volumeFolders: storageVolumeFolders(plan).map(({ name, folder }) => ({ name, folder })),
+        }
+      : {}),
   };
   // The images the templates have no pin for, found by rendering once without digests.
   const unpinned = new Set<string>();

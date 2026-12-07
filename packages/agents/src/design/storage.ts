@@ -21,6 +21,7 @@ import {
   isCloudProvider,
   type ProjectFacts,
   type Requirements,
+  storageVolumeKey,
   type UserScale,
 } from "@opscrew/plan-schema";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
@@ -46,6 +47,7 @@ export function volumeOwnerWarning(previous: DeployPlan, plan: DeployPlan): stri
   const after = plan.app.build?.builder;
   const both = (kind: "sqlite" | "files") =>
     previous.storage?.[kind] !== undefined && plan.storage?.[kind] !== undefined;
+  const previousVolumes = new Set((previous.storage?.volumes ?? []).map((v) => v.name));
   const volumes = [
     ...(both("sqlite")
       ? [{ name: SQLITE_VOLUME, title: "its SQLite volume", data: "database" }]
@@ -59,6 +61,13 @@ export function volumeOwnerWarning(previous: DeployPlan, plan: DeployPlan): stri
           },
         ]
       : []),
+    ...(plan.storage?.volumes ?? [])
+      .filter((v) => previousVolumes.has(v.name))
+      .map((v) => ({
+        name: storageVolumeKey(v.name),
+        title: `volume ${v.name} (${v.dir.startsWith("/") ? v.dir : `${v.dir}/`})`,
+        data: v.name,
+      })),
   ];
   if (!deployed || volumes.length === 0) return undefined;
   const oldOwner = sqliteVolumeOwner(previous);

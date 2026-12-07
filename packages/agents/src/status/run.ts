@@ -29,6 +29,7 @@ import {
   hasDeployment,
   localhostNotSupported,
   portainerClientFor,
+  publicPortsStatusLines,
   serverAddress,
   serverlessNotSupported,
 } from "../shared";
@@ -88,6 +89,7 @@ export interface ComponentStatusOptions {
     | "sharedCloudflare"
     | "github"
     | "otherApps"
+    | "poolConnector"
   > & {
     /**
      * GitHub's API and registry the deploys' section reads (default: the client of the user's
@@ -392,7 +394,14 @@ export async function componentStatusReport(
   const controllers =
     serverless || report.status === undefined || deploys.controllersOutput === undefined
       ? { lines: [] }
-      : await controllerStatusReport(deps, plan, deploys.controllersOutput);
+      : await controllerStatusReport(
+          deps,
+          plan,
+          deploys.controllersOutput,
+          options.services?.poolConnector !== undefined
+            ? { connector: options.services.poolConnector }
+            : undefined,
+        );
   const state = await checkStateReport(deps, plan, options.services?.github);
   return {
     ...report,
@@ -498,10 +507,12 @@ async function componentsReport(
   plan: DeployPlan,
   options: ComponentStatusOptions & { check?: () => Promise<void> },
 ): Promise<Omit<ComponentStatusReport, "check">> {
+  const publicPortLines = publicPortsStatusLines(plan).map((line) => deps.redactor.redact(line));
   if (!appDeployed(plan)) {
     return {
       lines: joinBlocks(
         ...appServers(plan).map((server) => componentStatusLines(plan, undefined, server)),
+        publicPortLines,
       ),
     };
   }
@@ -512,7 +523,11 @@ async function componentsReport(
   });
   const app = await appServerReport(deps, plan, options, below);
   const network = plan.network;
-  if (network === undefined) return app;
+  if (network === undefined) {
+    return publicPortLines.length === 0
+      ? app
+      : { ...app, lines: joinBlocks(app.lines, publicPortLines) };
+  }
   const extras: { reading: ServerStatus; lines: string[] }[] = [];
   for (const name of extraServers(plan)) {
     extras.push(await extraServerReport(deps, plan, name, options, below));
@@ -537,6 +552,7 @@ async function componentsReport(
     ...app,
     lines: joinBlocks(
       app.lines,
+      publicPortLines,
       ...extras.map((extra) => extra.lines),
       section.map((line) => deps.redactor.redact(line)),
     ),

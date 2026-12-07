@@ -6,6 +6,7 @@ import {
   APP_SERVER,
   type DeployPlan,
   giteaOf,
+  headscaleOf,
   isCloudProvider,
   readArtifact,
 } from "@opscrew/plan-schema";
@@ -326,6 +327,11 @@ async function destroyInfrastructure(
           ? []
           : [
               `Self-hosted Gitea (${giteaOf(plan)?.hostname}) and all of its Git repositories and database on this server will also be permanently deleted.`,
+            ]),
+        ...(headscaleOf(plan) === undefined
+          ? []
+          : [
+              `Self-hosted Headscale (${headscaleOf(plan)?.hostname}) and its SQLite database and Noise private key on this server will also be permanently deleted.`,
             ]),
         ...(tunnelChange(summary.changes, "delete") && !serverDeleted
           ? [

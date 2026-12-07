@@ -15,6 +15,7 @@ import {
 } from "./enums";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import type { MonitoringSettings } from "./plan";
+import { type StorageVolume, storageVolumesOf } from "./storage-volumes";
 
 /** A device's name on an app's network (`network.devices[].name`). */
 export const DeviceNameSchema = z
@@ -424,7 +425,7 @@ export function networkSshInterface(
 /** What {@link checkPlacement} reads of a plan. */
 interface PlacementFields {
   app: { name?: string | undefined; servers?: readonly string[] | undefined };
-  target: { provider: string; shares?: unknown };
+  target: { provider: string; shares?: unknown; home?: unknown };
   dns?:
     | { provider: string; domain?: string | undefined; proxied?: boolean | undefined }
     | undefined;
@@ -444,6 +445,7 @@ interface PlacementFields {
     | {
         sqlite?: unknown;
         files?: unknown;
+        volumes?: readonly StorageVolume[] | undefined;
       }
     | undefined;
   scaling?:
@@ -457,6 +459,16 @@ interface PlacementFields {
           | undefined;
         canary?: { enabled?: boolean | undefined } | undefined;
         crashLoopRollback?: { app: string; environment: string } | undefined;
+        autoscale?:
+          | {
+              app: string;
+              environment: string;
+              poolMode?: string;
+              billing?: string;
+              statelessCopies: readonly string[];
+              triggers: readonly { metric: string }[];
+            }
+          | undefined;
       }
     | undefined;
   environment?: { name?: string | undefined; previews?: unknown } | undefined;
@@ -563,6 +575,12 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         "is refused with storage.files: local uploads live on one server's disk; move uploads to S3-compatible object storage before adding web copies",
       );
     }
+    if (storageVolumesOf(plan).length > 0) {
+      issue(
+        ["app", "servers"],
+        "is refused with storage.volumes: persistent volumes live on one server's disk; move shared data to S3-compatible object storage or a networked database before adding web copies",
+      );
+    }
     const seenWeb = new Set<string>();
     for (const [i, server] of webCopies.entries()) {
       if (seenWeb.has(server)) {
@@ -615,6 +633,12 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
         "is refused with storage.files: local uploads live on one server's disk, so worker copies on another server cannot reach them; move uploads to S3-compatible object storage before adding worker copies",
       );
     }
+    if (storageVolumesOf(plan).length > 0) {
+      issue(
+        ["processes", "workers", wi, "servers"],
+        "is refused with storage.volumes: persistent volumes live on one server's disk, so worker copies on another server cannot reach them; move shared data to S3-compatible object storage or a networked database before adding worker copies",
+      );
+    }
     for (const [si, server] of wServers.entries()) {
       if (!named.has(server)) {
         const instead =
@@ -665,6 +689,127 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
           ["scaling", "crashLoopRollback", "environment"],
           `must match the plan's environment ("${planEnv}")`,
         );
+      }
+    }
+    const autoscale = plan.scaling.autoscale;
+    if (autoscale !== undefined) {
+      if (plan.target.provider === "own" && plan.target.shares !== undefined) {
+        issue(
+          ["scaling", "autoscale"],
+          "is refused on a shared server (target.shares): Docker access reaches every container on the host; remove scaling.autoscale or use a dedicated server",
+        );
+      }
+      if (plan.target.provider === "own" && plan.target.home !== undefined) {
+        issue(
+          ["scaling", "autoscale"],
+          "is refused on a home server (target.home): home hosting supports one server only; remove scaling.autoscale",
+        );
+      }
+      if (plan.app.name !== undefined && autoscale.app !== plan.app.name) {
+        issue(["scaling", "autoscale", "app"], `must match plan.app.name ("${plan.app.name}")`);
+      }
+      const planEnv = plan.environment?.name ?? "prod";
+      if (autoscale.environment !== planEnv) {
+        issue(
+          ["scaling", "autoscale", "environment"],
+          `must match the plan's environment ("${planEnv}")`,
+        );
+      }
+      if (plan.storage?.sqlite !== undefined) {
+        issue(
+          ["scaling", "autoscale", "statelessCopies"],
+          "cannot autoscale an app with local SQLite storage",
+        );
+      }
+      if (plan.storage?.files !== undefined) {
+        issue(
+          ["scaling", "autoscale", "statelessCopies"],
+          "cannot autoscale an app with a local kept folder (storage.files)",
+        );
+      }
+      if (storageVolumesOf(plan).length > 0) {
+        issue(
+          ["scaling", "autoscale", "statelessCopies"],
+          "cannot autoscale an app with local persistent volumes (storage.volumes)",
+        );
+      }
+      if (
+        plan.scaling.loadBalancer?.kind !== undefined &&
+        plan.scaling.loadBalancer.kind !== "edge"
+      ) {
+        issue(
+          ["scaling", "autoscale"],
+          `version 1 autoscaling only supports scaling.loadBalancer.kind "edge" (not "${plan.scaling.loadBalancer.kind}")`,
+        );
+      }
+      if (autoscale.triggers.some((t) => t.metric === "request_latency_ms")) {
+        issue(
+          ["scaling", "autoscale", "triggers"],
+          'version 1 autoscaling cannot measure "request_latency_ms"; use "cpu_percent" or "memory_percent"',
+        );
+      }
+      const webCopies = new Set(plan.app.servers ?? []);
+      const persistentServers = new Set((plan.servers ?? []).map((s) => s.name));
+      if (autoscale.poolMode === "on-demand") {
+        if (autoscale.billing !== "per-copy") {
+          issue(
+            ["scaling", "autoscale", "billing"],
+            'on-demand pools must use billing: "per-copy" (hourly cloud billing)',
+          );
+        }
+        const decl = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === plan.target.provider);
+        if (decl?.controllerToken === undefined) {
+          issue(
+            ["scaling", "autoscale", "poolMode"],
+            `provider "${plan.target.provider}" does not declare a scoped controllerToken capability for on-demand pools; use poolMode: "kept" instead`,
+          );
+        }
+        for (const server of autoscale.statelessCopies) {
+          if (persistentServers.has(server)) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" is already declared in plan.servers; on-demand pool copies are managed exclusively by the pool OpenTofu root (ADR 0042 D3)`,
+            );
+          }
+          const hostedServices = servicesOn(plan, server);
+          if (hostedServices.length > 0) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" hosts stateful service(s) (${hostedServices.map((s) => s.name).join(", ")}) and cannot be managed as a stateless copy`,
+            );
+          }
+          const hostedReplicas = replicasOn(plan, server);
+          if (hostedReplicas.length > 0) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" hosts database replica(s) (${hostedReplicas.map((r) => r.name).join(", ")}) and cannot be managed as a stateless copy`,
+            );
+          }
+        }
+      } else {
+        for (const server of autoscale.statelessCopies) {
+          if (!webCopies.has(server)) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" is not declared in app.servers (${[...webCopies].join(", ") || "none"})`,
+            );
+            continue;
+          }
+          const hostedServices = servicesOn(plan, server);
+          if (hostedServices.length > 0) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" hosts stateful service(s) (${hostedServices.map((s) => s.name).join(", ")}) and cannot be managed as a stateless copy`,
+            );
+          }
+          const hostedReplicas = replicasOn(plan, server);
+          if (hostedReplicas.length > 0) {
+            issue(
+              ["scaling", "autoscale", "statelessCopies"],
+              `"${server}" hosts database replica(s) (${hostedReplicas.map((r) => r.name).join(", ")}) and cannot be managed as a stateless copy`,
+            );
+          }
+        }
       }
     }
     const lb = plan.scaling.loadBalancer;

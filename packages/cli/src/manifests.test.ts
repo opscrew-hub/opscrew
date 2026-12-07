@@ -170,11 +170,12 @@ describe("the manifests", () => {
 describe("gen:manifests", () => {
   it("writes all plugin manifests and every Markdown file of the README and the guide", () => {
     const paths = generatedTexts(ROOT).map(({ path }) => path);
-    expect(paths.slice(0, 5)).toEqual([
+    expect(paths.slice(0, 6)).toEqual([
       "plugin/.claude-plugin/plugin.json",
       "plugin/.codex-plugin/plugin.json",
       "plugin/.antigravity-plugin/plugin.json",
       "plugin/mcp_config.json",
+      "plugin/mcpb/manifest.json",
       "README.md",
     ]);
     expect(paths).toContain("docs/guide/index.md");

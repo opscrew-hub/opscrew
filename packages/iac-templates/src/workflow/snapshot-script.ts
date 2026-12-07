@@ -399,7 +399,8 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
  * by the restore either way. Then the parts it restores are copied as they are now (a `manual`
  * snapshot), and each is restored exactly. Once that copy is taken, `saved <id>` on stdout names
  * it. When a restore fails, that copy is put back (exit 1); the app starts again, unless held or the
- * put-back failed too ({@link RESTORE_STUCK}). Each outcome is a message on stderr. On an extra
+ * put-back failed too ({@link RESTORE_STUCK}). The game-server agent stops and starts with the
+ * app ({@link stopApp}, {@link startApp}). Each outcome is a message on stderr. On an extra
  * server it neither holds nor stops the app: the CLI holds it first (D8).
  */
 function restoreCommand(plan: DeployPlan, server: string): string[] {

@@ -1,0 +1,20 @@
+{
+  "name": "@opscrew/provider-proxmox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Proxmox VE: API client with verified TLS, preflight, VM clone and snapshot lifecycle, VM firewall sync, and the VM module.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@opscrew/contracts": "workspace:*",
+    "@opscrew/core": "workspace:*",
+    "zod": "^4.6.5"
+  }
+}

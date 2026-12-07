@@ -5,10 +5,14 @@
  * Rails, Sequelize and Flask-Migrate, and a second migration in `__fixtures__/migrations/<tool>-v2`
  * (Django's also installs the sessions app, which the first version lacks). Rails runs on 8.1 and
  * on 7.1 (`rails71`), and with two PostgreSQL databases (`rails-databases`), each with its own migrations, going down per
- * database with `db:migrate:<name>`. Version 1's image is a small one built for the test, version
- * 2's adds the second migration. As OpsCrew's Compose project renders them (PostgreSQL `db`, or
- * SQLite in a volume for Laravel, as its example has it; the one-off `release`), with the start
- * script's lines:
+ * database with `db:migrate:<name>`. Alembic also runs with several heads (feature 073): version 1
+ * of the `alembic-heads` fixture has two independent bases, and version 2 upgrades one of them
+ * (`alembic-bases`), upgrades one and adds a new base (`alembic-new-base`, whose new branch the
+ * second phase takes down), or adds two revisions from a revision version 1 has (`alembic-fork`,
+ * which `<head>@base` would take below version 1; the down step takes them off one at a time).
+ * Version 1's image is a small one built for the test, version 2's adds the second migration. As
+ * OpsCrew's Compose project renders them (PostgreSQL `db`, or SQLite in a volume for Laravel, as
+ * its example has it; the one-off `release`), with the start script's lines:
  * 1. each version's deploy runs its release command, then `migrationRecord`, which records the
  *    tool's real status output under the version's digest;
  * 2. `migrationDown`, as the rollback from version 2 to 1 runs it, brings the database back to
@@ -141,6 +145,17 @@ function detected(example: string): Migrations {
 
 const secret = () => randomBytes(16).toString("hex");
 
+/** Version 1 of Alembic with several heads: the `visits` and `audit` branches, each its own base. */
+const ALEMBIC_HEADS = {
+  tool: "alembic",
+  app: join(FIXTURES, "alembic-heads"),
+  image: PYTHON_IMAGE,
+  releaseCommand: "alembic upgrade heads",
+  migrations: detected("fastapi-sqlmodel"),
+  database: "postgres",
+  env: {},
+} as const satisfies Partial<Case>;
+
 const CASES: Case[] = [
   {
     tool: "knex",
@@ -187,6 +202,30 @@ const CASES: Case[] = [
     env: {},
     records: ["version=e1b6e5756be1\n", "version=7c9d1e2f3a4b\n"],
     added: ["visit.note"],
+  },
+  {
+    ...ALEMBIC_HEADS,
+    name: "alembic-bases",
+    records: ["version=audit1\nversion=visits2\n", "version=audit2\nversion=visits2\n"],
+    added: ["audit.note"],
+  },
+  {
+    ...ALEMBIC_HEADS,
+    name: "alembic-new-base",
+    records: [
+      "version=audit1\nversion=visits2\n",
+      "version=audit1\nversion=tags1\nversion=visits3\n",
+    ],
+    added: ["tags.id", "visits.tag"],
+  },
+  {
+    ...ALEMBIC_HEADS,
+    name: "alembic-fork",
+    records: [
+      "version=audit1\nversion=visits2\n",
+      "version=audit1\nversion=notes2\nversion=visits2\n",
+    ],
+    added: ["notes.body", "notes.id"],
   },
   {
     tool: "typeorm",

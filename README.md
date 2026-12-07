@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/opscrew-hub/opscrew/main/.github/assets/opscrew-header.gif" alt="OpsCrew: open-source AI DevOps CLI and MCP server for zero-downtime deployments to Hetzner, AWS, GCP, Azure, DigitalOcean, Docker and your own VPS" width="100%">
+  <a href="https://app.opscrew.dev/start?plan=free"><img src="https://raw.githubusercontent.com/opscrew-hub/opscrew/main/.github/assets/opscrew-header.gif" alt="OpsCrew: open-source AI DevOps CLI and MCP server for zero-downtime deployments to Hetzner, AWS, GCP, Azure, DigitalOcean, Docker and your own VPS" width="100%"></a>
 </p>
 
 # OpsCrew: open-source AI DevOps CLI and MCP server
@@ -10,10 +10,6 @@
   <a href="https://docs.opscrew.dev"><img src="https://img.shields.io/badge/docs-docs.opscrew.dev-2ea44f" alt="OpsCrew Documentation"></a>
   <a href="https://github.com/opscrew-hub/opscrew/wiki"><img src="https://img.shields.io/badge/wiki-OpsCrew%20Wiki-8A2BE2" alt="OpsCrew GitHub Wiki"></a>
   <a href="https://opscrew.dev/blog/"><img src="https://img.shields.io/badge/blog-opscrew.dev-informational" alt="OpsCrew Blog"></a>
-</p>
-
-<p align="center">
-  <a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
 </p>
 
 OpsCrew takes a repository on GitHub, GitLab, Gitea, Forgejo, Bitbucket or Azure DevOps to a hardened production deployment with zero downtime, on your own cloud account or VPS. Everything it creates is a plain file committed to your repo: OpenTofu or Terraform, Docker, Caddy or nginx, and the CI/CD workflows.
@@ -50,7 +46,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 
 ### Cloud servers and managed clouds
 
-- Cloud server providers, built in: <!-- opscrew:generated readme-clouds -->[Hetzner Cloud](https://docs.opscrew.dev/hetzner/), [DigitalOcean](https://docs.opscrew.dev/digitalocean/), [Contabo](https://docs.opscrew.dev/contabo/), [OVHcloud](https://docs.opscrew.dev/ovhcloud/), [Kamatera](https://docs.opscrew.dev/kamatera/), [Akamai Cloud (Linode)](https://docs.opscrew.dev/linode/), [Vultr](https://docs.opscrew.dev/vultr/), [Scaleway](https://docs.opscrew.dev/scaleway/), [UpCloud](https://docs.opscrew.dev/upcloud/), and [IONOS Cloud](https://docs.opscrew.dev/ionos/)<!-- /opscrew:generated -->.
+- Cloud server providers, built in: <!-- opscrew:generated readme-clouds -->[Hetzner Cloud](https://docs.opscrew.dev/hetzner/), [DigitalOcean](https://docs.opscrew.dev/digitalocean/), [Contabo](https://docs.opscrew.dev/contabo/), [OVHcloud](https://docs.opscrew.dev/ovhcloud/), [Kamatera](https://docs.opscrew.dev/kamatera/), [Akamai Cloud (Linode)](https://docs.opscrew.dev/linode/), [Vultr](https://docs.opscrew.dev/vultr/), [Scaleway](https://docs.opscrew.dev/scaleway/), [UpCloud](https://docs.opscrew.dev/upcloud/), [IONOS Cloud](https://docs.opscrew.dev/ionos/), and [netcup](https://docs.opscrew.dev/netcup/)<!-- /opscrew:generated -->.
 - [AWS](https://docs.opscrew.dev/aws/), [Google Cloud](https://docs.opscrew.dev/gcp/) and [Microsoft Azure](https://docs.opscrew.dev/azure/), through official provider plugins (`npx opscrew plugin add aws`, `gcp` or `azure`) that design with each cloud's managed services. On AWS that means Lambda web functions, Lightsail containers, ECS on Fargate or EC2, EC2 with Docker Compose, RDS, ElastiCache Valkey, S3 with CloudFront and CloudWatch.
 - Servers you run yourself: [a VPS you already own](https://docs.opscrew.dev/own-server/), [a computer at home](https://docs.opscrew.dev/home-hosting/), [an existing Portainer](https://docs.opscrew.dev/portainer-target/) (or a [Portainer OpsCrew installs](https://docs.opscrew.dev/portainer/)), and [your own computer's Docker](https://docs.opscrew.dev/localhost/).
 - Serverless, static and shared hosting: [Cloudflare](https://docs.opscrew.dev/cloudflare-hosting/), [GitHub Pages](https://docs.opscrew.dev/github-pages/), and [cPanel, Plesk, DirectAdmin or SFTP-only](https://docs.opscrew.dev/hosting-accounts/) hosting accounts.
@@ -183,10 +179,10 @@ npx opscrew mcp install
 | --- | --- | --- | --- | --- |
 | Control-plane server required | No (runs locally or in CI) | Yes (an always-on UI server) | No (CLI over SSH) | Run by the vendor |
 | Plain IaC and CI/CD in your repo | Yes (OpenTofu and CI workflows) | Kept in the panel's database | Config YAML only | Managed by the platform |
-| Clouds and Git platforms | 10 cloud server providers, AWS, Google Cloud and Azure; GitHub, GitLab, Gitea, Forgejo, Bitbucket and Azure DevOps | Any VPS and Git | Any VPS | The vendor's cloud |
+| Clouds and Git platforms | 11 cloud server providers, AWS, Google Cloud and Azure; GitHub, GitLab, Gitea, Forgejo, Bitbucket and Azure DevOps | Any VPS and Git | Any VPS | The vendor's cloud |
 | Deploys with zero downtime | Built in (`kamal-proxy` with Caddy or nginx) | Built in | Built in (`kamal-proxy`) | Built in |
 | Server hardening and secret scan | Built in (`opscrew scan` and `secure`) | Basic | Manual | Managed |
-| Claude Code, Codex and MCP | Yes | No | No | Partly |
+| Claude Code, Codex and MCP | Yes (plugins and an MCP server) | Yes (official MCP servers) | No | Yes (official MCP servers and agent plugins) |
 | Lock-in if you stop using it | None (your infrastructure keeps running) | Medium (the panel manages the stack) | Low | High |
 
 The Wiki has the full comparison: [OpsCrew vs Coolify, Dokploy, Kamal, Vercel and Heroku](https://github.com/opscrew-hub/opscrew/wiki/OpsCrew-vs-Coolify-Dokploy-Kamal-and-Vercel).

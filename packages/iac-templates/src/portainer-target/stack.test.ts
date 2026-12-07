@@ -1175,3 +1175,111 @@ describe.skipIf(!shWorks())("the updater's loop (sh)", () => {
     expect(run.args).not.toContain("--pinnedpubkey");
   }, 180_000);
 });
+
+describe("storage.volumes in Portainer stacks (feature 069)", () => {
+  it("mounts collision-free vol_<name> volumes on app and declares them in portainerStackVolumes", () => {
+    const base = portainerTestPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder: "generated-dockerfile",
+          chosen: "auto",
+          reason: "test",
+          runtime: { language: "node", version: "24" },
+          probe: "node",
+        },
+      },
+      storage: {
+        files: { dir: "uploads" },
+        volumes: [
+          { name: "media", dir: "storage/media" },
+          { name: "app-data", dir: "storage/data" },
+        ],
+      },
+    });
+    const stack = parse(renderPortainerStack(plan, ctx).content) as Stack;
+    expect(stack.services.app?.volumes).toEqual([
+      "files:/app/uploads",
+      "vol_media:/app/storage/media",
+      "vol_app_data:/app/storage/data",
+    ]);
+    expect(Object.keys(stack.volumes ?? {})).toEqual([
+      "files",
+      "vol_media",
+      "vol_app_data",
+      "snapshots",
+      "version",
+    ]);
+    expect(portainerStackVolumes(plan)).toEqual(
+      expect.arrayContaining([
+        "opscrew-shop_files",
+        "opscrew-shop_vol_media",
+        "opscrew-shop_vol_app_data",
+      ]),
+    );
+  });
+
+  it("renders hardened companions in renderPortainerStack and includes envFrom in portainerStackEnvKeys (070 Wave 2)", () => {
+    const base = portainerTestPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        build: {
+          builder: "generated-dockerfile",
+          chosen: "auto",
+          reason: "test",
+          runtime: { language: "node", version: "22" },
+          probe: "node",
+        },
+        env: [
+          ...base.app.env,
+          { name: "TIKA_TOKEN", secret: true, source: "user", optional: false },
+        ],
+      },
+      storage: { volumes: [{ name: "docs", dir: "docs" }] },
+      companions: [
+        {
+          name: "gotenberg",
+          image: {
+            repository: "gotenberg/gotenberg",
+            tag: "8",
+            digest: `sha256:${"b".repeat(64)}`,
+          },
+          memoryMb: 256,
+          user: "1001:1001",
+          readOnlyRoot: true,
+          tmpfs: ["/tmp"],
+          env: { GOTENBERG_LOG_LEVEL: "warn" },
+          envFrom: ["TIKA_TOKEN"],
+          volumes: [{ volume: "docs", target: "/data", readOnly: true }],
+        },
+      ],
+    });
+    const keys = portainerStackEnvKeys(plan);
+    expect(keys.app).toContain("TIKA_TOKEN");
+
+    const stack = parse(renderPortainerStack(plan, ctx).content);
+    expect(stack.services.gotenberg).toEqual({
+      image: `gotenberg/gotenberg:8@sha256:${"b".repeat(64)}`,
+      restart: "unless-stopped",
+      user: "1001:1001",
+      environment: {
+        TIKA_TOKEN: "${TIKA_TOKEN}",
+        GOTENBERG_LOG_LEVEL: "warn",
+      },
+      volumes: ["vol_docs:/data:ro"],
+      read_only: true,
+      tmpfs: ["/tmp"],
+      mem_limit: "256m",
+      memswap_limit: "256m",
+      security_opt: ["no-new-privileges:true"],
+      logging: { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } },
+      cap_drop: ["ALL"],
+      networks: ["internal"],
+    });
+    expect(Object.keys(stack.volumes)).toContain("vol_docs");
+  });
+});

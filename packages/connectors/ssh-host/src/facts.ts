@@ -52,6 +52,8 @@ export const AppRecordSchema = z.object({
   shares: z.object({ app: z.string() }).optional(),
   /** A second app's project repository (`https://github.com/<owner>/<repo>`), with `shares`. */
   repository: z.string().optional(),
+  /** Plan-declared extra public ports (`<port>/<tcp|udp>`, feature 067); absent when none. */
+  publicPorts: z.array(z.string()).optional(),
 });
 export type AppRecord = z.infer<typeof AppRecordSchema>;
 
@@ -83,7 +85,8 @@ export const HostRecordSchema = z.object({
   addons: z
     .object({
       beszel: z.string().optional(),
-      alloy: z.string().optional(),
+      /** Single app (legacy or 1 owner) or sorted array of participating apps (feature 072). */
+      alloy: z.union([z.string(), z.array(z.string())]).optional(),
       monitoring: z.string().optional(),
     })
     .optional(),
@@ -94,6 +97,13 @@ export const HostRecordSchema = z.object({
   networks: z.record(z.string(), z.string()).optional(),
 });
 export type HostRecord = z.infer<typeof HostRecordSchema>;
+
+/** Normalizes `addons.alloy` (legacy single string or multi-app array) into a list of app names. */
+export function alloyOwners(addons: HostRecord["addons"] | undefined): string[] {
+  const value = addons?.alloy;
+  if (value === undefined) return [];
+  return Array.isArray(value) ? [...value] : [value];
+}
 
 const ListenerSchema = z.object({
   proto: z.enum(["tcp", "udp"]),
@@ -253,6 +263,8 @@ export const NetworkFactsSchema = z.object({
       addresses: z.array(z.string()),
       /** Its peers' public keys (`wg show <if> peers`). */
       peers: z.array(z.string()),
+      /** Public keys of peers that currently have a non-empty preshared key loaded (never the PSK). */
+      presharedPeers: z.array(z.string()).optional(),
     }),
   ),
   /** SHA-256 of the network filter's templated unit, null when absent. */
@@ -403,6 +415,29 @@ export const CrashLoopFactsSchema = z.object({
   ),
 });
 export type CrashLoopFacts = z.infer<typeof CrashLoopFactsSchema>;
+
+/**
+ * The bounded autoscaling controller on the server (ADR 0042 Follow-up PR 6), as read-only
+ * inspection reads it: shared script/bundle/units mode, owner and SHA-256, script version, and
+ * each app's drop-ins, recipe file, and timer state.
+ */
+export const AutoscaleFactsSchema = z.object({
+  version: z.number().int().positive().nullable(),
+  script: HashedFileSchema.nullable(),
+  bundle: HashedFileSchema.nullable(),
+  service: HashedFileSchema.nullable(),
+  timer: HashedFileSchema.nullable(),
+  instances: z.array(
+    z.object({
+      app: AppNameSchema,
+      dropIn: HashedFileSchema.nullable(),
+      timerDropIn: HashedFileSchema.nullable(),
+      recipe: HashedFileSchema.nullable(),
+      timer: z.object({ enabled: z.boolean(), active: z.boolean() }),
+    }),
+  ),
+});
+export type AutoscaleFacts = z.infer<typeof AutoscaleFactsSchema>;
 
 /** Facts about the server found by `inspectHost`; read-only, zod-validated. */
 export const HostFactsSchema = z.object({
@@ -639,6 +674,21 @@ export const HostFactsSchema = z.object({
       destinations: z.array(z.enum(ALLOY_DESTINATIONS)),
       files: z.record(AddonFileNameSchema, z.string().regex(/^[0-9a-f]{64}$/)).default({}),
       postgresHost: z.string().optional(),
+      /** True when Alloy runs in the multi-app shared folder layout (`conf.d/`, feature 072). */
+      shared: z.boolean().optional(),
+      /** Version stamp of the shared server files (`00-server.alloy`, `Caddyfile`, `compose.yaml.tmpl`). */
+      sharedVersion: z.number().int().nonnegative().optional(),
+      /** Per-app state in shared mode, keyed by app name. */
+      apps: z
+        .record(
+          AppNameSchema,
+          z.object({
+            destinations: z.array(z.enum(ALLOY_DESTINATIONS)),
+            files: z.record(AddonFileNameSchema, z.string().regex(/^[0-9a-f]{64}$/)).default({}),
+            postgresHost: z.string().optional(),
+          }),
+        )
+        .optional(),
     })
     .optional(),
   /** Each app's GitHub Actions runner whose folder exists (see {@link runnerOf}). */
@@ -747,6 +797,8 @@ export const HostFactsSchema = z.object({
   uptimeReport: UptimeReportFactsSchema.optional(),
   /** The crash-loop rollback controller's shared files and per-app instances (ADR 0042 PR 3). */
   crashLoop: CrashLoopFactsSchema.optional(),
+  /** The bounded autoscaling controller's shared files and per-app instances (ADR 0042 PR 6). */
+  autoscale: AutoscaleFactsSchema.optional(),
   /** Tailscale/Headscale daemon and self-node state, read without root (feature 056). */
   tailscale: z
     .object({

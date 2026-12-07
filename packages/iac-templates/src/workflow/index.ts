@@ -9,6 +9,7 @@ import {
   type DeployPlan,
   type ExtraServer,
   gameServerAgentOf,
+  hasRemoteAppCopies,
   isHostingTarget,
   isServerlessTarget,
   monitoringOf,
@@ -34,6 +35,7 @@ import {
 import { httpsPortSuffix, localhostSite } from "../edge/localhost";
 import { renderSftpWorkflow, SFTP_DEPLOY_SECRETS } from "../hosting/sftp-workflow";
 import { RELEASE_SIGNING_KEY_SECRET, renderHostingWorkflow } from "../hosting/workflow";
+import { usesManagedLoadBalancer } from "../load-balancer";
 import { ACTIONS, type PinArch, TOOLS, toolDownloadUrl } from "../pins";
 import { usesCloudflare, usesSharedOriginHeader } from "../predicates";
 import { previousValueVariables } from "../previous-values";
@@ -119,6 +121,7 @@ import {
   snapshotScheduleLines,
 } from "./snapshots";
 import {
+  ACTIVE_COPIES_NOTICE_PREFIX,
   appFolder,
   appHoldCommands,
   CONTROLLERS_DIR,
@@ -188,8 +191,10 @@ export {
   RELEASE_DB_ENV,
   ROLLBACK_INPUTS,
   runnerLabel,
+  type StorageVolumeFolder,
   serviceEnvSecret,
   sqliteFolder,
+  storageVolumeFolders,
   supercronicArch,
   WORKER_DB_ENV,
 } from "./shared";
@@ -208,6 +213,8 @@ export {
   snapshotParts,
 } from "./snapshots";
 export {
+  ACTIVE_COPIES_FILE,
+  ACTIVE_COPIES_NOTICE_PREFIX,
   CONTROLLER_PAUSED_FILE,
   CONTROLLERS_DIR,
   canaryRollbackCommands,
@@ -1013,6 +1020,16 @@ function startStep(
       : [
           `    if grep -qxF ${shellQuote(MOVE_WAITING_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "waiting=true" >> "$GITHUB_OUTPUT"; fi`,
           `    if grep -qxF ${shellQuote(MOVE_COPIED_NOTICE)} "$RUNNER_TEMP/opscrew-start.out"; then echo "moved=true" >> "$GITHUB_OUTPUT"; fi`,
+          ...(hasRemoteAppCopies(plan) &&
+          !usesManagedLoadBalancer(plan) &&
+          (plan.app.servers?.length ?? 0) > 0
+            ? [
+                `    if _ac_line="$(grep -m 1 -F ${shellQuote(ACTIVE_COPIES_NOTICE_PREFIX)} "$RUNNER_TEMP/opscrew-start.out" || true)" && [[ -n "$_ac_line" ]]; then`,
+                '      echo "active_copies_set=true" >> "$GITHUB_OUTPUT"',
+                `      echo "active_copies=\${_ac_line#${ACTIVE_COPIES_NOTICE_PREFIX}}" >> "$GITHUB_OUTPUT"`,
+                "    fi",
+              ]
+            : []),
         ]),
     ...(canary
       ? [
@@ -1935,6 +1952,7 @@ function copySwitchSteps(
     const port = ctx.serverSshPorts?.[name];
     checkSshPort(port);
     const isWebCopy = plan.app.servers?.includes(name) ?? false;
+    const edgeCopy = isWebCopy && !usesManagedLoadBalancer(plan);
     const canaryWeb = canary && isWebCopy;
     return [
       `- id: ${copyStepId(name)}`,
@@ -1948,13 +1966,27 @@ function copySwitchSteps(
       ...(canaryWeb
         ? [modeEnv(plan), `    CANARY_PERCENT: \${{ inputs.${CANARY_INPUTS.percent} }}`]
         : []),
+      ...(edgeCopy
+        ? [
+            "    COPY_ACTIVE_SET: ${{ steps.start.outputs.active_copies_set }}",
+            "    COPY_ACTIVE_LIST: ${{ steps.start.outputs.active_copies }}",
+          ]
+        : []),
       "  run: |",
       "    set -euo pipefail",
       ...block(CHECK_IMAGE, 4),
       `    ssh_opts=(-i ${serversFile("key")} -o UserKnownHostsFile=${serversFile("known_hosts")} -F ${serversFile("config")} ${SSH_OPTS_BASE}${portOption(port)})`,
+      ...(edgeCopy
+        ? [
+            `    COPY_MODE="${canaryWeb ? "$MODE" : "deploy"}"`,
+            `    if [[ "$COPY_ACTIVE_SET" == "true" && ",$COPY_ACTIVE_LIST," != *",${name},"* ]]; then COPY_MODE=inactive; fi`,
+          ]
+        : []),
       canaryWeb
-        ? `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" "$CANARY_PERCENT" <<'REMOTE'`
-        : `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`,
+        ? `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "${edgeCopy ? "$COPY_MODE" : "$MODE"}" "$CANARY_PERCENT" <<'REMOTE'`
+        : edgeCopy
+          ? '    ssh "${ssh_opts[@]}" "deploy@${HOST}" sh -s -- "$IMAGE" "$COPY_MODE" <<\'REMOTE\''
+          : '    ssh "${ssh_opts[@]}" "deploy@${HOST}" sh -s -- "$IMAGE" <<\'REMOTE\'',
       ...remote(copyServerSwitchCommands(plan, name)),
     ];
   });

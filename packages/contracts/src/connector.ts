@@ -355,6 +355,100 @@ export interface LoadBalancerApi {
   deleteCertificate?(idOrName: string): Promise<boolean>;
 }
 
+/** Resource kinds audited by a provider's read-only {@link VpsConnector.probeControllerToken} (ADR 0042 D5). */
+export type ControllerTokenResourceKind =
+  | "server"
+  | "volume"
+  | "network"
+  | "firewall"
+  | "ssh-key"
+  | "snapshot"
+  | "image"
+  | "load-balancer"
+  | "primary-ip"
+  | "floating-ip"
+  | "certificate"
+  | "placement-group";
+
+/** One resource visible to a candidate pool controller token that does not belong to the app's pool. */
+export interface ControllerTokenForeignResource {
+  kind: ControllerTokenResourceKind;
+  id: string;
+  name: string;
+}
+
+/** Input to {@link VpsConnector.probeControllerToken} (read-only isolation probe, ADR 0042 D5). */
+export interface ControllerTokenProbeInput {
+  /** Candidate pool controller token (registered with the redactor; never logged). */
+  token: string;
+  /** OpsCrew's own provisioning token, if known; probe refuses if identical. */
+  provisioningToken?: string | undefined;
+  /** App name owning the pool (`managed-by=opscrew`, `opscrew-pool=<app>`). */
+  app: string;
+  /** Allowed server names in this app's on-demand pool (e.g. `<app>-web-2`). */
+  poolServerNames: readonly string[];
+}
+
+/** Outcome of {@link VpsConnector.probeControllerToken}. */
+export interface ControllerTokenProbeResult {
+  ok: boolean;
+  /** Plain-English refusal reason (redacted) when `ok` is false. */
+  reason?: string;
+  /** Non-pool resources visible to the token (non-empty always refuses). */
+  foreignResources: readonly ControllerTokenForeignResource[];
+  /** True when the candidate token matches the provisioning token. */
+  sameAsProvisioningToken?: boolean;
+}
+
+/** A portal-ordered server visible to the provider's connector that OpsCrew can adopt (ADR 0029, D14). */
+export interface AdoptableServer {
+  /** Provider's immutable server id as a string. */
+  id: string;
+  name: string;
+  nickname?: string;
+  status: string;
+  disabled: boolean;
+  ipv4?: string;
+  ipv6?: string;
+  /** App name that already owns this server (`opscrew-app:<app>`), if any. */
+  claimedByApp?: string;
+}
+
+/** Input to adopt an existing portal-ordered server after hash-bound plan approval (ADR 0029, D14). */
+export interface AdoptServerRequest {
+  /** Approved numeric/immutable server id — never resolved from a mutable nickname. */
+  serverId: string;
+  app: string;
+  serverLabel?: string;
+  deployKeyName: string;
+  deployPublicKey: string;
+  /** Explicit destructive opt-in to reinstall the OS image; defaults to false (never wipes silently). */
+  reinstall?: boolean;
+  customScript?: string;
+}
+
+/** Result of adopting a portal-ordered server through the connector (ADR 0029, D14). */
+export interface AdoptedServer {
+  serverId: string;
+  ipv4?: string;
+  ipv6?: string;
+  reinstalled: boolean;
+  warnings?: readonly string[];
+}
+
+/**
+ * Portal-ordered server discovery, adoption and release API for providers without an API
+ * server-creation endpoint (ADR 0029, D14).
+ */
+export interface ServerAdoptionApi {
+  /** Read-only list of servers in the account eligible for adoption inspection. */
+  listAdoptable(): Promise<AdoptableServer[]>;
+  /** Adopts the explicitly approved `request.serverId` for `request.app`. Mutating. */
+  adopt(request: AdoptServerRequest): Promise<AdoptedServer>;
+  /** Releases OpsCrew ownership of `serverId` (clears marker, powers off gracefully). Destroy-grade. */
+  release(serverId: string, app: string): Promise<{ warnings: string[] }>;
+}
+
 /** A VPS provider connector: credentials, price catalogue and server API. */
 export interface VpsConnector extends Connector {
   /** True when a token is set (it may still be invalid). */
@@ -363,10 +457,21 @@ export interface VpsConnector extends Connector {
   /** Undefined when no token is set. */
   readonly servers: ServerSnapshotApi | undefined;
   /**
+   * Portal-ordered server adoption & release API, for providers with
+   * `terraform.connectorServerAdoption` (ADR 0029, D14); undefined when no token is set and for
+   * every other provider.
+   */
+  readonly adoption?: ServerAdoptionApi | undefined;
+  /**
    * Read-only managed load balancer health API, for providers that support `scaling.loadBalancer.kind: "provider"`;
    * undefined when no token is set or the provider does not support managed load balancers.
    */
   readonly loadBalancers?: LoadBalancerApi | undefined;
+  /**
+   * Read-only isolation probe for on-demand autoscaling pool tokens (ADR 0042 D5). Required by
+   * `@opscrew/providers` whenever `declaration.json` declares `controllerToken`.
+   */
+  probeControllerToken?(input: ControllerTokenProbeInput): Promise<ControllerTokenProbeResult>;
   /**
    * The firewalls, for a provider with `terraform.connectorFirewall` (ADR 0029, D8); undefined
    * when no token is set and for every other provider.

@@ -21,10 +21,13 @@ const SHARED_PARTS = {
   "app.port": (plan) => plan.app.port,
   "app.healthPath": (plan) => plan.app.healthPath,
   "app.healthCheck": (plan) => plan.app.healthCheck,
+  "app.publicPorts": (plan) => plan.app.publicPorts,
   "app.releaseCommand": (plan) => plan.app.releaseCommand,
   processes: (plan) => plan.processes,
   "storage.sqlite": (plan) => plan.storage?.sqlite,
   "storage.files": (plan) => plan.storage?.files,
+  "storage.volumes": (plan) => plan.storage?.volumes,
+  companions: (plan) => plan.companions,
   externalServices: (plan) => plan.externalServices,
   // The source environment's workflow signs, and the promoted one's verify job checks it.
   "supplyChain.sign": (plan) => plan.supplyChain.sign,
@@ -51,17 +54,18 @@ export function sharedPartsDiffer(source: DeployPlan, plan: DeployPlan): string[
   return [...services, ...parts];
 }
 
-/** `own` storage with the SQLite and kept folders of `source` in place of its own. */
+/** `own` storage with the SQLite, kept folder and named volumes of `source` in place of its own. */
 export function sharedStorage(
   own: DeployPlan["storage"],
   source: DeployPlan,
 ): NonNullable<DeployPlan["storage"]> {
-  const { sqlite: _sqlite, files: _files, ...ownStorage } = own ?? {};
-  const { sqlite, files } = source.storage ?? {};
+  const { sqlite: _sqlite, files: _files, volumes: _volumes, ...ownStorage } = own ?? {};
+  const { sqlite, files, volumes } = source.storage ?? {};
   return {
     ...ownStorage,
     ...(sqlite === undefined ? {} : { sqlite }),
     ...(files === undefined ? {} : { files }),
+    ...(volumes === undefined ? {} : { volumes }),
   };
 }
 
@@ -80,9 +84,10 @@ export function withSharedParts(
     port: _port,
     healthPath: _healthPath,
     healthCheck: _healthCheck,
+    publicPorts: _publicPorts,
     ...app
   } = plan.app;
-  const { storage: _storage, ...rest } = plan;
+  const { storage: _storage, companions: _companions, ...rest } = plan;
   const storage = sharedStorage(plan.storage, source);
   return {
     ...rest,
@@ -91,6 +96,7 @@ export function withSharedParts(
       ...(source.app.port === undefined ? {} : { port: source.app.port }),
       ...(source.app.healthPath === undefined ? {} : { healthPath: source.app.healthPath }),
       ...(source.app.healthCheck === undefined ? {} : { healthCheck: source.app.healthCheck }),
+      ...(source.app.publicPorts === undefined ? {} : { publicPorts: source.app.publicPorts }),
       ...(source.app.build === undefined ? {} : { build: source.app.build }),
       ...(source.app.releaseCommand === undefined
         ? {}
@@ -100,6 +106,7 @@ export function withSharedParts(
     services: [...source.services, ...kept],
     externalServices: source.externalServices,
     ...(Object.keys(storage).length === 0 ? {} : { storage }),
+    ...(source.companions === undefined ? {} : { companions: source.companions }),
     supplyChain: { ...plan.supplyChain, sign: source.supplyChain.sign },
   };
 }

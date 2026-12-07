@@ -664,4 +664,138 @@ describe("feature 033: scaling across servers (plan-schema)", () => {
       }),
     ).toThrow(/shared server/);
   });
+
+  it("accepts scaling.autoscale on a multi-copy edge plan and applies defaults (ADR 0042 D12)", async () => {
+    const plan = await basePlan();
+    const parsed = DeployPlanSchema.parse({
+      ...plan,
+      app: { ...plan.app, servers: ["web-2", "web-3"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "nbg1",
+            serverType: "cpx22",
+            backups: false,
+          },
+        },
+        {
+          name: "web-3",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "nbg1",
+            serverType: "cpx22",
+            backups: false,
+          },
+        },
+      ],
+      network: networkFor(["web-2", "web-3"]),
+      scaling: {
+        loadBalancer: { kind: "edge" },
+        autoscale: {
+          app: plan.app.name,
+          environment: "prod",
+          billing: "kept",
+          statelessCopies: ["web-2", "web-3"],
+          minCopies: 1,
+          maxCopies: 3,
+          triggers: [{ metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 25 }],
+          monthlyBudgetCap: { amount: 50, currency: "EUR" },
+        },
+      },
+    });
+    expect(parsed.scaling?.autoscale).toEqual({
+      app: plan.app.name,
+      environment: "prod",
+      billing: "kept",
+      poolMode: "kept",
+      statelessCopies: ["web-2", "web-3"],
+      minCopies: 1,
+      maxCopies: 3,
+      cooldownSeconds: 300,
+      triggers: [
+        { metric: "cpu_percent", scaleOutAbove: 75, scaleInBelow: 25, sustainedSeconds: 60 },
+      ],
+      monthlyBudgetCap: { amount: 50, currency: "EUR" },
+      allowScaleInRemoval: false,
+    });
+  });
+
+  it("refuses scaling.autoscale for undeclared copy, stateful copy, request_latency_ms, provider LB, or app/env mismatch", async () => {
+    const plan = await basePlan();
+    const multiCopy = {
+      ...plan,
+      app: { ...plan.app, servers: ["web-2"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "hetzner" as const,
+            mode: "vps-compose" as const,
+            location: "nbg1",
+            serverType: "cpx22",
+            backups: false,
+          },
+        },
+      ],
+      network: networkFor(["web-2"]),
+    };
+    const validAutoscale = {
+      app: plan.app.name,
+      environment: "prod",
+      billing: "kept" as const,
+      statelessCopies: ["web-2"],
+      minCopies: 1,
+      maxCopies: 2,
+      triggers: [{ metric: "cpu_percent" as const, scaleOutAbove: 75, scaleInBelow: 25 }],
+      monthlyBudgetCap: { amount: 50, currency: "EUR" as const },
+    };
+
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...multiCopy,
+        scaling: { autoscale: { ...validAutoscale, app: "other-app" } },
+      }),
+    ).toThrow(/must match plan\.app\.name/);
+
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...multiCopy,
+        scaling: { autoscale: { ...validAutoscale, environment: "staging" } },
+      }),
+    ).toThrow(/must match the plan's environment/);
+
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...multiCopy,
+        scaling: { autoscale: { ...validAutoscale, statelessCopies: ["web-9"] } },
+      }),
+    ).toThrow(/not declared in app\.servers/);
+
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...multiCopy,
+        scaling: {
+          autoscale: {
+            ...validAutoscale,
+            triggers: [{ metric: "request_latency_ms", scaleOutAbove: 500, scaleInBelow: 150 }],
+          },
+        },
+      }),
+    ).toThrow(/request_latency_ms/);
+
+    expect(() =>
+      DeployPlanSchema.parse({
+        ...multiCopy,
+        dns: { provider: "cloudflare", domain: "shop.example.com", proxied: true, www: false },
+        scaling: {
+          loadBalancer: { kind: "provider" },
+          autoscale: validAutoscale,
+        },
+      }),
+    ).toThrow(/version 1 autoscaling only supports/);
+  });
 });

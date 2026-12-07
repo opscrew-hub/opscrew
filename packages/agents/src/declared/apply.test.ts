@@ -513,6 +513,42 @@ describe("applyDeclared", () => {
         files: { dir: "uploads" },
       });
     });
+
+    it("carries declared storage.volumes, records a used note, and keeps rolling strategy (069, FR-6905)", () => {
+      const volumes = [
+        { name: "media", dir: "media", purpose: "Uploaded images" },
+        { name: "exports", dir: "exports" },
+      ];
+      const { plan, lines } = apply({ storage: { volumes } });
+      expect(plan.storage).toEqual({ volumes });
+      expect(plan.deploy.strategy).toBe("rolling");
+      expect(lines).toContain(
+        `Used storage.volumes (media (media), exports (exports)) from ${FILE}.`,
+      );
+      // Re-applying is idempotent
+      const again = applyDeclared(plan, { schemaVersion: 1, storage: { volumes } }, FACTS);
+      expect(again.plan).toEqual(plan);
+      expect(again.lines).toEqual(lines);
+    });
+
+    it("carries declared companions and switches to recreate when companion publicPorts are set (070, FR-7006)", () => {
+      const digest = `sha256:${"a".repeat(64)}`;
+      const companions = [
+        {
+          name: "postfix",
+          image: { repository: "mailcow/postfix", tag: "1.76", digest },
+          memoryMb: 256,
+          enabled: true,
+          readOnlyRoot: false,
+          publicPorts: [{ port: 25, protocol: "tcp" as const, purpose: "SMTP" }],
+        },
+      ];
+      const { plan, lines } = apply({ companions });
+      expect(plan.companions).toHaveLength(1);
+      expect(plan.companions?.[0]?.name).toBe("postfix");
+      expect(plan.deploy.strategy).toBe("recreate");
+      expect(lines).toContain(`Used companions (postfix) from ${FILE}.`);
+    });
   });
 
   it("names a further app's own file", () => {
@@ -611,5 +647,55 @@ describe("withoutDeclaredChanges", () => {
     expect(
       kinds(withoutDeclaredChanges(changes, { schemaVersion: 1, app: { port: 8080 } })),
     ).toEqual(kinds(changes).filter((kind) => kind !== "port-config"));
+  });
+});
+
+describe("applyDeclared: app.publicPorts (067, FR-6705)", () => {
+  it("applies declared publicPorts and switches deploy.strategy to recreate automatically", () => {
+    const base = designed();
+    expect(base.deploy.strategy).toBe("rolling");
+    const { plan } = applyDeclared(
+      base,
+      {
+        schemaVersion: 1,
+        app: {
+          port: 8080,
+          healthPath: "/healthz/live",
+          publicPorts: [
+            { port: 25, protocol: "tcp", purpose: "SMTP" },
+            { port: 465, protocol: "tcp", purpose: "SMTPS" },
+          ],
+        },
+      },
+      FACTS,
+    );
+    expect(plan.app.publicPorts).toEqual([
+      { port: 25, protocol: "tcp", purpose: "SMTP" },
+      { port: 465, protocol: "tcp", purpose: "SMTPS" },
+    ]);
+    expect(plan.deploy.strategy).toBe("recreate");
+    expect(plan.deploy.reason).toContain("public host ports");
+  });
+
+  it("works alongside app.healthCheck (no web process) for game/UDP servers", () => {
+    const raw = designed();
+    const base = { ...raw, processes: { ...raw.processes, cron: [] } };
+    const { plan } = applyDeclared(
+      base,
+      {
+        schemaVersion: 1,
+        app: {
+          healthCheck: { kind: "process" },
+          publicPorts: [{ port: 27015, protocol: "udp", purpose: "Game traffic" }],
+        },
+      },
+      FACTS,
+    );
+    expect(plan.app.port).toBeUndefined();
+    expect(plan.app.healthCheck).toEqual({ kind: "process" });
+    expect(plan.app.publicPorts).toEqual([
+      { port: 27015, protocol: "udp", purpose: "Game traffic" },
+    ]);
+    expect(plan.deploy.strategy).toBe("recreate");
   });
 });

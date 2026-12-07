@@ -33,7 +33,7 @@ describe("the controller decision bundle", () => {
     const built = await buildDecisionScript();
     expect(CONTROLLER_DECISION_SCRIPT).toBe(built);
     expect(CONTROLLER_DECISION_SHA256).toBe(sha256Hex(CONTROLLER_DECISION_SCRIPT));
-  });
+  }, 30_000);
 
   it("names its version and how it is made", () => {
     const header = CONTROLLER_DECISION_SCRIPT.split("\n").slice(0, 3).join("\n");

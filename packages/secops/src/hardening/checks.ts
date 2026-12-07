@@ -137,27 +137,32 @@ const ufwEnabled: HostCheck = {
   },
 };
 
-const listeningPorts: HostCheck = {
-  id: "listening-ports",
-  title: "Only SSH and web ports listen on public addresses",
-  severity: "high",
-  command: "ss -H -tln",
-  evaluate(result) {
-    if (result.exitCode !== 0)
-      return check(this, "warn", "Could not list listening ports (ss failed).");
-    const unexpected = publicListeningPorts(result.stdout).filter(
-      (p) => ![22, 80, 443].includes(p),
-    );
-    return unexpected.length === 0
-      ? check(this, "pass", "Only ports 22, 80 and 443 listen on public addresses.")
-      : check(
-          this,
-          "fail",
-          `Unexpected ports listen on public addresses: ${unexpected.join(", ")}.`,
-          "Do not publish container ports other than Caddy's 80/443; reach databases over the internal Docker network.",
-        );
-  },
-};
+function listeningPortsCheck(publicTcpPorts: readonly number[] = []): HostCheck {
+  const extra = [...new Set(publicTcpPorts)].sort((a, b) => a - b);
+  const allowed = new Set([22, 80, 443, ...extra]);
+  const extraText = extra.length > 0 ? ` and declared public TCP ports (${extra.join(", ")})` : "";
+  return {
+    id: "listening-ports",
+    title: "Only SSH and web ports listen on public addresses",
+    severity: "high",
+    command: "ss -H -tln",
+    evaluate(result) {
+      if (result.exitCode !== 0)
+        return check(this, "warn", "Could not list listening ports (ss failed).");
+      const unexpected = publicListeningPorts(result.stdout).filter((p) => !allowed.has(p));
+      return unexpected.length === 0
+        ? check(this, "pass", `Only ports 22, 80 and 443${extraText} listen on public addresses.`)
+        : check(
+            this,
+            "fail",
+            `Unexpected ports listen on public addresses: ${unexpected.join(", ")}.`,
+            "Do not publish container ports other than Caddy's 80/443 or ports declared in app.publicPorts; reach databases over the internal Docker network.",
+          );
+    },
+  };
+}
+
+const listeningPorts: HostCheck = listeningPortsCheck();
 
 const dockerTcp: HostCheck = {
   id: "docker-socket-not-exposed",
@@ -273,6 +278,8 @@ export interface OwnServerHardening {
   rootLogin: boolean;
   /** The user explicitly chose to keep password logins (`--password-logins keep`). */
   passwordsKept: boolean;
+  /** Plan-declared TCP public ports (`app.publicPorts`) allowed to listen on public addresses. */
+  publicTcpPorts?: readonly number[] | undefined;
 }
 
 const OWN_SSH_REMEDIATION =
@@ -346,11 +353,13 @@ function ownSshDropin(own: OwnServerHardening): HostCheck {
   };
 }
 
-/** Only sshd's real ports and the web ports may listen on public addresses of a server the user owns. */
+/** Only sshd's real ports, the web ports, and plan-declared public TCP ports may listen on public addresses of a server the user owns. */
 function ownListeningPorts(own: OwnServerHardening): HostCheck {
   const ssh = [...new Set(own.sshPorts)].sort((a, b) => a - b);
-  const allowed = new Set([...ssh, 80, 443]);
+  const extra = [...new Set(own.publicTcpPorts ?? [])].sort((a, b) => a - b);
+  const allowed = new Set([...ssh, 80, 443, ...extra]);
   const sshText = `SSH (port ${ssh.join(", ")})`;
+  const extraText = extra.length > 0 ? `, and declared public TCP ports (${extra.join(", ")})` : "";
   return {
     ...listeningPorts,
     evaluate(result) {
@@ -358,15 +367,31 @@ function ownListeningPorts(own: OwnServerHardening): HostCheck {
         return check(this, "warn", "Could not list listening ports (ss failed).");
       const unexpected = publicListeningPorts(result.stdout).filter((p) => !allowed.has(p));
       return unexpected.length === 0
-        ? check(this, "pass", `Only ${sshText} and the web ports listen on public addresses.`)
+        ? check(
+            this,
+            "pass",
+            `Only ${sshText}, the web ports${extraText} listen on public addresses.`.replace(
+              `Only ${sshText}, the web ports listen`,
+              `Only ${sshText} and the web ports listen`,
+            ),
+          )
         : check(
             this,
             "fail",
             `Unexpected ports listen on public addresses: ${unexpected.join(", ")} (SSH uses ${ssh.join(", ")}).`,
-            "Do not publish container ports other than Caddy's; reach databases over the internal Docker network. If it is a service of yours that must be reachable, make sure the firewall (ufw) lets in only what it should.",
+            "Do not publish container ports other than Caddy's or ports declared in app.publicPorts; reach databases over the internal Docker network. If it is a service of yours that must be reachable, make sure the firewall (ufw) lets in only what it should.",
           );
     },
   };
+}
+
+/** The host checks for a cloud server, optionally allowing plan-declared TCP public ports. */
+export function cloudHostChecks(publicTcpPorts: readonly number[] = []): readonly HostCheck[] {
+  if (publicTcpPorts.length === 0) return HOST_CHECKS;
+  const checkPorts = listeningPortsCheck(publicTcpPorts);
+  return HOST_CHECKS.map((hostCheck) =>
+    hostCheck.id === "listening-ports" ? checkPorts : hostCheck,
+  );
 }
 
 /** The host checks for a server the user already owns (see {@link OwnServerHardening}). */

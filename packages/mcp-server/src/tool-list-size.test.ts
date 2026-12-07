@@ -5,15 +5,17 @@ import { createOpscrewMcpServer } from "./server";
 
 /**
  * A client without MCP tool search loads every tool definition into every session, so the list
- * has a budget (issue #9): about 10,000 tokens at four characters a token.
+ * has a target (issue #9): about 10,000 tokens at four characters a token. It is a target, not a
+ * cap: the list may grow past it as OpsCrew grows (the founder, 2026-12-07), and this test only
+ * warns, so that growth is seen and kept lean, never blocked.
  */
-const TOOL_LIST_BUDGET = 40_000;
+const TOOL_LIST_TARGET = 40_000;
 
-/** No tool may be removed to meet the budget. */
+/** No tool may be removed to meet the target. */
 const TOOL_COUNT = 48;
 
 describe("tools/list", () => {
-  it(`stays under ${TOOL_LIST_BUDGET} characters with every tool listed`, async () => {
+  it(`lists every tool and reports the list's size against its ${TOOL_LIST_TARGET}-character target`, async () => {
     const server = createOpscrewMcpServer({
       version: "0.0.0-test",
       env: {},
@@ -36,7 +38,11 @@ describe("tools/list", () => {
         `tools/list: ${tools.length} tools, ${total} characters (descriptions ${descriptions}, input schemas ${inputSchemas}); instructions ${instructions}`,
       );
       expect(tools).toHaveLength(TOOL_COUNT);
-      expect(total).toBeLessThanOrEqual(TOOL_LIST_BUDGET);
+      if (total > TOOL_LIST_TARGET) {
+        console.warn(
+          `tools/list is ${total - TOOL_LIST_TARGET} characters over its ${TOOL_LIST_TARGET}-character target: keep new descriptions short.`,
+        );
+      }
     } finally {
       await client.close();
       await server.close();

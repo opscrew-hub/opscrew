@@ -26,9 +26,10 @@ or file/in-memory sessions — breaks across copies.
 OpsCrew checks this before you scale out:
 
 - **Hard blocks in `opscrew/plan.yaml`:** `npx opscrew design` refuses `app.servers` and worker
-  `servers` when your plan uses local [SQLite](databases.md#sqlite) (`storage.sqlite`) or a local
-  kept folder (`storage.files`). Move your database to PostgreSQL or another networked database, and
-  move uploaded files to [S3-compatible object storage](object-storage.md) first.
+  `servers` when your plan uses local [SQLite](databases.md#sqlite) (`storage.sqlite`), a local
+  kept folder (`storage.files`), or local persistent volumes (`storage.volumes`). Move your database
+  to PostgreSQL or another networked database, and move uploaded files to
+  [S3-compatible object storage](object-storage.md) first.
 - **Framework session and upload checks:** `npx opscrew analyze` deterministically inspects common
   frameworks (Laravel/PHP, Express/Node.js, Django/Python and Rails/Ruby) for local session drivers
   (such as `SESSION_DRIVER=file` or Express's default in-memory `MemoryStore`) and local disk
@@ -182,8 +183,9 @@ sustained web process memory pressure, or hitting the largest single-server tier
 
 - If no local-state blockers are present, advise proposes adding a second web server under
   `servers` and `app.servers`.
-- If `storage.sqlite`, `storage.files`, or framework `statelessIssues` from `opscrew/architecture.json`
-  are present, advise lists each concrete blocker and its fix before suggesting horizontal copies.
+- If `storage.sqlite`, `storage.files`, `storage.volumes`, or framework `statelessIssues` from
+  `opscrew/architecture.json` are present, advise lists each concrete blocker and its fix before
+  suggesting horizontal copies.
 
 ## Managed cloud load balancers (optional HA)
 
@@ -386,3 +388,149 @@ npx opscrew canary abort      # stops routing to the canary and removes the cana
   `promote`, or `abort` pull images or send registry tokens. `opscrew canary status` is strictly
   read-only. Canary rollouts do not apply to Portainer, localhost, previews, hosting accounts, or
   serverless sites.
+
+## Bounded autoscaling (version 1: kept server pool)
+
+When your app already runs stateless web copies in `app.servers` behind the front server's edge
+load balancer (`scaling.loadBalancer.kind: edge`), you can opt into OpsCrew's bounded autoscaling
+controller (`scaling.autoscale` in `opscrew/plan.yaml`).
+
+> **Version 1 saves no money:** Version 1 starts and stops app containers on the copy servers you
+> already provisioned and keep paying for, so it saves no money on cloud server bills — it frees
+> capacity during quiet periods and brings standby copies online automatically under load.
+
+```yaml
+scaling:
+  loadBalancer:
+    kind: edge
+    policy: least_conn
+  autoscale:
+    app: shop
+    environment: prod
+    billing: kept
+    statelessCopies: [web-2]
+    minCopies: 1
+    maxCopies: 2
+    cooldownSeconds: 300
+    triggers:
+      - metric: cpu_percent
+        scaleOutAbove: 70
+        scaleInBelow: 25
+        sustainedSeconds: 180
+    monthlyBudgetCap:
+      amount: 50
+      currency: EUR
+    allowScaleInRemoval: true
+```
+
+**How it works and what it enforces:**
+
+- **Where the controller runs and what it can reach:** The autoscaler runs on `app` every 60 seconds
+  as the `deploy` user (`opscrew-autoscale@<app>.timer`). It holds **no cloud, GitHub, or registry
+  credentials**. On `app` it uses Docker (which reaches every container and file on that server). On
+  each server in `statelessCopies`, OpsCrew installs `/usr/local/sbin/opscrew-copy-control` and an
+  SSH key on `app` whose forced command allows only `status`, `stats`, `start`, `stop`, and
+  `rollback` for this app. Anyone with root or `docker` group access on these servers (including the
+  deploy runner) can use that access beyond the recipe's limits.
+- **Strict isolation and preconditions:** Before installing, `opscrew provision` verifies that `app`
+  and every server in `statelessCopies` host only this app (no `target.shares`, no other apps, no
+  PR previews, no other app's deploy runner, and no misplaced copy-control key), that an alert path
+  (the scheduled check key or uptime reports) is installed, that the full kept pool's monthly cost
+  fits within `monthlyBudgetCap`, that `scaling.loadBalancer.kind` is `edge`, that triggers use
+  measured metrics (`cpu_percent` or `memory_percent`), and that your deploy workflow respects
+  `.controllers/active-copies` (so deploys keep stopped copies stopped).
+- **Tamper-evident recipe and isolated decision program:** Every bound, price figure, and date is
+  hashed into the plan's SHA-256 approval hash and pinned into a root-owned systemd drop-in. Before
+  acting, the controller verifies the recipe and decision bundle SHA-256 hashes, coordinates on
+  `.start.lock`, writes a concurrency lease, and evaluates the policy inside an isolated read-only
+  container with `--network none` and no Docker socket.
+- **Safe scale-out and drained scale-in:** On `scale-out`, the controller starts the next declared
+  copy, waits for its HTTP health check on `app-proxy:18090` (holding `.start.lock` for up to about
+  3½ minutes — 30 checks × 5 s timeout + 2 s sleep — so a deploy arriving concurrently waits until
+  the check finishes or times out), adds it to `.controllers/active-copies`, and reloads front
+  upstreams (`start.sh upstreams`). On `scale-in` (only when `allowScaleInRemoval: true`), it
+  removes the copy from `active-copies` and reloads front upstreams **first**, waits
+  `drainSeconds + 2 × healthCheckIntervalSeconds` for in-flight requests to drain, and only then
+  stops the copy container.
+- **Approvals and removal:** Installing or changing `scaling.autoscale` requires typing `<app>-<env>`
+  against the plan's SHA-256 hash; enabling `allowScaleInRemoval: true` additionally requires
+  destructive confirmation (`allowDestroy`). Removing `scaling.autoscale` from `opscrew/plan.yaml`
+  and running `opscrew provision` disables the timer, starts any stopped copies, deletes
+  `.controllers/active-copies`, reloads all copies back into the front upstreams, and keeps
+  `.controllers/actions.log` for audit history.
+- **Inspecting status:** `npx opscrew status` shows the active stateless copies, remaining cooldown,
+  whether the installed recipe hash matches your locally approved hash, and recent actions from
+  `.controllers/actions.log`. Alerts from `refused-budget`, `refused-state`, or `recipe-changed`
+  surface through your scheduled check or uptime report path.
+
+## On-demand cloud pool autoscaling (version 2)
+
+On cloud server providers whose registry declaration supports a project-isolated controller token
+(`controllerToken`, hourly billing with no setup fee and immediate server deletion), you can switch
+`scaling.autoscale` from `poolMode: kept` to `poolMode: on-demand` with `billing: per-copy` so
+stateless copies are created on demand when load rises and deleted immediately after draining when
+load cools:
+
+```yaml
+scaling:
+  loadBalancer:
+    kind: edge
+    policy: least_conn
+  autoscale:
+    app: shop
+    environment: prod
+    poolMode: on-demand
+    billing: per-copy
+    statelessCopies: [pool-1, pool-2]
+    minCopies: 1
+    maxCopies: 3
+    cooldownSeconds: 300
+    triggers:
+      - metric: cpu_percent
+        scaleOutAbove: 70
+        scaleInBelow: 25
+        sustainedSeconds: 180
+    monthlyBudgetCap:
+      amount: 40
+      currency: EUR
+    allowScaleInRemoval: true
+```
+
+**How version 2 keeps credentials and state isolated:**
+
+- **Read-only token isolation probe (`probeControllerToken`):** Before approving installation or
+  rotating the pool token — and again read-only during `opscrew status` and `opscrew drift` whenever
+  the pool token env var (such as `OPSCREW_CONTROLLER_HCLOUD_TOKEN`) is set — OpsCrew verifies that
+  the candidate token is **not** your main provisioning token and that every visible server, volume,
+  network, firewall, SSH key, snapshot, custom image, load balancer, primary IP, floating IP,
+  certificate, and placement group belongs exclusively to this app's pool (`managed-by=opscrew`,
+  `opscrew-pool=<app>`). If the token can see any other resource, installation/rotation is refused
+  and `status`/`drift` alert with every foreign resource named.
+- **Target-enforced count and budget cap before `tofu apply`:** Before modifying
+  `.provisioned-copies` or running `tofu apply`, `/usr/local/lib/opscrew/autoscale-pool-action.sh`
+  independently verifies `/srv/apps/<app>/.controllers/autoscale.json` against the root-owned
+  systemd drop-in SHA-256 and refuses any `ensure` whose copy is not in `statelessCopies`, would
+  exceed `maxCopies`, or whose projected monthly cost (`fixedMonthlyCost + targetCopies ×
+  unitMonthlyCost`) exceeds `monthlyBudgetCap` (ADR 0042 D2).
+- **Dedicated encrypted OpenTofu pool root on `app`:** Pool copies are managed by a vendored
+  OpenTofu root in `/srv/apps/<app>/.controllers/pool/` with OpenTofu native state encryption
+  (`pbkdf2` + `aes_gcm`, `enforced = true`) using a dedicated pool-only passphrase stored root-owned
+  `0600` in `/etc/opscrew/controllers/<app>/pool-state.passphrase` (never shared with your main
+  root's state passphrase). Pool copies are not declared in `plan.servers`, so subsequent
+  `opscrew provision` runs never undo the controller's scaling state.
+- **Static WireGuard peers and registry-free image transfer:** Every slot in `statelessCopies` gets
+  a pre-assigned static WireGuard address (`10.88.0.50+`) and keypair at install time so newly
+  booted copies join the private mesh without changing WireGuard on any other server. The running
+  image is copied directly from `app` over WireGuard (`docker save | ssh ... docker load`), keeping
+  container registry credentials completely off every server.
+- **Scoped credential storage, rotation, and blast-radius disclosure:** The pool controller token is
+  delivered strictly on stdin at apply time, verified against its SHA-256 in the approved host plan,
+  and stored root-owned `0600` in `/etc/opscrew/controllers/<app>/controller-token`. Rotate it at
+  any time with `opscrew rotate controller-token` (which re-runs `probeControllerToken` before
+  replacing the file). **Who can exceed the cap:** anyone with root on `app` or in its `docker`
+  group (including the deploy runner) can use the controller token to create servers up to the
+  provider project's quota, beyond `monthlyBudgetCap` — configure your cloud provider's project
+  server limit or spending alert for that dedicated pool project.
+- **Teardown order:** `opscrew destroy` runs `destroy-all` on the pool root first so every active
+  on-demand pool server is deleted before `app` is torn down.
+

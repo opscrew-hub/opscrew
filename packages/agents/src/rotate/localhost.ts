@@ -14,6 +14,8 @@ import { mkdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import {
+  companionEnvFile,
+  filterCompanionEnv,
   localComposeProject,
   POSTGRES_RUNTIME_SECRET,
   processServices,
@@ -22,7 +24,7 @@ import {
   SNAPSHOT_GENERATIONS,
   serviceRotation,
 } from "@opscrew/iac-templates";
-import { type DeployPlan, poolerName, postgresPooler } from "@opscrew/plan-schema";
+import { companionsOf, type DeployPlan, poolerName, postgresPooler } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { projectObjects } from "../localhost/docker";
@@ -148,7 +150,16 @@ export async function rotateLocalServices(
     const app = join(folder, "app.env");
     const text = await readTextIfExists(app);
     if (text !== undefined) {
-      await writeFileAtomic(app, await appEnvWith(values, which, text), { mode: 0o600 });
+      const nextAppEnv = await appEnvWith(values, which, text);
+      await writeFileAtomic(app, nextAppEnv, { mode: 0o600 });
+      for (const companion of companionsOf(plan)) {
+        if ((companion.envFrom?.length ?? 0) === 0) continue;
+        await writeFileAtomic(
+          join(folder, companionEnvFile(companion.name)),
+          filterCompanionEnv(nextAppEnv, companion.envFrom ?? []),
+          { mode: 0o600 },
+        );
+      }
     }
   };
   /** The rotated services that run and are created again for their new values. */
@@ -310,7 +321,10 @@ export async function rotateLocalServices(
       // The switch, and its undo's, once the databases and the env files have the values.
       async switchApp() {
         await compose(poolers, true);
-        await compose(["app", ...processServices(plan)]);
+        const envCompanions = companionsOf(plan)
+          .filter((companion) => (companion.envFrom?.length ?? 0) > 0)
+          .map((companion) => companion.name);
+        await compose(["app", ...processServices(plan), ...envCompanions]);
       },
     },
     options,

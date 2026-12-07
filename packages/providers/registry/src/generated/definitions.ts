@@ -11,6 +11,7 @@ import { definition as vultrDefinition } from "@opscrew/provider-vultr";
 import { definition as scalewayDefinition } from "@opscrew/provider-scaleway";
 import { definition as upcloudDefinition } from "@opscrew/provider-upcloud";
 import { definition as ionosDefinition } from "@opscrew/provider-ionos";
+import { definition as netcupDefinition } from "@opscrew/provider-netcup";
 
 /** Every built-in cloud server provider's definition, in order; the registry validates each. */
 export const CLOUD_PROVIDER_DEFINITIONS: readonly CloudProviderDefinition[] = [
@@ -24,4 +25,5 @@ export const CLOUD_PROVIDER_DEFINITIONS: readonly CloudProviderDefinition[] = [
   scalewayDefinition,
   upcloudDefinition,
   ionosDefinition,
+  netcupDefinition,
 ];

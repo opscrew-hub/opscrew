@@ -96,6 +96,8 @@ import {
   callsRedisModules,
   healthRouteFromPath,
   isAppCodeFile,
+  isEnvSourceFile,
+  isNonAppEnvDir,
   isRuntimeCodeFile,
   isSourceFile,
   LARAVEL_ROUTE_FILE,
@@ -489,17 +491,28 @@ export async function detectProjectDetails(
     if (text !== undefined) signals.set(file, scanSource(text));
   });
 
+  const ownRootsByDepth = [...ownPaths].sort((a, b) => depthOf(b) - depthOf(a));
+  const relToOwn = (file: string): string => {
+    const owner = ownRootsByDepth.find((dir) => isWithin(dir, file));
+    return owner ? relativeTo(owner, file) : file;
+  };
   const envFiles: { path: string; text: string }[] = [];
   for (const path of scopedFiles.filter(
-    (file) => isCommittedEnvFile(file) && (isOwn(file) || (rootFiles && dirnameRel(file) === ".")),
+    (file) =>
+      isCommittedEnvFile(file) &&
+      !isNonAppEnvDir(relToOwn(file)) &&
+      (isOwn(file) || (rootFiles && dirnameRel(file) === ".")),
   )) {
     envFiles.push({ path, text: (await read(path)) ?? "" });
   }
   const envTexts = envFiles.map((file) => file.text);
   const ownSignals = new Map([...signals].filter(([file]) => isOwn(file)));
+  const envSignals = new Map([...ownSignals].filter(([file]) => isEnvSourceFile(relToOwn(file))));
   // PHP code's reads of the app's variables (`vendor/` is never walked).
   const phpReads: EnvRead[] = [];
-  const phpFiles = ownFiles.filter((file) => file.endsWith(".php"));
+  const phpFiles = ownFiles.filter(
+    (file) => file.endsWith(".php") && isEnvSourceFile(relToOwn(file)),
+  );
   await mapLimit(phpFiles, 16, async (file) => {
     phpReads.push(...extractPhpEnvReads((await read(file)) ?? ""));
   });
@@ -511,7 +524,7 @@ export async function detectProjectDetails(
     }
   }
   const viteReads = await viteConfigReads(appDir, filesIn, fileSet, read);
-  const collected = collectEnvVars(ownSignals, viteReads, envFiles, phpReads);
+  const collected = collectEnvVars(envSignals, viteReads, envFiles, phpReads);
   const { configUrlSchemes, envUrls } = collected;
   // Laravel Sail's development settings (the container user's ids) are never asked.
   const sail =
