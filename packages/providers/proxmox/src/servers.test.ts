@@ -274,13 +274,13 @@ describe("074 T7405: Proxmox VE servers and snapshots API", () => {
     );
 
     await api.rebuild("101", "101:opscrew-20261207-0800");
-    expect(
-      calls.some(
-        (c) =>
-          c.method === "POST" &&
-          c.path === "/nodes/pve1/qemu/101/snapshot/opscrew-20261207-0800/rollback",
-      ),
-    ).toBe(true);
+    const rollback = calls.find(
+      (c) =>
+        c.method === "POST" &&
+        c.path === "/nodes/pve1/qemu/101/snapshot/opscrew-20261207-0800/rollback",
+    );
+    // OpsCrew's snapshots hold no RAM, so the rollback must start the VM again.
+    expect(rollback?.body).toEqual({ start: 1 });
   });
 
   it("uses graceful shutdown for powerOff (never stop), plus powerOn and restart", async () => {

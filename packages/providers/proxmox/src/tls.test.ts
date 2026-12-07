@@ -10,7 +10,10 @@ import {
   localCaCertificate,
   signedLeafCertificate,
 } from "@opscrew/core";
+import { fakeToken } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { ProxmoxClient, readProxmoxCredentials } from "./client";
 import {
   assertNotInsecure,
   createHttpsProxmoxTransport,
@@ -18,6 +21,9 @@ import {
   normalizeProxmoxEndpoint,
   PROXMOX_ENV,
 } from "./tls";
+
+/** Node's code for a certificate from an issuer it doesn't trust (the leaf alone is sent). */
+const UNKNOWN_ISSUER = "UNABLE_TO_VERIFY_LEAF_SIGNATURE";
 
 const tempDirs: string[] = [];
 
@@ -52,15 +58,16 @@ async function withHttpsServer<T>(
   cert: string,
   key: string,
   run: (url: string) => Promise<T>,
+  host: { listen: string; url: string } = { listen: "127.0.0.1", url: "localhost" },
 ): Promise<T> {
   const server = createServer({ cert, key }, (_req, res) => {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ data: { version: "8.4.1" } }));
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(0, host.listen, resolve));
   const { port } = server.address() as AddressInfo;
   try {
-    return await run(`https://localhost:${port}/api2/json/version`);
+    return await run(`https://${host.url}:${port}/api2/json/version`);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -168,7 +175,7 @@ describe("074 T7403: Proxmox TLS policy, endpoint normalization, and pinned tran
           headers: { Accept: "application/json" },
           timeoutMs: 5_000,
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: UNKNOWN_ISSUER });
     });
 
     // Default transport without PROXMOX_VE_CA_FILE also refuses a self-signed CA.
@@ -181,7 +188,75 @@ describe("074 T7403: Proxmox TLS policy, endpoint normalization, and pinned tran
           headers: { Accept: "application/json" },
           timeoutMs: 5_000,
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: UNKNOWN_ISSUER });
+    });
+  });
+
+  it("reaches an IPv6-literal endpoint and still checks the certificate's name", async () => {
+    const trusted = makeCertPair("Trusted Proxmox CA", "localhost");
+    const transport = createHttpsProxmoxTransport({ ca: trusted.caCert });
+    // The certificate names only localhost: a TLS name error (not a DNS lookup of "[::1]") shows
+    // the request reached the server at [::1] and that verification still applies.
+    await withHttpsServer(
+      trusted.leafCert,
+      trusted.leafPrivateKey,
+      async (url) => {
+        await expect(
+          transport({ url, method: "GET", headers: {}, timeoutMs: 5_000 }),
+        ).rejects.toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+      },
+      { listen: "::1", url: "[::1]" },
+    );
+  });
+});
+
+describe("074 T7403: the client's CA wiring", () => {
+  it("connects through the default transport with the CA read from PROXMOX_VE_CA_FILE, and refuses another CA", async () => {
+    const trusted = makeCertPair("Trusted Proxmox CA", "localhost");
+    const untrusted = makeCertPair("Other Proxmox CA", "localhost");
+    const token = fakeToken(
+      "opscrew@pve!opscrew={{hex:8}}-{{hex:4}}-{{hex:4}}-{{hex:4}}-{{hex:12}}",
+      "ca-wiring",
+    );
+    const files: Record<string, string> = { "/etc/opscrew/pve-root-ca.pem": trusted.caCert };
+    const readFile = (path: string) => {
+      const text = files[path];
+      if (text === undefined) throw new Error(`ENOENT: ${path}`);
+      return text;
+    };
+
+    const clientFor = (endpoint: string): ProxmoxClient => {
+      const read = readProxmoxCredentials(
+        {
+          [PROXMOX_ENV.endpoint]: endpoint,
+          [PROXMOX_ENV.apiToken]: token,
+          [PROXMOX_ENV.caFile]: "/etc/opscrew/pve-root-ca.pem",
+        },
+        undefined,
+        readFile,
+      );
+      const credentials = read.credentials;
+      if (credentials === undefined) throw new Error(read.invalid ?? "no credentials");
+      expect(credentials.trust.mode).toBe("pinned-ca");
+      // No transport is injected: the client builds the default one with the pinned CA.
+      return new ProxmoxClient({ ...credentials, sleep: async () => {} });
+    };
+
+    await withHttpsServer(trusted.leafCert, trusted.leafPrivateKey, async (url) => {
+      const client = clientFor(new URL(url).origin);
+      const version = await client.get(
+        "/version",
+        z.object({ version: z.string() }),
+        "read version",
+      );
+      expect(version).toEqual({ version: "8.4.1" });
+    });
+
+    await withHttpsServer(untrusted.leafCert, untrusted.leafPrivateKey, async (url) => {
+      const client = clientFor(new URL(url).origin);
+      await expect(
+        client.get("/version", z.object({ version: z.string() }), "read version"),
+      ).rejects.toThrow(/TLS verification failed/);
     });
   });
 });

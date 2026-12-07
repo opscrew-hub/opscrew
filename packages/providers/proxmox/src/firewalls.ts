@@ -1,7 +1,13 @@
 import type { FirewallApi, WantedFirewall, WantedFirewallRule } from "@opscrew/contracts";
 import { OpsCrewError, plural } from "@opscrew/core";
 import { z } from "zod";
-import type { ProxmoxClient } from "./client";
+import {
+  isTemplate,
+  listQemuVms,
+  type ProxmoxClient,
+  parseProxmoxVmId,
+  VmConfigSchema,
+} from "./client";
 
 /** Prefix on every Proxmox VM firewall rule comment managed by OpsCrew. */
 export const OPSCREW_FIREWALL_COMMENT_PREFIX = "opscrew:";
@@ -30,15 +36,6 @@ const ClusterFirewallOptionsSchema = z.object({
   enable: z.union([z.number(), z.boolean()]).optional(),
 });
 
-const ClusterVmSchema = z.object({
-  vmid: z.number().int().positive(),
-  node: z.string().min(1),
-  type: z.string(),
-  template: z.union([z.number(), z.boolean()]).optional(),
-});
-
-const VmConfigSchema = z.record(z.string(), z.unknown());
-
 const VmFirewallOptionsSchema = z.object({
   enable: z.union([z.number(), z.boolean()]).optional(),
   policy_in: z.string().optional(),
@@ -56,17 +53,6 @@ const ExistingProxmoxRuleSchema = z.object({
   comment: z.string().optional(),
 });
 type ExistingProxmoxRule = z.infer<typeof ExistingProxmoxRuleSchema>;
-
-function parseVmId(raw: string): number {
-  const trimmed = raw.trim();
-  if (!/^[1-9]\d*$/.test(trimmed)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Invalid Proxmox VE VM ID "${raw}": expected a positive integer VMID.`,
-    );
-  }
-  return Number.parseInt(trimmed, 10);
-}
 
 /**
  * Maps OpsCrew's {@link WantedFirewallRule} list to Proxmox VE VM inbound rules marked with
@@ -183,17 +169,10 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
   async function locateVms(
     serverIds: readonly string[],
   ): Promise<Array<{ vmid: number; node: string }>> {
-    const resources = await client.get(
-      "/cluster/resources",
-      z.array(ClusterVmSchema),
-      "locate Proxmox VE VMs for firewall",
-      { type: "vm" },
-    );
-    const byId = new Map(
-      resources.filter((r) => r.type === "qemu").map((r) => [r.vmid, r.node] as const),
-    );
+    const vms = await listQemuVms(client, "locate Proxmox VE VMs for firewall");
+    const byId = new Map(vms.map((r) => [r.vmid, r.node] as const));
     return serverIds.map((raw) => {
-      const vmid = parseVmId(raw);
+      const vmid = parseProxmoxVmId(raw);
       const node = byId.get(vmid);
       if (node === undefined) {
         throw new OpsCrewError("PROVIDER_ERROR", `Proxmox VE VM ${vmid} was not found.`);
@@ -382,16 +361,11 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
       }
 
       const targetComment = `${OPSCREW_FIREWALL_COMMENT_PREFIX}${name}`;
-      const resources = await client.get(
-        "/cluster/resources",
-        z.array(ClusterVmSchema),
-        `find Proxmox VE VMs for firewall "${name}" removal`,
-        { type: "vm" },
-      );
+      const vms = await listQemuVms(client, `find Proxmox VE VMs for firewall "${name}" removal`);
 
       let removedAny = false;
-      for (const vm of resources) {
-        if (vm.type !== "qemu" || vm.template === 1 || vm.template === true) continue;
+      for (const vm of vms) {
+        if (isTemplate(vm)) continue;
         const base = `/nodes/${encodeURIComponent(vm.node)}/qemu/${vm.vmid}`;
         const existing = await client.get(
           `${base}/firewall/rules`,

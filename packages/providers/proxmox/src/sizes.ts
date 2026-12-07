@@ -1,5 +1,6 @@
 import type { ComputeCatalog, ComputeOffer, ProviderExtras, ProviderId } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import { PROXMOX_PROVIDER_ID } from "./client";
 
 /** Fixed Proxmox VE location representing the node holding the user's prepared template (074 design 10). */
 export const PROXMOX_LOCATION = "node";
@@ -98,9 +99,6 @@ export function parseProxmoxSize(raw: string): ProxmoxVmSize {
   }
   return { id, vcpus, memoryGb, diskGb };
 }
-
-// T7409 registers "proxmox" in generated CloudProviderId via `pnpm gen:providers`.
-const PROXMOX_PROVIDER_ID = "proxmox" as ProviderId;
 
 /**
  * Offline static catalogue of Proxmox VE VM sizing rungs (074 design 9 & 10).

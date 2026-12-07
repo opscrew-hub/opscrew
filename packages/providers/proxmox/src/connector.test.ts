@@ -27,6 +27,7 @@ function makeHealthyTransport(): ProxmoxTransport {
           node: "pve1",
           type: "qemu",
           template: 1,
+          tags: "opscrew-template",
         },
       ]);
     }
@@ -40,7 +41,8 @@ function makeHealthyTransport(): ProxmoxTransport {
       });
     }
     if (p === "/access/permissions") {
-      return ok({
+      const path = new URL(req.url).searchParams.get("path") ?? "";
+      const granted: Record<string, Record<string, number>> = {
         "/pool/opscrew": {
           "VM.Allocate": 1,
           "VM.Audit": 1,
@@ -59,7 +61,8 @@ function makeHealthyTransport(): ProxmoxTransport {
         "/storage/local-lvm": { "Datastore.AllocateSpace": 1, "Datastore.Audit": 1 },
         "/sdn/zones/localnetwork/vmbr0": { "SDN.Use": 1 },
         "/nodes/pve1": { "Sys.Audit": 1 },
-      });
+      };
+      return ok({ [path]: granted[path] ?? {} });
     }
     if (p === "/cluster/firewall/options") return ok({ enable: 1 });
     if (p === "/nodes/pve1/status") {
@@ -128,6 +131,33 @@ describe("074 T7407: proxmoxConnector", () => {
     expect(called).toBe(false);
     // Secret was registered with the redactor even when insecure was refused.
     expect(redactor.redact(SAMPLE_TOKEN)).not.toContain(SAMPLE_TOKEN);
+  });
+
+  it("stays unconfigured with a root@pam token and verifyCredentials names the fix", async () => {
+    let called = false;
+    const conn = proxmoxConnector({
+      env: {
+        [PROXMOX_ENV.endpoint]: "https://pve.example.com:8006",
+        [PROXMOX_ENV.apiToken]: fakeToken(
+          "root@pam!opscrew={{hex:8}}-{{hex:4}}-{{hex:4}}-{{hex:4}}-{{hex:12}}",
+          "t7407-root",
+        ),
+      },
+      transport: async () => {
+        called = true;
+        return { status: 200, headers: {}, text: "{}" };
+      },
+    });
+    expect(conn.configured).toBe(false);
+    expect(conn.servers).toBeUndefined();
+    expect(conn.firewalls).toBeUndefined();
+
+    const check = await conn.verifyCredentials();
+    expect(check.ok).toBe(false);
+    expect(check.message).toContain("root@pam");
+    expect(check.message).toContain("opscrew@pve");
+    expect(check.message).toContain("pveum user token add");
+    expect(called).toBe(false);
   });
 
   it("runs preflight in verifyCredentials and exposes servers and firewalls when configured", async () => {

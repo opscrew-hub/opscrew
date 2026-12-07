@@ -1,44 +1,34 @@
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
-import type { ProxmoxClient } from "./client";
+import {
+  BRIDGE_PRIVILEGES,
+  DHCP_POOL_PRIVILEGE,
+  hasTag,
+  isTemplate,
+  listQemuVms,
+  NODE_PRIVILEGES,
+  OPSCREW_ROLE_PRIVILEGES,
+  POOL_PRIVILEGES,
+  type ProxmoxClient,
+  STORAGE_PRIVILEGES,
+  TEMPLATE_PRIVILEGES,
+  VmConfigSchema,
+} from "./client";
+import { isDatacenterFirewallEnabled, PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE } from "./firewalls";
 
 /** Default Proxmox VE resource pool OpsCrew confines its VMs to. */
 export const DEFAULT_PROXMOX_POOL = "opscrew";
 /** Default prepared Ubuntu 24.04 cloud-init template name. */
 export const DEFAULT_PROXMOX_IMAGE = "opscrew-ubuntu-2404";
+/** The tag that marks the prepared template; the module selects the template by it too. */
+export const PROXMOX_TEMPLATE_TAG = "opscrew-template";
 
-/** Minimal privileges required on `/pool/<pool>` (plus `VM.GuestAgent.Unrestricted` for DHCP). */
-export const POOL_PRIVILEGES = [
-  "VM.Allocate",
-  "VM.Audit",
-  "VM.Config.CPU",
-  "VM.Config.Memory",
-  "VM.Config.Disk",
-  "VM.Config.Network",
-  "VM.Config.Cloudinit",
-  "VM.Config.Options",
-  "VM.PowerMgmt",
-  "VM.Snapshot",
-  "VM.Snapshot.Rollback",
-  "Pool.Audit",
-] as const;
-
-export const DHCP_POOL_PRIVILEGE = "VM.GuestAgent.Unrestricted";
-export const TEMPLATE_PRIVILEGES = ["VM.Clone", "VM.Audit"] as const;
-export const STORAGE_PRIVILEGES = ["Datastore.AllocateSpace", "Datastore.Audit"] as const;
-export const BRIDGE_PRIVILEGES = ["SDN.Use"] as const;
-export const NODE_PRIVILEGES = ["Sys.Audit"] as const;
-
-/** All privileges included in the least-privilege `OpsCrew` role (never `Sys.Modify` or `Pool.Allocate`). */
-export const OPSCREW_ROLE_PRIVILEGES = [
-  ...POOL_PRIVILEGES,
-  DHCP_POOL_PRIVILEGE,
-  "VM.Clone",
-  ...STORAGE_PRIVILEGES,
-  ...BRIDGE_PRIVILEGES,
-  "SDN.Audit",
-  ...NODE_PRIVILEGES,
-] as const;
+/**
+ * The grant that lets the token read the datacenter firewall's state (`Sys.Audit` on `/`), which
+ * the OpsCrew role on the pool doesn't give. Without propagation it covers `/` alone.
+ */
+export const PROXMOX_FIREWALL_READ_GRANT =
+  "pveum aclmod / -user opscrew@pve -role PVEAuditor -propagate 0";
 
 export interface ProxmoxPreflightOptions {
   /** Resource pool name (default `"opscrew"`). */
@@ -52,7 +42,7 @@ export interface ProxmoxPreflightOptions {
 }
 
 export interface ProxmoxPreflightIssue {
-  check: "version" | "pool" | "template" | "privileges" | "disk" | "memory";
+  check: "version" | "pool" | "template" | "privileges" | "disk" | "memory" | "firewall";
   severity: "error" | "warning";
   message: string;
   nextStep: string;
@@ -77,22 +67,8 @@ const VersionSchema = z.object({
   release: z.string().optional(),
 });
 
-const ClusterVmResourceSchema = z.object({
-  vmid: z.number().int().positive(),
-  name: z.string().optional(),
-  node: z.string().min(1),
-  type: z.string(),
-  template: z.union([z.number(), z.boolean()]).optional(),
-  tags: z.string().optional(),
-});
-
-const VmConfigSchema = z.record(z.string(), z.unknown());
-
+/** `GET /access/permissions?path=<path>`: the privileges in effect there, each with its propagate flag. */
 const PermissionsSchema = z.record(z.string(), z.record(z.string(), z.number()));
-
-const ClusterFirewallOptionsSchema = z.object({
-  enable: z.union([z.number(), z.boolean()]).optional(),
-});
 
 const NodeStatusSchema = z.object({
   memory: z
@@ -169,29 +145,19 @@ function parsePrimaryBridge(config: Record<string, unknown>): string | undefined
   return match?.[1]?.trim();
 }
 
-/** Returns ancestor paths from most specific to root (e.g. `/sdn/zones/localnetwork/vmbr0` → `...` → `/`). */
-function ancestorPaths(path: string): string[] {
-  const clean = path.replace(/\/+$/, "") || "/";
-  const parts = clean.split("/").filter(Boolean);
-  const out: string[] = [];
-  for (let i = parts.length; i >= 1; i -= 1) {
-    out.push(`/${parts.slice(0, i).join("/")}`);
-  }
-  out.push("/");
-  return out;
-}
-
-/** Checks whether `permissions` grants `priv` at `path` or any ancestor path. */
-function hasPrivilege(
-  permissions: Record<string, Record<string, number>>,
-  path: string,
-  priv: string,
-): boolean {
-  for (const candidate of ancestorPaths(path)) {
-    const map = permissions[candidate];
-    if (map !== undefined && map[priv] === 1) return true;
-  }
-  return false;
+/**
+ * The privileges in effect for the token at `path`. Proxmox works them out itself (grants on the
+ * path and its parents with propagation, the VM's pool, and a grant without propagation on the
+ * path itself), so a privilege counts when its key is there, whatever its propagate flag.
+ */
+async function privilegesAt(client: ProxmoxClient, path: string): Promise<Set<string>> {
+  const answer = await client.get(
+    "/access/permissions",
+    PermissionsSchema,
+    `read the API token's privileges on ${path}`,
+    { path },
+  );
+  return new Set(Object.values(answer).flatMap((privileges) => Object.keys(privileges)));
 }
 
 /** Formats a `pveum` ACL fix hint naming the missing privileges and target path. */
@@ -204,11 +170,13 @@ function pveumFixCommand(path: string, missing: readonly string[]): string {
  * Runs the read-only Proxmox VE preflight checks (074 design 3, FR-7405, FR-7406):
  * 1. Version (8.x or 9.x; refuses 7.x).
  * 2. Pool (`opscrew` exists).
- * 3. Template (exactly one VM named `image`, marked as template, with a cloud-init drive, and with
- *    QEMU guest agent enabled when `dhcp` is true).
+ * 3. Template, found like the module finds it: exactly one VM named `image`, tagged
+ *    `opscrew-template` and marked as a template, with a cloud-init drive, and with the QEMU guest
+ *    agent enabled when `dhcp` is true.
  * 4. Effective token privileges on `/pool/<pool>`, `/vms/<template>`, `/storage/<storage>`,
  *    `/sdn/zones/localnetwork/<bridge>`, and `/nodes/<node>`.
- * 5. Datacenter firewall state (reported on or off, never modified).
+ * 5. Datacenter firewall state (reported on or off, never modified; a token that can't read it is
+ *    told the grant it needs).
  * 6. Node free memory (warning when below requested size) and template disk size (error when
  *    requested disk is smaller than template disk).
  */
@@ -247,24 +215,25 @@ export async function runProxmoxPreflight(
         message: err.message,
         nextStep: pveumFixCommand(`/pool/${pool}`, ["Pool.Audit"]),
       });
-    } else {
+    } else if (err instanceof OpsCrewError && /does not exist/i.test(err.message)) {
       issues.push({
         check: "pool",
         severity: "error",
         message: `Proxmox VE resource pool "${pool}" was not found.`,
         nextStep: `Create the pool once on your Proxmox VE node: \`pveum pool add ${pool}\` and grant the OpsCrew role on \`/pool/${pool}\`.`,
       });
+    } else {
+      throw err;
     }
   }
 
-  // 3. Locate the prepared cloud-init template.
-  const resources = await client.get(
-    "/cluster/resources",
-    z.array(ClusterVmResourceSchema),
-    "list Proxmox VE VMs and templates",
-    { type: "vm" },
+  // 3. Locate the prepared cloud-init template: by name, tag and template flag, as the module does.
+  const named = (await listQemuVms(client, "list Proxmox VE VMs and templates")).filter(
+    (r) => r.name === image,
   );
-  const matches = resources.filter((r) => r.type === "qemu" && r.name === image);
+  const tagged = named.filter((r) => hasTag(r, PROXMOX_TEMPLATE_TAG));
+  const matches = tagged.filter(isTemplate);
+  const match = matches.length === 1 ? matches[0] : undefined;
 
   let node: string | undefined;
   let templateVmId: number | undefined;
@@ -272,26 +241,9 @@ export async function runProxmoxPreflight(
   let templateBridge: string | undefined;
   let templateDiskGb: number | undefined;
 
-  if (matches.length === 0) {
-    issues.push({
-      check: "template",
-      severity: "error",
-      message: `Template VM "${image}" was not found on any Proxmox VE node.`,
-      nextStep: `Create the Ubuntu 24.04 cloud-init template once (see docs/guide/proxmox.md), ending with \`qm set 9000 --tags opscrew-template && qm template 9000\`.`,
-    });
-  } else if (matches.length > 1) {
-    const list = matches.map((m) => `VM ${m.vmid} on ${m.node}`).join(", ");
-    issues.push({
-      check: "template",
-      severity: "error",
-      message: `Found ${matches.length} VMs named "${image}" (${list}); expected exactly one template.`,
-      nextStep: `Rename or remove the duplicate VM so only one template is named "${image}".`,
-    });
+  if (match === undefined) {
+    issues.push(templateNotFound(image, named, tagged, matches));
   } else {
-    const match = matches[0];
-    if (match === undefined) {
-      throw new OpsCrewError("PROVIDER_ERROR", `Template VM "${image}" could not be read.`);
-    }
     node = match.node;
     templateVmId = match.vmid;
 
@@ -300,20 +252,6 @@ export async function runProxmoxPreflight(
       VmConfigSchema,
       `read configuration of template VM ${templateVmId}`,
     );
-
-    const isTemplate =
-      match.template === 1 ||
-      match.template === true ||
-      config.template === 1 ||
-      config.template === true;
-    if (!isTemplate) {
-      issues.push({
-        check: "template",
-        severity: "error",
-        message: `VM ${templateVmId} ("${image}" on ${node}) is not converted to a Proxmox template.`,
-        nextStep: `Convert it on ${node} with \`qm template ${templateVmId}\`.`,
-      });
-    }
 
     if (!hasCloudInitDrive(config)) {
       issues.push({
@@ -352,12 +290,7 @@ export async function runProxmoxPreflight(
     }
   }
 
-  // 4. Effective token privileges.
-  const permissions = await client.get(
-    "/access/permissions",
-    PermissionsSchema,
-    "read effective API token privileges",
-  );
+  // 4. Effective token privileges, asked per path so Proxmox applies its own inheritance.
   const poolPrivs: string[] = [...POOL_PRIVILEGES, ...(dhcp ? [DHCP_POOL_PRIVILEGE] : [])];
   const permissionChecks: Array<{ path: string; required: readonly string[] }> = [
     { path: `/pool/${pool}`, required: poolPrivs },
@@ -372,8 +305,9 @@ export async function runProxmoxPreflight(
       : [{ path: `/sdn/zones/localnetwork/${templateBridge}`, required: BRIDGE_PRIVILEGES }]),
     ...(node === undefined ? [] : [{ path: `/nodes/${node}`, required: NODE_PRIVILEGES }]),
   ];
-  for (const check of permissionChecks) {
-    const missing = check.required.filter((priv) => !hasPrivilege(permissions, check.path, priv));
+  const granted = await Promise.all(permissionChecks.map((c) => privilegesAt(client, c.path)));
+  permissionChecks.forEach((check, i) => {
+    const missing = check.required.filter((priv) => !granted[i]?.has(priv));
     if (missing.length > 0) {
       issues.push({
         check: "privileges",
@@ -382,19 +316,31 @@ export async function runProxmoxPreflight(
         nextStep: pveumFixCommand(check.path, missing),
       });
     }
-  }
+  });
 
-  // 5. Datacenter firewall state (read-only; reported for Decision 6).
+  // 5. Datacenter firewall state (read-only; reported for Decision 6). The firewall connector reads
+  // it on every apply, so a token that can't is stopped here with the grant it needs.
   let datacenterFirewallEnabled: boolean | undefined;
   try {
-    const fw = await client.get(
-      "/cluster/firewall/options",
-      ClusterFirewallOptionsSchema,
-      "read Proxmox VE datacenter firewall state",
-    );
-    datacenterFirewallEnabled = fw.enable === 1 || fw.enable === true;
-  } catch {
-    // If unreadable, report as undefined rather than blocking unrelated checks.
+    datacenterFirewallEnabled = await isDatacenterFirewallEnabled(client);
+  } catch (err) {
+    if (!(err instanceof OpsCrewError && err.code === "CREDENTIALS_INVALID")) throw err;
+    issues.push({
+      check: "privileges",
+      severity: "error",
+      message:
+        "The API token can't read the Proxmox VE datacenter firewall's state: it lacks Sys.Audit on /.",
+      nextStep: `Let it read the state (and nothing below /): \`${PROXMOX_FIREWALL_READ_GRANT}\`.`,
+    });
+  }
+  if (datacenterFirewallEnabled === false) {
+    warnings.push({
+      check: "firewall",
+      severity: "warning",
+      message: PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE,
+      nextStep:
+        "Nothing is required. Turning the datacenter firewall on changes the whole cluster, so read docs/guide/proxmox.md first.",
+    });
   }
 
   // 6. Node free memory room (warning only).
@@ -437,5 +383,48 @@ export async function runProxmoxPreflight(
     freeMemoryGb,
     issues,
     warnings,
+  };
+}
+
+/** Why no single template matched the name, the `opscrew-template` tag and the template flag. */
+function templateNotFound(
+  image: string,
+  named: ReadonlyArray<{ vmid: number; node: string }>,
+  tagged: ReadonlyArray<{ vmid: number; node: string }>,
+  matches: ReadonlyArray<{ vmid: number; node: string }>,
+): ProxmoxPreflightIssue {
+  const list = (vms: ReadonlyArray<{ vmid: number; node: string }>) =>
+    vms.map((m) => `VM ${m.vmid} on ${m.node}`).join(", ");
+  if (matches.length > 1) {
+    return {
+      check: "template",
+      severity: "error",
+      message: `Found ${matches.length} templates named "${image}" and tagged ${PROXMOX_TEMPLATE_TAG} (${list(matches)}); expected exactly one.`,
+      nextStep: `Rename the duplicates or remove their ${PROXMOX_TEMPLATE_TAG} tag so only one template matches.`,
+    };
+  }
+  const [first] = tagged;
+  if (first !== undefined) {
+    return {
+      check: "template",
+      severity: "error",
+      message: `VM ${first.vmid} ("${image}" on ${first.node}) is not converted to a Proxmox template.`,
+      nextStep: `Convert it on ${first.node} with \`qm template ${first.vmid}\`.`,
+    };
+  }
+  const [untagged] = named;
+  if (untagged !== undefined) {
+    return {
+      check: "template",
+      severity: "error",
+      message: `${list(named)} is named "${image}" but not tagged ${PROXMOX_TEMPLATE_TAG}, so OpsCrew can't use it as the template.`,
+      nextStep: `Tag it on ${untagged.node} with \`qm set ${untagged.vmid} --tags ${PROXMOX_TEMPLATE_TAG}\`.`,
+    };
+  }
+  return {
+    check: "template",
+    severity: "error",
+    message: `Template VM "${image}" was not found on any Proxmox VE node.`,
+    nextStep: `Create the Ubuntu 24.04 cloud-init template once (see docs/guide/proxmox.md), ending with \`qm set 9000 --tags ${PROXMOX_TEMPLATE_TAG} && qm template 9000\`.`,
   };
 }

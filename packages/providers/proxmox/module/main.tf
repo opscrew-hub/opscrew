@@ -5,7 +5,12 @@ locals {
   disk_gb    = tonumber(local.size_parts[2])
   is_dhcp    = var.address == "dhcp"
 
-  # Template selected by name and tag; preflight verifies exactly one template matches before plan.
+  # The resource pool that confines OpsCrew's VMs (the least-privilege ACL scope) and the tag of
+  # the prepared template; the connector's preflight checks the same names.
+  pool_id      = "opscrew"
+  template_tag = "opscrew-template"
+
+  # The one template the data source's postcondition guarantees (the preflight checks it first).
   template = data.proxmox_virtual_environment_vms.template.vms[0]
 
   # A connector firewall rule lists its IPv4 and IPv6 sources apart. A family with no network gets
@@ -25,7 +30,7 @@ locals {
 # Locates the user's prepared cloud-init template by name and opscrew-template tag.
 # No SSH block and no cloud-init.yaml.tftpl snippet are used (074 Decision 2).
 data "proxmox_virtual_environment_vms" "template" {
-  tags = [var.template_tag]
+  tags = [local.template_tag]
 
   filter {
     name   = "name"
@@ -36,6 +41,13 @@ data "proxmox_virtual_environment_vms" "template" {
     name   = "template"
     values = ["true"]
   }
+
+  lifecycle {
+    postcondition {
+      condition     = length(self.vms) == 1
+      error_message = "Expected exactly one Proxmox VE template named ${var.image} and tagged opscrew-template, found ${length(self.vms)}. Keep one template with that name and tag (qm set <vmid> --tags opscrew-template); docs/guide/proxmox.md shows how to make it."
+    }
+  }
 }
 
 # Full clone of the prepared template on its node, inside the opscrew resource pool.
@@ -43,7 +55,7 @@ data "proxmox_virtual_environment_vms" "template" {
 resource "proxmox_virtual_environment_vm" "this" {
   name      = var.name
   node_name = local.template.node_name
-  pool_id   = var.pool_id
+  pool_id   = local.pool_id
   tags      = ["opscrew", var.app_tag]
   started   = true
   on_boot   = true
@@ -87,8 +99,8 @@ resource "proxmox_virtual_environment_vm" "this" {
   }
 
   # With DHCP, enable the QEMU guest agent with a bounded timeout so ipv4_addresses is populated.
-  # With static addressing, leave the template's agent setting untouched.
-  # Research R9.8: the live pass confirms DHCP address discovery via the guest agent.
+  # With static addressing, leave the template's agent setting untouched (research R4,
+  # Decision 5).
   dynamic "agent" {
     for_each = local.is_dhcp ? [1] : []
     content {

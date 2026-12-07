@@ -103,15 +103,3 @@ variable "public_ports" {
     error_message = "Each entry in public_ports must have a whole-number port from 1 to 65535 and protocol \"tcp\" or \"udp\"."
   }
 }
-
-variable "pool_id" {
-  description = "Proxmox VE resource pool that confines OpsCrew's VMs (least-privilege ACL scope)."
-  type        = string
-  default     = "opscrew"
-}
-
-variable "template_tag" {
-  description = "Tag identifying prepared OpsCrew templates on the Proxmox VE node."
-  type        = string
-  default     = "opscrew-template"
-}

@@ -1,15 +1,19 @@
-import type { ProviderConnectorDeps, ProviderRedactor } from "@opscrew/contracts";
+import type { ProviderId, ProviderRedactor } from "@opscrew/contracts";
 import {
   CONNECTION_HINT,
   changedApiHint,
   durationText,
   type ErrorCode,
+  errorText,
+  type JsonClient,
+  jsonClient,
   maybeDoneHint,
   OpsCrewError,
   pollAction,
   RATE_LIMIT_HINT,
-  realSleep,
-  zodIssues,
+  Redactor,
+  type RequestFailure,
+  requestJson,
 } from "@opscrew/core";
 import { z } from "zod";
 import {
@@ -21,9 +25,56 @@ import {
   PROXMOX_TLS_GUIDE,
   type ProxmoxTlsTrust,
   type ProxmoxTransport,
-  type ProxmoxTransportResponse,
+  type ProxmoxTransportRequest,
   ProxmoxTransportTimeoutError,
 } from "./tls";
+
+// T7409 registers "proxmox" in generated CloudProviderId via `pnpm gen:providers`.
+export const PROXMOX_PROVIDER_ID = "proxmox" as ProviderId;
+
+/** The guide's section on creating OpsCrew's user, role and API token. */
+export const PROXMOX_TOKEN_GUIDE = "docs/guide/proxmox.md#api-token";
+
+/** Minimal privileges required on `/pool/<pool>` (plus `VM.GuestAgent.Unrestricted` for DHCP). */
+export const POOL_PRIVILEGES = [
+  "VM.Allocate",
+  "VM.Audit",
+  "VM.Config.CPU",
+  "VM.Config.Memory",
+  "VM.Config.Disk",
+  "VM.Config.Network",
+  "VM.Config.Cloudinit",
+  "VM.Config.Options",
+  "VM.PowerMgmt",
+  "VM.Snapshot",
+  "VM.Snapshot.Rollback",
+  "Pool.Audit",
+] as const;
+
+export const DHCP_POOL_PRIVILEGE = "VM.GuestAgent.Unrestricted";
+export const TEMPLATE_PRIVILEGES = ["VM.Clone", "VM.Audit"] as const;
+export const STORAGE_PRIVILEGES = ["Datastore.AllocateSpace", "Datastore.Audit"] as const;
+export const BRIDGE_PRIVILEGES = ["SDN.Use"] as const;
+export const NODE_PRIVILEGES = ["Sys.Audit"] as const;
+
+/** All privileges included in the least-privilege `OpsCrew` role (never `Sys.Modify` or `Pool.Allocate`). */
+export const OPSCREW_ROLE_PRIVILEGES = [
+  ...POOL_PRIVILEGES,
+  DHCP_POOL_PRIVILEGE,
+  "VM.Clone",
+  ...STORAGE_PRIVILEGES,
+  ...BRIDGE_PRIVILEGES,
+  "SDN.Audit",
+  ...NODE_PRIVILEGES,
+] as const;
+
+/** The guide's commands that create OpsCrew's own user, role, pool grant and token (FR-7405). */
+export const PROXMOX_SETUP_COMMANDS = [
+  "pveum user add opscrew@pve",
+  `pveum role add OpsCrew -privs "${OPSCREW_ROLE_PRIVILEGES.join(" ")}"`,
+  "pveum aclmod /pool/opscrew -user opscrew@pve -role OpsCrew",
+  "pveum user token add opscrew@pve opscrew --privsep 0",
+] as const;
 
 const CONNECTOR_VERSION = "0.1.0";
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -117,6 +168,15 @@ export function parseProxmoxApiToken(raw: string, redactor?: ProviderRedactor): 
     string,
     string,
   ];
+  if (user === "root" && realm === "pam") {
+    throw new OpsCrewError(
+      "CREDENTIALS_INVALID",
+      `${PROXMOX_ENV.apiToken} belongs to root@pam, and OpsCrew refuses a token with the whole host's rights.`,
+      {
+        hint: `Create OpsCrew's own user, role and token (${PROXMOX_TOKEN_GUIDE}): ${PROXMOX_SETUP_COMMANDS.map((c) => `\`${c}\``).join(", then ")}; then set ${PROXMOX_ENV.apiToken} to \`opscrew@pve!opscrew=<secret>\`.`,
+      },
+    );
+  }
   return {
     raw: trimmed,
     user,
@@ -163,7 +223,7 @@ export function readProxmoxCredentials(
     };
   } catch (err) {
     if (err instanceof OpsCrewError) {
-      return { missing: [], invalid: err.message };
+      return { missing: [], invalid: errorText(err) };
     }
     throw err;
   }
@@ -246,8 +306,29 @@ function isTlsError(cause: unknown): boolean {
   return typeof message === "string" && /certificate|tls|ssl/i.test(message);
 }
 
+/** Statuses whose answer has no body, which `Response` refuses to be given one. */
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+/** Core's `FetchLike` over a {@link ProxmoxTransport}, so the client reuses `requestJson`. */
+function transportFetch(transport: ProxmoxTransport, timeoutMs: number) {
+  return async (input: string | URL, init?: RequestInit): Promise<Response> => {
+    const answer = await transport({
+      url: input.toString(),
+      method: (init?.method ?? "GET") as ProxmoxTransportRequest["method"],
+      headers: (init?.headers ?? {}) as Record<string, string>,
+      ...(typeof init?.body === "string" ? { body: init.body } : {}),
+      timeoutMs,
+      ...(init?.signal ? { signal: init.signal } : {}),
+    });
+    return new Response(NULL_BODY_STATUSES.has(answer.status) ? null : answer.text, {
+      status: answer.status,
+      headers: answer.headers,
+    });
+  };
+}
+
 /**
- * Typed client for the Proxmox VE 8.x / 9.x REST API (`/api2/json`).
+ * Typed client for the Proxmox VE 8.x / 9.x REST API (`/api2/json`), on core's `requestJson`.
  *
  * - Authenticates with `Authorization: PVEAPIToken=USER@REALM!TOKENID=SECRET`.
  * - Enforces verified TLS via {@link ProxmoxTransport} (never `rejectUnauthorized: false`).
@@ -259,74 +340,64 @@ export class ProxmoxClient {
   readonly endpoint: string;
   readonly trust: ProxmoxTlsTrust;
   private readonly token: ProxmoxApiToken;
-  private readonly transport: ProxmoxTransport;
-  private readonly redactor?: ProviderRedactor;
+  private readonly redactor: ProviderRedactor;
   private readonly userAgent: string;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly http: JsonClient;
   private readonly now: () => Date;
-  private readonly requestTimeoutMs: number;
   private readonly taskPollIntervalMs: number;
   private readonly taskTimeoutMs: number;
 
   constructor(options: ProxmoxClientOptions) {
     this.token = options.token;
-    this.redactor = options.redactor;
+    this.redactor = options.redactor ?? new Redactor();
     registerTokenSecrets(this.token.raw, this.redactor);
     this.endpoint = normalizeProxmoxEndpoint(options.endpoint);
     this.trust = options.trust ?? { mode: "public-roots" };
-    this.transport = options.transport ?? createHttpsProxmoxTransport({ ca: options.ca });
     this.userAgent = `opscrew/${options.version ?? CONNECTOR_VERSION}`;
-    this.sleep = options.sleep ?? realSleep;
-    this.now = options.now ?? (() => new Date());
-    this.requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+    const now = options.now ?? (() => new Date());
+    this.now = now;
+    const timeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+    const transport = options.transport ?? createHttpsProxmoxTransport({ ca: options.ca });
+    this.http = jsonClient(
+      {
+        fetch: transportFetch(transport, timeoutMs),
+        ...(options.sleep === undefined ? {} : { sleep: options.sleep }),
+        now: () => now().getTime(),
+      },
+      {
+        timeoutMs,
+        retry: {
+          serverErrors: READ_SERVER_ERROR_RETRIES,
+          serverErrorDelayMs: (attempt) => 2 ** attempt * 500,
+          rateLimits: 0,
+          rateLimitDelayMs: () => 0,
+        },
+      },
+    );
     this.taskPollIntervalMs = options.taskPollIntervalMs ?? TASK_POLL_INTERVAL_MS;
     this.taskTimeoutMs = options.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
-  }
-
-  /** Strips both registered redactor literals and this client's token/secret from any string. */
-  private scrub(text: string): string {
-    let out = this.redactor ? this.redactor.redact(text) : text;
-    if (this.token.raw.length > 0)
-      out = out.replaceAll(this.token.raw, "[REDACTED:proxmox-api-token]");
-    if (this.token.secret.length > 0) {
-      out = out.replaceAll(this.token.secret, "[REDACTED:proxmox-api-token-secret]");
-    }
-    return out;
   }
 
   private error(
     code: ErrorCode,
     message: string,
-    options?: { hint?: string; cause?: unknown },
+    options?: { hint?: string | undefined; cause?: unknown },
   ): OpsCrewError {
-    return new OpsCrewError(code, this.scrub(message), {
-      ...(options?.hint === undefined ? {} : { hint: this.scrub(options.hint) }),
+    return new OpsCrewError(code, this.redactor.redact(message), {
+      ...(options?.hint === undefined ? {} : { hint: this.redactor.redact(options.hint) }),
       ...(options?.cause === undefined ? {} : { cause: options.cause }),
     });
   }
 
-  private buildUrl(
-    path: string,
-    query?: Record<string, string | number | boolean | undefined>,
-  ): string {
-    const cleanPath = path.startsWith("/") ? path : `/${path}`;
-    const url = new URL(`${this.endpoint}/api2/json${cleanPath}`);
-    if (query !== undefined) {
-      for (const [k, v] of Object.entries(query)) {
-        if (v !== undefined) url.searchParams.set(k, String(v));
-      }
-    }
-    return url.toString();
-  }
-
   private mapStatusError(
-    response: ProxmoxTransportResponse,
+    status: number,
+    text: string,
     action: string,
     method: string,
   ): OpsCrewError {
-    const detail = extractProxmoxErrorMessage(response.text);
+    const detail = extractProxmoxErrorMessage(text);
     const suffix = detail === "" ? "" : `: ${detail}`;
-    if (response.status === 401) {
+    if (status === 401) {
       return this.error(
         "CREDENTIALS_INVALID",
         `Proxmox VE rejected ${PROXMOX_ENV.apiToken} (HTTP 401) while trying to ${action}.`,
@@ -335,7 +406,7 @@ export class ProxmoxClient {
         },
       );
     }
-    if (response.status === 403) {
+    if (status === 403) {
       const { path, privilege } = parsePermissionFailure(detail);
       const privNote =
         privilege !== undefined
@@ -354,7 +425,7 @@ export class ProxmoxClient {
         },
       );
     }
-    if (response.status === 429) {
+    if (status === 429) {
       return this.error(
         "PROVIDER_ERROR",
         `Proxmox VE rate-limited the request (HTTP 429) while trying to ${action}${suffix}.`,
@@ -363,108 +434,81 @@ export class ProxmoxClient {
     }
     return this.error(
       "PROVIDER_ERROR",
-      `Proxmox VE returned HTTP ${response.status} while trying to ${action}${suffix}.`,
-      {
-        hint: method === "GET" ? undefined : maybeDoneHint("Proxmox VE"),
-      },
+      `Proxmox VE returned HTTP ${status} while trying to ${action}${suffix}.`,
+      { hint: method === "GET" ? undefined : maybeDoneHint("Proxmox VE") },
     );
   }
 
-  /** Sends one typed API request to Proxmox VE and validates its `{ data: ... }` response. */
-  async request<S extends z.ZodType>(options: ProxmoxRequestOptions<S>): Promise<z.output<S>> {
-    const method = options.method ?? "GET";
-    const idempotent = method === "GET";
-    const url = this.buildUrl(options.path, options.query);
-    const headers: Record<string, string> = {
-      Accept: "application/json",
-      Authorization: this.token.headerValue,
-      "User-Agent": this.userAgent,
-    };
-    let bodyText: string | undefined;
-    if (options.body !== undefined) {
-      headers["Content-Type"] = "application/json";
-      bodyText = JSON.stringify(options.body);
-    }
-
-    let attempt = 0;
-    for (;;) {
-      let response: ProxmoxTransportResponse;
-      try {
-        response = await this.transport({
-          url,
-          method,
-          headers,
-          ...(bodyText === undefined ? {} : { body: bodyText }),
-          timeoutMs: this.requestTimeoutMs,
-        });
-      } catch (cause) {
+  /** The plain-English error for a request `requestJson` gave up on. */
+  private async fail(
+    failure: RequestFailure,
+    action: string,
+    method: string,
+  ): Promise<OpsCrewError> {
+    switch (failure.kind) {
+      case "unreachable": {
+        const { cause, idempotent } = failure;
         if (isTlsError(cause)) {
-          throw this.error(
+          return this.error(
             "PROVIDER_ERROR",
-            `TLS verification failed when connecting to Proxmox VE to ${options.action}.`,
+            `TLS verification failed when connecting to Proxmox VE to ${action}.`,
             {
               hint: `Configure a publicly trusted certificate (ACME) on your node or set ${PROXMOX_ENV.caFile} to your cluster CA PEM. See ${PROXMOX_TLS_GUIDE}.`,
               cause,
             },
           );
         }
-        if (idempotent && attempt < READ_SERVER_ERROR_RETRIES) {
-          await this.sleep(2 ** attempt * 500);
-          attempt += 1;
-          continue;
-        }
-        const timedOut = cause instanceof ProxmoxTransportTimeoutError;
-        throw this.error(
+        const timedOut = failure.timedOut || cause instanceof ProxmoxTransportTimeoutError;
+        return this.error(
           "PROVIDER_ERROR",
           timedOut
-            ? `Proxmox VE did not answer within ${durationText(this.requestTimeoutMs)} while trying to ${options.action}.`
-            : `Could not reach Proxmox VE at ${new URL(this.endpoint).host} while trying to ${options.action}.`,
-          {
-            hint: idempotent ? CONNECTION_HINT : maybeDoneHint("Proxmox VE"),
-            cause,
-          },
+            ? `Proxmox VE did not answer within ${durationText(this.http.timeoutMs)} while trying to ${action}.`
+            : `Could not reach Proxmox VE at ${new URL(this.endpoint).host} while trying to ${action}.`,
+          { hint: idempotent ? CONNECTION_HINT : maybeDoneHint("Proxmox VE"), cause },
         );
       }
-
-      if (idempotent && response.status >= 500 && attempt < READ_SERVER_ERROR_RETRIES) {
-        await this.sleep(2 ** attempt * 500);
-        attempt += 1;
-        continue;
-      }
-
-      if (response.status < 200 || response.status >= 300) {
-        throw this.mapStatusError(response, options.action, method);
-      }
-
-      let rawJson: unknown;
-      try {
-        rawJson = response.text.trim() === "" ? { data: null } : JSON.parse(response.text);
-      } catch (cause) {
-        throw this.error(
-          "PROVIDER_ERROR",
-          `Proxmox VE returned invalid JSON while trying to ${options.action}.`,
-          { hint: changedApiHint("Proxmox VE"), cause },
+      case "status":
+        return this.mapStatusError(
+          failure.response.status,
+          await failure.response.text(),
+          action,
+          method,
         );
-      }
-
-      const outer = z.object({ data: z.unknown() }).safeParse(rawJson);
-      if (!outer.success) {
-        throw this.error(
+      case "invalid-json":
+        return this.error(
           "PROVIDER_ERROR",
-          `Proxmox VE returned an unexpected response while trying to ${options.action}: ${zodIssues(outer.error)}.`,
+          `Proxmox VE returned invalid JSON while trying to ${action}.`,
+          { hint: changedApiHint("Proxmox VE"), cause: failure.cause },
+        );
+      case "unexpected":
+        return this.error(
+          "PROVIDER_ERROR",
+          `Proxmox VE returned an unexpected response while trying to ${action}: ${failure.issues}.`,
           { hint: changedApiHint("Proxmox VE") },
         );
-      }
-      const parsed = options.schema.safeParse(outer.data.data);
-      if (!parsed.success) {
-        throw this.error(
-          "PROVIDER_ERROR",
-          `Proxmox VE returned an unexpected response while trying to ${options.action}: ${zodIssues(parsed.error)}.`,
-          { hint: changedApiHint("Proxmox VE") },
-        );
-      }
-      return parsed.data;
     }
+  }
+
+  /** Sends one typed API request to Proxmox VE and validates its `{ data: ... }` response. */
+  async request<S extends z.ZodType>(options: ProxmoxRequestOptions<S>): Promise<z.output<S>> {
+    const method = options.method ?? "GET";
+    const query: Record<string, string> = {};
+    for (const [k, v] of Object.entries(options.query ?? {})) {
+      if (v !== undefined) query[k] = String(v);
+    }
+    const path = options.path.startsWith("/") ? options.path : `/${options.path}`;
+    // An empty body (Proxmox always sends an envelope) reads as `{ data: null }`.
+    const envelope = z.preprocess((v) => v ?? { data: null }, z.object({ data: options.schema }));
+    const answer = await requestJson(this.http, {
+      url: `${this.endpoint}/api2/json${path}`,
+      query,
+      method,
+      headers: { Authorization: this.token.headerValue, "User-Agent": this.userAgent },
+      ...(options.body === undefined ? {} : { body: options.body }),
+      schema: envelope,
+      fail: (failure) => this.fail(failure, options.action, method),
+    });
+    return (answer as { data: z.output<S> }).data;
   }
 
   get<S extends z.ZodType>(
@@ -537,40 +581,66 @@ export class ProxmoxClient {
         ),
       timeoutMs,
       intervalMs,
-      sleep: this.sleep,
+      sleep: this.http.sleep,
       now: () => this.now().getTime(),
     });
   }
 }
 
-/**
- * Builds a {@link ProxmoxClient} from {@link ProviderConnectorDeps} (`deps.env`, `deps.redactor`,
- * `deps.version`, `deps.sleep`, `deps.now`), or returns `undefined` if required credentials are
- * missing. Throws if `PROXMOX_VE_INSECURE` is enabled or credentials are invalid.
- */
-export function createProxmoxClientFromDeps(
-  deps: ProviderConnectorDeps & {
-    transport?: ProxmoxTransport;
-    readFile?: (path: string, encoding: "utf8") => string;
-  },
-): ProxmoxClient | undefined {
-  const read = readProxmoxCredentials(deps.env, deps.redactor, deps.readFile);
-  if (read.missing.length > 0) return undefined;
-  if (read.invalid !== undefined || read.credentials === undefined) {
+/** One VM or template in `GET /cluster/resources?type=vm`. */
+export const ClusterVmSchema = z.object({
+  vmid: z.number().int().positive(),
+  name: z.string().optional(),
+  node: z.string().min(1),
+  type: z.string(),
+  status: z.string().optional(),
+  template: z.union([z.number(), z.boolean()]).optional(),
+  tags: z.string().optional(),
+});
+export type ClusterVm = z.infer<typeof ClusterVmSchema>;
+
+/** A VM's configuration (`GET /nodes/{node}/qemu/{vmid}/config`), read key by key. */
+export const VmConfigSchema = z.record(z.string(), z.unknown());
+
+/** True for a template in the cluster's VM list. */
+export function isTemplate(vm: ClusterVm): boolean {
+  return vm.template === 1 || vm.template === true;
+}
+
+/** True when Proxmox's `;`-separated tag list holds `tag` (compared in lower case). */
+export function hasTag(vm: ClusterVm, tag: string): boolean {
+  const wanted = tag.toLowerCase();
+  return (vm.tags ?? "").split(/[;,\s]+/).some((t) => t.trim().toLowerCase() === wanted);
+}
+
+/** Every QEMU VM and template in the cluster (`GET /cluster/resources?type=vm`). */
+export async function listQemuVms(client: ProxmoxClient, action: string): Promise<ClusterVm[]> {
+  const resources = await client.get("/cluster/resources", z.array(ClusterVmSchema), action, {
+    type: "vm",
+  });
+  return resources.filter((r) => r.type === "qemu");
+}
+
+/** A Proxmox VMID from `serverId` (Proxmox allows 100 to 999999999). */
+export function parseProxmoxVmId(serverId: string): number {
+  const trimmed = serverId.trim();
+  if (!/^[1-9]\d{0,8}$/.test(trimmed)) {
     throw new OpsCrewError(
-      "CREDENTIALS_INVALID",
-      read.invalid ?? "Proxmox VE credentials are invalid.",
+      "INVALID_INPUT",
+      `Invalid Proxmox VE VM ID "${serverId}": expected a positive integer VMID.`,
     );
   }
-  return new ProxmoxClient({
-    endpoint: read.credentials.endpoint,
-    token: read.credentials.token,
-    ca: read.credentials.ca,
-    trust: read.credentials.trust,
-    transport: deps.transport,
-    redactor: deps.redactor,
-    version: deps.version,
-    sleep: deps.sleep,
-    now: deps.now,
-  });
+  return Number.parseInt(trimmed, 10);
+}
+
+/** The node that holds VM `vmid`. */
+export async function resolveVmNode(client: ProxmoxClient, vmid: number): Promise<string> {
+  const vms = await listQemuVms(client, `locate Proxmox VE VM ${vmid}`);
+  const match = vms.find((r) => r.vmid === vmid);
+  if (match === undefined) {
+    throw new OpsCrewError("PROVIDER_ERROR", `Proxmox VE VM ${vmid} was not found on any node.`, {
+      hint: "Verify the VM still exists in Proxmox VE before retrying.",
+    });
+  }
+  return match.node;
 }

@@ -53,6 +53,39 @@ describe("074 T7403: Proxmox API token parsing and redaction", () => {
     }
   });
 
+  it("refuses a root@pam token and points to the guide's opscrew@pve user, role and token", () => {
+    const raw = fakeToken(
+      "root@pam!opscrew={{hex:8}}-{{hex:4}}-{{hex:4}}-{{hex:4}}-{{hex:12}}",
+      "root",
+    );
+    const secret = raw.slice(raw.indexOf("=") + 1);
+    const redactor = new Redactor();
+
+    let caught: unknown;
+    try {
+      parseProxmoxApiToken(raw, redactor);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(OpsCrewError);
+    const err = caught as OpsCrewError;
+    expect(err.code).toBe("CREDENTIALS_INVALID");
+    expect(err.message).toContain("root@pam");
+    expect(err.hint).toContain("pveum user add opscrew@pve");
+    expect(err.hint).toContain("pveum role add OpsCrew");
+    expect(err.hint).toContain("pveum user token add opscrew@pve opscrew --privsep 0");
+    expect(`${err.message} ${err.hint}`).not.toContain(secret);
+
+    // readProxmoxCredentials keeps the hint in its `invalid` text.
+    const read = readProxmoxCredentials(
+      { [PROXMOX_ENV.endpoint]: "https://pve.example.com:8006", [PROXMOX_ENV.apiToken]: raw },
+      redactor,
+    );
+    expect(read.credentials).toBeUndefined();
+    expect(read.invalid).toContain("root@pam");
+    expect(read.invalid).toContain("pveum user add opscrew@pve");
+  });
+
   it("reads credentials from env, registers secrets before errors, and refuses PROXMOX_VE_INSECURE", () => {
     const { raw, secret } = makeFakeToken("env");
     const redactor = new Redactor();

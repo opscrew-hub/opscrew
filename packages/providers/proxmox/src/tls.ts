@@ -26,6 +26,8 @@ export interface ProxmoxTransportRequest {
   headers: Record<string, string>;
   body?: string;
   timeoutMs: number;
+  /** Aborts the request (core's `requestJson` gives each attempt its own timeout). */
+  signal?: AbortSignal;
 }
 
 /** One HTTP response returned by a {@link ProxmoxTransport}. */
@@ -209,16 +211,15 @@ export function createHttpsProxmoxTransport(options: { ca?: string } = {}): Prox
         fn();
       };
 
+      // The URL itself gives the host, port and path, so an IPv6 literal ([::1]) works too.
       const request = httpsRequest(
+        target,
         {
-          protocol: "https:",
-          hostname: target.hostname,
-          port: target.port === "" ? 443 : Number(target.port),
-          path: `${target.pathname}${target.search}`,
           method: req.method,
           headers,
           rejectUnauthorized: true,
           ...(pinnedCa === undefined ? {} : { ca: pinnedCa }),
+          ...(req.signal === undefined ? {} : { signal: req.signal }),
         },
         (res) => {
           const chunks: Buffer[] = [];

@@ -3,24 +3,26 @@ import type {
   CredentialCheck,
   CredentialRequirement,
   ProviderConnectorDeps,
-  ProviderId,
   VpsConnector,
 } from "@opscrew/contracts";
 import { errorText, OpsCrewError, Redactor } from "@opscrew/core";
 import {
-  OPSCREW_ROLE_PRIVILEGES,
   type ProxmoxPreflightOptions,
   type ProxmoxPreflightResult,
   runProxmoxPreflight,
 } from "./checks";
-import { ProxmoxClient, type ProxmoxCredentials, readProxmoxCredentials } from "./client";
+import {
+  OPSCREW_ROLE_PRIVILEGES,
+  PROXMOX_PROVIDER_ID,
+  PROXMOX_TOKEN_GUIDE,
+  ProxmoxClient,
+  type ProxmoxCredentials,
+  readProxmoxCredentials,
+} from "./client";
 import { createProxmoxFirewallApi } from "./firewalls";
 import { createProxmoxServerApi } from "./servers";
 import { StaticProxmoxCatalog } from "./sizes";
 import { PROXMOX_ENV, PROXMOX_TLS_GUIDE, type ProxmoxTlsTrust, type ProxmoxTransport } from "./tls";
-
-// T7409 registers "proxmox" in generated CloudProviderId via `pnpm gen:providers`.
-const PROXMOX_PROVIDER_ID = "proxmox" as ProviderId;
 
 /** Credentials OpsCrew needs for Proxmox VE (both endpoint and API token). */
 export const PROXMOX_CREDENTIALS: CredentialRequirement = {
@@ -28,7 +30,7 @@ export const PROXMOX_CREDENTIALS: CredentialRequirement = {
   description:
     "Proxmox VE node https:// URL and least-privilege API token (opscrew@pve!opscrew=<secret>) scoped to the opscrew pool, template, storage, and bridge.",
   scopes: [...OPSCREW_ROLE_PRIVILEGES],
-  createUrl: PROXMOX_TLS_GUIDE,
+  createUrl: PROXMOX_TOKEN_GUIDE,
 };
 
 /** Options accepted by {@link proxmoxConnector} (extending standard {@link ProviderConnectorDeps}). */

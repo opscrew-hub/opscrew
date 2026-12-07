@@ -6,7 +6,15 @@ import type {
 } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import { z } from "zod";
-import type { ProxmoxClient } from "./client";
+import {
+  hasTag,
+  isTemplate,
+  listQemuVms,
+  type ProxmoxClient,
+  parseProxmoxVmId,
+  resolveVmNode,
+  VmConfigSchema,
+} from "./client";
 
 /** Prefix for every Proxmox VE VM snapshot created and managed by OpsCrew. */
 export const OPSCREW_SNAPSHOT_PREFIX = "opscrew-";
@@ -17,18 +25,6 @@ const NATIVE_SNAPSHOT_STORAGES = new Set(["lvmthin", "zfspool", "zfs", "rbd", "b
 const FILE_SNAPSHOT_STORAGES = new Set(["dir", "nfs", "cifs", "glusterfs", "cephfs"]);
 
 const SNAPSHOT_NAME_RE = /^opscrew-[A-Za-z0-9_-]{1,32}$/;
-
-const ClusterVmSchema = z.object({
-  vmid: z.number().int().positive(),
-  name: z.string().optional(),
-  node: z.string().min(1),
-  type: z.string(),
-  status: z.string().optional(),
-  template: z.union([z.number(), z.boolean()]).optional(),
-  tags: z.string().optional(),
-});
-
-const VmConfigSchema = z.record(z.string(), z.unknown());
 
 const NodeStorageSchema = z.object({
   storage: z.string().min(1),
@@ -44,25 +40,6 @@ const ProxmoxSnapshotEntrySchema = z.object({
 });
 
 const UpidSchema = z.string().min(1);
-
-/** Parses a positive integer Proxmox VMID from `serverId`. */
-export function parseProxmoxVmId(serverId: string): number {
-  const trimmed = serverId.trim();
-  if (!/^[1-9]\d*$/.test(trimmed)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Invalid Proxmox VE VM ID "${serverId}": expected a positive integer VMID.`,
-    );
-  }
-  const vmid = Number.parseInt(trimmed, 10);
-  if (!Number.isSafeInteger(vmid) || vmid <= 0) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Invalid Proxmox VE VM ID "${serverId}": expected a positive integer VMID.`,
-    );
-  }
-  return vmid;
-}
 
 /** Parses an OpsCrew Proxmox snapshot ID in the form `<vmid>:<snapname>`. */
 export function parseProxmoxSnapshotId(snapshotId: string): { vmid: number; snapname: string } {
@@ -93,34 +70,6 @@ function resolveSnapshotName(requestName: string, now: () => Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}`;
   return `${OPSCREW_SNAPSHOT_PREFIX}${stamp}`;
-}
-
-/** Splits Proxmox's semicolon/comma/space-separated tag string into lower-cased tag tokens. */
-function parseTags(raw: string | undefined): Set<string> {
-  if (raw === undefined || raw.trim() === "") return new Set();
-  return new Set(
-    raw
-      .split(/[;,\s]+/)
-      .map((t) => t.trim().toLowerCase())
-      .filter(Boolean),
-  );
-}
-
-/** Resolves the Proxmox node hosting `vmid` by reading `/cluster/resources?type=vm`. */
-export async function resolveVmNode(client: ProxmoxClient, vmid: number): Promise<string> {
-  const resources = await client.get(
-    "/cluster/resources",
-    z.array(ClusterVmSchema),
-    `locate Proxmox VE VM ${vmid}`,
-    { type: "vm" },
-  );
-  const match = resources.find((r) => r.type === "qemu" && r.vmid === vmid);
-  if (match === undefined) {
-    throw new OpsCrewError("PROVIDER_ERROR", `Proxmox VE VM ${vmid} was not found on any node.`, {
-      hint: "Verify the VM still exists in Proxmox VE before retrying.",
-    });
-  }
-  return match.node;
 }
 
 /** Checks that every attached VM disk resides on storage supporting snapshots before calling the API. */
@@ -205,20 +154,9 @@ export function createProxmoxServerApi(
   return {
     async findAppServers(app: string): Promise<AppServer[]> {
       const targetTag = `opscrew-app-${app.trim().toLowerCase()}`;
-      const resources = await client.get(
-        "/cluster/resources",
-        z.array(ClusterVmSchema),
-        `list Proxmox VE VMs tagged ${targetTag}`,
-        { type: "vm" },
-      );
-      return resources
-        .filter(
-          (r) =>
-            r.type === "qemu" &&
-            r.template !== 1 &&
-            r.template !== true &&
-            parseTags(r.tags).has(targetTag),
-        )
+      const vms = await listQemuVms(client, `list Proxmox VE VMs tagged ${targetTag}`);
+      return vms
+        .filter((r) => !isTemplate(r) && hasTag(r, targetTag))
         .map((r) => ({
           id: String(r.vmid),
           name: r.name ?? `vm-${r.vmid}`,
@@ -298,7 +236,8 @@ export function createProxmoxServerApi(
         `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/snapshot/${encodeURIComponent(snapname)}/rollback`,
         UpidSchema,
         `roll back VM ${vmid} to snapshot "${snapname}"`,
-        {},
+        // OpsCrew's snapshots hold no RAM, so the VM is stopped after a rollback: start it again.
+        { start: 1 },
       );
       await client.waitForTask(node, upid, `roll back VM ${vmid} to snapshot "${snapname}"`);
     },

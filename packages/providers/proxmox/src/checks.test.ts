@@ -2,6 +2,7 @@ import { fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { runProxmoxPreflight } from "./checks";
 import { ProxmoxClient, parseProxmoxApiToken } from "./client";
+import { PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE } from "./firewalls";
 import type { ProxmoxTransport, ProxmoxTransportRequest, ProxmoxTransportResponse } from "./tls";
 
 const SAMPLE_TOKEN = fakeToken(
@@ -12,7 +13,9 @@ const SAMPLE_TOKEN = fakeToken(
 interface FakeProxmoxState {
   version: string;
   poolExists: boolean;
-  datacenterFirewallEnable: 0 | 1;
+  datacenterFirewallEnable: 0 | 1 | "forbidden";
+  /** A pool read that fails with something other than "does not exist". */
+  poolError?: { status: number; message: string };
   resources: Array<{
     vmid: number;
     name: string;
@@ -79,12 +82,13 @@ function defaultState(overrides: Partial<FakeProxmoxState> = {}): FakeProxmoxSta
   };
 }
 
-function makeFakeClient(state: FakeProxmoxState): ProxmoxClient {
+function makeFakeClient(state: FakeProxmoxState, calls: string[] = []): ProxmoxClient {
   const transport: ProxmoxTransport = async (
     req: ProxmoxTransportRequest,
   ): Promise<ProxmoxTransportResponse> => {
     const u = new URL(req.url);
     const p = u.pathname.replace(/^\/api2\/json/, "");
+    calls.push(`${p}${u.search}`);
     const ok = (data: unknown): ProxmoxTransportResponse => ({
       status: 200,
       headers: { "content-type": "application/json" },
@@ -93,6 +97,13 @@ function makeFakeClient(state: FakeProxmoxState): ProxmoxClient {
 
     if (p === "/version") return ok({ version: state.version, release: state.version });
     if (p === "/pools/opscrew") {
+      if (state.poolError !== undefined) {
+        return {
+          status: state.poolError.status,
+          headers: {},
+          text: JSON.stringify({ data: null, message: state.poolError.message }),
+        };
+      }
       if (!state.poolExists) {
         return {
           status: 500,
@@ -104,8 +115,22 @@ function makeFakeClient(state: FakeProxmoxState): ProxmoxClient {
     }
     if (p === "/cluster/resources") return ok(state.resources);
     if (p === "/nodes/pve1/qemu/9000/config") return ok(state.vmConfig);
-    if (p === "/access/permissions") return ok(state.permissions);
-    if (p === "/cluster/firewall/options") return ok({ enable: state.datacenterFirewallEnable });
+    if (p === "/access/permissions") {
+      // Proxmox answers `?path=` with the effective rights at that path (inheritance, pools and
+      // propagation already applied); the fake keeps them per path.
+      const path = u.searchParams.get("path") ?? "";
+      return ok({ [path]: state.permissions[path] ?? {} });
+    }
+    if (p === "/cluster/firewall/options") {
+      if (state.datacenterFirewallEnable === "forbidden") {
+        return {
+          status: 403,
+          headers: {},
+          text: JSON.stringify({ data: null, message: "Permission check failed (/, Sys.Audit)\n" }),
+        };
+      }
+      return ok({ enable: state.datacenterFirewallEnable });
+    }
     if (p === "/nodes/pve1/status") return ok({ memory: state.nodeMemory });
     return { status: 404, headers: {}, text: `unexpected path ${p}` };
   };
@@ -187,8 +212,22 @@ describe("074 T7404: Proxmox VE preflight checks", () => {
       makeFakeClient(
         defaultState({
           resources: [
-            { vmid: 9000, name: "opscrew-ubuntu-2404", node: "pve1", type: "qemu", template: 1 },
-            { vmid: 9001, name: "opscrew-ubuntu-2404", node: "pve2", type: "qemu", template: 1 },
+            {
+              vmid: 9000,
+              name: "opscrew-ubuntu-2404",
+              node: "pve1",
+              type: "qemu",
+              template: 1,
+              tags: "opscrew-template",
+            },
+            {
+              vmid: 9001,
+              name: "opscrew-ubuntu-2404",
+              node: "pve2",
+              type: "qemu",
+              template: 1,
+              tags: "opscrew-template",
+            },
           ],
         }),
       ),
@@ -200,7 +239,14 @@ describe("074 T7404: Proxmox VE preflight checks", () => {
       makeFakeClient(
         defaultState({
           resources: [
-            { vmid: 9000, name: "opscrew-ubuntu-2404", node: "pve1", type: "qemu", template: 0 },
+            {
+              vmid: 9000,
+              name: "opscrew-ubuntu-2404",
+              node: "pve1",
+              type: "qemu",
+              template: 0,
+              tags: "opscrew-template",
+            },
           ],
           vmConfig: { ...defaultState().vmConfig, template: 0 },
         }),
@@ -245,11 +291,100 @@ describe("074 T7404: Proxmox VE preflight checks", () => {
     expect(on.ok).toBe(true);
     expect(on.datacenterFirewallEnabled).toBe(true);
 
+    expect(on.warnings).toEqual([]);
+
     const off = await runProxmoxPreflight(
       makeFakeClient(defaultState({ datacenterFirewallEnable: 0 })),
     );
     expect(off.ok).toBe(true);
     expect(off.datacenterFirewallEnabled).toBe(false);
+    expect(off.warnings).toHaveLength(1);
+    expect(off.warnings[0]?.check).toBe("firewall");
+    expect(off.warnings[0]?.message).toBe(PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE);
+  });
+
+  it("names Sys.Audit on / with its pveum line when the datacenter firewall read is forbidden", async () => {
+    const res = await runProxmoxPreflight(
+      makeFakeClient(defaultState({ datacenterFirewallEnable: "forbidden" })),
+    );
+    expect(res.ok).toBe(false);
+    expect(res.datacenterFirewallEnabled).toBeUndefined();
+    const issue = res.issues.find((i) => i.check === "privileges");
+    expect(issue?.message).toContain("Sys.Audit");
+    expect(issue?.message).toContain("datacenter firewall");
+    expect(issue?.nextStep).toContain(
+      "pveum aclmod / -user opscrew@pve -role PVEAuditor -propagate 0",
+    );
+  });
+
+  it("stops when a VM has the template's name but not the opscrew-template tag", async () => {
+    const res = await runProxmoxPreflight(
+      makeFakeClient(
+        defaultState({
+          resources: [
+            { vmid: 9000, name: "opscrew-ubuntu-2404", node: "pve1", type: "qemu", template: 1 },
+          ],
+        }),
+      ),
+    );
+    expect(res.ok).toBe(false);
+    expect(res.templateVmId).toBeUndefined();
+    const issue = res.issues.find((i) => i.check === "template");
+    expect(issue?.message).toContain('named "opscrew-ubuntu-2404" but not tagged');
+    expect(issue?.nextStep).toContain("qm set 9000 --tags opscrew-template");
+  });
+
+  it("finds the template like the module: by name, tag and template flag together", async () => {
+    // A tagged VM with the same name that isn't a template doesn't hide the real template.
+    const res = await runProxmoxPreflight(
+      makeFakeClient(
+        defaultState({
+          resources: [
+            ...defaultState().resources,
+            {
+              vmid: 120,
+              name: "opscrew-ubuntu-2404",
+              node: "pve2",
+              type: "qemu",
+              template: 0,
+              tags: "opscrew-template",
+            },
+          ],
+        }),
+      ),
+    );
+    expect(res.ok).toBe(true);
+    expect(res.templateVmId).toBe(9000);
+    expect(res.node).toBe("pve1");
+  });
+
+  it("counts rights Proxmox derives from the pool, and grants without propagation at the exact path", async () => {
+    const calls: string[] = [];
+    const state = defaultState();
+    // The template sits in the opscrew pool and gets VM.Clone and VM.Audit from it; nothing is
+    // granted on /vms/9000 or /vms. Proxmox's answer for `path=/vms/9000` already includes them.
+    state.permissions["/vms/9000"] = { "VM.Clone": 1, "VM.Audit": 1 };
+    // A grant on the storage without propagation is reported with the value 0.
+    state.permissions["/storage/local-lvm"] = {
+      "Datastore.AllocateSpace": 0,
+      "Datastore.Audit": 0,
+    };
+    const res = await runProxmoxPreflight(makeFakeClient(state, calls));
+    expect(res.ok).toBe(true);
+    expect(res.issues).toEqual([]);
+    expect(calls).toContain("/access/permissions?path=%2Fvms%2F9000");
+    expect(calls).toContain("/access/permissions?path=%2Fstorage%2Flocal-lvm");
+    expect(calls).not.toContain("/access/permissions");
+  });
+
+  it('only treats Proxmox\'s "does not exist" as a missing pool and passes other errors on', async () => {
+    await expect(
+      runProxmoxPreflight(
+        makeFakeClient(
+          defaultState({ poolError: { status: 500, message: "cfs-lock 'file-user_cfg' error" } }),
+        ),
+      ),
+    ).rejects.toThrow(/cfs-lock/);
   });
 
   it("warns without stopping when node free memory is below the requested size", async () => {
