@@ -7,7 +7,12 @@
 import { CLOUDFLARE_TOKEN_PAGE } from "@opscrew/connector-cloudflare";
 import { type CheckResult, SEVERITIES } from "@opscrew/contracts";
 import { listText, plural } from "@opscrew/core";
-import { credentialMaxAgeDaysOf } from "@opscrew/plan-schema";
+import {
+  APP_SERVER,
+  credentialMaxAgeDaysOf,
+  type DeployPlan,
+  isCloudProvider,
+} from "@opscrew/plan-schema";
 import { couldNotRun } from "@opscrew/secops";
 import type { CredentialDate } from "../../rotate/inventory";
 import { emailDnsLocation } from "../../secure/email-dns";
@@ -88,6 +93,13 @@ function dependabotProposals({ upkeep }: Readings): Proposal[] {
   ];
 }
 
+/** True when OpsCrew created `server` (`app` or an extra server) at a cloud provider. */
+function createdServer(plan: DeployPlan, server: string): boolean {
+  const target =
+    server === APP_SERVER ? plan.target : plan.servers?.find((s) => s.name === server)?.target;
+  return target !== undefined && isCloudProvider(target.provider) && "serverType" in target;
+}
+
 /**
  * A server's required reboot, pending security updates and failing host checks. A check's message
  * and `target` (the server's address) never reach a proposal: only its id, title, severity and the
@@ -114,7 +126,9 @@ function hostProposals(readings: Readings, server: string, results: CheckResult[
       ],
       apply: {
         kind: "manual",
-        text: `Reboot server ${server} during a quiet moment: run \`opscrew reboot${server === "app" ? "" : ` --server-name ${server}`}\` (or use the provider's console) for a server OpsCrew created, or \`sudo reboot\` from your own login on a server you already had`,
+        text: createdServer(readings.plan, server)
+          ? `Reboot server ${server} during a quiet moment: run \`opscrew reboot${server === APP_SERVER ? "" : ` --server-name ${server}`}${readings.flags}\`, or reboot it from the provider's console`
+          : `Reboot server ${server} during a quiet moment: from the provider's console, or \`sudo reboot\` from your own login on it`,
       },
     });
   }

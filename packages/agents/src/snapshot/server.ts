@@ -211,15 +211,38 @@ interface FoundServer {
   target: { location: string; serverType: string };
 }
 
-/** The server `--server-name` names (default the app's) with its provider and API, found there. */
-async function serverToSnapshot(run: SnapshotRun, which: string): Promise<FoundServer> {
+/** What a whole-server command does to the server it finds, for {@link serverToSnapshot}'s refusals. */
+export interface ServerAction {
+  /** The verb: `snapshot`, `reboot`. */
+  verb: string;
+  /** The sentence that says nothing changed: {@link NOTHING_TAKEN}. */
+  nothing: string;
+  /** The refusal where OpsCrew created no server (`which`: `app` or an extra server's name). */
+  noServer: (run: SnapshotRun, which: string) => OpsCrewError;
+}
+
+const SNAPSHOT_ACTION: ServerAction = {
+  verb: "snapshot",
+  nothing: NOTHING_TAKEN,
+  noServer: (run, which) => noProviderServer(run, which, "opscrew snapshot --server"),
+};
+
+/**
+ * The server `--server-name` names (default the app's) with its provider and API, found there;
+ * `action` words the refusals (default the snapshot's).
+ */
+export async function serverToSnapshot(
+  run: SnapshotRun,
+  which: string,
+  action: ServerAction = SNAPSHOT_ACTION,
+): Promise<FoundServer> {
   const { plan, environment, flags } = run;
   const extra = plan.servers?.find((server) => server.name === which);
   if (which !== APP_SERVER && extra === undefined) {
     const names = (plan.servers ?? []).map((server) => server.name);
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${environment} has no server ${which}. ${NOTHING_TAKEN}`,
+      `${environment} has no server ${which}. ${action.nothing}`,
       {
         hint:
           names.length === 0
@@ -230,7 +253,7 @@ async function serverToSnapshot(run: SnapshotRun, which: string): Promise<FoundS
   }
   const target = extra === undefined ? plan.target : extra.target;
   if (!isCloudProvider(target.provider) || !("serverType" in target)) {
-    throw noProviderServer(run, which, "opscrew snapshot --server");
+    throw action.noServer(run, which);
   }
   const provider = target.provider;
   const profile = providerProfile(provider);
@@ -244,8 +267,8 @@ async function serverToSnapshot(run: SnapshotRun, which: string): Promise<FoundS
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       server === undefined
-        ? `OpsCrew found no ${noun} ${name} of ${environment} at ${profile.displayName}. ${NOTHING_TAKEN}`
-        : `Several ${noun}s at ${profile.displayName} are named ${name}, so OpsCrew cannot tell which one to snapshot. ${NOTHING_TAKEN}`,
+        ? `OpsCrew found no ${noun} ${name} of ${environment} at ${profile.displayName}. ${action.nothing}`
+        : `Several ${noun}s at ${profile.displayName} are named ${name}, so OpsCrew cannot tell which one to ${action.verb}. ${action.nothing}`,
       {
         hint: `Check the ${noun}s in ${where} (\`opscrew drift${flags}\` shows what changed outside OpsCrew), then try again.`,
       },
@@ -599,9 +622,9 @@ function restoreLines(
  * The app's health endpoint, as `opscrew verify` checks it, polled until it answers 200 or 5
  * minutes have passed; `undefined` when this computer does not know where the app is.
  */
-async function appHealth(
+export async function appHealth(
   run: SnapshotRun,
-  services: ServerSnapshotServices,
+  services: Pick<ServerSnapshotServices, "sleep" | "now">,
 ): Promise<CheckResult | undefined> {
   const { deps, plan, flags } = run;
   let url = siteUrl(plan);

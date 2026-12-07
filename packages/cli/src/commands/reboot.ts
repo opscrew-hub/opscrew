@@ -15,22 +15,24 @@ import { checkApproveFlags } from "./provision";
 interface RebootFlags extends AppEnvFlags {
   /** `--server-name <name>`: one of the app's extra servers instead of the app's server. */
   serverName?: string;
-  /** `--plan-only`: print the reboot plan and its hash without restarting the server. */
+  /** `--plan-only`: print the reboot plan and its hash without rebooting the server. */
   planOnly?: boolean;
-  /** `--approve <hash>`: in a script, approve the reboot plan with this SHA-256 hash. */
+  /** `--approve <hash>`: in a script, approve the reboot plan with this SHA-256 hash, once. */
   approve?: string[];
-  /** `--no-wait`: return once the cloud provider accepts the restart without polling health. */
+  /** `--no-wait`: return once the server is started again, without checking the app. */
   wait?: boolean;
 }
 
 const SUMMARY =
-  "Cleanly reboot a cloud server OpsCrew created through its provider API and wait for the app to answer";
+  "Reboot a cloud server OpsCrew created (a graceful shutdown, then a start) and wait for the app to answer";
 
 /**
  * `opscrew reboot [--server-name <name>] [--plan-only] [--approve <hash>] [--no-wait]` (issue #200):
- * cleanly restarts a cloud server OpsCrew created through its provider's API after a SHA-256
- * hash-bound approval, then waits for the app's health endpoint to return 200 again.
- * Exit codes: 0 done (or `--plan-only`), 1 refused or not approved, 2 error.
+ * shuts a cloud server OpsCrew created down gracefully through its provider's API and starts it
+ * again, after an approval bound to the plan's SHA-256 hash, then waits for the app's health
+ * endpoint to answer. The hash covers the server's boot ID and the other apps on it, so
+ * `--approve <hash>` works once. Exit codes: 0 done (or `--plan-only`), 1 refused or not
+ * approved, 2 error.
  */
 export function register(program: Command, ctx: CliContext): void {
   const command = program
@@ -40,26 +42,29 @@ export function register(program: Command, ctx: CliContext): void {
       [
         SUMMARY,
         "",
-        "Useful after unattended security updates leave /var/run/reboot-required on a cloud server",
-        "where the unprivileged deploy SSH user has no sudo. Containers start again on their own.",
+        "For a server whose security updates wait for a reboot (`opscrew secure` reports it): the",
+        "deploy login on a server OpsCrew created has no sudo. OpsCrew shuts the server down",
+        "gracefully through its provider's API, never forced, and starts it again; the app's",
+        "containers start again on their own.",
+        "",
+        "The plan's hash covers the server's boot ID and the other apps on it, so --approve <hash>",
+        "works once: after the reboot, or once another app joins the server, it no longer matches.",
+        "When OpsCrew can't read the boot ID over SSH, only the terminal can approve the reboot.",
       ].join("\n"),
     )
     .option(
       "--server-name <name>",
       "Reboot one of the app's extra servers instead of the app's server",
     )
-    .option(
-      "--plan-only",
-      "Show the reboot plan and its SHA-256 hash without restarting the server",
-    )
+    .option("--plan-only", "Show the reboot plan and its SHA-256 hash without rebooting the server")
     .option(
       "--approve <hash>",
-      "In a script: approve the reboot plan with this SHA-256 hash",
+      "In a script: approve the reboot plan with this SHA-256 hash (it works once)",
       collect,
     )
     .option(
       "--no-wait",
-      "Return once the provider accepts the restart without waiting for the health check",
+      "Return once the server is started again, without checking that the app answers",
     );
   addEnvOption(command).action(async (flags: RebootFlags) => {
     await runPhaseCommand(ctx, async () => {

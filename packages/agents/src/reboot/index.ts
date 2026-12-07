@@ -1,8 +1,6 @@
 export {
+  BOOT_ID_CMD,
   isServerRebootRequest,
-  REBOOT_PLAN_VERSION,
-  REBOOT_REQUIRED_CMD,
-  REBOOT_TITLE_PREFIX,
   type RebootOptions,
   type RebootResult,
   type RebootServices,

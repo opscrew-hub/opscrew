@@ -123,24 +123,28 @@ and counted.
 
 ## Rebooting a server after security updates
 
-Automatic security updates (`unattended-upgrades`) sometimes leave `/var/run/reboot-required` on a
-server, which `opscrew secure` reports as a low-severity warning. Because the unprivileged `deploy`
-SSH user intentionally has no `sudo`, you can reboot a cloud server OpsCrew created directly from
-the CLI through its cloud provider's API:
+Automatic security updates (`unattended-upgrades`) sometimes need a reboot to finish, which
+`opscrew secure` reports as a low-severity warning. The `deploy` login on a server OpsCrew created
+has no `sudo`, so OpsCrew reboots it through the cloud provider's API instead:
 
 ```bash
 npx opscrew reboot
 ```
 
-OpsCrew checks that no deploy or move is running, inspects `/var/run/reboot-required` and any other
-apps sharing the server (read-only over SSH when reachable), shows a SHA-256 hash-bound reboot plan
-for your approval, triggers a clean provider-side restart, and polls the app's health endpoint
-until it answers 200 again.
+OpsCrew checks that no deploy or move is running, reads the server's boot ID and looks for other
+apps on the server (read-only over SSH), and shows the reboot plan with its SHA-256 hash for your
+approval. It then shuts the server down gracefully, as its power button would, waits until the
+provider reports it off (up to 5 minutes) and starts it again. It never forces the power off. Once
+the server is on, OpsCrew waits up to 5 minutes for the app's health endpoint to answer. When a
+step fails, it says what state the server is in and points at the provider's console.
 
 - Pass `--server-name <name>` to reboot one of the app's extra servers instead of the app's server.
-- Pass `--plan-only` to inspect the reboot plan and its SHA-256 hash without restarting, and
-  `--approve <hash>` in scripts or CI.
-- Pass `--no-wait` to return once the cloud provider accepts the restart.
+- Pass `--plan-only` to see the reboot plan and its hash without rebooting.
+- In a script or CI, pass `--approve <hash>` with that hash. It works once: the hash covers the
+  server's boot ID and the other apps on it, so after the reboot, or once another app joins the
+  server, it no longer matches. When OpsCrew can't read the boot ID or the apps over SSH, only the
+  terminal can approve the reboot, and the plan says so.
+- Pass `--no-wait` to return once the server is on again, without checking the app.
 - On a server you already own, reboot with `sudo reboot` from your own login (containers start
   again on their own).
 

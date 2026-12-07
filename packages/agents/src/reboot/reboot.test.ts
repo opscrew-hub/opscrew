@@ -1,19 +1,23 @@
-import type { AppServer, FetchLike, RemoteExec, ServerSnapshotApi } from "@opscrew/contracts";
-import { OpsCrewError } from "@opscrew/core";
+import type {
+  ApprovalRequest,
+  AppServer,
+  FetchLike,
+  RemoteExec,
+  ServerSnapshotApi,
+} from "@opscrew/contracts";
+import { OpsCrewError, registerEnvSecrets } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { AwsTargetSchema, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { snapshotWorld, splitStagingPlan, stagingPlan } from "../snapshot/__fixtures__/world";
 import { firstAppLook, noOtherApps, ownPlan, portainerPlan, secondAppRecord } from "../testing";
-import {
-  isServerRebootRequest,
-  REBOOT_REQUIRED_CMD,
-  type RebootServices,
-  rebootServer,
-} from "./run";
+import { pagesTestPlan } from "../testing/pages";
+import { BOOT_ID_CMD, isServerRebootRequest, type RebootServices, rebootServer } from "./run";
 
 const TOKEN = fakeSecret("hcloud-token");
+const BOOT_A = "0f6d2c1e-8a4b-4c3d-9e2f-1a2b3c4d5e6f";
+const BOOT_B = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 
 async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
   const error = await promise.then(
@@ -27,7 +31,7 @@ async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
 }
 
 function fakeServerApi(
-  options: { servers?: AppServer[]; failRestart?: Error; withoutRestart?: boolean } = {},
+  options: { servers?: AppServer[]; fail?: { powerOff?: Error; powerOn?: Error } } = {},
 ) {
   const events: string[] = [];
   const servers: AppServer[] = options.servers ?? [
@@ -46,29 +50,32 @@ function fakeServerApi(
       return { snapshotId: "unused" };
     },
     async deleteSnapshot() {},
-    async powerOff() {},
-    async powerOn() {},
+    async powerOff(serverId) {
+      events.push(`powerOff:${serverId}`);
+      if (options.fail?.powerOff !== undefined) throw options.fail.powerOff;
+    },
+    async powerOn(serverId) {
+      events.push(`powerOn:${serverId}`);
+      if (options.fail?.powerOn !== undefined) throw options.fail.powerOn;
+    },
     async rebuild() {
       return {};
     },
-    ...(options.withoutRestart === true
-      ? {}
-      : {
-          async restart(serverId: string) {
-            events.push(`restart:${serverId}`);
-            if (options.failRestart !== undefined) throw options.failRestart;
-          },
-        }),
+    async restart(serverId) {
+      events.push(`restart:${serverId}`);
+    },
   };
   return { api, events };
 }
 
-function fakeRemote(stdout: string, exitCode = 0): (host: string) => RemoteExec {
+/** The deploy login's shell: answers the boot ID read with `bootId` (a failure when `undefined`). */
+function fakeRemote(bootId: string | undefined): (host: string) => RemoteExec {
   return (host) => ({
     host,
     async run(command) {
-      if (command === REBOOT_REQUIRED_CMD) {
-        return { exitCode, stdout, stderr: "" };
+      if (command === BOOT_ID_CMD) {
+        if (bootId === undefined) throw new Error("ssh: connect timed out");
+        return { exitCode: 0, stdout: `${bootId}\n`, stderr: "" };
       }
       return { exitCode: 0, stdout: "", stderr: "" };
     },
@@ -93,195 +100,280 @@ function healthyFetch(failTimes = 0): { fetch: FetchLike; calls: string[] } {
 async function keyedWorld(
   plan: DeployPlan,
   options: {
-    approve?: boolean;
+    answer?: (request: ApprovalRequest) => boolean;
     runs?: { status: string; htmlUrl: string }[];
     fetch?: FetchLike;
-    env?: Record<string, string>;
   } = {},
 ) {
   const world = await snapshotWorld(plan, {
-    answer: () => options.approve !== false,
+    answer: options.answer ?? (() => true),
     ...(options.runs === undefined ? {} : { runs: options.runs }),
   });
   await firstAppLook(world.deps.paths);
-  world.deps.env = { ...world.deps.env, HCLOUD_TOKEN: TOKEN, ...options.env };
+  world.deps.env = { ...world.deps.env, HCLOUD_TOKEN: TOKEN };
+  // As the CLI's context does with the environment's secrets.
+  registerEnvSecrets(world.deps.redactor, world.deps.env);
   if (options.fetch !== undefined) world.deps.fetch = options.fetch;
   return world;
 }
 
+type World = Awaited<ReturnType<typeof keyedWorld>>;
+
+/** The services of one run: the provider's API, the boot ID and the apps beside this one. */
+function services(
+  world: World,
+  api: ServerSnapshotApi,
+  o: { bootId?: string | undefined; others?: string[]; sleeps?: number[] } = {},
+): RebootServices {
+  const bootId = "bootId" in o ? o.bootId : BOOT_A;
+  return {
+    serverSnapshots: () => api,
+    github: world.services.github as RebootServices["github"],
+    remote: fakeRemote(bootId),
+    otherApps: {
+      remote: fakeRemote(bootId),
+      inspect: async () => ({
+        ...(await noOtherApps()),
+        apps: (o.others ?? []).map((app) => ({ name: app, record: secondAppRecord({ app }) })),
+      }),
+    },
+    sleep: async (ms) => {
+      o.sleeps?.push(ms);
+    },
+  };
+}
+
+/** The plan hash a run offers, refused so that nothing reboots. */
+async function offeredHash(plan: DeployPlan, o: Parameters<typeof services>[2] = {}) {
+  const world = await keyedWorld(plan, { answer: () => false });
+  const provider = fakeServerApi();
+  await failure(rebootServer(world.deps, { services: services(world, provider.api, o) }));
+  const [request] = world.handler.requests;
+  if (request?.planHash === undefined) throw new Error("expected a hash-bound request");
+  return { request, hash: request.planHash };
+}
+
 describe("rebootServer", () => {
-  it("reboots a cloud server after hash-bound approval and polls /up until healthy", async () => {
+  it("shuts the server down gracefully, starts it again and polls /up until healthy", async () => {
     const { fetch, calls } = healthyFetch(1);
     const sleeps: number[] = [];
     const world = await keyedWorld(stagingPlan([]), { fetch });
     const provider = fakeServerApi();
-    const services: RebootServices = {
-      serverSnapshots: () => provider.api,
-      github: world.services.github as RebootServices["github"],
-      remote: fakeRemote("yes\n"),
-      otherApps: { remote: fakeRemote(""), inspect: noOtherApps },
-      sleep: async (ms) => {
-        sleeps.push(ms);
-      },
-    };
 
-    const result = await rebootServer(world.deps, { services });
+    const result = await rebootServer(world.deps, {
+      services: services(world, provider.api, { sleeps }),
+    });
 
-    expect(result.server).toEqual({ provider: "hetzner", id: "42", name: "shop-staging" });
-    expect(result.serverName).toBe("app");
-    expect(result.planHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(result.rebootRequired).toBe("yes");
-    expect(result.checked).toBe(true);
-    expect(provider.events).toEqual(["find:shop-staging", "restart:42"]);
-    // Settle sleep (15s) + one retry interval (10s) after first failed health check.
-    expect(sleeps).toEqual([15_000, 10_000]);
+    expect(result).toEqual({
+      server: { provider: "hetzner", id: "42", name: "shop-staging" },
+      checked: true,
+    });
+    // Never the provider's restart, which some providers force.
+    expect(provider.events).toEqual(["find:shop-staging", "powerOff:42", "powerOn:42"]);
+    // No fixed settle: the health check starts once the provider reports the server on.
+    expect(sleeps).toEqual([10_000]);
     expect(calls).toHaveLength(2);
-    expect(world.handler.requests).toHaveLength(1);
-    const [req] = world.handler.requests;
-    if (req === undefined) throw new Error("expected an approval request");
-    expect(isServerRebootRequest(req)).toBe(true);
-    expect(req.planHash).toBe(result.planHash);
-    expect(req.details).toContain("Pending security reboot (/var/run/reboot-required): yes");
-
-    const audit = JSON.stringify(world.deps.audit.entries);
-    expect(audit).toContain("check reboot-required (read-only)");
-    expect(audit).toContain("server-reboot");
-    expect(audit).toContain("restart server");
-    expect(audit).toContain("server restarted");
+    const [request] = world.handler.requests;
+    if (request === undefined) throw new Error("expected an approval request");
+    expect(request.planHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(isServerRebootRequest(request)).toBe(true);
+    expect(request.details).toContain(`Boot ID: ${BOOT_A}`);
+    expect(request.details).toContain("works once");
+    expect(request.details).toContain('Hetzner Cloud reports the server as "running"');
+    expect(request.details).toContain("never forces it off");
+    const actions = world.deps.audit.entries.map((entry) => entry.action);
+    expect(actions).toEqual(
+      expect.arrayContaining(["read boot id (read-only)", "shut down server", "start server"]),
+    );
   });
 
-  it("refuses without calling api.restart when approval is declined", async () => {
-    const world = await keyedWorld(stagingPlan([]), { approve: false });
+  it("checks the approval record before the provider call", async () => {
+    const world = await keyedWorld(stagingPlan([]), { fetch: healthyFetch().fetch });
     const provider = fakeServerApi();
-    const err = await failure(
-      rebootServer(world.deps, {
-        services: {
-          serverSnapshots: () => provider.api,
-          github: world.services.github as RebootServices["github"],
-          remote: fakeRemote("no\n"),
-          otherApps: { remote: fakeRemote(""), inspect: noOtherApps },
-        },
-      }),
-    );
+    const asked: string[] = [];
+    const assert = world.deps.approvals.assertApprovedRemoteExec.bind(world.deps.approvals);
+    world.deps.approvals.assertApprovedRemoteExec = async (hash) => {
+      asked.push(`${hash}:${provider.events.length}`);
+      return assert(hash);
+    };
+    await rebootServer(world.deps, { services: services(world, provider.api) });
+    // Asked once, after finding the server and before powering it off.
+    expect(asked).toEqual([`${world.handler.requests[0]?.planHash}:1`]);
+  });
 
-    expect(err.code).toBe("APPROVAL_REFUSED");
-    expect(err.message).toContain("was not rebooted");
-    expect(err.hint).toContain("--approve");
+  it("refuses the same hash once the server's boot ID changed (after a reboot)", async () => {
+    const { hash } = await offeredHash(stagingPlan([]));
+    // The same state gives the same hash.
+    expect((await offeredHash(stagingPlan([]))).hash).toBe(hash);
+    const world = await keyedWorld(stagingPlan([]), { answer: (r) => r.planHash === hash });
+    const provider = fakeServerApi();
+    const error = await failure(
+      rebootServer(world.deps, { services: services(world, provider.api, { bootId: BOOT_B }) }),
+    );
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(world.handler.requests[0]?.planHash).not.toBe(hash);
     expect(provider.events).toEqual(["find:shop-staging"]);
   });
 
-  it("warns about other active apps sharing the server inside the approval summary", async () => {
-    const { fetch } = healthyFetch(0);
-    const world = await keyedWorld(stagingPlan([]), { fetch });
+  it("refuses the same hash once another app joined the server", async () => {
+    const { hash } = await offeredHash(stagingPlan([]));
+    const world = await keyedWorld(stagingPlan([]), { answer: (r) => r.planHash === hash });
     const provider = fakeServerApi();
-
-    const result = await rebootServer(world.deps, {
-      services: {
-        serverSnapshots: () => provider.api,
-        github: world.services.github as RebootServices["github"],
-        remote: fakeRemote("yes\n"),
-        otherApps: {
-          remote: fakeRemote(""),
-          inspect: async () => ({
-            ...(await noOtherApps()),
-            apps: [{ name: "blog", record: secondAppRecord({ app: "blog" }) }],
-          }),
-        },
-        sleep: async () => {},
-      },
-    });
-
-    expect(result.checked).toBe(true);
-    expect(world.handler.requests[0]?.details).toContain("Other apps sharing this server");
+    const error = await failure(
+      rebootServer(world.deps, { services: services(world, provider.api, { others: ["blog"] }) }),
+    );
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(world.handler.requests[0]?.details).toContain("Other apps on this server");
     expect(world.handler.requests[0]?.details).toContain("blog");
+    expect(provider.events).toEqual(["find:shop-staging"]);
   });
 
-  it("proceeds cleanly with rebootRequired='unknown' when SSH is unreachable", async () => {
-    const { fetch } = healthyFetch(0);
-    const world = await keyedWorld(stagingPlan([]), { fetch });
-    const provider = fakeServerApi();
-
-    const result = await rebootServer(world.deps, {
-      services: {
-        serverSnapshots: () => provider.api,
-        github: world.services.github as RebootServices["github"],
-        remote: (host) => ({
-          host,
-          async run() {
-            throw new Error("ssh timed out");
-          },
-        }),
-        otherApps: { remote: fakeRemote(""), inspect: noOtherApps },
-        sleep: async () => {},
-      },
+  it("refuses the same hash for a recreated server with another id", async () => {
+    const { hash } = await offeredHash(stagingPlan([]));
+    const world = await keyedWorld(stagingPlan([]), { answer: (r) => r.planHash === hash });
+    const provider = fakeServerApi({
+      servers: [{ id: "99", name: "shop-staging", status: "running" }],
     });
-
-    expect(result.rebootRequired).toBe("unknown");
-    expect(result.checked).toBe(true);
-    expect(world.handler.requests[0]?.details).toContain("unknown (could not read over SSH)");
+    const error = await failure(
+      rebootServer(world.deps, { services: services(world, provider.api) }),
+    );
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(provider.events).toEqual(["find:shop-staging"]);
   });
 
-  it("skips health polling when --no-wait is passed", async () => {
+  it("leaves only the terminal to approve when the boot ID can't be read", async () => {
+    const { request } = await offeredHash(stagingPlan([]), { bootId: undefined });
+    expect(isServerRebootRequest(request)).toBe(false);
+    expect(request.details).toContain("only a terminal can approve this reboot");
+    expect(request.details).not.toContain("Boot ID:");
+
+    const world = await keyedWorld(stagingPlan([]), { answer: () => false });
+    const error = await failure(
+      rebootServer(world.deps, {
+        services: services(world, fakeServerApi().api, { bootId: "not-a-uuid" }),
+      }),
+    );
+    expect(isServerRebootRequest(world.handler.requests[0] as ApprovalRequest)).toBe(false);
+    expect(error.hint).toContain("in a terminal");
+    expect(error.hint).not.toContain("--approve");
+  });
+
+  it("offers --approve in the refusal's hint when the approval is single-use", async () => {
+    const world = await keyedWorld(stagingPlan([]), { answer: () => false });
+    const provider = fakeServerApi();
+    const error = await failure(
+      rebootServer(world.deps, { services: services(world, provider.api) }),
+    );
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(error.message).toContain("was not rebooted");
+    expect(error.hint).toContain(`--approve ${world.handler.requests[0]?.planHash}`);
+    expect(provider.events).toEqual(["find:shop-staging"]);
+  });
+
+  it("says plainly what state the provider reports for a server that isn't running", async () => {
+    const world = await keyedWorld(stagingPlan([]), { fetch: healthyFetch().fetch });
+    const provider = fakeServerApi({
+      servers: [{ id: "42", name: "shop-staging", status: "off" }],
+    });
+    await rebootServer(world.deps, { services: services(world, provider.api) });
+    expect(world.handler.requests[0]?.details).toContain(
+      'Hetzner Cloud reports the server as "off"',
+    );
+  });
+
+  it("starts the server again when its shutdown fails, and says what state it is in", async () => {
+    const world = await keyedWorld(stagingPlan([]));
+    const provider = fakeServerApi({
+      fail: { powerOff: new Error("server 42 was not off within 5 minutes: it is running.") },
+    });
+    const error = await failure(
+      rebootServer(world.deps, { services: services(world, provider.api) }),
+    );
+    expect(provider.events).toEqual(["find:shop-staging", "powerOff:42", "powerOn:42"]);
+    expect(error.code).toBe("PROVIDER_ERROR");
+    expect(error.message).toContain("was not off within 5 minutes");
+    expect(error.message).toContain("OpsCrew asked the server to start again");
+    expect(error.hint).toContain("Hetzner Cloud Console");
+  });
+
+  it("says the server is off when it could not be started again", async () => {
+    const world = await keyedWorld(stagingPlan([]));
+    const provider = fakeServerApi({ fail: { powerOn: new Error("API 503 overloaded") } });
+    const error = await failure(
+      rebootServer(world.deps, { services: services(world, provider.api) }),
+    );
+    expect(provider.events).toEqual(["find:shop-staging", "powerOff:42", "powerOn:42"]);
+    expect(error.code).toBe("PROVIDER_ERROR");
+    expect(error.message).toContain("API 503 overloaded");
+    expect(error.message).toContain("It is off, so the app is offline");
+    expect(error.hint).toContain("Hetzner Cloud Console");
+    expect(world.deps.audit.entries.map((entry) => entry.detail)).toContain("shop-staging: failed");
+  });
+
+  it("redacts a token in the provider's error", async () => {
+    const world = await keyedWorld(stagingPlan([]));
+    const provider = fakeServerApi({
+      fail: { powerOff: new Error(`request with token ${TOKEN} was refused`) },
+    });
+    const error = await failure(
+      rebootServer(world.deps, { services: services(world, provider.api) }),
+    );
+    expect(error.message).toContain("was refused");
+    expect(`${error.message} ${error.hint}`).not.toContain(TOKEN);
+    expect(JSON.stringify(world.deps.audit.entries)).not.toContain(TOKEN);
+  });
+
+  it("names other apps that share the server in the approval", async () => {
+    const world = await keyedWorld(stagingPlan([]), { fetch: healthyFetch().fetch });
+    const provider = fakeServerApi();
+    await rebootServer(world.deps, {
+      services: services(world, provider.api, { others: ["blog", "api"] }),
+    });
+    expect(world.handler.requests[0]?.details).toContain("Other apps on this server");
+    expect(world.handler.requests[0]?.details).toContain("api and blog");
+  });
+
+  it("skips health polling with --no-wait", async () => {
     const { fetch, calls } = healthyFetch(0);
-    const sleeps: number[] = [];
     const world = await keyedWorld(stagingPlan([]), { fetch });
     const provider = fakeServerApi();
-
     const result = await rebootServer(world.deps, {
       wait: false,
-      services: {
-        serverSnapshots: () => provider.api,
-        github: world.services.github as RebootServices["github"],
-        remote: fakeRemote("yes\n"),
-        otherApps: { remote: fakeRemote(""), inspect: noOtherApps },
-        sleep: async (ms) => {
-          sleeps.push(ms);
-        },
-      },
+      services: services(world, provider.api),
     });
-
     expect(result.checked).toBe(false);
-    expect(result.skippedHealthReason).toContain("--no-wait");
-    expect(provider.events).toEqual(["find:shop-staging", "restart:42"]);
-    expect(sleeps).toEqual([]);
+    expect(provider.events).toEqual(["find:shop-staging", "powerOff:42", "powerOn:42"]);
     expect(calls).toEqual([]);
   });
 
-  it("reboots an extra server via --server-name and skips web health check", async () => {
+  it("reboots an extra server with --server-name and skips the web health check", async () => {
     const { fetch, calls } = healthyFetch(0);
     const world = await keyedWorld(splitStagingPlan(), { fetch });
     const provider = fakeServerApi();
-
     const result = await rebootServer(world.deps, {
       serverName: "data",
-      services: {
-        serverSnapshots: () => provider.api,
-        github: world.services.github as RebootServices["github"],
-        remote: fakeRemote("yes\n"),
-        sleep: async () => {},
-      },
+      services: services(world, provider.api),
     });
-
-    expect(result.server).toEqual({ provider: "hetzner", id: "43", name: "shop-staging-data" });
-    expect(result.serverName).toBe("data");
-    expect(result.checked).toBe(false);
-    expect(provider.events).toEqual(["find:shop-staging-data", "restart:43"]);
+    expect(result).toEqual({
+      server: { provider: "hetzner", id: "43", name: "shop-staging-data" },
+      checked: false,
+    });
+    expect(provider.events).toEqual(["find:shop-staging-data", "powerOff:43", "powerOn:43"]);
+    expect(isServerRebootRequest(world.handler.requests[0] as ApprovalRequest)).toBe(true);
     expect(calls).toEqual([]);
   });
 
   it("throws INVALID_INPUT for an unknown --server-name", async () => {
     const world = await keyedWorld(stagingPlan([]));
-    const err = await failure(
+    const error = await failure(
       rebootServer(world.deps, {
         serverName: "nonexistent",
-        services: {
-          serverSnapshots: () => fakeServerApi().api,
-          github: world.services.github as RebootServices["github"],
-        },
+        services: services(world, fakeServerApi().api),
       }),
     );
-    expect(err.code).toBe("INVALID_INPUT");
-    expect(err.message).toContain("has no server nonexistent");
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toContain("has no server nonexistent");
+    expect(error.message).toContain("Nothing was changed");
   });
 
   it("skips web health polling for a non-web app (feature 068)", async () => {
@@ -289,34 +381,19 @@ describe("rebootServer", () => {
     const { port: _port, healthPath: _healthPath, ...restApp } = base.app;
     const nonWeb = DeployPlanSchema.parse({
       ...base,
-      app: {
-        ...restApp,
-        healthCheck: { kind: "process" },
-      },
+      app: { ...restApp, healthCheck: { kind: "process" } },
       deploy: { ...base.deploy, strategy: "recreate" },
       dns: { provider: "none", proxied: false },
     });
     const { fetch, calls } = healthyFetch(0);
     const world = await keyedWorld(nonWeb, { fetch });
     const provider = fakeServerApi();
-
-    const result = await rebootServer(world.deps, {
-      services: {
-        serverSnapshots: () => provider.api,
-        github: world.services.github as RebootServices["github"],
-        remote: fakeRemote("yes\n"),
-        otherApps: { remote: fakeRemote(""), inspect: noOtherApps },
-        sleep: async () => {},
-      },
-    });
-
+    const result = await rebootServer(world.deps, { services: services(world, provider.api) });
     expect(result.checked).toBe(false);
-    expect(result.skippedHealthReason).toContain("no public web");
-    expect(provider.events).toEqual(["find:shop-staging", "restart:42"]);
     expect(calls).toEqual([]);
   });
 
-  it("refuses own servers, shared-server second apps, Portainer, and localhost", async () => {
+  it("refuses own servers, shared-server second apps, Portainer and this computer", async () => {
     const own = stagingPlan([], { base: ownPlan() });
     const cases = [
       { label: "own server", plan: own, expectText: "your own server" },
@@ -324,10 +401,7 @@ describe("rebootServer", () => {
         label: "shared second app",
         plan: DeployPlanSchema.parse({
           ...own,
-          target: {
-            ...own.target,
-            shares: { app: "first-app", provider: "hetzner" },
-          },
+          target: { ...own.target, shares: { app: "first-app", provider: "hetzner" } },
         }),
         expectText: 'shares the server OpsCrew created for "first-app"',
       },
@@ -344,47 +418,82 @@ describe("rebootServer", () => {
     ];
     for (const c of cases) {
       const world = await snapshotWorld(c.plan);
-      const err = await failure(
+      const error = await failure(
         rebootServer(world.deps, {
           services: { github: world.services.github as RebootServices["github"] },
         }),
       );
-      expect(err.code, c.label).toBe("PHASE_PRECONDITION");
-      expect(err.message, c.label).toContain(c.expectText);
+      expect(error.code, c.label).toBe("PHASE_PRECONDITION");
+      expect(error.message, c.label).toContain(c.expectText);
     }
   });
 
-  it("refuses when a deploy workflow run is in progress", async () => {
+  it("names GitHub Pages only for a serverless site", async () => {
+    const world = await snapshotWorld(stagingPlan([], { base: pagesTestPlan() }));
+    const error = await failure(
+      rebootServer(world.deps, {
+        services: { github: world.services.github as RebootServices["github"] },
+      }),
+    );
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("GitHub Pages");
+  });
+
+  it("says there is nothing to reboot on a managed cloud", async () => {
+    const managed: DeployPlan = {
+      ...stagingPlan([]),
+      target: AwsTargetSchema.parse({
+        provider: "aws",
+        mode: "aws-managed",
+        preset: "lean",
+        region: "eu-central-1",
+        compute: "ecs-fargate",
+        components: {
+          compute: {
+            service: "ecs-fargate",
+            config: { cpu: 512, memoryMb: 1024, desiredCount: 1 },
+            monthlyCostUsd: 20,
+            why: "fixture",
+          },
+        },
+      }),
+    };
+    const world = await snapshotWorld(managed);
+    const error = await failure(
+      rebootServer(world.deps, {
+        services: { github: world.services.github as RebootServices["github"] },
+      }),
+    );
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain(
+      "OpsCrew created no server for this environment, so there is nothing to reboot",
+    );
+    expect(error.message).not.toContain("GitHub Pages");
+    expect(error.message).not.toContain("Cloudflare");
+  });
+
+  it("refuses while a deploy workflow run is in progress", async () => {
     const world = await keyedWorld(stagingPlan([]), {
       runs: [{ status: "in_progress", htmlUrl: "https://github.com/acme/shop/actions/runs/99" }],
     });
     const provider = fakeServerApi();
-    const err = await failure(
-      rebootServer(world.deps, {
-        services: {
-          serverSnapshots: () => provider.api,
-          github: world.services.github as RebootServices["github"],
-        },
-      }),
+    const error = await failure(
+      rebootServer(world.deps, { services: services(world, provider.api) }),
     );
-
-    expect(err.code).toBe("PHASE_PRECONDITION");
-    expect(err.message).toContain("deploy workflow is queued or in progress");
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("deploy workflow is queued or in progress");
     expect(provider.events).toEqual(["find:shop-staging"]);
   });
 
-  it("throws COMMAND_FAILED when the app does not become healthy within 5 minutes", async () => {
+  it("points at the provider's console when the app does not answer within 5 minutes", async () => {
     const { fetch } = healthyFetch(100);
     let nowMs = 0;
     const world = await keyedWorld(stagingPlan([]), { fetch });
     const provider = fakeServerApi();
-    const err = await failure(
+    const error = await failure(
       rebootServer(world.deps, {
         services: {
-          serverSnapshots: () => provider.api,
-          github: world.services.github as RebootServices["github"],
-          remote: fakeRemote("yes\n"),
-          otherApps: { remote: fakeRemote(""), inspect: noOtherApps },
+          ...services(world, provider.api),
           now: () => nowMs,
           sleep: async (ms) => {
             nowMs += ms;
@@ -392,34 +501,15 @@ describe("rebootServer", () => {
         },
       }),
     );
-
-    expect(err.code).toBe("COMMAND_FAILED");
-    expect(err.message).toContain("did not answer within 5 minutes");
-  });
-
-  it("wraps provider restart failures in PROVIDER_ERROR and records audit", async () => {
-    const world = await keyedWorld(stagingPlan([]));
-    const provider = fakeServerApi({ failRestart: new Error("API 503 overloaded") });
-    const err = await failure(
-      rebootServer(world.deps, {
-        services: {
-          serverSnapshots: () => provider.api,
-          github: world.services.github as RebootServices["github"],
-          remote: fakeRemote("yes\n"),
-          otherApps: { remote: fakeRemote(""), inspect: noOtherApps },
-        },
-      }),
-    );
-
-    expect(err.code).toBe("PROVIDER_ERROR");
-    expect(err.message).toContain("API 503 overloaded");
-    expect(JSON.stringify(world.deps.audit.entries)).toContain("restart failed");
+    expect(error.code).toBe("COMMAND_FAILED");
+    expect(error.message).toContain("did not answer within 5 minutes");
+    expect(error.hint).toContain("Hetzner Cloud Console");
   });
 
   it("throws CREDENTIALS_MISSING when the provider token is absent", async () => {
     const world = await snapshotWorld(stagingPlan([]));
     world.deps.env = {};
-    const err = await failure(
+    const error = await failure(
       rebootServer(world.deps, {
         services: {
           serverSnapshots: () => undefined,
@@ -427,21 +517,35 @@ describe("rebootServer", () => {
         },
       }),
     );
-    expect(err.code).toBe("CREDENTIALS_MISSING");
+    expect(error.code).toBe("CREDENTIALS_MISSING");
+  });
+});
+
+describe("isServerRebootRequest", () => {
+  const bound: ApprovalRequest = {
+    kind: "remote-exec",
+    title: "Reboot the server shop-staging of staging at Hetzner Cloud",
+    details: `Reboot the server…\n- Boot ID: ${BOOT_A}. This approval works once.\nPlan hash: x`,
+    planHash: "a".repeat(64),
+  };
+
+  it("accepts a reboot request bound to the server's boot ID", () => {
+    expect(isServerRebootRequest(bound)).toBe(true);
   });
 
-  it("refuses cleanly if a provider API does not expose restart()", async () => {
-    const world = await keyedWorld(stagingPlan([]));
-    const provider = fakeServerApi({ withoutRestart: true });
-    const err = await failure(
-      rebootServer(world.deps, {
-        services: {
-          serverSnapshots: () => provider.api,
-          github: world.services.github as RebootServices["github"],
-        },
-      }),
+  it("rejects a request without the boot-ID binding", () => {
+    expect(isServerRebootRequest({ ...bound, details: "Reboot the server…\nPlan hash: x" })).toBe(
+      false,
     );
-    expect(err.code).toBe("PHASE_PRECONDITION");
-    expect(err.message).toContain("does not support API-triggered reboots");
+  });
+
+  it("rejects other remote-exec requests, unbound hashes and destroy-grade requests", () => {
+    expect(isServerRebootRequest({ ...bound, title: "Run a command on shop-staging" })).toBe(false);
+    expect(isServerRebootRequest({ ...bound, kind: "iac-apply" })).toBe(false);
+    const { planHash: _hash, ...unhashed } = bound;
+    expect(isServerRebootRequest(unhashed)).toBe(false);
+    expect(isServerRebootRequest({ ...bound, planHash: "short" })).toBe(false);
+    expect(isServerRebootRequest({ ...bound, allowDestroy: true })).toBe(false);
+    expect(isServerRebootRequest({ ...bound, confirmPhrase: "shop-staging" })).toBe(false);
   });
 });

@@ -27,7 +27,16 @@ export {
   snapshotScheduleOff,
   snapshotScheduleOn,
 } from "./schedule";
-export * from "./server";
+export {
+  type RestoredServer,
+  type RestoreServerOptions,
+  restoreServerSnapshot,
+  type ServerSnapshotResult,
+  type ServerSnapshotServices,
+  type TakenServerSnapshot,
+  type TakeServerSnapshotOptions,
+  takeServerSnapshot,
+} from "./server";
 export type { SnapshotSettingChange } from "./settings";
 export { takeSnapshot } from "./take";
 export type * from "./types";
