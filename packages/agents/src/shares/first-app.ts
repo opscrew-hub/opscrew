@@ -168,6 +168,7 @@ export function hostDescription(plan: DeployPlan): {
         : [],
     ),
     ...(plan.gitea?.enabled === true ? [plan.gitea.hostname] : []),
+    ...(plan.headscale?.enabled === true ? [plan.headscale.hostname] : []),
   ];
   return {
     app: plan.app.name,

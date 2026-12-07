@@ -124,6 +124,10 @@ export const IMAGES = {
   gitea: {
     ref: "gitea/gitea:28.4.0-rootless@sha256:15ab7fadb44981a2b781f40c712cad07066197f395100ea1c6326e14e5bb073a",
   },
+  /** Self-hosted Headscale coordinator (BSD-3-Clause, multi-arch amd64 + arm64, read from GHCR 2026-12-06). */
+  headscale: {
+    ref: "ghcr.io/juanfont/headscale:v0.29.8@sha256:f549a444481d7ab0ad8b506a7ee43cadb00001a20fbaec34b56f8ccb136735e0",
+  },
   /** The Dockerfile frontend named by the generated Dockerfile's `# syntax=` line. */
   dockerfileSyntax: {
     ref: "docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e",

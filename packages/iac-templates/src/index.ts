@@ -61,6 +61,7 @@ export {
   type VercelRoutingTranslation,
 } from "./edge/vercel-routing";
 export * from "./gitea";
+export * from "./headscale";
 export * from "./hosting";
 export * from "./infra";
 export { CAA_ISSUERS, caaIssuers, DNS_STATE_RENAMES } from "./infra/cloudflare";

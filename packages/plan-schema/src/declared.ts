@@ -345,6 +345,7 @@ export const DeclaredAppSchema = z
       "supplyChain",
       "portainer",
       "gitea",
+      "headscale",
       "gameServer",
       "observability",
       "credentials",
