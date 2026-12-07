@@ -404,9 +404,28 @@ describe("monitoringEnable refuses before any change", () => {
     expect(error.hint).toContain("--on app");
   });
 
-  it("refuses a second app's monitoring on one of the user's own servers", async () => {
+  it("refuses a second app's monitoring stack on an own server and requires migrating legacy single-file Alloy", async () => {
     const plan = deployed(ownPlan());
-    const error = await refused(
+    const stackError = await refused(
+      plan,
+      { on: "app" },
+      (_deps, servers) => {
+        servers.facts["shop/app"] = HostFactsSchema.parse({
+          ...freshFacts(),
+          record: {
+            schemaVersion: 1,
+            apps: ["blog", "shop"],
+            opscrewVersion: "0.0.0-test",
+            changes: [],
+            addons: { monitoring: "blog" },
+          },
+        });
+      },
+      { own: { host: "203.0.113.20", port: 22, user: "root", agent: true } },
+    );
+    expect(stackError.message).toContain('already belongs to the app "blog"');
+
+    const legacyAlloyError = await refused(
       plan,
       { on: "app" },
       (_deps, servers) => {
@@ -423,7 +442,7 @@ describe("monitoringEnable refuses before any change", () => {
       },
       { own: { host: "203.0.113.20", port: 22, user: "root", agent: true } },
     );
-    expect(error.message).toContain('already belongs to the app "blog"');
+    expect(legacyAlloyError.message).toContain('single-app layout for "blog"');
   });
 
   it("refuses a first retention past 80% of the disk, naming the flags with what fits and a larger server", async () => {

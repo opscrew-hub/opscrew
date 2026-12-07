@@ -167,7 +167,12 @@ function serviceWith(
       ...base,
       name,
       options: { ...base.options, ...own.options },
-      ...defined({ enabled: own.enabled, memoryMb: own.memoryMb, server: own.server }),
+      ...defined({
+        enabled: own.enabled,
+        memoryMb: own.memoryMb,
+        server: own.server,
+        variables: own.variables,
+      }),
     },
     `services.${name}`,
     file,

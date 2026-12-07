@@ -35,6 +35,6 @@ Canonical numbering follows `specs/058-scaling-phase-2/`:
   - Wire workflow-backed `canary start` with SHA-256 approval hash, honor `OPSCREW_DEPLOY_PAUSED` on `start` and `promote`, keep `abort` unblocked, and test real `FakeGitHub` hand-offs for `start` and `promote` in `@opscrew/agents` and `opscrew` CLI.
   - Update `docs/guide/scaling.md` with `scaling.canary.enabled`, expand-only migrations requirement, and workflow-backed `start`.
 
-- [ ] T5806 Bounded scaling controllers (Wave B — ADR 0042 follow-up PRs 1–6)
+- [x] T5806 Bounded scaling controllers (Wave B — ADR 0042 follow-up PRs 1–6)
   - PRs 1–5 merged for `0.2.14` (`@opscrew/controllers`, deploy `.release`/pause records, crash-loop rollback controller, records/alerts/status, copy control: #181, #183, #184, #185).
   - Remaining for post-`0.2.14`: PR 6 (kept-pool autoscaler v1). Do not add `scaling.autoscale` until its installer PR lands (ADR 0042 D12).
