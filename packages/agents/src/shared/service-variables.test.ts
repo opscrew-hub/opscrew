@@ -7,6 +7,7 @@ import {
   type DeployPlan,
   DeployPlanSchema,
   type PlanService,
+  publicServiceVariableNames,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { applyDeclared } from "../declared/apply";
@@ -14,13 +15,7 @@ import { designComponents } from "../design/components";
 import { swapAppEnv } from "../rotate/values";
 import { makeFacts, makeRequirements, testPlan } from "../testing";
 import { appValueRows } from "../values";
-import {
-  assembleAppEnv,
-  copyServerAppEnv,
-  isPublicServiceVariable,
-  parseDotenv,
-  serviceFilledNames,
-} from "./app-env";
+import { assembleAppEnv, copyServerAppEnv, parseDotenv, serviceFilledNames } from "./app-env";
 import { registerAppSecrets } from "./app-secrets";
 
 function withServices(
@@ -97,7 +92,7 @@ describe("071: service connection variables across agents", () => {
         ...(db as PlanService),
         variables: {
           ...db?.variables,
-          url: "N8N_DATABASE_URL",
+          url: "ANALYTICS_DB_URL",
         },
       },
     ]);
@@ -108,7 +103,7 @@ describe("071: service connection variables across agents", () => {
       database: "DB_POSTGRESDB_DATABASE",
       user: "DB_POSTGRESDB_USER",
       password: "DB_POSTGRESDB_PASSWORD",
-      url: "N8N_DATABASE_URL",
+      url: "ANALYTICS_DB_URL",
     });
   });
 
@@ -126,31 +121,29 @@ describe("071: service connection variables across agents", () => {
           reason: "WordPress database",
           variables: {
             host: "WORDPRESS_DB_HOST",
-            port: "WORDPRESS_DB_PORT",
             database: "WORDPRESS_DB_NAME",
             user: "WORDPRESS_DB_USER",
             password: "WORDPRESS_DB_PASSWORD",
           },
         },
         {
-          name: "cache",
+          name: "queue",
           kind: "valkey",
           version: "8",
           memoryMb: 128,
           enabled: true,
-          options: { mode: "cache" },
+          options: { mode: "queue" },
           licence: "BSD-3-Clause",
-          reason: "Object cache",
+          reason: "Queue backend",
           variables: {
-            host: "WP_REDIS_HOST",
-            port: "WP_REDIS_PORT",
-            password: "WP_REDIS_PASSWORD",
+            host: "QUEUE_BULL_REDIS_HOST",
+            port: "QUEUE_BULL_REDIS_PORT",
+            password: "QUEUE_BULL_REDIS_PASSWORD",
           },
         },
       ],
       [
         { name: "WORDPRESS_DB_HOST", secret: false, source: "derived" },
-        { name: "WORDPRESS_DB_PORT", secret: false, source: "derived" },
         { name: "WORDPRESS_DB_NAME", secret: false, source: "derived" },
         { name: "WORDPRESS_DB_USER", secret: false, source: "derived" },
         { name: "WORDPRESS_DB_PASSWORD", secret: true, source: "derived" },
@@ -169,20 +162,20 @@ describe("071: service connection variables across agents", () => {
       ],
     );
 
-    expect(isPublicServiceVariable("WORDPRESS_DB_HOST", plan)).toBe(true);
-    expect(isPublicServiceVariable("WORDPRESS_DB_USER", plan)).toBe(true);
-    expect(isPublicServiceVariable("WORDPRESS_DB_NAME", plan)).toBe(true);
-    expect(isPublicServiceVariable("WORDPRESS_DB_PORT", plan)).toBe(true);
-    expect(isPublicServiceVariable("WORDPRESS_DB_PASSWORD", plan)).toBe(false);
-    expect(isPublicServiceVariable("WP_REDIS_HOST", plan)).toBe(true);
-    expect(isPublicServiceVariable("WP_REDIS_PORT", plan)).toBe(true);
-    expect(isPublicServiceVariable("WP_REDIS_PASSWORD", plan)).toBe(false);
+    const pub = publicServiceVariableNames(plan);
+    expect(pub.has("WORDPRESS_DB_HOST")).toBe(true);
+    expect(pub.has("WORDPRESS_DB_USER")).toBe(true);
+    expect(pub.has("WORDPRESS_DB_NAME")).toBe(true);
+    expect(pub.has("WORDPRESS_DB_PASSWORD")).toBe(false);
+    expect(pub.has("QUEUE_BULL_REDIS_HOST")).toBe(true);
+    expect(pub.has("QUEUE_BULL_REDIS_PORT")).toBe(true);
+    expect(pub.has("QUEUE_BULL_REDIS_PASSWORD")).toBe(false);
 
     const filled = serviceFilledNames(plan);
     expect(filled.has("WORDPRESS_DB_HOST")).toBe(true);
     expect(filled.has("WORDPRESS_DB_PASSWORD")).toBe(true);
-    expect(filled.has("WP_REDIS_HOST")).toBe(true);
-    expect(filled.has("WP_REDIS_PASSWORD")).toBe(true);
+    expect(filled.has("QUEUE_BULL_REDIS_HOST")).toBe(true);
+    expect(filled.has("QUEUE_BULL_REDIS_PASSWORD")).toBe(true);
     // Conventional names remain filled alongside the app-specific mapped variables (FR-7104).
     expect(filled.has("DATABASE_URL")).toBe(true);
     expect(filled.has("REDIS_URL")).toBe(true);
@@ -196,19 +189,18 @@ describe("071: service connection variables across agents", () => {
     expect(assembled.unresolved).toEqual([]);
     const appVars = parseDotenv(assembled.appEnv);
     expect(appVars.get("WORDPRESS_DB_HOST")).toBe("db");
-    expect(appVars.get("WORDPRESS_DB_PORT")).toBe("3306");
     expect(appVars.get("WORDPRESS_DB_NAME")).toBe("app");
     expect(appVars.get("WORDPRESS_DB_USER")).toBe("app");
     expect(appVars.get("WORDPRESS_DB_PASSWORD")).toBe("generated-pass-0123456789");
-    expect(appVars.get("WP_REDIS_HOST")).toBe("cache");
-    expect(appVars.get("WP_REDIS_PORT")).toBe("6379");
-    expect(appVars.get("WP_REDIS_PASSWORD")).toBe("generated-pass-0123456789");
+    expect(appVars.get("QUEUE_BULL_REDIS_HOST")).toBe("queue");
+    expect(appVars.get("QUEUE_BULL_REDIS_PORT")).toBe("6379");
+    expect(appVars.get("QUEUE_BULL_REDIS_PASSWORD")).toBe("generated-pass-0123456789");
 
     // Extra server connects to app-server services over the WireGuard private IP (10.200.0.1).
     const workerEnv = copyServerAppEnv(plan, assembled, "worker");
     const workerVars = parseDotenv(workerEnv);
     expect(workerVars.get("WORDPRESS_DB_HOST")).toBe("10.200.0.1");
-    expect(workerVars.get("WP_REDIS_HOST")).toBe("10.200.0.1");
+    expect(workerVars.get("QUEUE_BULL_REDIS_HOST")).toBe("10.200.0.1");
     expect(workerVars.get("WORDPRESS_DB_PASSWORD")).toBe("generated-pass-0123456789");
   });
 
@@ -224,10 +216,10 @@ describe("071: service connection variables across agents", () => {
         licence: "PostgreSQL",
         reason: "Primary database",
         variables: {
-          url: "KC_DB_URL",
-          host: "KC_DB_HOST",
-          port: "KC_DB_PORT",
-          database: "KC_DB_NAME",
+          url: "ANALYTICS_DB_URL",
+          host: "KC_DB_URL_HOST",
+          port: "KC_DB_URL_PORT",
+          database: "KC_DB_URL_DATABASE",
           user: "KC_DB_USERNAME",
           password: "KC_DB_PASSWORD",
         },
@@ -235,24 +227,28 @@ describe("071: service connection variables across agents", () => {
     ]);
 
     const rows = new Map(appValueRows(plan).map((r) => [r.name, r]));
-    expect(rows.get("KC_DB_URL")).toEqual({ name: "KC_DB_URL", secret: true, source: "derived" });
+    expect(rows.get("ANALYTICS_DB_URL")).toEqual({
+      name: "ANALYTICS_DB_URL",
+      secret: true,
+      source: "derived",
+    });
     expect(rows.get("KC_DB_PASSWORD")).toEqual({
       name: "KC_DB_PASSWORD",
       secret: true,
       source: "derived",
     });
-    expect(rows.get("KC_DB_HOST")).toEqual({
-      name: "KC_DB_HOST",
+    expect(rows.get("KC_DB_URL_HOST")).toEqual({
+      name: "KC_DB_URL_HOST",
       secret: false,
       source: "derived",
     });
-    expect(rows.get("KC_DB_PORT")).toEqual({
-      name: "KC_DB_PORT",
+    expect(rows.get("KC_DB_URL_PORT")).toEqual({
+      name: "KC_DB_URL_PORT",
       secret: false,
       source: "derived",
     });
-    expect(rows.get("KC_DB_NAME")).toEqual({
-      name: "KC_DB_NAME",
+    expect(rows.get("KC_DB_URL_DATABASE")).toEqual({
+      name: "KC_DB_URL_DATABASE",
       secret: false,
       source: "derived",
     });
@@ -269,12 +265,12 @@ describe("071: service connection variables across agents", () => {
       await registerAppSecrets({ redactor, paths, env: {} }, plan, {
         values: {
           app: {
-            KC_DB_HOST: "db-internal-host",
-            KC_DB_PORT: "5432",
-            KC_DB_NAME: "keycloak_db",
+            KC_DB_URL_HOST: "db-internal-host",
+            KC_DB_URL_PORT: "5432",
+            KC_DB_URL_DATABASE: "keycloak_db",
             KC_DB_USERNAME: "keycloak_user",
             KC_DB_PASSWORD: "super-secret-password-9999",
-            KC_DB_URL:
+            ANALYTICS_DB_URL:
               "postgresql://keycloak_user:super-secret-password-9999@db-internal-host:5432/keycloak_db",
           },
           build: {},

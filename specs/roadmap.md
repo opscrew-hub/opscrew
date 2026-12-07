@@ -121,10 +121,10 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   `no-new-privileges`, no `privileged` or raw `docker.sock`). [specs/070-companions/](070-companions/)
 - **`071` Database and service settings under app-specific variable names** (2026-12-06;
   [#238](https://github.com/opscrew-hub/opscrew/issues/238)). Optional `services[].variables` map
-  on `PlanServiceSchema` and `DeclaredAppSchema` mapping a service's connection fields (`url`,
-  `host`, `port`, `database`, `user`, `password`, and PostgreSQL `replicaUrl`/`replicaHost`/`replicaPort`)
+  on `PlanServiceSchema` and `DeclaredAppSchema` mapping SQL and Redis-protocol connection fields
+  (`url`, `host`, `port`, `database`, `user`, `password`, and PostgreSQL `replicaUrl`/`replicaHost`/`replicaPort`)
   to app-specific environment variable names (such as `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`,
-  `KC_DB_URL`, `MB_DB_PASS`, `BULL_REDIS_HOST`), with full `logins: separate`, PgBouncer,
+  `KC_DB_URL_HOST`, `MB_DB_PASS`, `QUEUE_BULL_REDIS_HOST`), with full `logins: separate`, PgBouncer,
   Portainer, rotation, and multi-server support. [specs/071-service-variable-names/](071-service-variable-names/)
 
 

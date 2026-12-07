@@ -13,7 +13,6 @@ import {
   poolerName,
   postgresImageVariant,
   postgresPooler,
-  REDIS_PROTOCOL_KINDS,
   ServerNameSchema,
   StorageSchema,
   serviceOf,
@@ -42,6 +41,7 @@ import {
   onOneServer,
   PlanHashSchema,
   PortSchema,
+  REDIS_PROTOCOL_KINDS,
   RegistrarSchema,
   RepoPathSchema,
   RuntimeLanguageSchema,
@@ -61,7 +61,7 @@ import { isOutsideMember, monitoringOf } from "./monitoring";
 import { AppNameSchema, EnvironmentNameSchema } from "./names";
 import { checkPlacement, MoveSchema, NetworkSchema, ReplicaRecordSchema } from "./placement";
 import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
-import { checkServiceVariablesUnique } from "./service-variables";
+import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
 import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
 
 /** Services that conflict with a self-hosted Postgres container. */
@@ -3739,8 +3739,27 @@ function checkComponents(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     unique(worker.name, ["processes", "workers", i, "name"]);
   }
   for (const [i, service] of plan.services.entries()) unique(service.name, ["services", i, "name"]);
-  // One variable holds one value: two running services cannot both fill it (neither via `variable` nor `variables`).
+  // One variable holds one value: two running services cannot both fill it (neither via `variable` nor `variables`),
+  // and a mapped service variable cannot collide with a non-derived (`user` or `generated`) `app.env` entry.
   checkServiceVariablesUnique(plan.services, ctx);
+  const ownEnv = new Map(
+    plan.app.env
+      .filter((variable) => variable.source !== "derived")
+      .map((variable) => [variable.name, variable.source]),
+  );
+  for (const [i, service] of plan.services.entries()) {
+    if (!service.enabled) continue;
+    for (const [field, envName] of serviceVariableEntries(service)) {
+      const source = ownEnv.get(envName);
+      if (source !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["services", i, "variables", field],
+          message: `"${envName}" on service "${service.name}" collides with app.env entry "${envName}" (source: "${source}"); remove or rename one of them`,
+        });
+      }
+    }
+  }
   if (serviceOf(plan, "postgres")) {
     plan.externalServices.forEach((service, i) => {
       if (POSTGRES_PROVIDERS.has(service)) {

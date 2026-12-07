@@ -1,12 +1,18 @@
 /**
- * App-specific environment variable mapping for OpsCrew-managed services (`services[].variables`,
- * feature 071 / issue #238): allows any managed database, cache, or backing service in `plan.yaml`
- * or `opscrew.yaml` (`DeclaredApp`) to populate app-specific variable names (such as
- * `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_PASSWORD`, `KC_DB_URL`, or `BULL_REDIS_HOST`) alongside the
- * catalog's conventional names.
+ * App-specific environment variable mapping for OpsCrew-managed databases and caches
+ * (`services[].variables`, feature 071 / issue #238): allows any managed SQL database or
+ * Redis-protocol service in `opscrew/plan.yaml` or `opscrew/declared.yaml` (`DeclaredApp`) to
+ * populate app-specific variable names (such as `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_PASSWORD`,
+ * `KC_DB_URL_HOST`, or `QUEUE_BULL_REDIS_HOST`) alongside the catalog's conventional names.
  */
 import { z } from "zod";
-import { EnvVarNameSchema, type SelfHostedServiceKind } from "./enums";
+import {
+  EnvVarNameSchema,
+  isClientExposedEnvName,
+  REDIS_PROTOCOL_KINDS,
+  RESERVED_PREFIXES,
+  type SelfHostedServiceKind,
+} from "./enums";
 
 /** All supported connection fields in `services[].variables`. */
 export const SERVICE_VARIABLE_FIELDS = [
@@ -24,7 +30,7 @@ export const SERVICE_VARIABLE_FIELDS = [
 export type ServiceVariableField = (typeof SERVICE_VARIABLE_FIELDS)[number];
 
 /** Fields whose values never hold a password or credentialed URL. */
-export const PUBLIC_SERVICE_VARIABLE_FIELDS: ReadonlySet<ServiceVariableField> = new Set([
+const PUBLIC_SERVICE_VARIABLE_FIELDS: ReadonlySet<ServiceVariableField> = new Set([
   "host",
   "port",
   "database",
@@ -33,35 +39,16 @@ export const PUBLIC_SERVICE_VARIABLE_FIELDS: ReadonlySet<ServiceVariableField> =
   "replicaPort",
 ]);
 
-/** Bundler prefixes whose values are inlined into public browser bundles (never allowed for service vars). */
-const CLIENT_EXPOSED_PREFIXES = [
-  "NEXT_PUBLIC_",
-  "VITE_",
-  "REACT_APP_",
-  "NUXT_PUBLIC_",
-  "PUBLIC_",
-  "EXPO_PUBLIC_",
-  "GATSBY_",
-  "SVELTEKIT_PUBLIC_",
-  "ASTRO_PUBLIC_",
-] as const;
-
-function isClientExposedName(name: string): boolean {
-  const upper = name.toUpperCase();
-  return CLIENT_EXPOSED_PREFIXES.some((prefix) => upper.startsWith(prefix));
-}
-
 function reservedReason(name: string): string | undefined {
   const upper = name.toUpperCase();
   if (upper === "PORT") return 'is reserved for the app\'s listening port ("PORT")';
-  if (upper.startsWith("OPSCREW_")) return 'starts with "OPSCREW_", which OpsCrew reserves';
-  if (upper.startsWith("COMPOSE_")) return 'starts with "COMPOSE_", which Docker Compose reserves';
-  return undefined;
+  const hit = RESERVED_PREFIXES.find(({ prefix }) => upper.startsWith(prefix));
+  return hit === undefined ? undefined : `starts with "${hit.prefix}", which ${hit.reason}`;
 }
 
 /** Validated target environment variable name for a mapped service setting. */
 const ServiceMappedVarNameSchema = EnvVarNameSchema.superRefine((name, ctx) => {
-  if (isClientExposedName(name)) {
+  if (isClientExposedEnvName(name.toUpperCase())) {
     ctx.addIssue({
       code: "custom",
       message: `must not use a client-exposed bundler prefix (${name}): service connection settings stay server-side only`,
@@ -78,21 +65,21 @@ const ServiceMappedVarNameSchema = EnvVarNameSchema.superRefine((name, ctx) => {
 });
 
 /**
- * App-specific environment variable names mapped from a managed service's connection settings
- * (`services[].variables`, feature 071). Every field is optional, at least one must be given, and
- * target names must be distinct within a service and across enabled services.
+ * App-specific environment variable names mapped from a managed database or cache's connection
+ * settings (`services[].variables`, feature 071). Every field is optional, at least one must be
+ * given, and target names must be distinct within a service and across enabled services.
  */
 export const ServiceVariablesSchema = z
   .strictObject({
-    /** Full connection URL (e.g. `KC_DB_URL`, `N8N_DB_URL`, `BULL_REDIS_URL`). */
+    /** Full connection URL (e.g. `ANALYTICS_DB_URL`, `BULL_REDIS_URL`). */
     url: ServiceMappedVarNameSchema.optional().describe(
-      "Variable name receiving the service's full connection URL (secret).",
+      "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
     ),
-    /** Hostname or private network address (e.g. `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`). */
+    /** Hostname or private network address (e.g. `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`, `KC_DB_URL_HOST`). */
     host: ServiceMappedVarNameSchema.optional().describe(
       "Variable name receiving the service's host (SQL and Redis-protocol services).",
     ),
-    /** TCP port number as a string (e.g. `DB_POSTGRESDB_PORT`, `BULL_REDIS_PORT`). */
+    /** TCP port number as a string (e.g. `DB_POSTGRESDB_PORT`, `KC_DB_URL_PORT`, `QUEUE_BULL_REDIS_PORT`). */
     port: ServiceMappedVarNameSchema.optional().describe(
       "Variable name receiving the service's port (SQL and Redis-protocol services).",
     ),
@@ -164,17 +151,16 @@ const POSTGRES_FIELDS: readonly ServiceVariableField[] = [
 ];
 
 const REDIS_FIELDS: readonly ServiceVariableField[] = ["url", "host", "port", "password"];
+const REDIS_KINDS: ReadonlySet<string> = new Set(REDIS_PROTOCOL_KINDS);
 
-const URL_ONLY_FIELDS: readonly ServiceVariableField[] = ["url"];
-
-/** The `services[].variables` keys supported by `kind`. */
+/** The `services[].variables` keys supported by `kind` (SQL and Redis-protocol services only). */
 export function allowedServiceVariableFields(
   kind: SelfHostedServiceKind,
 ): readonly ServiceVariableField[] {
   if (kind === "postgres") return POSTGRES_FIELDS;
   if (kind === "mysql" || kind === "mariadb") return SQL_FIELDS;
-  if (kind === "valkey" || kind === "redis" || kind === "dragonfly") return REDIS_FIELDS;
-  return URL_ONLY_FIELDS;
+  if (REDIS_KINDS.has(kind)) return REDIS_FIELDS;
+  return [];
 }
 
 /** Returns defined `[field, envVarName]` pairs from `service.variables`, in canonical field order. */
@@ -227,13 +213,22 @@ export function checkServiceEntryVariables(
   basePath: readonly (string | number)[] = ["variables"],
 ): void {
   if (variables === undefined) return;
-  const allowed = new Set(allowedServiceVariableFields(kind));
+  const supported = allowedServiceVariableFields(kind);
+  if (supported.length === 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: [...basePath],
+      message: `is supported only for SQL databases (postgres, mysql, mariadb) and Redis-protocol services (${REDIS_PROTOCOL_KINDS.join(", ")}), not "${kind}"`,
+    });
+    return;
+  }
+  const allowed = new Set(supported);
   for (const [field] of serviceVariableEntries({ variables })) {
     if (!allowed.has(field)) {
       ctx.addIssue({
         code: "custom",
         path: [...basePath, field],
-        message: `is not supported for service kind "${kind}" (supported fields: ${[...allowed].join(", ")})`,
+        message: `is not supported for service kind "${kind}" (supported fields: ${supported.join(", ")})`,
       });
     }
   }
@@ -241,8 +236,8 @@ export function checkServiceEntryVariables(
 
 /**
  * Validates that no two enabled services map the same environment variable name (across `variable`
- * and `variables.*`), and that a service's own `variable` does not collide with a non-`url` field
- * in its own `variables`.
+ * and `variables.*`), and that a service's own `variable` does not collide with any field in its
+ * own `variables`.
  */
 export function checkServiceVariablesUnique(
   services: ReadonlyArray<{
@@ -271,13 +266,11 @@ export function checkServiceVariablesUnique(
       }
     }
     for (const [field, envName] of serviceVariableEntries(service)) {
-      // Allow service.variable === service.variables.url on the SAME service (both mean the same URL).
-      if (field === "url" && service.variable === envName) continue;
       if (service.variable === envName) {
         ctx.addIssue({
           code: "custom",
           path: ["services", i, "variables", field],
-          message: `"${envName}" is already this service's URL variable; choose a different name for "${field}"`,
+          message: `"${envName}" is already this service's variable; choose a different name for "${field}"`,
         });
         continue;
       }

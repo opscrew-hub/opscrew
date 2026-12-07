@@ -8,6 +8,7 @@ import {
   CurrencySchema,
   EnvVarNameSchema,
   MemoryMbSchema,
+  REDIS_PROTOCOL_KINDS,
   SelfHostedServiceKindSchema,
   StorageDirSchema,
   UrlPathSchema,
@@ -188,9 +189,6 @@ function serviceEntry<K extends z.ZodType, O extends z.ZodType>(kind: K, options
     licence: z.string().min(1),
   });
 }
-
-/** The engines on Redis's protocol, which take the same modes (`options.mode`). */
-export const REDIS_PROTOCOL_KINDS = ["valkey", "redis", "dragonfly"] as const;
 
 /** Kinds with options of their own; every other kind has none. */
 const KINDS_WITH_OPTIONS = [

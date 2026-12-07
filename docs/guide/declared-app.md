@@ -117,7 +117,9 @@ catalog and are not declared here.
 By default, OpsCrew hands a database or cache to your app under its standard variable names
 (`DATABASE_URL`, `REDIS_URL`, and `DB_HOST` / `DB_PORT` / `DB_DATABASE` / `DB_USERNAME` /
 `DB_PASSWORD` when your app reads them). Packaged and self-hosted apps often expect their own
-prefixes instead — such as `WORDPRESS_DB_*`, `DB_POSTGRESDB_*` (n8n), or `KC_DB_*` (Keycloak).
+prefixes instead — such as `WORDPRESS_DB_*`, `DB_POSTGRESDB_*` and `QUEUE_BULL_REDIS_*` (n8n), or
+`KC_DB_URL_HOST` / `KC_DB_URL_PORT` / `KC_DB_URL_DATABASE` / `KC_DB_USERNAME` / `KC_DB_PASSWORD`
+(Keycloak; Keycloak's `KC_DB_URL` takes a JDBC URL, so use its split `KC_DB_URL_*` fields).
 
 Declare `variables` on the service (in `opscrew/declared.yaml` or directly in `opscrew/plan.yaml`)
 to emit those exact names automatically:
@@ -128,18 +130,17 @@ services:
     name: db
     variables:
       host: WORDPRESS_DB_HOST
-      port: WORDPRESS_DB_PORT
       database: WORDPRESS_DB_NAME
       user: WORDPRESS_DB_USER
       password: WORDPRESS_DB_PASSWORD
   - kind: valkey
-    name: cache
+    name: queue
     options:
-      mode: cache
+      mode: queue
     variables:
-      host: WP_REDIS_HOST
-      port: WP_REDIS_PORT
-      password: WP_REDIS_PASSWORD
+      host: QUEUE_BULL_REDIS_HOST
+      port: QUEUE_BULL_REDIS_PORT
+      password: QUEUE_BULL_REDIS_PASSWORD
 ```
 
 Supported fields by service kind:
@@ -147,7 +148,6 @@ Supported fields by service kind:
 - **PostgreSQL:** `url`, `host`, `port`, `database`, `user`, `password`, `replicaUrl`, `replicaHost`, `replicaPort` (replica fields are emitted when a read replica is configured).
 - **MySQL / MariaDB:** `url`, `host`, `port`, `database`, `user`, `password`.
 - **Valkey / Redis / Dragonfly:** `url`, `host`, `port`, `password`.
-- **All other catalog services** (MongoDB, RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage): `url`.
 
 When `variables` is set on a service, OpsCrew writes all mapped variable names alongside the
 service's conventional names (with `variables` taking ownership of its declared names so earlier
@@ -155,8 +155,8 @@ services never shadow them), marks them as `derived` so provision never prompts 
 `url`, `password` and `replicaUrl` as secrets while keeping non-secret fields (`host`, `port`,
 `database`, `user`) readable, and updates them cleanly across PostgreSQL's separate `app_owner` /
 `app_runtime` logins, PgBouncer, extra servers, Portainer, and `opscrew rotate`. Client-exposed
-prefixes (`NEXT_PUBLIC_`, `VITE_`, etc.), `OPSCREW_*` names, and duplicate names across services
-are refused.
+prefixes (`NEXT_PUBLIC_`, `VITE_`, etc.), `OPSCREW_*` / `COMPOSE_*` names, duplicate names across
+services, and collisions with non-`derived` `app.env` entries are refused.
 
 ### `storage`
 

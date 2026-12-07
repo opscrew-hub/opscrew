@@ -30,6 +30,7 @@ export {
   serviceUrlKind,
   splitDatabase,
   splitDatabaseSettings,
+  splitRedisSettings,
   sqlDatabases,
   workerVariables,
 } from "./catalog";

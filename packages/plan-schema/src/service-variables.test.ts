@@ -16,7 +16,7 @@ async function basePlan() {
 }
 
 describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => {
-  it("accepts app-specific SQL, Redis, and URL mappings in DeployPlanSchema and DeclaredAppSchema", async () => {
+  it("accepts app-specific SQL and Redis-protocol mappings in DeployPlanSchema and DeclaredAppSchema", async () => {
     const base = await basePlan();
     const plan = DeployPlanSchema.parse({
       ...base,
@@ -29,7 +29,7 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
           enabled: true,
           options: { logins: "separate" },
           variables: {
-            url: "KC_DB_URL",
+            url: "ANALYTICS_DB_URL",
             host: "DB_POSTGRESDB_HOST",
             port: "DB_POSTGRESDB_PORT",
             database: "DB_POSTGRESDB_DATABASE",
@@ -51,9 +51,9 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
           options: { mode: "cache" },
           variables: {
             url: "BULL_REDIS_URL",
-            host: "BULL_REDIS_HOST",
-            port: "BULL_REDIS_PORT",
-            password: "BULL_REDIS_PASSWORD",
+            host: "QUEUE_BULL_REDIS_HOST",
+            port: "QUEUE_BULL_REDIS_PORT",
+            password: "QUEUE_BULL_REDIS_PASSWORD",
           },
           reason: "App uses Valkey.",
           licence: "BSD-3-Clause",
@@ -61,7 +61,7 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
       ],
     });
     expect(serviceVariableNames(plan.services[0]!)).toEqual([
-      "KC_DB_URL",
+      "ANALYTICS_DB_URL",
       "DB_POSTGRESDB_HOST",
       "DB_POSTGRESDB_PORT",
       "DB_POSTGRESDB_DATABASE",
@@ -73,21 +73,21 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
     ]);
     const pub = publicServiceVariableNames(plan);
     expect([...pub].sort()).toEqual([
-      "BULL_REDIS_HOST",
-      "BULL_REDIS_PORT",
       "DB_POSTGRESDB_DATABASE",
       "DB_POSTGRESDB_HOST",
       "DB_POSTGRESDB_PORT",
       "DB_POSTGRESDB_READ_HOST",
       "DB_POSTGRESDB_READ_PORT",
       "DB_POSTGRESDB_USER",
+      "QUEUE_BULL_REDIS_HOST",
+      "QUEUE_BULL_REDIS_PORT",
     ]);
     // Secret fields are never classified as public.
-    expect(pub.has("KC_DB_URL")).toBe(false);
+    expect(pub.has("ANALYTICS_DB_URL")).toBe(false);
     expect(pub.has("DB_POSTGRESDB_PASSWORD")).toBe(false);
     expect(pub.has("DB_READ_URL")).toBe(false);
     expect(pub.has("BULL_REDIS_URL")).toBe(false);
-    expect(pub.has("BULL_REDIS_PASSWORD")).toBe(false);
+    expect(pub.has("QUEUE_BULL_REDIS_PASSWORD")).toBe(false);
 
     const declared = DeclaredAppSchema.parse({
       schemaVersion: 1,
@@ -101,9 +101,21 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
             database: "WORDPRESS_DB_NAME",
           },
         },
+        {
+          kind: "postgres",
+          name: "authdb",
+          variables: {
+            host: "KC_DB_URL_HOST",
+            port: "KC_DB_URL_PORT",
+            database: "KC_DB_URL_DATABASE",
+            user: "KC_DB_USERNAME",
+            password: "KC_DB_PASSWORD",
+          },
+        },
       ],
     });
     expect(declared.services?.[0]?.variables?.host).toBe("WORDPRESS_DB_HOST");
+    expect(declared.services?.[1]?.variables?.host).toBe("KC_DB_URL_HOST");
   });
 
   it("refuses empty variables object and duplicate names within one service", () => {
@@ -121,6 +133,9 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
       "VITE_DB_URL",
       "REACT_APP_DB_PASS",
       "PUBLIC_DB_USER",
+      "NUXT_PUBLIC_DB_HOST",
+      "EXPO_PUBLIC_DB_HOST",
+      "GATSBY_DB_HOST",
       "PORT",
       "OPSCREW_DB_URL",
       "COMPOSE_PROJECT_NAME",
@@ -130,7 +145,7 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
     }
   });
 
-  it("enforces kind-aware fields (refuses database/user on Valkey, replica* on MySQL, host on MongoDB)", async () => {
+  it("enforces kind-aware fields (refuses database/user on Valkey, replica* on MySQL, and any variables on non-SQL/non-Redis kinds)", async () => {
     const base = await basePlan();
     const valkeyWithDb = DeployPlanSchema.safeParse({
       ...base,
@@ -178,10 +193,10 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
       schemaVersion: 1,
       services: [{ kind: "mongodb", variables: { url: "APP_MONGO_URI" } }],
     });
-    expect(mongoWithUrl.success).toBe(true);
+    expect(mongoWithUrl.success).toBe(false);
   });
 
-  it("refuses duplicate target variable names across two enabled services", async () => {
+  it("refuses duplicate target variable names across two enabled services in DeployPlanSchema and DeclaredAppSchema", async () => {
     const base = await basePlan();
     const clash = DeployPlanSchema.safeParse({
       ...base,
@@ -216,5 +231,102 @@ describe("ServiceVariablesSchema and services[].variables (Feature 071)", () => 
         true,
       );
     }
+
+    const declaredClash = DeclaredAppSchema.safeParse({
+      schemaVersion: 1,
+      services: [
+        { kind: "postgres", name: "primary", variables: { host: "SHARED_DB_HOST" } },
+        { kind: "postgres", name: "analytics", variables: { host: "SHARED_DB_HOST" } },
+      ],
+    });
+    expect(declaredClash.success).toBe(false);
+    if (!declaredClash.success) {
+      expect(
+        declaredClash.error.issues.some((i) => i.path.join(".") === "services.1.variables.host"),
+      ).toBe(true);
+    }
+  });
+
+  it("refuses same-service collision between variable and variables.host", async () => {
+    const base = await basePlan();
+    const sameServiceClash = DeployPlanSchema.safeParse({
+      ...base,
+      services: [
+        {
+          name: "db",
+          kind: "postgres",
+          version: "17",
+          memoryMb: 256,
+          enabled: true,
+          variable: "CUSTOM_DB",
+          options: {},
+          variables: { host: "CUSTOM_DB" },
+          reason: "Primary",
+          licence: "PostgreSQL",
+        },
+      ],
+    });
+    expect(sameServiceClash.success).toBe(false);
+    if (!sameServiceClash.success) {
+      expect(
+        sameServiceClash.error.issues.some((i) => i.path.join(".") === "services.0.variables.host"),
+      ).toBe(true);
+    }
+  });
+
+  it("refuses mapped variable colliding with a non-derived app.env entry (user or generated), while allowing derived", async () => {
+    const base = await basePlan();
+    for (const source of ["user", "generated"] as const) {
+      const clash = DeployPlanSchema.safeParse({
+        ...base,
+        app: {
+          ...base.app,
+          env: [{ name: "DB_POSTGRESDB_HOST", secret: false, source }],
+        },
+        services: [
+          {
+            name: "primary",
+            kind: "postgres",
+            version: "17",
+            memoryMb: 256,
+            enabled: true,
+            options: {},
+            variables: { host: "DB_POSTGRESDB_HOST" },
+            reason: "Primary",
+            licence: "PostgreSQL",
+          },
+        ],
+      });
+      expect(clash.success, source).toBe(false);
+      if (!clash.success) {
+        const issue = clash.error.issues.find(
+          (i) => i.path.join(".") === "services.0.variables.host",
+        );
+        expect(issue?.message).toContain("primary");
+        expect(issue?.message).toContain("DB_POSTGRESDB_HOST");
+      }
+    }
+
+    const derivedOk = DeployPlanSchema.safeParse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [{ name: "DB_POSTGRESDB_HOST", secret: false, source: "derived" }],
+      },
+      services: [
+        {
+          name: "primary",
+          kind: "postgres",
+          version: "17",
+          memoryMb: 256,
+          enabled: true,
+          options: {},
+          variables: { host: "DB_POSTGRESDB_HOST" },
+          reason: "Primary",
+          licence: "PostgreSQL",
+        },
+      ],
+    });
+    expect(derivedOk.success).toBe(true);
   });
 });

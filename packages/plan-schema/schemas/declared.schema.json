@@ -390,7 +390,7 @@
                 "type": "object",
                 "properties": {
                   "url": {
-                    "description": "Variable name receiving the service's full connection URL (secret).",
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
                     "type": "string",
                     "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                   },
@@ -514,7 +514,7 @@
                 "type": "object",
                 "properties": {
                   "url": {
-                    "description": "Variable name receiving the service's full connection URL (secret).",
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
                     "type": "string",
                     "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                   },
@@ -663,7 +663,7 @@
                 "type": "object",
                 "properties": {
                   "url": {
-                    "description": "Variable name receiving the service's full connection URL (secret).",
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
                     "type": "string",
                     "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                   },
@@ -777,7 +777,7 @@
                 "type": "object",
                 "properties": {
                   "url": {
-                    "description": "Variable name receiving the service's full connection URL (secret).",
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
                     "type": "string",
                     "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                   },
@@ -901,7 +901,7 @@
                 "type": "object",
                 "properties": {
                   "url": {
-                    "description": "Variable name receiving the service's full connection URL (secret).",
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
                     "type": "string",
                     "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                   },
@@ -1015,7 +1015,7 @@
                 "type": "object",
                 "properties": {
                   "url": {
-                    "description": "Variable name receiving the service's full connection URL (secret).",
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
                     "type": "string",
                     "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                   },
@@ -1137,7 +1137,7 @@
                 "type": "object",
                 "properties": {
                   "url": {
-                    "description": "Variable name receiving the service's full connection URL (secret).",
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
                     "type": "string",
                     "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
                   },

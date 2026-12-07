@@ -58,7 +58,7 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
           replica: { server: "standby" },
           options: { logins: "separate", pooler: "pgbouncer" },
           variables: {
-            url: "KC_DB_URL",
+            url: "ANALYTICS_DB_URL",
             host: "DB_POSTGRESDB_HOST",
             port: "DB_POSTGRESDB_PORT",
             database: "DB_POSTGRESDB_DATABASE",
@@ -85,7 +85,7 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
     const app = appVariables({ plan, service: db, secretRef: (n) => `<${n}>` });
     expect(app).toMatchObject({
       DATABASE_URL: "postgresql://app_runtime:<runtime-password>@db-pooler:6432/app",
-      KC_DB_URL: "postgresql://app_runtime:<runtime-password>@db-pooler:6432/app",
+      ANALYTICS_DB_URL: "postgresql://app_runtime:<runtime-password>@db-pooler:6432/app",
       DB_POSTGRESDB_HOST: "db-pooler",
       DB_POSTGRESDB_PORT: "6432",
       DB_POSTGRESDB_DATABASE: "app",
@@ -100,7 +100,7 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
     const rel = releaseVariables(plan, secret);
     expect(rel).toEqual({
       DATABASE_URL: "postgresql://app_owner:<owner-password>@db:5432/app",
-      KC_DB_URL: "postgresql://app_owner:<owner-password>@db:5432/app",
+      ANALYTICS_DB_URL: "postgresql://app_owner:<owner-password>@db:5432/app",
       DB_POSTGRESDB_HOST: "db",
       DB_POSTGRESDB_PORT: "5432",
       DB_POSTGRESDB_USER: "app_owner",
@@ -113,7 +113,7 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
     const work = workerVariables(plan, secret);
     expect(work).toEqual({
       DATABASE_URL: "postgresql://app_runtime:<runtime-password>@db:5432/app",
-      KC_DB_URL: "postgresql://app_runtime:<runtime-password>@db:5432/app",
+      ANALYTICS_DB_URL: "postgresql://app_runtime:<runtime-password>@db:5432/app",
       DB_POSTGRESDB_HOST: "db",
       DB_POSTGRESDB_PORT: "5432",
       DB_POSTGRESDB_USER: "app_runtime",
@@ -122,7 +122,47 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
     expect(work).not.toHaveProperty("APP_DB_READ_URL");
   });
 
-  it("emits app-specific MySQL, Valkey, and MongoDB variables and includes them in Portainer stack env keys", async () => {
+  it("omits mapped replica* variables when Postgres has no standby replica", async () => {
+    const base = await basePlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      services: [
+        {
+          name: "db",
+          kind: "postgres",
+          version: "17",
+          memoryMb: 256,
+          enabled: true,
+          options: {},
+          variables: {
+            host: "KC_DB_URL_HOST",
+            port: "KC_DB_URL_PORT",
+            database: "KC_DB_URL_DATABASE",
+            user: "KC_DB_USERNAME",
+            password: "KC_DB_PASSWORD",
+            replicaUrl: "APP_DB_READ_URL",
+            replicaHost: "APP_DB_READ_HOST",
+            replicaPort: "APP_DB_READ_PORT",
+          },
+          reason: "App uses Postgres.",
+          licence: "PostgreSQL",
+        },
+      ],
+    });
+    const app = appVariables({ plan, service: plan.services[0]!, secretRef: (n) => `<${n}>` });
+    expect(app).toMatchObject({
+      KC_DB_URL_HOST: "db",
+      KC_DB_URL_PORT: "5432",
+      KC_DB_URL_DATABASE: "app",
+      KC_DB_USERNAME: "app",
+      KC_DB_PASSWORD: "<password>",
+    });
+    expect(app).not.toHaveProperty("APP_DB_READ_URL");
+    expect(app).not.toHaveProperty("APP_DB_READ_HOST");
+    expect(app).not.toHaveProperty("APP_DB_READ_PORT");
+  });
+
+  it("emits app-specific MySQL and Valkey variables and includes them in Portainer stack env keys", async () => {
     const base = await basePlan();
     const plan = DeployPlanSchema.parse({
       ...base,
@@ -144,7 +184,6 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
           options: {},
           variables: {
             host: "WORDPRESS_DB_HOST",
-            port: "WORDPRESS_DB_PORT",
             database: "WORDPRESS_DB_NAME",
             user: "WORDPRESS_DB_USER",
             password: "WORDPRESS_DB_PASSWORD",
@@ -153,31 +192,20 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
           licence: "GPL-2.0",
         },
         {
-          name: "cache",
+          name: "queue",
           kind: "valkey",
           version: "8",
           memoryMb: 128,
           enabled: true,
-          options: { mode: "cache" },
+          options: { mode: "queue" },
           variables: {
             url: "BULL_REDIS_URL",
-            host: "BULL_REDIS_HOST",
-            port: "BULL_REDIS_PORT",
-            password: "BULL_REDIS_PASSWORD",
+            host: "QUEUE_BULL_REDIS_HOST",
+            port: "QUEUE_BULL_REDIS_PORT",
+            password: "QUEUE_BULL_REDIS_PASSWORD",
           },
           reason: "App uses Valkey.",
           licence: "BSD-3-Clause",
-        },
-        {
-          name: "mongodb",
-          kind: "mongodb",
-          version: "8.0",
-          memoryMb: 512,
-          enabled: true,
-          options: {},
-          variables: { url: "APP_MONGO_URI" },
-          reason: "App uses MongoDB.",
-          licence: "SSPL-1.0",
         },
       ],
     });
@@ -189,7 +217,6 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
     });
     expect(mysqlVars).toMatchObject({
       WORDPRESS_DB_HOST: "mysql",
-      WORDPRESS_DB_PORT: "3306",
       WORDPRESS_DB_NAME: "app",
       WORDPRESS_DB_USER: "app",
       WORDPRESS_DB_PASSWORD: "<password>",
@@ -201,18 +228,11 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
       secretRef: (n) => `<${n}>`,
     });
     expect(valkeyVars).toMatchObject({
-      BULL_REDIS_URL: "redis://:<password>@cache:6379",
-      BULL_REDIS_HOST: "cache",
-      BULL_REDIS_PORT: "6379",
-      BULL_REDIS_PASSWORD: "<password>",
+      BULL_REDIS_URL: "redis://:<password>@queue:6379",
+      QUEUE_BULL_REDIS_HOST: "queue",
+      QUEUE_BULL_REDIS_PORT: "6379",
+      QUEUE_BULL_REDIS_PASSWORD: "<password>",
     });
-
-    const mongoVars = appVariables({
-      plan,
-      service: plan.services[2]!,
-      secretRef: (n) => `<${n}>`,
-    });
-    expect(mongoVars.APP_MONGO_URI).toContain("mongodb://");
 
     const keys = portainerStackEnvKeys(plan);
     for (const expected of [
@@ -221,10 +241,9 @@ describe("services[].variables in catalog and Portainer stack (Feature 071)", ()
       "WORDPRESS_DB_USER",
       "WORDPRESS_DB_PASSWORD",
       "BULL_REDIS_URL",
-      "BULL_REDIS_HOST",
-      "BULL_REDIS_PORT",
-      "BULL_REDIS_PASSWORD",
-      "APP_MONGO_URI",
+      "QUEUE_BULL_REDIS_HOST",
+      "QUEUE_BULL_REDIS_PORT",
+      "QUEUE_BULL_REDIS_PASSWORD",
     ]) {
       expect(keys.app).toContain(expected);
     }

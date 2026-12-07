@@ -158,16 +158,9 @@ export {
 export * from "./requirements";
 export * from "./scan-config";
 export {
-  allowedServiceVariableFields,
-  checkServiceEntryVariables,
-  checkServiceVariablesUnique,
-  PUBLIC_SERVICE_VARIABLE_FIELDS,
   publicServiceVariableNames,
-  SERVICE_VARIABLE_FIELDS,
-  type ServiceVariableField,
   type ServiceVariables,
   ServiceVariablesSchema,
-  serviceVariableEntries,
   serviceVariableNames,
 } from "./service-variables";
 export {

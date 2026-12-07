@@ -171,7 +171,7 @@ export async function registerAppSecrets(
 export function registerNamedValues(
   redactor: Pick<Redactor, "addLiteral">,
   named: Readonly<Record<string, string>>,
-  publicNames?: ReadonlySet<string>,
+  publicNames: ReadonlySet<string>,
 ): void {
   for (const [name, value] of Object.entries(named)) {
     // Host lists and APP_URL hold the domain (or the address), and DB_HOST and the like (plus any
@@ -181,7 +181,7 @@ export function registerNamedValues(
     if (
       !addressVariable(name) &&
       !publicSplitSetting(name) &&
-      !publicNames?.has(name) &&
+      !publicNames.has(name) &&
       fixedProductionValue(name) !== value
     ) {
       redactor.addLiteral(value, "app-env");
