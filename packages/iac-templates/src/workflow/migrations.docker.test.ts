@@ -5,14 +5,19 @@
  * Rails, Sequelize and Flask-Migrate, and a second migration in `__fixtures__/migrations/<tool>-v2`
  * (Django's also installs the sessions app, which the first version lacks). Rails runs on 8.1 and
  * on 7.1 (`rails71`), and with two PostgreSQL databases (`rails-databases`), each with its own migrations, going down per
- * database with `db:migrate:<name>`. Version 1's image is a small one built for the test, version
- * 2's adds the second migration. As OpsCrew's Compose project renders them (PostgreSQL `db`, or
- * SQLite in a volume for Laravel, as its example has it; the one-off `release`), with the start
- * script's lines:
+ * database with `db:migrate:<name>`. Alembic also runs with several heads (feature 073): version 1
+ * of the `alembic-heads` fixture has two independent bases, and version 2 upgrades one of them
+ * (`alembic-bases`), upgrades one and adds a new base (`alembic-new-base`, whose new branch the
+ * second phase takes down), or adds a branch from a revision version 1 has (`alembic-fork`).
+ * Version 1's image is a small one built for the test, version 2's adds the second migration. As
+ * OpsCrew's Compose project renders them (PostgreSQL `db`, or SQLite in a volume for Laravel, as
+ * its example has it; the one-off `release`), with the start script's lines:
  * 1. each version's deploy runs its release command, then `migrationRecord`, which records the
  *    tool's real status output under the version's digest;
  * 2. `migrationDown`, as the rollback from version 2 to 1 runs it, brings the database back to
- *    version 1's schema exactly, and the tool's status, recorded again, is version 1's.
+ *    version 1's schema exactly, and the tool's status, recorded again, is version 1's. For
+ *    `alembic-fork`, Alembic's `<head>@base` also undoes the revisions the new branch shares with
+ *    version 1, so the step fails, as the start script then puts the database back.
  * No script prints the database's password or the app's secrets.
  *
  * It builds images and pulls base images, so it runs only with OPSCREW_DOCKER_TESTS=1. The tools
@@ -131,6 +136,11 @@ interface Case {
    * {@link Case.databases}).
    */
   added: string[];
+  /**
+   * Version 1's `<table>.<column>` that the down migrations drop too, so the step fails: a branch
+   * that starts from a revision version 1 has.
+   */
+  overshoots?: string[];
 }
 
 /** An example's `migrations`, as detection finds them (its `expected.json`). */
@@ -140,6 +150,17 @@ function detected(example: string): Migrations {
 }
 
 const secret = () => randomBytes(16).toString("hex");
+
+/** Version 1 of Alembic with several heads: the `visits` and `audit` branches, each its own base. */
+const ALEMBIC_HEADS = {
+  tool: "alembic",
+  app: join(FIXTURES, "alembic-heads"),
+  image: PYTHON_IMAGE,
+  releaseCommand: "alembic upgrade heads",
+  migrations: detected("fastapi-sqlmodel"),
+  database: "postgres",
+  env: {},
+} as const satisfies Partial<Case>;
 
 const CASES: Case[] = [
   {
@@ -187,6 +208,31 @@ const CASES: Case[] = [
     env: {},
     records: ["version=e1b6e5756be1\n", "version=7c9d1e2f3a4b\n"],
     added: ["visit.note"],
+  },
+  {
+    ...ALEMBIC_HEADS,
+    name: "alembic-bases",
+    records: ["version=audit1\nversion=visits2\n", "version=audit2\nversion=visits2\n"],
+    added: ["audit.note"],
+  },
+  {
+    ...ALEMBIC_HEADS,
+    name: "alembic-new-base",
+    records: [
+      "version=audit1\nversion=visits2\n",
+      "version=audit1\nversion=tags1\nversion=visits3\n",
+    ],
+    added: ["tags.id", "visits.tag"],
+  },
+  {
+    ...ALEMBIC_HEADS,
+    name: "alembic-fork",
+    records: [
+      "version=audit1\nversion=visits2\n",
+      "version=audit1\nversion=notes1\nversion=visits2\n",
+    ],
+    added: ["notes.id"],
+    overshoots: ["visits.id", "visits.note"],
   },
   {
     tool: "typeorm",
@@ -569,26 +615,36 @@ describe.skipIf(reason !== undefined)(
             HEX.v1,
             v1,
           );
-          expect(
-            down.status,
-            `${down.output}\n${readFileSync(join(project.dir, "release.log"), "utf8")}`,
-          ).toBe(0);
-          expect(down.output).toBe(
-            `OpsCrew migrated the database down with ${c.tool} to the migrations of the version rolled back to.\n`,
-          );
-          expect(columns(project, c)).toEqual(before);
+          const outputs = [first.output, next.output, down.output];
+          const log = () => readFileSync(join(project.dir, "release.log"), "utf8");
+          if (c.overshoots === undefined) {
+            expect(down.status, `${down.output}\n${log()}`).toBe(0);
+            expect(down.output).toBe(
+              `OpsCrew migrated the database down with ${c.tool} to the migrations of the version rolled back to.\n`,
+            );
+            expect(columns(project, c)).toEqual(before);
 
-          // The tool's own state went back too: version 1's status records as it did.
-          const again = project.script(
-            ['export APP_IMAGE="$IMAGE"', ...migrationRecord(plan), "echo recorded"],
-            HEX.again,
-            v1,
-          );
-          expect(again.output).toBe("recorded\n");
-          expect(record(HEX.again)).toBe(record(HEX.v1));
+            // The tool's own state went back too: version 1's status records as it did.
+            const again = project.script(
+              ['export APP_IMAGE="$IMAGE"', ...migrationRecord(plan), "echo recorded"],
+              HEX.again,
+              v1,
+            );
+            expect(again.output).toBe("recorded\n");
+            expect(record(HEX.again)).toBe(record(HEX.v1));
+            outputs.push(again.output);
+          } else {
+            expect(down.status, `${down.output}\n${log()}`).toBe(1);
+            expect(down.output).toContain(
+              `::error::The down migrations with ${c.tool} finished, but the database isn't at the migrations of the version rolled back to`,
+            );
+            expect(down.output).toMatch(/the step failed\n$/);
+            const left = columns(project, c);
+            for (const column of [...c.added, ...c.overshoots]) expect(left).not.toContain(column);
+          }
 
           const secrets = [project.password, ...Object.values(c.env)].filter((v) => v.length >= 32);
-          for (const text of [first.output, next.output, down.output, again.output]) {
+          for (const text of outputs) {
             for (const value of secrets) expect(text).not.toContain(value);
           }
         } finally {

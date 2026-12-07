@@ -276,10 +276,15 @@ before (see [When a database step fails](#when-a-database-step-fails)).
 
 Other tools, such as [Prisma](https://www.prisma.io/) and [Drizzle](https://orm.drizzle.team/), have no down migrations OpsCrew can run: use the snapshot.
 A Rails app with several databases (Solid Cache, Queue or Cable in their own, say) migrates each
-one down in turn. Alembic and Flask-Migrate projects with several heads (multiple bases or
-`branch_labels`) record every head revision at deploy time, downgrade each changed branch and any
-newly introduced branch (`<head>@base`) during rollback, and verify the resulting heads match the
-earlier release exactly.
+one down in turn. Alembic and Flask-Migrate with several heads (branches of migrations, such as
+several bases or `branch_labels`) record each head. Their down migrations take each branch the
+newer version changed back to the earlier version's head, then each branch the newer version added
+down to its base (`<head>@base`); the heads must then be the earlier version's exactly.
+A branch the newer version adds from a migration that already has a later one in the earlier
+version (two developers' migrations made from the same one, say) can't be migrated down: Alembic's
+`<head>@base` also undoes the migrations it shares with the earlier version, so the down migrations
+fail (see [When a database step fails](#when-a-database-step-fails)). Roll such a version back with
+the snapshot.
 
 ### Keep it as it is
 
