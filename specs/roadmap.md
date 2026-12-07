@@ -1321,12 +1321,14 @@ for a model too weak for the Code-change agent.
   marketplace, an operations knowledge base, chaos testing, and compliance evidence reports until
   a customer asks. Sharding a database too: the app must be written for it, it pays off only far
   beyond one large server, and AWS's managed databases (034) serve apps that big.
-- **Down migrations for Alembic projects with several heads, if users ask** (founder, 2026-11-06,
-  from 019's database rollback): Alembic's several bases or `branch_labels`, which modular
-  codebases use on purpose; no widely used package is known to ship its own branch. Since T1943
-  they deploy with `alembic upgrade heads` and their rollback offers the snapshot or keep. Down
-  migrations would record one revision per head and migrate each branch down
-  (`alembic downgrade <branch>@<rev>`, to check against a real container).
+- **073 Down migrations for Alembic projects with several heads** (in progress, #241):
+  [research](073-alembic-multi-head/research.md), [spec](073-alembic-multi-head/spec.md),
+  [plan](073-alembic-multi-head/plan.md), [tasks](073-alembic-multi-head/tasks.md). Extends
+  Alembic and Flask-Migrate migration recording and rollback to multi-head projects (multiple bases
+  or `branch_labels`): records one sorted `version=<rev>` line per head, downgrades changed target
+  revisions and steps newly added branches down one revision at a time (`<head>@-1`), verifies
+  exact state match fail-closed, and emits `app.migrations` during detection alongside
+  `upgrade heads`.
 - **A password in front of an environment, as a follow-up to 022** (founder, 2026-11-05, from
   022; kept for later as 022's follow-up, founder, 2026-11-06): HTTP basic authentication in the
   Caddy site (a bcrypt hash made on the user's computer; the health route left open), opt-in per

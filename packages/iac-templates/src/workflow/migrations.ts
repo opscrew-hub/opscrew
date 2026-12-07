@@ -34,15 +34,14 @@ const KEEP_RECORDS = 20;
 /**
  * The awk program that turns each tool's status output (research R9, as the tools print it without
  * a terminal) into its record. It exits 1 when the output holds nothing it knows, or a line it
- * doesn't know where every line counts, and 2 when it shows more than one version
- * ({@link SEVERAL}):
+ * doesn't know where every line counts:
  * - Rails (detection's `rails runner` status, printed as `db:version` does): `database: <name>`,
  *   the database.yml entry `db:migrate:<name>` takes, then `Current version: <v>` (0 when none
  *   ran); one pair per database. One database records `version=<v>`, several a
  *   `database=<name> <v>` line each, in database.yml's order; a name that isn't a value makes the
  *   output unknown;
  * - Alembic and Flask-Migrate `current`: `<revision> (head)`, one per head, nothing at all when
- *   none ran (`base`);
+ *   none ran (`base`); a `version=<revision>` line per head ({@link alembicCurrent});
  * - Django `showmigrations --plan`: `[X]  <app>.<name>` for each applied migration, in the order
  *   they ran; the record keeps each app's last, ordered by when it ran;
  * - Knex `migrate:list`: `Found <n> Completed Migration file/files.`, or `No Completed Migration
@@ -75,12 +74,24 @@ const NORMALIZE: Record<MigrationTool, string> = {
 };
 
 /**
- * Alembic's `current`: the one revision it prints (letters, digits and `_.:-`), `base` when it
- * prints none; any other line makes the output unknown.
+ * Alembic's `current`: every applied head revision it prints (letters, digits and `_.:-`), sorted
+ * as text (`10` before `9`) and deduplicated as `version=<rev>` lines, or `version=base` when it
+ * prints none; any other line makes the output unknown (feature 073). Records and the status after
+ * a down both come from it, so they compare as they are.
  */
 function alembicCurrent(): string {
-  return 'NF == 0 { next } /^[A-Za-z0-9_.:-]+( \\(.*\\))?$/ { print "version=" $1; n++; next } { bad = 1 } END { if (bad) exit 1; if (n > 1) exit 2; if (n == 0) print "version=base" }';
+  return 'NF == 0 { next } /^[A-Za-z0-9_.:-]+( \\(.*\\))?$/ { if (!($1 in seen)) { seen[$1] = 1; rev[++n] = $1 "" } next } { bad = 1 } END { if (bad) exit 1; if (n == 0) { print "version=base"; exit 0 } for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (rev[i] > rev[j]) { t = rev[i]; rev[i] = rev[j]; rev[j] = t } for (i = 1; i <= n; i++) print "version=" rev[i] }';
 }
+
+/** Alembic and Flask-Migrate, whose records hold a line per head (feature 073). */
+const ALEMBIC: ReadonlySet<MigrationTool> = new Set(["alembic", "flask-migrate"]);
+
+/**
+ * At most how many times the down step takes one revision off the branches a newer version added
+ * (feature 073): the records name heads only, so how many revisions those branches hold isn't
+ * known.
+ */
+export const ALEMBIC_STEPS = 200;
 
 /**
  * `count=<rows matching applied>` from the tool's list of migrations, each a `row`, applied or
@@ -89,17 +100,6 @@ function alembicCurrent(): string {
 function countOf(row: string, applied: string): string {
   return `${row} { rows++ } ${applied} { n++ } END { if (rows) print "count=" n + 0; exit !rows }`;
 }
-
-/**
- * Why a tool's status shows more than one version: a version tool's down migrations go back to
- * one version, so these get no record.
- */
-const SEVERAL: Partial<Record<MigrationTool, string>> = {
-  alembic:
-    "Alembic shows several heads (branches of migrations), and OpsCrew's down migrations handle a single head only for now",
-  "flask-migrate":
-    "Alembic shows several heads (branches of migrations), and OpsCrew's down migrations handle a single head only for now",
-};
 
 /** Shown when the record fails; `%s` is the app's folder. */
 function recordFailed(plan: DeployPlan): string {
@@ -120,7 +120,6 @@ export function migrationRecord(plan: DeployPlan): string[] {
   const migrations = plan.app.migrations;
   if (migrations === undefined) return [];
   const record = `${SCHEMA_DIR}/"$schema_hex"`;
-  const several = SEVERAL[migrations.tool];
   return [
     'case "$1" in *@sha256:*)',
     '  schema_hex="${1##*@sha256:}"',
@@ -131,13 +130,6 @@ export function migrationRecord(plan: DeployPlan): string[] {
     '  case "$schema_status" in',
     "    0)",
     `      ls -t ${SCHEMA_DIR} | sed '1,${KEEP_RECORDS}d' | while read -r old; do rm -f ${SCHEMA_DIR}/"$old"; done ;;`,
-    ...(several === undefined
-      ? []
-      : [
-          "    2)",
-          `      rm -f ${record}`,
-          `      echo ${shellQuote(`::warning::OpsCrew records no database migrations for this version, because ${several}, so a rollback from this version can't migrate the database down.`)} ;;`,
-        ]),
     "    *)",
     `      rm -f ${record}`,
     `      printf ${printfFormat(recordFailed(plan))} "$PWD" ;;`,
@@ -176,6 +168,7 @@ function downScript(
   const unit = MIGRATION_TOOLS[tool].unit;
   switch (unit) {
     case "version": {
+      if (ALEMBIC.has(tool)) return alembicDown(down);
       const one = [
         'version="$(sed -n \'s/^version=//p\' "$was_record")"',
         `case "$version" in ${NOT_A_VALUE}) invalid ;; esac`,
@@ -232,6 +225,40 @@ function perItem(item: string, value: string, none: string, command: string): st
   ];
 }
 
+/**
+ * Alembic's and Flask-Migrate's down lines (feature 073), from records with a `version=<rev>` line
+ * per head, or `version=base`; a record line that isn't one calls `invalid`. They define
+ * `lacking <a> <b>`, which prints the revision of each line of record or status `b` that `a`
+ * lacks, `base` left out, and `downs <revs> <suffix>`, which sets `$script` to `down` once per
+ * revision, with `{version}` the revision and the suffix. `$script` is then `down`:
+ * - with each head of the earlier record that the running one lacks: Alembic undoes, on that
+ *   head's branch only, every revision after it;
+ * - else with `base`, when the earlier record is `version=base` and the running one isn't;
+ * - else, when the running version only added branches, with each head the earlier record lacks
+ *   and `@-1`, which undoes that head alone (research D4).
+ *
+ * It is empty when the records match. {@link migrationDown} steps down the branches the first down
+ * leaves with `lacking` and `downs` too.
+ */
+function alembicDown(down: string): string[] {
+  return [
+    `lacking() { awk ${shellQuote('NR == FNR { have[$0] = 1; next } !($0 in have) && $0 != "version=base" { print substr($0, 9) }')} "$1" "$2"; }`,
+    `downs() { script=""; for head in $1; do version="$head$2"; script="\${script:+$script && }("${filled(down)}")"; done; }`,
+    'for record in "$was_record" "$now_record"; do',
+    `  awk ${shellQuote("!/^version=[A-Za-z0-9_.:-]+$/ { bad = 1 } END { exit bad || !NR }")} "$record" || invalid`,
+    "done",
+    'heads="$(lacking "$now_record" "$was_record")"',
+    'script=""',
+    'if [ -n "$heads" ]; then',
+    '  downs "$heads" ""',
+    'elif [ "$(cat "$was_record")" = version=base ]; then',
+    '  [ "$(cat "$now_record")" = version=base ] || downs base ""',
+    "else",
+    '  downs "$(lacking "$was_record" "$now_record")" @-1',
+    "fi",
+  ];
+}
+
 /** `db:migrate` as a word of its own, followed by a space: what Rails' `down` points at a database. */
 const DB_MIGRATE = /(?<=^|\s)db:migrate(?= )/;
 
@@ -282,7 +309,8 @@ function railsDown(
  * the tool's unit ({@link MIGRATION_TOOLS}):
  * - `version`: `down` to the earlier record's `{version}` (`base` for Alembic and Flask-Migrate,
  *   `0` for Rails, when none had run); for Rails with several databases, `down` as
- *   `db:migrate:<name>` per database of the running record, newest first ({@link railsDown});
+ *   `db:migrate:<name>` per database of the running record, newest first ({@link railsDown}); for
+ *   Alembic and Flask-Migrate with several heads, see below;
  * - `count`: `down` once with `{count}`, the running count less the earlier one;
  * - `each`: `down` that many times;
  * - `apps` (Django): `down` for each app of the running record, newest first, with `{app}` and the
@@ -297,6 +325,16 @@ function railsDown(
  * prints nothing the tool's record reads, when it still shows the running version's record (the
  * down changed nothing), or, for every tool but Django and Rails with several databases, when it
  * isn't the earlier version's record exactly (a down that went only part of the way).
+ *
+ * Alembic and Flask-Migrate (feature 073) go down in two phases. The first is `down` with each head
+ * of the earlier record that the running one lacks, or with `base`, or, when the running version
+ * only added branches, with each new head and `@-1` ({@link alembicDown}). While the status then
+ * shows heads the earlier record lacks (branches the running version added) and still shows every
+ * head of the earlier record (so no step goes on below one of them), the second phase runs
+ * `down` with each of them and `@-1`, which undoes that head alone, and reads the status again, so
+ * a new branch goes down one revision at a time to its base or to the revision it starts from
+ * (Alembic's `<head>@base` would also undo a starting revision the earlier version has, research
+ * D4). A step that changes nothing, or more than {@link ALEMBIC_STEPS} steps, exits non-zero.
  */
 export function migrationDown(plan: DeployPlan, migrations: Migrations): string[] {
   const { tool } = migrations;
@@ -323,16 +361,42 @@ export function migrationDown(plan: DeployPlan, migrations: Migrations): string[
     "  exit 0",
     "fi",
     "image=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
-    `if ! (umask 077; APP_IMAGE="$image" ${releaseRun(plan, '"$script"')} < /dev/null > ${RELEASE_LOG} 2>&1); then`,
-    `  printf ${printfFormat(`::error::The down migrations with ${tool} failed. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
-    "  exit 1",
-    "fi",
-    // Their own result: a down that changed nothing, or one whose result can't be read, is no down.
-    `if ! after="$(APP_IMAGE="$image" ${releaseRun(plan, shellQuote(migrations.status))} < /dev/null 2>> ${RELEASE_LOG})" ||`,
-    `  ! after="$(printf '%s\\n' "$after" | awk ${shellQuote(NORMALIZE[tool])})"; then`,
-    `  printf ${printfFormat(`::error::The down migrations with ${tool} finished, but app.migrations.status in ${planFilePath(plan)} then printed nothing OpsCrew can read, so OpsCrew can't tell that they migrated anything. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
-    "  exit 1",
-    "fi",
+    // Runs `$script`, then reads the status into `$after`: a down that changed nothing, or one
+    // whose result can't be read, is no down.
+    "down_then_status() {",
+    `  if ! (umask 077; APP_IMAGE="$image" ${releaseRun(plan, '"$script"')} < /dev/null >> ${RELEASE_LOG} 2>&1); then`,
+    `    printf ${printfFormat(`::error::The down migrations with ${tool} failed. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+    "    exit 1",
+    "  fi",
+    `  if ! after="$(APP_IMAGE="$image" ${releaseRun(plan, shellQuote(migrations.status))} < /dev/null 2>> ${RELEASE_LOG})" ||`,
+    `    ! after="$(printf '%s\\n' "$after" | awk ${shellQuote(NORMALIZE[tool])})"; then`,
+    `    printf ${printfFormat(`::error::The down migrations with ${tool} finished, but app.migrations.status in ${planFilePath(plan)} then printed nothing OpsCrew can read, so OpsCrew can't tell that they migrated anything. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+    "    exit 1",
+    "  fi",
+    "}",
+    `(umask 077; : > ${RELEASE_LOG})`,
+    "down_then_status",
+    ...(ALEMBIC.has(tool)
+      ? [
+          // The second phase: the branches the running version added, one revision at a time,
+          // only while every head of the earlier record is still in the status (a step that went
+          // below one would otherwise go on down it).
+          "steps=0",
+          `while heads="$(printf '%s\\n' "$after" | lacking "$was_record" -)" && [ -n "$heads" ] &&`,
+          `  [ -z "$(printf '%s\\n' "$after" | lacking - "$was_record")" ]; do`,
+          `  if [ "$steps" -ge ${ALEMBIC_STEPS} ]; then`,
+          `    printf ${printfFormat(`::error::The down migrations with ${tool} took ${ALEMBIC_STEPS} steps down the branches the version running now added and still didn't reach the migrations of the version rolled back to, so OpsCrew stopped. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+          "    exit 1",
+          "  fi",
+          '  steps=$((steps + 1)); prev="$after"',
+          '  downs "$heads" @-1; down_then_status',
+          '  if [ "$after" = "$prev" ]; then',
+          `    printf ${printfFormat(`::error::The down migrations with ${tool} took a migration off a branch the version running now added, but the status didn't change, so OpsCrew stopped. Check app.migrations.down in ${planFilePath(plan)}; its output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+          "    exit 1",
+          "  fi",
+          "done",
+        ]
+      : []),
     'if [ "$after" = "$(cat "$now_record")" ]; then',
     `  printf ${printfFormat(`::error::The down migrations with ${tool} finished, but the database still has the migrations of the version running now, so they changed nothing. Check app.migrations.down in ${planFilePath(plan)}; its output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
     "  exit 1",

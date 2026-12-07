@@ -56,7 +56,7 @@ describe("Python release commands", () => {
       "d4_merge.py": `revision = "d4"\ndown_revision = (\n    "b2",\n    "c3",\n)\n`,
     };
     const NOTE =
-      "This app's Alembic migrations have several heads (branches of migrations), so OpsCrew runs `CMD`. Down migrations aren't offered for it yet: a rollback can restore a snapshot or keep the database.";
+      "This app's Alembic migrations have several heads (branches of migrations), so OpsCrew runs `CMD` and records each head for down migrations.";
 
     const alembic = (versions: Record<string, string>) =>
       releaseOf({
@@ -93,7 +93,7 @@ describe("Python release commands", () => {
       expect(await alembic(twoHeads)).toEqual({
         command: "cd db && alembic upgrade heads",
         note: { atStartup: false, text: NOTE.replace("CMD", "alembic upgrade heads") },
-        migrations: undefined,
+        migrations: oneHead.migrations,
       });
       expect(await alembic(merged)).toEqual(oneHead);
     });
@@ -118,7 +118,11 @@ describe("Python release commands", () => {
       expect(twoBases).toEqual({
         command: "cd db && alembic upgrade heads",
         note: { atStartup: false, text: NOTE.replace("CMD", "alembic upgrade heads") },
-        migrations: undefined,
+        migrations: {
+          tool: "alembic",
+          status: "cd db && alembic current",
+          down: "cd db && alembic downgrade {version}",
+        },
       });
       const oneFolder = await modules("version_locations = %(here)s/billing\n", billing);
       expect(oneFolder.command).toBe("cd db && alembic upgrade head");
@@ -141,7 +145,7 @@ describe("Python release commands", () => {
       expect(await flask(twoHeads)).toEqual({
         command,
         note: { atStartup: false, text: NOTE.replace("CMD", command) },
-        migrations: undefined,
+        migrations: oneHead.migrations,
       });
       expect(await flask(merged)).toEqual(oneHead);
     });
