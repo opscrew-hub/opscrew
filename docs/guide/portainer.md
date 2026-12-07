@@ -1,8 +1,8 @@
 # Portainer: a web UI for your containers
 
 [Portainer CE](https://www.portainer.io/) shows the containers, logs, images and volumes on your
-server in a web browser. OpsCrew can install it on any server it deploys to: one it created on
-[Hetzner Cloud](hetzner.md) or [DigitalOcean](digitalocean.md), or a server you already have. It is off until you turn it on.
+server in a web browser. OpsCrew can install it on any server it deploys to: one it created at one of
+[the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs), or a server you already have. It is off until you turn it on.
 
 ## Why it stays private
 

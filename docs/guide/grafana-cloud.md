@@ -6,7 +6,8 @@ and lets you search and chart them in Grafana. OpsCrew can connect your server t
 log lines and the server's metrics to your own Grafana Cloud account. You run no monitoring stack.
 It is off until you turn it on.
 
-It works on a server OpsCrew deploys to: one it created on [Hetzner Cloud](hetzner.md) or [DigitalOcean](digitalocean.md), or a
+It works on a server OpsCrew deploys to: one it created at one of
+[the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs), or a
 [server you already have](own-server.md).
 
 ## The account and the token

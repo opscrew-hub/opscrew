@@ -10,8 +10,8 @@ The servers join an encrypted [WireGuard private network](private-network.md). T
 [reverse proxy](reverse-proxy.md) load-balances requests across every web copy at **no extra load
 balancer cost**, and every deploy rolls across copies one server at a time without downtime.
 
-This works on servers OpsCrew creates on [Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md),
-[Contabo](contabo.md) or [OVHcloud](ovhcloud.md) (mixed freely), and on
+This works on servers OpsCrew creates at any of
+[the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs) (mixed freely), and on
 [servers you already have](own-server.md) reached at a public address. It does not apply to a
 [Portainer](portainer-target.md), [your computer](localhost.md), [previews](previews.md), a
 [hosting account](hosting-accounts.md), [Cloudflare's hosting](cloudflare-hosting.md) or

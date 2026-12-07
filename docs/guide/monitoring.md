@@ -6,7 +6,8 @@ the figures, [Loki](https://grafana.com/oss/loki/) keeps the log lines, and
 your own servers: no third party gets your data, and nothing limits how much you keep but your disk.
 Nobody on the internet can reach it. It is off until you turn it on.
 
-It works on servers OpsCrew deploys to: ones it created on [Hetzner Cloud](hetzner.md) or [DigitalOcean](digitalocean.md), and
+It works on servers OpsCrew deploys to: ones it created at any of
+[the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs), and
 [servers you already have](own-server.md).
 
 Not sure you need it? `npx opscrew status` and `npx opscrew logs` show
