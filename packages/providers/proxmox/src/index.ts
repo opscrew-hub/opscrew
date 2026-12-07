@@ -1,2 +1,25 @@
-// Proxmox VE provider package (feature 074). Exports are added by its tasks.
-export {};
+export {
+  createProxmoxClientFromDeps,
+  type ProxmoxApiToken,
+  ProxmoxClient,
+  type ProxmoxClientOptions,
+  type ProxmoxCredentials,
+  type ProxmoxRequestOptions,
+  type ProxmoxTaskStatus,
+  ProxmoxTaskStatusSchema,
+  parseProxmoxApiToken,
+  readProxmoxCredentials,
+} from "./client";
+export {
+  assertNotInsecure,
+  createHttpsProxmoxTransport,
+  loadProxmoxCa,
+  normalizeProxmoxEndpoint,
+  PROXMOX_ENV,
+  PROXMOX_TLS_GUIDE,
+  type ProxmoxTlsTrust,
+  type ProxmoxTransport,
+  type ProxmoxTransportRequest,
+  type ProxmoxTransportResponse,
+  ProxmoxTransportTimeoutError,
+} from "./tls";
