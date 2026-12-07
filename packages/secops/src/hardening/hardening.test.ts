@@ -123,7 +123,7 @@ describe("runHostChecks", () => {
     expect(pending?.status).toBe("warn");
     // The deploy user that runs the checks has no sudo on servers OpsCrew creates.
     expect(pending?.remediation).toBe(
-      "Reboot the server during a quiet moment: from your cloud provider's console for a server OpsCrew created, or with `sudo reboot` from your own login on a server you already had. The app's containers start again on their own.",
+      "Reboot the server during a quiet moment: run `opscrew reboot` (or use your cloud provider's console) for a server OpsCrew created, or run `sudo reboot` from your own login on a server you already had. The app's containers start again on their own.",
     );
   });
 
