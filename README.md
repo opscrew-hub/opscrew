@@ -96,7 +96,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 
 ### Databases, queues, monitoring and backups
 
-- [Databases](https://docs.opscrew.dev/databases/): PostgreSQL, MySQL, MariaDB, MongoDB and SQLite, plus [object storage](https://docs.opscrew.dev/object-storage/) (Cloudflare R2, DigitalOcean Spaces, Hetzner Object Storage, Garage).
+- [Databases](https://docs.opscrew.dev/databases/): PostgreSQL, MySQL, MariaDB, MongoDB and SQLite, plus [object storage](https://docs.opscrew.dev/object-storage/) (Cloudflare R2, DigitalOcean Spaces, Hetzner Object Storage, Contabo Object Storage, Garage).
 - [Workers, brokers and search](https://docs.opscrew.dev/components/): [workers and cron jobs](https://docs.opscrew.dev/workers-and-cron/); [Valkey, Redis 8, Dragonfly, RabbitMQ, NATS, Kafka and Redpanda](https://docs.opscrew.dev/brokers/); [OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse and Neo4j](https://docs.opscrew.dev/search-and-analytics/).
 - [Monitoring on your own servers](https://docs.opscrew.dev/monitoring/) with Prometheus, Loki and Grafana, or free [Grafana Cloud](https://docs.opscrew.dev/grafana-cloud/) and [Beszel](https://docs.opscrew.dev/beszel/), with [scheduled alerts](https://docs.opscrew.dev/alerts/) to Slack, Discord or ntfy and the [OpsCrew server agent](https://docs.opscrew.dev/server-agent/) for live logs in the dashboard.
 - [Snapshots and restores](https://docs.opscrew.dev/snapshots/) of your servers, from OpsCrew.
