@@ -848,6 +848,13 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
         "a100 (head)\n",
       ],
       [
+        "Alembic with one of two branches not reverted",
+        "alembic",
+        "version=a100\nversion=b100\n",
+        "version=a200\nversion=b200\n",
+        "a100 (head)\nb200 (head)\n",
+      ],
+      [
         "Rails with one database",
         "rails",
         "version=20261101000000\n",
@@ -923,6 +930,56 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
       ]);
     });
 
+    it("migrates Flask-Migrate's earlier heads down, then a branch the running version added one migration at a time (073)", () => {
+      recorded("version=a100\n", "version=a200\nversion=c100\n");
+      write(`${work}/status.out`, "a100 (head)\nc100 (head)\n");
+      write(`${work}/status.2`, "a100 (head)\n");
+      const result = rollback(PLANS["flask-migrate"]);
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).toContain("OpsCrew migrated the database down with flask-migrate");
+      expect(lines("tools.log")).toEqual([
+        "flask db downgrade a100 FLASK_APP=shop:create_app() in .",
+        "flask db current FLASK_APP=shop:create_app() in .",
+        "flask db downgrade c100@-1 FLASK_APP=shop:create_app() in .",
+        "flask db current FLASK_APP=shop:create_app() in .",
+      ]);
+    });
+
+    it.each<[string, string, string, Record<string, string>, string[]]>([
+      [
+        "the first phase took a branch below its earlier head",
+        "version=a100\nversion=b100\n",
+        "version=a200\nversion=b200\n",
+        { "status.out": "a100 (head)\nb050 (head)\n" },
+        ["alembic downgrade a100 in .", "alembic downgrade b100 in .", "alembic current in ."],
+      ],
+      [
+        "a step down a new branch took an earlier head below it",
+        "version=audit1\nversion=visits2\n",
+        "version=audit1\nversion=visits2\nversion=notes2\n",
+        {
+          "status.1": "audit1 (head)\nvisits2 (head)\nnotes1 (head)\n",
+          "status.out": "audit1 (head)\nvisits1 (head)\n",
+        },
+        [
+          "alembic downgrade notes2@-1 in .",
+          "alembic current in .",
+          "alembic downgrade notes1@-1 in .",
+          "alembic current in .",
+        ],
+      ],
+    ])("steps no further down once %s (073)", (_name, was, now, statuses, log) => {
+      recorded(was, now);
+      for (const [name, output] of Object.entries(statuses)) write(`${work}/${name}`, output);
+      const result = rollback(PLANS.alembic);
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toMatch(
+        /^::error::The down migrations with alembic finished, but the database isn't at the migrations of the version rolled back to \(its record in \.schema on the server\)/,
+      );
+      expect(result.output).toMatch(/the step failed\n$/);
+      expect(lines("tools.log")).toEqual(log);
+    });
+
     it("fails when a step down on a branch the running version added fails (073)", () => {
       recorded("version=a100\n", "version=a200\nversion=c100\n");
       write(`${work}/status.out`, "a100 (head)\nc100 (head)\n");
@@ -942,13 +999,6 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
     });
 
     it.each([
-      [
-        "one of two branches not reverted",
-        "version=a100\nversion=b100\n",
-        "version=a200\nversion=b200\n",
-        "a100 (head)\nb200 (head)\n",
-        "b200",
-      ],
       [
         "a head left after the down to before any migration",
         "version=base\n",

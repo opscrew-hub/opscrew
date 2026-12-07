@@ -282,8 +282,10 @@ newer version changed back to the earlier version's head, then undo each branch 
 added one migration at a time (`<head>@-1`), down to its base or to the migration it starts from,
 so a branch made from a migration the earlier version has (two developers' migrations made from the
 same one, say) leaves that migration in place. The heads must then be the earlier version's
-exactly. A step that changes nothing, or more than 200 steps, stops the down migrations (see
-[When a database step fails](#when-a-database-step-fails)).
+exactly. A step that changes nothing, a step that goes below one of the earlier version's heads,
+or more than 200 steps, stops the down migrations (see
+[When a database step fails](#when-a-database-step-fails)). A branch the newer version added that
+holds a merge migration can't be migrated down this way, so use the snapshot for that rollback.
 
 ### Keep it as it is
 

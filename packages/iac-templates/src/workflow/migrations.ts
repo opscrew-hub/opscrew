@@ -329,7 +329,8 @@ function railsDown(
  * Alembic and Flask-Migrate (feature 073) go down in two phases. The first is `down` with each head
  * of the earlier record that the running one lacks, or with `base`, or, when the running version
  * only added branches, with each new head and `@-1` ({@link alembicDown}). While the status then
- * shows heads the earlier record lacks (branches the running version added), the second phase runs
+ * shows heads the earlier record lacks (branches the running version added) and still shows every
+ * head of the earlier record (so no step goes on below one of them), the second phase runs
  * `down` with each of them and `@-1`, which undoes that head alone, and reads the status again, so
  * a new branch goes down one revision at a time to its base or to the revision it starts from
  * (Alembic's `<head>@base` would also undo a starting revision the earlier version has, research
@@ -377,16 +378,19 @@ export function migrationDown(plan: DeployPlan, migrations: Migrations): string[
     "down_then_status",
     ...(ALEMBIC.has(tool)
       ? [
-          // The second phase: the branches the running version added, one revision at a time.
+          // The second phase: the branches the running version added, one revision at a time,
+          // only while every head of the earlier record is still in the status (a step that went
+          // below one would otherwise go on down it).
           "steps=0",
-          `while heads="$(printf '%s\\n' "$after" | lacking "$was_record" -)" && [ -n "$heads" ]; do`,
+          `while heads="$(printf '%s\\n' "$after" | lacking "$was_record" -)" && [ -n "$heads" ] &&`,
+          `  [ -z "$(printf '%s\\n' "$after" | lacking - "$was_record")" ]; do`,
           `  if [ "$steps" -ge ${ALEMBIC_STEPS} ]; then`,
           `    printf ${printfFormat(`::error::The down migrations with ${tool} took ${ALEMBIC_STEPS} steps down the branches the version running now added and still didn't reach the migrations of the version rolled back to, so OpsCrew stopped. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
           "    exit 1",
           "  fi",
-          '  steps=$((steps + 1)); before="$after"',
+          '  steps=$((steps + 1)); prev="$after"',
           '  downs "$heads" @-1; down_then_status',
-          '  if [ "$after" = "$before" ]; then',
+          '  if [ "$after" = "$prev" ]; then',
           `    printf ${printfFormat(`::error::The down migrations with ${tool} took a migration off a branch the version running now added, but the status didn't change, so OpsCrew stopped. Check app.migrations.down in ${planFilePath(plan)}; its output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
           "    exit 1",
           "  fi",
