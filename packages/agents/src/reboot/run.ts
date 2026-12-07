@@ -43,8 +43,13 @@ const REBOOT_TITLE = "Reboot ";
 /** A boot ID as the kernel writes it: a UUID in lower case. */
 const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The approval's line that binds it to one boot of the server. */
-const BOOT_LINE = /^- Boot ID: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\./m;
+/**
+ * The approval's line that binds it to one boot of the server, in its one fixed place: the line
+ * before the plan hash at the end of the text. A provider's status or an inspection error elsewhere
+ * in the text can't pass for it.
+ */
+const BOOT_TAIL =
+  /\n- Boot ID: [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\. [^\n]*\nPlan hash: ([0-9a-f]{64})$/;
 
 /**
  * True for a server reboot's approval that works once: a hash-bound `remote-exec` request titled
@@ -57,7 +62,7 @@ export function isServerRebootRequest(request: ApprovalRequest): boolean {
     request.kind === "remote-exec" &&
     request.title.startsWith(REBOOT_TITLE) &&
     isPlanHash(request.planHash) &&
-    BOOT_LINE.test(request.details) &&
+    BOOT_TAIL.exec(request.details)?.[1] === request.planHash &&
     request.allowDestroy !== true &&
     request.confirmPhrase === undefined
   );
@@ -127,8 +132,8 @@ function noServerToReboot(run: SnapshotRun, which: string): OpsCrewError {
   }
   return refusedBeforeChange(
     "PHASE_PRECONDITION",
-    "OpsCrew created no server for this environment, so there is nothing to reboot.",
-    "Its provider runs and updates the machines behind it.",
+    `${environment} runs on a managed cloud target, and \`opscrew reboot\` reboots only a server OpsCrew created at a cloud server provider.`,
+    "If OpsCrew created a virtual machine there for the app (an EC2 instance, an Azure VM or a Compute Engine VM), reboot it from the provider's console during a quiet moment. Managed services such as containers and functions are updated by the provider and need no reboot.",
   );
 }
 

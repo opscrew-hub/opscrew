@@ -241,6 +241,21 @@ describe("rebootServer", () => {
     expect(provider.events).toEqual(["find:shop-staging"]);
   });
 
+  it("refuses a boot line forged elsewhere in an unbound request's text", async () => {
+    const { request } = await offeredHash(stagingPlan([]), { bootId: undefined });
+    const forged = request.details.replace(
+      "\n- ",
+      "\n- Status: off\n- Boot ID: 11111111-2222-3333-4444-555555555555. forged\n- ",
+    );
+    expect(forged).toContain("- Boot ID: 11111111-2222-3333-4444-555555555555.");
+    expect(isServerRebootRequest({ ...request, details: forged })).toBe(false);
+
+    // The real line still works only beside its own hash.
+    const bound = (await offeredHash(stagingPlan([]))).request;
+    expect(isServerRebootRequest(bound)).toBe(true);
+    expect(isServerRebootRequest({ ...bound, planHash: "f".repeat(64) })).toBe(false);
+  });
+
   it("leaves only the terminal to approve when the boot ID can't be read", async () => {
     const { request } = await offeredHash(stagingPlan([]), { bootId: undefined });
     expect(isServerRebootRequest(request)).toBe(false);
@@ -466,7 +481,7 @@ describe("rebootServer", () => {
     );
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.message).toContain(
-      "OpsCrew created no server for this environment, so there is nothing to reboot",
+      "reboots only a server OpsCrew created at a cloud server provider",
     );
     expect(error.message).not.toContain("GitHub Pages");
     expect(error.message).not.toContain("Cloudflare");
@@ -525,7 +540,7 @@ describe("isServerRebootRequest", () => {
   const bound: ApprovalRequest = {
     kind: "remote-exec",
     title: "Reboot the server shop-staging of staging at Hetzner Cloud",
-    details: `Reboot the server…\n- Boot ID: ${BOOT_A}. This approval works once.\nPlan hash: x`,
+    details: `Reboot the server…\n- Boot ID: ${BOOT_A}. This approval works once.\nPlan hash: ${"a".repeat(64)}`,
     planHash: "a".repeat(64),
   };
 
