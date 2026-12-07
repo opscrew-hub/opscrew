@@ -4020,14 +4020,14 @@ export function checkServerSetup(
     if (created !== undefined) {
       issue(
         ["target", "created"],
-        `can't go with a move in progress: moving an app to a server OpsCrew creates on "${created.provider}" isn't supported yet; run opscrew destroy, then provision the app on its new target`,
+        `can't go with a move in progress: moving an app to a server OpsCrew creates on "${created.provider}" isn't supported, and OpsCrew never starts such a move, so this plan was edited by hand; remove retarget or target.created from opscrew/plan.yaml (or restore the file with git) and run the command again`,
       );
     }
     const from = plan.retarget.from.target;
     const oldSide = (path: string[], on: string) =>
       issue(
         ["retarget", "from", "target", ...path],
-        `a move from a server OpsCrew created on "${on}" isn't supported; run opscrew retarget --abort`,
+        `a move from a server OpsCrew created on "${on}" isn't supported, and OpsCrew never starts such a move, so this plan was edited by hand; remove retarget from opscrew/plan.yaml (or restore the file with git) and run the command again`,
       );
     if (hostPlan.has(from.provider)) oldSide(["provider"], from.provider);
     if (from.shares !== undefined && hostPlan.has(from.shares.provider)) {

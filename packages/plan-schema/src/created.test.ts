@@ -78,7 +78,7 @@ function serverSetupIssues(plan: unknown): Found[] {
 const move = (from: unknown) => ({ from: { target: from } });
 
 /** What a move's old side says when it is a server OpsCrew created on {@link HOST_PLAN}. */
-const OLD_SIDE = `a move from a server OpsCrew created on "${HOST_PLAN}" isn't supported; run opscrew retarget --abort`;
+const OLD_SIDE = `a move from a server OpsCrew created on "${HOST_PLAN}" isn't supported, and OpsCrew never starts such a move, so this plan was edited by hand; remove retarget from opscrew/plan.yaml (or restore the file with git) and run the command again`;
 
 describe("target.created", () => {
   it("is a strict { provider, serverType, image? } on the own target, and optional", () => {
@@ -200,7 +200,7 @@ describe("target.created", () => {
     ).toEqual([
       {
         path: "target.created",
-        message: `can't go with a move in progress: moving an app to a server OpsCrew creates on "${HOST_PLAN}" isn't supported yet; run opscrew destroy, then provision the app on its new target`,
+        message: `can't go with a move in progress: moving an app to a server OpsCrew creates on "${HOST_PLAN}" isn't supported, and OpsCrew never starts such a move, so this plan was edited by hand; remove retarget or target.created from opscrew/plan.yaml (or restore the file with git) and run the command again`,
       },
     ]);
     expect(
