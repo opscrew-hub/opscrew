@@ -126,13 +126,14 @@ to emit those exact names automatically:
 
 ```yaml
 services:
-  - kind: mysql
+  - kind: postgres
     name: db
     variables:
-      host: WORDPRESS_DB_HOST
-      database: WORDPRESS_DB_NAME
-      user: WORDPRESS_DB_USER
-      password: WORDPRESS_DB_PASSWORD
+      host: DB_POSTGRESDB_HOST
+      port: DB_POSTGRESDB_PORT
+      database: DB_POSTGRESDB_DATABASE
+      user: DB_POSTGRESDB_USER
+      password: DB_POSTGRESDB_PASSWORD
   - kind: valkey
     name: queue
     options:
