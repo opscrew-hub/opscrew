@@ -94,7 +94,7 @@ export function register(program: Command, ctx: CliContext): void {
   mcp
     .command("install")
     .description(
-      "Add OpsCrew's MCP server to Claude Code, Claude Desktop, Codex, Cursor, VS Code and Antigravity (shows each file's change and asks first; writes no token)",
+      "Add OpsCrew's MCP server to Claude Code, Claude Desktop, Codex, Grok Build, VS Code and Antigravity (shows each file's change and asks first; writes no token)",
     )
     .option("--client <id...>", clientOption)
     .option(

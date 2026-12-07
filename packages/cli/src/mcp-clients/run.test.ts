@@ -245,13 +245,13 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
     expect(installed.output).toContain(`Codex: creates ${codex} with OpsCrew's entry:\n`);
     expect(installed.output).toContain("Claude Code: installs OpsCrew's plugin");
     expect(installed.output).toContain("Claude Code: installed OpsCrew's plugin.\n");
-    expect(installed.output).toContain(`Cursor: wrote ${cursor}.\n`);
+    expect(installed.output).toContain(`Grok Build: wrote ${cursor}.\n`);
     expect(installed.output).toContain(`Antigravity: wrote ${antigravity}.\n`);
     for (const app of [
       "Claude Code",
       "Claude Desktop",
       "Codex",
-      "Cursor",
+      "Grok Build",
       "VS Code",
       "Antigravity",
     ]) {
@@ -280,12 +280,12 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
     expect(removed.output).toContain(
       `VS Code: wrote ${vscode} (the old file is kept as ${vscode}.opscrew-backup).\n`,
     );
-    expect(removed.output).toContain("Restart Cursor to finish removing OpsCrew.\n");
+    expect(removed.output).toContain("Restart Grok Build to finish removing OpsCrew.\n");
     expect(removed.output).not.toContain("No token");
 
     const again = await run("uninstall", { layout, runner: claude, yes: true });
     expect(again.code).toBe(0);
-    expect(again.output).toContain(`Cursor: not set up (${cursor}).`);
+    expect(again.output).toContain(`Grok Build: not set up (${cursor}).`);
     expect(again.output).toContain("Claude Code: not set up.");
     expect(again.output).not.toContain("Restart");
   });
@@ -312,7 +312,7 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
       mcpServers: { opscrew: VSCODE_ENTRY },
     });
     expect(result.output.indexOf("Claude Desktop:")).toBeLessThan(result.output.indexOf("Codex:"));
-    expect(result.output.indexOf("Cursor:")).toBeLessThan(result.output.indexOf("VS Code:"));
+    expect(result.output.indexOf("Grok Build:")).toBeLessThan(result.output.indexOf("VS Code:"));
   });
 
   it("finds nothing, says which apps it looked for and how to name one, and changes nothing", async () => {
@@ -321,7 +321,7 @@ describe.each(LAYOUTS)("opscrew mcp install and uninstall on $platform", (layout
       const result = await run(action, { layout, runner: claude, yes: true });
       expect(result.code).toBe(0);
       expect(result.output).toContain(
-        "(it looked for Claude Code, Claude Desktop, Codex, Cursor, VS Code and Antigravity), so nothing was changed.",
+        "(it looked for Claude Code, Claude Desktop, Codex, Grok Build, VS Code and Antigravity), so nothing was changed.",
       );
       expect(result.output).toContain(
         `name it: \`opscrew mcp ${action} --client <id>\`, where <id> is claude-code, claude-desktop, codex, cursor, vscode or antigravity.`,
@@ -342,7 +342,7 @@ describe("opscrew mcp install's questions", () => {
     const all = await run("install");
     expect(all.code).toBe(1);
     expect(all.output).toContain(
-      `Cursor: creates ${path.join(home, ".cursor", "mcp.json")} with OpsCrew's entry:\n  {\n    "mcpServers": {\n      "opscrew": {\n        "command": "npx",`,
+      `Grok Build: creates ${path.join(home, ".cursor", "mcp.json")} with OpsCrew's entry:\n  {\n    "mcpServers": {\n      "opscrew": {\n        "command": "npx",`,
     );
     expect(all.output).toContain(`  [mcp_servers.opscrew]\n  command = "npx"\n`);
     expect(all.output).toContain(
@@ -391,15 +391,15 @@ describe("opscrew mcp install's questions", () => {
     expect(second.code).toBe(0);
     expect(prompts.asked).toEqual([]);
     expect(second.output).toBe(
-      `Codex: already set up with this version (${codex}).\n\nCursor: already set up with this version (${cursor}).\n\n`,
+      `Codex: already set up with this version (${codex}).\n\nGrok Build: already set up with this version (${cursor}).\n\n`,
     );
     expect(await filesUnder(home)).toEqual(first);
 
     const newer = await run("install", { yes: true, version: "2.0.0" });
     expect(newer.code).toBe(0);
-    expect(newer.output).toContain(`Cursor: replaces OpsCrew's entry in ${cursor} with:\n`);
+    expect(newer.output).toContain(`Grok Build: replaces OpsCrew's entry in ${cursor} with:\n`);
     expect(newer.output).toContain(
-      `Cursor: wrote ${cursor} (the old file is kept as ${cursor}.opscrew-backup).\n`,
+      `Grok Build: wrote ${cursor} (the old file is kept as ${cursor}.opscrew-backup).\n`,
     );
     expect(await readFile(`${cursor}.opscrew-backup`, "utf8")).toBe(first.get(cursor));
     expect(await readJson(cursor)).toEqual({
@@ -437,12 +437,12 @@ describe("opscrew mcp install's refusals", () => {
         `Claude Desktop: couldn't read ${desktop} (EISDIR). Close Claude Desktop or check the file's permissions, then run this again.\n`,
       );
       expect(result.output).toContain(
-        `Cursor: couldn't write ${cursor} (EPERM). Close Cursor or check the file's permissions, then run this again.\n`,
+        `Grok Build: couldn't write ${cursor} (EPERM). Close Grok Build or check the file's permissions, then run this again.\n`,
       );
       expect(await readFile(cursor, "utf8")).toBe(original);
       expect(await readToml(codex)).toEqual({ mcp_servers: { opscrew: codexEntry(VERSION) } });
       expect(result.output).toContain("Restart Codex to load OpsCrew.\n");
-      expect(result.output).not.toContain("Restart Cursor");
+      expect(result.output).not.toContain("Restart Grok Build");
       expect(result.output).not.toContain("Restart Claude Desktop");
       expect(result.output.endsWith(`${TOKEN_NOTE}\n`)).toBe(true);
     } finally {
@@ -475,7 +475,7 @@ describe("opscrew mcp install's refusals", () => {
       const what =
         action === "install" ? "Add OpsCrew's entry to it" : "Remove OpsCrew's entry from it";
       expect(result.output).toContain(
-        `Cursor: ${cursor} isn't plain JSON (it has comments or a syntax error), so OpsCrew leaves it as it is. ${what} by hand:\n  {\n    "mcpServers": {\n      "opscrew": {`,
+        `Grok Build: ${cursor} isn't plain JSON (it has comments or a syntax error), so OpsCrew leaves it as it is. ${what} by hand:\n  {\n    "mcpServers": {\n      "opscrew": {`,
       );
       expect(result.output).toContain(
         `Claude Desktop: ${desktop} has a "mcpServers" that isn't an object, so OpsCrew leaves it as it is.`,

@@ -116,7 +116,7 @@ describe("opscrew mcp install and uninstall", () => {
       mcpServers: { opscrew: { command: "npx", args: ["-y", "opscrew@9.9.9-test", "mcp"] } },
     });
     expect(await readFile(codex, "utf8")).toContain('args = ["-y", "opscrew@9.9.9-test", "mcp"]');
-    expect(ctx.output).toContain("Restart Cursor to load OpsCrew.\n");
+    expect(ctx.output).toContain("Restart Grok Build to load OpsCrew.\n");
     expect(ctx.output).toContain("https://docs.opscrew.dev/mcp-clients/");
     expect(ctx.errors).toBe("");
 
