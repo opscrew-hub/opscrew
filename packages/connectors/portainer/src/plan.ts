@@ -153,6 +153,8 @@ export const StackPlanSchema = z.strictObject({
   purpose: z.enum(["setup", "teardown", "drill"]),
   app: AppNameSchema,
   environmentId: z.int().positive(),
+  /** Present when the target environment is a Docker Swarm manager (bound by `stackPlanHash`). */
+  swarmId: z.string().min(1).max(128).optional(),
   changes: z.array(StackChangeSchema).max(8),
   findings: z.array(FindingSchema),
   /** What OpsCrew had created before this plan; apply returns the record after it. */
@@ -650,6 +652,7 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
     purpose: "setup",
     app: d.app,
     environmentId: d.environmentId,
+    ...(env.swarm !== undefined && { swarmId: env.swarm.id }),
     changes,
     findings: unique(found),
     record,

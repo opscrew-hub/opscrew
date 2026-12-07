@@ -25,6 +25,7 @@ export {
   type PortainerClientDeps,
   type PortainerEnvironment,
   portainerClient,
+  type SwarmServiceSummary,
 } from "./client";
 export { type ContainerFigures, type ContainerLogLine, sinceAfter } from "./docker";
 export {

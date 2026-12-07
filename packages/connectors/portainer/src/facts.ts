@@ -3,6 +3,7 @@ import type {
   RegistryEntry,
   RegistrySummary,
   StackDetails,
+  SwarmServiceSummary,
   VolumeSummary,
 } from "./client";
 
@@ -19,6 +20,7 @@ export type PortainerFindingCode =
   | "compose-version"
   | "environment-missing"
   | "environment-type"
+  | "swarm-worker-node"
   | "environment-down"
   | "architecture"
   | "stack-name-taken"
@@ -77,9 +79,17 @@ export interface PortainerFacts {
     name: string;
     arch?: "amd64" | "arm64";
     dockerVersion?: string;
+    /** Present when the environment is an active Docker Swarm manager inspected with `allowSwarm`. */
+    swarm?: {
+      id: string;
+      nodes?: number;
+      managers?: number;
+    };
   };
   /** Stacks with OpsCrew's names on the chosen environment. */
   stacks: PortainerStackFacts[];
+  /** Swarm services on the chosen Swarm environment, when readable. */
+  swarmServices?: SwarmServiceSummary[];
   /** Registry entries the token's user may use on the environment (absent when unreadable). */
   registries?: RegistrySummary[];
   /** Administrators only: every registry entry, with the environments it is granted on. */

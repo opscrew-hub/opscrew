@@ -42,6 +42,11 @@ export const findings = {
     message: `Environment "${name}" is ${kind}; OpsCrew deploys only to a single Docker host for now.`,
     hint: "Pick a single Docker host environment (Docker Standalone, directly or through the Portainer agent), then run `opscrew interview` again.",
   }),
+  swarmWorkerNode: (name: string): PortainerFinding => ({
+    code: "swarm-worker-node",
+    message: `Environment "${name}" points to a Docker Swarm worker node, which cannot deploy Swarm stacks.`,
+    hint: "Point Portainer at a Swarm manager node (or the Portainer agent running on a manager), then run the command again.",
+  }),
   environmentDown: (name: string): PortainerFinding => ({
     code: "environment-down",
     message: `Portainer reports environment "${name}" as down.`,

@@ -671,8 +671,9 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
     const authentication = bool(params, "repositoryAuthentication")
       ? { username: str(params, "repositoryUsername"), password: secrets.repositoryToken as string }
       : undefined;
+    const isSwarm = plan.swarmId !== undefined;
     if (action === "create") {
-      const created = await client.createGitStack(envId, {
+      const gitInput = {
         name,
         repositoryUrl: str(params, "repository"),
         referenceName: reference,
@@ -680,10 +681,14 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
         ...(authentication !== undefined && { authentication }),
         webhookId: secrets.webhookId as string,
         env,
-      });
+      };
+      const created =
+        plan.swarmId !== undefined
+          ? await client.createSwarmGitStack(envId, plan.swarmId, gitInput)
+          : await client.createGitStack(envId, gitInput);
       remember(record, created.id, name, role);
       recordVolumes(record, params);
-      ctx.done(`Created the stack ${name} (id ${created.id})`);
+      ctx.done(`Created the ${isSwarm ? "Swarm " : ""}stack ${name} (id ${created.id})`);
       await waitForDeploy(ctx, created, NEW_DEPLOY, name);
       return true;
     }
@@ -698,6 +703,7 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
         ...(authentication !== undefined && { authentication }),
         webhookId: secrets.webhookId as string,
         env,
+        ...(isSwarm && { prune: true }),
       });
       ctx.done(`Saved the Git settings and environment of the stack ${name}`);
     }
@@ -705,6 +711,7 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
       referenceName: reference,
       ...(authentication !== undefined && { authentication }),
       env,
+      ...(isSwarm && { prune: true }),
     });
     await waitForDeploy(ctx, started, before, name);
     ctx.done(`Redeployed the stack ${name}`);
@@ -719,17 +726,25 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
       ? (secrets.updaterEnv ?? {})
       : { TUNNEL_TOKEN: (next ? secrets.nextTunnelTokens?.[name] : secrets.tunnelToken) as string };
   const env = pairs(values, keys);
+  const isSwarm = plan.swarmId !== undefined;
   if (action === "create") {
-    const created = await client.createStringStack(envId, { name, compose, env });
+    const created =
+      plan.swarmId !== undefined
+        ? await client.createSwarmStringStack(envId, plan.swarmId, { name, compose, env })
+        : await client.createStringStack(envId, { name, compose, env });
     // The beside stacks are found by name, never recorded.
     if (role !== undefined) remember(record, created.id, name, role);
-    ctx.done(`Created the stack ${name} (id ${created.id})`);
+    ctx.done(`Created the ${isSwarm ? "Swarm " : ""}stack ${name} (id ${created.id})`);
     await waitForDeploy(ctx, created, NEW_DEPLOY, name);
     return true;
   }
   const stackId = num(params, "stackId");
   const before = await deployBaseline(client, stackId);
-  const started = await client.updateStringStack(stackId, envId, { compose, env });
+  const started = await client.updateStringStack(stackId, envId, {
+    compose,
+    env,
+    ...(isSwarm && { prune: true }),
+  });
   ctx.done(`${action === "redeploy" ? "Redeployed" : "Updated"} the stack ${name}`);
   await waitForDeploy(ctx, started, before, name);
   return true;

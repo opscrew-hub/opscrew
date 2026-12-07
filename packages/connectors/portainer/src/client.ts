@@ -76,10 +76,30 @@ export interface DockerInfo {
   architecture?: string;
   serverVersion?: string;
   swarmActive: boolean;
+  /** Swarm cluster ID (`Swarm.Cluster.ID`), present when the node is a Swarm manager. */
+  swarmId?: string;
+  /** True when the local node is a Swarm manager (`Swarm.ControlAvailable`). */
+  swarmControlAvailable?: boolean;
+  /** Total nodes in the Swarm (`Swarm.Nodes`), when reported by a manager. */
+  swarmNodes?: number;
+  /** Total managers in the Swarm (`Swarm.Managers`), when reported by a manager. */
+  swarmManagers?: number;
   /** The host's CPUs (`NCPU`). */
   cpus?: number;
   /** The host's memory (`MemTotal`). */
   memoryBytes?: number;
+}
+
+/** A Docker Swarm service, reduced to its id, name, stack namespace, replicas, and published ports. */
+export interface SwarmServiceSummary {
+  id: string;
+  name: string;
+  /** Value of the `com.docker.stack.namespace` label, when the service belongs to a stack. */
+  stack?: string;
+  replicas?: number;
+  publishedPorts: number[];
+  /** `UpdateStatus.State`, when a rolling update or rollback is recorded. */
+  updateState?: string;
 }
 
 /** A container, reduced to its id, Compose project and service and the host ports it publishes. */
@@ -218,6 +238,10 @@ export interface PortainerClient {
   dockerProxyTransport(environmentId: number): DockerTransport;
   /** `GET /api/endpoints/{id}/docker/info`. */
   dockerInfo(environmentId: number): Promise<DockerInfo>;
+  /** `GET /api/endpoints/{id}/docker/swarm` (manager node only; returns cluster ID). */
+  swarmInfo(environmentId: number): Promise<{ id: string }>;
+  /** `GET /api/endpoints/{id}/docker/services` (Swarm manager only). */
+  listSwarmServices(environmentId: number): Promise<SwarmServiceSummary[]>;
   /** `GET /api/endpoints/{id}/docker/containers/json?all=1` (an administrator sees all). */
   listContainers(environmentId: number): Promise<ContainerSummary[]>;
   /**
@@ -285,25 +309,37 @@ export interface PortainerClient {
   getStackFile(stackId: number): Promise<string>;
   /** `POST /api/stacks/create/standalone/repository?endpointId=N` (deploys asynchronously). */
   createGitStack(environmentId: number, input: GitStackInput): Promise<StackDetails>;
+  /** `POST /api/stacks/create/swarm/repository?endpointId=N` with `SwarmID` (deploys asynchronously). */
+  createSwarmGitStack(
+    environmentId: number,
+    swarmId: string,
+    input: GitStackInput,
+  ): Promise<StackDetails>;
   /** `POST /api/stacks/{id}/git?endpointId=N`: saves the Git settings (no redeploy). */
   updateGitStack(
     stackId: number,
     environmentId: number,
-    input: Omit<GitStackInput, "name">,
+    input: Omit<GitStackInput, "name"> & { prune?: boolean },
   ): Promise<StackDetails>;
   /** `PUT /api/stacks/{id}/git/redeploy?endpointId=N` (asynchronous). */
   redeployGitStack(
     stackId: number,
     environmentId: number,
-    input: Pick<GitStackInput, "referenceName" | "authentication" | "env">,
+    input: Pick<GitStackInput, "referenceName" | "authentication" | "env"> & { prune?: boolean },
   ): Promise<StackDetails>;
   /** `POST /api/stacks/create/standalone/string?endpointId=N` (deploys asynchronously). */
   createStringStack(environmentId: number, input: StringStackInput): Promise<StackDetails>;
+  /** `POST /api/stacks/create/swarm/string?endpointId=N` with `SwarmID` (deploys asynchronously). */
+  createSwarmStringStack(
+    environmentId: number,
+    swarmId: string,
+    input: StringStackInput,
+  ): Promise<StackDetails>;
   /** `PUT /api/stacks/{id}?endpointId=N` with the full `Env` (asynchronous). */
   updateStringStack(
     stackId: number,
     environmentId: number,
-    input: Omit<StringStackInput, "name">,
+    input: Omit<StringStackInput, "name"> & { prune?: boolean },
   ): Promise<StackDetails>;
   /** `POST /api/stacks/{id}/start?endpointId=N`: starts a stopped stack again. */
   startStack(stackId: number, environmentId: number): Promise<StackDetails>;
@@ -476,10 +512,18 @@ export function portainerClient(
       "read the environment's Docker information",
       "use the environment",
     );
+    const swarm = info.Swarm;
+    const swarmId = swarm?.Cluster?.ID?.trim();
     return {
       ...(info.Architecture && { architecture: info.Architecture }),
       ...(info.ServerVersion && { serverVersion: info.ServerVersion }),
-      swarmActive: info.Swarm?.LocalNodeState === "active",
+      swarmActive: swarm?.LocalNodeState === "active",
+      ...(swarmId !== undefined && swarmId !== "" && { swarmId }),
+      ...(swarm?.ControlAvailable !== undefined && {
+        swarmControlAvailable: swarm.ControlAvailable,
+      }),
+      ...(swarm?.Nodes !== undefined && { swarmNodes: swarm.Nodes }),
+      ...(swarm?.Managers !== undefined && { swarmManagers: swarm.Managers }),
       ...(info.NCPU !== undefined && { cpus: info.NCPU }),
       ...(info.MemTotal !== undefined && { memoryBytes: info.MemTotal }),
     };
@@ -558,6 +602,42 @@ export function portainerClient(
       };
     },
     dockerInfo,
+    async swarmInfo(environmentId) {
+      const swarm = await get(
+        `/api/endpoints/${id(environmentId)}/docker/swarm`,
+        swarmSchema,
+        "read the environment's Docker Swarm cluster information",
+        "use the environment",
+      );
+      return { id: swarm.ID };
+    },
+    async listSwarmServices(environmentId) {
+      const list = await get(
+        `/api/endpoints/${id(environmentId)}/docker/services`,
+        z.array(swarmServiceSchema),
+        "list the environment's Swarm services",
+        "list the environment's containers",
+      );
+      return list.map((svc) => {
+        const stack = svc.Spec?.Labels?.["com.docker.stack.namespace"];
+        const replicas = svc.Spec?.Mode?.Replicated?.Replicas;
+        const ports = new Set<number>();
+        for (const port of svc.Endpoint?.Ports ?? []) {
+          if (port.PublishedPort !== undefined && port.PublishedPort > 0) {
+            ports.add(port.PublishedPort);
+          }
+        }
+        const updateState = svc.UpdateStatus?.State;
+        return {
+          id: svc.ID,
+          name: svc.Spec?.Name ?? svc.ID,
+          ...(stack !== undefined && stack !== "" && { stack }),
+          ...(replicas !== undefined && { replicas }),
+          publishedPorts: [...ports].sort((a, b) => a - b),
+          ...(updateState !== undefined && updateState !== "" && { updateState }),
+        };
+      });
+    },
     async listContainers(environmentId) {
       const list = await get(
         `/api/endpoints/${id(environmentId)}/docker/containers/json?all=1`,
@@ -875,6 +955,30 @@ export function portainerClient(
         `create the stack ${input.name}`,
       );
     },
+    async createSwarmGitStack(environmentId, swarmId, input) {
+      const trimmedSwarm = swarmId.trim();
+      if (trimmedSwarm === "") {
+        throw new OpsCrewError("INVALID_INPUT", "A Swarm stack requires a non-empty Swarm ID.");
+      }
+      return stackBody(
+        "POST",
+        `/api/stacks/create/swarm/repository?endpointId=${id(environmentId)}`,
+        {
+          Name: input.name,
+          SwarmID: trimmedSwarm,
+          RepositoryURL: input.repositoryUrl,
+          RepositoryReferenceName: input.referenceName,
+          ComposeFile: input.composeFile,
+          AdditionalFiles: [],
+          ...gitAuthentication(input.authentication),
+          AutoUpdate: { Webhook: input.webhookId, ForcePullImage: false },
+          Env: input.env.map(pair),
+          TLSSkipVerify: false,
+          FromAppTemplate: false,
+        },
+        `create the Swarm stack ${input.name}`,
+      );
+    },
     updateGitStack(stackId, environmentId, input) {
       return stackBody(
         "POST",
@@ -882,7 +986,7 @@ export function portainerClient(
         {
           AutoUpdate: { Webhook: input.webhookId, ForcePullImage: false },
           Env: input.env.map(pair),
-          Prune: false,
+          Prune: input.prune === true,
           ConfigFilePath: input.composeFile,
           AdditionalFiles: [],
           RepositoryURL: input.repositoryUrl,
@@ -901,7 +1005,7 @@ export function portainerClient(
           RepositoryReferenceName: input.referenceName,
           ...gitAuthentication(input.authentication),
           Env: input.env.map(pair),
-          Prune: false,
+          Prune: input.prune === true,
           PullImage: false,
         },
         "redeploy the stack from its branch",
@@ -920,6 +1024,24 @@ export function portainerClient(
         `create the stack ${input.name}`,
       );
     },
+    async createSwarmStringStack(environmentId, swarmId, input) {
+      const trimmedSwarm = swarmId.trim();
+      if (trimmedSwarm === "") {
+        throw new OpsCrewError("INVALID_INPUT", "A Swarm stack requires a non-empty Swarm ID.");
+      }
+      return stackBody(
+        "POST",
+        `/api/stacks/create/swarm/string?endpointId=${id(environmentId)}`,
+        {
+          Name: input.name,
+          SwarmID: trimmedSwarm,
+          StackFileContent: input.compose,
+          Env: input.env.map(pair),
+          FromAppTemplate: false,
+        },
+        `create the Swarm stack ${input.name}`,
+      );
+    },
     updateStringStack(stackId, environmentId, input) {
       return stackBody(
         "PUT",
@@ -927,7 +1049,7 @@ export function portainerClient(
         {
           StackFileContent: input.compose,
           Env: input.env.map(pair),
-          Prune: false,
+          Prune: input.prune === true,
           PullImage: false,
         },
         "update the stack",
@@ -1135,11 +1257,50 @@ const endpointSchema = z.object({
 const dockerInfoSchema = z.object({
   Architecture: z.string().optional(),
   ServerVersion: z.string().optional(),
-  Swarm: z.object({ LocalNodeState: z.string().optional() }).nullable().optional(),
+  Swarm: z
+    .object({
+      LocalNodeState: z.string().optional(),
+      ControlAvailable: z.boolean().optional(),
+      Nodes: z.int().nonnegative().optional(),
+      Managers: z.int().nonnegative().optional(),
+      Cluster: z.object({ ID: z.string().optional() }).nullable().optional(),
+    })
+    .nullable()
+    .optional(),
   NCPU: z.int().positive().optional(),
   MemTotal: z.int().positive().optional(),
 });
+const swarmSchema = z.object({ ID: z.string().min(1) });
 const labelsSchema = z.record(z.string(), z.string()).nullable().optional();
+const swarmServiceSchema = z.object({
+  ID: z.string().min(1),
+  Spec: z
+    .object({
+      Name: z.string().optional(),
+      Labels: labelsSchema,
+      Mode: z
+        .object({
+          Replicated: z
+            .object({ Replicas: z.int().nonnegative().optional() })
+            .nullable()
+            .optional(),
+        })
+        .nullable()
+        .optional(),
+    })
+    .nullable()
+    .optional(),
+  Endpoint: z
+    .object({
+      Ports: z
+        .array(z.object({ PublishedPort: z.int().optional() }))
+        .nullable()
+        .optional(),
+    })
+    .nullable()
+    .optional(),
+  UpdateStatus: z.object({ State: z.string().optional() }).nullable().optional(),
+});
 const containerSchema = z.object({
   Id: z.string().min(1),
   Labels: labelsSchema,
