@@ -143,7 +143,7 @@ your-app/
     └── RUNBOOK.md                      # How to reach, back up & remove the deployment
 ```
 
-## OpsCrew in Claude Code, OpenAI Codex, Google Antigravity, Cursor and VS Code
+## OpsCrew in Claude Code, OpenAI Codex, Google Antigravity, Grok Build (formerly Cursor) and VS Code
 
 The same workflow, with the same approvals, runs inside your AI coding assistant.
 
@@ -167,7 +167,7 @@ Google Antigravity plugin, for the Antigravity App, CLI, IDE and VS Code extensi
 agy plugin install ./opscrew/plugin
 ```
 
-The MCP server, for Claude Code, Claude Desktop, Codex, Cursor, VS Code and Google Antigravity in one step ([OpsCrew in other AI apps](https://docs.opscrew.dev/mcp-clients/)):
+The MCP server, for Claude Code, Claude Desktop, Codex, Grok Build, VS Code and Google Antigravity in one step ([OpsCrew in other AI apps](https://docs.opscrew.dev/mcp-clients/)):
 
 ```bash
 npx opscrew mcp install
@@ -208,7 +208,7 @@ The Wiki has the full comparison: [OpsCrew vs Coolify, Dokploy, Kamal, Vercel an
 - [Git platforms, CI/CD and edge proxies](https://github.com/opscrew-hub/opscrew/wiki/Git-Platforms-CI-CD-and-Edge-Proxies): the Git platforms, runners, and Cloudflare, Bunny, Gcore and Fastly.
 - [Deploys with zero downtime and rollbacks](https://github.com/opscrew-hub/opscrew/wiki/Zero-Downtime-Deployments-and-Rollbacks): the `kamal-proxy` switch behind Caddy or nginx, migrations and rollbacks by digest.
 - [Security hardening and private networking](https://github.com/opscrew-hub/opscrew/wiki/Security-Hardening-and-Private-Networking): `opscrew scan`, SSH and `fail2ban`, WireGuard, SOPS and credential rotation.
-- [AI assistants: Claude Code, Codex and MCP](https://github.com/opscrew-hub/opscrew/wiki/AI-Assistants-Claude-Code-Codex-and-MCP): the plugins, and `npx opscrew mcp install` for Claude, Codex, Cursor and VS Code.
+- [AI assistants: Claude Code, Codex and MCP](https://github.com/opscrew-hub/opscrew/wiki/AI-Assistants-Claude-Code-Codex-and-MCP): the plugins, and `npx opscrew mcp install` for Claude, Codex, Grok Build and VS Code.
 - [Scaling, databases and monitoring](https://github.com/opscrew-hub/opscrew/wiki/Scaling-Databases-and-Self-Hosted-Monitoring): scaling across servers, split placement, Prometheus, Loki and Grafana, and snapshots.
 - [OpsCrew vs Coolify, Dokploy, Kamal and Vercel](https://github.com/opscrew-hub/opscrew/wiki/OpsCrew-vs-Coolify-Dokploy-Kamal-and-Vercel): how they differ and how to move.
 - [FAQ and troubleshooting](https://github.com/opscrew-hub/opscrew/wiki/FAQ-and-Troubleshooting): `--no-ai`, lock-in, drift checks and failed deploys.
