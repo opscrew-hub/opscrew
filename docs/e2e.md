@@ -3726,7 +3726,10 @@ Each step below is one numbered test, so a run reads as "N of 11 steps":
 3. **Provision.** `adapt`'s pull request is merged. The account must have no server of the app
    yet. Then provision, each plan approved by its hash. Its output must hold no takeover note, and
    the account must then have exactly one server, named after the app, with no `<app>(n)`
-   duplicate, and its address recorded by OpsCrew.
+   duplicate, and its address recorded by OpsCrew. On the server, cloud-init's config stage must
+   have run (`/var/lib/cloud/instance/scripts/runcmd` exists, and `/var/lib/opscrew-ready` is
+   there), and the first boot's one restart for its updates must have happened under Kamatera's
+   startup script (`last reboot` shows it, and `/run/opscrew-reboot-pending` is gone).
 4. **Deploy, verify and status.** The deploy-setup pull request is merged and its deploy run must
    succeed. The app must answer on its hostname through Cloudflare; `verify` and `status` must
    pass. A value is written through the app into its SQLite file.
