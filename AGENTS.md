@@ -179,6 +179,8 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
     re-review; don't post a summary PR comment unless you need to consult the lead, push back on a
     point, or leave an open question. The lead merges once nothing is open, so don't merge it
     yourself.
+  - **Other people's pull requests:** don't review or approve them unless the lead asks you to.
+    The lead is the reviewer of record, and only its approval counts toward a merge.
   - **After a merge:** rebase your next branch onto `main`.
 - **Report honestly:** never mark something done that you didn't verify. A failing test or a
   skipped step is said plainly in the pull request.
