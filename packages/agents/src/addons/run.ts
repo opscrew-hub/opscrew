@@ -877,16 +877,8 @@ function grafanaCheck(plan: DeployPlan, reading: ServerReading): string[] {
 }
 
 /**
- * `opscrew addon enable <beszel|grafana-cloud>`: turns the add-on on for the app's server (a cloud
- * server or the user's own), pinned, under the server's hardening, reading Docker only through
- * OpsCrew's read-only proxy. The plan's block (`plan.observability`) is written once the host
- * plan, shown with each container's memory limit and its share of the monthly price and approved
- * by its hash (`host-apply`), is applied; the secrets go to the server on stdin only and are kept
- * in the project's private files (in the recovery copy). Beszel's hub mode generates its password,
- * token and key; its agent mode takes the hub's address and key, and the token from
- * `OPSCREW_BESZEL_TOKEN` (or asked). Grafana Cloud takes the stack's addresses and the token from
- * `OPSCREW_GRAFANA_CLOUD_TOKEN` (or asked), and shows OpsCrew's estimate against the free tier
- * with the host plan, and past it the `--log-sampling` that would fit (never a refusal). A subdomain for Beszel's dashboard goes through Portainer's tunnel and Access path.
+ * An add-on's own services block merged with the other apps on its server, or nothing when there
+ * is neither.
  */
 function serverAddonServices<T extends { otherApps?: AddonServices["otherApps"] }>(
   own: T | undefined,
@@ -901,6 +893,18 @@ function serverAddonServices<T extends { otherApps?: AddonServices["otherApps"] 
   };
 }
 
+/**
+ * `opscrew addon enable <beszel|grafana-cloud>`: turns the add-on on for the app's server (a cloud
+ * server or the user's own), pinned, under the server's hardening, reading Docker only through
+ * OpsCrew's read-only proxy. The plan's block (`plan.observability`) is written once the host
+ * plan, shown with each container's memory limit and its share of the monthly price and approved
+ * by its hash (`host-apply`), is applied; the secrets go to the server on stdin only and are kept
+ * in the project's private files (in the recovery copy). Beszel's hub mode generates its password,
+ * token and key; its agent mode takes the hub's address and key, and the token from
+ * `OPSCREW_BESZEL_TOKEN` (or asked). Grafana Cloud takes the stack's addresses and the token from
+ * `OPSCREW_GRAFANA_CLOUD_TOKEN` (or asked), and shows OpsCrew's estimate against the free tier
+ * with the host plan, and past it the `--log-sampling` that would fit (never a refusal). A subdomain for Beszel's dashboard goes through Portainer's tunnel and Access path.
+ */
 export async function addonEnable(
   deps: PhaseDeps,
   plan: DeployPlan,
