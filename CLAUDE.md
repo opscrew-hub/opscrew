@@ -36,6 +36,21 @@ or a stand-in lead).
     to you.
   - **Approved:** merge it after checks on the current `main`.
   - **Stale:** nudge the author once.
+- **The review cycle:** build, review, fix the findings, re-review (when the fixes aren't
+  trivial), then merge.
+  - **Findings:** rated blocking, low or nit. Every one gets fixed before the merge, cheap nits
+    included; never merge and park findings in a follow-up.
+  - **The one exception:** a finding the review marks as belonging to a later task. Write it into
+    that task's Accept in `tasks.md` at once.
+  - **Who fixes:** the lead orchestrates and never implements itself. Fixes, small ones included,
+    go to an agent with its effort set.
+- **When the founder pauses implementation** (e.g. near the usage limit):
+  - Only new task work stops. Reviews, re-reviews, test runs, merges and small review fixes go on.
+  - A task being built finishes its current edit, commits `wip(<id>): …, paused`, pushes its
+    branch and stops.
+  - After the reset: every open pull request first, then the paused work, then new tasks.
+- **Report features exactly as built:** say which case does what and what is still unbuilt, in
+  which task. Overstating counts as a cut corner. Any follow-up gets a stated time and is done next.
 - Releases: follow `docs/releasing.md` every time; each release adds its section to `CHANGELOG.md`.
 - Spec Kit v1.1.3 is pinned. Never re-run `specify init --here --force` (it can overwrite the
   constitution and templates). Spec Kit skills live in `.claude/skills/speckit-*`.
