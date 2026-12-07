@@ -62,6 +62,19 @@ describe("a provider that takes the first boot as a startup script", () => {
     expect(script.indexOf("date -Is >/var/lib/opscrew/first-boot.done")).toBeLessThan(final);
   });
 
+  it("runs every cloud-init stage in order, the config stage (runcmd) included", () => {
+    const script = renderFirstBootScript(renderCloudInit({ sshPublicKey: PUBLIC_KEY, web: false }));
+    const order = [
+      "cloud-init init --local\n",
+      "cloud-init init\n",
+      "cloud-init modules --mode=config\n",
+      "date -Is >/var/lib/opscrew/first-boot.done\n",
+      "cloud-init modules --mode=final\n",
+    ].map((line) => script.indexOf(line));
+    expect(order.every((at) => at > -1)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
   it.skipIf(shellSkip !== undefined)("is a script the shell accepts", () => {
     const script = renderFirstBootScript(
       renderCloudInit({
