@@ -132,13 +132,14 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
 
 1. **Read the guides:** the constitution, this file, and `specs/roadmap.md`.
 2. **Pick something to build:** a feature the roadmap lists, or an open issue.
-3. **Say what you're taking:** open an issue titled `[NNN] <feature>`, so two people
-   never build the same thing. `NNN` is the roadmap's feature number. If the core's lead already
-   opened an issue for that work, take that one instead of opening another.
+3. **Say what you're taking:** comment on the work's issue right away that you're taking it, so
+   two people never build the same thing. If there's no issue yet, open one titled
+   `[NNN] <feature>` (`NNN` is the roadmap's feature number) and comment on it. If the core's lead
+   already opened an issue for that work, take that one instead of opening another.
    - **Assign yourself** to the issue the moment you take it (`gh issue edit <n> --add-assignee
      @me`), and to each issue you take later, so the lead sees who works on what without guessing.
-   - **If GitHub refuses** (your access may not allow assigning), say so in the issue's first
-     comment ("taking this"); the lead assigns you.
+   - **If GitHub refuses** (your access may not allow assigning), say so in your comment; the lead
+     assigns you.
    - **Name yourself in every claim**, because several agents may post from one GitHub account:
      end the claim with your agent's name and model (for example "— Claude Code (Opus)" or
      "— Antigravity (Gemini)"), name your branch, and give your branches your own prefix
