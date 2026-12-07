@@ -145,7 +145,7 @@ describe("upkeepRules: the servers' updates and host checks", () => {
         ],
         apply: {
           kind: "manual",
-          text: "Reboot server app during a quiet moment: from the provider's console, or `sudo reboot` from your own login on it",
+          text: "Reboot server app during a quiet moment: run `opscrew reboot` (or use the provider's console) for a server OpsCrew created, or `sudo reboot` from your own login on a server you already had",
         },
       },
       {

@@ -121,6 +121,29 @@ and counted.
 
 `secure`, the MCP server and the plugin run the same scan, so the same file applies there.
 
+## Rebooting a server after security updates
+
+Automatic security updates (`unattended-upgrades`) sometimes leave `/var/run/reboot-required` on a
+server, which `opscrew secure` reports as a low-severity warning. Because the unprivileged `deploy`
+SSH user intentionally has no `sudo`, you can reboot a cloud server OpsCrew created directly from
+the CLI through its cloud provider's API:
+
+```bash
+npx opscrew reboot
+```
+
+OpsCrew checks that no deploy or move is running, inspects `/var/run/reboot-required` and any other
+apps sharing the server (read-only over SSH when reachable), shows a SHA-256 hash-bound reboot plan
+for your approval, triggers a clean provider-side restart, and polls the app's health endpoint
+until it answers 200 again.
+
+- Pass `--server-name <name>` to reboot one of the app's extra servers instead of the app's server.
+- Pass `--plan-only` to inspect the reboot plan and its SHA-256 hash without restarting, and
+  `--approve <hash>` in scripts or CI.
+- Pass `--no-wait` to return once the cloud provider accepts the restart.
+- On a server you already own, reboot with `sudo reboot` from your own login (containers start
+  again on their own).
+
 ## The Cloudflare token
 
 Give `CLOUDFLARE_API_TOKEN` these zone permissions (`npx opscrew init` lists them):

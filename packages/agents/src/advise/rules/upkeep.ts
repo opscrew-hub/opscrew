@@ -114,7 +114,7 @@ function hostProposals(readings: Readings, server: string, results: CheckResult[
       ],
       apply: {
         kind: "manual",
-        text: `Reboot server ${server} during a quiet moment: from the provider's console, or \`sudo reboot\` from your own login on it`,
+        text: `Reboot server ${server} during a quiet moment: run \`opscrew reboot${server === "app" ? "" : ` --server-name ${server}`}\` (or use the provider's console) for a server OpsCrew created, or \`sudo reboot\` from your own login on a server you already had`,
       },
     });
   }
