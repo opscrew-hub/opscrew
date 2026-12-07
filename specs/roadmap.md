@@ -1319,8 +1319,9 @@ for a model too weak for the Code-change agent.
   [plan](073-alembic-multi-head/plan.md), [tasks](073-alembic-multi-head/tasks.md). Extends
   Alembic and Flask-Migrate migration recording and rollback to multi-head projects (multiple bases
   or `branch_labels`): records one sorted `version=<rev>` line per head, downgrades changed target
-  revisions and newly added branches (`<head>@base`), verifies exact state match fail-closed, and
-  emits `app.migrations` during detection alongside `upgrade heads`.
+  revisions and steps newly added branches down one revision at a time (`<head>@-1`), verifies
+  exact state match fail-closed, and emits `app.migrations` during detection alongside
+  `upgrade heads`.
 - **A password in front of an environment, as a follow-up to 022** (founder, 2026-11-05, from
   022; kept for later as 022's follow-up, founder, 2026-11-06): HTTP basic authentication in the
   Caddy site (a bcrypt hash made on the user's computer; the health route left open), opt-in per

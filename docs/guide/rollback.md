@@ -278,13 +278,12 @@ Other tools, such as [Prisma](https://www.prisma.io/) and [Drizzle](https://orm.
 A Rails app with several databases (Solid Cache, Queue or Cable in their own, say) migrates each
 one down in turn. Alembic and Flask-Migrate with several heads (branches of migrations, such as
 several bases or `branch_labels`) record each head. Their down migrations take each branch the
-newer version changed back to the earlier version's head, then each branch the newer version added
-down to its base (`<head>@base`); the heads must then be the earlier version's exactly.
-A branch the newer version adds from a migration that already has a later one in the earlier
-version (two developers' migrations made from the same one, say) can't be migrated down: Alembic's
-`<head>@base` also undoes the migrations it shares with the earlier version, so the down migrations
-fail (see [When a database step fails](#when-a-database-step-fails)). Roll such a version back with
-the snapshot.
+newer version changed back to the earlier version's head, then undo each branch the newer version
+added one migration at a time (`<head>@-1`), down to its base or to the migration it starts from,
+so a branch made from a migration the earlier version has (two developers' migrations made from the
+same one, say) leaves that migration in place. The heads must then be the earlier version's
+exactly. A step that changes nothing, or more than 200 steps, stops the down migrations (see
+[When a database step fails](#when-a-database-step-fails)).
 
 ### Keep it as it is
 

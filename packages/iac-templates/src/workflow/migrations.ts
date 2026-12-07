@@ -87,6 +87,13 @@ function alembicCurrent(): string {
 const ALEMBIC: ReadonlySet<MigrationTool> = new Set(["alembic", "flask-migrate"]);
 
 /**
+ * At most how many times the down step takes one revision off the branches a newer version added
+ * (feature 073): the records name heads only, so how many revisions those branches hold isn't
+ * known.
+ */
+export const ALEMBIC_STEPS = 200;
+
+/**
  * `count=<rows matching applied>` from the tool's list of migrations, each a `row`, applied or
  * not; an output without a row is unknown.
  */
@@ -228,9 +235,9 @@ function perItem(item: string, value: string, none: string, command: string): st
  *   head's branch only, every revision after it;
  * - else with `base`, when the earlier record is `version=base` and the running one isn't;
  * - else, when the running version only added branches, with each head the earlier record lacks
- *   and `@base`, which undoes that head's branch down to its base.
+ *   and `@-1`, which undoes that head alone (research D4).
  *
- * It is empty when the records match. {@link migrationDown} takes down the branches the first down
+ * It is empty when the records match. {@link migrationDown} steps down the branches the first down
  * leaves with `lacking` and `downs` too.
  */
 function alembicDown(down: string): string[] {
@@ -247,7 +254,7 @@ function alembicDown(down: string): string[] {
     'elif [ "$(cat "$was_record")" = version=base ]; then',
     '  [ "$(cat "$now_record")" = version=base ] || downs base ""',
     "else",
-    '  downs "$(lacking "$was_record" "$now_record")" @base',
+    '  downs "$(lacking "$was_record" "$now_record")" @-1',
     "fi",
   ];
 }
@@ -321,13 +328,12 @@ function railsDown(
  *
  * Alembic and Flask-Migrate (feature 073) go down in two phases. The first is `down` with each head
  * of the earlier record that the running one lacks, or with `base`, or, when the running version
- * only added branches, with each new head and `@base` ({@link alembicDown}). When the status then
- * still shows heads the earlier record lacks (branches the running version added beside the ones
- * the first phase took back), the second runs `down` with each of them and `@base`, which undoes
- * that head's branch down to its base, and reads the status again. A branch that starts from a
- * revision the earlier version has, not from a base of its own, can't go down this way: Alembic's
- * `@base` undoes the revisions it shares with the earlier version too, so the status isn't the
- * earlier record and the step fails.
+ * only added branches, with each new head and `@-1` ({@link alembicDown}). While the status then
+ * shows heads the earlier record lacks (branches the running version added), the second phase runs
+ * `down` with each of them and `@-1`, which undoes that head alone, and reads the status again, so
+ * a new branch goes down one revision at a time to its base or to the revision it starts from
+ * (Alembic's `<head>@base` would also undo a starting revision the earlier version has, research
+ * D4). A step that changes nothing, or more than {@link ALEMBIC_STEPS} steps, exits non-zero.
  */
 export function migrationDown(plan: DeployPlan, migrations: Migrations): string[] {
   const { tool } = migrations;
@@ -371,9 +377,20 @@ export function migrationDown(plan: DeployPlan, migrations: Migrations): string[
     "down_then_status",
     ...(ALEMBIC.has(tool)
       ? [
-          // The second phase: the branches the running version added beside those the first took back.
-          `heads="$(printf '%s\\n' "$after" | lacking "$was_record" -)"`,
-          'if [ -n "$heads" ]; then downs "$heads" @base; down_then_status; fi',
+          // The second phase: the branches the running version added, one revision at a time.
+          "steps=0",
+          `while heads="$(printf '%s\\n' "$after" | lacking "$was_record" -)" && [ -n "$heads" ]; do`,
+          `  if [ "$steps" -ge ${ALEMBIC_STEPS} ]; then`,
+          `    printf ${printfFormat(`::error::The down migrations with ${tool} took ${ALEMBIC_STEPS} steps down the branches the version running now added and still didn't reach the migrations of the version rolled back to, so OpsCrew stopped. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+          "    exit 1",
+          "  fi",
+          '  steps=$((steps + 1)); before="$after"',
+          '  downs "$heads" @-1; down_then_status',
+          '  if [ "$after" = "$before" ]; then',
+          `    printf ${printfFormat(`::error::The down migrations with ${tool} took a migration off a branch the version running now added, but the status didn't change, so OpsCrew stopped. Check app.migrations.down in ${planFilePath(plan)}; its output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+          "    exit 1",
+          "  fi",
+          "done",
         ]
       : []),
     'if [ "$after" = "$(cat "$now_record")" ]; then',

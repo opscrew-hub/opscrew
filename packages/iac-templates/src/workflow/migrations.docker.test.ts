@@ -8,16 +8,15 @@
  * database with `db:migrate:<name>`. Alembic also runs with several heads (feature 073): version 1
  * of the `alembic-heads` fixture has two independent bases, and version 2 upgrades one of them
  * (`alembic-bases`), upgrades one and adds a new base (`alembic-new-base`, whose new branch the
- * second phase takes down), or adds a branch from a revision version 1 has (`alembic-fork`).
+ * second phase takes down), or adds two revisions from a revision version 1 has (`alembic-fork`,
+ * which `<head>@base` would take below version 1; the down step takes them off one at a time).
  * Version 1's image is a small one built for the test, version 2's adds the second migration. As
  * OpsCrew's Compose project renders them (PostgreSQL `db`, or SQLite in a volume for Laravel, as
  * its example has it; the one-off `release`), with the start script's lines:
  * 1. each version's deploy runs its release command, then `migrationRecord`, which records the
  *    tool's real status output under the version's digest;
  * 2. `migrationDown`, as the rollback from version 2 to 1 runs it, brings the database back to
- *    version 1's schema exactly, and the tool's status, recorded again, is version 1's. For
- *    `alembic-fork`, Alembic's `<head>@base` also undoes the revisions the new branch shares with
- *    version 1, so the step fails, as the start script then puts the database back.
+ *    version 1's schema exactly, and the tool's status, recorded again, is version 1's.
  * No script prints the database's password or the app's secrets.
  *
  * It builds images and pulls base images, so it runs only with OPSCREW_DOCKER_TESTS=1. The tools
@@ -136,11 +135,6 @@ interface Case {
    * {@link Case.databases}).
    */
   added: string[];
-  /**
-   * Version 1's `<table>.<column>` that the down migrations drop too, so the step fails: a branch
-   * that starts from a revision version 1 has.
-   */
-  overshoots?: string[];
 }
 
 /** An example's `migrations`, as detection finds them (its `expected.json`). */
@@ -229,10 +223,9 @@ const CASES: Case[] = [
     name: "alembic-fork",
     records: [
       "version=audit1\nversion=visits2\n",
-      "version=audit1\nversion=notes1\nversion=visits2\n",
+      "version=audit1\nversion=notes2\nversion=visits2\n",
     ],
-    added: ["notes.id"],
-    overshoots: ["visits.id", "visits.note"],
+    added: ["notes.body", "notes.id"],
   },
   {
     tool: "typeorm",
@@ -615,36 +608,26 @@ describe.skipIf(reason !== undefined)(
             HEX.v1,
             v1,
           );
-          const outputs = [first.output, next.output, down.output];
-          const log = () => readFileSync(join(project.dir, "release.log"), "utf8");
-          if (c.overshoots === undefined) {
-            expect(down.status, `${down.output}\n${log()}`).toBe(0);
-            expect(down.output).toBe(
-              `OpsCrew migrated the database down with ${c.tool} to the migrations of the version rolled back to.\n`,
-            );
-            expect(columns(project, c)).toEqual(before);
+          expect(
+            down.status,
+            `${down.output}\n${readFileSync(join(project.dir, "release.log"), "utf8")}`,
+          ).toBe(0);
+          expect(down.output).toBe(
+            `OpsCrew migrated the database down with ${c.tool} to the migrations of the version rolled back to.\n`,
+          );
+          expect(columns(project, c)).toEqual(before);
 
-            // The tool's own state went back too: version 1's status records as it did.
-            const again = project.script(
-              ['export APP_IMAGE="$IMAGE"', ...migrationRecord(plan), "echo recorded"],
-              HEX.again,
-              v1,
-            );
-            expect(again.output).toBe("recorded\n");
-            expect(record(HEX.again)).toBe(record(HEX.v1));
-            outputs.push(again.output);
-          } else {
-            expect(down.status, `${down.output}\n${log()}`).toBe(1);
-            expect(down.output).toContain(
-              `::error::The down migrations with ${c.tool} finished, but the database isn't at the migrations of the version rolled back to`,
-            );
-            expect(down.output).toMatch(/the step failed\n$/);
-            const left = columns(project, c);
-            for (const column of [...c.added, ...c.overshoots]) expect(left).not.toContain(column);
-          }
+          // The tool's own state went back too: version 1's status records as it did.
+          const again = project.script(
+            ['export APP_IMAGE="$IMAGE"', ...migrationRecord(plan), "echo recorded"],
+            HEX.again,
+            v1,
+          );
+          expect(again.output).toBe("recorded\n");
+          expect(record(HEX.again)).toBe(record(HEX.v1));
 
           const secrets = [project.password, ...Object.values(c.env)].filter((v) => v.length >= 32);
-          for (const text of outputs) {
+          for (const text of [first.output, next.output, down.output, again.output]) {
             for (const value of secrets) expect(text).not.toContain(value);
           }
         } finally {
