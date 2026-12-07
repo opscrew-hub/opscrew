@@ -75,11 +75,12 @@ const NORMALIZE: Record<MigrationTool, string> = {
 };
 
 /**
- * Alembic's `current`: the one revision it prints (letters, digits and `_.:-`), `base` when it
- * prints none; any other line makes the output unknown.
+ * Alembic's `current`: every applied head revision it prints (letters, digits and `_.:-`), sorted
+ * and deduplicated as `version=<rev>` lines, or `version=base` when it prints none; any other line
+ * makes the output unknown (feature 073).
  */
 function alembicCurrent(): string {
-  return 'NF == 0 { next } /^[A-Za-z0-9_.:-]+( \\(.*\\))?$/ { print "version=" $1; n++; next } { bad = 1 } END { if (bad) exit 1; if (n > 1) exit 2; if (n == 0) print "version=base" }';
+  return 'NF == 0 { next } /^[A-Za-z0-9_.:-]+( \\(.*\\))?$/ { if (!($1 in seen)) { seen[$1] = 1; rev[++n] = $1 } next } { bad = 1 } END { if (bad) exit 1; if (n == 0) { print "version=base"; exit 0 } for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (rev[i] > rev[j]) { t = rev[i]; rev[i] = rev[j]; rev[j] = t } for (i = 1; i <= n; i++) print "version=" rev[i] }';
 }
 
 /**
@@ -91,15 +92,10 @@ function countOf(row: string, applied: string): string {
 }
 
 /**
- * Why a tool's status shows more than one version: a version tool's down migrations go back to
- * one version, so these get no record.
+ * Why a tool's status shows more than one version when unsupported (currently none; Alembic and
+ * Flask-Migrate record all heads since feature 073).
  */
-const SEVERAL: Partial<Record<MigrationTool, string>> = {
-  alembic:
-    "Alembic shows several heads (branches of migrations), and OpsCrew's down migrations handle a single head only for now",
-  "flask-migrate":
-    "Alembic shows several heads (branches of migrations), and OpsCrew's down migrations handle a single head only for now",
-};
+const SEVERAL: Partial<Record<MigrationTool, string>> = {};
 
 /** Shown when the record fails; `%s` is the app's folder. */
 function recordFailed(plan: DeployPlan): string {
@@ -176,6 +172,9 @@ function downScript(
   const unit = MIGRATION_TOOLS[tool].unit;
   switch (unit) {
     case "version": {
+      if (tool === "alembic" || tool === "flask-migrate") {
+        return alembicDown(down);
+      }
       const one = [
         'version="$(sed -n \'s/^version=//p\' "$was_record")"',
         `case "$version" in ${NOT_A_VALUE}) invalid ;; esac`,
@@ -229,6 +228,49 @@ function perItem(item: string, value: string, none: string, command: string): st
     `  ${item}="$1"; ${value}="$2"; shift 2`,
     `  script="\${script:+$script && }("${filled(command)}")"`,
     "done",
+  ];
+}
+
+/**
+ * Alembic / Flask-Migrate down lines (feature 073): validates and sorts all `version=<rev>` lines
+ * in `$was_record` and `$now_record`, leaving `$script` empty when identical. For `version=base`,
+ * runs `down` with `{version}` = `base`. Otherwise builds Phase 1 (`$script`) to downgrade each
+ * target revision in `$was_norm` not already in `$now_norm` (single command without subshell when
+ * one target; `&&`-joined subshells when several), and sets `alembic_needs_run=1` so Phase 2
+ * still downgrades any newly added independent branch (`<extra>@base`) even when all target
+ * revisions are already present.
+ */
+function alembicDown(down: string): string[] {
+  const normAwk =
+    '/^version=[A-Za-z0-9_.:-]+$/ { r = substr($0, 9); if (!(r in seen)) { seen[r] = 1; rev[++n] = r } next } { bad = 1 } END { if (bad || n == 0) exit 1; for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (rev[i] > rev[j]) { t = rev[i]; rev[i] = rev[j]; rev[j] = t } for (i = 1; i <= n; i++) print "version=" rev[i] }';
+  const diffAwk =
+    'NR == FNR { have[$0] = 1; next } !($0 in have) && $0 != "version=base" { print substr($0, 9) }';
+  return [
+    `alembic_norm() { awk ${shellQuote(normAwk)} "$1"; }`,
+    'was_norm="$(alembic_norm "$was_record")" || invalid',
+    'now_norm="$(alembic_norm "$now_record")" || invalid',
+    'script=""',
+    "alembic_needs_run=0",
+    'if [ "$was_norm" != "$now_norm" ]; then',
+    "  alembic_needs_run=1",
+    '  if [ "$was_norm" = "version=base" ]; then',
+    '    version="base"',
+    `    script=${filled(down)}`,
+    "  else",
+    `    targets="$(printf '%s\\n' "$was_norm" | awk ${shellQuote(diffAwk)} "$now_record" -)"`,
+    "    count_targets=0",
+    "    for version in $targets; do count_targets=$((count_targets + 1)); done",
+    '    if [ "$count_targets" -eq 1 ]; then',
+    "      for version in $targets; do",
+    `        script=${filled(down)}`,
+    "      done",
+    '    elif [ "$count_targets" -gt 1 ]; then',
+    "      for version in $targets; do",
+    `        script="\${script:+$script && }("${filled(down)}")"`,
+    "      done",
+    "    fi",
+    "  fi",
+    "fi",
   ];
 }
 
@@ -299,7 +341,8 @@ function railsDown(
  * isn't the earlier version's record exactly (a down that went only part of the way).
  */
 export function migrationDown(plan: DeployPlan, migrations: Migrations): string[] {
-  const { tool } = migrations;
+  const { tool, down } = migrations;
+  const isAlembic = tool === "alembic" || tool === "flask-migrate";
   const error = (text: string) => `echo ${shellQuote(`::error::${text}`)}; exit 1;`;
   // Where the status after the down must be the earlier version's record exactly: every tool but
   // Django (its `--plan` order) and Rails with several databases (one only the newer version has).
@@ -309,6 +352,10 @@ export function migrationDown(plan: DeployPlan, migrations: Migrations): string[
       : tool === "rails"
         ? `! grep -q '^database=' "$now_record" && `
         : "";
+  const diffAwk =
+    'NR == FNR { have[$0] = 1; next } !($0 in have) && $0 != "version=base" { print substr($0, 9) }';
+  const expectedNow = isAlembic ? '"$now_norm"' : '"$(cat "$now_record")"';
+  const expectedWas = isAlembic ? '"$was_norm"' : '"$(cat "$was_record")"';
   return [
     `was_record=${SCHEMA_DIR}/"$target"`,
     `now_record=${SCHEMA_DIR}/"$running"`,
@@ -318,29 +365,77 @@ export function migrationDown(plan: DeployPlan, migrations: Migrations): string[
     `  ${error(`The server holds no record of the migrations of the version running now or of the version rolled back to (in ${SCHEMA_DIR}), so OpsCrew can't tell which to undo and nothing was migrated down.`)}`,
     "fi",
     ...downScript(plan, migrations, error),
-    'if [ -z "$script" ]; then',
+    ...(isAlembic
+      ? ['if [ -z "$script" ] && [ "$alembic_needs_run" -eq 0 ]; then']
+      : ['if [ -z "$script" ]; then']),
     `  echo ${shellQuote("The database already has the migrations of the version rolled back to: there is nothing to migrate down.")}`,
     "  exit 0",
     "fi",
     "image=\"$(sed -n 's/^APP_IMAGE=//p' .env)\"",
-    `if ! (umask 077; APP_IMAGE="$image" ${releaseRun(plan, '"$script"')} < /dev/null > ${RELEASE_LOG} 2>&1); then`,
-    `  printf ${printfFormat(`::error::The down migrations with ${tool} failed. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
-    "  exit 1",
-    "fi",
+    ...(isAlembic
+      ? [
+          'if [ -n "$script" ]; then',
+          `  if ! (umask 077; APP_IMAGE="$image" ${releaseRun(plan, '"$script"')} < /dev/null > ${RELEASE_LOG} 2>&1); then`,
+          `    printf ${printfFormat(`::error::The down migrations with ${tool} failed. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+          "    exit 1",
+          "  fi",
+          "else",
+          `  (umask 077; : > ${RELEASE_LOG})`,
+          "fi",
+        ]
+      : [
+          `if ! (umask 077; APP_IMAGE="$image" ${releaseRun(plan, '"$script"')} < /dev/null > ${RELEASE_LOG} 2>&1); then`,
+          `  printf ${printfFormat(`::error::The down migrations with ${tool} failed. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+          "  exit 1",
+          "fi",
+        ]),
     // Their own result: a down that changed nothing, or one whose result can't be read, is no down.
     `if ! after="$(APP_IMAGE="$image" ${releaseRun(plan, shellQuote(migrations.status))} < /dev/null 2>> ${RELEASE_LOG})" ||`,
     `  ! after="$(printf '%s\\n' "$after" | awk ${shellQuote(NORMALIZE[tool])})"; then`,
     `  printf ${printfFormat(`::error::The down migrations with ${tool} finished, but app.migrations.status in ${planFilePath(plan)} then printed nothing OpsCrew can read, so OpsCrew can't tell that they migrated anything. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
     "  exit 1",
     "fi",
-    'if [ "$after" = "$(cat "$now_record")" ]; then',
+    ...(isAlembic
+      ? [
+          // Phase 2 (feature 073): downgrade any extra head on a newly added branch via <rev>@base.
+          'if [ "$was_norm" != "version=base" ]; then',
+          `  extras="$(printf '%s\\n' "$after" | awk ${shellQuote(diffAwk)} "$was_record" -)"`,
+          '  if [ -n "$extras" ]; then',
+          '    extra_script=""',
+          "    count_extras=0",
+          "    for extra in $extras; do count_extras=$((count_extras + 1)); done",
+          '    if [ "$count_extras" -eq 1 ]; then',
+          "      for extra in $extras; do",
+          '        version="${extra}@base"',
+          `        extra_script=${filled(down)}`,
+          "      done",
+          "    else",
+          "      for extra in $extras; do",
+          '        version="${extra}@base"',
+          `        extra_script="\${extra_script:+$extra_script && }("${filled(down)}")"`,
+          "      done",
+          "    fi",
+          `    if ! (umask 077; APP_IMAGE="$image" ${releaseRun(plan, '"$extra_script"')} < /dev/null >> ${RELEASE_LOG} 2>&1); then`,
+          `      printf ${printfFormat(`::error::The down migrations with ${tool} failed. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+          "      exit 1",
+          "    fi",
+          `    if ! after="$(APP_IMAGE="$image" ${releaseRun(plan, shellQuote(migrations.status))} < /dev/null 2>> ${RELEASE_LOG})" ||`,
+          `      ! after="$(printf '%s\\n' "$after" | awk ${shellQuote(NORMALIZE[tool])})"; then`,
+          `      printf ${printfFormat(`::error::The down migrations with ${tool} finished, but app.migrations.status in ${planFilePath(plan)} then printed nothing OpsCrew can read, so OpsCrew can't tell that they migrated anything. Their output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
+          "      exit 1",
+          "    fi",
+          "  fi",
+          "fi",
+        ]
+      : []),
+    `if [ "$after" = ${expectedNow} ]; then`,
     `  printf ${printfFormat(`::error::The down migrations with ${tool} finished, but the database still has the migrations of the version running now, so they changed nothing. Check app.migrations.down in ${planFilePath(plan)}; its output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
     "  exit 1",
     "fi",
     ...(exact === undefined
       ? []
       : [
-          `if ${exact}[ "$after" != "$(cat "$was_record")" ]; then`,
+          `if ${exact}[ "$after" != ${expectedWas} ]; then`,
           `  printf ${printfFormat(`::error::The down migrations with ${tool} finished, but the database isn't at the migrations of the version rolled back to (its record in ${SCHEMA_DIR} on the server), so that version would start on another schema. Check app.migrations.down in ${planFilePath(plan)}; its output ${serverLogNote(plan, RELEASE_LOG)}`)} "$PWD"`,
           "  exit 1",
           "fi",

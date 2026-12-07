@@ -100,12 +100,24 @@ const STATUS: [string, MigrationTool, string, string][] = [
   ["Alembic", "alembic", "7c9d1e2f3a4b (head)\n", "version=7c9d1e2f3a4b\n"],
   ["Alembic before any migration", "alembic", "", "version=base\n"],
   [
+    "Alembic with several heads (sorted and deduplicated)",
+    "alembic",
+    "6f5e4d3c2b1a (head)\n1a2b3c4d5e6f (head)\n6f5e4d3c2b1a (head)\n",
+    "version=1a2b3c4d5e6f\nversion=6f5e4d3c2b1a\n",
+  ],
+  [
     "Alembic with a revision of its own naming",
     "alembic",
     "\nshop-0002.note:v2 (head)\n\n",
     "version=shop-0002.note:v2\n",
   ],
   ["Flask-Migrate", "flask-migrate", "8a7b6c5d4e3f (head)\n", "version=8a7b6c5d4e3f\n"],
+  [
+    "Flask-Migrate with several heads (sorted)",
+    "flask-migrate",
+    "z9y8x7w6v5u4 (head)\na1b2c3d4e5f6 (head)\n",
+    "version=a1b2c3d4e5f6\nversion=z9y8x7w6v5u4\n",
+  ],
   [
     "Django",
     "django",
@@ -202,7 +214,7 @@ const FAKE_TOOL = [
   "#!/bin/sh",
   'echo "$(basename "$0") $*${FLASK_APP:+ FLASK_APP=$FLASK_APP} in .${PWD#"$(cd "$WORK/container" && pwd)"}" >> "$WORK/tools.log"',
   "status() { printf '%s\\n' \"$*\" | grep -qE '(^| )(runner|showmigrations|current|migrate:list|db:migrate:status|migrate:status|migration:show)( |$)'; }",
-  'if status "$@" && [ -f "$WORK/status.out" ]; then cat "$WORK/status.out"; else echo "migrated $SECRET_ROW"; fi',
+  'if status "$@" && [ -f "$WORK/status.after-base" ] && grep -q "@base" "$WORK/tools.log" 2>/dev/null; then cat "$WORK/status.after-base"; elif status "$@" && [ -f "$WORK/status.out" ]; then cat "$WORK/status.out"; else echo "migrated $SECRET_ROW"; fi',
   'echo "the tool read $SECRET_ROW" >&2',
   'exit "${TOOL_FAIL:-0}"',
 ].join("\n");
@@ -409,24 +421,22 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
       [
         "Alembic with several heads",
         "alembic",
-        "1a2b3c4d5e6f (head)\n6f5e4d3c2b1a (head)\n",
-        "::warning::OpsCrew records no database migrations for this version, because Alembic shows several heads (branches of migrations), and OpsCrew's down migrations handle a single head only for now, so a rollback from this version can't migrate the database down.",
+        "6f5e4d3c2b1a (head)\n1a2b3c4d5e6f (head)\n",
+        "version=1a2b3c4d5e6f\nversion=6f5e4d3c2b1a\n",
       ],
       [
         "Flask-Migrate with several heads",
         "flask-migrate",
-        "1a2b3c4d5e6f (head)\n6f5e4d3c2b1a (head)\n",
-        "Alembic shows several heads",
+        "6f5e4d3c2b1a (head)\n1a2b3c4d5e6f (head)\n",
+        "version=1a2b3c4d5e6f\nversion=6f5e4d3c2b1a\n",
       ],
-    ])("only warns, with no record, for %s", (_name, tool, output, warning) => {
-      write(at(schemaRecordPath(B)), "version=20261101000000\n");
+    ])("records all sorted heads without warning for %s (073)", (_name, tool, output, expected) => {
       write(`${work}/status.out`, output);
       const result = deploy(PLANS[tool]);
       expect(result.status, result.output).toBe(0);
-      expect(result.output).toContain(warning);
-      expect(result.output).not.toContain("could not record");
+      expect(result.output).not.toContain("::warning::");
       expect(result.output).toMatch(/deployed\n$/);
-      expect(records()).toEqual([]);
+      expect(read(schemaRecordPath(B))).toBe(expected);
     });
 
     it("is not in a preview's start script, whose rollbacks never change the data", () => {
@@ -486,6 +496,30 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
         "version=base\n",
         "version=7c9d1e2f3a4b\n",
         ["alembic downgrade base in ."],
+      ],
+      [
+        "Alembic multi-head to before any migration",
+        "alembic",
+        "version=base\n",
+        "version=1a2b3c4d5e6f\nversion=6f5e4d3c2b1a\n",
+        ["alembic downgrade base in ."],
+        "",
+      ],
+      [
+        "Alembic multi-head with only one branch upgraded leaves the unchanged branch alone",
+        "alembic",
+        "version=a100\nversion=b100\n",
+        "version=a200\nversion=b100\n",
+        ["alembic downgrade a100 in ."],
+        "a100 (head)\nb100 (head)\n",
+      ],
+      [
+        "Alembic multi-head with both branches upgraded downgrades both target revisions",
+        "alembic",
+        "version=a100\nversion=b100\n",
+        "version=a200\nversion=b200\n",
+        ["alembic downgrade a100 in .", "alembic downgrade b100 in ."],
+        "b100 (head)\na100 (head)\n",
       ],
       [
         "Flask-Migrate with its FLASK_APP",
@@ -624,9 +658,16 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
         "holds a value OpsCrew won't put in a command",
       ],
       [
-        "the record holds two versions",
+        "the record holds two versions for Rails",
+        "rails",
+        "version=20261101000000\nversion=20261102000000\n",
+        "version=20261106000000\n",
+        "holds a value OpsCrew won't put in a command",
+      ],
+      [
+        "an Alembic multi-head record holds a malformed line",
         "alembic",
-        "version=1a2b3c\nversion=4d5e6f\n",
+        "version=1a2b3c\nnot-a-version\n",
         "version=7c9d1e2f3a4b\n",
         "holds a value OpsCrew won't put in a command",
       ],
@@ -790,6 +831,35 @@ describe.skipIf(!shWorks())("the migrations' record and down step", { timeout: 1
         expect(result.output).not.toContain("OpsCrew migrated the database down");
       },
     );
+
+    it("Alembic multi-head Phase 2 downgrades a newly introduced independent branch via <rev>@base (073)", () => {
+      recorded("version=a100\n", "version=a200\nversion=c100\n");
+      write(`${work}/status.out`, "a100 (head)\nc100 (head)\n");
+      write(`${work}/status.after-base`, "a100 (head)\n");
+      const result = rollback(PLANS.alembic);
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).toContain("OpsCrew migrated the database down with alembic");
+      expect(lines("tools.log")).toEqual([
+        "alembic downgrade a100 in .",
+        "alembic current in .",
+        "alembic downgrade c100@base in .",
+        "alembic current in .",
+      ]);
+    });
+
+    it("Alembic multi-head downgrades a brand-new branch even when existing branches did not change (073)", () => {
+      recorded("version=a100\n", "version=a100\nversion=c100\n");
+      write(`${work}/status.out`, "a100 (head)\nc100 (head)\n");
+      write(`${work}/status.after-base`, "a100 (head)\n");
+      const result = rollback(PLANS.alembic);
+      expect(result.status, result.output).toBe(0);
+      expect(result.output).toContain("OpsCrew migrated the database down with alembic");
+      expect(lines("tools.log")).toEqual([
+        "alembic current in .",
+        "alembic downgrade c100@base in .",
+        "alembic current in .",
+      ]);
+    });
 
     it("records nothing without app.migrations", () => {
       expect(migrationRecord(testPlan())).toEqual([]);

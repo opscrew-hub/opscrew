@@ -121,21 +121,22 @@ async function severalHeads(ctx: ReleaseContext, ini: string, run: string): Prom
   return [...revisions].filter((revision) => !parents.has(revision)).length > 1;
 }
 
-/** `upgrade heads` for Alembic migrations with several heads: no down migrations, and a note why. */
+/** `upgrade heads` for Alembic migrations with several heads: keeps down migrations (feature 073). */
 function upgradeHeads(
   ctx: ReleaseContext,
   tool: string,
   pkg: string,
   dir: string,
   command: string,
+  migrations: Migrations,
 ): ReleaseDetection {
-  const found = pythonTool(ctx, tool, pkg, dir, command);
+  const found = pythonTool(ctx, tool, pkg, dir, command, migrations);
   if (found.note) return found;
   return {
     ...found,
     note: {
       atStartup: false,
-      text: `This app's Alembic migrations have several heads (branches of migrations), so OpsCrew runs \`${command}\`. Down migrations aren't offered for it yet: a rollback can restore a snapshot or keep the database.`,
+      text: `This app's Alembic migrations have several heads (branches of migrations), so OpsCrew runs \`${command}\` and records each head for down migrations.`,
     },
   };
 }
@@ -244,6 +245,11 @@ export async function pythonRelease(
     : undefined;
   if (flaskEnv) {
     const target = flask();
+    const migrations: Migrations = {
+      tool: "flask-migrate",
+      status: flaskDb("current", target),
+      down: flaskDb("downgrade {version}", target),
+    };
     if (await severalHeads(ctx, `${ctx.dirOf(flaskEnv)}/alembic.ini`, ".")) {
       return upgradeHeads(
         ctx,
@@ -251,19 +257,28 @@ export async function pythonRelease(
         "Flask-Migrate",
         ".",
         flaskDb("upgrade heads", target),
+        migrations,
       );
     }
-    return pythonTool(ctx, "Flask-Migrate", "Flask-Migrate", ".", flaskDb("upgrade", target), {
-      tool: "flask-migrate",
-      status: flaskDb("current", target),
-      down: flaskDb("downgrade {version}", target),
-    });
+    return pythonTool(
+      ctx,
+      "Flask-Migrate",
+      "Flask-Migrate",
+      ".",
+      flaskDb("upgrade", target),
+      migrations,
+    );
   }
   if (pypi("flask-db") && ctx.has(/(?:^|\/)db\/(?:alembic\.ini|env\.py)$/)) {
     return pythonTool(ctx, "Flask-DB", "Flask-DB", ".", flaskDb("migrate", flask()));
   }
   const alembicIni = pypi("alembic") ? shallowest(ctx.rel, "alembic.ini") : undefined;
   if (alembicIni) {
+    const migrations: Migrations = {
+      tool: "alembic",
+      status: "alembic current",
+      down: "alembic downgrade {version}",
+    };
     if (await severalHeads(ctx, alembicIni, ctx.dirOf(alembicIni))) {
       return upgradeHeads(
         ctx,
@@ -271,13 +286,17 @@ export async function pythonRelease(
         "alembic",
         ctx.dirOf(alembicIni),
         "alembic upgrade heads",
+        migrations,
       );
     }
-    return pythonTool(ctx, "Alembic", "alembic", ctx.dirOf(alembicIni), "alembic upgrade head", {
-      tool: "alembic",
-      status: "alembic current",
-      down: "alembic downgrade {version}",
-    });
+    return pythonTool(
+      ctx,
+      "Alembic",
+      "alembic",
+      ctx.dirOf(alembicIni),
+      "alembic upgrade head",
+      migrations,
+    );
   }
 
   // unverified in Masonite's docs: `python craft migrate --force` (the `--force` flag, which skips
