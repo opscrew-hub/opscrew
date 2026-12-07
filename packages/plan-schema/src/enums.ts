@@ -340,6 +340,34 @@ export const EnvVarNameSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, {
   message: "must be an environment variable name such as `DATABASE_URL` (never a value)",
 });
 
+/** The engines on Redis's protocol, which take the same modes (`options.mode`). */
+export const REDIS_PROTOCOL_KINDS = ["valkey", "redis", "dragonfly"] as const;
+
+/** Prefixes of environment variables that frameworks bake into the frontend at build time. */
+export const CLIENT_ENV_PREFIXES = [
+  "VITE_",
+  "NEXT_PUBLIC_",
+  "REACT_APP_",
+  "PUBLIC_",
+  "NUXT_PUBLIC_",
+  "EXPO_PUBLIC_",
+  "GATSBY_",
+] as const;
+
+/** True when a variable is read at build time and shipped to browsers (never put secrets there). */
+export function isClientExposedEnvName(name: string): boolean {
+  return CLIENT_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+/**
+ * Prefixes the app's variables may not use in a stack: OpsCrew's own values, and the settings
+ * Docker Compose reads from the environment it runs in (`COMPOSE_PROJECT_NAME`, `COMPOSE_FILE`, …).
+ */
+export const RESERVED_PREFIXES = [
+  { prefix: "OPSCREW_", reason: "OpsCrew keeps for its own values in the stack's environment" },
+  { prefix: "COMPOSE_", reason: "Docker Compose reads as its own settings" },
+] as const;
+
 /** What a host-list variable holds: host names or origins (`https://<host>`). */
 export type HostListKind = "hosts" | "origins";
 

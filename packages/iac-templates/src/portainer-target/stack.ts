@@ -6,6 +6,7 @@ import {
   type DeployPlan,
   type PlanService,
   type PortainerWeb,
+  RESERVED_PREFIXES,
   requireWebProcess,
   type SelfHostedServiceKind,
   snapshotOffsiteOf,
@@ -364,15 +365,6 @@ function stampService(snapshots: boolean): object {
     ...hardened({ noCapabilities: true }),
   };
 }
-
-/**
- * Prefixes the app's variables may not use in a stack: OpsCrew's own values, and the settings
- * Docker Compose reads from the environment it runs in (`COMPOSE_PROJECT_NAME`, `COMPOSE_FILE`, …).
- */
-const RESERVED_PREFIXES = [
-  { prefix: "OPSCREW_", reason: "OpsCrew keeps for its own values in the stack's environment" },
-  { prefix: "COMPOSE_", reason: "Docker Compose reads as its own settings" },
-] as const;
 
 /** A stack OpsCrew creates in Portainer from a string (never a file in the repository). */
 export interface PortainerStackFile {

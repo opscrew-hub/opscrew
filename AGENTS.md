@@ -132,13 +132,14 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
 
 1. **Read the guides:** the constitution, this file, and `specs/roadmap.md`.
 2. **Pick something to build:** a feature the roadmap lists, or an open issue.
-3. **Say what you're taking:** open an issue titled `[NNN] <feature>: starting`, so two people
-   never build the same thing. `NNN` is the roadmap's feature number. If the core's lead already
-   opened an issue for that work, take that one instead of opening another.
+3. **Say what you're taking:** comment on the work's issue right away that you're taking it, so
+   two people never build the same thing. If there's no issue yet, open one titled
+   `[NNN] <feature>` (`NNN` is the roadmap's feature number) and comment on it. If the core's lead
+   already opened an issue for that work, take that one instead of opening another.
    - **Assign yourself** to the issue the moment you take it (`gh issue edit <n> --add-assignee
      @me`), and to each issue you take later, so the lead sees who works on what without guessing.
-   - **If GitHub refuses** (your access may not allow assigning), say so in the issue's first
-     comment ("taking this"); the lead assigns you.
+   - **If GitHub refuses** (your access may not allow assigning), say so in your comment; the lead
+     assigns you.
    - **Name yourself in every claim**, because several agents may post from one GitHub account:
      end the claim with your agent's name and model (for example "— Claude Code (Opus)" or
      "— Antigravity (Gemini)"), name your branch, and give your branches your own prefix
@@ -159,8 +160,9 @@ It reviews every pull request and merges it; nothing reaches `main` any other wa
 - **Your branch:** work on a branch or a fork.
   - Never push to `main`, never create a tag, never publish anything.
   - The release and its changelog are the core's lead's.
-- **Your pull request:** open one into `main` for each piece that stands on its own (one provider,
-  one task wave). The core's lead reviews it, whoever opened it.
+- **Your pull request:** open **one pull request per feature** into `main` (or at most one per task
+  wave when a later wave is genuinely gated on a core-lead merge or shared-file approval) — never
+  one pull request per individual task. The core's lead reviews it, whoever opened it.
   - **Its description:** what it does, which issues it resolves, how you tested it (the commands and
     their results), and every open question.
   - **Provider changes:** when adding a provider or changing its capabilities, check the matching

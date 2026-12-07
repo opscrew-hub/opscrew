@@ -60,7 +60,11 @@ the names it reads. OpsCrew derives them and never asks for them:
 
 For a database on [a server of its own](split-placement.md), the host is its private address.
 With two SQL databases, the app gets the settings of the one its `DATABASE_URL` names, else of the
-first one, and design names it. The password is kept like the other generated passwords. For a
+first one, and design names it. If your app reads its own prefixed variable names instead (for
+example `WORDPRESS_DB_*`, `DB_POSTGRESDB_*`, or `KC_DB_*`), map them with `services[].variables`
+in `opscrew/declared.yaml` or `opscrew/plan.yaml` — see
+[Mapping service settings to app-specific variable names](declared-app.md#mapping-service-settings-to-app-specific-variable-names-servicesvariables).
+The password is kept like the other generated passwords. For a
 web installer that asks for it once, read it on your computer: see
 [An installer that asks for the database's password](builders.md#an-installer-that-asks-for-the-databases-password).
 
