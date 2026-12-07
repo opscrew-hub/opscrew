@@ -377,7 +377,13 @@ export function headscaleStepScripts(step: HostStep): {
     // Fail-closed pre-upgrade SQLite backup: stop Headscale to flush SQLite WAL, require a
     // container id and a successful non-empty `docker cp` of `db.sqlite` (mode 0600); on any
     // failure restart the previous version and abort before touching compose/config.
-    'if [ -n "$CUR_VER" ] && [ "$CUR_VER" != "$TARGET_VER" ] && [ -f "$DIR/compose.yaml" ]; then',
+    'if [ -n "$CUR_VER" ] && [ "$CUR_VER" != "$TARGET_VER" ]; then',
+    // Kept data without compose.yaml (a keep-data disable) can't be backed up by stopping the
+    // container, so an upgrade over it is refused rather than migrated without a backup.
+    '  if [ ! -f "$DIR/compose.yaml" ]; then',
+    '    echo "Headscale\x27s data on this server is from v$CUR_VER. Enable v$CUR_VER first, then upgrade one minor release at a time." >&2',
+    "    exit 1",
+    "  fi",
     '  mkdir -p "$DIR/backups"',
     '  chmod 700 "$DIR/backups"',
     `  if ! docker compose -p ${HEADSCALE_HOST_PROJECT} -f "$DIR/compose.yaml" stop headscale >/dev/null 2>&1; then`,

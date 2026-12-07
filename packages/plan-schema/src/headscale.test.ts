@@ -115,6 +115,21 @@ describe("HeadscaleSchema and DeployPlanSchema.headscale", () => {
       ).toBe(true);
     }
 
+    // Any edge proxy breaks /ts2021 the same way, not only Cloudflare's.
+    const edged = DeployPlanSchema.safeParse({
+      ...raw,
+      dns: { ...raw.dns, provider: "none", edge: "bunny", proxied: true },
+      headscale: { enabled: true, version: "0.29.8", hostname: "hs.example.com" },
+    });
+    expect(edged.success).toBe(false);
+    if (!edged.success) {
+      expect(
+        edged.error.issues.some(
+          (i) => i.path.join(".") === "headscale.enabled" && i.message.includes("edge proxy"),
+        ),
+      ).toBe(true);
+    }
+
     const tunneled = DeployPlanSchema.safeParse({
       ...raw,
       dns: { ...raw.dns, provider: "cloudflare", proxied: false },

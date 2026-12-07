@@ -227,12 +227,12 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
   npx opscrew vpn mesh headscale --control-url https://hs.example.com --apply-policy
   ```
 
-  - **Cloudflare proxy and tunnel refusal:** Headscale does not work behind Cloudflare's HTTP proxy
-    (`dns.proxied: true`) or Cloudflare Tunnel (`target.access: "tunnel"`), because both break
-    Tailscale's `/ts2021` Noise upgrade (and a proxied cloud server firewall lets only Cloudflare
-    ranges reach ports 80/443). OpsCrew refuses enabling self-hosted Headscale on proxied Cloudflare
-    or tunnel plans — use direct public DNS (`dns.proxied: false` / `target.access: "public"`) so
-    your server's edge proxy terminates TLS directly.
+  - **No edge proxy or tunnel in front:** Headscale does not work behind an edge proxy
+    (`dns.proxied: true`, whether Cloudflare, Bunny.net, Gcore or Fastly) or Cloudflare Tunnel
+    (`target.access: "tunnel"`), because both break Tailscale's `/ts2021` Noise upgrade (and a
+    proxied server's firewall lets only the edge reach ports 80/443). OpsCrew refuses enabling
+    self-hosted Headscale on such plans: use direct public DNS (`dns.proxied: false` /
+    `target.access: "public"`) so your server's own proxy terminates TLS directly.
   - **Sequential minor-version upgrades:** Headscale does not support skipping minor versions
     (for example `0.28` -> `0.30`). OpsCrew tracks the pinned version in `plan.yaml` and on the
     server, refuses skipped minors or downgrades both at plan time and on the host, automatically
@@ -243,7 +243,9 @@ npx opscrew vpn mesh headscale --control-url https://headscale.example.com --pol
     login server (`tailscale up --login-server=https://hs.example.com`, or **Use an alternate
     server** / **Alternate Coordination Server** on Android and iOS).
   - **Removing the coordinator:** run `npx opscrew addon disable headscale` (keeps the SQLite
-    database and Noise key volume by default; add `--delete-data` to permanently delete them with
+    database and Noise key volume, the pre-upgrade backups in `backups/`, your ACL policy in
+    `config/policy.hujson` and the version marker by default; enable the same version again
+    before upgrading; add `--delete-data` to permanently delete them with
     typed hostname confirmation). OpsCrew refuses disabling the coordinator while `network.mesh`
     still points to it — run `npx opscrew vpn mesh headscale --remove` first.
   - To print standalone templates without deploying the add-on, run `npx opscrew vpn mesh headscale

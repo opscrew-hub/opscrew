@@ -1283,10 +1283,10 @@ function checkHeadscale(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   ) {
     return;
   }
-  if (plan.dns.provider === "cloudflare" && plan.dns.proxied) {
+  if (plan.dns.proxied) {
     issue(
       ["enabled"],
-      "cannot run behind Cloudflare's HTTP proxy (dns.proxied: true): Headscale requires direct TLS termination for Tailscale's /ts2021 Noise upgrade, and a proxied cloud firewall only allows Cloudflare ranges to reach ports 80/443; set dns.proxied to false or disable Headscale",
+      "cannot run behind an edge proxy (dns.proxied: true): Headscale requires direct TLS termination for Tailscale's /ts2021 Noise upgrade, and a proxied server's firewall only lets the edge reach ports 80/443; set dns.proxied to false or disable Headscale",
     );
   }
   if (plan.target.provider === "own" && plan.target.access === "tunnel") {

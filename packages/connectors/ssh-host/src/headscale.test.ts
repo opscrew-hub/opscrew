@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -221,6 +221,65 @@ describe("planHeadscale and headscaleStepScripts", () => {
       }
       expect(failed).toBe(true);
       expect(stderr).toMatch(/downgrade/i);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("real POSIX sh: refuses an upgrade over kept data whose compose.yaml is gone, so no migration runs without a backup", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "opscrew-hs-kept-upgrade-"));
+    try {
+      const hsDir = path.join(root, "headscale");
+      const edgeDir = path.join(root, "edge");
+      const binDir = path.join(root, "bin");
+      const dockerLog = path.join(root, "docker.log");
+      mkdirSync(path.join(hsDir, "config"), { recursive: true });
+      mkdirSync(path.join(edgeDir, "sites"), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      const posix = (p: string) => p.replaceAll("\\", "/");
+      // The state a keep-data disable leaves: .version and policy kept, compose.yaml removed.
+      writeFileSync(path.join(hsDir, ".version"), "0.28.4\n");
+      writeFileSync(path.join(hsDir, "config", "policy.hujson"), '{"custom":true}\n');
+      writeFileSync(
+        path.join(binDir, "docker"),
+        `#!/bin/sh\necho "$*" >> "${posix(dockerLog)}"\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      const upgradePlan = planHeadscale({
+        app: "my-app",
+        runAs: "root",
+        enable: {
+          composeYaml: SAMPLE_COMPOSE,
+          configYaml: SAMPLE_CONFIG,
+          initialPolicyJson: SAMPLE_POLICY,
+          proxy: "caddy",
+          proxyFiles: SAMPLE_PROXY,
+          hostname: "hs.example.com",
+          version: "0.29.8",
+        },
+      });
+      const scripts = headscaleStepScripts(upgradePlan.steps[0] as HostStep);
+      const script = scripts.apply
+        .replaceAll(headscaleHostDir("root"), posix(hsDir))
+        .replaceAll("/srv/edge", posix(edgeDir));
+      const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
+      let failed = false;
+      let stderr = "";
+      try {
+        execFileSync("sh", ["-c", script], {
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        failed = true;
+        stderr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(failed).toBe(true);
+      expect(stderr).toContain("Enable v0.28.4 first");
+      expect(readFileSync(path.join(hsDir, ".version"), "utf8").trim()).toBe("0.28.4");
+      const calls = existsSync(dockerLog) ? readFileSync(dockerLog, "utf8") : "";
+      expect(calls).not.toMatch(/\bup\b/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
