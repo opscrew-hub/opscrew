@@ -440,13 +440,14 @@ export function credentialsNotSet(
 }
 
 /**
- * The provider whose credentials are set, when exactly one provider has them: its token, or every
- * credential of a provider that needs a set of them.
+ * The provider whose credentials are set, when exactly one provider of `ids` (the cloud targets
+ * by default) has them: its token, or every credential of a provider that needs a set of them.
  */
 export function providerFromTokens(
   env: Readonly<Record<string, string | undefined>>,
-): VpsProviderId | undefined {
-  const withToken = VPS_PROVIDERS.filter(
+  ids: readonly CloudProvider[] = VPS_PROVIDERS,
+): CloudProvider | undefined {
+  const withToken = ids.filter(
     (id) => providerCredentials(providerProfile(id), env).set !== undefined,
   );
   return withToken.length === 1 ? withToken[0] : undefined;

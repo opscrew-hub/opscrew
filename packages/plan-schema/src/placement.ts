@@ -8,10 +8,10 @@ import { MeshControlUrlSchema, MeshTagSchema, orText, TAILSCALE_INTERFACE } from
 import { z } from "zod";
 import { APP_SERVER, ComponentNameSchema, type PlanService } from "./components";
 import {
+  CLOUD_TARGET_PROVIDER_IDS,
   IsoDateTimeSchema,
   onOneServer,
   type SelfHostedServiceKind,
-  VpsProviderSchema,
 } from "./enums";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import type { MonitoringSettings } from "./plan";
@@ -507,7 +507,7 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
   const servers = plan.servers ?? [];
   if (!onOneServer(plan.target.provider)) {
     const target = TARGET_NAMES[plan.target.provider] ?? plan.target.provider;
-    const choose = `a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)})`;
+    const choose = `a cloud server or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])})`;
     if (servers.length > 0) {
       issue(
         ["servers"],
@@ -548,7 +548,7 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
   const isPreview = plan.environment?.previews !== undefined;
   const nonVps = !onOneServer(plan.target.provider);
   const nonVpsTarget = TARGET_NAMES[plan.target.provider] ?? plan.target.provider;
-  const vpsChoice = `a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)})`;
+  const vpsChoice = `a cloud server or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])})`;
 
   if (webCopies.length > 0) {
     if (nonVps) {
@@ -971,7 +971,7 @@ function checkReplicas(
       const target = TARGET_NAMES[plan.target.provider] ?? plan.target.provider;
       issue(
         at,
-        `is refused with ${target}: a standby runs on a second server, which only a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)}) can have; remove replica, or choose such a target`,
+        `is refused with ${target}: a standby runs on a second server, which only a cloud server or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])}) can have; remove replica, or choose such a target`,
       );
       continue;
     }

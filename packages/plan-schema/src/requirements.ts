@@ -8,6 +8,7 @@ import {
   DataCriticalitySchema,
   DeployProviderSchema,
   FqdnSchema,
+  hostPlanProviderIds,
   IsoDateTimeSchema,
   RegionSchema,
   RepoPathSchema,
@@ -15,7 +16,6 @@ import {
   UptimeSchema,
   UserScaleSchema,
 } from "./enums";
-import { hostPlanProviderIds } from "./plan";
 
 /** The fields the requirements' rules across fields read. */
 interface RequirementsRuleFields {

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { escapeRegExp, orText } from "@opscrew/core";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
+  CLOUD_TARGET_PROVIDER_IDS,
   type CloudflareWorkersDeployTarget,
   CloudProviderSchema,
   cleanRepoPath,
@@ -781,7 +782,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
           ).toEqual(["environment.runner"]);
           expect(result.error?.issues[0]?.message, what).toMatch(
             new RegExp(
-              `^${escapeRegExp(`can be "${environment.runner}" only on a server OpsCrew creates or your own server (target.provider ${orText(VpsProviderSchema.options)})`)}`,
+              `^${escapeRegExp(`can be "${environment.runner}" only on a server OpsCrew creates or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])})`)}`,
             ),
           );
         }

@@ -74,6 +74,7 @@ import {
   PORTAINER_TOKEN_VAR,
   planProvider,
   providerCredentials,
+  providerFromTokens,
   providerProfile,
   requestedProvider,
   tokenNotSet,
@@ -729,21 +730,11 @@ function providerChoice(
       source: "requirements",
     };
   }
+  // Every provider init checks, those set up by host plans too (ADR 0029, D15).
   const provider =
-    providerWithCredentials(env) ?? (hostingReach(env) !== undefined ? "hosting" : undefined);
+    providerFromTokens(env, CLOUD_SERVER_PROVIDERS) ??
+    (hostingReach(env) !== undefined ? "hosting" : undefined);
   return provider ? { provider, source: "token" } : { source: "none" };
-}
-
-/**
- * The provider whose credentials are set, when exactly one has them, of every provider `opscrew
- * init` checks: those set up by host plans too (ADR 0029, D15), which `providerFromTokens` leaves
- * out as it names only cloud targets.
- */
-function providerWithCredentials(env: Record<string, string | undefined>) {
-  const withCredentials = CLOUD_SERVER_PROVIDERS.filter(
-    (id) => providerCredentials(providerProfile(id), env).set !== undefined,
-  );
-  return withCredentials.length === 1 ? withCredentials[0] : undefined;
 }
 
 /** A target that is no one server: a Portainer, this computer, a site, a hosting account. */

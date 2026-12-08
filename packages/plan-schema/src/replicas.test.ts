@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { orText } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import {
+  CLOUD_TARGET_PROVIDER_IDS,
   DeployPlanSchema,
   type PlanService,
   PlanServiceSchema,
@@ -12,7 +13,6 @@ import {
   postgresReplica,
   replicaSlot,
   replicasOn,
-  VpsProviderSchema,
 } from "./index";
 import { toJsonSchemas } from "./json-schema";
 
@@ -163,7 +163,7 @@ describe("services[].replica", () => {
     expect(issues(DeployPlanSchema.safeParse(portainer))).toEqual([
       {
         path: "services.0.replica",
-        message: `is refused with a Portainer target: a standby runs on a second server, which only a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)}) can have; remove replica, or choose such a target`,
+        message: `is refused with a Portainer target: a standby runs on a second server, which only a cloud server or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])}) can have; remove replica, or choose such a target`,
       },
     ]);
   });
