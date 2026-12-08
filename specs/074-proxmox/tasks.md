@@ -295,6 +295,14 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     - **The agent key:** with `agent`, `admin_ssh_public_key` is the agent's key read through the
       existing `ssh-add` reader in `shared/own-server.ts`: exactly one key is used; none or several
       stop before approval 1 with "name the key file in `opscrew interview`".
+    - **A created server at home** (from T7412's report): design plans `target.home` without the
+      network read. Once the VM answers SSH, before approval 2, provision:
+      - reads the network on the VM (`detectHomeNetwork`);
+      - runs `designHome`'s checks with that read and the plan as the previous plan. If its ipv4
+        result differs from the plan's `target.home.ipv4`, it stops with "run `opscrew design`
+        again";
+      - records `own.home.sshFrom` and `own.home.network` with `recordHomeDesign`;
+      - shows the router's forwards and the IPv4 / carrier-grade NAT lines.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/provision src/shared`.
   - **Effort:** xhigh.
 
