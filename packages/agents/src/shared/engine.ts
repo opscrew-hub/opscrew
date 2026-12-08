@@ -1,6 +1,11 @@
 import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { IacEngine, ResourceAction, ResourceChange } from "@opscrew/contracts";
+import type {
+  CredentialCheck,
+  IacEngine,
+  ResourceAction,
+  ResourceChange,
+} from "@opscrew/contracts";
 import {
   exists,
   OpsCrewError,
@@ -19,10 +24,11 @@ import {
   tofuEncryptionEnv,
 } from "@opscrew/iac-engine";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { commandFlags } from "../environments/choice";
+import { vpsConnector } from "../providers";
 import {
   ensureStatePassphrase,
   nextStatePassphraseFile,
@@ -232,14 +238,57 @@ export interface ProjectEngine {
   engine: IacEngine;
   /** The phase's environment, with `TF_ENCRYPTION` when OpenTofu encrypts the project's state. */
   env: Record<string, string | undefined>;
+  /**
+   * What the check of the provider that creates the plan's own server said
+   * ({@link requireCreatorCredentials}), its certificate trust among the rest; none without one.
+   */
+  creator?: string;
+}
+
+/** A credential check of the provider that creates an own target's server (a fake in tests). */
+export interface CreatorCheck {
+  verify(): Promise<CredentialCheck>;
+}
+
+/**
+ * Before any engine command for a plan whose own server OpsCrew creates (`target.created`, ADR 0029
+ * D15): the creating provider's credential check, its connector's `verifyCredentials` (`check` in
+ * tests), which reads its settings, refuses one that turns certificate checks off and checks what
+ * the server needs there. Says what the check found and returns it (redacted); `undefined` for any
+ * other plan, which is checked as before.
+ * @throws OpsCrewError `CREDENTIALS_INVALID` when the check fails: nothing has run yet.
+ */
+export async function requireCreatorCredentials(
+  deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version" | "reporter">,
+  plan: { target?: DeployPlan["target"] },
+  check?: CreatorCheck,
+): Promise<string | undefined> {
+  const { target } = plan;
+  if (target?.provider !== "own" || target.created === undefined) return undefined;
+  const { provider } = target.created;
+  const result = await (check?.verify() ?? vpsConnector(provider, deps).verifyCredentials());
+  const said = deps.redactor.redact(result.message);
+  if (!result.ok) {
+    const { displayName, serverNoun, credentials } = cloudProvider(provider);
+    throw new OpsCrewError(
+      "CREDENTIALS_INVALID",
+      `OpsCrew checks ${displayName} before it runs the engine for the ${serverNoun} it creates there, and the check failed: ${said} Nothing was changed.`,
+      { hint: `Fix what the check names (${credentials.createUrl}), then run the command again.` },
+    );
+  }
+  deps.reporter.info(said);
+  return said;
 }
 
 /** Options of {@link projectEngine}. */
 export interface ProjectEngineOptions {
   /** `--engine`; default `plan.infra.engine`. */
   preference?: EnginePreference;
-  /** The phase's services; their `engine` picks the engine (a fake in tests). */
-  services?: { engine?: EngineFactory };
+  /**
+   * The phase's services: their `engine` picks the engine and, for a plan whose own server OpsCrew
+   * creates, `provider` checks the creating provider's credentials (fakes in tests).
+   */
+  services?: { engine?: EngineFactory; provider?: CreatorCheck };
   /**
    * The state passphrase: made once when missing (`create`, the default: provision); only read,
    * a missing one stopping plainly with the hint to copy it here and run `requiredBy` again
@@ -294,6 +343,28 @@ function setRootVariables(
   }
 }
 
+/** What {@link projectEngine} needs from the phase. */
+export type ProjectEngineDeps = EngineDeps & Pick<PhaseDeps, "fetch" | "version" | "reporter">;
+
+/** The plan as {@link projectEngine} reads it: its engine settings and, when there is one, its target. */
+export type EnginePlan = Pick<DeployPlan, "infra"> & { target?: DeployPlan["target"] };
+
+/**
+ * The project's IaC engine and its environment, after the check of the provider that creates the
+ * plan's own server when there is one ({@link requireCreatorCredentials}, said and kept as
+ * `creator`): every engine run of such a plan (provision, destroy, drift and the others) starts
+ * with it. Then {@link engineSetup}.
+ */
+export async function projectEngine(
+  deps: ProjectEngineDeps,
+  plan: EnginePlan,
+  options: ProjectEngineOptions = {},
+): Promise<ProjectEngine> {
+  const creator = await requireCreatorCredentials(deps, plan, options.services?.provider);
+  const setup = await engineSetup(deps, plan, options);
+  return creator === undefined ? setup : { ...setup, creator };
+}
+
 /**
  * The project's IaC engine and its environment: the phase's without {@link NOT_FOR_THE_ENGINE},
  * with `TF_VAR_<name>` for each built-in provider's root variable whose credential `fromEnv` is
@@ -305,7 +376,7 @@ function setRootVariables(
  * one stops, as does an unfinished rotation of it (`opscrew rotate state-passphrase` finishes it).
  * Says nothing.
  */
-export async function projectEngine(
+async function engineSetup(
   deps: EngineDeps,
   plan: Pick<DeployPlan, "infra">,
   options: ProjectEngineOptions = {},
@@ -359,9 +430,13 @@ export async function projectEngine(
  * `.opscrew/plans` is created for the plans to come.
  */
 export async function existingStateEngine(
-  deps: EngineDeps & Pick<PhaseDeps, "reporter">,
-  plan: Pick<DeployPlan, "infra">,
-  options: { engine?: EnginePreference; services?: { engine?: EngineFactory }; command: string },
+  deps: ProjectEngineDeps,
+  plan: EnginePlan,
+  options: {
+    engine?: EnginePreference;
+    services?: ProjectEngineOptions["services"];
+    command: string;
+  },
 ): Promise<ProjectEngine> {
   const setup = await projectEngine(deps, plan, {
     preference: options.engine,
@@ -448,7 +523,7 @@ export async function readOutputsAfterInit(
  * The root-module outputs from the infrastructure state on this computer
  * ({@link tfstateFile}, decrypted with the state passphrase when there is one), read
  * with the project's engine; `undefined` without a state file or when the engine cannot read them.
- * Needs no provider credentials.
+ * Needs no provider credentials, so no provider is checked ({@link engineSetup}).
  */
 export async function infrastructureOutputs(
   deps: EngineDeps,
@@ -460,7 +535,7 @@ export async function infrastructureOutputs(
     const preference = options.preference ?? plan.infra.engine;
     const { engine, env } =
       options.engineEnv === undefined
-        ? await projectEngine(deps, plan, {
+        ? await engineSetup(deps, plan, {
             preference,
             services: { engine: options.engine },
             passphrase: "if-present",
