@@ -43,9 +43,11 @@ describe("the recovery copy's files", () => {
       APP_PREVIOUS_KEYS: `${key},${earlier}`,
       BETTER_AUTH_SECRETS: `2:${current},1:${auth}`,
     };
-    registerGeneratedValues(deps.redactor, {
-      "home/generated_values.json": `${JSON.stringify({ env })}\n`,
-    });
+    registerGeneratedValues(
+      deps.redactor,
+      { "home/generated_values.json": `${JSON.stringify({ env })}\n` },
+      new Set(),
+    );
     for (const value of [earlier, current, ...Object.values(env)]) {
       expect(deps.redactor.redact(`x ${value} y`)).not.toContain(value);
     }

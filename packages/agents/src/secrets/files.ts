@@ -114,7 +114,7 @@ export async function readLocalFiles(
     const text = await readTextIfExists(localPath(paths, path));
     if (text !== undefined) files[path] = text;
   }
-  registerGeneratedValues(redactor, files);
+  registerGeneratedValues(redactor, files, new Set());
   return files;
 }
 
@@ -142,15 +142,20 @@ const GITEA_SECRETS = "home/gitea_secrets.json";
 /**
  * Registers every value inside `files`' generated values with the redactor, each by itself, and
  * each entry of an app's previous-value variable on its own too (`previousEntries`), under the
- * label provision gives them (`app-env`); and the app's recorded values (`registerNamedValues`);
- * and self-hosted Gitea's secrets when present.
+ * label provision gives them (`app-env`); and the app's recorded values (`registerNamedValues`,
+ * which leaves `publicNames` readable: the plan's non-secret mapped service variables); and
+ * self-hosted Gitea's secrets when present.
  */
-export function registerGeneratedValues(redactor: Redactor, files: Record<string, string>): void {
+export function registerGeneratedValues(
+  redactor: Redactor,
+  files: Record<string, string>,
+  publicNames: ReadonlySet<string>,
+): void {
   const recorded = generatedLeaves(files[APP_VALUES]);
   registerNamedValues(
     redactor,
     Object.fromEntries([...recorded].map(([name, value]) => [name.replace(/^[^.]*\./, ""), value])),
-    new Set(),
+    publicNames,
   );
   for (const [name, value] of generatedLeaves(files[GENERATED_VALUES])) {
     redactor.addLiteral(value, "app-env");
