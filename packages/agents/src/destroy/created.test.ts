@@ -1,0 +1,318 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FakeZone } from "@opscrew/connector-cloudflare/testing";
+import type {
+  ApprovalRequest,
+  IacRunOptions,
+  PlanSummary,
+  ResourceChange,
+  ServerSnapshotApi,
+} from "@opscrew/contracts";
+import { findExecutable } from "@opscrew/core";
+import type { CloudProvider } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
+import { describe, expect, it, vi } from "vitest";
+import { createdPlan } from "../design/created";
+import { runProvision } from "../provision/run";
+import { readCreatedServer, readOwnServer, recordCreatedServer } from "../shared/server-record";
+import {
+  createProject,
+  createTestPhaseDeps,
+  ED25519_FINGERPRINT,
+  FakeFirewalls,
+  FakeGitHub,
+  FakeHostServer,
+  fakeSharedCloudflare,
+  fakeWantedFirewall,
+  freshFacts,
+  hostKeyBlob,
+  OWN_IPV4,
+  OwnEngine,
+  ownCloudflare,
+  ownPlan,
+  ownRunner,
+  PUBLIC_CHANGES,
+  placeholderKey,
+  publicOutputs,
+  ScriptedApprovalHandler,
+} from "../testing";
+import { runDestroy } from "./run";
+import type { DestroyOptions, DestroyPreview, DestroyServices } from "./types";
+
+/** The first provider whose servers are set up by host plans, as the registry lists it. */
+const creator = (() => {
+  const found = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+  if (found === undefined) throw new Error("no provider sets its servers up by host plans");
+  return found;
+})();
+const CREATED = { provider: creator.id as CloudProvider, serverType: creator.samples.serverType };
+const ADMIN_KEY = `ssh-ed25519 ${hostKeyBlob("ssh-ed25519", "admin-login")}`;
+const WANTED = fakeWantedFirewall(CREATED.provider, "101");
+
+/** The created server's resources in the root (`module.server`), as the engine fake names them. */
+const SERVER_RESOURCES: ResourceChange[] = [
+  ["vm", "this"],
+  ["terraform_data", "firewall"],
+].map(([type = "", name = ""]) => ({
+  address: `module.server.${type}.${name}`,
+  type,
+  name,
+  provider: "registry.opentofu.org/fake/fake",
+  action: "create" as const,
+}));
+
+/**
+ * The own engine fake whose removal plan deletes the created server's resources besides the
+ * Cloudflare record, with the firewall the root wanted before the plan (`output_changes`).
+ */
+class CreatedEngine extends OwnEngine {
+  readonly events: string[];
+  constructor(events: string[]) {
+    super([...PUBLIC_CHANGES, ...SERVER_RESOURCES], {
+      ...publicOutputs(),
+      created_ipv4: OWN_IPV4,
+      server_id: "101",
+      created_admin_user: "module-admin",
+      wanted_firewalls: { server: WANTED },
+    });
+    this.events = events;
+  }
+
+  override async plan(
+    dir: string,
+    planFile: string,
+    options?: IacRunOptions & { destroy?: boolean },
+  ): Promise<PlanSummary> {
+    const summary = await super.plan(dir, planFile, options);
+    if (options?.destroy !== true || summary.changes.length === 0) return summary;
+    const changes = [
+      ...summary.changes,
+      ...SERVER_RESOURCES.map((change) => ({ ...change, action: "delete" as const })),
+    ];
+    return {
+      ...summary,
+      changes,
+      counts: { ...summary.counts, delete: changes.length },
+      planJson: {
+        format_version: "1.2",
+        planned_values: { root_module: {} },
+        output_changes: { wanted_firewalls: { before: this.state.wanted_firewalls ?? null } },
+      },
+    };
+  }
+
+  override async apply(...args: Parameters<OwnEngine["apply"]>) {
+    const result = await super.apply(...args);
+    this.events.push(Object.keys(this.state).length === 0 ? "engine destroy" : "engine apply");
+    return result;
+  }
+}
+
+/** The fake server, each host plan it applies heard in `events`. */
+class HeardHost extends FakeHostServer {
+  events: string[] = [];
+  override async apply(...args: Parameters<FakeHostServer["apply"]>) {
+    const result = await super.apply(...args);
+    this.events.push(`host ${args[1].purpose}`);
+    return result;
+  }
+}
+
+/** A project whose own server OpsCrew created and set up, with every outside service faked. */
+async function provisioned(answer?: (request: ApprovalRequest) => boolean) {
+  const events: string[] = [];
+  const plan = createdPlan(ownPlan({ proxied: false }), CREATED);
+  const project = await createProject(plan);
+  const home = await mkdtemp(join(tmpdir(), "opscrew-created-destroy-"));
+  const key = await placeholderKey(home);
+  await writeFile(`${key}.pub`, `${ADMIN_KEY} me@laptop\n`);
+  let answering = (_request: ApprovalRequest) => true;
+  const handler = new ScriptedApprovalHandler((request) => {
+    events.push(request.kind);
+    return answering(request);
+  });
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    OPSCREW_HOME: join(project.root, ".home-opscrew"),
+  };
+  for (const name of Object.keys(env)) if (name.startsWith("TF_VAR_")) delete env[name];
+  const deps = await createTestPhaseDeps({
+    root: project.root,
+    env,
+    runner: ownRunner(),
+    approvalHandler: handler,
+    interactive: false,
+  });
+  await recordCreatedServer(deps.paths, {
+    address: `${OWN_IPV4}/24`,
+    gateway: "203.0.113.1",
+    keyPath: key,
+    agent: false,
+    reachable: true,
+    serve: "dns-only",
+  });
+  const host = new HeardHost(freshFacts());
+  const engine = new CreatedEngine(events);
+  const github = new FakeGitHub();
+  const verify = vi.fn(async () => ({ ok: true, message: "Ready." }));
+  const findAppServers = vi.fn(async () => []);
+  const sharedCloudflare = fakeSharedCloudflare(new FakeZone());
+  await runProvision(deps, {
+    hostKey: ED25519_FINGERPRINT,
+    services: {
+      engine: async () => engine,
+      github,
+      cloudflare: ownCloudflare(),
+      tcpConnect: async () => true,
+      sleep: async () => undefined,
+      own: { host, homeDir: home },
+      sharedCloudflare,
+      provider: {
+        configured: true,
+        verify,
+        servers: { findAppServers } as unknown as ServerSnapshotApi,
+      },
+      firewalls: { [CREATED.provider]: new FakeFirewalls() },
+    },
+  });
+  await project.git(project.root, "checkout", "-q", "main");
+  await project.git(project.root, "merge", "-q", "opscrew/deploy-setup");
+  // What the destroy reaches from here on, each call heard in order.
+  events.length = 0;
+  findAppServers.mockClear();
+  answering = answer ?? (() => true);
+  const firewalls = new FakeFirewalls((entry) => events.push(entry));
+  firewalls.seed(WANTED);
+  const requests: string[] = [];
+  deps.fetch = (async (input: string | URL | Request) => {
+    requests.push(String(input instanceof Request ? input.url : input));
+    throw new Error("no request leaves this computer in this test");
+  }) as typeof fetch;
+  host.events = events;
+  const services: DestroyServices = {
+    engine: async () => engine,
+    github,
+    cloudflare: ownCloudflare(),
+    sharedCloudflare,
+    own: { host, homeDir: home },
+    provider: { configured: true, verify },
+    firewalls: { [CREATED.provider]: firewalls },
+  };
+  return {
+    deps,
+    plan,
+    engine,
+    host,
+    events,
+    firewalls,
+    requests,
+    services,
+    handler,
+    findAppServers,
+  };
+}
+
+type Provisioned = Awaited<ReturnType<typeof provisioned>>;
+
+/** `opscrew destroy` with the typed name `typed` (the VM's), keeping the preview. */
+function destroy(p: Provisioned, options: Partial<DestroyOptions> = {}, typed = "shop") {
+  const previews: { preview: DestroyPreview; said: string; before: string[] }[] = [];
+  const run = runDestroy(p.deps, {
+    services: p.services,
+    confirm: async (preview) => {
+      previews.push({ preview, said: p.deps.reporter.text(), before: [...p.events] });
+      return preview.name === typed;
+    },
+    ...options,
+  });
+  return { run, previews };
+}
+
+const { serverNoun: NOUN, name: COMPANY, displayName } = creator;
+
+describe.skipIf(!findExecutable("git"))("opscrew destroy of an own server OpsCrew created", () => {
+  it("offers OpsCrew's off-server snapshot first, saying the VM's own snapshots go with it", async () => {
+    const p = await provisioned();
+    const { run, previews } = destroy(p);
+    await run;
+    expect(previews).toHaveLength(1);
+    const said = previews[0]?.said ?? "";
+    expect(said).toContain("`opscrew snapshot");
+    expect(said).toContain(`a ${COMPANY} snapshot would go with the ${NOUN}`);
+    // Offered before anything was approved or changed.
+    expect(previews[0]?.before).toEqual([]);
+  });
+
+  it("needs allowDestroy and the typed VM name before any change", async () => {
+    const p = await provisioned();
+    const { run, previews } = destroy(p, {}, "not-the-name");
+    await expect(run).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    const prompt = previews[0]?.preview.confirmPrompt ?? "";
+    expect(prompt).toContain(`the ${NOUN}'s name`);
+    expect(prompt).not.toContain("stays");
+    expect(p.events).toEqual([]);
+    expect(p.host.applies.filter((a) => a.plan.purpose !== "setup")).toEqual([]);
+
+    const refused = await provisioned((request) => request.kind !== "iac-apply");
+    await expect(destroy(refused).run).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(refused.events).toEqual(["iac-apply"]);
+    const request = refused.handler.requests.filter((r) => r.kind === "iac-apply").at(-1);
+    expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: "shop" });
+    expect(request?.details).toContain(`module.server.vm.this`);
+    expect(request?.details).toContain(`deletes the ${NOUN} shop`);
+    expect(request?.details).not.toMatch(/is not part of this plan/);
+  });
+
+  it("deletes the VM through the approved plan once the app is off it, then removes its firewall", async () => {
+    const p = await provisioned();
+    const { run } = destroy(p);
+    const result = await run;
+    expect(p.events.slice(0, 5)).toEqual([
+      "iac-apply",
+      "host-apply",
+      "host teardown",
+      "engine destroy",
+      `remove ${WANTED.firewall.name}`,
+    ]);
+    const applied = p.engine.applies.at(-1);
+    expect(applied?.destroy).toBe(true);
+    expect(applied?.approval.allowDestroy).toBe(true);
+    expect(result.destroyed.map((change) => change.address)).toEqual(
+      expect.arrayContaining(SERVER_RESOURCES.map((change) => change.address)),
+    );
+    const text = p.deps.reporter.text();
+    expect(text).toContain(`Deleted the ${NOUN} shop`);
+    expect(text).not.toContain("Your server itself");
+    expect(result.remaining.join("\n")).toContain(`Everything else on ${displayName} stays`);
+  });
+
+  it("clears the record's created and its login, and runs no host undo", async () => {
+    const p = await provisioned();
+    const { run } = destroy(p, { undoHost: true });
+    await run;
+    expect(await readCreatedServer(p.deps.paths)).toBeUndefined();
+    expect(await readOwnServer(p.deps.paths)).toBeUndefined();
+    expect(p.host.applies.map((a) => a.plan.purpose).filter((x) => x !== "setup")).toEqual([
+      "teardown",
+    ]);
+    expect(p.deps.reporter.text()).toContain("nothing to undo");
+  });
+
+  it("reaches nothing on the host outside the VM's own resources", async () => {
+    const p = await provisioned();
+    const { run } = destroy(p);
+    await run;
+    // No request left this computer: the creator is reached only through its connector's fakes.
+    expect(p.requests).toEqual([]);
+    expect(p.findAppServers).not.toHaveBeenCalled();
+    expect(p.firewalls.calls).toEqual([`remove ${WANTED.firewall.name}`]);
+    // The plan deletes the VM's resources and the app's records, nothing else of the host.
+    const deleted = p.engine.applies.at(-1)?.destroy === true;
+    expect(deleted).toBe(true);
+    const all = p.deps.reporter.text();
+    for (const line of all.split("\n").filter((l) => /^\s*- delete /.test(l))) {
+      expect(line).toMatch(/module\.server\.|cloudflare_/);
+    }
+  });
+});
