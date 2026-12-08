@@ -65,7 +65,7 @@ function settings(insecure?: string): Record<string, string> {
   const [endpoint = "", token = ""] = creator.credentials.envVars;
   const flag = endpoint.replace(/[^_]+$/, "INSECURE");
   return {
-    [endpoint]: "https://pve.example.test:8006",
+    [endpoint]: "https://hypervisor.example.test:8006",
     [token]: fakeToken(creator.credentials.tokenRules[0]?.sample ?? ""),
     ...(insecure === undefined ? {} : { [flag]: insecure }),
   };

@@ -266,7 +266,7 @@ describe("projectEngine", () => {
     const settings = () => {
       const [endpoint = "", token = ""] = creator.credentials.envVars;
       const sample = creator.credentials.tokenRules[0]?.sample ?? "";
-      return { [endpoint]: "https://pve.example.test:8006", [token]: fakeToken(sample) };
+      return { [endpoint]: "https://hypervisor.example.test:8006", [token]: fakeToken(sample) };
     };
     /** The creator's flag that turns its certificate checks off (beside its endpoint's name). */
     const insecureFlag = (creator.credentials.envVars[0] ?? "").replace(/[^_]+$/, "INSECURE");
