@@ -18,6 +18,7 @@ import {
   readOptionalArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
 import { appDetectOptions, runAnalyze } from "../analyze";
 import { appFlag } from "../apps/choice";
 import { recordedAppDir } from "../apps/record";
@@ -30,11 +31,14 @@ import { setupNote } from "../environments/setup";
 import { HOSTING_TOKEN_VAR, hostingReach, SFTP_KEY_VAR } from "../hosting/panels";
 import { DEFAULT_CLOUD_PROVIDER, PORTAINER_TOKEN_VAR, providerFromTokens } from "../providers";
 import {
+  type CreatedServer,
   gitClient,
   hidePortainerAddress,
   type OwnServerConnection,
+  readCreatedServer,
   readOwnServer,
   readPortainerConnection,
+  recordCreatedServer,
   type SharesReference,
   serverlessName,
   setAsideServerAddresses,
@@ -60,9 +64,13 @@ import {
   recordHostingAnswers,
 } from "./hosting";
 import {
+  answersToCreatedServer,
   answersToOwnServer,
   answersToSharedServer,
+  askCreatedServerQuestions,
   askServerQuestions,
+  CREATED_SERVER_FIELDS,
+  type CreatedServerContext,
   type OwnServerAnswers,
   recordOwnServerAnswers,
   recordSharedServerAnswers,
@@ -102,7 +110,9 @@ export interface InterviewOptions {
    * the answers keyed by question id (`server.host`, …). Called after `ask`, only for `own` and
    * only when `answers` holds no server answers, in rounds (`askServerQuestions`): which kind of
    * server; for one of the user's the address, whether it is at home, then the rest; for another
-   * OpsCrew app's, that app's folder, app and environment.
+   * OpsCrew app's, that app's folder, app and environment. Also asks the follow-ups for a new
+   * server OpsCrew creates on the user's own hardware (`askCreatedServerQuestions`): its address,
+   * then its gateway and whether its network is at home, then the rest.
    */
   askServer?: (questions: ServerQuestion[]) => Promise<InterviewAnswers>;
   /**
@@ -166,6 +176,12 @@ export interface InterviewResult {
    * (never in `opscrew/requirements.yaml`).
    */
   ownServer?: OwnServerAnswers;
+  /**
+   * For a new server OpsCrew creates on the user's own hardware (a provider whose servers are set
+   * up by host plans): its address, gateway, login key and access, saved in `.opscrew/server.json`
+   * (never in `opscrew/requirements.yaml`).
+   */
+  created?: CreatedServer;
   /**
    * For the server of another of the user's OpsCrew apps, one OpsCrew created (`server.shares`):
    * that app's repository folder, app key and environment, saved in `.opscrew/server.json`.
@@ -280,20 +296,25 @@ async function loadPrevious(deps: PhaseDeps): Promise<Requirements | undefined> 
 }
 
 /**
- * How OpsCrew reached the user's own server so far (`.opscrew/server.json` → `own`). A damaged
- * file gives no previous answers and `damaged: true`; it is set aside (never deleted) only once
- * the new answers are valid.
+ * What `read` finds in `.opscrew/server.json` so far. A damaged file gives no previous answers and
+ * `damaged: true`; it is set aside (never deleted) only once the new answers are valid.
  */
-async function loadPreviousServer(
-  deps: PhaseDeps,
-): Promise<{ previous?: OwnServerConnection; damaged?: true }> {
+async function loadPreviousRecord<T>(
+  read: () => Promise<T | undefined>,
+): Promise<{ previous?: T; damaged?: true }> {
   try {
-    const previous = await readOwnServer(deps.paths);
+    const previous = await read();
     return previous === undefined ? {} : { previous };
   } catch (error) {
     if (errorCode(error) === "ARTIFACT_INVALID") return { damaged: true };
     throw error;
   }
+}
+
+/** The interview's summary for a new server OpsCrew creates on the user's own hardware. */
+function createdWhere(provider: string): string {
+  const { serverNoun, displayName } = cloudProvider(provider);
+  return `, a new ${serverNoun} on ${displayName}`;
 }
 
 /**
@@ -372,7 +393,10 @@ async function environmentSetupNote(
  * (`server.shares*`) that app is checked first (`firstApp`, which refuses before anything is
  * written) and its server's address is saved with the reference; on a server the user owns its
  * login, way of serving and pinned host key become this app's own (`ownFirstApp`), with no
- * reference kept. With `server.shares*` no budget is needed (FR-3026): a terminal asks the budget
+ * reference kept. For a new server OpsCrew creates on the user's own hardware (a provider whose
+ * servers are set up by host plans) it takes its follow-ups (`server.address`, `server.gateway`,
+ * the key and the access) from the answers or `options.askServer` and saves them in
+ * `.opscrew/server.json` → `created`. With `server.shares*` no budget is needed (FR-3026): a terminal asks the budget
  * after the server's questions, and only for another server. For an existing Portainer
  * (`provider: portainer`) it takes the follow-ups (`portainer.*`) from the answers or
  * `options.askPortainer`, confirms Portainer's certificate and lists its environments through
@@ -496,9 +520,10 @@ export async function runInterview(
     let first: FirstApp | undefined;
     let ownFirst: OwnFirstApp | undefined;
     let previousServer: OwnServerConnection | undefined;
+    let created: CreatedServer | undefined;
     let damagedRecord = false;
     if (requirements.provider === "own") {
-      const { damaged, ...loaded } = await loadPreviousServer(deps);
+      const { damaged, ...loaded } = await loadPreviousRecord(() => readOwnServer(paths));
       previousServer = loaded.previous;
       damagedRecord = damaged === true;
       if (damagedRecord) {
@@ -539,6 +564,35 @@ export async function runInterview(
         // written, and how to reach its server is read from its folder.
         first = await firstApp(deps, shares);
       } else ownServer = answersToOwnServer(split, serverContext);
+    } else if (setsUpByHostPlan(requirements.provider)) {
+      // A new server OpsCrew creates on the user's own hardware (ADR 0029, D15).
+      const { damaged, ...loaded } = await loadPreviousRecord(() => readCreatedServer(paths));
+      damagedRecord = damaged === true;
+      if (damagedRecord) {
+        reporter.warn(
+          "OpsCrew's record of your server (.opscrew/server.json) is damaged, so your earlier answers are not pre-filled.",
+        );
+      }
+      const createdContext: CreatedServerContext = {
+        provider: requirements.provider,
+        ...loaded,
+        ...(options.suggestedReachable !== undefined
+          ? { suggestedReachable: options.suggestedReachable }
+          : {}),
+        cloudflareDomain:
+          !noWeb && requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined,
+        ...(!noWeb && requirements.domain !== undefined ? { domain: requirements.domain } : {}),
+        ...(noWeb ? { noWeb: true } : {}),
+      };
+      let createdSplit = splitFollowUps(answers, "server", CREATED_SERVER_FIELDS);
+      if (!hasFollowUps(createdSplit) && options.askServer !== undefined) {
+        createdSplit = splitFollowUps(
+          await askCreatedServerQuestions(options.askServer, createdContext),
+          "server",
+          CREATED_SERVER_FIELDS,
+        );
+      }
+      created = answersToCreatedServer(createdSplit, createdContext);
     } else if (hasFollowUps(split)) {
       reporter.warn(
         "The answers about a server you already have (server.*) were ignored, because the app does not run on your own server.",
@@ -592,7 +646,10 @@ export async function runInterview(
         `${toPosixRelative(paths.root, paths.files.architecture)} now describes ${requirements.appDir}. The Analyst's AI review was not re-run; run \`opscrew analyze${await appFlag(paths.root, paths.app)}\` to add it.`,
       );
     }
-    if ((ownServer !== undefined || first !== undefined) && damagedRecord) {
+    if (
+      (ownServer !== undefined || first !== undefined || created !== undefined) &&
+      damagedRecord
+    ) {
       const copy = await setAsideServerAddresses(paths);
       if (copy !== undefined) {
         reporter.warn(
@@ -611,6 +668,13 @@ export async function runInterview(
       await recordOwnServerAnswers(paths, ownServer);
       reporter.info(
         "Saved how to reach your server in .opscrew/server.json, on this computer only.",
+      );
+    }
+    if (created !== undefined) {
+      // The new server's address, gateway and login key stay on this computer.
+      await recordCreatedServer(paths, created);
+      reporter.info(
+        "Saved the new server's address and how OpsCrew logs in to it in .opscrew/server.json, on this computer only.",
       );
     }
     if (shares !== undefined && first !== undefined) {
@@ -659,9 +723,11 @@ export async function runInterview(
               ? ", your hosting account"
               : isServerlessProvider(requirements.provider)
                 ? `, ${serverlessName(requirements.provider)}`
-                : requirements.region === undefined
-                  ? ""
-                  : `, ${requirements.region}`;
+                : setsUpByHostPlan(requirements.provider)
+                  ? createdWhere(requirements.provider)
+                  : requirements.region === undefined
+                    ? ""
+                    : `, ${requirements.region}`;
     await deps.state.markPhase(
       "interview",
       "ok",
@@ -672,6 +738,7 @@ export async function runInterview(
       questions,
       reanalyzed,
       ...(ownServer ? { ownServer } : {}),
+      ...(created ? { created } : {}),
       ...(shares ? { shares } : {}),
       ...(portainer ? { portainer } : {}),
       ...(hosting ? { hosting } : {}),

@@ -12,7 +12,7 @@ import {
   type ServerlessProvider,
   type ServiceKind,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { frameworkName } from "../analyze/summary";
 import { hostedKinds } from "../design/components";
 import { NO_WEB_TARGET_REASON } from "../design/plan";
@@ -144,8 +144,10 @@ function candidateHint(facts: ProjectFacts, dir: string): string | undefined {
  * The interview questions for a project: only those that cannot be inferred from the facts, with
  * previous answers pre-filled as defaults. When the facts describe the repository root and
  * `appCandidates` (from `detectProjectDetails`) lists several apps, the first question asks which
- * one to deploy (`appDir`). The provider question offers Hetzner Cloud, DigitalOcean and a server
- * the user already has (`own`, whose follow-ups come from `buildServerQuestions`) and an existing
+ * one to deploy (`appDir`). The provider question offers the cloud providers, each provider whose
+ * servers are set up by host plans as a new server on it (whose follow-ups come from
+ * `buildCreatedServerQuestions`), a server the user already has (`own`, whose follow-ups come
+ * from `buildServerQuestions`) and an existing
  * Portainer (`portainer`, whose follow-ups come from `buildPortainerQuestions`); for both the
  * region is ignored. This computer (`localhost`) ignores the region, the domain and its DNS.
  * Cloudflare's hosting and GitHub Pages are offered where they fit (`context.serverless`), and a
@@ -216,9 +218,13 @@ export function buildQuestions(
         : {}),
       kind: "single-select",
       options: [
-        ...CLOUD_PROVIDERS.map(({ id, texts }) => ({
+        // A provider whose servers are set up by host plans creates a new server of the user's own
+        // (ADR 0029, D15); its follow-ups come from `buildCreatedServerQuestions`.
+        ...CLOUD_PROVIDERS.map(({ id, displayName, serverNoun, texts }) => ({
           value: id,
-          label: texts.interview.label,
+          label: setsUpByHostPlan(id)
+            ? `A new ${serverNoun} on ${displayName}`
+            : texts.interview.label,
           hint: texts.interview.hint,
         })),
         ...(!noWeb && context.managedProviders?.includes("aws") === true

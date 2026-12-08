@@ -13,7 +13,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { runAnalyze } from "../analyze";
 import { runDesign } from "../design";
@@ -287,7 +287,11 @@ describe("provider question", () => {
       required: true,
       default: "hetzner",
       options: [
-        ...CLOUD_PROVIDERS.map(({ id, texts }) => ({ value: id, ...texts.interview })),
+        ...CLOUD_PROVIDERS.map(({ id, displayName, serverNoun, texts }) => ({
+          value: id,
+          ...texts.interview,
+          ...(setsUpByHostPlan(id) ? { label: `A new ${serverNoun} on ${displayName}` } : {}),
+        })),
         {
           value: "own",
           label: "A server you already have",
@@ -328,6 +332,61 @@ describe("provider question", () => {
         { now, facts: facts() },
       ).domain,
     ).toBe("api.shop.example.com");
+  });
+
+  describe("a provider whose servers are set up by host plans (ADR 0029, D15)", () => {
+    const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+
+    it("is offered as a new server on its display name, with its hint, also for a worker", () => {
+      expect(hostPlan.length).toBeGreaterThan(0);
+      for (const noWeb of [false, true]) {
+        const options = providerQuestion(
+          buildQuestions(facts(), undefined, [], { noWeb }),
+        )?.options;
+        for (const { id, displayName, serverNoun, texts } of hostPlan) {
+          expect(options?.find((o) => o.value === id)).toEqual({
+            value: id,
+            label: `A new ${serverNoun} on ${displayName}`,
+            hint: texts.interview.hint,
+          });
+        }
+        // The cloud targets keep their own labels.
+        for (const { id, texts } of CLOUD_TARGET_PROVIDERS) {
+          expect(options?.find((o) => o.value === id)?.label).toBe(texts.interview.label);
+        }
+      }
+    });
+
+    it("is the default when chosen before", () => {
+      for (const { id } of hostPlan) {
+        const previous = previousWith(id as CloudProvider);
+        expect(providerQuestion(buildQuestions(facts(), previous))?.default).toBe(id);
+      }
+    });
+
+    it("records no region, and leaves the domain's check to the server's answers", () => {
+      for (const { id } of hostPlan) {
+        // The region answered is dropped: the server is on the user's own hardware.
+        const requirements = answersToRequirements(
+          { ...BASE_ANSWERS, provider: id.toUpperCase() },
+          { now, facts: facts() },
+        );
+        expect(requirements.provider).toBe(id);
+        expect(requirements.region).toBeUndefined();
+        const { region: _region, ...noRegion } = BASE_ANSWERS;
+        expect(
+          answersToRequirements(
+            {
+              ...noRegion,
+              provider: id,
+              domain: "api.shop.example.com",
+              dnsProvider: "cloudflare",
+            },
+            { now, facts: facts() },
+          ),
+        ).toMatchObject({ provider: id, domain: "api.shop.example.com" });
+      }
+    });
   });
 
   it("labels regions without naming one provider's locations", () => {
