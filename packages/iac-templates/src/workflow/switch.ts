@@ -753,8 +753,9 @@ export function startProcesses(services: readonly string[], failed: readonly str
 
 /**
  * Stops the app's web, workers, cron, enabled companions ({@link processServices},
- * {@link companionServices}) and the game-server agent, as the data under them changes (restore,
- * retarget, database rollback): the agent never starts the game or copies its world meanwhile.
+ * {@link companionServices}) and the game-server agent, as the data under them changes (a snapshot
+ * restore, the holds of `opscrew restore` and of the changes on extra servers ({@link holdApp}), a
+ * database rollback): the agent never starts the game or copies its world meanwhile.
  */
 export function stopApp(plan: DeployPlan): string {
   const game = gameServerAgentOf(plan) === undefined ? [] : [GAME_AGENT_SERVICE];
@@ -3003,6 +3004,7 @@ export function rollbackCommands(
   ];
   const agent = o.serverAgent === "on";
   /** The switch to `$APP_IMAGE` by `p`'s strategy, then the workers and cron that ran. */
+  const game = startGameAgent(plan);
   const back = (p: DeployPlan) => [
     ...switchApp(
       p,
@@ -3015,7 +3017,7 @@ export function rollbackCommands(
     ),
     ...restoreProcesses(processServices(plan)),
     // The game-server agent a database rollback stopped with the app (stopApp).
-    ...(startGameAgent(plan) === undefined ? [] : [startGameAgent(plan) as string]),
+    ...(game === undefined ? [] : [game]),
   ];
   const data = databaseRollback(plan, o);
   return [
