@@ -1172,4 +1172,93 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
     // The own login is not written until the new server answers.
     expect(await readOwnServer(d.paths)).toBeUndefined();
   });
+
+  it("runInterview records an answers file's new server in created, never in requirements.yaml", async () => {
+    const d = await deps();
+    const result = await runInterview(d, {
+      answers: {
+        ...BASE,
+        dataCriticality: "none",
+        provider,
+        region: "eu-central",
+        server: { ...STATIC, key: "~/.ssh/id_ed25519", home: "no", reachable: "yes" },
+      },
+    });
+    const expected = {
+      address: "192.168.1.50/24",
+      gateway: "192.168.1.1",
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      reachable: true,
+      // No domain on Cloudflare: served with DNS only, as for a server the user already has.
+      serve: "dns-only",
+    };
+    expect(result.created).toEqual(expected);
+    expect(result.ownServer).toBeUndefined();
+    expect(await readCreatedServer(d.paths)).toEqual(expected);
+    expect(await readOwnServer(d.paths)).toBeUndefined();
+    const text = await readFile(d.paths.files.requirements, "utf8");
+    expect(text).toContain(`provider: ${provider}`);
+    expect(text).not.toMatch(/192\.168|id_ed25519|region|server/);
+    // Not ignored as the answers of a server the user already has.
+    expect(d.reporter.text()).not.toContain("were ignored");
+    expect(d.reporter.text()).toContain(".opscrew/server.json, on this computer only");
+    const summary = (await d.state.read()).phases.interview?.summary;
+    expect(summary).toContain(`a ${noun} on ${HOST_PLAN.displayName}`);
+    expect(summary).not.toContain("192.168");
+  });
+
+  it("runInterview refuses invalid answers before anything is written", async () => {
+    const d = await deps();
+    await expect(
+      runInterview(d, {
+        answers: {
+          ...BASE,
+          dataCriticality: "none",
+          provider,
+          server: { address: "192.168.1.50" },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(readFile(d.paths.files.requirements, "utf8")).rejects.toThrow();
+    expect(await readCreatedServer(d.paths)).toBeUndefined();
+  });
+
+  it("runInterview asks the new server's questions in a terminal, pre-filled from the last answers", async () => {
+    const d = await deps();
+    const rounds: string[][] = [];
+    const terminal = (typed: InterviewAnswers) =>
+      runInterview(d, {
+        ask: async () => ({ ...BASE, dataCriticality: "none", provider }),
+        askServer: async (questions) => {
+          rounds.push(questions.map((q) => q.id));
+          return Object.fromEntries(questions.map((q) => [q.id, typed[q.id] ?? q.default]));
+        },
+      });
+    const result = await terminal({ "server.address": "dhcp", "server.home": false });
+    expect(rounds).toEqual([
+      ["server.address"],
+      ["server.home"],
+      ["server.key", "server.reachable", "server.serve"],
+    ]);
+    expect(result.created).toEqual({
+      address: "dhcp",
+      agent: true,
+      reachable: true,
+      serve: "dns-only",
+    });
+    expect(await readCreatedServer(d.paths)).toEqual(result.created);
+    rounds.length = 0;
+    let address: unknown;
+    await runInterview(d, {
+      ask: async () => ({ ...BASE, dataCriticality: "none", provider }),
+      askServer: async (questions) => {
+        rounds.push(questions.map((q) => q.id));
+        address ??= questions.find((q) => q.id === "server.address")?.default;
+        return Object.fromEntries(questions.map((q) => [q.id, q.default]));
+      },
+    });
+    expect(address).toBe("dhcp");
+    expect(rounds[0]).toEqual(["server.address"]);
+  });
 });
