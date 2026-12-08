@@ -1,10 +1,9 @@
 /**
  * Bundles OpsCrew's pure controller decision CLI (`src/decision-cli.ts`) into one unminified ESM
  * script that needs only Node's built-in `node:process` and the pure `node:path` (the plan schema's
- * path normalizers), and writes it into
- * `src/generated/bundle.ts` as `CONTROLLER_DECISION_SCRIPT` and `CONTROLLER_DECISION_SHA256`.
- * Run `pnpm --filter @opscrew/controllers gen:bundle` and commit the result; `src/bundle.test.ts`
- * fails when the committed bundle is out of date.
+ * path normalizers), and writes it into `src/generated/bundle.ts` as `CONTROLLER_DECISION_SCRIPT`
+ * and `CONTROLLER_DECISION_SHA256`. Run `pnpm --filter @opscrew/controllers gen:bundle` and commit
+ * the result; `src/bundle.test.ts` fails when the committed bundle is out of date.
  */
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
