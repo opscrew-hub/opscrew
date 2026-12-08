@@ -58,7 +58,7 @@ import {
   webProcessOf,
   workflowPathFor,
 } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames } from "../apps/names";
@@ -160,6 +160,13 @@ import {
   uncallableRouteJobs,
 } from "./components";
 import { convertMoney, EXCHANGE_RATE_NOTE, offerTerms, priceLabel } from "./cost";
+import {
+  type CreatedServer,
+  createdHomeDesign,
+  createdPlan,
+  createdServerUnknown,
+  priceCreated,
+} from "./created";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
@@ -418,6 +425,8 @@ export interface DesignPreview {
   serverless?: ServerlessDesignChoice;
   /** A hosting account: its target as design filled it, and what design says of it. */
   hosting?: HostingDesignChoice;
+  /** A server OpsCrew creates and sets up as one the user owns: the plan's `target.created`. */
+  created?: CreatedServer;
   /** What runs next to the app, with the previous plan's edits kept. */
   components: Components;
   /** One plain sentence per component, licence, storage choice and kept edit. */
@@ -564,15 +573,7 @@ async function ownServerAccess(
       throw refuseNoWebTarget("A server at home", declaredPath);
     }
     const reachable = input?.access === "public" ? true : recorded?.reachable;
-    if (reachable === undefined) {
-      throw new OpsCrewError(
-        "PHASE_PRECONDITION",
-        "opscrew/requirements.yaml says the app runs on a server you already have, but OpsCrew does not know how to reach it on this computer.",
-        {
-          hint: "Run `opscrew interview` and answer the questions about your server, then run `opscrew design` again.",
-        },
-      );
-    }
+    if (reachable === undefined) throw serverUnknown(requirements);
     if (!reachable) {
       throw refuseNoWebTarget("A server the internet cannot reach", declaredPath);
     }
@@ -583,21 +584,31 @@ async function ownServerAccess(
   const recorded = await readOwnServer(deps.paths);
   const home = recorded?.home !== undefined;
   const reachable = input?.access === "public" || home ? true : recorded?.reachable;
-  if (reachable === undefined) {
-    throw new OpsCrewError(
-      "PHASE_PRECONDITION",
-      "opscrew/requirements.yaml says the app runs on a server you already have, but OpsCrew does not know how to reach it on this computer.",
-      {
-        hint: "Run `opscrew interview` and answer the questions about your server, then run `opscrew design` again.",
-      },
-    );
-  }
+  if (reachable === undefined) throw serverUnknown(requirements);
   const serving = ownServerServing({ reachable, serve: recorded?.serve, requirements });
   if (serving === "proxy" && recorded !== undefined && !home && !mayHavePublicIpv4(recorded)) {
     const { message, hint } = proxyNeedsIpv4Message();
     throw new OpsCrewError("PHASE_PRECONDITION", message, { hint });
   }
   return serving;
+}
+
+/**
+ * The refusal when the interview has recorded nothing about the server: the one the user owns, or
+ * the one OpsCrew creates for the app.
+ */
+function serverUnknown(requirements: Requirements): OpsCrewError {
+  const { provider } = requirements;
+  if (isCloudProvider(provider) && setsUpByHostPlan(provider)) {
+    return createdServerUnknown(provider);
+  }
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    "opscrew/requirements.yaml says the app runs on a server you already have, but OpsCrew does not know how to reach it on this computer.",
+    {
+      hint: "Run `opscrew interview` and answer the questions about your server, then run `opscrew design` again.",
+    },
+  );
 }
 
 /** Warnings about the app itself: background jobs and what detection noted. */
@@ -1055,6 +1066,23 @@ async function priceOptions(
     ...designed.components,
     services: designed.components.services.filter((s) => placed[s.name] === undefined),
   };
+  // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15).
+  if (isCloudProvider(requirements.provider) && setsUpByHostPlan(requirements.provider)) {
+    return priceCreated(deps, {
+      facts,
+      requirements,
+      provider: requirements.provider,
+      serving: await ownServerAccess(deps, ownServer, requirements, noWeb),
+      designed,
+      components,
+      edge,
+      previous,
+      warn: warner(deps, warnings),
+      warnings,
+      appWarnings: () => appWarnings(facts, designed.components, warner(deps, warnings)),
+      ...(override === undefined ? {} : { catalog: override }),
+    });
+  }
   if (ownCatalog !== undefined) {
     return priceOwnServer(
       deps,
@@ -1301,7 +1329,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   let ownServer = options.ownServer;
   let home: HomeDesign | undefined;
   const flags = await commandFlags(paths.root, name, paths.app);
-  if (inputs.requirements.provider === "own") {
+  // A server OpsCrew creates is served as one the user owns (ADR 0029, D15).
+  if (inputs.requirements.provider === "own" || setsUpByHostPlan(inputs.requirements.provider)) {
     // A second app is served as the app whose server it shares is (plan 7., step 3).
     if (noWeb === undefined && ownServer?.shares !== undefined) {
       requireSharedServing(ownServer.shares.first, inputs.requirements, flags);
@@ -1322,13 +1351,24 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     ownServer = { ...ownServer, access, serving };
     // A server at home: what it sees of its network decides how it serves, or stops design,
     // before anything is said (a proxied app's address is hidden from here on) or written.
+    // A server OpsCrew creates has no network to read before it exists: provision reads it.
+    const { provider } = inputs.requirements;
+    const creating = isCloudProvider(provider) && setsUpByHostPlan(provider);
     if (noWeb === undefined) {
-      home = await designHome(deps, {
-        serving,
-        network: ownServer.homeNetwork,
-        previous,
-        requirements: inputs.requirements,
-      });
+      home =
+        creating && ownServer.homeNetwork === undefined
+          ? await createdHomeDesign(deps, {
+              provider,
+              serving,
+              previous,
+              requirements: inputs.requirements,
+            })
+          : await designHome(deps, {
+              serving,
+              network: ownServer.homeNetwork,
+              previous,
+              requirements: inputs.requirements,
+            });
     }
   }
 
@@ -1444,8 +1484,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   );
   const codeChanges =
     serverless === undefined ? derivedChanges : serverlessCodeChanges(serverless, derivedChanges);
-  const planFor = (planned: Components) =>
-    optionToPlan(chosen, {
+  const planFor = (planned: Components) => {
+    const plan = optionToPlan(chosen, {
       facts,
       requirements,
       now,
@@ -1464,6 +1504,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       components: planned,
       placed: edits.placed,
     });
+    return preview.created === undefined ? plan : createdPlan(plan, preview.created);
+  };
   let planned = components;
   let droppedAbsolute: { dropped: ("sqlite" | "files" | "volumes")[]; lines: string[] } = {
     dropped: [],
@@ -2213,7 +2255,11 @@ function liveProvider(
   const { deployment } = plan;
   if (deployment.destroyedAt !== undefined) return undefined;
   const applied = deployment.lastApplyAt !== undefined || stateExists;
-  return applied ? plan.target.provider : undefined;
+  if (!applied) return undefined;
+  // A server OpsCrew created runs at the provider that created it (ADR 0029, D15).
+  return plan.target.provider === "own"
+    ? (plan.target.created?.provider ?? "own")
+    : plan.target.provider;
 }
 
 /**
@@ -2291,8 +2337,11 @@ function providerSwitchBlock(
   const portainer = current === "portainer" || requested === "portainer";
   const localhost = current === "localhost";
   const hosting = current === "hosting" || requested === "hosting";
+  const owns = current === "own" || requested === "own";
+  // A server OpsCrew creates and sets up as the user's own (ADR 0029, D15).
+  const created = [current, requested].find((id) => setsUpByHostPlan(id));
   let hint: string;
-  if (portainer || localhost || hosting || serverless || current === "own" || requested === "own") {
+  if (portainer || localhost || hosting || serverless || owns || created !== undefined) {
     // `opscrew retarget` does not move an app to or from a Portainer, a server the user owns,
     // this computer, a server-less target or a hosting account.
     const what = portainer
@@ -2303,7 +2352,9 @@ function providerSwitchBlock(
           ? "a hosting account"
           : serverless !== undefined
             ? serverlessName(serverless)
-            : "a server you already own";
+            : !owns && created !== undefined
+              ? providerName(created)
+              : "a server you already own";
     const there = deployed && !hasServer ? " on the computer that provisioned it" : "";
     hint = `OpsCrew cannot move an app to or from ${what}. Run \`opscrew destroy\`${there} first and then \`opscrew design\`, ${keep}`;
   } else if (hasServer) {
