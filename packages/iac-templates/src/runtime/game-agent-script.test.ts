@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -52,7 +53,9 @@ let docker: string[] = [];
 let atStart: { request?: string; backups: string[] }[] = [];
 
 const at = (path: string) => `${root}/${path}`;
-const read = (path: string) => (existsSync(at(path)) ? readFileSync(at(path), "utf8") : undefined);
+/** A file's text, or undefined when no file is there (a folder in its place counts as none). */
+const read = (path: string) =>
+  existsSync(at(path)) && statSync(at(path)).isFile() ? readFileSync(at(path), "utf8") : undefined;
 const request = () => read(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}`);
 const audit = () =>
   (read("audit.jsonl") ?? "")
@@ -235,6 +238,8 @@ describe("the game-server agent's game-update", () => {
       "POST /containers/mc-app-1/stop",
       "POST /containers/mc-app-1/start",
     ]);
+    // The game started again and found no request file: only the folder in its place.
+    expect(atStart.map((start) => start.request)).toEqual([undefined]);
     // One temp-file writer, used by the update request and the config edit.
     const script = renderGameAgentScript();
     expect(script.match(/\.tmp-/g)).toHaveLength(1);
