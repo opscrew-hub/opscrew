@@ -17,7 +17,7 @@ import { DNS_ELSEWHERE, ISP_TERMS, LARGE_MEDIA, updaterTokenReach } from "../hom
 import { UPDATER_TOKEN_VAR, updaterTokenRecipe } from "../home/token";
 import { requireNoSharedPreviews } from "../previews/host";
 import { vpsConnector } from "../providers";
-import { readOwnServer } from "../shared/server-record";
+import { readCreatedServer } from "../shared/server-record";
 import type { Components, DesignedComponents } from "./components";
 import type { HomeDesign } from "./home";
 import {
@@ -238,7 +238,7 @@ export interface CreatedHomeInput {
 }
 
 /**
- * Design for a server OpsCrew creates at the user's home (`own.home` recorded, not served through
+ * Design for a server OpsCrew creates at the user's home (`created.home` recorded, not served through
  * the tunnel) before it exists, so before its network can be read: `target.home.ipv4` is the
  * plan's, else IPv4, and `opscrew provision` reads the network on the new server once it answers,
  * before it sets it up (the checks `designHome` makes, the networks that may reach SSH, the
@@ -250,8 +250,8 @@ export async function createdHomeDesign(
   deps: Pick<PhaseDeps, "paths">,
   input: CreatedHomeInput,
 ): Promise<HomeDesign | undefined> {
-  const own = await readOwnServer(deps.paths);
-  if (own?.home === undefined || input.serving === "tunnel") return undefined;
+  const created = await readCreatedServer(deps.paths);
+  if (created?.home === undefined || input.serving === "tunnel") return undefined;
   const { paths } = deps;
   const flags = await commandFlags(paths.root, paths.environment, paths.app);
   await requireNoSharedPreviews(paths, "serving it at home", `opscrew design${flags}`, true);
@@ -280,5 +280,5 @@ export async function createdHomeDesign(
       updaterTokenReach(zone),
     );
   }
-  return { ipv4, record: own.home, lines, planFile, flags };
+  return { ipv4, record: created.home, lines, planFile, flags };
 }

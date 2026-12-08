@@ -122,6 +122,8 @@ import {
   keepCostTimes,
   type MemoryLimit,
   memoryHeadroom,
+  type OwnServerConnection,
+  readCreatedServer,
   readOwnServer,
   readPortainerConnection,
   serverAddress,
@@ -557,6 +559,24 @@ async function prodPlanOf(deps: PhaseDeps): Promise<DeployPlan | undefined> {
  * its network decides the rest (`designHome`).
  * @throws OpsCrewError `PHASE_PRECONDITION` when the interview has no answers about the server.
  */
+/**
+ * What the interview recorded about how the app's server is reached: for a provider whose servers
+ * are set up by host plans, the server OpsCrew creates there (`.opscrew/server.json` → `created`,
+ * ADR 0029 D15), with its address standing for the host; else the user's own server (`own`).
+ */
+async function serverAnswers(
+  deps: Pick<PhaseDeps, "paths">,
+  requirements: Requirements,
+): Promise<
+  | (Pick<OwnServerConnection, "home" | "reachable" | "serve" | "publicIpv4"> & { host: string })
+  | undefined
+> {
+  const { provider } = requirements;
+  if (!(isCloudProvider(provider) && setsUpByHostPlan(provider))) return readOwnServer(deps.paths);
+  const created = await readCreatedServer(deps.paths);
+  return created === undefined ? undefined : { ...created, host: created.address };
+}
+
 async function ownServerAccess(
   deps: PhaseDeps,
   input: OwnServerDesignInput | undefined,
@@ -568,7 +588,7 @@ async function ownServerAccess(
     if (input?.serving === "tunnel" || input?.access === "tunnel") {
       throw refuseNoWebTarget("A server behind a Cloudflare Tunnel", declaredPath);
     }
-    const recorded = await readOwnServer(deps.paths);
+    const recorded = await serverAnswers(deps, requirements);
     if (recorded?.home !== undefined) {
       throw refuseNoWebTarget("A server at home", declaredPath);
     }
@@ -581,7 +601,7 @@ async function ownServerAccess(
   }
   if (input?.serving !== undefined) return input.serving;
   if (input?.access === "tunnel") return "tunnel";
-  const recorded = await readOwnServer(deps.paths);
+  const recorded = await serverAnswers(deps, requirements);
   const home = recorded?.home !== undefined;
   const reachable = input?.access === "public" || home ? true : recorded?.reachable;
   if (reachable === undefined) throw serverUnknown(requirements);

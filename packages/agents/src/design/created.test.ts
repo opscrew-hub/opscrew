@@ -16,6 +16,8 @@ import {
 } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { recordOwnServerAnswers } from "../interview";
+import { answersToCreatedServer } from "../interview/own-server";
+import { recordCreatedServer } from "../shared/server-record";
 import {
   autoBuild,
   createTestPhaseDeps,
@@ -276,11 +278,19 @@ const publicAnswers = () => ({
   serve: "dns-only" as const,
 });
 
-/** The interview's answers for a server at home, served behind Cloudflare's proxy. */
-const homeAnswers = () => ({
-  host: LAN_IPV4,
-  port: 22,
-  user: "opscrew",
+/** What the interview records for a new server served directly (`created`). */
+const createdPublic = () => ({
+  address: "203.0.113.10/24",
+  gateway: "203.0.113.1",
+  agent: true,
+  reachable: true,
+  serve: "dns-only" as const,
+});
+
+/** What the interview records for a new server at home, served behind Cloudflare's proxy. */
+const createdHome = () => ({
+  address: `${LAN_IPV4}/24`,
+  gateway: "192.168.1.1",
   agent: true,
   home: {},
   serve: "proxy" as const,
@@ -368,7 +378,16 @@ describe("design for requirements naming a host-plan provider", () => {
     const deps = await setup(
       createdRequirements({ dnsProvider: "cloudflare", domain: "shop.example.com" }),
     );
-    await recordOwnServerAnswers(deps.paths, homeAnswers());
+    await recordCreatedServer(deps.paths, createdHome());
+    // Once provision created it, it is the user's own server at home, whose network design reads.
+    await recordOwnServerAnswers(deps.paths, {
+      host: LAN_IPV4,
+      port: 22,
+      user: "opscrew",
+      agent: true,
+      home: {},
+      serve: "proxy",
+    });
     const result = await runDesign(deps, { ownServer: { homeNetwork: homeNetworkFacts() } });
     expect(result.plan.target).toMatchObject({
       provider: "own",
@@ -384,7 +403,7 @@ describe("design for requirements naming a host-plan provider", () => {
     const deps = await setup(
       createdRequirements({ dnsProvider: "cloudflare", domain: "shop.example.com" }),
     );
-    await recordOwnServerAnswers(deps.paths, homeAnswers());
+    await recordCreatedServer(deps.paths, createdHome());
     const result = await runDesign(deps, { ownServer: {} });
     expect(result.plan.target).toMatchObject({
       provider: "own",
@@ -409,6 +428,32 @@ describe("design for requirements naming a host-plan provider", () => {
     });
   });
 
+  it("designs from what the interview records, with no login of a server the user owns", async () => {
+    const deps = await setup(
+      createdRequirements({ dnsProvider: "cloudflare", domain: "shop.example.com" }),
+    );
+    const answers = {
+      values: {
+        address: "203.0.113.10/24",
+        gateway: "203.0.113.1",
+        home: "no",
+        key: "agent",
+        reachable: "yes",
+        serve: "dns-only",
+      },
+      unknown: [],
+    };
+    await recordCreatedServer(deps.paths, answersToCreatedServer(answers, { provider: creator }));
+    const result = await runDesign(deps);
+    expect(result.plan.target).toMatchObject({
+      provider: "own",
+      access: "public",
+      created: { provider: creator },
+    });
+    expect(result.plan.target).not.toHaveProperty("home");
+    expect(result.plan.dns.proxied).toBe(false);
+  });
+
   it("says to describe the new server in the interview when nothing about it is recorded", async () => {
     const deps = await setup();
     const error = await runDesign(deps).catch((thrown: unknown) => thrown);
@@ -430,6 +475,7 @@ describe("switching to or from a created server", () => {
   ): Promise<TestPhaseDeps> {
     const deps = await setup(requirements);
     await recordOwnServerAnswers(deps.paths, publicAnswers());
+    await recordCreatedServer(deps.paths, createdPublic());
     const { plan } = await runDesign(deps, design);
     await writeArtifact("plan", deps.paths.files.plan, {
       ...plan,
