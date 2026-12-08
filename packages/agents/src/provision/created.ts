@@ -264,6 +264,15 @@ export interface CreatedHandOff {
   address: ServerAddress;
 }
 
+/**
+ * `error` after the apply created the server of `plan`: never "nothing was changed", which is no
+ * longer true, and the server said to be there but not set up yet.
+ */
+export function createdStop(plan: Pick<DeployPlan, "target">, error: unknown): unknown {
+  const created = createdTarget(plan);
+  return created === undefined ? error : afterCreation(error, words(created).noun);
+}
+
 /** `error` after the server was created: never "nothing was changed", which is no longer true. */
 function afterCreation(error: unknown, noun: string): unknown {
   if (!(error instanceof OpsCrewError)) return error;

@@ -1,7 +1,14 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ApprovalRequest, FirewallApi, WantedFirewall } from "@opscrew/contracts";
+import { FakeZone } from "@opscrew/connector-cloudflare/testing";
+import type {
+  ApprovalRequest,
+  FirewallApi,
+  ServerSnapshotApi,
+  WantedFirewall,
+} from "@opscrew/contracts";
+import { findExecutable } from "@opscrew/core";
 import { fakeToken } from "@opscrew/core/testing";
 import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
@@ -22,7 +29,9 @@ import {
   ED25519_FINGERPRINT,
   FakeEngine,
   FakeFirewalls,
+  FakeGitHub,
   FakeHostServer,
+  fakeSharedCloudflare,
   fakeWantedFirewall,
   freshFacts,
   homeNetworkFacts,
@@ -35,14 +44,18 @@ import {
   ownCloudflare,
   ownPlan,
   ownRunner,
+  PUBLIC_CHANGES,
   placeholderKey,
+  publicOutputs,
   ScriptedApprovalHandler,
   ScriptedRunner,
 } from "../testing";
 import { adminPublicKey, handOffCreated, requireNoUnknownServer } from "./created";
 import { applyOwnHostPlan, ownEngineEnv, ownTarget, prepareOwnServer } from "./own";
 import { planAndApply } from "./plan-apply";
+import { runProvision } from "./run";
 import { provisionEngine } from "./steps";
+import type { ProvisionServices } from "./types";
 
 /** The first provider whose servers are set up by host plans, as the registry lists it. */
 const creator = (() => {
@@ -470,5 +483,101 @@ describe("every engine run of a created own server starts with the creator's che
       });
     }
     expect(engine).not.toHaveBeenCalled();
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("runProvision for a created own server", () => {
+  const SERVER_CREATE = {
+    address: "module.server.vm.this",
+    type: "vm",
+    name: "this",
+    provider: "registry.opentofu.org/fake/fake",
+    action: "create" as const,
+  };
+
+  /** A project from the interview's record, with every outside service faked. */
+  async function provisionWorld() {
+    const events: string[] = [];
+    const w = await world({
+      answer: (request) => {
+        events.push(request.kind);
+        return true;
+      },
+    });
+    const engine = new OwnEngine([...PUBLIC_CHANGES, SERVER_CREATE], {
+      ...publicOutputs(),
+      ...createdOutputs(),
+    });
+    const verify = vi.fn(async () => {
+      events.push("check");
+      return { ok: true, message: "Ready (TLS via pinned CA (0123456789abcdef…))." };
+    });
+    const findAppServers = vi.fn(async () => {
+      events.push("find servers");
+      return [];
+    });
+    const services: ProvisionServices = {
+      engine: async () => engine,
+      github: new FakeGitHub(),
+      cloudflare: ownCloudflare(),
+      tcpConnect: async () => true,
+      sleep: async () => undefined,
+      own: { host: w.host, homeDir: w.home },
+      sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
+      provider: {
+        configured: true,
+        verify,
+        servers: { findAppServers } as unknown as ServerSnapshotApi,
+      },
+      firewalls: { [CREATED.provider]: new FakeFirewalls((entry) => events.push(entry)) },
+    };
+    return { ...w, events, engine, services, findAppServers };
+  }
+
+  const waits = (text: string) => text.split("Waiting for SSH on the new").length - 1;
+
+  it("creates the server after approval 1 and sets it up after approval 2, from the interview's answers", async () => {
+    const p = await provisionWorld();
+    const result = await runProvision(p.deps, {
+      services: p.services,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    const at = (event: string) => p.events.indexOf(event);
+    expect(at("check")).toBeGreaterThanOrEqual(0);
+    expect(at("check")).toBeLessThan(at("find servers"));
+    expect(at("find servers")).toBeLessThan(at("iac-apply"));
+    expect(at("iac-apply")).toBeLessThan(at("sync shop-firewall"));
+    expect(at("sync shop-firewall")).toBeLessThan(at("host-apply"));
+    expect(p.events.filter((e) => e === "iac-apply" || e === "host-apply")).toEqual([
+      "iac-apply",
+      "host-apply",
+    ]);
+    expect(p.engine.plans[0]?.env).toMatchObject({
+      TF_VAR_created_address: `${OWN_IPV4}/24`,
+      TF_VAR_admin_ssh_public_key: ADMIN_KEY,
+      TF_VAR_server_ipv4: OWN_IPV4,
+    });
+    expect(await readOwnServer(p.deps.paths)).toMatchObject({
+      host: OWN_IPV4,
+      user: MODULE_USER,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    expect(result.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(p.host.applies).toHaveLength(1);
+    expect(waits(p.deps.reporter.text())).toBe(1);
+  });
+
+  it("takes the own-server path on a later run: no hand-off, no look for unknown servers", async () => {
+    const p = await provisionWorld();
+    await runProvision(p.deps, { services: p.services, hostKey: ED25519_FINGERPRINT });
+    const inspections = p.host.inspections;
+    p.engine.changes = [];
+    await p.git(p.root, "checkout", "-q", "main");
+    await p.git(p.root, "merge", "-q", "opscrew/deploy-setup");
+    await runProvision(p.deps, { services: p.services, hostKey: ED25519_FINGERPRINT });
+    expect(waits(p.deps.reporter.text())).toBe(1);
+    expect(p.findAppServers).toHaveBeenCalledTimes(1);
+    // Connected and inspected before anything was planned, as on any server the user owns.
+    expect(p.host.inspections).toBeGreaterThan(inspections);
   });
 });
