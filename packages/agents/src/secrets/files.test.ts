@@ -128,4 +128,17 @@ describe("the recovery copy's files", () => {
     expect(Object.keys(files)).toEqual(["home/app_values.json"]);
     expect(deps.redactor.redact("the host is db-pooler")).not.toContain("db-pooler");
   });
+
+  it("mask every recorded value when the plan can't be read at all (a folder), never stopping", async () => {
+    const deps = await createTestPhaseDeps();
+    await writeAppValues(
+      deps,
+      { app: { env: [] } },
+      { app: { WORDPRESS_DB_HOST: "db-pooler" }, build: {} },
+    );
+    await mkdir(deps.paths.files.plan, { recursive: true });
+    const files = await readLocalFiles(deps.paths, deps.redactor);
+    expect(Object.keys(files)).toEqual(["home/app_values.json"]);
+    expect(deps.redactor.redact("the host is db-pooler")).not.toContain("db-pooler");
+  });
 });

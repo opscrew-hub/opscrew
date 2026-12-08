@@ -11,11 +11,7 @@ import {
   readTextIfExists,
   toPosixRelative,
 } from "@opscrew/core";
-import {
-  ArtifactError,
-  publicServiceVariableNames,
-  readOptionalArtifact,
-} from "@opscrew/plan-schema";
+import { publicServiceVariableNames, readOptionalArtifact } from "@opscrew/plan-schema";
 import { previousEntries, registerNamedValues } from "../shared/app-secrets";
 
 /** Prod's copy in the repository (committed); {@link copyPath} gives each environment's. */
@@ -97,7 +93,7 @@ export function isPrivateKeyCopyPath(path: string): boolean {
 /**
  * The names of the checkout's plan's non-secret mapped service variables
  * (`publicServiceVariableNames`), which OpsCrew's output shows: none without a plan, or with one
- * that no longer reads, so every recorded value stays masked then.
+ * that can't be read or no longer parses, so every recorded value stays masked then.
  */
 export async function planPublicNames(
   paths: Pick<ProjectPaths, "files">,
@@ -105,9 +101,9 @@ export async function planPublicNames(
   try {
     const plan = await readOptionalArtifact("plan", paths.files.plan);
     return plan === undefined ? new Set() : publicServiceVariableNames(plan);
-  } catch (error) {
-    if (error instanceof ArtifactError) return new Set();
-    throw error;
+  } catch {
+    // Masking every recorded value is the safe side; the restore or the copy never stops here.
+    return new Set();
   }
 }
 

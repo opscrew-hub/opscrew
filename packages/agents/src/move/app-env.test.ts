@@ -86,4 +86,25 @@ describe("switchedEnv", () => {
     expect(env.before).toBe(settings(lines("cache")));
     expect(env.after).toBe(settings(lines(w.dataAddress)));
   });
+
+  it("switches DB_HOST from the private address to the Compose name on a move back to the app's server", async () => {
+    const w = await moveWorld({ back: true, step: "deployed" });
+    const plan = reading(w, ["DB_HOST", "DB_PORT"]);
+    const lines = (host: string): [string, string][] => [
+      ["DATABASE_URL", `postgresql://app:${w.passwords.db}@${host}:5432/app`],
+      ["DB_HOST", host],
+      ["DB_PORT", "5432"],
+    ];
+    const [before, after] = [settings(lines(w.dataAddress)), settings(lines("db"))];
+    // The fixture's own settings move the same way.
+    expect(w.env).toEqual({
+      before: `${dotenvLine("DATABASE_URL", `postgresql://app:${w.passwords.db}@${w.dataAddress}:5432/app`)}\n${dotenvLine("SESSION_SECRET", "kept-as-it-is")}\n`,
+      after: `${dotenvLine("DATABASE_URL", `postgresql://app:${w.passwords.db}@db:5432/app`)}\n${dotenvLine("SESSION_SECRET", "kept-as-it-is")}\n`,
+    });
+    w.servers.app.env = before;
+    expect(await switched(w, plan)).toMatchObject({ before, after, switched: false });
+    // From the switched settings, `before` puts the private address back.
+    w.servers.app.env = after;
+    expect(await switched(w, plan)).toMatchObject({ before, after, switched: true });
+  });
 });
