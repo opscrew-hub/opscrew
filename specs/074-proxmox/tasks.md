@@ -193,7 +193,14 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     - hints: `design/servers.ts`, `design/own-servers.ts`, `environments/previews.ts` and
       `vpn/servers.ts` name the target list (through `VPS_PROVIDERS`, or switched from
       `CLOUD_PROVIDERS`); `hosting/fit.ts` and `providers/connector.ts` stay on every provider
-      (the interview and `requirements.yaml` take the `host-plan` one).
+      (the interview and `requirements.yaml` take the `host-plan` one);
+    - (lead, 2026-12-08, found while building) also to the target list:
+      `packages/cli/src/manifests.ts`'s `retarget-ids` and the rotation table's `record`/`inventory`
+      blocks, the preview `--target` help in `packages/cli/src/commands/env.ts`, and the generated
+      retarget doc they feed; the `packages/providers/proxmox/src/index.ts` `definition` export;
+    - SecOps: `packages/secops`'s provider checks read the planned VM's SSH key from the module's
+      nested `initialization.user_account.keys` block (today `ssh-keys-set` fails on it), with a
+      test, and nothing else in SecOps changes.
   - **Reads:** plan "What the contract already expresses", design 1–10; netcup's
     `definition.ts`; `docs/guide/provider-packages.md`.
   - **Depends:** T7402, T7407, T7408.
@@ -205,7 +212,8 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
       protection off, snapshots included and not outliving the VM, removal by deletion, the
       firewall texts of design 6); samples from the ladder;
     - the registry's conformance tests and SecOps's provider checks pass for it (the VM's key is
-      found in the planned VM; if SecOps can't read the nested block, report it);
+      found in the planned VM's nested block); the registry's guide-page test passes with T7416,
+      which ships in the same pull request (lead, 2026-12-08);
     - `pnpm gen:providers` twice is stable; the fixture smoke passes;
     - advise never proposes a `host-plan` provider; `retarget --to` refuses one; the MCP retarget
       list omits it; a test for each.

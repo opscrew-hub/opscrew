@@ -41,7 +41,7 @@ describe("the controller decision bundle", () => {
     expect(header).toContain("pnpm --filter @opscrew/controllers gen:bundle");
   });
 
-  it("imports only node:process (zero fs, network, or child_process access)", () => {
+  it("imports only node:process and the pure node:path (zero fs, network, or child_process access)", () => {
     const specifiers = [
       ...CONTROLLER_DECISION_SCRIPT.matchAll(
         /^\s*(?:import|export)\b[^"'`;]*?\bfrom\s*["']([^"']+)["']/gm,
@@ -50,7 +50,7 @@ describe("the controller decision bundle", () => {
       ...CONTROLLER_DECISION_SCRIPT.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g),
       ...CONTROLLER_DECISION_SCRIPT.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g),
     ].map((match) => match[1]);
-    expect(specifiers).toEqual(["node:process"]);
+    expect([...new Set(specifiers)].sort()).toEqual(["node:path", "node:process"]);
     expect(CONTROLLER_DECISION_SCRIPT).not.toMatch(/Dynamic require of/);
   });
 
