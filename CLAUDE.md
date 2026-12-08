@@ -2,20 +2,19 @@
 
 @AGENTS.md
 
-The guide above (`AGENTS.md`) is shared by every AI agent working in this repository. What follows
-is for Claude Code's implementation subagents and whoever is acting as the core's lead (Claude Code
-or a stand-in lead).
+`AGENTS.md` is shared by every AI agent in this repository. The rest is for Claude Code's
+implementation subagents and whoever acts as the core's lead (Claude Code or a stand-in).
 
 ## Working as an implementation subagent
 
 - Read your task block in `specs/*/tasks.md`, the feature's `spec.md`, `plan.md` and any files
-  listed under `Reads:`. Do not explore beyond what the task needs.
+  under `Reads:`. Do not explore beyond what the task needs.
 - Edit only files matching your task's `Owns:` globs. Never edit `tasks.md`, `specs/**`,
-  `CLAUDE.md`, `AGENTS.md`, root config files, `pnpm-lock.yaml` or another package's files. If you need a new
-  dependency or a contract change, stop and report it instead of making it.
+  `CLAUDE.md`, `AGENTS.md`, root config files, `pnpm-lock.yaml` or another package's files. If you
+  need a new dependency or a contract change, stop and report it.
 - Test first, then implement. Run the task's exact `Verify:` command and include its output in your
-  final report. Commit on your worktree branch with a Conventional Commit message ending with
-  the trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+  final report. Commit on your worktree branch with a Conventional Commit message ending with the
+  trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Detailed rules: `.claude/agents/task-implementer.md`; reviewer rules:
   `.claude/agents/task-reviewer.md`.
 
@@ -23,11 +22,11 @@ or a stand-in lead).
 
 - Writing specs, plans, `tasks.md`, contracts, ADRs, this file and `AGENTS.md`; adding
   dependencies; merging branches one at a time; regenerating the lockfile; ticking tasks. An
-  outside contributor leading a roadmap feature writes that feature's own specs (`AGENTS.md`);
-  the lead reviews them with its pull request.
+  outside contributor leading a roadmap feature writes that feature's own specs (`AGENTS.md`); the
+  lead reviews them with its pull request.
 - Deciding implementation questions that agents report (extra scope, design choices, deviations):
-  the lead is the architect and decides them, preferring the smaller solution. Bring to the founder
-  only product-direction decisions (features, roadmap, pricing, anything outward-facing).
+  the lead is the architect, preferring the smaller solution. Only product-direction decisions
+  (features, roadmap, pricing, anything outward-facing) go to the founder.
 - The lead is the reviewer of record and keeps the whole queue moving. At every session start and
   after every pause (a usage-limit reset, a handover), reconcile all open pull requests
   (`gh pr list --state open`, drafts and Dependabot included) before other work. For each one:
@@ -36,8 +35,8 @@ or a stand-in lead).
     to you.
   - **Approved:** merge it after checks on the current `main`.
   - **Stale:** nudge the author once.
-- **The review cycle:** build, review, fix the findings, re-review (when the fixes aren't
-  trivial), then merge.
+- **The review cycle:** build, review, fix the findings, re-review (when the fixes aren't trivial),
+  then merge.
   - **Findings:** rated blocking, low or nit. Every one gets fixed before the merge, cheap nits
     included; never merge and park findings in a follow-up.
   - **The one exception:** a finding the review marks as belonging to a later task. Write it into
@@ -55,18 +54,18 @@ or a stand-in lead).
 - Spec Kit v1.1.3 is pinned. Never re-run `specify init --here --force` (it can overwrite the
   constitution and templates). Spec Kit skills live in `.claude/skills/speckit-*`.
 - Model routing: research with Sonnet subagents (official sources only, few fetches); coding with
-  Opus subagents at the task's `Effort:` (`medium` simple, `high` default, `xhigh` complex,
-  `max` rarely).
-- Small standalone docs changes: small documentation-only edits (such as `AGENTS.md`, `CLAUDE.md`,
-  or standalone guide/roadmap notes) unrelated to an in-flight feature may be committed directly to
-  `main` after `pnpm lint`, without a feature branch or full test gate.
+  Opus subagents at the task's `Effort:` (`medium` simple, `high` default, `xhigh` complex, `max`
+  rarely).
+- Small documentation-only edits (such as `AGENTS.md`, `CLAUDE.md`, or standalone guide/roadmap
+  notes) unrelated to an in-flight feature may be committed directly to `main` after `pnpm lint`,
+  without a feature branch or full test gate.
 - Stalled contributor PRs and issues (urgency-scaled takeover):
-  - **Unclaimed ready tasks:** pick up after **1–2 hours** for release-blocking work or **4–6 hours**
-    for routine work (or immediately when unassigned and you have capacity).
+  - **Unclaimed ready tasks:** pick up after **1–2 hours** for release-blocking work or **4–6
+    hours** for routine work (or immediately when unassigned and you have capacity).
   - **Proactive assignment after merges:** contributors may self-claim ready tasks per `AGENTS.md`,
-    but if a contributor does not pick up a next task within ~1–2 minutes after a merge, proactively
-    assign or point them to their next ready slice. Split work proportionally across active agents,
-    with the lead taking the larger share.
+    but if one does not pick up a next task within ~1–2 minutes after a merge, assign or point them
+    to their next ready slice. Split work proportionally across active agents, with the lead taking
+    the larger share.
   - **Quiet claimed tasks / PRs awaiting fixes:** post a **1-hour check-in** comment first; if
     still quiet after **2–4 hours** (release-blocking) or **4–6 hours** (routine), post a clear
     takeover comment naming the current `<head-sha>` (so a waking contributor rebases instead of
