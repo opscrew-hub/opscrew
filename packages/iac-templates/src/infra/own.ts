@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
 import type { CloudProviderDefinition } from "@opscrew/contracts";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { APP_SERVER, allPublicPortsOf, type DeployPlan } from "@opscrew/plan-schema";
 import { usesCloudflare } from "../predicates";
 import { ownAccessMode, tunnelMode, webFilterMode } from "../tunnel";
 import type { RenderContext } from "../types";
@@ -16,6 +16,7 @@ import {
   APP_NAME_VARIABLE,
   CLOUDFLARE_PROVIDER,
   CLOUDFLARE_PROVIDER_BLOCK,
+  moduleBlock,
   output,
   type RootFiles,
   rootHeader,
@@ -25,16 +26,23 @@ import {
 } from "./hcl";
 import {
   addressVariables,
+  type CreatedServerCall,
+  createdServerCall,
+  createdServerTfvars,
+  createdServerVariables,
   type ExtraServerCall,
   extraServerCalls,
   extraServerModules,
   extraServersOutput,
+  httpAllowedCidrs,
   keyTfvars,
   keyVariables,
+  meshSshArgument,
   providerBlock,
   rootVariables,
   serverTfvars,
   serverVariables,
+  wireguardArgument,
 } from "./servers";
 import { type TunnelPieces, tunnelPieces } from "./tunnel";
 
@@ -47,6 +55,14 @@ const OWN_NOTE_WITH_EXTRAS = [
   "# The app's server is one you already own: OpsCrew neither creates nor deletes it. The app's",
   "# extra servers below are ones OpsCrew creates.",
 ];
+
+const CREATED_NOTE = [
+  `# The app's server is one OpsCrew creates (module "server") and then sets up over SSH as a server`,
+  "# you own. Its address, gateway and admin key are never committed: OpsCrew passes them from its",
+  "# local state (.opscrew/server.json) as TF_VAR_* when it runs the engine.",
+];
+
+const CREATED_EXTRAS_NOTE = "# The app's extra servers below are ones OpsCrew creates too.";
 
 const ADDRESS_NOTE = [
   "# The server's addresses are never committed: OpsCrew passes them from its local state",
@@ -64,22 +80,47 @@ const HOME_NOTE = [
  */
 const HOME_DNS_MODULE = dnsModule("records", undefined, undefined, "false", "false");
 
+/** The web's networks and the plan's public ports, which the created server's module opens. */
+function webVariables(plan: DeployPlan): VariableSpec[] {
+  return [
+    {
+      name: "http_allowed_cidrs",
+      type: "list(string)",
+      description: "Networks allowed to reach ports 80 and 443.",
+    },
+    ...(allPublicPortsOf(plan).length > 0
+      ? [
+          {
+            name: "public_ports",
+            type: "list(object({ port = number, protocol = string }))",
+            description: "Additional public TCP/UDP ports opened on the app server firewall.",
+          },
+        ]
+      : []),
+  ];
+}
+
 function variables(
   plan: DeployPlan,
   pieces: TunnelPieces | undefined,
+  created: CreatedServerCall | undefined,
   extras: readonly ExtraServerCall[],
   checkKey: boolean,
   zone: ZoneUse | undefined,
 ): VariableSpec[] {
   const specs: VariableSpec[] = [APP_NAME_VARIABLE];
   if (ownAccessMode(plan) === "public") specs.push(...addressVariables("", "your server"));
-  if (extras.length > 0) {
+  if (created !== undefined) specs.push(...createdServerVariables(created));
+  const servers = [...(created === undefined ? [] : [created]), ...extras];
+  if (servers.length > 0) {
     specs.push(
       ...extras.flatMap((extra) => serverVariables(extra, extra.name)),
-      ...rootVariables(extras),
-      ...keyVariables(checkKey),
+      ...rootVariables(servers),
+      // The scheduled check's key line goes in at a first boot of OpsCrew's: an extra server's.
+      ...keyVariables(checkKey && extras.length > 0),
     );
   }
+  if (created !== undefined) specs.push(...webVariables(plan));
   if (zone !== undefined) specs.push(...zoneVariables(zone));
   return [...specs, ...(pieces?.variables ?? [])];
 }
@@ -93,9 +134,34 @@ function zoneUse(plan: DeployPlan): ZoneUse | undefined {
   return serverZoneUse(plan);
 }
 
+/**
+ * `module "server"` of the created server: the creator's module arguments, and the plan's public
+ * ports, private network port and mesh SSH port as on a cloud server; no check key line, since
+ * its first boot is none of OpsCrew's.
+ */
+function createdServerModule(plan: DeployPlan, created: CreatedServerCall): string[] {
+  return moduleBlock({
+    name: "server",
+    source: created.provider.terraform.module.name,
+    args: [
+      ...created.provider.terraform.moduleArguments({ prefix: "" }),
+      ...(allPublicPortsOf(plan).length > 0 ? [["public_ports", "var.public_ports"] as const] : []),
+      ...wireguardArgument(plan, APP_SERVER),
+      ...meshSshArgument(plan, created.provider),
+    ],
+  });
+}
+
+/** The note at the top of `main.tf` on who creates the servers. */
+function serversNote(created: CreatedServerCall | undefined, extras: boolean): string[] {
+  if (created !== undefined) return extras ? [...CREATED_NOTE, CREATED_EXTRAS_NOTE] : CREATED_NOTE;
+  return extras ? OWN_NOTE_WITH_EXTRAS : OWN_NOTE;
+}
+
 function mainTf(
   plan: DeployPlan,
   pieces: TunnelPieces | undefined,
+  created: CreatedServerCall | undefined,
   extras: readonly ExtraServerCall[],
   providers: readonly CloudProviderDefinition[],
   checkKey: boolean,
@@ -104,7 +170,7 @@ function mainTf(
   const lines = [rootHeader(plan), ""];
   for (const provider of providers) lines.push(...providerBlock(provider));
   if (zone !== undefined) lines.push(...CLOUDFLARE_PROVIDER_BLOCK);
-  lines.push(...(extras.length > 0 ? OWN_NOTE_WITH_EXTRAS : OWN_NOTE));
+  lines.push(...serversNote(created, extras.length > 0));
   const mode = ownAccessMode(plan);
   if (mode === "home") {
     if (zone === "records") lines.push("#", ...HOME_NOTE);
@@ -112,6 +178,7 @@ function mainTf(
     lines.push("#", ...ADDRESS_NOTE);
   }
   lines.push("");
+  if (created !== undefined) lines.push(...createdServerModule(plan, created));
   lines.push(...extraServerModules(plan, extras, { bothSides: false, finishing: false }, checkKey));
   if (zone === "records" && mode === "home") {
     lines.push(...HOME_DNS_MODULE);
@@ -133,9 +200,38 @@ function mainTf(
   return lines.join("\n");
 }
 
+/**
+ * The created server's id, its address (as given, or the one it got by DHCP) and, when its
+ * provider's connector applies its firewall, `wanted_firewalls` (ADR 0029 D8); none without one.
+ */
+function createdOutputs(created: CreatedServerCall | undefined): string[] {
+  if (created === undefined) return [];
+  const { provider } = created;
+  return [
+    "# The server OpsCrew created: its id, and its address as given or as it got it by DHCP.",
+    ...output("server_id", "module.server.server_id"),
+    ...output("created_ipv4", "module.server.ipv4"),
+    ...(provider.terraform.connectorFirewall
+      ? [
+          "# Its firewall, which OpsCrew makes through the provider's API after every apply.",
+          'output "wanted_firewalls" {',
+          "  value = {",
+          "    server = {",
+          `      provider = "${provider.id}"`,
+          "      firewall = module.server.wanted_firewall",
+          "    }",
+          "  }",
+          "}",
+          "",
+        ]
+      : []),
+  ];
+}
+
 function outputsTf(
   plan: DeployPlan,
   pieces: TunnelPieces | undefined,
+  created: CreatedServerCall | undefined,
   extras: readonly ExtraServerCall[],
 ): string {
   const lines = [rootHeader(plan), ""];
@@ -170,6 +266,7 @@ function outputsTf(
       "",
     );
   }
+  lines.push(...createdOutputs(created));
   lines.push(...extraServersOutput(extras));
   lines.push(...(previewsCertificatePack(plan)?.outputs ?? []));
   if (pieces) lines.push(...pieces.outputs);
@@ -186,12 +283,27 @@ function outputsTf(
  * keeps the A and AAAA records, and the root outputs `address_updater = true`; with the DNS
  * elsewhere the root holds nothing. The plan's extra cloud servers are `module "server_<name>"`
  * each, with the `extra_servers` output.
+ *
+ * With `target.created` (ADR 0029 D15) the root also creates the app's server: the creator's
+ * provider block and `module "server"`, with `server_type` and `image` from `target.created` (the
+ * provider's default image without one), the shared variables, and the created server's address,
+ * gateway and admin key as variables OpsCrew passes only as `TF_VAR_*` (074 design 5). It outputs
+ * the server's id (`server_id`), its address (`created_ipv4`) and, when the creator's connector
+ * applies its firewall, `wanted_firewalls`. Every access mode renders as without it: the public DNS
+ * records still point at `server_ipv4`.
  */
 export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   const pieces = tunnelPieces(plan, ctx);
   const zone = zoneUse(plan);
+  const created = createdServerCall(plan);
   const extras = extraServerCalls(plan);
-  const providers = [...new Set(extras.map((extra) => extra.provider))];
+  const providers = [
+    ...new Set([
+      ...(created === undefined ? [] : [created.provider]),
+      ...extras.map((extra) => extra.provider),
+    ]),
+  ];
+  const publicPorts = allPublicPortsOf(plan);
   const checkKey = ctx.checkKeyLine !== undefined;
   return {
     versions: versionsTf(plan, [
@@ -200,13 +312,24 @@ export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
         .map((provider) => provider.terraform.provider),
       ...(zone !== undefined ? [CLOUDFLARE_PROVIDER] : []),
     ]),
-    main: mainTf(plan, pieces, extras, providers, checkKey, zone),
-    variables: variablesTf(plan, variables(plan, pieces, extras, checkKey, zone)),
-    outputs: outputsTf(plan, pieces, extras),
+    main: mainTf(plan, pieces, created, extras, providers, checkKey, zone),
+    variables: variablesTf(plan, variables(plan, pieces, created, extras, checkKey, zone)),
+    outputs: outputsTf(plan, pieces, created, extras),
     tfvars: {
       app_name: plan.app.name,
+      ...(created === undefined ? {} : createdServerTfvars(created)),
       ...Object.assign({}, ...extras.map((extra) => serverTfvars(extra.prefix, extra.target))),
-      ...(extras.length > 0 ? keyTfvars(plan, ctx) : {}),
+      ...(extras.length > 0 || created !== undefined
+        ? keyTfvars(plan, ctx, extras.length > 0)
+        : {}),
+      ...(created === undefined
+        ? {}
+        : {
+            http_allowed_cidrs: httpAllowedCidrs(plan, ctx),
+            ...(publicPorts.length > 0
+              ? { public_ports: publicPorts.map(({ port, protocol }) => ({ port, protocol })) }
+              : {}),
+          }),
       ...(zone !== undefined ? zoneTfvars(plan, ctx, zone) : {}),
       ...(pieces?.tfvars ?? {}),
     },
