@@ -1,10 +1,11 @@
 /**
  * The app's settings around a move's switch (feature 018): `app.env` on the app's server, which
  * the deploy writes from the GitHub secret `OPSCREW_APP_ENV`. The switch changes only the moving
- * service's address in them. With a PostgreSQL's two logins (`logins: separate`, 047), the release
- * command's `release.db.env` (from `OPSCREW_RELEASE_DB_ENV`) holds the owner's address and follows
- * too, and beside its pooler (050) the workers' `worker.db.env` (from `OPSCREW_WORKER_DB_ENV`)
- * the database's own address. Their text holds secrets: it is never logged, shown or audited.
+ * service's address in them, and its host in split settings (`DB_HOST`, `REDIS_HOST`, a mapped
+ * host). With a PostgreSQL's two logins (`logins: separate`, 047), the release command's
+ * `release.db.env` (from `OPSCREW_RELEASE_DB_ENV`) holds the owner's address and follows too, and
+ * beside its pooler (050) the workers' `worker.db.env` (from `OPSCREW_WORKER_DB_ENV`) the
+ * database's own address. Their text holds secrets: it is never logged, shown or audited.
  */
 import type { CommandResult } from "@opscrew/contracts";
 import { errorMessage, OpsCrewError, type Redactor } from "@opscrew/core";
@@ -30,6 +31,7 @@ import type { PhaseDeps } from "../context";
 import type { GitHubSetup } from "../provision/credentials";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import { dotenvLine, readValidJson, serverWords } from "../shared";
+import { serviceAppVariables } from "../shared/app-env";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { recordAppEnvText } from "../values/record";
 import type { MoveShell } from "./shells";
@@ -116,7 +118,9 @@ async function readSettings(app: MoveShell, file: string, what: string): Promise
 /**
  * Reads the app's settings on its server (`app`) and gives them before and after the switch of
  * `move`: each variable that holds the moving service's address (as OpsCrew writes it, with the
- * password this computer keeps) on one server, with its address on the other.
+ * password this computer keeps) on one server, with its address on the other, and each variable
+ * OpsCrew fills with the service's host or another of its settings by name (`serviceAppVariables`:
+ * `DB_HOST`, `REDIS_HOST`, a mapped host) that holds its value on one server, with the other's.
  * @throws OpsCrewError when the settings cannot be read, or the service's secrets are not on this
  * computer.
  */
@@ -152,17 +156,33 @@ export async function switchedEnv(
     });
   const from = address("deployed");
   const to = address("switched");
-
-  const text = await readSettings(app, appEnvFile(plan), "the app's settings (app.env)");
-  const now = swapped(text, () => undefined);
-  const before = swapped(text, () => [to, from]);
-  const after = swapped(text, () => [from, to]);
+  // The app's variables by name on each server, its split host lines among them (DB_HOST,
+  // REDIS_HOST, a host mapped in `services[].variables`). Only the moving service's values differ
+  // between the two, so another service's secrets are never needed: a stand-in serves for them.
+  const named = (step: Move["step"]) =>
+    Object.fromEntries(
+      serviceAppVariables(at(step), (of, name) =>
+        of.name === service.name ? secretOf(of, name) : "unchanged",
+      ),
+    );
   const pair =
     (a: Record<string, string>, b: Record<string, string>) =>
     (name: string): [string, string] | undefined => {
       const [x, y] = [a[name], b[name]];
       return x === undefined || y === undefined ? undefined : [x, y];
     };
+
+  const text = await readSettings(app, appEnvFile(plan), "the app's settings (app.env)");
+  const [old, moved] = [named("deployed"), named("switched")];
+  const now = swapped(text, () => undefined);
+  const before = swapped(
+    swapped(text, () => [to, from]),
+    pair(moved, old),
+  );
+  const after = swapped(
+    swapped(text, () => [from, to]),
+    pair(old, moved),
+  );
   const dbFiles: SwitchedDbEnv[] = [];
   for (const { file, secret, what, has, variables } of DB_ENV_FILES) {
     if (!has(service)) continue;

@@ -2,7 +2,10 @@ import { fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { runProxmoxPreflight } from "./checks";
 import { ProxmoxClient, parseProxmoxApiToken } from "./client";
-import { PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE } from "./firewalls";
+import {
+  PROXMOX_DATACENTER_FIREWALL_COMMAND,
+  PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE,
+} from "./firewalls";
 import type { ProxmoxTransport, ProxmoxTransportRequest, ProxmoxTransportResponse } from "./tls";
 
 const SAMPLE_TOKEN = fakeToken(
@@ -300,7 +303,11 @@ describe("074 T7404: Proxmox VE preflight checks", () => {
     expect(off.datacenterFirewallEnabled).toBe(false);
     expect(off.warnings).toHaveLength(1);
     expect(off.warnings[0]?.check).toBe("firewall");
-    expect(off.warnings[0]?.message).toBe(PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE);
+    // Before any apply it says what OpsCrew will do, not the sync's "left untouched".
+    expect(off.warnings[0]?.message).toBe(
+      `Proxmox VE's datacenter firewall is off, so OpsCrew will leave the VM's Proxmox firewall untouched and rely on the server's own firewall from OpsCrew's host plan. To enable the hypervisor firewall yourself, run \`${PROXMOX_DATACENTER_FIREWALL_COMMAND}\`.`,
+    );
+    expect(off.warnings[0]?.message).not.toBe(PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE);
   });
 
   it("names Sys.Audit on / with its pveum line when the datacenter firewall read is forbidden", async () => {

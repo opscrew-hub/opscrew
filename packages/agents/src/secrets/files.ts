@@ -11,6 +11,7 @@ import {
   readTextIfExists,
   toPosixRelative,
 } from "@opscrew/core";
+import { publicServiceVariableNames, readOptionalArtifact } from "@opscrew/plan-schema";
 import { previousEntries, registerNamedValues } from "../shared/app-secrets";
 
 /** Prod's copy in the repository (committed); {@link copyPath} gives each environment's. */
@@ -90,11 +91,29 @@ export function isPrivateKeyCopyPath(path: string): boolean {
 }
 
 /**
+ * The names of the checkout's plan's non-secret mapped service variables
+ * (`publicServiceVariableNames`), which OpsCrew's output shows: none without a plan, or with one
+ * that can't be read or no longer parses, so every recorded value stays masked then.
+ */
+export async function planPublicNames(
+  paths: Pick<ProjectPaths, "files">,
+): Promise<ReadonlySet<string>> {
+  try {
+    const plan = await readOptionalArtifact("plan", paths.files.plan);
+    return plan === undefined ? new Set() : publicServiceVariableNames(plan);
+  } catch {
+    // Masking every recorded value is the safe side; the restore or the copy never stops here.
+    return new Set();
+  }
+}
+
+/**
  * The copy's files present on this computer, by path (a missing file is absent). Every value
- * inside the generated values is registered with the redactor.
+ * inside the generated values is registered with the redactor, the plan's non-secret mapped
+ * service variables left readable ({@link planPublicNames}).
  */
 export async function readLocalFiles(
-  paths: Pick<ProjectPaths, "projectHomeDir" | "stateDir">,
+  paths: Pick<ProjectPaths, "projectHomeDir" | "stateDir" | "files">,
   redactor: Redactor,
 ): Promise<Record<string, string>> {
   const tfstate = await readdir(join(paths.stateDir, "tfstate")).catch((error) => {
@@ -114,7 +133,7 @@ export async function readLocalFiles(
     const text = await readTextIfExists(localPath(paths, path));
     if (text !== undefined) files[path] = text;
   }
-  registerGeneratedValues(redactor, files);
+  registerGeneratedValues(redactor, files, await planPublicNames(paths));
   return files;
 }
 
@@ -142,15 +161,20 @@ const GITEA_SECRETS = "home/gitea_secrets.json";
 /**
  * Registers every value inside `files`' generated values with the redactor, each by itself, and
  * each entry of an app's previous-value variable on its own too (`previousEntries`), under the
- * label provision gives them (`app-env`); and the app's recorded values (`registerNamedValues`);
- * and self-hosted Gitea's secrets when present.
+ * label provision gives them (`app-env`); and the app's recorded values (`registerNamedValues`,
+ * which leaves `publicNames` readable: the plan's non-secret mapped service variables); and
+ * self-hosted Gitea's secrets when present.
  */
-export function registerGeneratedValues(redactor: Redactor, files: Record<string, string>): void {
+export function registerGeneratedValues(
+  redactor: Redactor,
+  files: Record<string, string>,
+  publicNames: ReadonlySet<string>,
+): void {
   const recorded = generatedLeaves(files[APP_VALUES]);
   registerNamedValues(
     redactor,
     Object.fromEntries([...recorded].map(([name, value]) => [name.replace(/^[^.]*\./, ""), value])),
-    new Set(),
+    publicNames,
   );
   for (const [name, value] of generatedLeaves(files[GENERATED_VALUES])) {
     redactor.addLiteral(value, "app-env");

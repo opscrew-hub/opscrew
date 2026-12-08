@@ -6,7 +6,7 @@ import { NodeCommandRunner } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema, type Move } from "@opscrew/plan-schema";
 import { selfHostedServices } from "../../design/sizing";
 import { allocateNetwork, type NetworkHostFacts } from "../../network";
-import { splitPlan, withNetwork } from "../../network/__fixtures__/plans";
+import { splitPlan } from "../../network/__fixtures__/plans";
 import type { ProvisionServices } from "../../provision/types";
 import { dotenvLine } from "../../shared";
 import { generatedValuesFile } from "../../shared/app-secrets";
@@ -170,6 +170,8 @@ export interface MoveWorldOptions {
   logins?: boolean;
   /** Postgres `db` has its two logins and PgBouncer beside it (`pooler: pgbouncer`, 050). */
   pooler?: boolean;
+  /** `service` moves back from `data` to the app's server instead. */
+  back?: boolean;
 }
 
 /**
@@ -183,13 +185,19 @@ export interface MoveWorldOptions {
  */
 export async function moveWorld(o: MoveWorldOptions = {}) {
   const service = o.service ?? "db";
+  const back = o.back === true;
+  const [from, to] = back ? (["data", "app"] as const) : (["app", "data"] as const);
   const logins = o.logins === true || o.pooler === true;
   const own = o.dataPort !== undefined;
   const split = splitPlan({ data: own ? "own" : "cloud" });
   const base = {
     ...split,
     services: selfHostedServices({ postgres: true, redis: service === "cache" })
-      .map((s) => (s.name === service ? { ...s, server: "data" } : s))
+      .map((s) => {
+        if (s.name !== service) return s;
+        const { server: _placed, ...onApp } = s;
+        return back ? onApp : { ...s, server: "data" };
+      })
       .map((s) =>
         s.kind !== "postgres"
           ? s
@@ -206,7 +214,9 @@ export async function moveWorld(o: MoveWorldOptions = {}) {
   const { network } = allocateNetwork(base, facts, testKeyMaker());
   const step = o.step ?? "started";
   const plan: DeployPlan = DeployPlanSchema.parse({
-    ...withNetwork(base, network),
+    // Checked once, with the move: on a move back, `data` holds only the old copy.
+    ...base,
+    network,
     observability: {
       check: { enabled: true },
       ...(o.grafana === true
@@ -223,9 +233,9 @@ export async function moveWorld(o: MoveWorldOptions = {}) {
     deployment: {
       lastApplyAt: "2026-10-12T08:00:00.000Z",
       firstDeployAt: "2026-10-12T09:00:00.000Z",
-      placement: { db: "app", ...(service === "cache" ? { cache: "app" } : {}) },
+      placement: { db: from, ...(service === "cache" ? { cache: from } : {}) },
     },
-    move: { service, from: "app", to: "data", step, copy: service === "db" ? "dump" : "empty" },
+    move: { service, from, to, step, copy: service === "db" ? "dump" : "empty" },
   });
   const project = await createProject(plan);
 
@@ -299,25 +309,29 @@ export async function moveWorld(o: MoveWorldOptions = {}) {
         : []),
       dotenvLine("SESSION_SECRET", "kept-as-it-is"),
     ].join("\n")}\n`;
-  const env = { before: settings(service), after: settings(dataAddress) };
+  // The service's host from the app's server: its Compose name there, else the private address.
+  const [was, will] = back ? [dataAddress, service] : [service, dataAddress];
+  const env = { before: settings(was), after: settings(will) };
   /** The release command's settings with two logins: the owner's address. */
   const releaseSettings = (host: string) =>
     `${dotenvLine("DATABASE_URL", `postgresql://app_owner:${passwords.owner}@${dbHost(host)}:5432/app`)}\n`;
-  const release = { before: releaseSettings(service), after: releaseSettings(dataAddress) };
+  const release = { before: releaseSettings(was), after: releaseSettings(will) };
   /** The workers' settings beside the pooler: PostgreSQL itself with the runtime login. */
   const workerSettings = (host: string) =>
     `${dotenvLine("DATABASE_URL", `postgresql://app_runtime:${passwords.runtime}@${dbHost(host)}:5432/app`)}\n`;
-  const workers = { before: workerSettings(service), after: workerSettings(dataAddress) };
+  const workers = { before: workerSettings(was), after: workerSettings(will) };
 
-  servers.app.running.add("app").add("db");
-  if (service === "cache") servers.app.running.add("cache");
-  servers.app.data.set("db", "rows of the shop");
+  const [old, fresh] = [servers[from], servers[to]];
+  servers.app.running.add("app");
+  if (service === "cache") servers.app.running.add("db");
+  old.running.add(service);
+  (service === "db" ? old : servers.app).data.set("db", "rows of the shop");
   // The deploy writes app.env from the secret with a final newline of its own.
   servers.app.env = `${env.before}\n`;
   if (logins) servers.app.release = release.before;
   if (o.pooler === true) servers.app.workers = workers.before;
-  if (step !== "started") servers.data.running.add(service);
-  servers.data.data.set(service, "");
+  if (step !== "started") fresh.running.add(service);
+  fresh.data.set(service, "");
 
   const github = new FakeGitHub();
   github.secrets.set("OPSCREW_APP_ENV", env.before);

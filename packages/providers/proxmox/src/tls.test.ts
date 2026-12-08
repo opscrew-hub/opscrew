@@ -1,7 +1,7 @@
 import { createPrivateKey } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:https";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -71,6 +71,17 @@ async function withHttpsServer<T>(
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+}
+
+/** Whether this machine can listen on `host` (a machine without IPv6 loopback can't on `::1`). */
+async function canListen(host: string): Promise<boolean> {
+  const server = createTcpServer();
+  const listening = await new Promise<boolean>((resolve) => {
+    server.once("error", () => resolve(false));
+    server.listen(0, host, () => resolve(true));
+  });
+  if (listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  return listening;
 }
 
 describe("074 T7403: Proxmox TLS policy, endpoint normalization, and pinned transport", () => {
@@ -192,7 +203,11 @@ describe("074 T7403: Proxmox TLS policy, endpoint normalization, and pinned tran
     });
   });
 
-  it("reaches an IPv6-literal endpoint and still checks the certificate's name", async () => {
+  it("reaches an IPv6-literal endpoint and still checks the certificate's name", async (ctx) => {
+    ctx.skip(
+      !(await canListen("::1")),
+      "This machine has no IPv6 loopback (listening on ::1 failed), so the IPv6-literal endpoint test is skipped.",
+    );
     const trusted = makeCertPair("Trusted Proxmox CA", "localhost");
     const transport = createHttpsProxmoxTransport({ ca: trusted.caCert });
     // The certificate names only localhost: a TLS name error (not a DNS lookup of "[::1]") shows

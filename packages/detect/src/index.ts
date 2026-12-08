@@ -15,7 +15,6 @@ export {
   type ProjectDetection,
 } from "./detect";
 export {
-  CLIENT_EXPOSED_PREFIXES,
   extractEnvReferences,
   isClientExposed,
   isEnvExampleFile,

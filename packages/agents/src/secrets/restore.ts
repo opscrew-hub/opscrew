@@ -20,6 +20,7 @@ import {
   isCopyPath,
   isPrivateKeyCopyPath,
   localPath,
+  planPublicNames,
   registerGeneratedValues,
 } from "./files";
 import { readRecord, readRepositoryCopy, sopsBinary, writeRecord } from "./store";
@@ -99,7 +100,8 @@ export async function restoreRecoveryCopy(
     );
   }
   const copy = parsed.data.files;
-  registerGeneratedValues(deps.redactor, copy);
+  const shown = await planPublicNames(deps.paths);
+  registerGeneratedValues(deps.redactor, copy, shown);
   const refused = Object.keys(copy).filter((path) => !isCopyPath(path));
   if (refused.length > 0) {
     throw new OpsCrewError(
@@ -114,7 +116,7 @@ export async function restoreRecoveryCopy(
     const text = await readTextIfExists(localPath(deps.paths, path));
     if (text !== undefined) local[path] = text;
   }
-  registerGeneratedValues(deps.redactor, local);
+  registerGeneratedValues(deps.redactor, local, shown);
   const differing = Object.keys(copy)
     .filter((path) => local[path] !== undefined && local[path] !== copy[path])
     .sort();

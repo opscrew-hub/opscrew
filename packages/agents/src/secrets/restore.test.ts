@@ -1,8 +1,9 @@
 import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { generateAgeIdentity, NodeCommandRunner, sha256Hex, sopsEncrypt } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { LOCAL_TOOLS } from "@opscrew/iac-templates";
-import { writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { readReportKey } from "../check/key";
 import { planProvisionUptime, provisionUptime, readUptimeRecord } from "../check/uptime";
@@ -14,7 +15,8 @@ import {
   WEBHOOK_URL,
 } from "../check/uptime.fakes";
 import { recordServerAddress } from "../shared/server-record";
-import { SERVER_IPV4 } from "../testing";
+import { SERVER_IPV4, testPlan } from "../testing";
+import { writeAppValues } from "../values/record";
 import { FAKE_SOPS } from "./__fixtures__/fake-sops";
 import {
   exposed,
@@ -168,6 +170,45 @@ describe("restoreRecoveryCopy", () => {
     });
     expect(asked).toEqual([]);
     expect(again?.plan.changes).toEqual([]);
+  });
+
+  it("keeps a mapped service host readable in its output and still masks a mapped password (071)", async () => {
+    const password = fakeSecret("generic-password", "mapped");
+    const first = await recoveryWorld();
+    await writeAppValues(
+      first.deps,
+      { app: { env: [] } },
+      { app: { WORDPRESS_DB_HOST: "db-pooler", WORDPRESS_DB_PASSWORD: password }, build: {} },
+    );
+    const keyFile = join(first.keys, "age-key.txt");
+    const made = await refreshRecoveryCopy(first.deps, PLAN, {
+      repositoryPrivate: async () => true,
+      keyOut: async () => keyFile,
+    });
+    if (!made.changed) throw new Error(`no copy: ${made.warning}`);
+
+    // A clone on another computer: the plan maps the database's host and password to the app's names.
+    const second = await recoveryWorld({ sops: first.sops });
+    await writeRepositoryFiles(second.root, made.repositoryFiles);
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      services: base.services.map((service) =>
+        service.kind === "postgres"
+          ? {
+              ...service,
+              variables: { host: "WORDPRESS_DB_HOST", password: "WORDPRESS_DB_PASSWORD" },
+            }
+          : service,
+      ),
+    });
+    await writeArtifact("plan", second.deps.paths.files.plan, plan);
+    const result = await restoreRecoveryCopy(second.deps, {
+      identity: await readFile(keyFile, "utf8"),
+    });
+    expect(result.restored).toContain("home/app_values.json");
+    expect(second.deps.redactor.redact("the host is db-pooler")).toBe("the host is db-pooler");
+    expect(second.deps.redactor.redact(`x ${password} y`)).not.toContain(password);
   });
 
   it("a wrong key, or text that is no key, writes nothing", async () => {

@@ -8,7 +8,7 @@
  */
 import type { Finding, FindingCategory, ScanContext, Scanner } from "@opscrew/contracts";
 import { maskSecret, Redactor } from "@opscrew/core";
-import { CLIENT_EXPOSED_PREFIXES } from "@opscrew/detect";
+import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
 import { createFinding, type FindingInput } from "../scan/finding";
 import {
   BINARY_EXTENSION,
@@ -221,7 +221,7 @@ function isClientFile(file: string, shape: ProjectShape): boolean {
 const JWT = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/g;
 const SECRET_KEY = /\bsb_secret_[A-Za-z0-9_-]{16,}/g;
 const CLIENT_SECRET_ENV = new RegExp(
-  `\\b(?:${CLIENT_EXPOSED_PREFIXES.join("|")})[A-Z0-9_]*(?:SERVICE_ROLE|SUPABASE_SECRET)[A-Z0-9_]*\\b`,
+  `\\b(?:${CLIENT_ENV_PREFIXES.join("|")})[A-Z0-9_]*(?:SERVICE_ROLE|SUPABASE_SECRET)[A-Z0-9_]*\\b`,
   "g",
 );
 const ENV_ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[=:]/;
@@ -375,7 +375,7 @@ function scanKeysAndEnv(
     for (const key of findSecretKeys(text)) {
       const lineStart = text.lastIndexOf("\n", key.index) + 1;
       const name = ENV_ASSIGNMENT.exec(text.slice(lineStart, key.index))?.[1];
-      if (name && CLIENT_EXPOSED_PREFIXES.some((p) => name.toUpperCase().startsWith(p))) {
+      if (name && CLIENT_ENV_PREFIXES.some((p) => name.toUpperCase().startsWith(p))) {
         const line = lineAt(key.index);
         keyLines.add(line);
         findings.push(serviceRoleFinding(file, line, key.value, name));
