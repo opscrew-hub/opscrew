@@ -126,6 +126,23 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   to app-specific environment variable names (such as `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`,
   `KC_DB_URL_HOST`, `MB_DB_PASS`, `QUEUE_BULL_REDIS_HOST`), with full `logins: separate`, PgBouncer,
   Portainer, rotation, and multi-server support. [specs/071-service-variable-names/](071-service-variable-names/)
+- **`076` A storage server of its own for an app's private files** (the founder, 2026-12-08; next
+  after 074, for the upcoming release). An alternative to a provider's bucket (R2 and the like) for
+  private files. Today Garage runs only as a component on the app's own server, an extra server
+  ([split placement](../docs/guide/split-placement.md)) serves no web traffic and holds only
+  `services`, and a restore drill covers only the app's server. Needed:
+  - **A storage-only server:** a small server (2–4 GB of memory) with a storage volume, created or
+    the user's own, never the app's production server, joined like split placement's servers.
+  - **Two kinds of storage on it,** chosen in the plan:
+    - **(a) SFTP and signed links:** a key-only SFTP user chrooted to the app's storage folder, and a
+      web server with TLS on a storage subdomain (for example `storage.<domain>`) that serves files
+      only through signed links that expire in minutes. The app signs them with a shared secret that
+      OpsCrew generates and gives the app as one of its values. The request names nginx's
+      `secure_link` module; research decides between it and the edge OpsCrew already runs, and says
+      why.
+    - **(b) S3-compatible:** Garage (or MinIO) on that server, behind the same TLS subdomain.
+  - **Backups:** snapshots of the storage volume (on the server and off it, as 024 and its off-site
+    copies do), and a restore drill for that server's volume.
 
 
 ## 019 Rollback
