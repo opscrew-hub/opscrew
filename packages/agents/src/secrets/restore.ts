@@ -10,11 +10,6 @@ import {
   sopsDecrypt,
   writeFileAtomic,
 } from "@opscrew/core";
-import {
-  ArtifactError,
-  publicServiceVariableNames,
-  readOptionalArtifact,
-} from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { restrictPrivateKeyPermissions } from "../shared/key-permissions";
@@ -25,6 +20,7 @@ import {
   isCopyPath,
   isPrivateKeyCopyPath,
   localPath,
+  planPublicNames,
   registerGeneratedValues,
 } from "./files";
 import { readRecord, readRepositoryCopy, sopsBinary, writeRecord } from "./store";
@@ -48,21 +44,6 @@ function identityOf(text: string): string {
   const identity = line ?? text.trim();
   ageRecipientOf(identity);
   return identity;
-}
-
-/**
- * The names of the plan's non-secret mapped service variables (`publicServiceVariableNames`),
- * which the restore's output shows: none without a plan, or with one that no longer reads, so
- * every recorded value stays masked then.
- */
-async function publicNames(deps: PhaseDeps): Promise<ReadonlySet<string>> {
-  try {
-    const plan = await readOptionalArtifact("plan", deps.paths.files.plan);
-    return plan === undefined ? new Set() : publicServiceVariableNames(plan);
-  } catch (error) {
-    if (error instanceof ArtifactError) return new Set();
-    throw error;
-  }
 }
 
 /** The copy to restore from: `from` (a full path, or one relative to the project), else the repository's. */
@@ -119,7 +100,7 @@ export async function restoreRecoveryCopy(
     );
   }
   const copy = parsed.data.files;
-  const shown = await publicNames(deps);
+  const shown = await planPublicNames(deps.paths);
   registerGeneratedValues(deps.redactor, copy, shown);
   const refused = Object.keys(copy).filter((path) => !isCopyPath(path));
   if (refused.length > 0) {

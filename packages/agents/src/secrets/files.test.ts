@@ -3,9 +3,10 @@ import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fakeSecret } from "@opscrew/core/testing";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { hostingRecordFile, updateHostingRecord } from "../hosting/record";
-import { createTestPhaseDeps } from "../testing";
+import { createTestPhaseDeps, testPlan } from "../testing";
 import { appValuesFile, writeAppValues } from "../values/record";
 import { fileMode, isCopyPath, localPath, readLocalFiles, registerGeneratedValues } from "./files";
 
@@ -87,5 +88,44 @@ describe("the recovery copy's files", () => {
     );
     const files = await readLocalFiles(deps.paths, deps.redactor);
     expect(Object.keys(files)).toEqual([]);
+  });
+  it("keep a mapped service host readable when the copy is made, a mapped password still masked (071)", async () => {
+    const deps = await createTestPhaseDeps();
+    const password = fakeSecret("generic-password", "copy-mapped");
+    await writeAppValues(
+      deps,
+      { app: { env: [] } },
+      { app: { WORDPRESS_DB_HOST: "db-pooler", WORDPRESS_DB_PASSWORD: password }, build: {} },
+    );
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      services: base.services.map((service) =>
+        service.kind === "postgres"
+          ? {
+              ...service,
+              variables: { host: "WORDPRESS_DB_HOST", password: "WORDPRESS_DB_PASSWORD" },
+            }
+          : service,
+      ),
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await readLocalFiles(deps.paths, deps.redactor);
+    expect(deps.redactor.redact("the host is db-pooler")).toBe("the host is db-pooler");
+    expect(deps.redactor.redact(`x ${password} y`)).not.toContain(password);
+  });
+
+  it("mask every recorded value when the plan no longer reads, and still read the files", async () => {
+    const deps = await createTestPhaseDeps();
+    await writeAppValues(
+      deps,
+      { app: { env: [] } },
+      { app: { WORDPRESS_DB_HOST: "db-pooler" }, build: {} },
+    );
+    await mkdir(dirname(deps.paths.files.plan), { recursive: true });
+    await writeFile(deps.paths.files.plan, "services: [not a plan\n");
+    const files = await readLocalFiles(deps.paths, deps.redactor);
+    expect(Object.keys(files)).toEqual(["home/app_values.json"]);
+    expect(deps.redactor.redact("the host is db-pooler")).not.toContain("db-pooler");
   });
 });

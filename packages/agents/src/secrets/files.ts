@@ -11,6 +11,11 @@ import {
   readTextIfExists,
   toPosixRelative,
 } from "@opscrew/core";
+import {
+  ArtifactError,
+  publicServiceVariableNames,
+  readOptionalArtifact,
+} from "@opscrew/plan-schema";
 import { previousEntries, registerNamedValues } from "../shared/app-secrets";
 
 /** Prod's copy in the repository (committed); {@link copyPath} gives each environment's. */
@@ -90,11 +95,29 @@ export function isPrivateKeyCopyPath(path: string): boolean {
 }
 
 /**
+ * The names of the checkout's plan's non-secret mapped service variables
+ * (`publicServiceVariableNames`), which OpsCrew's output shows: none without a plan, or with one
+ * that no longer reads, so every recorded value stays masked then.
+ */
+export async function planPublicNames(
+  paths: Pick<ProjectPaths, "files">,
+): Promise<ReadonlySet<string>> {
+  try {
+    const plan = await readOptionalArtifact("plan", paths.files.plan);
+    return plan === undefined ? new Set() : publicServiceVariableNames(plan);
+  } catch (error) {
+    if (error instanceof ArtifactError) return new Set();
+    throw error;
+  }
+}
+
+/**
  * The copy's files present on this computer, by path (a missing file is absent). Every value
- * inside the generated values is registered with the redactor.
+ * inside the generated values is registered with the redactor, the plan's non-secret mapped
+ * service variables left readable ({@link planPublicNames}).
  */
 export async function readLocalFiles(
-  paths: Pick<ProjectPaths, "projectHomeDir" | "stateDir">,
+  paths: Pick<ProjectPaths, "projectHomeDir" | "stateDir" | "files">,
   redactor: Redactor,
 ): Promise<Record<string, string>> {
   const tfstate = await readdir(join(paths.stateDir, "tfstate")).catch((error) => {
@@ -114,7 +137,7 @@ export async function readLocalFiles(
     const text = await readTextIfExists(localPath(paths, path));
     if (text !== undefined) files[path] = text;
   }
-  registerGeneratedValues(redactor, files, new Set());
+  registerGeneratedValues(redactor, files, await planPublicNames(paths));
   return files;
 }
 
