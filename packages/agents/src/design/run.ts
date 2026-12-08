@@ -58,7 +58,7 @@ import {
   webProcessOf,
   workflowPathFor,
 } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
 import { appCandidatesText } from "../analyze/summary";
 import { appFlag } from "../apps/choice";
 import { requireOnePagesSite, requireUniqueNames } from "../apps/names";
@@ -160,6 +160,7 @@ import {
   uncallableRouteJobs,
 } from "./components";
 import { convertMoney, EXCHANGE_RATE_NOTE, offerTerms, priceLabel } from "./cost";
+import { priceCreated } from "./created";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
@@ -1055,6 +1056,23 @@ async function priceOptions(
     ...designed.components,
     services: designed.components.services.filter((s) => placed[s.name] === undefined),
   };
+  // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15).
+  if (isCloudProvider(requirements.provider) && setsUpByHostPlan(requirements.provider)) {
+    return priceCreated(deps, {
+      facts,
+      requirements,
+      provider: requirements.provider,
+      serving: await ownServerAccess(deps, ownServer, requirements, noWeb),
+      designed,
+      components,
+      edge,
+      previous,
+      warn: warner(deps, warnings),
+      warnings,
+      appWarnings: () => appWarnings(facts, designed.components, warner(deps, warnings)),
+      ...(override === undefined ? {} : { catalog: override }),
+    });
+  }
   if (ownCatalog !== undefined) {
     return priceOwnServer(
       deps,
