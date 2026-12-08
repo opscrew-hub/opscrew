@@ -1,6 +1,7 @@
 import type { Finding, ScanContext, Scanner } from "@opscrew/contracts";
 import { maskSecret } from "@opscrew/core";
-import { CLIENT_EXPOSED_PREFIXES, isClientExposed, isSecretLikely } from "@opscrew/detect";
+import { isClientExposed, isSecretLikely } from "@opscrew/detect";
+import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
 import { createFinding, type FindingInput } from "../scan/finding";
 import {
   basename,
@@ -444,7 +445,7 @@ function scanCors(file: string, text: string): Finding[] {
 // Client-exposed secret names
 
 const CLIENT_NAME = new RegExp(
-  `(?<![A-Za-z0-9_])(?:${CLIENT_EXPOSED_PREFIXES.join("|")})[A-Z0-9_]+(?![A-Za-z0-9_])`,
+  `(?<![A-Za-z0-9_])(?:${CLIENT_ENV_PREFIXES.join("|")})[A-Z0-9_]+(?![A-Za-z0-9_])`,
   "g",
 );
 
