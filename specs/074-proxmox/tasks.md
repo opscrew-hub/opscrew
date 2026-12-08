@@ -331,7 +331,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
       the datacenter switch OpsCrew never touches; snapshots; removing the app; running the
       vendored HCL without OpsCrew; **What OpsCrew reaches**: your node's API at
       `PROXMOX_VE_ENDPOINT` and the VM over SSH.
-  - **Verify:** `pnpm lint && pnpm --filter @opscrew/cli exec vitest run src/shared-prose.test.ts`.
+  - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
   - **Effort:** medium.
 
 - [ ] T7417 (lead) Review, `/simplify` and the gate
