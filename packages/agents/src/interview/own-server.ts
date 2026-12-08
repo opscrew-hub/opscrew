@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { canonicalSshSource, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
+import { canonicalSshSource, isPublicAddress, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
 import { listText, normalizeHostName, OpsCrewError, type ProjectPaths } from "@opscrew/core";
 import {
   AppKeySchema,
@@ -1053,7 +1053,8 @@ export async function askCreatedServerQuestions(
  * Answers that were not given fall back to `context.previous` (the SSH agent and the suggestions
  * for the address when there is none). The address is IPv4 with the network's prefix, or `dhcp`;
  * a static address needs a gateway in its network, and `dhcp` takes none. The access answers are
- * those of a server the user already has. Throws `OpsCrewError("INVALID_INPUT")` naming each
+ * those of a server the user already has; served directly (not at home, not through the tunnel)
+ * the address must be a static public one. Throws `OpsCrewError("INVALID_INPUT")` naming each
  * missing or invalid answer; a password, a passphrase or key material is always refused, and never
  * echoed.
  */
@@ -1118,6 +1119,15 @@ export function answersToCreatedServer(
   );
   const host = address === undefined ? undefined : addressHost(address);
   const access = accessAnswers(split.values, createdAccess(context), host, true, problems);
+  // Served directly, its DNS record points at the server before it exists: only a static public
+  // address can be known then. At home and through the tunnel any address works.
+  const direct =
+    access.home === undefined && access.reachable === true && access.serve !== "tunnel";
+  if (address !== undefined && direct && (host === undefined || !isPublicAddress(host))) {
+    problems.push(
+      `server.address: serving the site directly needs a static public address (such as 203.0.113.10/24), because its DNS record points there before the ${noun} exists; give one, answer server.home yes when its network is your home internet connection, or answer server.reachable no to serve it through a Cloudflare Tunnel`,
+    );
+  }
 
   if (problems.length > 0 || address === undefined) {
     throw new OpsCrewError(

@@ -1019,8 +1019,7 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
           address: " DHCP ",
           key: "~/.ssh/id_ed25519",
           home: "no",
-          reachable: "yes",
-          serve: "dns-only",
+          reachable: "no",
         }),
         { provider },
       ),
@@ -1028,15 +1027,62 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
       address: "dhcp",
       agent: false,
       keyPath: "~/.ssh/id_ed25519",
-      reachable: true,
-      serve: "dns-only",
+      reachable: false,
+      serve: "tunnel",
     });
+    // Served directly, a public static address, which DNS points at before the server exists.
+    expect(
+      answersToCreatedServer(
+        created({
+          address: "203.0.113.10/24",
+          gateway: "203.0.113.1",
+          key: "agent",
+          home: "no",
+          reachable: "yes",
+          serve: "dns-only",
+        }),
+        { provider },
+      ),
+    ).toMatchObject({ address: "203.0.113.10/24", reachable: true, serve: "dns-only" });
     expect(
       answersToCreatedServer(created({ ...STATIC, home: "yes", sshFrom: "192.168.1.0/24" }), {
         provider,
         cloudflareDomain: false,
       }),
     ).toMatchObject({ home: { sshFrom: ["192.168.1.0/24"] }, serve: "dns-only" });
+  });
+
+  it("refuses a server served directly without a static public address, offering home or the tunnel", () => {
+    const direct = { home: "no", reachable: "yes", serve: "dns-only", key: "agent" };
+    for (const address of [
+      { address: "dhcp" },
+      { address: STATIC.address, gateway: STATIC.gateway },
+    ]) {
+      expect(() =>
+        answersToCreatedServer(created({ ...direct, ...address }), { provider }),
+      ).toThrow(
+        invalid(
+          "server.address: serving the site directly needs a static public address (such as 203.0.113.10/24)",
+        ),
+      );
+    }
+    const error = (() => {
+      try {
+        answersToCreatedServer(created({ ...direct, address: "dhcp" }), { provider });
+      } catch (thrown) {
+        return thrown as Error;
+      }
+      return undefined;
+    })();
+    expect(error?.message).toContain("server.home yes");
+    expect(error?.message).toContain("server.reachable no");
+    // At home and through the tunnel, dhcp and a private address stay allowed.
+    expect(
+      answersToCreatedServer(created({ address: "dhcp", key: "agent", home: "yes" }), { provider }),
+    ).toMatchObject({ address: "dhcp", home: {} });
+    expect(
+      answersToCreatedServer(created({ ...direct, ...STATIC, serve: "tunnel" }), { provider }),
+    ).toMatchObject({ reachable: true, serve: "tunnel" });
   });
 
   it("refuses missing and invalid answers in plain English", () => {
@@ -1181,12 +1227,19 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
         dataCriticality: "none",
         provider,
         region: "eu-central",
-        server: { ...STATIC, key: "~/.ssh/id_ed25519", home: "no", reachable: "yes" },
+        // Served directly: a static public address.
+        server: {
+          address: "203.0.113.50/24",
+          gateway: "203.0.113.1",
+          key: "~/.ssh/id_ed25519",
+          home: "no",
+          reachable: "yes",
+        },
       },
     });
     const expected = {
-      address: "192.168.1.50/24",
-      gateway: "192.168.1.1",
+      address: "203.0.113.50/24",
+      gateway: "203.0.113.1",
       agent: false,
       keyPath: "~/.ssh/id_ed25519",
       reachable: true,
@@ -1199,13 +1252,13 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
     expect(await readOwnServer(d.paths)).toBeUndefined();
     const text = await readFile(d.paths.files.requirements, "utf8");
     expect(text).toContain(`provider: ${provider}`);
-    expect(text).not.toMatch(/192\.168|id_ed25519|region|server/);
+    expect(text).not.toMatch(/203\.0\.113|id_ed25519|region|server/);
     // Not ignored as the answers of a server the user already has.
     expect(d.reporter.text()).not.toContain("were ignored");
     expect(d.reporter.text()).toContain(".opscrew/server.json, on this computer only");
     const summary = (await d.state.read()).phases.interview?.summary;
     expect(summary).toContain(`a ${noun} on ${HOST_PLAN.displayName}`);
-    expect(summary).not.toContain("192.168");
+    expect(summary).not.toContain("203.0.113");
   });
 
   it("runInterview refuses invalid answers before anything is written", async () => {
@@ -1235,16 +1288,13 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
           return Object.fromEntries(questions.map((q) => [q.id, typed[q.id] ?? q.default]));
         },
       });
-    const result = await terminal({ "server.address": "dhcp", "server.home": false });
-    expect(rounds).toEqual([
-      ["server.address"],
-      ["server.home"],
-      ["server.key", "server.reachable", "server.serve"],
-    ]);
+    // DHCP is for a server at home or behind the tunnel: served directly it needs a public address.
+    const result = await terminal({ "server.address": "dhcp", "server.home": true });
+    expect(rounds).toEqual([["server.address"], ["server.home"], ["server.key", "server.serve"]]);
     expect(result.created).toEqual({
       address: "dhcp",
       agent: true,
-      reachable: true,
+      home: {},
       serve: "dns-only",
     });
     expect(await readCreatedServer(d.paths)).toEqual(result.created);
