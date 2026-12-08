@@ -137,9 +137,10 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
     - **(a) SFTP and signed links:** a key-only SFTP user chrooted to the app's storage folder, and a
       web server with TLS on a storage subdomain (for example `storage.<domain>`) that serves files
       only through signed links that expire in minutes. The app signs them with a shared secret that
-      OpsCrew generates and gives the app as one of its values. The request names nginx's
-      `secure_link` module, but an equivalent on OpsCrew's Caddy edge is fine as long as it serves
-      only valid, unexpired links; research picks one and says why. The signing scheme is HMAC-SHA256
+      OpsCrew generates and gives the app as one of its values. The web server is OpsCrew's Caddy
+      edge, the only option (the founder, 2026-12-08: no nginx; nginx's `secure_link` has only MD5,
+      so either needs a small verifier). Caddy serves only valid, unexpired links; research picks
+      how it checks them (for example a small verifier it asks before serving). The signing scheme is HMAC-SHA256
       (not `secure_link`'s MD5) and is documented exactly in the guide: the signed string, the
       parameter names, the expiry and the allowed clock skew, so an app can generate matching links.
       The secret can be rotated without breaking links still within their few minutes (the old
