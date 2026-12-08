@@ -201,6 +201,7 @@ export async function priceCreated(deps: PhaseDeps, input: CreatedPricing): Prom
     requirements,
     access,
     serving,
+    created: design.created,
     ...input.designed,
   };
 }

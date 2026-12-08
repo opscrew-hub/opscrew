@@ -3,22 +3,28 @@ import {
   type Architecture,
   type CloudProvider,
   type DeployPlan,
+  DeployPlanSchema,
   type Requirements,
+  readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
+import { recordOwnServerAnswers } from "../interview";
 import {
   autoBuild,
   createTestPhaseDeps,
+  homeNetworkFacts,
+  LAN_IPV4,
   makeFacts,
   makeRequirements,
   nextPostgresFacts,
+  type TestPhaseDeps,
 } from "../testing";
 import { buildCreatedServerOption, createdPlan } from "./created";
 import { CREATED_SERVER_PRICE_NOTE, OWN_SERVER_OPTION_ID } from "./own";
 import { optionToPlan } from "./plan";
-import { previewDesignOptions } from "./run";
+import { previewDesignOptions, runDesign } from "./run";
 import { sizeFor } from "./sizing";
 
 const NOW = new Date("2026-12-08T12:00:00.000Z");
@@ -234,21 +240,34 @@ describe("createdPlan", () => {
   });
 });
 
+/** A project whose requirements name the creator, as `opscrew interview` leaves it. */
+async function setup(requirements: Requirements = createdRequirements()): Promise<TestPhaseDeps> {
+  const deps = await createTestPhaseDeps({ clock: { now: () => NOW } });
+  const architecture: Architecture = {
+    schemaVersion: 1,
+    generatedAt: "2026-12-08T10:00:00.000Z",
+    generator: { tool: "opscrew", version: "0.0.0-test" },
+    facts: makeFacts(),
+    summary: "A test app.",
+    risks: [],
+    aiEnriched: false,
+  };
+  await writeArtifact("architecture", deps.paths.files.architecture, architecture);
+  await writeArtifact("requirements", deps.paths.files.requirements, requirements);
+  return deps;
+}
+
+/** Design again on the same project, as a later `opscrew design` does. */
+const again = (deps: TestPhaseDeps) =>
+  createTestPhaseDeps({ root: deps.paths.root, env: deps.env, clock: deps.clock });
+
+/** The plan's `target.created`. */
+const createdOf = (plan: DeployPlan) =>
+  plan.target.provider === "own" ? plan.target.created : undefined;
+
 describe("design for requirements naming a host-plan provider", () => {
   it("prices the created server's option, served as the server's access says", async () => {
-    const deps = await createTestPhaseDeps({ clock: { now: () => NOW } });
-    const facts = makeFacts();
-    const architecture: Architecture = {
-      schemaVersion: 1,
-      generatedAt: "2026-12-08T10:00:00.000Z",
-      generator: { tool: "opscrew", version: "0.0.0-test" },
-      facts,
-      summary: "A test app.",
-      risks: [],
-      aiEnriched: false,
-    };
-    await writeArtifact("architecture", deps.paths.files.architecture, architecture);
-    await writeArtifact("requirements", deps.paths.files.requirements, createdRequirements());
+    const deps = await setup();
     const preview = await previewDesignOptions(deps, { ownServer: { access: "public" } });
     const offers = (await rungs()).map((offer) => offer.id);
     expect(preview.access).toBe("public");
@@ -258,5 +277,76 @@ describe("design for requirements naming a host-plan provider", () => {
     expect(offers).toContain(preview.options[0]?.target.serverType);
     expect(preview.options[0]?.cost.monthly.amount).toBe(0);
     expect(deps.reporter.text()).toContain("no price: uses your own hardware");
+  });
+
+  it("writes a plan whose target.created holds the chosen size, then the size and image set by hand", async () => {
+    const deps = await setup();
+    const first = await runDesign(deps, { ownServer: { access: "public" } });
+    const offers = (await rungs()).map((offer) => offer.id);
+    expect(first.plan.target).toMatchObject({ provider: "own", arch: "amd64", access: "public" });
+    const chosen = createdOf(first.plan);
+    expect(chosen?.provider).toBe(creator);
+    expect(offers).toContain(chosen?.serverType);
+    const written = await readArtifact("plan", deps.paths.files.plan);
+    expect(DeployPlanSchema.safeParse(written).success).toBe(true);
+    expect(createdOf(written)).toEqual(chosen);
+
+    // The user sets a custom size and another template in plan.yaml.
+    const edited = { provider: creator, serverType: "c6-m12-d100", image: "my-template" };
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...written,
+      target: { ...written.target, created: edited },
+    } as DeployPlan);
+    const second = await runDesign(await again(deps), { ownServer: { access: "public" } });
+    expect(createdOf(second.plan)).toEqual(edited);
+    const rewritten = await readArtifact("plan", deps.paths.files.plan);
+    expect(DeployPlanSchema.safeParse(rewritten).success).toBe(true);
+    expect(createdOf(rewritten)).toEqual(edited);
+  });
+
+  it("designs again after the created server was provisioned", async () => {
+    const deps = await setup();
+    const first = await runDesign(deps, { ownServer: { access: "public" } });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      deployment: { lastApplyAt: "2026-12-08T13:00:00.000Z" },
+    });
+    const second = await runDesign(await again(deps), { ownServer: { access: "public" } });
+    expect(createdOf(second.plan)).toEqual(createdOf(first.plan));
+  });
+
+  it("stops before writing a plan when a tunnel has no domain on Cloudflare", async () => {
+    const deps = await setup();
+    const error = await runDesign(deps, { ownServer: { access: "tunnel" } }).catch(
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/Cloudflare Tunnel, which needs a domain on your Cloudflare/),
+    });
+    await expect(readArtifact("plan", deps.paths.files.plan)).rejects.toThrow();
+  });
+
+  it("serves a created server at home as a server at home", async () => {
+    const deps = await setup(
+      createdRequirements({ dnsProvider: "cloudflare", domain: "shop.example.com" }),
+    );
+    await recordOwnServerAnswers(deps.paths, {
+      host: LAN_IPV4,
+      port: 22,
+      user: "opscrew",
+      agent: true,
+      home: {},
+      serve: "proxy",
+    });
+    const result = await runDesign(deps, { ownServer: { homeNetwork: homeNetworkFacts() } });
+    expect(result.plan.target).toMatchObject({
+      provider: "own",
+      arch: "amd64",
+      access: "public",
+      home: { ipv4: true },
+      created: { provider: creator },
+    });
+    expect(result.plan.dns.proxied).toBe(true);
   });
 });

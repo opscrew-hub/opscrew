@@ -160,7 +160,7 @@ import {
   uncallableRouteJobs,
 } from "./components";
 import { convertMoney, EXCHANGE_RATE_NOTE, offerTerms, priceLabel } from "./cost";
-import { priceCreated } from "./created";
+import { type CreatedServer, createdPlan, priceCreated } from "./created";
 import { designHome, type HomeDesign, homePlan, piStorageWarning, recordHomeDesign } from "./home";
 import { designHosting, type HostingDesignChoice, hostingDeployLine } from "./hosting";
 import { keptEdits } from "./kept-edits";
@@ -419,6 +419,8 @@ export interface DesignPreview {
   serverless?: ServerlessDesignChoice;
   /** A hosting account: its target as design filled it, and what design says of it. */
   hosting?: HostingDesignChoice;
+  /** A server OpsCrew creates and sets up as one the user owns: the plan's `target.created`. */
+  created?: CreatedServer;
   /** What runs next to the app, with the previous plan's edits kept. */
   components: Components;
   /** One plain sentence per component, licence, storage choice and kept edit. */
@@ -1319,7 +1321,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   let ownServer = options.ownServer;
   let home: HomeDesign | undefined;
   const flags = await commandFlags(paths.root, name, paths.app);
-  if (inputs.requirements.provider === "own") {
+  // A server OpsCrew creates is served as one the user owns (ADR 0029, D15).
+  if (inputs.requirements.provider === "own" || setsUpByHostPlan(inputs.requirements.provider)) {
     // A second app is served as the app whose server it shares is (plan 7., step 3).
     if (noWeb === undefined && ownServer?.shares !== undefined) {
       requireSharedServing(ownServer.shares.first, inputs.requirements, flags);
@@ -1462,8 +1465,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   );
   const codeChanges =
     serverless === undefined ? derivedChanges : serverlessCodeChanges(serverless, derivedChanges);
-  const planFor = (planned: Components) =>
-    optionToPlan(chosen, {
+  const planFor = (planned: Components) => {
+    const plan = optionToPlan(chosen, {
       facts,
       requirements,
       now,
@@ -1482,6 +1485,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       components: planned,
       placed: edits.placed,
     });
+    return preview.created === undefined ? plan : createdPlan(plan, preview.created);
+  };
   let planned = components;
   let droppedAbsolute: { dropped: ("sqlite" | "files" | "volumes")[]; lines: string[] } = {
     dropped: [],
@@ -2284,7 +2289,9 @@ function providerSwitchBlock(
   hasServer: boolean,
 ): { message: string; hint: string } | undefined {
   const current = liveProvider(previous, stateExists);
-  const requested: DeployProvider = requirements.provider ?? DEFAULT_CLOUD_PROVIDER;
+  const asked: DeployProvider = requirements.provider ?? DEFAULT_CLOUD_PROVIDER;
+  // A server OpsCrew creates there is planned as the user's own (ADR 0029, D15).
+  const requested: DeployProvider = setsUpByHostPlan(asked) ? "own" : asked;
   if (current === undefined || requested === current) return undefined;
   const from = providerName(current);
   const to = providerName(requested);
