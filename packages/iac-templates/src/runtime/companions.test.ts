@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { testTarget } from "../__fixtures__/layouts";
@@ -232,7 +232,7 @@ describe("renderCompose companions (Feature 070 Wave 2)", () => {
 
   it("wires allPublicPortsOf(plan) (app + companion ports) into cloud Terraform firewall variables across all 11 cloud providers", () => {
     const plan = mailSuitePlan();
-    for (const provider of CLOUD_PROVIDERS) {
+    for (const provider of CLOUD_TARGET_PROVIDERS) {
       const targetPlan = DeployPlanSchema.parse({
         ...plan,
         target: testTarget(provider.id as CloudProvider),

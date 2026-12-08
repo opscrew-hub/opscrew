@@ -1,12 +1,12 @@
 import type { CloudDeployTarget, CloudProvider } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { cloudTarget } from "../providers";
 import { testPlan } from "./plans";
 
-/** Every move direction between two cloud providers: `[from, to]`. */
+/** Every move direction between two cloud targets: `[from, to]`. */
 export const DIRECTIONS: readonly (readonly [CloudProvider, CloudProvider])[] =
-  CLOUD_PROVIDERS.flatMap(({ id: from }) =>
-    CLOUD_PROVIDERS.filter(({ id }) => id !== from).map(
+  CLOUD_TARGET_PROVIDERS.flatMap(({ id: from }) =>
+    CLOUD_TARGET_PROVIDERS.filter(({ id }) => id !== from).map(
       ({ id: to }) => [from as CloudProvider, to as CloudProvider] as const,
     ),
   );
@@ -14,9 +14,9 @@ export const DIRECTIONS: readonly (readonly [CloudProvider, CloudProvider])[] =
 /**
  * The two cloud providers whose moves' rendered files the snapshots hold (SC-2602): the first two
  * in the registry's order. The other providers are checked by the tests that iterate
- * `CLOUD_PROVIDERS` or {@link DIRECTIONS}.
+ * `CLOUD_TARGET_PROVIDERS` or {@link DIRECTIONS}.
  */
-export const SNAPSHOT_PROVIDERS: readonly CloudProvider[] = CLOUD_PROVIDERS.slice(0, 2).map(
+export const SNAPSHOT_PROVIDERS: readonly CloudProvider[] = CLOUD_TARGET_PROVIDERS.slice(0, 2).map(
   ({ id }) => id as CloudProvider,
 );
 

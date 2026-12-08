@@ -18,14 +18,13 @@ import {
   systemClock,
 } from "@opscrew/core";
 import {
-  CloudProviderSchema,
   type DeployPlan,
   isCloudProvider,
   readArtifact,
   type ServerlessProvider,
   ServerlessProviderSchema,
 } from "@opscrew/plan-schema";
-import { CLOUD_CREDENTIALS, CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_CREDENTIALS, CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { type Command, Option } from "commander";
 import {
   askTypedName,
@@ -233,8 +232,13 @@ export function flagProblems(flags: RetargetFlags): string[] {
 /** Where a move can go: a server target, or a site host for a site. */
 type RetargetTo = NonNullable<RetargetFlags["to"]>;
 
-/** The cloud providers' ids, from the registry. */
-const CLOUDS: readonly RetargetTo[] = CLOUD_PROVIDERS.map((p) => p.id).filter(isCloudProvider);
+/**
+ * The ids of the cloud providers a move can go to, from the registry: its cloud targets, not those
+ * whose servers are set up by host plans (ADR 0029, D15).
+ */
+const CLOUDS: readonly RetargetTo[] = CLOUD_TARGET_PROVIDERS.map((p) => p.id).filter(
+  isCloudProvider,
+);
 
 const SERVERS: readonly RetargetTo[] = [...CLOUDS, "own", "portainer"];
 
@@ -592,7 +596,7 @@ export function register(program: Command, ctx: CliContext): void {
         "Where to move to: a cloud provider, your own server (own) or your existing Portainer; a site moves between cloudflare-workers and github-pages (default: the one in your answers)",
       )
         .choices([
-          ...CloudProviderSchema.options,
+          ...CLOUDS,
           "own",
           "portainer",
           ...ServerlessProviderSchema.options,

@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are HCL interpolation, not JavaScript templates.
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { testTarget } from "../__fixtures__/layouts";
 import { testContext, testPlan } from "../__fixtures__/plans";
@@ -389,7 +389,7 @@ const MODULE_LOCALS: Readonly<Record<string, { key: string; web: string }>> = {
 };
 
 describe("the server modules", () => {
-  for (const { terraform } of CLOUD_PROVIDERS) {
+  for (const { terraform } of CLOUD_TARGET_PROVIDERS) {
     const module = terraform.module.name;
     const main = MODULE_FILES[`${module}/main.tf`] ?? "";
     const variables = MODULE_FILES[`${module}/variables.tf`] ?? "";

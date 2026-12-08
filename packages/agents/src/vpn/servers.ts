@@ -14,7 +14,7 @@ import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, orText } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, onOneServer } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import {
   hasPublicAddress,
@@ -72,7 +72,7 @@ export function requireServers(plan: DeployPlan): void {
       "PHASE_PRECONDITION",
       `Devices join the private network of an app on a cloud server or your own server, and this app runs on ${plan.target.provider}. Nothing was changed.`,
       {
-        hint: `Use \`opscrew vpn\` with an app deployed to ${orText([...CLOUD_PROVIDERS.map((p) => p.name), "your own server"])}.`,
+        hint: `Use \`opscrew vpn\` with an app deployed to ${orText([...CLOUD_TARGET_PROVIDERS.map((p) => p.name), "your own server"])}.`,
       },
     );
   }

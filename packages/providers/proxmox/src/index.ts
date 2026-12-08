@@ -19,6 +19,7 @@ export {
   type ProxmoxConnectorDeps,
   proxmoxConnector,
 } from "./connector";
+export { definition } from "./definition";
 export {
   PROXMOX_DATACENTER_FIREWALL_COMMAND,
   PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE,

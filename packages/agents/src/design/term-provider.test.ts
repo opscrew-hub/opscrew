@@ -6,7 +6,7 @@
 import type { ComputeOffer } from "@opscrew/contracts";
 import { orText } from "@opscrew/core";
 import { type PlanService, PlanServiceSchema } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
 import {
   digitaloceanCatalog,
@@ -49,8 +49,8 @@ const requirements = makeRequirements({
   budgetMonthly: { amount: 20, currency: "USD" },
 });
 
-/** The cloud providers a move goes to from the stand-in, in order. */
-const others = CLOUD_PROVIDERS.filter(({ id }) => id !== "digitalocean");
+/** The cloud providers a move goes to from the stand-in, in order: the cloud targets. */
+const others = CLOUD_TARGET_PROVIDERS.filter(({ id }) => id !== "digitalocean");
 const moves = orText(others.map(({ id }) => `\`opscrew retarget --to ${id}\``));
 const elsewhere = orText(others.map(({ displayName }) => displayName));
 

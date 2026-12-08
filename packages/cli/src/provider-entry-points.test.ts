@@ -5,7 +5,7 @@ import { type CallToolResult, Client, InMemoryTransport } from "@modelcontextpro
 import { forbiddenFetch, ScriptedRunner } from "@opscrew/agents/testing";
 import { createOpscrewMcpServer } from "@opscrew/mcp-server";
 import { ProviderCatalogueSchema } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import type { Command } from "commander";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createProgram } from "./program";
@@ -57,6 +57,8 @@ afterAll(async () => {
 
 describe.each(CLOUD_PROVIDERS)("the cloud provider $id", (provider) => {
   const { id, displayName, credentials } = provider;
+  // A move never goes to a provider whose servers are set up by host plans (ADR 0029 D15).
+  const movable = !setsUpByHostPlan(id);
 
   it("is in the catalogue, with its credential variables", async () => {
     const ctx = createTestContext({ env: {}, cwd: project.root });
@@ -66,13 +68,14 @@ describe.each(CLOUD_PROVIDERS)("the cloud provider $id", (provider) => {
     expect(entry?.credentials.variables.map(({ name }) => name)).toEqual(credentials.envVars);
   });
 
-  it("is a choice of interview --target, retarget --to and env add --target", () => {
+  it("is a choice of interview --target, retarget --to (a cloud target) and env add --target", () => {
     expect(choices(["interview"], "--target")).toContain(id);
-    expect(choices(["retarget"], "--to")).toContain(id);
+    if (movable) expect(choices(["retarget"], "--to")).toContain(id);
+    else expect(choices(["retarget"], "--to")).not.toContain(id);
     expect(choices(["env", "add"], "--target")).toContain(id);
   });
 
-  it("is in the MCP server's placement tool, interview help and retarget command", async () => {
+  it("is in the MCP server's placement tool, interview help and retarget command (a cloud target)", async () => {
     const server = createOpscrewMcpServer({
       version: "0.0.0-test",
       env: { OPSCREW_HOME: path.join(project.dir, "mcp-home") },
@@ -101,7 +104,8 @@ describe.each(CLOUD_PROVIDERS)("the cloud provider $id", (provider) => {
       expect(help).toContain(`"${id}" (${displayName})`);
 
       const retarget = /`npx opscrew retarget --to <([^>]+)>`/.exec(client.getInstructions() ?? "");
-      expect(retarget?.[1]?.split("|")).toContain(id);
+      if (movable) expect(retarget?.[1]?.split("|")).toContain(id);
+      else expect(retarget?.[1]?.split("|")).not.toContain(id);
     } finally {
       await client.close();
       await server.close();

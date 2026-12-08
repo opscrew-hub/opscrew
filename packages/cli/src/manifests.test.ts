@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import {
   antigravityServers,
@@ -57,7 +57,7 @@ describe("setJsonField", () => {
 });
 
 describe("fillBlocks", () => {
-  const ids = CLOUD_PROVIDERS.map(({ id }) => `\`${id}\``).join(", ");
+  const ids = CLOUD_TARGET_PROVIDERS.map(({ id }) => `\`${id}\``).join(", ");
 
   it("fills a block on its own lines and a block inside a line, and leaves the rest", () => {
     const text = [
@@ -151,9 +151,16 @@ describe("the generated blocks", () => {
     expect(renderBlock("readme-clouds")).toBe(
       `${links.slice(0, -1).join(", ")}, and ${links.at(-1)}`,
     );
+    // A move goes only to a cloud target (ADR 0029 D15).
     expect(renderBlock("retarget-ids")).toBe(
-      CLOUD_PROVIDERS.map(({ id }) => `\`${id}\``).join(", "),
+      CLOUD_TARGET_PROVIDERS.map(({ id }) => `\`${id}\``).join(", "),
     );
+    const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+    expect(hostPlan.length).toBeGreaterThan(0);
+    for (const { id } of hostPlan) {
+      expect(renderBlock("retarget-ids")).not.toContain(`\`${id}\``);
+      expect(renderBlock("rotation-table")).not.toContain(`| \`${id}\` |`);
+    }
     expect(renderBlock("codex-env-vars")).toBe(`\`\`\`toml\n${codexTable("<version>")}\`\`\``);
   });
 
@@ -161,7 +168,7 @@ describe("the generated blocks", () => {
     const rows = renderBlock("rotation-table").split("\n");
     expect(rows.slice(0, 2)).toEqual(["| Name | Read from |", "|---|---|"]);
     expect(rows.slice(2).map((row) => row.split(" | ")[0])).toEqual(
-      CLOUD_PROVIDERS.map(({ id }) => `| \`${id}\``),
+      CLOUD_TARGET_PROVIDERS.map(({ id }) => `| \`${id}\``),
     );
     const row = (id: string) => rows.find((line) => line.startsWith(`| \`${id}\` |`));
     expect(row("hetzner")).toBe("| `hetzner` | `HCLOUD_TOKEN` |");

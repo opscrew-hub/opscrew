@@ -16,7 +16,7 @@ import {
   readArtifact,
   requireWebProcess,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { type Command, Option } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf, servicesOf } from "../deps";
@@ -524,7 +524,7 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option(
       "--previews",
-      `A preview environment: one preview of the app per pull request, built and deployed by GitHub Actions on a server of its own (--target ${CLOUD_PROVIDERS.map((provider) => provider.id).join(", ")} or own; default prod's provider) or, with --share-server, another environment's`,
+      `A preview environment: one preview of the app per pull request, built and deployed by GitHub Actions on a server of its own (--target ${CLOUD_TARGET_PROVIDERS.map((provider) => provider.id).join(", ")} or own; default prod's provider) or, with --share-server, another environment's`,
     )
     .option("--cap <n>", "With --previews: how many previews run at once, 1 to 20 (default 3)")
     .option(

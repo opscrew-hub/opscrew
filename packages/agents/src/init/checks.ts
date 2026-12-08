@@ -70,14 +70,13 @@ import {
 import { UPDATER_TOKEN_VAR, updaterTokenRecipe } from "../home/token";
 import { HOSTING_TOKEN_VAR, hostingReach } from "../hosting/panels";
 import {
+  CLOUD_SERVER_PROVIDERS,
   PORTAINER_TOKEN_VAR,
   planProvider,
   providerCredentials,
-  providerFromTokens,
   providerProfile,
   requestedProvider,
   tokenNotSet,
-  VPS_PROVIDERS,
   vpsConnector,
 } from "../providers";
 import { REGISTRY_TOKEN_VAR, REPOSITORY_TOKEN_VAR } from "../provision/portainer";
@@ -303,7 +302,7 @@ export async function runInitChecks(
   const which = services.which ?? ((name: string) => findExecutable(name, env));
   const budget = services.timeoutMs ?? NETWORK_TIMEOUT_MS;
 
-  const providerTokens = VPS_PROVIDERS.flatMap((id) => providerProfile(id).tokenVars);
+  const providerTokens = CLOUD_SERVER_PROVIDERS.flatMap((id) => providerProfile(id).tokenVars);
   const registrarSecrets = OTHER_REGISTRAR_IDS.flatMap((id) => REGISTRAR_ENV[id]).filter(
     (name) => name !== "NAMECHEAP_API_USER",
   );
@@ -731,8 +730,20 @@ function providerChoice(
     };
   }
   const provider =
-    providerFromTokens(env) ?? (hostingReach(env) !== undefined ? "hosting" : undefined);
+    providerWithCredentials(env) ?? (hostingReach(env) !== undefined ? "hosting" : undefined);
   return provider ? { provider, source: "token" } : { source: "none" };
+}
+
+/**
+ * The provider whose credentials are set, when exactly one has them, of every provider `opscrew
+ * init` checks: those set up by host plans too (ADR 0029, D15), which `providerFromTokens` leaves
+ * out as it names only cloud targets.
+ */
+function providerWithCredentials(env: Record<string, string | undefined>) {
+  const withCredentials = CLOUD_SERVER_PROVIDERS.filter(
+    (id) => providerCredentials(providerProfile(id), env).set !== undefined,
+  );
+  return withCredentials.length === 1 ? withCredentials[0] : undefined;
 }
 
 /** A target that is no one server: a Portainer, this computer, a site, a hosting account. */
@@ -851,7 +862,7 @@ async function checkProviderToken(
   const env = deps.env;
   const { provider } = choice;
   if (provider === undefined) {
-    const withToken = VPS_PROVIDERS.map(providerProfile).flatMap((profile) => {
+    const withToken = CLOUD_SERVER_PROVIDERS.map(providerProfile).flatMap((profile) => {
       const { set } = providerCredentials(profile, env);
       return set === undefined ? [] : [{ profile, set }];
     });
@@ -863,15 +874,15 @@ async function checkProviderToken(
         : `The credentials of ${listText(withToken.map(({ profile, set }) => `${profile.displayName} (${listText(set)})`))} are all set. ${ONLY_ONE_SET} OpsCrew uses and checks only the chosen provider's credentials.`;
       return { status: "pass", message };
     }
-    const fixes = VPS_PROVIDERS.map((id) => {
+    const fixes = CLOUD_SERVER_PROVIDERS.map((id) => {
       const profile = providerProfile(id);
       return `For ${profile.displayName}, ${lowerFirst(cloudProvider(id).texts.init.fix)}`;
     });
     const docker = which("docker");
     return {
       status: "warn",
-      message: `No cloud provider token is set (${orText(VPS_PROVIDERS.map((id) => `${listText(providerCredentials(providerProfile(id), env).missing)} for ${providerProfile(id).displayName}`))}). OpsCrew can deploy to this computer (localhost; ${docker === undefined ? "Docker is not installed" : `Docker found at ${docker}`}), to a server you already have, or to a cloud provider with its token.`,
-      fix: `Choose where in \`opscrew interview\`. This computer and a server you already have need no token${docker === undefined ? `; this computer needs Docker: ${DOCKER_INSTALL}` : "."} For a cloud provider, set ${VPS_PROVIDERS.some((id) => providerProfile(id).tokenMode === "all") ? "one provider's token or credentials" : "one token"}. ${fixes.join(" ")}`,
+      message: `No cloud provider token is set (${orText(CLOUD_SERVER_PROVIDERS.map((id) => `${listText(providerCredentials(providerProfile(id), env).missing)} for ${providerProfile(id).displayName}`))}). OpsCrew can deploy to this computer (localhost; ${docker === undefined ? "Docker is not installed" : `Docker found at ${docker}`}), to a server you already have, or to a cloud provider with its token.`,
+      fix: `Choose where in \`opscrew interview\`. This computer and a server you already have need no token${docker === undefined ? `; this computer needs Docker: ${DOCKER_INSTALL}` : "."} For a cloud provider, set ${CLOUD_SERVER_PROVIDERS.some((id) => providerProfile(id).tokenMode === "all") ? "one provider's token or credentials" : "one token"}. ${fixes.join(" ")}`,
     };
   }
   if (provider === "own") return checkOwnServerLogin(deps, choice);
@@ -912,7 +923,7 @@ async function checkProviderToken(
       ? ` No provider is chosen yet. ${profile.tokenMode === "all" ? ONLY_ONE_SET : ONLY_ONE}`
       : "";
   if (set === undefined) {
-    const others = VPS_PROVIDERS.filter((id) => id !== provider).flatMap(
+    const others = CLOUD_SERVER_PROVIDERS.filter((id) => id !== provider).flatMap(
       (id) => providerCredentials(providerProfile(id), env).set ?? [],
     );
     const why =

@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { NodeCommandRunner, resolveGitBashWindows } from "@opscrew/core";
 import { detectEngines } from "@opscrew/iac-engine";
 import { type CloudProvider, DeployPlanSchema } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { PUBLIC_KEY, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
@@ -15,7 +15,7 @@ import { renderCloudInit } from "./cloud-init";
 import { renderInfra } from "./index";
 import { MODULE_FILES } from "./modules";
 
-const MODULES = CLOUD_PROVIDERS.map(({ terraform }) => terraform.module.name);
+const MODULES = CLOUD_TARGET_PROVIDERS.map(({ terraform }) => terraform.module.name);
 /**
  * How deep a module's main.tf passes the template's values: 4 spaces in `user_data`'s
  * templatefile, 6 in the startup script's (Kamatera's `firstBoot: "script"`), which nests it.
@@ -517,7 +517,7 @@ function firstBootAttribute(main: string, resourceType: string): string | undefi
 }
 
 describe.each(
-  CLOUD_PROVIDERS.map(
+  CLOUD_TARGET_PROVIDERS.map(
     ({ id, terraform }) =>
       [
         terraform.module.name,

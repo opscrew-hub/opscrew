@@ -33,6 +33,7 @@
     "upcloud",
     "ionos",
     "netcup",
+    "proxmox",
     "cloudflare",
     "security",
     "supabase"
@@ -72,6 +73,8 @@
         "UPCLOUD_TOKEN": "${user_config.upcloud_token}",
         "IONOS_TOKEN": "${user_config.ionos_token}",
         "NETCUP_SCP_REFRESH_TOKEN": "${user_config.netcup_scp_refresh_token}",
+        "PROXMOX_VE_ENDPOINT": "${user_config.proxmox_ve_endpoint}",
+        "PROXMOX_VE_API_TOKEN": "${user_config.proxmox_ve_api_token}",
         "CLOUDFLARE_API_TOKEN": "${user_config.cloudflare_api_token}",
         "GITHUB_TOKEN": "${user_config.github_token}",
         "OPSCREW_APP_ENV_FILE": "${user_config.opscrew_app_env_file}"
@@ -223,6 +226,20 @@
       "type": "string",
       "title": "netcup: NETCUP_SCP_REFRESH_TOKEN (optional)",
       "description": "Optional netcup credential (NETCUP_SCP_REFRESH_TOKEN). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to netcup.",
+      "sensitive": true,
+      "required": false
+    },
+    "proxmox_ve_endpoint": {
+      "type": "string",
+      "title": "Proxmox VE: PROXMOX_VE_ENDPOINT (optional)",
+      "description": "Optional Proxmox VE credential (PROXMOX_VE_ENDPOINT). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Proxmox VE.",
+      "sensitive": true,
+      "required": false
+    },
+    "proxmox_ve_api_token": {
+      "type": "string",
+      "title": "Proxmox VE: PROXMOX_VE_API_TOKEN (optional)",
+      "description": "Optional Proxmox VE credential (PROXMOX_VE_API_TOKEN). Stored by Claude Desktop in your OS credential store; leave blank unless deploying to Proxmox VE.",
       "sensitive": true,
       "required": false
     },

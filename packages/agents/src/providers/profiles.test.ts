@@ -1,6 +1,9 @@
 import { RegionSchema } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import {
+  CLOUD_SERVER_PROVIDERS,
+  DEFAULT_CLOUD_PROVIDER,
   PORTAINER_TOKEN_VAR,
   planProvider,
   providerFromTokens,
@@ -11,6 +14,23 @@ import {
 } from "./profiles";
 
 describe("provider profiles", () => {
+  it("offer the cloud targets as VPS providers, and keep a profile for every provider", () => {
+    const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+    expect(hostPlan.length).toBeGreaterThan(0);
+    expect(VPS_PROVIDERS).toEqual(CLOUD_TARGET_PROVIDERS.map(({ id }) => id));
+    expect(CLOUD_SERVER_PROVIDERS).toEqual(CLOUD_PROVIDERS.map(({ id }) => id));
+    expect(VPS_PROVIDERS).toContain(DEFAULT_CLOUD_PROVIDER);
+    for (const { id, displayName, credentials } of hostPlan) {
+      expect(VPS_PROVIDERS).not.toContain(id);
+      expect(providerProfile(id as (typeof CLOUD_SERVER_PROVIDERS)[number]).displayName).toBe(
+        displayName,
+      );
+      // Its credentials alone name no cloud target to deploy to.
+      const env = Object.fromEntries(credentials.envVars.map((name) => [name, "x"]));
+      expect(providerFromTokens(env)).toBeUndefined();
+    }
+  });
+
   it("maps every region to at least one named location for every provider", () => {
     for (const id of VPS_PROVIDERS) {
       const profile = providerProfile(id);

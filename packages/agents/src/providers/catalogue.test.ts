@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import type { CloudProviderDefinition } from "@opscrew/contracts";
 import { FAKE_SECRET_KINDS, fakeSecret } from "@opscrew/core/testing";
 import { ProviderCatalogueSchema } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { providerCatalogue } from "./catalogue";
 
@@ -74,8 +74,13 @@ describe("the provider catalogue", () => {
       expect(entry?.credentials.steps.join(" ")).toBe(
         `${definition.texts.init.fix}${definition.texts.init.scopeNote}`,
       );
-      // Design's recommended size is one the catalogue lists, where it lists it.
+      // Design's recommended size is one the catalogue lists, where it lists it; a provider whose
+      // servers are set up by host plans gets none, as design suggests a cloud target.
       const suggested = suggestions.serverWithDatabase.find((s) => s.provider === definition.id);
+      if (setsUpByHostPlan(definition.id)) {
+        expect(suggested, definition.id).toBeUndefined();
+        continue;
+      }
       expect(
         entry?.sizes.some(
           (size) =>
@@ -134,7 +139,7 @@ describe("the provider catalogue", () => {
     // One choice per provider, in central Europe, on a size with room for PostgreSQL's data (60
     // GB): OVHcloud's shared d2 (50 GB) and Kamatera's A-2-4 (40 GB) are never picked.
     expect(suggestions.serverWithDatabase.map(({ provider }) => provider)).toEqual(
-      CLOUD_PROVIDERS.map(({ id }) => id),
+      CLOUD_TARGET_PROVIDERS.map(({ id }) => id),
     );
     for (const { provider, size, location } of suggestions.serverWithDatabase) {
       const definition = CLOUD_PROVIDERS.find(({ id }) => id === provider);
@@ -362,7 +367,7 @@ describe("the provider catalogue", () => {
     expect(entry?.kind === "cloud-server" && entry.sizes.length).toBeGreaterThan(0);
     // No plan can name it yet, so design suggests no size there.
     expect(suggestions.serverWithDatabase.map(({ provider }) => provider)).toEqual(
-      CLOUD_PROVIDERS.map(({ id }) => id),
+      CLOUD_TARGET_PROVIDERS.map(({ id }) => id),
     );
   });
 
