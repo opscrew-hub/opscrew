@@ -14,7 +14,7 @@ import {
   TEMPLATE_PRIVILEGES,
   VmConfigSchema,
 } from "./client";
-import { isDatacenterFirewallEnabled, PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE } from "./firewalls";
+import { isDatacenterFirewallEnabled, PROXMOX_DATACENTER_FIREWALL_COMMAND } from "./firewalls";
 
 /** Default Proxmox VE resource pool OpsCrew confines its VMs to. */
 export const DEFAULT_PROXMOX_POOL = "opscrew";
@@ -29,6 +29,12 @@ export const PROXMOX_TEMPLATE_TAG = "opscrew-template";
  */
 export const PROXMOX_FIREWALL_READ_GRANT =
   "pveum aclmod / -user opscrew@pve -role PVEAuditor -propagate 0";
+
+/**
+ * The preflight's note when the datacenter firewall is off: what OpsCrew will do, before any apply
+ * (the firewall sync's own note says what it did).
+ */
+const PREFLIGHT_FIREWALL_OFF_MESSAGE = `Proxmox VE's datacenter firewall is off, so OpsCrew will leave the VM's Proxmox firewall untouched and rely on the server's own firewall from OpsCrew's host plan. To enable the hypervisor firewall yourself, run \`${PROXMOX_DATACENTER_FIREWALL_COMMAND}\`.`;
 
 export interface ProxmoxPreflightOptions {
   /** Resource pool name (default `"opscrew"`). */
@@ -337,7 +343,7 @@ export async function runProxmoxPreflight(
     warnings.push({
       check: "firewall",
       severity: "warning",
-      message: PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE,
+      message: PREFLIGHT_FIREWALL_OFF_MESSAGE,
       nextStep:
         "Nothing is required. Turning the datacenter firewall on changes the whole cluster, so read docs/guide/proxmox.md first.",
     });
