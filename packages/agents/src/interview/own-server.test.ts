@@ -3,12 +3,15 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { materializeFixture } from "@opscrew/core/testing";
+import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import { QuestionSchema, readArtifact } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import {
   damagedServerAddressesFile,
+  readCreatedServer,
   readOwnServer,
+  recordCreatedServer,
   recordOwnServer,
   serverAddressesFile,
 } from "../shared";
@@ -16,8 +19,12 @@ import { createTestPhaseDeps } from "../testing";
 import { answersToRequirements } from "./answers";
 import { splitFollowUps } from "./follow-ups";
 import {
+  answersToCreatedServer,
   answersToOwnServer,
+  askCreatedServerQuestions,
+  buildCreatedServerQuestions,
   buildServerQuestions,
+  CREATED_SERVER_FIELDS,
   SERVER_FIELDS,
   type ServerQuestion,
   suggestReachable,
@@ -951,5 +958,218 @@ describe("a server at home", () => {
       { noWeb: true },
     );
     expect(answered).toMatchObject({ host: IPV4, reachable: true, serve: "dns-only" });
+  });
+});
+
+describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15)", () => {
+  const [HOST_PLAN] = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+  if (HOST_PLAN === undefined) throw new Error("no provider sets its servers up by host plans");
+  const provider = HOST_PLAN.id;
+  const noun = `new ${HOST_PLAN.serverNoun}`;
+  const created = (server: Record<string, unknown>) =>
+    splitFollowUps({ server }, "server", CREATED_SERVER_FIELDS);
+  const STATIC = { address: "192.168.1.50/24", gateway: "192.168.1.1", key: "agent" };
+  const invalid = (message: string) =>
+    expect.objectContaining({ code: "INVALID_INPUT", message: expect.stringContaining(message) });
+
+  it("asks the address with its prefix, the gateway, home, the key and the access, never a host, port or user", () => {
+    const questions = buildCreatedServerQuestions({ provider });
+    expect(questions.map((q) => q.id)).toEqual([
+      "server.address",
+      "server.gateway",
+      "server.home",
+      "server.key",
+      "server.reachable",
+      "server.serve",
+    ]);
+    for (const q of questions)
+      expect(QuestionSchema.safeParse({ ...q, id: "notes" }).success).toBe(true);
+    const address = questions.find((q) => q.id === "server.address");
+    expect(address?.prompt).toBe(
+      `What address should the ${noun} on ${HOST_PLAN.displayName} have?`,
+    );
+    expect(address?.help).toMatch(/192\.168\.1\.50\/24.*dhcp.*on this computer only/);
+    expect(questions.find((q) => q.id === "server.key")).toMatchObject({ default: "agent" });
+    // With dhcp the network gives the gateway too.
+    expect(
+      buildCreatedServerQuestions({ provider, address: "dhcp" }).map((q) => q.id),
+    ).not.toContain("server.gateway");
+    // An app without a web process is served with DNS only: no serving question.
+    expect(buildCreatedServerQuestions({ provider, noWeb: true }).map((q) => q.id)).not.toContain(
+      "server.serve",
+    );
+  });
+
+  it("takes a static address and its gateway, or dhcp, with the own server's access answers", () => {
+    // A private address is at home by default, served behind Cloudflare's proxy there.
+    expect(answersToCreatedServer(created(STATIC), { provider })).toEqual({
+      address: "192.168.1.50/24",
+      gateway: "192.168.1.1",
+      agent: true,
+      home: {},
+      serve: "proxy",
+    });
+    expect(answersToCreatedServer(created({ ...STATIC, home: "no" }), { provider })).toMatchObject({
+      reachable: false,
+      serve: "tunnel",
+    });
+    expect(
+      answersToCreatedServer(
+        created({
+          address: " DHCP ",
+          key: "~/.ssh/id_ed25519",
+          home: "no",
+          reachable: "yes",
+          serve: "dns-only",
+        }),
+        { provider },
+      ),
+    ).toEqual({
+      address: "dhcp",
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      reachable: true,
+      serve: "dns-only",
+    });
+    expect(
+      answersToCreatedServer(created({ ...STATIC, home: "yes", sshFrom: "192.168.1.0/24" }), {
+        provider,
+        cloudflareDomain: false,
+      }),
+    ).toMatchObject({ home: { sshFrom: ["192.168.1.0/24"] }, serve: "dns-only" });
+  });
+
+  it("refuses missing and invalid answers in plain English", () => {
+    expect(() => answersToCreatedServer(created({ key: "agent" }), { provider })).toThrow(
+      invalid(`server.address (the ${noun}'s address) is missing`),
+    );
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, address: "192.168.1.50" }), { provider }),
+    ).toThrow(invalid("server.address: add the network's prefix, such as 192.168.1.50/24"));
+    for (const address of ["2001:db8::10/64", "192.168.1.50/33", "next to the router"]) {
+      expect(() => answersToCreatedServer(created({ ...STATIC, address }), { provider })).toThrow(
+        invalid(
+          "server.address: write an IPv4 address with its network's prefix, such as 192.168.1.50/24, or dhcp",
+        ),
+      );
+    }
+    expect(() =>
+      answersToCreatedServer(created({ address: STATIC.address, key: "agent" }), { provider }),
+    ).toThrow(invalid("server.gateway (the gateway of the network) is missing"));
+    for (const gateway of ["192.168.2.1", "192.168.1.50", "router"]) {
+      expect(() => answersToCreatedServer(created({ ...STATIC, gateway }), { provider })).toThrow(
+        invalid(
+          "server.gateway: write another address in the network of 192.168.1.50/24, such as your router's",
+        ),
+      );
+    }
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, address: "dhcp" }), { provider }),
+    ).toThrow(
+      invalid("server.gateway: with dhcp the network gives the gateway; remove server.gateway"),
+    );
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, host: "192.168.1.50", port: 22, user: "root" }), {
+        provider,
+      }),
+    ).toThrow(
+      invalid(
+        `server.host, server.port, server.user: not asked for a ${noun} (use server.address, server.gateway, server.home, server.key, server.reachable, server.serve, server.sshFrom)`,
+      ),
+    );
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, home: "yes", reachable: "yes" }), { provider }),
+    ).toThrow(
+      invalid("server.reachable: a server at home is reached through your router's forwards"),
+    );
+  });
+
+  it("refuses passwords and key material without echoing them", () => {
+    const secret = fakeSecret("generic-password", "created-server");
+    const refused = (server: Record<string, unknown>) => {
+      try {
+        answersToCreatedServer(created(server), { provider });
+      } catch (error) {
+        return error as Error;
+      }
+      throw new Error("not refused");
+    };
+    const password = refused({ ...STATIC, password: secret });
+    expect(password.message).toContain("never asks for or stores a password");
+    expect(password.message).not.toContain(secret);
+    const key = refused({ ...STATIC, key: `-----BEGIN OPENSSH PRIVATE KEY----- ${secret}` });
+    expect(key.message).toContain("never the key itself");
+    expect(key.message).not.toContain(secret);
+  });
+
+  it("keeps the earlier answers when none are given, and checks the domain as for an own server", () => {
+    const previous = {
+      address: "dhcp",
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      reachable: false,
+      serve: "tunnel" as const,
+    };
+    expect(answersToCreatedServer(created({}), { provider, previous })).toEqual(previous);
+    expect(
+      buildCreatedServerQuestions({ provider, previous }).find((q) => q.id === "server.key"),
+    ).toMatchObject({ default: "~/.ssh/id_ed25519" });
+    // A static address keeps the earlier gateway.
+    expect(
+      answersToCreatedServer(created({ address: "192.168.1.60/24" }), {
+        provider,
+        previous: { ...previous, address: "192.168.1.50/24", gateway: "192.168.1.1" },
+      }),
+    ).toMatchObject({ address: "192.168.1.60/24", gateway: "192.168.1.1" });
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, home: "no", serve: "tunnel" }), {
+        provider,
+        cloudflareDomain: true,
+        domain: "api.shop.example.com",
+      }),
+    ).toThrow(invalid("api.shop.example.com would fail HTTPS at Cloudflare's edge"));
+  });
+
+  it("asks in a terminal the address, then the gateway and home, then the rest", async () => {
+    const rounds: string[][] = [];
+    const answer = (typed: Record<string, string>) => async (questions: ServerQuestion[]) => {
+      rounds.push(questions.map((q) => q.id));
+      return Object.fromEntries(questions.map((q) => [q.id, typed[q.id] ?? q.default]));
+    };
+    const answers = await askCreatedServerQuestions(
+      answer({ "server.address": "192.168.1.50/24", "server.gateway": "192.168.1.1" }),
+      { provider },
+    );
+    expect(rounds).toEqual([
+      ["server.address"],
+      ["server.gateway", "server.home"],
+      // At home server.reachable isn't asked.
+      ["server.key", "server.serve"],
+    ]);
+    expect(
+      answersToCreatedServer(splitFollowUps(answers, "server", CREATED_SERVER_FIELDS), {
+        provider,
+      }),
+    ).toMatchObject({ address: "192.168.1.50/24", home: {} });
+    rounds.length = 0;
+    await askCreatedServerQuestions(answer({ "server.address": "dhcp", "server.home": "no" }), {
+      provider,
+    });
+    expect(rounds).toEqual([
+      ["server.address"],
+      ["server.home"],
+      ["server.key", "server.reachable", "server.serve"],
+    ]);
+  });
+
+  it("records the answers in .opscrew/server.json only, never in a committed file", async () => {
+    const d = await deps();
+    const answers = answersToCreatedServer(created(STATIC), { provider });
+    await recordCreatedServer(d.paths, answers);
+    expect(await readCreatedServer(d.paths)).toEqual(answers);
+    expect(serverAddressesFile(d.paths).startsWith(d.paths.stateDir)).toBe(true);
+    expect(await readFile(join(d.paths.stateDir, ".gitignore"), "utf8")).toBe("*\n");
+    // The own login is not written until the new server answers.
+    expect(await readOwnServer(d.paths)).toBeUndefined();
   });
 });
