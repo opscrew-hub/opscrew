@@ -7,8 +7,10 @@ approve. You get the same result as on a server you already have: a hardened ser
 deployed from [GitHub](https://github.com/) with TLS, health checks and rollback, snapshots, and the
 `verify`, `secure` and `drift` checks.
 
-**What OpsCrew reaches:** your node's API at `PROXMOX_VE_ENDPOINT` (VMs in the `opscrew` pool,
-their snapshots and their VM firewall), and the VM over SSH. Nothing else on the node.
+**What OpsCrew reaches:** your node's API at `PROXMOX_VE_ENDPOINT` and the VM over SSH. Through the
+API it changes only the VMs in the `opscrew` pool, their snapshots and their VM firewall. It also
+reads the template, the storage, the node's status, the token's rights and whether the datacenter
+firewall is on.
 
 ## When to choose Proxmox VE
 
@@ -26,6 +28,7 @@ Ubuntu 24.04's cloud image with a cloud-init drive. Change `9000`, `local-lvm` a
 VM id, your storage and your bridge:
 
 ```bash
+cd /root
 wget https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
 qm create 9000 --name opscrew-ubuntu-2404 --memory 2048 --cores 2 \
   --net0 virtio,bridge=vmbr0 --scsihw virtio-scsi-pci
@@ -51,6 +54,8 @@ qm template 9000
   virt-customize -a noble-server-cloudimg-amd64.img --install qemu-guest-agent
   ```
 
+  The live pass confirms this step.
+
 `npx opscrew init` checks the template before any plan: the template flag, the cloud-init drive,
 the agent option with DHCP, and that the size's disk is not smaller than the template's.
 
@@ -70,9 +75,13 @@ pveum aclmod /vms/9000 -user opscrew@pve -role OpsCrew
 pveum aclmod /storage/local-lvm -user opscrew@pve -role OpsCrew
 pveum aclmod /sdn/zones/localnetwork/vmbr0 -user opscrew@pve -role OpsCrew
 pveum aclmod /nodes/<node> -user opscrew@pve -role OpsCrew
+pveum aclmod / -user opscrew@pve -role PVEAuditor -propagate 0
 pveum user token add opscrew@pve opscrew --privsep 0
 ```
 
+- **Reading the datacenter firewall:** the grant on `/` uses Proxmox VE's built-in read-only
+  `PVEAuditor` role, without propagation. It lets OpsCrew read whether the datacenter firewall is on,
+  and nothing below `/`.
 - **The token:** the last command prints the secret once. With privilege separation off
   (`--privsep 0`), the token has exactly its user's rights, so there is one set of rights to
   review.
@@ -114,7 +123,8 @@ by default, so choose one of these:
      `sudo update-ca-certificates`; on macOS, `sudo security add-trusted-cert -d -r trustRoot -k
      /Library/Keychains/System.keychain pve-root-ca.pem`; on Windows, `certutil -addstore -f Root
      pve-root-ca.pem` in an administrator's terminal. On Linux, setting `SSL_CERT_FILE` to the file
-     for the engine's run alone also works (the live pass confirms it).
+     for the engine's run alone also works. The live pass confirms that the Terraform provider
+     uses these trusted authorities, and that `SSL_CERT_FILE` works.
    - **What this trust grants:** this computer then trusts every certificate the cluster's authority
      signs, for any name. Anyone with root on a node of the cluster can sign one. Do it only on a
      computer that works with your own cluster.
