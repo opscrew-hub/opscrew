@@ -67,6 +67,8 @@ const CREATED = { provider: creator.id as CloudProvider, serverType: creator.sam
 const COMMAND = "opscrew provision";
 /** The public half of the admin login (a deterministic key blob, not a secret). */
 const ADMIN_KEY = `ssh-ed25519 ${hostKeyBlob("ssh-ed25519", "admin-login")}`;
+/** What the creator's check says, its certificate trust with the CA's full fingerprint. */
+const TRUST = `Ready (TLS via the pinned CA in /etc/opscrew/ca.pem, SHA-256 fingerprint ${"0123456789abcdef".repeat(4)}).`;
 /** The admin login the creator's module reports (never a name OpsCrew writes itself). */
 const MODULE_USER = "module-admin";
 
@@ -280,7 +282,7 @@ describe("provision of a created own server (074 design 8, steps 1–6)", () => 
     );
     const verify = vi.fn(async () => {
       events.push("check");
-      return { ok: true, message: "Ready (TLS via pinned CA (0123456789abcdef…))." };
+      return { ok: true, message: TRUST };
     });
     // 1. The creator's check before the engine runs.
     const setup = await projectEngine(w.deps, w.plan, {
@@ -369,7 +371,7 @@ describe("provision of a created own server (074 design 8, steps 1–6)", () => 
       "sync shop-firewall",
       "approve host-apply",
     ]);
-    expect(w.deps.reporter.text()).toContain("TLS via pinned CA (0123456789abcdef…)");
+    expect(w.deps.reporter.text()).toContain(TRUST);
   });
 
   it("leaves the hypervisor's firewall alone when it is off, and says so", async () => {
@@ -510,7 +512,7 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
     });
     const verify = vi.fn(async () => {
       events.push("check");
-      return { ok: true, message: "Ready (TLS via pinned CA (0123456789abcdef…))." };
+      return { ok: true, message: TRUST };
     });
     const findAppServers = vi.fn(async () => {
       events.push("find servers");

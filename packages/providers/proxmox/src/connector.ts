@@ -133,7 +133,7 @@ export function proxmoxConnector(deps: ProxmoxConnectorDeps): ProxmoxConnector {
         }
         const trustNote =
           credentials.trust.mode === "pinned-ca"
-            ? `pinned CA (${credentials.trust.caFingerprintSha256.slice(0, 16)}…)`
+            ? `the pinned CA in ${credentials.trust.caFile}, SHA-256 fingerprint ${credentials.trust.caFingerprintSha256}`
             : "public roots";
         const fwNote =
           result.datacenterFirewallEnabled === true
