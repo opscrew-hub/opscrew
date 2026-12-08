@@ -8,7 +8,12 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, cloudProvider, setsUpByHostPlan } from "@opscrew/providers";
+import {
+  CLOUD_PROVIDERS,
+  CLOUD_TARGET_PROVIDERS,
+  cloudProvider,
+  setsUpByHostPlan,
+} from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { recordOwnServerAnswers } from "../interview";
 import {
@@ -261,6 +266,38 @@ async function setup(requirements: Requirements = createdRequirements()): Promis
 const again = (deps: TestPhaseDeps) =>
   createTestPhaseDeps({ root: deps.paths.root, env: deps.env, clock: deps.clock });
 
+/** The interview's answers for a server reached directly. */
+const publicAnswers = () => ({
+  host: "203.0.113.10",
+  port: 22,
+  user: "opscrew",
+  agent: true,
+  reachable: true,
+  serve: "dns-only" as const,
+});
+
+/** The interview's answers for a server at home, served behind Cloudflare's proxy. */
+const homeAnswers = () => ({
+  host: LAN_IPV4,
+  port: 22,
+  user: "opscrew",
+  agent: true,
+  home: {},
+  serve: "proxy" as const,
+});
+
+/** Requirements for a server the user already owns. */
+const ownRequirements = (): Requirements => ({ ...createdRequirements(), provider: "own" });
+
+/** The user's own server as inspection reads it. */
+const SERVER = {
+  arch: "amd64",
+  vcpus: 4,
+  memoryGb: 8,
+  diskFreeGb: 120,
+  os: "Ubuntu 24.04",
+} as const;
+
 /** The plan's `target.created`. */
 const createdOf = (plan: DeployPlan) =>
   plan.target.provider === "own" ? plan.target.created : undefined;
@@ -331,14 +368,7 @@ describe("design for requirements naming a host-plan provider", () => {
     const deps = await setup(
       createdRequirements({ dnsProvider: "cloudflare", domain: "shop.example.com" }),
     );
-    await recordOwnServerAnswers(deps.paths, {
-      host: LAN_IPV4,
-      port: 22,
-      user: "opscrew",
-      agent: true,
-      home: {},
-      serve: "proxy",
-    });
+    await recordOwnServerAnswers(deps.paths, homeAnswers());
     const result = await runDesign(deps, { ownServer: { homeNetwork: homeNetworkFacts() } });
     expect(result.plan.target).toMatchObject({
       provider: "own",
@@ -348,5 +378,117 @@ describe("design for requirements naming a host-plan provider", () => {
       created: { provider: creator },
     });
     expect(result.plan.dns.proxied).toBe(true);
+  });
+
+  it("designs a created server at home before the VM exists, leaving its network to provision", async () => {
+    const deps = await setup(
+      createdRequirements({ dnsProvider: "cloudflare", domain: "shop.example.com" }),
+    );
+    await recordOwnServerAnswers(deps.paths, homeAnswers());
+    const result = await runDesign(deps, { ownServer: {} });
+    expect(result.plan.target).toMatchObject({
+      provider: "own",
+      arch: "amd64",
+      access: "public",
+      home: { ipv4: true },
+      created: { provider: creator },
+    });
+    expect(DeployPlanSchema.safeParse(result.plan).success).toBe(true);
+    expect(deps.reporter.text()).toContain("`opscrew provision` reads your home's network on it");
+
+    // A plan's `target.home.ipv4: false` is the user's and is kept.
+    const written = await readArtifact("plan", deps.paths.files.plan);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...written,
+      target: { ...written.target, home: { ipv4: false } },
+    } as DeployPlan);
+    const again2 = await runDesign(await again(deps), { ownServer: {} });
+    expect(again2.plan.target).toMatchObject({
+      home: { ipv4: false },
+      created: { provider: creator },
+    });
+  });
+
+  it("says to describe the new server in the interview when nothing about it is recorded", async () => {
+    const deps = await setup();
+    const error = await runDesign(deps).catch((thrown: unknown) => thrown);
+    const { displayName, serverNoun } = cloudProvider(creator);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: `opscrew/requirements.yaml says OpsCrew creates a new ${serverNoun} for the app on ${displayName}, but this computer has no answers about it yet.`,
+      hint: `Run \`opscrew interview\` and describe the new ${serverNoun}: how the internet reaches it, its address and the SSH key OpsCrew logs in with. Then run \`opscrew design\` again.`,
+    });
+    expect((error as Error).message).not.toMatch(/a server you already have/);
+  });
+});
+
+describe("switching to or from a created server", () => {
+  /** A design on `requirements`, then the plan marked as applied, as a provision leaves it. */
+  async function deployed(
+    requirements: Requirements,
+    design: Parameters<typeof runDesign>[1],
+  ): Promise<TestPhaseDeps> {
+    const deps = await setup(requirements);
+    await recordOwnServerAnswers(deps.paths, publicAnswers());
+    const { plan } = await runDesign(deps, design);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      deployment: { lastApplyAt: "2026-12-08T13:00:00.000Z" },
+    });
+    return deps;
+  }
+
+  const switching = async (deps: TestPhaseDeps, requirements: Requirements) => {
+    await writeArtifact("requirements", deps.paths.files.requirements, requirements);
+    return runDesign(await again(deps), { ownServer: { facts: SERVER } }).catch(
+      (thrown: unknown) => thrown,
+    );
+  };
+
+  it("stops a deployed app on the user's own server from moving to a created server", async () => {
+    const deps = await deployed(ownRequirements(), { ownServer: { facts: SERVER } });
+    const error = await switching(deps, createdRequirements());
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        new RegExp(
+          `deployed on your own server, but opscrew/requirements\\.yaml now asks for ${cloudProvider(creator).displayName}`,
+        ),
+      ),
+      hint: expect.stringMatching(/cannot move an app to or from a server you already own/),
+    });
+  });
+
+  it("stops a deployed created server from moving to the user's own server", async () => {
+    const deps = await deployed(createdRequirements(), { ownServer: { access: "public" } });
+    const error = await switching(deps, ownRequirements());
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        new RegExp(
+          `deployed on ${cloudProvider(creator).displayName}, but opscrew/requirements\\.yaml now asks for your own server`,
+        ),
+      ),
+      hint: expect.stringMatching(/cannot move an app to or from/),
+    });
+  });
+
+  it("stops a deployed created server from moving to another provider, never offering retarget", async () => {
+    const deps = await deployed(createdRequirements(), { ownServer: { access: "public" } });
+    const cloud = CLOUD_TARGET_PROVIDERS[0];
+    if (cloud === undefined) throw new Error("no cloud target provider");
+    const error = await switching(deps, makeRequirements({ provider: cloud.id as CloudProvider }));
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(
+        new RegExp(
+          `deployed on ${cloudProvider(creator).displayName}, but opscrew/requirements\\.yaml now asks for ${cloud.displayName}`,
+        ),
+      ),
+      hint: expect.stringMatching(
+        new RegExp(`cannot move an app to or from ${cloudProvider(creator).displayName}`),
+      ),
+    });
+    expect((error as { hint: string }).hint).not.toMatch(/retarget/);
   });
 });

@@ -1,18 +1,25 @@
 import type { ComputeCatalog, ComputeOffer } from "@opscrew/contracts";
-import { lowerFirst } from "@opscrew/core";
+import { lowerFirst, OpsCrewError, toPosixRelative } from "@opscrew/core";
 import type { EdgeProxy } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type DeployPlan,
   DeployPlanSchema,
+  likelyCloudflareZone,
   type OwnDeployTarget,
   type ProjectFacts,
   type Requirements,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
+import { commandFlags } from "../environments/choice";
+import { DNS_ELSEWHERE, ISP_TERMS, LARGE_MEDIA, updaterTokenReach } from "../home/texts";
+import { UPDATER_TOKEN_VAR, updaterTokenRecipe } from "../home/token";
+import { requireNoSharedPreviews } from "../previews/host";
 import { vpsConnector } from "../providers";
+import { readOwnServer } from "../shared/server-record";
 import type { Components, DesignedComponents } from "./components";
+import type { HomeDesign } from "./home";
 import {
   CREATED_SERVER_PRICE_NOTE,
   OWN_SERVER_BACKUPS_NOTE,
@@ -204,4 +211,74 @@ export async function priceCreated(deps: PhaseDeps, input: CreatedPricing): Prom
     created: design.created,
     ...input.designed,
   };
+}
+
+/**
+ * The refusal when the interview has recorded nothing about the server OpsCrew creates at
+ * `provider`: what to answer, and the command to run again.
+ */
+export function createdServerUnknown(provider: CloudProvider): OpsCrewError {
+  const { displayName, serverNoun } = cloudProvider(provider);
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `opscrew/requirements.yaml says OpsCrew creates a new ${serverNoun} for the app on ${displayName}, but this computer has no answers about it yet.`,
+    {
+      hint: `Run \`opscrew interview\` and describe the new ${serverNoun}: how the internet reaches it, its address and the SSH key OpsCrew logs in with. Then run \`opscrew design\` again.`,
+    },
+  );
+}
+
+/** What {@link createdHomeDesign} needs besides the project. */
+export interface CreatedHomeInput {
+  provider: CloudProvider;
+  serving: OwnServerServing;
+  /** The plan on disk: its `target.home.ipv4: false` is the user's and is kept. */
+  previous: DeployPlan | undefined;
+  requirements: Pick<Requirements, "dnsProvider" | "domain">;
+}
+
+/**
+ * Design for a server OpsCrew creates at the user's home (`own.home` recorded, not served through
+ * the tunnel) before it exists, so before its network can be read: `target.home.ipv4` is the
+ * plan's, else IPv4, and `opscrew provision` reads the network on the new server once it answers,
+ * before it sets it up (the checks `designHome` makes, the networks that may reach SSH, the
+ * router's forwards). The record stays as the interview left it. `undefined` for a server not at
+ * home, or at home through the tunnel.
+ * @throws OpsCrewError `PHASE_PRECONDITION` while a preview environment names this server.
+ */
+export async function createdHomeDesign(
+  deps: Pick<PhaseDeps, "paths">,
+  input: CreatedHomeInput,
+): Promise<HomeDesign | undefined> {
+  const own = await readOwnServer(deps.paths);
+  if (own?.home === undefined || input.serving === "tunnel") return undefined;
+  const { paths } = deps;
+  const flags = await commandFlags(paths.root, paths.environment, paths.app);
+  await requireNoSharedPreviews(paths, "serving it at home", `opscrew design${flags}`, true);
+  const planFile = toPosixRelative(paths.root, paths.files.plan);
+  const planned =
+    input.previous?.target.provider === "own" ? input.previous.target.home : undefined;
+  const ipv4 = planned?.ipv4 ?? true;
+  const { serverNoun } = cloudProvider(input.provider);
+  const served = ipv4 ? "over IPv4" : `over IPv6, as target.home.ipv4: false in ${planFile} says`;
+  const proxied = input.serving === "proxy";
+  const lines = [
+    `The new ${serverNoun} serves the site at your home's address, ${served}. It doesn't exist yet, so \`opscrew provision${flags}\` reads your home's network on it once it answers, before it sets it up: it checks that the site can be served that way, finds the networks that may reach SSH, and says what to forward on your router.`,
+    ISP_TERMS,
+    ...(proxied ? [LARGE_MEDIA] : []),
+  ];
+  const { dnsProvider, domain } = input.requirements;
+  const zone =
+    dnsProvider === "cloudflare" && domain !== undefined
+      ? (input.previous?.dns.zone ?? likelyCloudflareZone(domain))
+      : undefined;
+  if (zone === undefined) lines.push(DNS_ELSEWHERE);
+  else {
+    lines.push(
+      "The address updater on your server keeps the site's DNS records at your home's address, with a Cloudflare token of its own.",
+      ...updaterTokenRecipe(zone, UPDATER_TOKEN_VAR, `opscrew provision${flags}`, true).split("\n"),
+      updaterTokenReach(zone),
+    );
+  }
+  return { ipv4, record: own.home, lines, planFile, flags };
 }
