@@ -11,8 +11,8 @@ Until 1.0, a release can change the files OpsCrew writes and the commands' flags
 - **A service move switches the app's split host settings too.** Moving a database or cache now
   switches `DB_HOST`, `REDIS_HOST` and hosts mapped through `services[].variables` to the new
   copy, not only the full address. If an app reading split settings is in the middle of a move
-  (switched but not finished) when you upgrade, finish the move with the version that started it,
-  or run `npx opscrew move` again, before upgrading.
+  (switched but not finished), finish it with `npx opscrew provision --finish-move` on the version
+  that started it before you upgrade.
 
 ## [0.2.14] - 2026-12-05
 
