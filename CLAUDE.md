@@ -41,8 +41,10 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
     included; never merge and park findings in a follow-up.
   - **The one exception:** a finding the review marks as belonging to a later task. Write it into
     that task's Accept in `tasks.md` at once.
-  - **Who fixes:** the lead orchestrates and never implements itself. Fixes, small ones included,
-    go to an agent with its effort set.
+  - **Who fixes:** the lead orchestrates. A small fix whose context the lead already holds (a few
+    lines in one or two files: a review nit, a failing assertion, a lint or snapshot fix, a merge
+    conflict) the lead makes itself and runs its affected tests. Anything larger goes to an agent
+    with its effort set.
 - **When the founder pauses implementation** (e.g. near the usage limit):
   - Only new task work stops. Reviews, re-reviews, test runs, merges and small review fixes go on.
   - A task being built finishes its current edit, commits `wip(<id>): …, paused`, pushes its
