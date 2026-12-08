@@ -282,7 +282,19 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     reads T7410's root outputs by name: `created_ipv4` (the VM's own address, which can differ from
     `server_ipv4`, the address DNS points at), `server_id`, and `wanted_firewalls.server` for
     `firewalls.sync` (T7414 reads the same for `firewalls.remove`). A host-plan provider's module
-    outputs `ipv4`, as design 4 and 8 specify (lead, from T7410's report).
+    outputs `ipv4`, as design 4 and 8 specify (lead, from T7410's report);
+    from T7411's report (lead, 2026-12-08):
+    - **The record:** the interview writes a top-level `created` in `.opscrew/server.json`
+      (address with prefix or `dhcp`, gateway, the login key's path or `agent`, access). Once the VM
+      answers, provision writes the record's `own` from it: the address, the pinned host key, port
+      22 and the admin user;
+    - **The admin user:** the creator's module outputs `admin_user` (today `ubuntu`), and the own
+      root re-exports it as `created_admin_user`; provision reads that output, never a literal.
+      Owns extended to the creator's `module/outputs.tf`,
+      `packages/iac-templates/src/infra/{own,servers}.ts` and their test and snapshot;
+    - **The agent key:** with `agent`, `admin_ssh_public_key` is the agent's key read through the
+      existing `ssh-add` reader in `shared/own-server.ts`: exactly one key is used; none or several
+      stop before approval 1 with "name the key file in `opscrew interview`".
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/provision src/shared`.
   - **Effort:** xhigh.
 
