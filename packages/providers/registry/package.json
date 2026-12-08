@@ -24,6 +24,7 @@
     "@opscrew/provider-linode": "workspace:*",
     "@opscrew/provider-netcup": "workspace:*",
     "@opscrew/provider-ovhcloud": "workspace:*",
+    "@opscrew/provider-proxmox": "workspace:*",
     "@opscrew/provider-scaleway": "workspace:*",
     "@opscrew/provider-upcloud": "workspace:*",
     "@opscrew/provider-vultr": "workspace:*",

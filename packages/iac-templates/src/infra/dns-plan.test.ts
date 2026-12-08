@@ -3,12 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
 import { detectEngines } from "@opscrew/iac-engine";
-import {
-  CloudProviderSchema,
-  type DeployPlan,
-  DeployPlanSchema,
-  VpsProviderSchema,
-} from "@opscrew/plan-schema";
+import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it, type TestContext } from "vitest";
 import { homePlan, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
 import { MODULE_FILES } from "../generated/modules";
@@ -69,7 +64,7 @@ describe("cloudflare-dns module", () => {
       tfvars(plan, testContext({ cloudflare: testCloudflare() })).caa_issuers;
     const withEdge = (plan: DeployPlan, edge: "caddy" | "nginx" | "openlitespeed") =>
       DeployPlanSchema.parse({ ...plan, target: { ...plan.target, edge } });
-    for (const provider of VpsProviderSchema.options) {
+    for (const provider of [...CLOUD_TARGET_PROVIDER_IDS, "own"] as const) {
       const plan = testPlan({ provider, domain: "shop.example.com" });
       expect(issuers(plan)).toEqual(["letsencrypt.org", "sectigo.com"]);
       expect(issuers(withEdge(plan, "nginx"))).toEqual(["letsencrypt.org"]);
@@ -87,7 +82,7 @@ describe("cloudflare-dns module", () => {
   });
 
   it("is always on for OpsCrew-created servers (their roots do not pass ipv6_record)", () => {
-    for (const provider of CloudProviderSchema.options) {
+    for (const provider of CLOUD_TARGET_PROVIDER_IDS) {
       const files = renderInfra(
         testPlan({ provider, domain: "shop.example.com" }),
         testContext({ cloudflare: testCloudflare() }),

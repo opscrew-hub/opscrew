@@ -7,7 +7,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { ProviderCredentials } from "@opscrew/contracts";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import {
   antigravityEntry,
   codexEntry,
@@ -244,10 +244,13 @@ const BLOCKS = {
     [
       "| Name | Read from |",
       "|---|---|",
-      ...CLOUD_PROVIDERS.map(({ id, credentials }) => `| \`${id}\` | ${readFrom(credentials)} |`),
+      // As `opscrew rotate` names them: the cloud targets (ADR 0029, D15).
+      ...CLOUD_TARGET_PROVIDERS.map(
+        ({ id, credentials }) => `| \`${id}\` | ${readFrom(credentials)} |`,
+      ),
     ].join("\n"),
-  /** The cloud providers `opscrew retarget --to` takes. */
-  "retarget-ids": () => CLOUD_PROVIDERS.map(({ id }) => `\`${id}\``).join(", "),
+  /** The cloud providers `opscrew retarget --to` takes: the cloud targets (ADR 0029, D15). */
+  "retarget-ids": () => CLOUD_TARGET_PROVIDERS.map(({ id }) => `\`${id}\``).join(", "),
   /** The providers whose prices OpsCrew reads live with their token (`texts.design.livePricesVar`). */
   "live-price-clouds": () => guideClouds((p) => p.texts.design.livePricesVar !== undefined),
   /** The providers without a price API, priced from OpsCrew's dated list. */

@@ -9,7 +9,7 @@ import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { extraServerVariables } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { HOST_CHECKS } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import { hostingTestPlan } from "../hosting/__fixtures__/account";
@@ -173,10 +173,11 @@ describe("runAdvise: one server", () => {
       "server app's figures",
       "secure's host checks on server app",
       "Hetzner Cloud's prices in nbg1",
-      ...CLOUD_PROVIDERS.filter(({ id }) => id !== "hetzner").flatMap(({ displayName, regions }) =>
-        (regions.locations[REGION] ?? []).map(
-          (location) => `${displayName}'s prices in ${location}`,
-        ),
+      ...CLOUD_TARGET_PROVIDERS.filter(({ id }) => id !== "hetzner").flatMap(
+        ({ displayName, regions }) =>
+          (regions.locations[REGION] ?? []).map(
+            (location) => `${displayName}'s prices in ${location}`,
+          ),
       ),
       "Dependabot alerts",
       "Dependabot's open pull requests",
@@ -185,7 +186,7 @@ describe("runAdvise: one server", () => {
       "the statistics of PostgreSQL db on server app",
     ]);
     // No tokens here: the dated static prices, said so.
-    const expectedWarnings = CLOUD_PROVIDERS.map(({ name, texts }) => {
+    const expectedWarnings = CLOUD_TARGET_PROVIDERS.map(({ name, texts }) => {
       const token = texts.design.livePricesVar;
       const reason = token ? `${token} is not set` : `${name} has no price API`;
       return `live prices: ${reason}, so prices come from ${name}'s published price list`;

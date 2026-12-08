@@ -200,6 +200,10 @@ loki.process "mask" {
     expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
     replace    = "<opscrew:upcloud-token>"
   }
+  stage.replace {
+    expression = "(?i)(?:^|[^A-Za-z0-9._-])([A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    replace    = "<opscrew:proxmox-api-token>"
+  }
   forward_to = [loki.secretfilter.default.receiver]
 }
 
@@ -703,6 +707,10 @@ loki.process "mask" {
     expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
     replace    = "<opscrew:upcloud-token>"
   }
+  stage.replace {
+    expression = "(?i)(?:^|[^A-Za-z0-9._-])([A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    replace    = "<opscrew:proxmox-api-token>"
+  }
   forward_to = [loki.secretfilter.default.receiver]
 }
 
@@ -1122,6 +1130,10 @@ loki.process "mask" {
   stage.replace {
     expression = "(?i)(?:^|[^A-Za-z0-9_])(ucat_[0-9A-HJKMNP-TV-Z]{26})"
     replace    = "<opscrew:upcloud-token>"
+  }
+  stage.replace {
+    expression = "(?i)(?:^|[^A-Za-z0-9._-])([A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+    replace    = "<opscrew:proxmox-api-token>"
   }
   forward_to = [loki.secretfilter.default.receiver]
 }

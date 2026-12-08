@@ -8,7 +8,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createTestPhaseDeps, forbiddenFetch, ScriptedRunner } from "@opscrew/agents/testing";
 import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { defaultScanners } from "@opscrew/secops";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpscrewMcpDeps } from "./deps";
@@ -149,7 +149,7 @@ describe("createOpscrewMcpServer", () => {
       '"your Portainer"',
       "never write the address into a file",
       "Never run tofu, terraform, hcloud, doctl, cntb, ssh or curl against Portainer yourself",
-      `\`npx opscrew retarget --to <${[...CLOUD_PROVIDERS.map(({ id }) => id), "own", "portainer"].join("|")}>\``,
+      `\`npx opscrew retarget --to <${[...CLOUD_TARGET_PROVIDERS.map(({ id }) => id), "own", "portainer"].join("|")}>\``,
       "or to another Cloudflare account, `npx opscrew cloudflare move --to <account>`",
       "continue, switch, finish or abort",
       "`npx opscrew domain buy <domain> [--registrar <id>]`",
@@ -179,6 +179,11 @@ describe("createOpscrewMcpServer", () => {
       expect(instructions, rule).toContain(rule);
     }
     expect(instructions.length).toBeLessThan(4_000);
+    // A provider whose servers are set up by host plans is no move's target (ADR 0029 D15).
+    const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+    expect(hostPlan.length).toBeGreaterThan(0);
+    const moveTargets = /retarget --to <([^>]*)>/.exec(instructions)?.[1]?.split("|");
+    for (const { id } of hostPlan) expect(moveTargets).not.toContain(id);
   });
 
   it("lists the seven planning tools with descriptions, schemas and annotations", async () => {

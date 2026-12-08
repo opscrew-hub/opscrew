@@ -12,6 +12,7 @@ import { definition as scalewayDefinition } from "@opscrew/provider-scaleway";
 import { definition as upcloudDefinition } from "@opscrew/provider-upcloud";
 import { definition as ionosDefinition } from "@opscrew/provider-ionos";
 import { definition as netcupDefinition } from "@opscrew/provider-netcup";
+import { definition as proxmoxDefinition } from "@opscrew/provider-proxmox";
 
 /** Every built-in cloud server provider's definition, in order; the registry validates each. */
 export const CLOUD_PROVIDER_DEFINITIONS: readonly CloudProviderDefinition[] = [
@@ -26,4 +27,5 @@ export const CLOUD_PROVIDER_DEFINITIONS: readonly CloudProviderDefinition[] = [
   upcloudDefinition,
   ionosDefinition,
   netcupDefinition,
+  proxmoxDefinition,
 ];

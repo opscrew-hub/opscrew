@@ -15,6 +15,7 @@ export const CLOUD_PROVIDER_IDS = [
   "upcloud",
   "ionos",
   "netcup",
+  "proxmox",
 ] as const;
 
 /** The id of a built-in cloud server provider. */
@@ -213,6 +214,27 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     },
     agentPolicy: {
       commands: ["netcup-scp", "scpctl"],
+      configDirs: [],
+    },
+  },
+  {
+    contractVersion: 1,
+    id: "proxmox",
+    order: 120,
+    defaultImage: "opscrew-ubuntu-2404",
+    serverSetup: "host-plan",
+    credentials: {
+      envPrefixes: ["PROXMOX"],
+      redaction: [
+        {
+          id: "proxmox-api-token",
+          pattern: /(?<![A-Za-z0-9._-])[A-Za-z0-9._-]+@[A-Za-z0-9._-]+![A-Za-z0-9._-]+=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/gi,
+          sample: "opscrew@pve!opscrew={{hex:8}}-{{hex:4}}-{{hex:4}}-{{hex:4}}-{{hex:12}}",
+        },
+      ],
+    },
+    agentPolicy: {
+      commands: ["qm", "pvesh", "pveum"],
       configDirs: [],
     },
   },

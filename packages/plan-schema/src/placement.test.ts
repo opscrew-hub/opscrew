@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
   APP_SERVER,
+  CLOUD_TARGET_PROVIDER_IDS,
   DeployPlanSchema,
   DeviceNameSchema,
   ExtraServerSchema,
@@ -23,7 +24,6 @@ import {
   serverOfService,
   servicesOn,
   TAILSCALE_INTERFACE,
-  VpsProviderSchema,
   WireGuardKeySchema,
 } from "./index";
 import { toJsonSchemas } from "./json-schema";
@@ -345,11 +345,11 @@ describe("where extra servers and the network go", () => {
     expect(issues(DeployPlanSchema.safeParse(portainer))).toEqual([
       {
         path: "servers",
-        message: `is refused with a Portainer target: extra servers run on a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)}); remove servers, or choose such a target`,
+        message: `is refused with a Portainer target: extra servers run on a cloud server or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])}); remove servers, or choose such a target`,
       },
       {
         path: "network",
-        message: `is refused with a Portainer target: the private network links a cloud server or your own server (target.provider ${orText(VpsProviderSchema.options)}); remove network, or choose such a target`,
+        message: `is refused with a Portainer target: the private network links a cloud server or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])}); remove network, or choose such a target`,
       },
     ]);
     const local = await splitPlan({

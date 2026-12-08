@@ -931,6 +931,9 @@ importers:
       '@opscrew/provider-ovhcloud':
         specifier: workspace:*
         version: link:../ovhcloud
+      '@opscrew/provider-proxmox':
+        specifier: workspace:*
+        version: link:../proxmox
       '@opscrew/provider-scaleway':
         specifier: workspace:*
         version: link:../scaleway

@@ -15,6 +15,7 @@ import {
   type Requirements,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import {
@@ -417,6 +418,13 @@ describe("runInitChecks", () => {
       expect(provider?.message).toContain("a cloud provider");
       expect(provider?.fix).toContain("HCLOUD_TOKEN");
       expect(provider?.fix).toContain("DIGITALOCEAN_TOKEN");
+      // A provider whose servers are set up by host plans is offered too (ADR 0029 D15).
+      const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+      expect(hostPlan.length).toBeGreaterThan(0);
+      for (const { displayName, credentials } of hostPlan) {
+        expect(provider?.message).toContain(displayName);
+        for (const name of credentials.envVars) expect(provider?.message).toContain(name);
+      }
       expect(provider?.fix).not.toContain("Docker Desktop");
       expect(initPassed(checks)).toBe(true);
     });

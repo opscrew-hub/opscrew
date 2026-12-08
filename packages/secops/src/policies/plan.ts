@@ -83,11 +83,16 @@ export function plannedResources(planJson: unknown): PlannedResourceJson[] {
   return out;
 }
 
-/** Reads a possibly dotted attribute path (e.g. `ssh_keys` or `input.ssh_keys`) from a nested record. */
+/**
+ * Reads a possibly dotted attribute path (e.g. `ssh_keys`, `input.ssh_keys` or a nested block's
+ * `initialization.user_account.keys`) from a nested record.
+ */
 function readAttr(root: Record<string, unknown>, attribute: string): unknown {
   if (!attribute.includes(".")) return root[attribute];
   let current: unknown = root;
   for (const segment of attribute.split(".")) {
+    // A nested block is a list of one in the plan's JSON (`initialization[0].user_account[0]`).
+    if (Array.isArray(current)) current = current[0];
     if (!isRecord(current)) return undefined;
     current = current[segment];
   }

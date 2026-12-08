@@ -13,7 +13,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { runDestroy } from "../destroy";
 import { cloudRunnerDrift } from "../drift/host";
@@ -318,7 +318,7 @@ describe.skipIf(!findExecutable("git"))("the server's runner on a server OpsCrew
     );
     // The other cloud providers, in order.
     const moves = orText(
-      CLOUD_PROVIDERS.filter(({ id }) => id !== "hetzner").map(
+      CLOUD_TARGET_PROVIDERS.filter(({ id }) => id !== "hetzner").map(
         ({ id }) => `\`opscrew retarget --to ${id}\``,
       ),
     );

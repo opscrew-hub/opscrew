@@ -29,7 +29,7 @@ import {
   ProviderCatalogueSchema,
   type Requirements,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { buildDesignOptions } from "../design/options";
 import { buildServerlessOption } from "../design/serverless";
 import { usableOffer } from "../design/sizing";
@@ -368,7 +368,8 @@ function registrar(id: RegistrarId) {
 /**
  * The catalogue `opscrew providers --json` prints, for OpsCrew `opscrewVersion`, validated with
  * `ProviderCatalogueSchema`. `cloudProviders` are the registry's. A provider no plan can name yet
- * (its id is not among plan-schema's) gets no suggested size: design plans only for those.
+ * (its id is not among plan-schema's) gets no suggested size: design plans only for those. Nor does
+ * one whose servers are set up by host plans: design's suggestion is a cloud target (ADR 0029, D15).
  */
 export async function providerCatalogue(
   opscrewVersion: string,
@@ -394,7 +395,9 @@ export async function providerCatalogue(
     suggestions: {
       serverWithDatabase: await Promise.all(
         clouds.flatMap(({ definition: { id, offering }, catalog }) =>
-          isCloudProvider(id) ? [serverWithDatabase(id, offering.currency, catalog)] : [],
+          isCloudProvider(id) && !setsUpByHostPlan(id)
+            ? [serverWithDatabase(id, offering.currency, catalog)]
+            : [],
         ),
       ),
       staticSite: staticSite(),

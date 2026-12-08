@@ -25,7 +25,7 @@ through `opscrew provision` and your approval (see [Applying a proposal](#applyi
   how much the app's data matters.
 - **The providers' prices,** live from the price lists of <!-- opscrew:generated live-price-clouds -->[Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [OVHcloud](ovhcloud.md), [Akamai Cloud (Linode)](linode.md), [Vultr](vultr.md) and [Scaleway](scaleway.md)<!-- /opscrew:generated -->
   when their tokens can read them, otherwise OpsCrew's dated list, and it says so with the date.
-  <!-- opscrew:generated no-price-api-clouds -->[Contabo](contabo.md), [Kamatera](kamatera.md), [UpCloud](upcloud.md), [IONOS Cloud](ionos.md) and [netcup](netcup.md)<!-- /opscrew:generated --> have no price API, so
+  <!-- opscrew:generated no-price-api-clouds -->[Contabo](contabo.md), [Kamatera](kamatera.md), [UpCloud](upcloud.md), [IONOS Cloud](ionos.md), [netcup](netcup.md) and [Proxmox VE](proxmox.md)<!-- /opscrew:generated --> have no price API, so
   their prices always come from OpsCrew's dated list.
 - **[GitHub](https://github.com/):** the repository's [Dependabot](https://docs.github.com/en/code-security/dependabot) alerts and Dependabot's open pull requests, the
   [scheduled check](alerts.md)'s issues of the last 14 days when the check is on, and when your
@@ -212,7 +212,7 @@ A proposal already written to the plan but not provisioned yet says so, and name
 
 ### Changing a server's type
 
-<!-- opscrew:generated resize-clouds -->[Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [Akamai Cloud (Linode)](linode.md) and [Vultr](vultr.md)<!-- /opscrew:generated --> change a server's type in
+<!-- opscrew:generated resize-clouds -->[Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [Akamai Cloud (Linode)](linode.md), [Vultr](vultr.md) and [Proxmox VE](proxmox.md)<!-- /opscrew:generated --> change a server's type in
 place. At the other providers, a proposal to change it doesn't write the plan: it says the provider
 can't change the server's size in place and names the two ways to another size, a move to another
 provider with [`opscrew retarget`](retarget.md), or a new server at the same provider through a

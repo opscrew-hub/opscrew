@@ -246,7 +246,10 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     name>"; then the own server's access questions, the VM's address with its prefix and the
     gateway (or DHCP), and the login key (a file or the agent); validated; recorded in
     `.opscrew/server.json` as `created` (address, gateway) beside the login, never in a committed
-    file; an existing own server's questions unchanged.
+    file; an existing own server's questions unchanged; the damaged-record hint in
+    `shared/server-record.ts` (~line 472) offers "start over, delete .opscrew/server.json" only for
+    the cloud-target providers, never for a created own server, whose record holds `created` and the
+    login (review of #268).
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/interview src/shared/server-record`.
   - **Effort:** high.
 
@@ -304,7 +307,9 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     connector, with the "lives and dies with the VM" sentence; delete and rollback destroy-grade
     (`allowDestroy` and the typed name); storage without snapshots stops before the call; drift
     reports the VM firewall's differences, and "Proxmox VE's own firewall is off" as a note, not
-    a difference.
+    a difference; the refusal in `snapshot/server.ts` (~line 190, "only works on a server OpsCrew
+    created at …") names the host-plan providers too once their whole-VM snapshots exist, read from
+    the registry (review of #268).
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/snapshot src/drift`.
   - **Effort:** high.
 
@@ -331,7 +336,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
       the datacenter switch OpsCrew never touches; snapshots; removing the app; running the
       vendored HCL without OpsCrew; **What OpsCrew reaches**: your node's API at
       `PROXMOX_VE_ENDPOINT` and the VM over SSH.
-  - **Verify:** `pnpm lint && pnpm --filter @opscrew/cli exec vitest run src/shared-prose.test.ts`.
+  - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
   - **Effort:** medium.
 
 - [ ] T7417 (lead) Review, `/simplify` and the gate

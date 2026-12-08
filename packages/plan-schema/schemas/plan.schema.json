@@ -433,7 +433,8 @@
                 "scaleway",
                 "upcloud",
                 "ionos",
-                "netcup"
+                "netcup",
+                "proxmox"
               ]
             },
             "mode": {
@@ -513,7 +514,8 @@
                     "scaleway",
                     "upcloud",
                     "ionos",
-                    "netcup"
+                    "netcup",
+                    "proxmox"
                   ]
                 }
               },
@@ -536,7 +538,8 @@
                     "scaleway",
                     "upcloud",
                     "ionos",
-                    "netcup"
+                    "netcup",
+                    "proxmox"
                   ]
                 },
                 "serverType": {
@@ -1659,7 +1662,8 @@
                       "scaleway",
                       "upcloud",
                       "ionos",
-                      "netcup"
+                      "netcup",
+                      "proxmox"
                     ]
                   },
                   "mode": {
@@ -5236,7 +5240,8 @@
                         "scaleway",
                         "upcloud",
                         "ionos",
-                        "netcup"
+                        "netcup",
+                        "proxmox"
                       ]
                     },
                     "mode": {
@@ -5316,7 +5321,8 @@
                             "scaleway",
                             "upcloud",
                             "ionos",
-                            "netcup"
+                            "netcup",
+                            "proxmox"
                           ]
                         }
                       },
@@ -5339,7 +5345,8 @@
                             "scaleway",
                             "upcloud",
                             "ionos",
-                            "netcup"
+                            "netcup",
+                            "proxmox"
                           ]
                         },
                         "serverType": {

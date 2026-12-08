@@ -1,4 +1,4 @@
-import { CLOUD_PROVIDER_DECLARATIONS, type CloudProviderDeclaration } from "@opscrew/contracts";
+import { CLOUD_PROVIDER_DECLARATIONS } from "@opscrew/contracts";
 import { orText } from "@opscrew/core";
 import { z } from "zod";
 import { AppKeySchema, infraDirFor, workflowPathFor } from "./apps";
@@ -20,6 +20,7 @@ import {
 import { AutoscalePolicySchema, CrashLoopRollbackPolicySchema } from "./controller-policies";
 import { CostEstimateSchema, CostItemSchema } from "./design";
 import {
+  CLOUD_TARGET_PROVIDER_IDS,
   type CloudProvider,
   CloudProviderSchema,
   CodeChangeKindSchema,
@@ -29,6 +30,7 @@ import {
   cleanStorageDir,
   EnvVarNameSchema,
   FqdnSchema,
+  hostPlanProviderIds,
   ImageBuilderSchema,
   IsoDateTimeSchema,
   isCloudProvider,
@@ -48,7 +50,6 @@ import {
   type ServerlessProvider,
   ServiceKindSchema,
   UrlPathSchema,
-  VpsProviderSchema,
 } from "./enums";
 import { AbsolutePathSchema } from "./facts";
 import { GameServerSchema, gameServerAgentOf } from "./game-server";
@@ -1937,14 +1938,14 @@ function checkEnvironment(
     ctx.addIssue({
       code: "custom",
       path: ["environment", "runner"],
-      message: `can be "server" only on a server OpsCrew creates or your own server (target.provider ${orText(VpsProviderSchema.options)}); use "github" here`,
+      message: `can be "server" only on a server OpsCrew creates or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])}); use "github" here`,
     });
   }
   if (runner === "host" && !onServer) {
     ctx.addIssue({
       code: "custom",
       path: ["environment", "runner"],
-      message: `can be "host" only on a server OpsCrew creates or your own server (target.provider ${orText(VpsProviderSchema.options)}): a runner machine deploys to the server over SSH; use "github" here`,
+      message: `can be "host" only on a server OpsCrew creates or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])}): a runner machine deploys to the server over SSH; use "github" here`,
     });
   }
   if (runner === "host" && environment.runnerHost === undefined) {
@@ -2068,7 +2069,7 @@ function checkPreviews(
   } else if (!onOneServer(provider)) {
     issue(
       ["target", "provider"],
-      `can be ${orText(VpsProviderSchema.options.map((id) => `"${id}"`))} with previews: previews run on a server OpsCrew deploys to over SSH, which a ${provider} target is not; choose a cloud server or a server you own for the preview environment`,
+      `can be ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"].map((id) => `"${id}"`))} with previews: previews run on a server OpsCrew deploys to over SSH, which a ${provider} target is not; choose a cloud server or a server you own for the preview environment`,
     );
   }
   if (environment.runner !== "github") {
@@ -4111,26 +4112,14 @@ interface ServerSetupTarget {
   shares?: { provider: string } | undefined;
 }
 
+/** The declarations a refinement reads: the generated list's, or a test's own. */
+type ServerSetupDeclarations = Parameters<typeof hostPlanProviderIds>[0];
+
 /** The parts of a plan that name a cloud server provider for a server. */
 interface ServerSetupFields {
   target: ServerSetupTarget;
   servers?: readonly { name: string; target: { provider: string } }[] | undefined;
   retarget?: { from: { target: ServerSetupTarget } } | undefined;
-}
-
-/** The declarations a refinement reads: the generated list's, or a test's own. */
-type ServerSetupDeclarations = readonly Pick<CloudProviderDeclaration, "id" | "serverSetup">[];
-
-/**
- * The ids of the cloud server providers among `declarations` whose servers are set up by host
- * plans (ADR 0029, D15): the one place OpsCrew tells them apart.
- */
-export function hostPlanProviderIds(
-  declarations: ServerSetupDeclarations = CLOUD_PROVIDER_DECLARATIONS,
-): ReadonlySet<string> {
-  return new Set(
-    declarations.filter(({ serverSetup }) => serverSetup === "host-plan").map(({ id }) => id),
-  );
 }
 
 /**
@@ -4194,15 +4183,6 @@ export function checkServerSetup(
     }
   }
 }
-
-/**
- * The cloud server providers a plan may name as a cloud target, in order: every declared one but
- * those whose servers are set up by host plans (ADR 0029, D15), which only `target.created` names.
- */
-export const CLOUD_TARGET_PROVIDER_IDS: readonly CloudProvider[] = (() => {
-  const hostPlan = hostPlanProviderIds();
-  return CLOUD_PROVIDER_DECLARATIONS.map(({ id }) => id).filter((id) => !hostPlan.has(id));
-})();
 
 /**
  * Ubuntu 24.04 LTS image name per cloud provider, used when `target.image` is omitted: each

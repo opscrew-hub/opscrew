@@ -774,11 +774,14 @@ describe("DEFAULT_REDACTION_RULES", () => {
 
   it("masks a JWT around a declared token whole, never less than the token", () => {
     // Moving the declared rules after `jwt` can only mask more: a JWT holding a token-shaped run
-    // is masked whole, where the run alone was masked before.
-    for (const { sample } of declared) {
+    // is masked whole, where the run alone was masked before. A token with characters a JWT never
+    // holds (`@`, `!`, `=`) leaves no JWT, and its own rule then masks the whole run instead.
+    for (const { id, sample } of declared) {
       const jwt = fakeSecret("supabase-anon-jwt");
       const inside = `${jwt.slice(0, jwt.lastIndexOf("."))}.${fakeToken(sample)}`;
-      expect(new Redactor().redact(`t=${inside};`)).toBe("t=[REDACTED:jwt];");
+      expect(["t=[REDACTED:jwt];", `t=[REDACTED:${id}];`], id).toContain(
+        new Redactor().redact(`t=${inside};`),
+      );
     }
   });
 });

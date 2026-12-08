@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: HCL interpolation in expected file contents, not JavaScript templates.
 import { checkDialect } from "@opscrew/iac-engine";
-import { CloudProviderSchema, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testTarget } from "../__fixtures__/layouts";
 import {
@@ -421,7 +421,7 @@ describe("renderInfra for a server the user owns (tunnel)", () => {
 });
 
 describe("renderInfra with Portainer on an OpsCrew-created server", () => {
-  for (const provider of CloudProviderSchema.options) {
+  for (const provider of CLOUD_TARGET_PROVIDER_IDS) {
     it(`leaves the ${provider} root untouched for local-only Portainer`, () => {
       const context = testContext({ cloudflare: testCloudflareAccount() });
       const plain = renderInfra(testPlan({ provider, domain: "shop.example.com" }), context);

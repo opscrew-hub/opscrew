@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { listText, NodeCommandRunner } from "@opscrew/core";
 import { checkDialect, detectEngines } from "@opscrew/iac-engine";
 import { type CloudProvider, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it, type TestContext } from "vitest";
 import {
   collectModuleFiles,
@@ -182,7 +182,7 @@ describe("renderInfra", () => {
     const context = testContext({ cloudflare: testCloudflareAccount() });
     const roots = {
       ...Object.fromEntries(
-        CLOUD_PROVIDERS.map(({ id }) => [
+        CLOUD_TARGET_PROVIDERS.map(({ id }) => [
           id,
           testPlan({ provider: id as CloudProvider, domain: "example.com", www: true }),
         ]),
@@ -297,7 +297,9 @@ const PORTAINER_SUBDOMAIN = {
 const cloudPlan = (provider: CloudProvider) => () =>
   testPlan({ provider, domain: "example.com", www: true });
 const validatedPlans = {
-  ...Object.fromEntries(CLOUD_PROVIDERS.map(({ id }) => [id, cloudPlan(id as CloudProvider)])),
+  ...Object.fromEntries(
+    CLOUD_TARGET_PROVIDERS.map(({ id }) => [id, cloudPlan(id as CloudProvider)]),
+  ),
   "hetzner with a Portainer subdomain": () =>
     testPlan({ domain: "shop.example.com", portainer: PORTAINER_SUBDOMAIN }),
   "own server (public)": () => testPlan({ provider: "own", domain: "example.com", www: true }),
@@ -483,7 +485,7 @@ describe.skipIf(!runIt)("rendered HCL validates (integration)", () => {
         300_000,
       );
     }
-    for (const { id } of CLOUD_PROVIDERS) {
+    for (const { id } of CLOUD_TARGET_PROVIDERS) {
       const provider = id as CloudProvider;
       it.skipIf(!engine)(
         `validates the ${provider} root with the scheduled check's key with ${name}`,
@@ -682,7 +684,7 @@ describe("renderInfra with app.publicPorts", () => {
   });
 
   it("wires public_ports into root files and every cloud server provider module", () => {
-    for (const provider of CLOUD_PROVIDERS) {
+    for (const provider of CLOUD_TARGET_PROVIDERS) {
       const base = testPlan({ provider: provider.id as CloudProvider });
       const withPorts = DeployPlanSchema.parse({
         ...base,

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { escapeRegExp, orText } from "@opscrew/core";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
+  CLOUD_TARGET_PROVIDER_IDS,
   type CloudflareWorkersDeployTarget,
   CloudProviderSchema,
   cleanRepoPath,
@@ -9,6 +10,7 @@ import {
   DeployProviderSchema,
   DesignOptionSchema,
   type GithubPagesDeployTarget,
+  hostPlanProviderIds,
   isCloudProvider,
   isServerlessProvider,
   isServerlessTarget,
@@ -764,7 +766,10 @@ describe("onServer: the runners that deploy on or to a server", () => {
     ]);
     const onServer = new Set<string>(VpsProviderSchema.options);
     const runnerHost = { name: "home-box", arch: "amd64" };
-    for (const provider of DeployProviderSchema.options) {
+    // A provider set up by host plans is never a target itself (ADR 0029 D15).
+    for (const provider of DeployProviderSchema.options.filter(
+      (p) => !hostPlanProviderIds().has(p),
+    )) {
       for (const environment of [{ runner: "server" }, { runner: "host", runnerHost }]) {
         const result = DeployPlanSchema.safeParse(await staging(provider, environment));
         const what = `${provider} ${environment.runner}`;
@@ -777,7 +782,7 @@ describe("onServer: the runners that deploy on or to a server", () => {
           ).toEqual(["environment.runner"]);
           expect(result.error?.issues[0]?.message, what).toMatch(
             new RegExp(
-              `^${escapeRegExp(`can be "${environment.runner}" only on a server OpsCrew creates or your own server (target.provider ${orText(VpsProviderSchema.options)})`)}`,
+              `^${escapeRegExp(`can be "${environment.runner}" only on a server OpsCrew creates or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])})`)}`,
             ),
           );
         }

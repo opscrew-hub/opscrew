@@ -23,7 +23,7 @@ import {
   type QuestionId,
   type Requirements,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { environmentText, repositoryEnvironments } from "../apps/names";
 import type { PhaseDeps } from "../context";
 import { type OwnServerDesignInput, runDesign } from "../design/run";
@@ -491,7 +491,7 @@ export async function addPreviewEnvironment(
   if (target === undefined || !PREVIEW_TARGETS.has(target)) {
     throw refusedBeforeChange(
       "INVALID_INPUT",
-      `Previews run on a server of their own that GitHub's machines reach over SSH: a new server at ${orText(CLOUD_PROVIDERS.map((provider) => provider.name))}, or a server you already have, not ${target ?? "no target"}.`,
+      `Previews run on a server of their own that GitHub's machines reach over SSH: a new server at ${orText(CLOUD_TARGET_PROVIDERS.map((provider) => provider.name))}, or a server you already have, not ${target ?? "no target"}.`,
       `Run \`${command}\` with --target ${orText([...PREVIEW_TARGETS])}.`,
     );
   }

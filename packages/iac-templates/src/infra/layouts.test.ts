@@ -1,6 +1,6 @@
 import { checkDialect } from "@opscrew/iac-engine";
 import type { CloudProvider } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { DIRECTIONS, SNAPSHOT_DIRECTIONS, testTarget } from "../__fixtures__/layouts";
 import { CF_RANGES, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
@@ -19,7 +19,7 @@ const moduleDir = (provider: CloudProvider) => cloudProvider(provider).terraform
 /** The comment above a provider's block in a root's `main.tf`. */
 const credentialsComment = (provider: CloudProvider) =>
   `# ${cloudProvider(provider).terraform.credentialsComment}`;
-const CLOUD_IDS = CLOUD_PROVIDERS.map(({ id }) => id as CloudProvider);
+const CLOUD_IDS = CLOUD_TARGET_PROVIDERS.map(({ id }) => id as CloudProvider);
 const MOVES_ONLY: readonly LayoutName[] = ["rename", "abort-rename"];
 
 /** The plan during a move: `plan.target` is already the new target. */

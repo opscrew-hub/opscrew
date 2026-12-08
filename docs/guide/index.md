@@ -19,6 +19,7 @@ an app yet.
 - [Deploy to UpCloud](upcloud.md)
 - [Deploy to IONOS Cloud](ionos.md)
 - [Deploy to netcup](netcup.md)
+- [Deploy to Proxmox VE](proxmox.md)
 <!-- /opscrew:generated -->
 
 ### Managed clouds, your own servers, and sites

@@ -8,6 +8,7 @@ import {
   ArchitectureSchema,
   type ArtifactError,
   type ArtifactKind,
+  CLOUD_TARGET_PROVIDER_IDS,
   type CloudDeployTarget,
   type CloudProvider,
   CloudProviderSchema,
@@ -494,7 +495,7 @@ describe("DeployPlan target provider", () => {
 
   it("accepts every cloud server provider and nothing else", async () => {
     const plan = await validPlan();
-    for (const provider of CloudProviderSchema.options) {
+    for (const provider of CLOUD_TARGET_PROVIDER_IDS) {
       const target = { ...plan.target, provider };
       expect(DeployPlanSchema.safeParse({ ...plan, target }).success, provider).toBe(true);
     }
@@ -745,7 +746,7 @@ describe("DeployPlan target on a server the user owns", () => {
     expect(RequirementsSchema.parse({ ...requirements, provider: "own" }).region).toBe(
       "eu-central",
     );
-    for (const provider of CloudProviderSchema.options) {
+    for (const provider of CLOUD_TARGET_PROVIDER_IDS) {
       const result = RequirementsSchema.safeParse({ ...noRegion, provider });
       expect(pathsOf(result), provider).toEqual(["region"]);
       expect(result.error?.issues[0]?.message).toContain(`"${provider}"`);
@@ -1556,7 +1557,7 @@ describe("DeployPlan environment", () => {
   });
 
   it('runs the deploy job on the server only on a cloud or own server ("server")', async () => {
-    const message = `can be "server" only on a server OpsCrew creates or your own server (target.provider ${orText(VpsProviderSchema.options)}); use "github" here`;
+    const message = `can be "server" only on a server OpsCrew creates or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])}); use "github" here`;
     const plan = await staging({ runner: "server" });
     for (const target of [plan.target, own]) {
       expect(DeployPlanSchema.safeParse({ ...plan, target }).success, target.provider).toBe(true);
@@ -1602,7 +1603,7 @@ describe("DeployPlan environment", () => {
       );
       expect(parseArtifact("plan", text, "plan.yaml")).toEqual(parsed);
     }
-    const message = `can be "host" only on a server OpsCrew creates or your own server (target.provider ${orText(VpsProviderSchema.options)}): a runner machine deploys to the server over SSH; use "github" here`;
+    const message = `can be "host" only on a server OpsCrew creates or your own server (target.provider ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"])}): a runner machine deploys to the server over SSH; use "github" here`;
     for (const target of [portainer, local]) {
       const result = DeployPlanSchema.safeParse({ ...plan, target, dns: noDns });
       expect(issue(result), target.provider).toEqual([{ path: "environment.runner", message }]);
