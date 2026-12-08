@@ -278,7 +278,11 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     state doesn't know stops provision; the summary names the TLS trust and the CA fingerprint; no
     API call before approval 1 (SC-7401); with `target.created`, every engine run (provision,
     destroy, drift) first runs the creator connector's credential check, which refuses the insecure
-    flag, a test for each, with no provider id in shared code.
+    flag, a test for each, with no provider id in shared code;
+    reads T7410's root outputs by name: `created_ipv4` (the VM's own address, which can differ from
+    `server_ipv4`, the address DNS points at), `server_id`, and `wanted_firewalls.server` for
+    `firewalls.sync` (T7414 reads the same for `firewalls.remove`). A host-plan provider's module
+    outputs `ipv4`, as design 4 and 8 specify (lead, from T7410's report).
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/provision src/shared`.
   - **Effort:** xhigh.
 
