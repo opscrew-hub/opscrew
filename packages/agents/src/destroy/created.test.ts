@@ -37,6 +37,7 @@ import {
   publicOutputs,
   ScriptedApprovalHandler,
 } from "../testing";
+import { previewsRemovalIntro } from "./own";
 import { runDestroy } from "./run";
 import type { DestroyOptions, DestroyPreview, DestroyServices } from "./types";
 
@@ -107,6 +108,12 @@ class CreatedEngine extends OwnEngine {
     this.events.push(Object.keys(this.state).length === 0 ? "engine destroy" : "engine apply");
     return result;
   }
+
+  /** `state list`: the created server and the record while the state holds anything. */
+  override stateResources = async (): Promise<string[]> =>
+    Object.keys(this.state).length === 0
+      ? []
+      : [PUBLIC_CHANGES, SERVER_RESOURCES].flat().map((change) => change.address);
 }
 
 /** The fake server, each host plan it applies heard in `events`. */
@@ -210,6 +217,11 @@ async function provisioned(answer?: (request: ApprovalRequest) => boolean) {
     services,
     handler,
     findAppServers,
+    github,
+    /** How the user answers from now on. */
+    answer: (next: (request: ApprovalRequest) => boolean) => {
+      answering = next;
+    },
   };
 }
 
@@ -314,5 +326,48 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy of an own server OpsCre
     for (const line of all.split("\n").filter((l) => /^\s*- delete /.test(l))) {
       expect(line).toMatch(/module\.server\.|cloudflare_/);
     }
+  });
+  it("finishes a run stopped after the VM's deletion without reaching the deleted VM", async () => {
+    const p = await provisioned((request) => request.kind !== "github-secrets");
+    await expect(destroy(p).run).rejects.toMatchObject({ code: "APPROVAL_REFUSED" });
+    expect(p.events).toContain("engine destroy");
+    const inspections = p.host.inspections;
+    const applies = p.host.applies.length;
+    const calls = p.firewalls.calls.length;
+    p.answer(() => true);
+    p.events.length = 0;
+    const said = p.deps.reporter.text().length;
+
+    const result = await destroy(p).run;
+    // Nothing reached the deleted VM: no login, no inspection, no host plan, no firewall call.
+    expect(p.host.inspections).toBe(inspections);
+    expect(p.host.applies).toHaveLength(applies);
+    expect(p.firewalls.calls).toHaveLength(calls);
+    expect(p.events).toEqual(["github-secrets"]);
+    expect(result.secretsRemoved.length).toBeGreaterThan(0);
+    expect(await readCreatedServer(p.deps.paths)).toBeUndefined();
+    expect(await readOwnServer(p.deps.paths)).toBeUndefined();
+    const again = p.deps.reporter.text().slice(said);
+    expect(again).not.toContain("the login to your server");
+    expect(again).not.toContain("Connecting to your server");
+  });
+
+  it("says in the pull request that OpsCrew creates the VM and destroy deletes it", async () => {
+    const p = await provisioned();
+    const body = p.github.pulls[0]?.body ?? "";
+    expect(body).toContain(
+      `It also creates the ${NOUN} the app runs on, on ${displayName}, which \`opscrew destroy\` deletes`,
+    );
+    expect(body).not.toContain("never creates, reinstalls or deletes your server");
+  });
+});
+
+describe("the removal of a preview environment's previews", () => {
+  it("says the created server goes with the teardown, and any other server stays", () => {
+    const stays = `Everything else on ${displayName} stays: OpsCrew deletes only the ${NOUN} shop it created, with its disks and its own snapshots.`;
+    const created = previewsRemovalIntro("shop", stays);
+    expect(created.at(-1)).toBe(stays);
+    expect(created.join("\n")).not.toContain("Your server itself stays");
+    expect(previewsRemovalIntro("shop").at(-1)).toContain("Your server itself stays");
   });
 });
