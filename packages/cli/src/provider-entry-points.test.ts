@@ -87,12 +87,14 @@ describe.each(CLOUD_PROVIDERS)("the cloud provider $id", (provider) => {
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
     try {
-      // The tool takes the provider as a string it checks itself, so it must accept the id.
+      // The tool takes the provider as a string it checks itself, so it must accept a cloud
+      // target's id, and refuse one whose servers are set up by host plans (ADR 0029, D15).
       const placement = (await client.callTool({
         name: "opscrew_placement_estimate",
         arguments: { service: "db", provider: id, location: "any" },
       })) as CallToolResult;
-      expect(JSON.stringify(placement.content)).not.toContain("has no provider called");
+      const refused = JSON.stringify(placement.content).includes("has no provider called");
+      expect(refused, id).toBe(!movable);
 
       const questions = (await client.callTool({
         name: "opscrew_interview_questions",
