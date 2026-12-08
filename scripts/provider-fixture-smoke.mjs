@@ -49,7 +49,15 @@ const ALLOY_SNAPSHOT = "packages/iac-templates/src/addons/__snapshots__/alloy.te
 /** Shared Markdown the fixture may change only inside `<!-- opscrew:generated … -->` blocks. */
 const BLOCKS_ONLY = [
   "README.md",
-  ...["index", "mcp-clients", "credential-rotation", "retarget"].map((n) => `docs/guide/${n}.md`),
+  ...[
+    "index",
+    "mcp-clients",
+    "credential-rotation",
+    "retarget",
+    "advise",
+    "databases",
+    "snapshots",
+  ].map((n) => `docs/guide/${n}.md`),
 ];
 const GENERATED_BLOCK = /(<!-- opscrew:generated [^>]*-->)[\s\S]*?(<!-- \/opscrew:generated -->)/g;
 
