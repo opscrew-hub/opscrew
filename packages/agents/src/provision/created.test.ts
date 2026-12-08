@@ -1,0 +1,474 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ApprovalRequest, FirewallApi, WantedFirewall } from "@opscrew/contracts";
+import { fakeToken } from "@opscrew/core/testing";
+import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
+import { describe, expect, it, vi } from "vitest";
+import { createdPlan } from "../design/created";
+import { homePlan } from "../design/home";
+import { setupEngine } from "../destroy/common";
+import { driftEngine } from "../drift/infra";
+import { projectEngine } from "../shared/engine";
+import {
+  type CreatedServerInput,
+  readOwnServer,
+  recordCreatedServer,
+} from "../shared/server-record";
+import {
+  createProject,
+  createTestPhaseDeps,
+  ED25519_FINGERPRINT,
+  FakeEngine,
+  FakeFirewalls,
+  FakeHostServer,
+  fakeWantedFirewall,
+  freshFacts,
+  homeNetworkFacts,
+  hostKeyBlob,
+  LAN_IPV4,
+  OTHER_DEPLOY_KEY,
+  OWN_IPV4,
+  OwnEngine,
+  type OwnPlanOptions,
+  ownCloudflare,
+  ownPlan,
+  ownRunner,
+  placeholderKey,
+  ScriptedApprovalHandler,
+  ScriptedRunner,
+} from "../testing";
+import { adminPublicKey, handOffCreated, requireNoUnknownServer } from "./created";
+import { applyOwnHostPlan, ownEngineEnv, ownTarget, prepareOwnServer } from "./own";
+import { planAndApply } from "./plan-apply";
+import { provisionEngine } from "./steps";
+
+/** The first provider whose servers are set up by host plans, as the registry lists it. */
+const creator = (() => {
+  const found = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+  if (found === undefined) throw new Error("no provider sets its servers up by host plans");
+  return found;
+})();
+const CREATED = { provider: creator.id as CloudProvider, serverType: creator.samples.serverType };
+const COMMAND = "opscrew provision";
+/** The public half of the admin login (a deterministic key blob, not a secret). */
+const ADMIN_KEY = `ssh-ed25519 ${hostKeyBlob("ssh-ed25519", "admin-login")}`;
+/** The admin login the creator's module reports (never a name OpsCrew writes itself). */
+const MODULE_USER = "module-admin";
+
+const createdOwnPlan = (o: OwnPlanOptions = {}): DeployPlan =>
+  createdPlan(ownPlan({ proxied: false, ...o }), CREATED);
+
+/** The creator's settings, its token from the declaration's sample, and its insecure flag. */
+function settings(insecure?: string): Record<string, string> {
+  const [endpoint = "", token = ""] = creator.credentials.envVars;
+  const flag = endpoint.replace(/[^_]+$/, "INSECURE");
+  return {
+    [endpoint]: "https://pve.example.test:8006",
+    [token]: fakeToken(creator.credentials.tokenRules[0]?.sample ?? ""),
+    ...(insecure === undefined ? {} : { [flag]: insecure }),
+  };
+}
+
+/** The root's outputs after the apply created the server (T7410's names). */
+function createdOutputs(ipv4 = OWN_IPV4): Record<string, unknown> {
+  return {
+    created_ipv4: ipv4,
+    server_id: "101",
+    created_admin_user: MODULE_USER,
+    wanted_firewalls: { server: fakeWantedFirewall(CREATED.provider, "101") },
+  };
+}
+
+interface WorldOptions {
+  plan?: DeployPlan;
+  record?: Partial<CreatedServerInput>;
+  runner?: ScriptedRunner;
+  answer?: (request: ApprovalRequest) => boolean;
+}
+
+/** A project whose plan creates its own server, with the interview's answers recorded. */
+async function world(o: WorldOptions = {}) {
+  const plan = o.plan ?? createdOwnPlan();
+  const project = await createProject(plan);
+  const home = await mkdtemp(join(tmpdir(), "opscrew-created-home-"));
+  const key = await placeholderKey(home);
+  await writeFile(`${key}.pub`, `${ADMIN_KEY} me@laptop\n`);
+  const handler = new ScriptedApprovalHandler(o.answer ?? (() => true));
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    OPSCREW_HOME: join(project.root, ".home-opscrew"),
+  };
+  for (const name of Object.keys(env)) if (name.startsWith("TF_VAR_")) delete env[name];
+  const deps = await createTestPhaseDeps({
+    root: project.root,
+    env,
+    runner: o.runner ?? ownRunner(),
+    approvalHandler: handler,
+    interactive: false,
+  });
+  await recordCreatedServer(deps.paths, {
+    address: `${OWN_IPV4}/24`,
+    gateway: "203.0.113.1",
+    keyPath: key,
+    agent: false,
+    reachable: true,
+    serve: "dns-only",
+    ...o.record,
+  });
+  const host = new FakeHostServer(freshFacts());
+  return { ...project, plan, deps, handler, home, key, host };
+}
+
+type World = Awaited<ReturnType<typeof world>>;
+
+const handOff = (w: World, outputs: Record<string, unknown>, extra: object = {}) =>
+  handOffCreated(w.deps, {
+    plan: w.plan,
+    outputs,
+    hostKey: ED25519_FINGERPRINT,
+    services: { sleep: async () => undefined, own: { host: w.host, homeDir: w.home } },
+    phase: "provision",
+    command: COMMAND,
+    ...extra,
+  });
+
+describe("the created server's root variables (074 design 5)", () => {
+  it("come from .opscrew/server.json, as TF_VAR_* only, registered with the redactor", async () => {
+    const w = await world();
+    const env: Record<string, string | undefined> = {};
+    await ownEngineEnv(w.deps, { target: ownTarget(w.plan) }, env);
+    expect(env).toEqual({
+      TF_VAR_created_address: `${OWN_IPV4}/24`,
+      TF_VAR_created_gateway: "203.0.113.1",
+      TF_VAR_admin_ssh_public_key: ADMIN_KEY,
+      // Served directly before it exists: DNS points at its public static address.
+      TF_VAR_server_ipv4: OWN_IPV4,
+    });
+    for (const value of [`${OWN_IPV4}/24`, "203.0.113.1", ADMIN_KEY]) {
+      expect(w.deps.redactor.redact(`value ${value} end`)).not.toContain(value);
+    }
+  });
+
+  it("use the SSH agent's one key, and stop before any plan with none or several", async () => {
+    const agent = (stdout: string, exitCode = 0) =>
+      new ScriptedRunner((command, args) =>
+        command === "ssh-add" && args[0] === "-L"
+          ? { exitCode, stdout, stderr: "" }
+          : { exitCode: 1, stdout: "", stderr: "" },
+      );
+    const other = `ssh-ed25519 ${hostKeyBlob("ssh-ed25519", "other")}`;
+    expect(
+      await adminPublicKey({ env: {}, runner: agent(`${ADMIN_KEY} me@laptop\n`) }, { agent: true }),
+    ).toBe(ADMIN_KEY);
+    for (const runner of [
+      agent("The agent has no identities.\n", 1),
+      agent(`${ADMIN_KEY} a\n${other} b\n`),
+    ]) {
+      await expect(adminPublicKey({ env: {}, runner }, { agent: true })).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("Nothing was changed."),
+        hint: expect.stringMatching(/^Name the key file in `opscrew interview`/),
+      });
+    }
+  });
+
+  it("stop when the key file's .pub is not on this computer, never reading the private key", async () => {
+    const w = await world();
+    const env: Record<string, string | undefined> = {};
+    const missing = join(w.home, ".ssh", "id_missing");
+    await recordCreatedServer(w.deps.paths, {
+      address: `${OWN_IPV4}/24`,
+      gateway: "203.0.113.1",
+      keyPath: missing,
+      agent: false,
+      reachable: true,
+      serve: "dns-only",
+    });
+    await expect(ownEngineEnv(w.deps, { target: ownTarget(w.plan) }, env)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(`${missing}.pub`),
+      hint: expect.stringContaining(`ssh-keygen -y -f ${missing}`),
+    });
+  });
+
+  it("set no DNS address behind the tunnel, and stop served directly without a public one", async () => {
+    const tunnel = await world({
+      plan: createdOwnPlan({ access: "tunnel", domain: "shop.example.com" }),
+      record: { address: "dhcp", gateway: undefined, reachable: false, serve: "tunnel" },
+    });
+    const env: Record<string, string | undefined> = {};
+    await ownEngineEnv(tunnel.deps, { target: ownTarget(tunnel.plan) }, env);
+    expect(env).toEqual({
+      TF_VAR_created_address: "dhcp",
+      TF_VAR_created_gateway: "",
+      TF_VAR_admin_ssh_public_key: ADMIN_KEY,
+    });
+    const direct = await world({ record: { address: `${LAN_IPV4}/24`, gateway: "192.168.1.1" } });
+    await expect(
+      ownEngineEnv(direct.deps, { target: ownTarget(direct.plan) }, {}),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("is not a public one"),
+    });
+  });
+});
+
+describe("a server of the app's that the state doesn't know", () => {
+  it("stops before the plan; the state's own server passes", async () => {
+    const w = await world();
+    const servers = {
+      findAppServers: vi.fn(async () => [{ id: "101", name: "shop", status: "running" }]),
+    };
+    const input = { plan: w.plan, servers, command: COMMAND };
+    await expect(
+      requireNoUnknownServer(w.deps, { ...input, outputs: undefined }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringMatching(/shop \(id 101\).*Nothing was changed\.$/),
+      hint: expect.stringContaining(`Then run \`${COMMAND}\` again.`),
+    });
+    await requireNoUnknownServer(w.deps, { ...input, outputs: { server_id: "101" } });
+    expect(servers.findAppServers).toHaveBeenCalledWith("shop");
+  });
+});
+
+/** The creator's firewalls with the datacenter firewall off: nothing changes, one sentence said. */
+class OffFirewalls implements FirewallApi {
+  readonly calls: string[] = [];
+  constructor(private readonly said: string) {}
+  async sync(wanted: WantedFirewall): Promise<string[]> {
+    this.calls.push(`sync ${wanted.name}`);
+    return [this.said];
+  }
+  async differences(): Promise<string[]> {
+    return [];
+  }
+  async remove(): Promise<boolean> {
+    return false;
+  }
+}
+
+describe("provision of a created own server (074 design 8, steps 1–6)", () => {
+  /** Plans, approves and applies the created server's root as provision does. */
+  async function create(w: World, firewalls: FirewallApi, events: string[]) {
+    const engine = new OwnEngine(
+      [
+        {
+          address: "module.server.vm.this",
+          type: "vm",
+          name: "this",
+          provider: "registry.opentofu.org/fake/fake",
+          action: "create",
+        },
+      ],
+      createdOutputs(),
+    );
+    const verify = vi.fn(async () => {
+      events.push("check");
+      return { ok: true, message: "Ready (TLS via pinned CA (0123456789abcdef…))." };
+    });
+    // 1. The creator's check before the engine runs.
+    const setup = await projectEngine(w.deps, w.plan, {
+      services: { engine: async () => engine, provider: { verify } },
+    });
+    // 2. The root's variables, and the look for a server the state doesn't know.
+    await ownEngineEnv(w.deps, { target: ownTarget(w.plan) }, setup.env);
+    const findAppServers = vi.fn(async () => {
+      events.push("find servers");
+      return [];
+    });
+    await requireNoUnknownServer(w.deps, {
+      plan: w.plan,
+      outputs: undefined,
+      servers: { findAppServers },
+      command: COMMAND,
+    });
+    // 3. Approval 1 by hash, the apply, and the firewall after it.
+    const applied = await planAndApply(w.deps, {
+      engine,
+      dir: join(w.root, w.plan.infra.dir),
+      env: setup.env,
+      deployPlan: w.plan,
+      files: [],
+      command: COMMAND,
+      phase: "provision",
+      firewalls: { [CREATED.provider]: firewalls },
+    });
+    return { engine, applied };
+  }
+
+  it("creates it after approval 1, waits for SSH, pins its key and sets it up after approval 2", async () => {
+    const events: string[] = [];
+    const w = await world({
+      answer: (request) => {
+        events.push(`approve ${request.kind}`);
+        return true;
+      },
+    });
+    const firewalls = new FakeFirewalls((entry) => events.push(entry));
+    const { engine, applied } = await create(w, firewalls, events);
+    expect(engine.plans[0]?.env).toMatchObject({
+      TF_VAR_created_address: `${OWN_IPV4}/24`,
+      TF_VAR_admin_ssh_public_key: ADMIN_KEY,
+      TF_VAR_server_ipv4: OWN_IPV4,
+    });
+    // 4. The hand-off: SSH answers, the host key named is pinned, `own` written from `created`.
+    const handed = await handOff(w, applied.outputs);
+    const own = await readOwnServer(w.deps.paths);
+    expect(own).toMatchObject({
+      host: OWN_IPV4,
+      port: 22,
+      user: MODULE_USER,
+      keyPath: w.key,
+      agent: false,
+      reachable: true,
+      serve: "dns-only",
+      hostKey: ED25519_FINGERPRINT,
+    });
+    // 6. The own-server host plan, approval 2 by its hash.
+    const run = await prepareOwnServer(w.deps, {
+      plan: w.plan,
+      options: { hostKey: ED25519_FINGERPRINT },
+      services: { own: { host: w.host, homeDir: w.home }, cloudflare: ownCloudflare() },
+      deployPublicKey: OTHER_DEPLOY_KEY,
+      deployKeyFile: w.deps.paths.files.deployKey,
+      phase: "provision",
+      command: COMMAND,
+      inspected: handed,
+    });
+    expect(run.address).toEqual({ ipv4: OWN_IPV4 });
+    const host = await applyOwnHostPlan(w.deps, run, {
+      plan: w.plan,
+      outputs: applied.outputs,
+      deployPublicKey: OTHER_DEPLOY_KEY,
+      phase: "provision",
+      command: COMMAND,
+    });
+    expect(host.approval).toBeDefined();
+    expect(w.host.applies).toHaveLength(1);
+    // Only reads before approval 1 (SC-7401); the firewall follows the apply.
+    expect(events).toEqual([
+      "check",
+      "find servers",
+      "approve iac-apply",
+      "sync shop-firewall",
+      "approve host-apply",
+    ]);
+    expect(w.deps.reporter.text()).toContain("TLS via pinned CA (0123456789abcdef…)");
+  });
+
+  it("leaves the hypervisor's firewall alone when it is off, and says so", async () => {
+    const said = `${creator.displayName}'s own firewall is off; the host plan's firewall protects the VM.`;
+    const w = await world();
+    const firewalls = new OffFirewalls(said);
+    await create(w, firewalls, []);
+    expect(firewalls.calls).toEqual(["sync shop-firewall"]);
+    expect(w.deps.reporter.text()).toContain(said);
+  });
+
+  it("records the address DHCP gave it, from the root's outputs", async () => {
+    const w = await world({
+      plan: createdOwnPlan({ access: "tunnel" }),
+      record: {
+        address: "dhcp",
+        gateway: undefined,
+        agent: true,
+        keyPath: undefined,
+        reachable: false,
+        serve: "tunnel",
+      },
+    });
+    const handed = await handOff(w, createdOutputs("192.168.1.77"));
+    expect(handed.address).toEqual({ ipv4: "192.168.1.77" });
+    expect(await readOwnServer(w.deps.paths)).toMatchObject({
+      host: "192.168.1.77",
+      user: MODULE_USER,
+      agent: true,
+      serve: "tunnel",
+      hostKey: ED25519_FINGERPRINT,
+    });
+  });
+
+  it("stops when SSH never answers from here, within the bound, and records no login", async () => {
+    let now = 0;
+    const silent = new ScriptedRunner(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+    const w = await world({ runner: silent });
+    const error = await handOff(w, createdOutputs(), {
+      services: {
+        sleep: async (ms: number) => {
+          now += ms;
+        },
+        now: () => now,
+        own: { host: w.host, homeDir: w.home },
+      },
+    }).catch((e) => e);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("it is not reachable from here"),
+      hint: expect.stringMatching(
+        /^Run OpsCrew on a computer in the new .* network, or on a runner there/,
+      ),
+    });
+    expect(now).toBe(5 * 60_000);
+    expect(await readOwnServer(w.deps.paths)).toBeUndefined();
+  });
+
+  describe("at home", () => {
+    const atHome = (proxied: boolean, ipv4: boolean) => {
+      const plan = createdOwnPlan({ proxied });
+      return homePlan(plan, { ipv4, planFile: "opscrew/plan.yaml", flags: "" });
+    };
+    const homeRecord = (serve: "proxy" | "dns-only") => ({
+      address: `${LAN_IPV4}/24`,
+      gateway: "192.168.1.1",
+      reachable: undefined,
+      serve,
+      home: {},
+    });
+
+    it("reads the network on the new server, records SSH's sources and says the router's forwards", async () => {
+      const w = await world({ plan: atHome(false, true), record: homeRecord("dns-only") });
+      w.host.homeNetwork = homeNetworkFacts();
+      const handed = await handOff(w, createdOutputs(LAN_IPV4));
+      const own = await readOwnServer(w.deps.paths);
+      expect(own?.home?.sshFrom).toEqual(["192.168.1.0/24", "fe80::/10"]);
+      expect(own?.home?.network?.lan?.address).toBe(LAN_IPV4);
+      expect(handed.session.connection.home?.sshFrom).toEqual(own?.home?.sshFrom);
+      expect(w.host.detections).toBe(1);
+      expect(w.deps.reporter.text()).toMatch(/forward/i);
+    });
+
+    it("stops when the network serves the site over another family than the plan: design again", async () => {
+      const w = await world({ plan: atHome(true, true), record: homeRecord("proxy") });
+      w.host.homeNetwork = homeNetworkFacts({ ipv4: { route: false } });
+      await expect(handOff(w, createdOutputs(LAN_IPV4))).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringMatching(
+          /serves the site over IPv6 .* OpsCrew didn't set it up yet\.$/,
+        ),
+        hint: expect.stringContaining("Run `opscrew design` again"),
+      });
+    });
+  });
+});
+
+describe("every engine run of a created own server starts with the creator's check", () => {
+  it("refuses the insecure flag in provision, destroy and drift, before the engine", async () => {
+    const plan = createdOwnPlan();
+    const deps = await createTestPhaseDeps({ env: settings("1") });
+    const engine = vi.fn(async () => new FakeEngine());
+    for (const run of [
+      () => provisionEngine(deps, plan, { services: { engine } }),
+      () => setupEngine(deps, plan, { services: { engine } }),
+      () => driftEngine(deps, plan, { services: { engine } }, undefined),
+    ]) {
+      await expect(run()).rejects.toMatchObject({
+        code: "CREDENTIALS_INVALID",
+        message: expect.stringContaining("INSECURE"),
+      });
+    }
+    expect(engine).not.toHaveBeenCalled();
+  });
+});
