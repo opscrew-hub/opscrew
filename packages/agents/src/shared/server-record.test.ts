@@ -1,13 +1,18 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { orText } from "@opscrew/core";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, ED25519_FINGERPRINT, LAN_IPV4, OWN_IPV4 } from "../testing";
 import {
+  type CreatedServerInput,
   type OwnServerConnectionInput,
   type PortainerConnectionInput,
+  readCreatedServer,
   readOldOwnServer,
   readServerAddresses,
+  recordCreatedServer,
   recordOwnServer,
   recordPortainerConnection,
   restoreOldConnection,
@@ -308,5 +313,84 @@ describe("a second app on a server OpsCrew created for another app, in server.js
       recordOwnServer(p, { ...alone, hostKey: ED25519_FINGERPRINT, joined: true }),
     ).rejects.toThrow();
     expect((await readServerAddresses(p)).own).toBeUndefined();
+  });
+});
+
+describe("a new server OpsCrew creates on the user's own hardware, in server.json", () => {
+  const STATIC: CreatedServerInput = {
+    address: "192.168.1.50/24",
+    gateway: "192.168.1.1",
+    agent: true,
+    reachable: false,
+    serve: "tunnel",
+  };
+
+  it("keeps the address, the gateway, the login key and the access in created, beside the login of own", async () => {
+    const p = await paths();
+    await recordOwnServer(p, OLD_OWN);
+    await recordCreatedServer(p, STATIC);
+    expect(await readCreatedServer(p)).toEqual(STATIC);
+    // The own login is left as it is; provision writes it once the new server answers.
+    expect((await readServerAddresses(p)).own).toEqual({ ...OLD_OWN });
+    const dhcp: CreatedServerInput = {
+      address: "dhcp",
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      serve: "proxy",
+      home: { sshFrom: ["192.168.1.0/24"] },
+    };
+    await recordCreatedServer(p, dhcp);
+    expect(await readCreatedServer(p)).toEqual(dhcp);
+    await recordCreatedServer(p, undefined);
+    expect(await readCreatedServer(p)).toBeUndefined();
+  });
+
+  it("refuses a gateway with dhcp, a static address without one or outside its network, and a bad address", async () => {
+    const p = await paths();
+    for (const wrong of [
+      { address: "dhcp", gateway: "192.168.1.1" },
+      { address: "192.168.1.50/24", gateway: undefined },
+      { address: "192.168.1.50/24", gateway: "192.168.2.1" },
+      { address: "192.168.1.50/24", gateway: "192.168.1.50" },
+      { address: "192.168.1.50", gateway: "192.168.1.1" },
+      { address: "2001:db8::10/64", gateway: "2001:db8::1" },
+      { address: "192.168.1.50/33", gateway: "192.168.1.1" },
+    ]) {
+      const { gateway, ...rest } = { ...STATIC, ...wrong };
+      await expect(
+        recordCreatedServer(p, { ...rest, ...(gateway === undefined ? {} : { gateway }) }),
+        JSON.stringify(wrong),
+      ).rejects.toThrow();
+    }
+    await expect(recordCreatedServer(p, { ...STATIC, agent: false })).rejects.toThrow();
+    await expect(
+      recordCreatedServer(p, { ...STATIC, home: {}, reachable: false }),
+    ).rejects.toThrow();
+    const { reachable: _reachable, ...neither } = STATIC;
+    await expect(recordCreatedServer(p, neither)).rejects.toThrow();
+    await recordCreatedServer(p, { ...STATIC, gateway: "192.168.1.254" });
+    expect((await readCreatedServer(p))?.gateway).toBe("192.168.1.254");
+  });
+
+  it("offers to start over only for the cloud targets, never for a new server OpsCrew created", async () => {
+    const p = await paths();
+    await mkdir(p.stateDir, { recursive: true });
+    await writeFile(join(p.stateDir, "server.json"), "{ not json");
+    const error = await readServerAddresses(p).then(
+      () => undefined,
+      (e: unknown) => e as { code: string; hint: string },
+    );
+    expect(error?.code).toBe("ARTIFACT_INVALID");
+    const hint = error?.hint ?? "";
+    const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+    expect(hostPlan.length).toBeGreaterThan(0);
+    const targets = orText(CLOUD_TARGET_PROVIDERS.map(({ displayName }) => displayName));
+    const startOver = `For ${targets} you can also start over.`;
+    expect(hint).toContain(startOver);
+    for (const { displayName } of hostPlan) expect(startOver).not.toContain(displayName);
+    // Its record holds the new server's address and login: never just deleted.
+    expect(hint).toContain(
+      `If this project deploys to a new server OpsCrew created on ${orText(hostPlan.map(({ displayName }) => displayName))}, do not delete the file either: it holds the server's address and the login OpsCrew uses, so run \`opscrew interview\` again instead.`,
+    );
   });
 });
