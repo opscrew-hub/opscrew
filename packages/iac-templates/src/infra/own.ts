@@ -201,16 +201,19 @@ function mainTf(
 }
 
 /**
- * The created server's id, its address (as given, or the one it got by DHCP) and, when its
- * provider's connector applies its firewall, `wanted_firewalls` (ADR 0029 D8); none without one.
+ * The created server's id, its address (as given, or the one it got by DHCP), the admin login its
+ * module gave it and, when its provider's connector applies its firewall, `wanted_firewalls` (ADR
+ * 0029 D8); none without one.
  */
 function createdOutputs(created: CreatedServerCall | undefined): string[] {
   if (created === undefined) return [];
   const { provider } = created;
   return [
-    "# The server OpsCrew created: its id, and its address as given or as it got it by DHCP.",
+    "# The server OpsCrew created: its id, its address as given or as it got it by DHCP, and the",
+    "# admin login OpsCrew sets it up with.",
     ...output("server_id", "module.server.server_id"),
     ...output("created_ipv4", "module.server.ipv4"),
+    ...output("created_admin_user", "module.server.admin_user"),
     ...(provider.terraform.connectorFirewall
       ? [
           "# Its firewall, which OpsCrew makes through the provider's API after every apply.",
@@ -288,8 +291,9 @@ function outputsTf(
  * provider block and `module "server"`, with `server_type` and `image` from `target.created` (the
  * provider's default image without one), the shared variables, and the created server's address,
  * gateway and admin key as variables OpsCrew passes only as `TF_VAR_*` (074 design 5). It outputs
- * the server's id (`server_id`), its address (`created_ipv4`) and, when the creator's connector
- * applies its firewall, `wanted_firewalls`. Every access mode renders as without it: the public DNS
+ * the server's id (`server_id`), its address (`created_ipv4`), the admin login the creator's
+ * module gave it (`created_admin_user`) and, when the creator's connector applies its firewall,
+ * `wanted_firewalls`. Every access mode renders as without it: the public DNS
  * records still point at `server_ipv4`.
  */
 export function ownRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {

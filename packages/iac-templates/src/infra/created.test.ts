@@ -102,6 +102,9 @@ function expectCreatedServer(plan: DeployPlan, files: readonly RenderedFile[]): 
   const outputs = file(files, "prod/outputs.tf");
   expect(outputs).toContain('output "server_id" {\n  value = module.server.server_id\n}');
   expect(outputs).toContain('output "created_ipv4" {\n  value = module.server.ipv4\n}');
+  // The admin login comes from the creator's module, which outputs it: never a name in OpsCrew.
+  expect(outputs).toContain('output "created_admin_user" {\n  value = module.server.admin_user\n}');
+  expect(creator.terraform.module.files["outputs.tf"]).toMatch(/^output "admin_user" \{/m);
   if (creator.terraform.connectorFirewall) {
     expect(block(outputs, "output", "wanted_firewalls")).toContain(
       `    server = {\n      provider = "${creator.id}"\n      firewall = module.server.wanted_firewall\n    }`,

@@ -73,13 +73,18 @@ output "servers" {
   }
 }
 
-# The server OpsCrew created: its id, and its address as given or as it got it by DHCP.
+# The server OpsCrew created: its id, its address as given or as it got it by DHCP, and the
+# admin login OpsCrew sets it up with.
 output "server_id" {
   value = module.server.server_id
 }
 
 output "created_ipv4" {
   value = module.server.ipv4
+}
+
+output "created_admin_user" {
+  value = module.server.admin_user
 }
 
 # Its firewall, which OpsCrew makes through the provider's API after every apply.
@@ -287,13 +292,18 @@ output "address_updater" {
   value = true
 }
 
-# The server OpsCrew created: its id, and its address as given or as it got it by DHCP.
+# The server OpsCrew created: its id, its address as given or as it got it by DHCP, and the
+# admin login OpsCrew sets it up with.
 output "server_id" {
   value = module.server.server_id
 }
 
 output "created_ipv4" {
   value = module.server.ipv4
+}
+
+output "created_admin_user" {
+  value = module.server.admin_user
 }
 
 # Its firewall, which OpsCrew makes through the provider's API after every apply.
@@ -480,13 +490,18 @@ output "url" {
   value = "https://\${var.domain}"
 }
 
-# The server OpsCrew created: its id, and its address as given or as it got it by DHCP.
+# The server OpsCrew created: its id, its address as given or as it got it by DHCP, and the
+# admin login OpsCrew sets it up with.
 output "server_id" {
   value = module.server.server_id
 }
 
 output "created_ipv4" {
   value = module.server.ipv4
+}
+
+output "created_admin_user" {
+  value = module.server.admin_user
 }
 
 # Its firewall, which OpsCrew makes through the provider's API after every apply.
