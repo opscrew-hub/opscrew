@@ -9,6 +9,7 @@ import {
   DeployProviderSchema,
   DesignOptionSchema,
   type GithubPagesDeployTarget,
+  hostPlanProviderIds,
   isCloudProvider,
   isServerlessProvider,
   isServerlessTarget,
@@ -764,7 +765,10 @@ describe("onServer: the runners that deploy on or to a server", () => {
     ]);
     const onServer = new Set<string>(VpsProviderSchema.options);
     const runnerHost = { name: "home-box", arch: "amd64" };
-    for (const provider of DeployProviderSchema.options) {
+    // A provider set up by host plans is never a target itself (ADR 0029 D15).
+    for (const provider of DeployProviderSchema.options.filter(
+      (p) => !hostPlanProviderIds().has(p),
+    )) {
       for (const environment of [{ runner: "server" }, { runner: "host", runnerHost }]) {
         const result = DeployPlanSchema.safeParse(await staging(provider, environment));
         const what = `${provider} ${environment.runner}`;

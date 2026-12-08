@@ -8,6 +8,7 @@ import {
   ArchitectureSchema,
   type ArtifactError,
   type ArtifactKind,
+  CLOUD_TARGET_PROVIDER_IDS,
   type CloudDeployTarget,
   type CloudProvider,
   CloudProviderSchema,
@@ -494,7 +495,7 @@ describe("DeployPlan target provider", () => {
 
   it("accepts every cloud server provider and nothing else", async () => {
     const plan = await validPlan();
-    for (const provider of CloudProviderSchema.options) {
+    for (const provider of CLOUD_TARGET_PROVIDER_IDS) {
       const target = { ...plan.target, provider };
       expect(DeployPlanSchema.safeParse({ ...plan, target }).success, provider).toBe(true);
     }
@@ -745,7 +746,7 @@ describe("DeployPlan target on a server the user owns", () => {
     expect(RequirementsSchema.parse({ ...requirements, provider: "own" }).region).toBe(
       "eu-central",
     );
-    for (const provider of CloudProviderSchema.options) {
+    for (const provider of CLOUD_TARGET_PROVIDER_IDS) {
       const result = RequirementsSchema.safeParse({ ...noRegion, provider });
       expect(pathsOf(result), provider).toEqual(["region"]);
       expect(result.error?.issues[0]?.message).toContain(`"${provider}"`);
