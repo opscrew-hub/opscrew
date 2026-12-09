@@ -196,7 +196,13 @@ import {
   shutDownCancelled,
 } from "./cancel";
 import { applyCloudCrashLoop, committedHasCrashLoop } from "./crash-loop";
-import { createdStop, createdTarget, handOffCreated, requireNoUnknownServer } from "./created";
+import {
+  createdHandOffPending,
+  createdStop,
+  createdTarget,
+  handOffCreated,
+  requireNoUnknownServer,
+} from "./created";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
@@ -794,11 +800,20 @@ async function provisionFlow(
   // planned (FR-3024); the preparation below goes on from this inspection.
   // A server OpsCrew creates (ADR 0029, D15) has no login until its first apply created it and it
   // answered SSH: until then it is planned first and handed to the own-server flow after the apply.
+  // It is handed off until the state holds it, the recorded login is its own and, at home, SSH's
+  // sources are known, so a run that stopped before that goes on from the hand-off.
+  const createdState =
+    ownServer && sharedHost === undefined && createdTarget(plan) !== undefined
+      ? await infrastructureOutputs(deps, plan, {
+          ...(services.engine !== undefined ? { engine: services.engine } : {}),
+          ...(options.engine !== undefined ? { preference: options.engine } : {}),
+        })
+      : undefined;
   const creating =
     ownServer &&
     sharedHost === undefined &&
     createdTarget(plan) !== undefined &&
-    (await readOwnServerRecord(deps.paths)) === undefined;
+    createdHandOffPending(plan, createdState, await readOwnServerRecord(deps.paths));
   const early =
     ownServer && sharedHost === undefined && !creating
       ? await connectForProvision(deps, { plan, hostKey: options.hostKey, services, phase })
@@ -1129,13 +1144,13 @@ async function provisionFlow(
     await ownEngineEnv(deps, { target: ownTarget(plan), address: sharedRun.address }, engineEnv);
     ownRender = { sshPort: sharedRun.reach.sshPort };
   } else if (creating) {
-    // Not there yet: its root's variables come from the interview's answers, and no server of the
+    // Not set up yet: its root's variables come from the interview's answers, and no server of the
     // app's may be there that the state doesn't know (a read only).
     await ownEngineEnv(deps, { target: ownTarget(plan) }, engineEnv);
     ownRender = { sshPort: 22 };
     await requireNoUnknownServer(deps, {
       plan,
-      outputs: await infrastructureOutputs(deps, plan, { engine: async () => engine, engineEnv }),
+      outputs: createdState,
       ...(services.provider?.servers !== undefined ? { servers: services.provider.servers } : {}),
       command,
     });

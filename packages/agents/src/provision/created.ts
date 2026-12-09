@@ -31,6 +31,7 @@ import {
 } from "../shared/own-server";
 import {
   type CreatedServer,
+  type OwnServerConnection,
   readCreatedServer,
   recordOwnServer,
   type ServerAddress,
@@ -44,6 +45,26 @@ export type CreatedTarget = NonNullable<OwnDeployTarget["created"]>;
 /** The own target's `created`; `undefined` for any other plan. */
 export function createdTarget(plan: Pick<DeployPlan, "target">): CreatedTarget | undefined {
   return plan.target.provider === "own" ? plan.target.created : undefined;
+}
+
+/**
+ * Whether provision still hands the server OpsCrew creates for `plan` off ({@link handOffCreated}):
+ * until the infrastructure state (`outputs`) holds it (`server_id`, `created_ipv4`), the recorded
+ * login (`own`) is the one to that address, never an earlier server's, and, at home, SSH's sources
+ * are recorded (by the hand-off or by design's read of the network). `false` for any other plan.
+ */
+export function createdHandOffPending(
+  plan: Pick<DeployPlan, "target">,
+  outputs: Readonly<Record<string, unknown>> | undefined,
+  own: Pick<OwnServerConnection, "host" | "home"> | undefined,
+): boolean {
+  if (createdTarget(plan) === undefined) return false;
+  const all = { ...outputs };
+  const address = stringOutput(all, "created_ipv4");
+  if (stringOutput(all, "server_id") === undefined || address === undefined) return true;
+  if (own?.host !== address) return true;
+  const home = plan.target.provider === "own" && plan.target.home !== undefined;
+  return home && own.home?.sshFrom === undefined;
 }
 
 /** The created server's words: `the new VM on <its provider>` and where the user manages it. */

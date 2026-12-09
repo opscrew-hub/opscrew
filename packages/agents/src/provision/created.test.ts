@@ -2,8 +2,10 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
+import { HostFactsSchema } from "@opscrew/connector-ssh-host";
 import type {
   ApprovalRequest,
+  AppServer,
   FirewallApi,
   ServerSnapshotApi,
   WantedFirewall,
@@ -22,6 +24,7 @@ import {
   type CreatedServerInput,
   readOwnServer,
   recordCreatedServer,
+  recordOwnServer,
 } from "../shared/server-record";
 import {
   createProject,
@@ -31,6 +34,7 @@ import {
   FakeFirewalls,
   FakeGitHub,
   FakeHostServer,
+  FakeRunnerGitHub,
   fakeSharedCloudflare,
   fakeWantedFirewall,
   freshFacts,
@@ -50,7 +54,12 @@ import {
   ScriptedApprovalHandler,
   ScriptedRunner,
 } from "../testing";
-import { adminPublicKey, handOffCreated, requireNoUnknownServer } from "./created";
+import {
+  adminPublicKey,
+  createdHandOffPending,
+  handOffCreated,
+  requireNoUnknownServer,
+} from "./created";
 import { applyOwnHostPlan, ownEngineEnv, ownTarget, prepareOwnServer } from "./own";
 import { planAndApply } from "./plan-apply";
 import { runProvision } from "./run";
@@ -497,10 +506,14 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
     action: "create" as const,
   };
 
-  /** A project from the interview's record, with every outside service faked. */
-  async function provisionWorld() {
+  /**
+   * A project from the interview's record, with every outside service faked; `servers` are the
+   * creator's servers tagged for the app, and the clock moves only with the waits.
+   */
+  async function provisionWorld(o: Pick<WorldOptions, "plan" | "record"> = {}) {
     const events: string[] = [];
     const w = await world({
+      ...o,
       answer: (request) => {
         events.push(request.kind);
         return true;
@@ -508,22 +521,27 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
     });
     const engine = new OwnEngine([...PUBLIC_CHANGES, SERVER_CREATE], {
       ...publicOutputs(),
-      ...createdOutputs(),
+      ...createdOutputs(o.record?.home === undefined ? OWN_IPV4 : LAN_IPV4),
     });
     const verify = vi.fn(async () => {
       events.push("check");
       return { ok: true, message: TRUST };
     });
+    const servers: AppServer[] = [];
     const findAppServers = vi.fn(async () => {
       events.push("find servers");
-      return [];
+      return servers;
     });
+    let now = 0;
     const services: ProvisionServices = {
       engine: async () => engine,
       github: new FakeGitHub(),
       cloudflare: ownCloudflare(),
       tcpConnect: async () => true,
-      sleep: async () => undefined,
+      sleep: async (ms: number) => {
+        now += ms;
+      },
+      now: () => now,
       own: { host: w.host, homeDir: w.home },
       sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
       provider: {
@@ -533,8 +551,13 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
       },
       firewalls: { [CREATED.provider]: new FakeFirewalls((entry) => events.push(entry)) },
     };
-    return { ...w, events, engine, services, findAppServers };
+    return { ...w, events, engine, services, findAppServers, servers };
   }
+
+  /** The VM the first run's apply created, as the creator lists it. */
+  const CREATED_VM: AppServer = { id: "101", name: "shop", status: "running" };
+  /** A server the user owned before the interview described a new one. */
+  const OLD_SERVER = "198.51.100.40";
 
   const waits = (text: string) => text.split("Waiting for SSH on the new").length - 1;
 
@@ -581,5 +604,147 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
     expect(p.findAppServers).toHaveBeenCalledTimes(1);
     // Connected and inspected before anything was planned, as on any server the user owns.
     expect(p.host.inspections).toBeGreaterThan(inspections);
+  });
+
+  it("sets up the new VM, never the server an earlier interview recorded", async () => {
+    const p = await provisionWorld();
+    await recordOwnServer(p.deps.paths, {
+      host: OLD_SERVER,
+      port: 22,
+      user: "old-admin",
+      agent: true,
+      reachable: true,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    const result = await runProvision(p.deps, {
+      services: p.services,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    expect(p.events.filter((e) => e === "iac-apply" || e === "host-apply")).toEqual([
+      "iac-apply",
+      "host-apply",
+    ]);
+    expect(p.findAppServers).toHaveBeenCalledTimes(1);
+    expect(waits(p.deps.reporter.text())).toBe(1);
+    expect(await readOwnServer(p.deps.paths)).toMatchObject({ host: OWN_IPV4, user: MODULE_USER });
+    expect(result.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
+    // Nothing reached for the old server.
+    const runner = p.deps.runner as ScriptedRunner;
+    expect(JSON.stringify(runner.calls)).not.toContain(OLD_SERVER);
+  });
+
+  it("goes on after a stop between approval 1's apply and approval 2, creating nothing again", async () => {
+    const p = await provisionWorld();
+    const reachable = p.deps.runner;
+    // The first run: the VM is created, but SSH never answers this computer.
+    p.deps.runner = new ScriptedRunner((command, args, options) =>
+      command === "ssh-keyscan"
+        ? { exitCode: 1, stdout: "", stderr: "" }
+        : reachable.run(command, args, options),
+    );
+    await expect(
+      runProvision(p.deps, { services: p.services, hostKey: ED25519_FINGERPRINT }),
+    ).rejects.toMatchObject({ message: expect.stringContaining("it is not reachable from here") });
+    expect(await readOwnServer(p.deps.paths)).toBeUndefined();
+    expect(p.engine.applies).toHaveLength(1);
+
+    // The run again: the creator lists the VM, which the state knows, and nothing is created.
+    p.servers.push(CREATED_VM);
+    p.engine.changes = [];
+    p.deps.runner = reachable;
+    const result = await runProvision(p.deps, {
+      services: p.services,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    expect(p.findAppServers).toHaveBeenCalledTimes(2);
+    expect(p.engine.applies).toHaveLength(1);
+    expect(p.events.filter((e) => e === "iac-apply" || e === "host-apply")).toEqual([
+      "iac-apply",
+      "host-apply",
+    ]);
+    expect(await readOwnServer(p.deps.paths)).toMatchObject({
+      host: OWN_IPV4,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    expect(result.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("at home, goes on from the hand-off after a stop at the host key and reaches approval 2", async () => {
+    // The domain's records are the user's to add at their DNS provider: no address updater.
+    const elsewhere = createdOwnPlan();
+    const plan = homePlan(
+      { ...elsewhere, dns: { ...elsewhere.dns, provider: "none" } },
+      {
+        ipv4: true,
+        planFile: "opscrew/plan.yaml",
+        flags: "",
+      },
+    );
+    const p = await provisionWorld({
+      plan,
+      record: {
+        address: `${LAN_IPV4}/24`,
+        gateway: "192.168.1.1",
+        reachable: undefined,
+        serve: "dns-only",
+        home: {},
+      },
+    });
+    p.host.facts = HostFactsSchema.parse({
+      ...freshFacts({
+        addresses: [{ interface: "eth0", family: "ipv4", address: LAN_IPV4, public: false }],
+      }),
+      sshClient: { address: "192.168.1.10", port: 50022 },
+      sshFirewall: { nft: true, table: null, files: { rules: null, unit: null }, enabled: false },
+    });
+    p.host.homeNetwork = homeNetworkFacts();
+    p.services.runnerGitHub = new FakeRunnerGitHub();
+    // The first run, with nobody to confirm the new VM's host key.
+    await expect(runProvision(p.deps, { services: p.services })).rejects.toMatchObject({
+      message: expect.stringContaining("host key"),
+    });
+    expect(await readOwnServer(p.deps.paths)).toMatchObject({ host: LAN_IPV4 });
+    expect((await readOwnServer(p.deps.paths))?.home?.sshFrom).toBeUndefined();
+
+    // The run again, naming the key: the hand-off reads the network and approval 2 follows.
+    p.engine.changes = [];
+    const result = await runProvision(p.deps, {
+      services: p.services,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    expect(p.events.filter((e) => e === "iac-apply" || e === "host-apply")).toEqual([
+      "iac-apply",
+      "host-apply",
+    ]);
+    expect(p.engine.applies).toHaveLength(1);
+    const own = await readOwnServer(p.deps.paths);
+    expect(own?.hostKey).toBe(ED25519_FINGERPRINT);
+    expect(own?.home?.sshFrom).toEqual(["192.168.1.0/24", "fe80::/10"]);
+    expect(result.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe("whether provision hands a created server off", () => {
+  const outputs = createdOutputs();
+  const own = { host: OWN_IPV4 };
+  const home = homePlan(createdOwnPlan(), { ipv4: true, planFile: "opscrew/plan.yaml", flags: "" });
+
+  it("does until the state holds the server and the login recorded is its own", () => {
+    const plan = createdOwnPlan();
+    expect(createdHandOffPending(plan, undefined, undefined)).toBe(true);
+    expect(createdHandOffPending(plan, publicOutputs(), own)).toBe(true);
+    expect(createdHandOffPending(plan, outputs, undefined)).toBe(true);
+    expect(createdHandOffPending(plan, outputs, { host: "198.51.100.40" })).toBe(true);
+    expect(createdHandOffPending(plan, { ...outputs, created_ipv4: undefined }, own)).toBe(true);
+    expect(createdHandOffPending(plan, outputs, own)).toBe(false);
+    expect(createdHandOffPending(ownPlan(), undefined, undefined)).toBe(false);
+  });
+
+  it("does at home until SSH's sources are recorded", () => {
+    const lan = createdOutputs(LAN_IPV4);
+    expect(createdHandOffPending(home, lan, { host: LAN_IPV4, home: {} })).toBe(true);
+    expect(
+      createdHandOffPending(home, lan, { host: LAN_IPV4, home: { sshFrom: ["192.168.1.0/24"] } }),
+    ).toBe(false);
   });
 });

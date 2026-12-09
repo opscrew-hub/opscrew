@@ -42,6 +42,7 @@ import {
 } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { readArtifact, writeArtifact } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { defaultScanners } from "@opscrew/secops";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
@@ -328,6 +329,37 @@ describe.skipIf(!findExecutable("git"))(
       const refused = await declined.call("opscrew_design_options");
       expect(refused.isError).toBe(true);
       expect((await readOwnServer(declined.paths))?.hostKey).toBeUndefined();
+    });
+
+    it("design inspects a server OpsCrew created once provision recorded its login, and not before", async () => {
+      const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+      if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
+      const answers = {
+        provider: creator.id,
+        expectedMonthlyUsers: "<1k",
+        budgetMonthly: "10 EUR",
+        uptime: "standard",
+        dataCriticality: "important",
+        "server.address": `${OWN_IPV4}/24`,
+        "server.gateway": "203.0.113.1",
+        "server.home": false,
+        "server.key": "agent",
+        "server.reachable": true,
+      };
+      const before = await connect({ login: false });
+      const saved = await before.call("opscrew_save_requirements", { answers });
+      expect(saved.isError, textOf(saved)).toBeFalsy();
+      const planned = await before.call("opscrew_design_options");
+      expect(planned.isError, textOf(planned)).toBeFalsy();
+      expect(before.host.inspections).toBe(0);
+
+      // The login provision's hand-off recorded, its host key pinned.
+      const after = await connect({ login: { hostKey: ED25519_FINGERPRINT } });
+      await after.call("opscrew_save_requirements", { answers });
+      const result = await after.call("opscrew_design_options");
+      expect(result.isError, textOf(result)).toBeFalsy();
+      expect(after.host.inspections).toBe(1);
+      expectNoAddress(after);
     });
 
     it("opscrew_plan returns the host plan's hash; opscrew_apply applies it only after the user's dialog", async () => {

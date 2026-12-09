@@ -3,6 +3,7 @@ import {
   appDetectOptions,
   type DesignPreview,
   type DesignResult,
+  designInspectsServer,
   inspectOwnServerForDesign,
   isUnpriced,
   type OwnServerDesignInput,
@@ -100,10 +101,10 @@ function designApprovals(
 }
 
 /**
- * A server the user owns: connects with the login the interview recorded and inspects the server
- * read-only, so design can check that it fits the app. A host key that was never confirmed is
- * shown to the user in a dialog (MCP elicitation); a client without dialogs gets the terminal
- * command instead. `undefined` for the other providers.
+ * A server the user owns, or one OpsCrew created whose login provision recorded: connects with the
+ * login recorded and inspects the server read-only, so design can check that it fits the app. A
+ * host key that was never confirmed is shown to the user in a dialog (MCP elicitation); a client
+ * without dialogs gets the terminal command instead. `undefined` for the other providers.
  */
 async function ownServerInput(
   extra: CallExtra,
@@ -111,7 +112,7 @@ async function ownServerInput(
   options: DesignToolOptions,
 ): Promise<OwnServerDesignInput | undefined> {
   const requirements = await readEnvironmentRequirements(phase.paths);
-  if (requirements.provider !== "own") return undefined;
+  if (!(await designInspectsServer(phase.paths, requirements.provider))) return undefined;
   const recorded = await readOwnServer(phase.paths).catch(() => undefined);
   const pinned = recorded?.hostKey !== undefined;
   if (recorded !== undefined && !pinned && !extra.supportsForms) {
