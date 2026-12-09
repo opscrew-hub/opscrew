@@ -1075,7 +1075,7 @@ async function provisionFlow(
   if (usesOriginMtls(plan) && !tunnelMode(plan)) {
     await ensureLocalOriginMtlsValues(deps, plan);
   }
-  const { engine, env: engineEnv } = await provisionEngine(deps, plan, options);
+  const { engine, env: engineEnv, creator } = await provisionEngine(deps, plan, options);
   if (thirdPartyEdge !== undefined) {
     engineEnv[thirdPartyEdge.envVar] = thirdPartyEdge.apiKey;
     if (thirdPartyEdge.dnsProvider !== undefined) {
@@ -2600,6 +2600,14 @@ async function provisionFlow(
         pushPaths === undefined ? {} : { pushPaths },
       );
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
+  // A server OpsCrew creates: the certificate trust and the CA's fingerprint its creator's check
+  // found before the engine ran.
+  const createdBy = createdTarget(plan)?.provider;
+  if (creator !== undefined && createdBy !== undefined) {
+    deps.reporter.info(
+      `Checked ${providerProfile(createdBy).displayName} before the engine ran: ${creator}`,
+    );
+  }
   // A server at home: the router's settings, then the check from outside the home.
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);

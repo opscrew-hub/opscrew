@@ -610,6 +610,11 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
     expect(result.hostPlanHash).toMatch(/^[0-9a-f]{64}$/);
     expect(p.host.applies).toHaveLength(1);
     expect(waits(p.deps.reporter.text())).toBe(1);
+    // The closing summary names the certificate trust and the CA's fingerprint the check found.
+    const summary = `Checked ${creator.displayName} before the engine ran: ${TRUST}`;
+    const text = p.deps.reporter.text();
+    expect(text).toContain(summary);
+    expect(text.lastIndexOf(summary)).toBeGreaterThan(text.lastIndexOf("Waiting for SSH"));
   });
 
   it("takes the own-server path on a later run: no hand-off, no look for unknown servers", async () => {

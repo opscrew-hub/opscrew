@@ -240,7 +240,8 @@ export interface ProjectEngine {
   env: Record<string, string | undefined>;
   /**
    * What the check of the provider that creates the plan's own server said
-   * ({@link requireCreatorCredentials}), its certificate trust among the rest; none without one.
+   * ({@link requireCreatorCredentials}), its certificate trust among the rest, which provision's
+   * closing summary says again; none without one.
    */
   creator?: string;
 }
