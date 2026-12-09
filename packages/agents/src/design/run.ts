@@ -1980,8 +1980,8 @@ function prodEnvironmentSettings(
  * further app's key), and its `environment` block (with the deploy source and runner
  * `opscrew env add` chose, defaulting to `{ from: "main" }`) and branch (`--branch`). On
  * Cloudflare's hosting its Worker is named like its app. Its git platform is `platform`'s (prod's
- * plan, {@link gitPlatformOf}), whose workflow path it takes. An earlier plan's root, block, branch
- * and platform are kept over these (`keepPlanSettings`).
+ * plan, {@link gitPlatformOf}), whose workflow path it takes. It starts with prod's `cicd.skipPaths`.
+ * An earlier plan's root, block, branch and platform are kept over these (`keepPlanSettings`).
  */
 function environmentNames(
   plan: DeployPlan,
@@ -2460,7 +2460,8 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
  * added that the new plan does not have and nothing fills now stays as it was, and `added` names
  * them (a `generated` or `derived` one goes); the user's own Dockerfile they chose
  * (`app.build.chosen: user`) keeps its path; and `app.sharedPaths` keeps the folders plan.yaml
- * names, followed by any new ones detection found. The components (workers, cron, services,
+ * names, followed by any new ones detection found. `cicd.skipPaths` is the user's and is kept as
+ * written. The components (workers, cron, services,
  * storage, the web process's memory) are already the user's: `fresh` was made from
  * `designComponents` with this previous plan.
  */
