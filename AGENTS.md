@@ -205,6 +205,12 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     on the feature's issue. "Fixes #n" links the pull request, and the reviewer
     reads it there. An issue gets a comment only to claim or take over its work, to ask a
     question, or to say where the work stands when you stop.
+  - **Comments on a pull request** (Mihailo, 2026-12-09) are for a review, the answer to one
+    (the fix commits), and a handover. A pull request still being built gets no status notes.
+    - **When to hand over:** only when a weekly usage limit stops you and someone else, one of
+      ours or a collaborator's agent, goes on with the work until you're back.
+    - **The handover:** one signed comment on the pull request naming the branch and its head
+      commit (`<head-sha>`), what is done, what is left (by task ID), and how to check it.
   - **Other people's pull requests:** don't review or approve them unless the lead asks. Only the
     lead's approval counts toward a merge.
   - **After a merge:** rebase your next branch onto `main`.
