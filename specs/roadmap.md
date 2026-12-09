@@ -126,8 +126,29 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   to app-specific environment variable names (such as `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`,
   `KC_DB_URL_HOST`, `MB_DB_PASS`, `QUEUE_BULL_REDIS_HOST`), with full `logins: separate`, PgBouncer,
   Portainer, rotation, and multi-server support. [specs/071-service-variable-names/](071-service-variable-names/)
-- **`076` A storage server of its own for an app's private files** (the founder, 2026-12-08; next
-  after 074, for the upcoming release). An alternative to a provider's bucket (R2 and the like) for
+- **`077` Deploy only what changed** (the founder, 2026-12-09; next after 074 and before 076, for
+  the upcoming release). Today an app whose folder is the repository root deploys on every push
+  that isn't under `opscrew/` (its push filter starts from `**`), docs-only commits included, and
+  `values set --redeploy` runs the full pipeline (build, seal, scan, push, deploy) for a change of
+  values alone. Needed:
+  - **One rule, "changed since the running version":** the deploy reads the source commit of the
+    image running on the target and compares it with the branch head over the files the image is
+    built from. Nothing the image reads changed: no new image. Otherwise a full deploy, so code
+    never deployed (after a skip, a cancelled or a failed run) goes out with the next value,
+    infrastructure or app change.
+  - **Pushes that don't change the app don't deploy:** a push is skipped only for files the image
+    provably doesn't contain: what `.dockerignore` leaves out of a Dockerfile build (research
+    checks Railpack and buildpacks), and repository-only files the build doesn't copy in. Markdown
+    is not skipped by default (the founder, 2026-12-09: it can be the app's public docs or
+    content); the user can list more paths to skip in the plan. A run that skips says why in its
+    summary.
+  - **A values-only rollout:** with no image input changed, `values set --redeploy` reuses the
+    running image's digest: no build, seal, scan or push. It uploads the new environment and rolls
+    out beside the old containers, with the same health check and rollback.
+  - **Infrastructure changes** (edge, server, Cloudflare) keep `provision`'s own path; a redeploy
+    it starts follows the same rule.
+- **`076` A storage server of its own for an app's private files** (the founder, 2026-12-08; after
+  074 and 077, for the upcoming release). An alternative to a provider's bucket (R2 and the like) for
   private files. Today Garage runs only as a component on the app's own server, an extra server
   ([split placement](../docs/guide/split-placement.md)) serves no web traffic and holds only
   `services`, and a restore drill covers only the app's server. Needed:
