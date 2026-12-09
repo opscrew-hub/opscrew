@@ -30,6 +30,7 @@ import {
   servingAccess,
 } from "./own";
 import type { DesignPreview } from "./run";
+import { applied } from "./server-changes";
 import { type Sizing, sizeFor, usableOffer } from "./sizing";
 
 /** The plan's `target.created`: the server OpsCrew creates for an own target (ADR 0029, D15). */
@@ -83,8 +84,8 @@ function keptCreated(
 
 /**
  * Why a newer interview's size `picked` would shrink the disk of the recorded size `recorded`
- * (`offers` lists it, or it is a custom size whose disk can't be compared); `undefined` when it
- * doesn't.
+ * (`offers` lists it), or may (a custom size whose disk OpsCrew can't compare); `undefined` when
+ * it doesn't.
  */
 function shrinkingDisk(
   definition: ReturnType<typeof cloudProvider>,
@@ -95,11 +96,10 @@ function shrinkingDisk(
   const before = offers.find((offer) => offer.id === recorded);
   if (before !== undefined && before.diskGb <= picked.diskGb) return undefined;
   const { displayName, serverNoun } = definition;
-  const planned =
-    before === undefined
-      ? `${recorded}, a custom size whose disk OpsCrew can't compare`
-      : `${recorded} with a ${before.diskGb} GB disk`;
-  return `The newer interview's answers fit ${picked.id} (${picked.diskGb} GB disk), but opscrew/plan.yaml plans the ${serverNoun} as ${planned}, and ${displayName} can't make a ${serverNoun}'s disk smaller, so OpsCrew keeps ${recorded}.`;
+  const fits = `The newer interview's answers fit ${picked.id} (${picked.diskGb} GB disk), but opscrew/plan.yaml plans the ${serverNoun} as ${recorded}`;
+  return before === undefined
+    ? `${fits}, a custom size, and OpsCrew can't tell whether ${picked.id} would make its disk smaller, which ${displayName} can't do, so OpsCrew keeps ${recorded}.`
+    : `${fits} with a ${before.diskGb} GB disk, and ${displayName} can't make a ${serverNoun}'s disk smaller, so OpsCrew keeps ${recorded}.`;
 }
 
 /**
@@ -107,9 +107,9 @@ function shrinkingDisk(
  * servers the user owns (ADR 0029, D15): the smallest size in its catalogue that fits the app's
  * sizing (`sizeFor`), unpriced ("no price: uses your own hardware"), served as `access` and
  * `serving` say. The previous plan's `target.created` size is kept until a newer interview, also a
- * custom one the catalogue doesn't list, and after it whenever the new size's disk would be
- * smaller, with a warning saying so. When no size fits, the largest, with a warning naming it and
- * the provider's pattern for a custom size.
+ * custom one the catalogue doesn't list, and after it, once the plan was applied, whenever the new
+ * size's disk would be smaller (or may be, for a custom size), with a warning saying so. When no
+ * size fits, the largest, with a warning naming it and the provider's pattern for a custom size.
  * @throws Error when the catalogue lists no size.
  */
 export async function buildCreatedServerOption(
@@ -126,9 +126,10 @@ export async function buildCreatedServerOption(
   const warnings: string[] = [];
   let keep = kept.serverType;
   let server = keep === undefined ? offers.find((offer) => meets(offer, sizing)) : undefined;
-  // A newer interview picks the size again, but never one with a smaller disk than the recorded's.
+  // A newer interview picks the size again, but never one with a smaller disk than the recorded's
+  // once the server exists.
   const shrinks =
-    kept.recorded === undefined
+    kept.recorded === undefined || !applied(input.previous)
       ? undefined
       : shrinkingDisk(definition, offers, server ?? largest, kept.recorded);
   if (shrinks !== undefined) {
