@@ -368,8 +368,8 @@ dependencies or the lockfile. No real secret in any test: `fakeSecret(kind)` and
 - [x] T3514 (lead) A fresh review of the whole branch, `pnpm check`, research R1 updated with the
   implementers' findings, then the pull request (OVHcloud's)
 - [ ] T3515 The live pass, on the contributor's own OVHcloud account, just before the release that
-  ships OVHcloud, when the founder is asked ([#3](https://github.com/opscrew-hub/opscrew/issues/3),
-  [#14](https://github.com/opscrew-hub/opscrew/issues/14)). It costs money. After the destroy, the
+  ships OVHcloud, when the founder is asked ([#8](https://github.com/opscrew-hub/opscrew/issues/8),
+  formerly #3 and #14). It costs money. After the destroy, the
   test proves nothing of the app is left (servers, snapshots, SSH keys, security groups), and its
   findings tighten `offering.unavailable` to OVHcloud's real wording.
 
@@ -607,7 +607,7 @@ dependencies or the lockfile. No real secret in any test: `fakeSecret(kind)` and
 - [x] T3532 (lead) A fresh review of Kamatera's branch, `pnpm check`, research R4 updated with the
   implementers' findings, then its pull request, stacked on OVHcloud's
 - [ ] T3533 (lead) The live pass, only with the founder's go-ahead (it costs money;
-  [issue #14](https://github.com/opscrew-hub/opscrew/issues/14))
+  [issue #8](https://github.com/opscrew-hub/opscrew/issues/8))
 
 ### The core lead's review of Kamatera's pull request ([#55](https://github.com/opscrew-hub/opscrew/pull/55))
 
