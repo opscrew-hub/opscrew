@@ -12,8 +12,8 @@ import type { SnapshotKind } from "./types";
 export const SNAPSHOT_ID = /^[0-9A-Za-z]+$/;
 
 /**
- * Provider snapshot IDs: numeric, colon-separated, Proxmox VE's `<vmid>:opscrew-<name>`, private
- * images, or a bare or zonal UUID.
+ * Provider snapshot IDs: numeric, colon-separated, a VM's `<vm id>:opscrew-<name>` on the user's
+ * own hardware, private images, or a bare or zonal UUID.
  */
 export const SERVER_SNAPSHOT_ID =
   /^(?:\d+|[0-9A-Za-z]+:[0-9A-Za-z]+|[1-9]\d*:opscrew-[0-9A-Za-z_-]{1,32}|private\/[1-9]\d*|(?:(?:fr-par|nl-ams|pl-waw)-[1-9]\d*\/)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;

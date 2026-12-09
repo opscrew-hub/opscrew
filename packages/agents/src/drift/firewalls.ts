@@ -12,9 +12,9 @@ const BUILTIN_PROVIDER = "terraform.io/builtin/terraform";
  * How the firewalls the providers' connectors apply (ADR 0029, D8) differ from the ones the state's
  * outputs want (`outputs`): each that differs is drift of the resource describing it
  * (`firewallResourceType`, `module.<server>.terraform_data.firewall`), with the differences in
- * plain English. What a connector notes of a firewall (`FirewallApi.notes`: Proxmox VE's own
- * firewall off) goes into `notes`, never into the drift. None, without reading the outputs, when
- * no server of `plan` is at such a provider or was created by one.
+ * plain English. What a connector notes of a firewall (`FirewallApi.notes`, such as the provider's
+ * own firewall being off) goes into `notes`, never into the drift. None, without reading the
+ * outputs, when no server of `plan` is at such a provider or was created by one.
  */
 export async function firewallDrift(
   deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version">,

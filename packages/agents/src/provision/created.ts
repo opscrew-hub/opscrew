@@ -114,8 +114,8 @@ export async function adminPublicKey(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       keys.length === 0
-        ? "The new server gets the public half of the SSH key OpsCrew logs in with, and your SSH agent holds no key (`ssh-add -L` lists none). Nothing was changed."
-        : `The new server gets the public half of the SSH key OpsCrew logs in with, and your SSH agent holds ${keys.length} keys, so OpsCrew can't tell which one. Nothing was changed.`,
+        ? "OpsCrew needs the public half of the SSH key it logs in to the server with, and your SSH agent holds no key (`ssh-add -L` lists none). Nothing was changed."
+        : `OpsCrew needs the public half of the SSH key it logs in to the server with, and your SSH agent holds ${keys.length} keys, so OpsCrew can't tell which one. Nothing was changed.`,
       { hint: NAME_THE_KEY },
     );
   }
@@ -124,7 +124,7 @@ export async function adminPublicKey(
   if (key !== undefined) return key;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `The new server gets the public half of the SSH key OpsCrew logs in with, ${created.keyPath}.pub, which is not on this computer or holds no public key. Nothing was changed.`,
+    `OpsCrew needs the public half of the SSH key it logs in to the server with, ${created.keyPath}.pub, which is not on this computer or holds no public key. Nothing was changed.`,
     {
       hint: `Write it from the key with \`ssh-keygen -y -f ${created.keyPath} > ${created.keyPath}.pub\`, or ${NAME_THE_KEY[0]?.toLowerCase()}${NAME_THE_KEY.slice(1)}`,
     },
@@ -213,7 +213,7 @@ function createdOutputs(
   outputs: Readonly<Record<string, unknown>>,
   command: string,
 ): { address: string; id: string; user: string } {
-  const { noun } = words(created);
+  const { noun, on } = words(created);
   const all = { ...outputs };
   const address = stringOutput(all, "created_ipv4");
   const id = stringOutput(all, "server_id");
@@ -221,7 +221,7 @@ function createdOutputs(
   if (address === undefined) {
     throw new OpsCrewError(
       "ENGINE_FAILED",
-      `The ${noun} was created, but the infrastructure state has no address for it: with dhcp, its QEMU guest agent reported none in time.`,
+      `The ${noun} was created, but the infrastructure state has no address for it: with dhcp, its guest agent reported none to ${on} in time.`,
       {
         hint: `Check that the template has the guest agent installed and turned on (the guide's DHCP step), then run \`${command}\` again: it reads the address again and goes on.`,
       },

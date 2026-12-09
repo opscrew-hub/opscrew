@@ -247,8 +247,9 @@ export interface FirewallApi {
   differences(wanted: WantedFirewall): Promise<string[]>;
   /**
    * Notes on the firewall named `wanted.name`, in plain English: facts the user should know that
-   * are not differences from `wanted` (Proxmox VE's own firewall is off, so the VM's rules do not
-   * apply). Read-only; none when there is nothing to say. Absent where a provider has none.
+   * are not differences from `wanted` (such as the provider's own firewall being off, so the
+   * server's rules do not apply). Read-only; none when there is nothing to say. Absent where a
+   * provider has none.
    */
   notes?(wanted: WantedFirewall): Promise<string[]>;
   /** Deletes the firewall named `name`; false when there was none. Destroy-grade. */

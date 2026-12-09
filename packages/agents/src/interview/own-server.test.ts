@@ -989,6 +989,10 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
       `What address should the ${noun} on ${HOST_PLAN.displayName} have?`,
     );
     expect(address?.help).toMatch(/192\.168\.1\.50\/24.*dhcp.*on this computer only/);
+    // Served directly, a private address is refused: the help never offers port forwards.
+    const reachable = questions.find((q) => q.id === "server.reachable");
+    expect(reachable?.help).toMatch(/^Yes when its address is a static public one\./);
+    expect(reachable?.help).not.toContain("forwards the web ports");
     expect(questions.find((q) => q.id === "server.key")).toMatchObject({ default: "agent" });
     // With dhcp the network gives the gateway too.
     expect(

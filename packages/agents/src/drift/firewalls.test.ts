@@ -33,7 +33,7 @@ describe("firewallDrift of an own server OpsCrew created", () => {
   const outputs = async () => ({ wanted_firewalls: { server: wanted } });
 
   it("reports how the creator's firewall differs, through the creator's connector", async () => {
-    const firewalls = new FakeFirewalls();
+    const firewalls = new FakeFirewalls(undefined, creator.displayName);
     const notes: string[] = [];
     const drift = await firewallDrift(deps, plan, outputs, { [CREATOR]: firewalls }, notes);
     const resource = creator.terraform.firewallResourceType;
@@ -45,7 +45,7 @@ describe("firewallDrift of an own server OpsCrew created", () => {
         provider: "terraform.io/builtin/terraform",
         action: "update",
         attributes: [],
-        differences: ["Contabo has no firewall named shop-firewall."],
+        differences: [`${creator.displayName} has no firewall named shop-firewall.`],
       },
     ]);
     expect(firewalls.calls).toEqual(["differences shop-firewall"]);

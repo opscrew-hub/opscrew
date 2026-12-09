@@ -212,7 +212,10 @@ describe("the created server's root variables (074 design 5)", () => {
     ]) {
       await expect(adminPublicKey({ env: {}, runner }, { agent: true })).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
-        message: expect.stringContaining("Nothing was changed."),
+        // Destroy and drift read the key too: never worded as if the server were still to come.
+        message: expect.stringMatching(
+          /^OpsCrew needs the public half of the SSH key it logs in to the server with, .*Nothing was changed\.$/,
+        ),
         hint: expect.stringMatching(/^Name the key file in `opscrew interview`/),
       });
     }
@@ -433,6 +436,21 @@ describe("provision of a created own server (074 design 8, steps 1–6)", () => 
       serve: "tunnel",
       hostKey: ED25519_FINGERPRINT,
     });
+  });
+
+  it("stops when the state has no address for it, as when DHCP's guest agent reported none", async () => {
+    const w = await world({
+      plan: createdOwnPlan({ access: "tunnel" }),
+      record: { address: "dhcp", gateway: undefined, reachable: false, serve: "tunnel" },
+    });
+    const { created_ipv4: _none, ...outputs } = createdOutputs();
+    const error = await handOff(w, outputs).catch((e) => e);
+    expect(error).toMatchObject({
+      code: "ENGINE_FAILED",
+      message: `The new ${creator.serverNoun} was created, but the infrastructure state has no address for it: with dhcp, its guest agent reported none to ${creator.displayName} in time.`,
+      hint: expect.stringContaining(`then run \`${COMMAND}\` again: it reads the address again`),
+    });
+    expect(await readOwnServer(w.deps.paths)).toBeUndefined();
   });
 
   it("stops when SSH never answers from here, within the bound, and records no login", async () => {

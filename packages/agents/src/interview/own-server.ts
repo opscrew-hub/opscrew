@@ -1007,7 +1007,7 @@ export function buildCreatedServerQuestions(context: CreatedServerContext): Serv
     {
       id: "server.reachable",
       prompt: `Can the internet reach the ${noun} directly?`,
-      help: "Yes when its address is public, or your network forwards the web ports to it. No for a network nothing outside reaches: OpsCrew then serves the app through a Cloudflare Tunnel, which needs a domain on your Cloudflare account. Not asked at home: your router's forwards reach it.",
+      help: "Yes when its address is a static public one. No for a network nothing outside reaches: OpsCrew then serves the app through a Cloudflare Tunnel, which needs a domain on your Cloudflare account. Not asked at home: your router's forwards reach it.",
       kind: "confirm",
       default: reachableDefault(access, host),
       required: true,
