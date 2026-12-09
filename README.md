@@ -24,7 +24,8 @@ Documentation is at [docs.opscrew.dev](https://docs.opscrew.dev), with the [GitH
 
 ## What OpsCrew does
 
-OpsCrew is a CLI, a Claude Code plugin, an OpenAI Codex plugin and an MCP server. For your app it:
+OpsCrew is a CLI, a Claude Code plugin, an OpenAI Codex plugin, a Google Antigravity plugin and an
+MCP server. For your app it:
 
 - reads how the app is built: its frameworks, services and environment variables;
 - asks only what it can't work out (traffic, budget, region, cloud provider and domain);

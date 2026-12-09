@@ -140,6 +140,9 @@ reviews and merges every pull request; nothing reaches `main` any other way.
      their task IDs and links the feature's `tasks.md`.
    - **No other issues for the feature's own work:** no per-task or per-wave issues, no
      sub-issues, no "coordination" issues.
+   - **Discussion goes on that issue too:** questions, the lead's answers and coordination with
+     the lead are comments on the feature's issue. Never open a new issue to discuss or ask about
+     a feature that already has one.
    - **No issue yet: Spec Kit first, then the issue** (Mihailo, 2026-12-09).
      - **First:** check the open issues and pull requests, so nobody else is on it.
      - **Then:** write the feature folder (below): `research.md`, `spec.md`, `plan.md` and
