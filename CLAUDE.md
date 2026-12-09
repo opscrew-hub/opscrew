@@ -74,6 +74,9 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
   - Only new task work stops. Reviews, re-reviews, test runs, merges and small review fixes go on.
   - A task being built finishes its current edit, commits `wip(<id>): …, paused`, pushes its
     branch and stops.
+  - **A weekly limit** (Mihailo, 2026-12-09): when someone else goes on with an unfinished pull
+    request until the lead is back, the lead posts the handover comment `AGENTS.md` describes,
+    on that pull request. That's the only time a pull request still being built gets a comment.
   - After the reset: every open pull request first, then the paused work, then new tasks.
 - **Report features exactly as built:** say which case does what and what is still unbuilt, in
   which task. Overstating counts as a cut corner. Any follow-up gets a stated time and is done next.
