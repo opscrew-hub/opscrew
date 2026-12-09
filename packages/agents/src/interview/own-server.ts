@@ -935,7 +935,7 @@ export interface CreatedServerContext
 const isDhcp = (address: string) => address.trim().toLowerCase() === "dhcp";
 
 /** The IPv4 address of `192.168.1.50/24`; `undefined` for `dhcp`, which is learnt at provision. */
-function addressHost(address: string): string | undefined {
+export function addressHost(address: string): string | undefined {
   return isDhcp(address) ? undefined : address.trim().split("/")[0];
 }
 

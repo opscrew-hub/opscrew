@@ -20,6 +20,7 @@ import { createdServerUnknown } from "../design/created";
 import { designHome, recordHomeDesign } from "../design/home";
 import { readHomeNetwork } from "../home/network";
 import { ISP_TERMS } from "../home/texts";
+import { addressHost } from "../interview/own-server";
 import { vpsConnector } from "../providers";
 import { stringOutput } from "../shared/engine";
 import { credentialsMissing } from "../shared/errors";
@@ -140,8 +141,8 @@ export const CREATED_VARIABLES = {
 /**
  * Sets the created server's root variables in `env` from `.opscrew/server.json` → `created`, never
  * in a file (074 design 5): its address with its prefix (or `dhcp`), its gateway (empty with
- * `dhcp`) and the admin login's public key ({@link adminPublicKey}), each registered with the
- * redactor. Returns the record.
+ * `dhcp`) and the admin login's public key ({@link adminPublicKey}). The address and the gateway
+ * are registered with the redactor, each as a whole address. Returns the record.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no answers about the server,
  * and from {@link adminPublicKey}.
  */
@@ -157,10 +158,10 @@ export async function setCreatedVariables(
     [CREATED_VARIABLES.gateway]: record.gateway ?? "",
     [CREATED_VARIABLES.adminKey]: await adminPublicKey(deps, record),
   };
-  for (const [name, value] of Object.entries(values)) {
-    deps.redactor.addLiteral(value, name.slice("TF_VAR_".length));
-    env[name] = value;
+  for (const address of [addressHost(record.address), record.gateway]) {
+    if (address !== undefined) deps.redactor.addName(address, "server-address");
   }
+  Object.assign(env, values);
   return record;
 }
 

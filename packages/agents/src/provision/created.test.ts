@@ -170,9 +170,29 @@ describe("the created server's root variables (074 design 5)", () => {
       // Served directly before it exists: DNS points at its public static address.
       TF_VAR_server_ipv4: OWN_IPV4,
     });
-    for (const value of [`${OWN_IPV4}/24`, "203.0.113.1", ADMIN_KEY]) {
-      expect(w.deps.redactor.redact(`value ${value} end`)).not.toContain(value);
+    for (const value of [OWN_IPV4, "203.0.113.1"]) {
+      expect(w.deps.redactor.redact(`value ${value} end`)).toBe(
+        "value [REDACTED:server-address] end",
+      );
     }
+    // The login's public half is no secret.
+    expect(w.deps.redactor.redact(`key ${ADMIN_KEY}`)).toBe(`key ${ADMIN_KEY}`);
+  });
+
+  it("hide the address and the gateway each as a whole, never one inside the other", async () => {
+    const w = await world({
+      plan: createdOwnPlan({ access: "tunnel" }),
+      record: {
+        address: "192.168.1.10/24",
+        gateway: "192.168.1.1",
+        reachable: false,
+        serve: "tunnel",
+      },
+    });
+    await ownEngineEnv(w.deps, { target: ownTarget(w.plan) }, {});
+    expect(w.deps.redactor.redact("at 192.168.1.10, through 192.168.1.1.")).toBe(
+      "at [REDACTED:server-address], through [REDACTED:server-address].",
+    );
   });
 
   it("use the SSH agent's one key, and stop before any plan with none or several", async () => {
