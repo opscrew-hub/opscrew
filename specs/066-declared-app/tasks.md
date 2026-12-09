@@ -62,4 +62,4 @@
   - **Owns:** `docs/guide/declared-app.md`, `docs/guide/index.md`.
   - **Accept:** FR-6608.
 
-- [ ] T6606 (lead) Review, `/simplify` and the gate
+- [x] T6606 (lead) Review, `/simplify` and the gate

@@ -10,6 +10,13 @@ arguments from the plan as 0.2.9 on 2026-11-15, [028 moving an app to another Cl
 account](028-cloudflare-account-move/) as 0.2.10. [029 hosting at home](029-home-hosting/), [030
 several apps on a server OpsCrew created](030-shared-created-server/) and [031 a move's maintenance
 window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 2026-11-21.
+[032 a Codex plugin](032-codex-plugin/) and 035's OVHcloud shipped as 0.2.12; [040 OpsCrew's
+agent on the server](040-server-agent/) and 035's Kamatera as 0.2.13 (2026-11-28); 035's IONOS
+Cloud and UpCloud, [052 Gemini and open models](052-gemini/), [066 a declared app as
+input](066-declared-app/) and [068 apps without a web process](068-apps-without-web/) as 0.2.14
+(2026-12-05). What these features still list in their `tasks.md` is only live passes waiting on
+the founder (they cost money or need his accounts), 032's website mention and 040's ADR status.
+[074 Proxmox VE](074-proxmox/) is being built for 0.2.15.
 **Next:**
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed

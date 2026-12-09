@@ -806,7 +806,7 @@ No contract change; the id joins the shared lists through [#63](https://github.c
   - Verify: `pnpm turbo run typecheck --filter=opscrew && pnpm lint`
   - Effort: medium
 
-- [ ] T3546 (lead) A fresh review of IONOS's branch, `pnpm check`, research R5 updated with the
+- [x] T3546 (lead) A fresh review of IONOS's branch, `pnpm check`, research R5 updated with the
   implementers' findings, then its pull request into `main` (the lead on #63, 2026-12-03, after
   Kamatera's merge and #118: IONOS ported to the provider-package shape on `035-ionos-pkg`, with the
   live test, its steps and a "Not tested live yet" row in `docs/e2e-coverage.md`)
@@ -954,7 +954,7 @@ iac-templates and agents, two shared tests, Alloy's snapshots and the provider s
   - Verify: `pnpm turbo run typecheck --filter=opscrew && pnpm lint`
   - Effort: medium
 
-- [ ] T3556 (lead) A fresh review of UpCloud's branch, `pnpm check`, research R6 updated with the
+- [x] T3556 (lead) A fresh review of UpCloud's branch, `pnpm check`, research R6 updated with the
   implementers' findings (updated 2026-12-03 with the port), then its merge into `main`
 
 - [ ] T3557 (lead) The live pass, only with the founder's go-ahead (it costs money)

@@ -324,7 +324,7 @@ dependencies or the lockfile. No real secret in any test: `fakeSecret(kind)` and
 
 - [x] T3010 (lead) Live L1, the throwaway pair (plan 15.), after the 029 lead's OK; results in
   `docs/e2e-coverage.md`
-- [ ] T3011 (lead) Live L2, the founder's second app beside his first (plan 15.)
+- [x] T3011 (lead) Live L2, the founder's second app beside his first (plan 15.)
 - [x] T3012 (lead) The simplify pass over the feature's diff
 - [x] T3013 (lead) `CLAUDE.md` and the roadmap (030 done); the changelog entry to the release's
   lead
