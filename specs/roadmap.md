@@ -10,6 +10,13 @@ arguments from the plan as 0.2.9 on 2026-11-15, [028 moving an app to another Cl
 account](028-cloudflare-account-move/) as 0.2.10. [029 hosting at home](029-home-hosting/), [030
 several apps on a server OpsCrew created](030-shared-created-server/) and [031 a move's maintenance
 window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 2026-11-21.
+[032 a Codex plugin](032-codex-plugin/) and 035's OVHcloud shipped as 0.2.12; [040 OpsCrew's
+agent on the server](040-server-agent/) and 035's Kamatera as 0.2.13 (2026-11-28); 035's IONOS
+Cloud and UpCloud, [052 Gemini and open models](052-gemini/), [066 a declared app as
+input](066-declared-app/) and [068 apps without a web process](068-apps-without-web/) as 0.2.14
+(2026-12-05). What these features still list in their `tasks.md` is only live passes waiting on
+the founder (they cost money or need his accounts), 032's website mention and 040's ADR status.
+[074 Proxmox VE](074-proxmox/) is being built for 0.2.15.
 **Next:**
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
@@ -126,8 +133,44 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   to app-specific environment variable names (such as `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`,
   `KC_DB_URL_HOST`, `MB_DB_PASS`, `QUEUE_BULL_REDIS_HOST`), with full `logins: separate`, PgBouncer,
   Portainer, rotation, and multi-server support. [specs/071-service-variable-names/](071-service-variable-names/)
-- **`076` A storage server of its own for an app's private files** (the founder, 2026-12-08; next
-  after 074, for the upcoming release). An alternative to a provider's bucket (R2 and the like) for
+- **`077` Deploy only what changed** (the founder, 2026-12-09; after 074 and 078, before 076, for
+  the upcoming release). Today an app whose folder is the repository root deploys on every push
+  that isn't under `opscrew/` (its push filter starts from `**`), docs-only commits included, and
+  `values set --redeploy` runs the full pipeline (build, seal, scan, push, deploy) for a change of
+  values alone. Needed:
+  - **One rule, "changed since the running version":** the deploy reads the source commit of the
+    image running on the target and compares it with the branch head over the files the image is
+    built from. Nothing the image reads changed: no new image. Otherwise a full deploy, so code
+    never deployed (after a skip, a cancelled or a failed run) goes out with the next value,
+    infrastructure or app change.
+  - **Pushes that don't change the app don't deploy:** a push is skipped only for files the image
+    provably doesn't contain: what `.dockerignore` leaves out of a Dockerfile build (research
+    checks Railpack and buildpacks), and repository-only files the build doesn't copy in. Markdown
+    is not skipped by default (the founder, 2026-12-09: it can be the app's public docs or
+    content); the user can list more paths to skip in the plan. A run that skips says why in its
+    summary.
+  - **A values-only rollout:** with no image input changed, `values set --redeploy` reuses the
+    running image's digest: no build, seal, scan or push. It uploads the new environment and rolls
+    out beside the old containers, with the same health check and rollback.
+  - **Infrastructure changes** (edge, server, Cloudflare) keep `provision`'s own path; a redeploy
+    it starts follows the same rule.
+- **`078` Post-quantum age keys by default** (the founder, 2026-12-09; next after 074, before 077,
+  for the upcoming release 0.2.15). age 1.4.0 (2026-12-01) made hybrid post-quantum keys its
+  default (`age1pq1…`, X-Wing: ML-KEM-768 with X25519) and warns on legacy X25519 keys, whose
+  files "could become retroactively decryptable". OpsCrew makes the recovery copy's key itself
+  (`@opscrew/core`'s age.ts) and makes legacy keys today; sops 3.13.3, already pinned, reads both.
+  Research: [specs/078-post-quantum-age/research.md](078-post-quantum-age/research.md). Needed:
+  - **New keys are hybrid** on Node 24.15+ (Node's own ML-KEM, SHAKE256 and X25519, no new
+    dependency); on Node 22 OpsCrew keeps making legacy keys and says to update Node for a
+    post-quantum one (the founder, 2026-12-09).
+  - **Both kinds accepted** wherever a key or recipient is read, checked, redacted or restored;
+    the 1,959-character hybrid recipient is shown shortened in messages.
+  - **No copy mixes the kinds** (age's spec: mixing defeats the post-quantum protection): a copy
+    sealed to a legacy key gets a warning and the way to re-encrypt it under a new hybrid key
+    (the key change OpsCrew already has, which keeps saying that older commits stay readable with
+    the old key).
+- **`076` A storage server of its own for an app's private files** (the founder, 2026-12-08; after
+  074, 078 and 077, for the upcoming release). An alternative to a provider's bucket (R2 and the like) for
   private files. Today Garage runs only as a component on the app's own server, an extra server
   ([split placement](../docs/guide/split-placement.md)) serves no web traffic and holds only
   `services`, and a restore drill covers only the app's server. Needed:

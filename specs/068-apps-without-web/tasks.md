@@ -159,7 +159,7 @@
   - **Accept:** FR-6814; both checks with a declared and a plan example; the supported targets
     described without provider names; what is left out and why; never a secret in the command.
 
-- [ ] T6809 (lead) Review, `/simplify` and the gate
+- [x] T6809 (lead) Review, `/simplify` and the gate
   - **Accept:** `pnpm check` green; a live pass on one created server with a small bot image
     (process check, then a failing command check and its rollback), steps written in the pull
     request for the founder, its row in `docs/e2e-coverage.md`.

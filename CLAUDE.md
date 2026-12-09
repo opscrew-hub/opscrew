@@ -35,6 +35,25 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
     to you.
   - **Approved:** merge it after checks on the current `main`.
   - **Stale:** nudge the author once.
+- **The lead's own pull requests** (Mihailo, 2026-12-09).
+  - **Changes requested:** a review asks for changes on a pull request the lead opened, its own
+    work or work it took over. At once, put it back in draft (`gh pr ready <n> --undo`), with the
+    review posted on it, so nobody merges it half-fixed.
+  - **Ready again:** mark it ready (`gh pr ready <n>`) only once the fixes are pushed, their
+    comment is posted and the re-review, when one is due, passes.
+  - **When to check:** at every session start, after every usage-limit reset and after every
+    handover. List the lead's own open pull requests in every repository it leads, drafts
+    included (`gh pr list --repo <repo> --author @me --state open`).
+  - **For each one:** move it on. Finish its fixes, re-review, mark it ready and merge, or say what
+    blocks it.
+- **Every workflow run is the lead's to watch, whoever started it.** That covers runs from the
+  lead's own pushes and merges, from another agent's or a stand-in's merge, from Dependabot and
+  from a release tag.
+  - **When to look:** at every session start and wake, and after every merge, run `gh run list
+    --branch main --limit 10` (and for each pushed commit, `gh run list --commit <full sha>`).
+  - **What to do:** follow each queued or running run to its end (`gh run watch <id>
+    --exit-status`), and fix a red one at once.
+  - **Why:** a run nobody started by hand is still a run of `main`.
 - **The review cycle:** build, review, fix the findings, re-review (when the fixes aren't trivial),
   then merge.
   - **Findings:** rated blocking, low or nit. Every one gets fixed before the merge, cheap nits
@@ -61,6 +80,13 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
 - Small documentation-only edits (such as `AGENTS.md`, `CLAUDE.md`, or standalone guide/roadmap
   notes) unrelated to an in-flight feature may be committed directly to `main` after `pnpm lint`,
   without a feature branch or full test gate.
+- **Small fixes go straight to `main`** (Mihailo, 2026-12-09). A small fix is a few lines in one or
+  two files: a redundant button removed, a review nit, a wrong value, a lint fix.
+  - **How:** the lead makes it itself, with no spec workflow run, issue or pull request. Run the
+    local checks for what it touches (`pnpm lint` and the affected package's typecheck and tests),
+    then commit it straight to `main`.
+  - **Not small:** features, and fixes that change specified behaviour. They go through Spec Kit
+    first (`spec.md`, `plan.md`, `tasks.md`), then a GitHub issue, a branch and a pull request.
 - Stalled contributor PRs and issues (urgency-scaled takeover):
   - **Unclaimed ready tasks:** pick up after **1–2 hours** for release-blocking work or **4–6
     hours** for routine work (or immediately when unassigned and you have capacity).

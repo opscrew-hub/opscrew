@@ -3563,7 +3563,7 @@ OVHcloud Public Cloud (SC-3501, SC-3505, SC-3507): `examples/flask-sqlite` on on
 4 GB, 50 GB disk; design sizes 40 GB, more than a `d2-2` has) in DE1 (Limburg) or GRA11 (Gravelines), in a Public Cloud project of yours.
 
 **It costs money.** It runs on the contributor's own OVHcloud account, just before the release
-that ships OVHcloud, and the founder is asked then (opscrew-hub/opscrew#14). OVHcloud bills the server by the hour,
+that ships OVHcloud, and the founder is asked then (opscrew-hub/opscrew#8). OVHcloud bills the server by the hour,
 per second with a one-minute minimum, until it is deleted: a `d2-4` costs about €0.0206 an hour
 before VAT. The whole-server snapshot of step 5 costs €0.011 per GB a month while it exists (at
 most 50 GB, so under €0.0008 an hour), and the test deletes it right after the destroy. A pass
@@ -3688,7 +3688,7 @@ monitoring, rollback, data snapshots, `advise` and `rotate` on OVHcloud; a creat
 disk) in EU-FR (Frankfurt), on a Kamatera account of yours.
 
 **It costs money.** It runs on the contributor's own Kamatera account, just before the release
-that ships Kamatera, and the founder is asked then (opscrew-hub/opscrew#14). Kamatera bills the
+that ships Kamatera, and the founder is asked then (opscrew-hub/opscrew#8). Kamatera bills the
 server by the hour, counted by the minute, until it is terminated (a stopped server still bills):
 an `A-2-4` costs about $0.026 an hour before any tax. The whole-server snapshot of step 5 costs
 $0.05 per GB a month while it exists (at most 40 GB, so under $0.003 an hour), and the test deletes
@@ -3947,7 +3947,7 @@ in `de/fra/1` (Frankfurt 1), on an IONOS Cloud contract of yours.
 
 **It costs money, and needs a business account.** IONOS Cloud sells to businesses only. The pass
 runs on the contributor's own contract, just before the release that ships IONOS Cloud, and the
-founder is asked then (opscrew-hub/opscrew#14). IONOS bills the server by the hour until it is
+founder is asked then (opscrew-hub/opscrew#8). IONOS bills the server by the hour until it is
 deleted (a stopped server still bills its disk and its reserved address): a `vcpu-2-4` with its
 disk costs about €0.04 an hour before any tax. The server's reserved IPv4 address costs €5 per 30
 days while it exists (under €0.007 an hour), and the whole-server snapshot of step 5 €0.04 per GB

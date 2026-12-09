@@ -802,6 +802,8 @@ export interface ProcessBase {
   dependsOn: Record<string, { condition: string }>;
   /** How the crontab reaches the cron service: a mounted file, or a config. */
   crontab: { volumes: string[] } | { configs: { source: string; target: string }[] };
+  /** A worker's own mounts before {@link appVolumes}'s: the game's folders, read-only (162). */
+  workerVolumes?: readonly string[];
 }
 
 /**
@@ -837,7 +839,7 @@ export function renderProcesses(
       restart: "unless-stopped",
       ...base.environment("worker"),
       ...workerStart(plan, worker),
-      ...appVolumes(plan),
+      ...appVolumes(plan, base.workerVolumes),
       stop_grace_period: `${worker.stopGraceSeconds}s`,
       deploy: { replicas: worker.count },
       ...end(worker.memoryMb),

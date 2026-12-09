@@ -246,6 +246,17 @@ export function gameAgentAppVolumes(plan: DeployPlan): string[] {
 }
 
 /**
+ * {@link gameAgentAppVolumes}, all read-only: the mounts of the app's workers on the app's own
+ * server, so a template's reader of the game's data folder (lock files, the console log) can run
+ * as a worker and see the agent's update requests. `[]` without an enabled `gameServer.agent`.
+ */
+export function gameAgentWorkerVolumes(plan: DeployPlan): string[] {
+  return gameAgentAppVolumes(plan).map((volume) =>
+    volume.endsWith(":ro") ? volume : `${volume}:ro`,
+  );
+}
+
+/**
  * Builds the target-enforced bounds manifest object from `plan.gameServer.agent` (ADR 0043 D2).
  * Returns `undefined` when `plan.gameServer.agent` is absent or disabled.
  */
