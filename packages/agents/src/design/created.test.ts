@@ -203,25 +203,56 @@ describe("buildCreatedServerOption", () => {
     expect(design.option.target.memoryGb).toBe(largest?.memoryGb);
   });
 
+  /** `previous` with `serverType` as its created size, planned before the newer interview. */
+  const plannedAs = (previous: DeployPlan, serverType: string): DeployPlan => ({
+    ...previous,
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    target: {
+      ...previous.target,
+      ...(previous.target.provider === "own" ? { created: { provider: creator, serverType } } : {}),
+    },
+  });
+  const newerInterview = () => createdRequirements({ answeredAt: "2026-12-07T00:00:00.000Z" });
+
   it("picks the size again after a newer interview", async () => {
     const previous = await plannedWith({});
-    const largest = (await rungs()).at(-1);
-    const edited: DeployPlan = {
-      ...previous,
-      updatedAt: "2026-12-01T00:00:00.000Z",
-      target: {
-        ...previous.target,
-        ...(previous.target.provider === "own"
-          ? { created: { provider: creator, serverType: largest?.id ?? "" } }
-          : {}),
-      },
-    };
+    const offers = await rungs();
+    const picked = createdOf(previous)?.serverType ?? "";
+    const disk = offers.find((offer) => offer.id === picked)?.diskGb ?? 0;
+    // A smaller size recorded: the newer interview's grows the disk.
+    const smaller = offers.find((offer) => offer.diskGb < disk);
+    expect(smaller).toBeDefined();
     const plan = await plannedWith({
-      previous: edited,
-      requirements: createdRequirements({ answeredAt: "2026-12-07T00:00:00.000Z" }),
+      previous: plannedAs(previous, smaller?.id ?? ""),
+      requirements: newerInterview(),
     });
-    const picked = previous.target.provider === "own" ? previous.target.created : undefined;
-    expect(plan.target).toMatchObject({ created: { serverType: picked?.serverType } });
+    expect(plan.target).toMatchObject({ created: { serverType: picked } });
+  });
+
+  it("never picks a smaller disk after a newer interview: keeps the recorded size and says so", async () => {
+    const previous = await plannedWith({});
+    const picked = (await rungs()).find((offer) => offer.id === createdOf(previous)?.serverType);
+    const largest = (await rungs()).at(-1);
+    if (picked === undefined || largest === undefined) throw new Error("no sizes");
+    expect(largest.diskGb).toBeGreaterThan(picked.diskGb);
+    const { serverNoun, displayName } = cloudProvider(creator);
+    for (const [recorded, planned] of [
+      [largest.id, `${largest.id} with a ${largest.diskGb} GB disk`],
+      ["c6-m12-d100", "c6-m12-d100, a custom size whose disk OpsCrew can't compare"],
+    ] as const) {
+      const design = await buildCreatedServerOption({
+        provider: creator,
+        facts: makeFacts(),
+        requirements: newerInterview(),
+        catalog: ladder(),
+        access: "public",
+        previous: plannedAs(previous, recorded),
+      });
+      expect(design.created.serverType).toBe(recorded);
+      expect(design.warnings).toContain(
+        `The newer interview's answers fit ${picked.id} (${picked.diskGb} GB disk), but opscrew/plan.yaml plans the ${serverNoun} as ${planned}, and ${displayName} can't make a ${serverNoun}'s disk smaller, so OpsCrew keeps ${recorded}.`,
+      );
+    }
   });
 });
 

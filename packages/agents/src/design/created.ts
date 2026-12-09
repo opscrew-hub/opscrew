@@ -64,21 +64,42 @@ function smallestFirst(a: ComputeOffer, b: ComputeOffer): number {
 
 /**
  * The previous plan's `target.created` at `provider`: its size is kept until a newer interview
- * (as `target.backups` is), its image always.
+ * (as `target.backups` is), its image always. After a newer interview, the size is `recorded`.
  */
 function keptCreated(
   previous: DeployPlan | undefined,
   provider: CloudProvider,
   requirements: Requirements,
-): { serverType?: string; image?: string } {
+): { serverType?: string; recorded?: string; image?: string } {
   if (previous?.target.provider !== "own") return {};
   const created = previous.target.created;
   if (created?.provider !== provider) return {};
   const answeredLater = Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt);
   return {
-    ...(answeredLater ? {} : { serverType: created.serverType }),
+    ...(answeredLater ? { recorded: created.serverType } : { serverType: created.serverType }),
     ...(created.image === undefined ? {} : { image: created.image }),
   };
+}
+
+/**
+ * Why a newer interview's size `picked` would shrink the disk of the recorded size `recorded`
+ * (`offers` lists it, or it is a custom size whose disk can't be compared); `undefined` when it
+ * doesn't.
+ */
+function shrinkingDisk(
+  definition: ReturnType<typeof cloudProvider>,
+  offers: readonly ComputeOffer[],
+  picked: ComputeOffer,
+  recorded: string,
+): string | undefined {
+  const before = offers.find((offer) => offer.id === recorded);
+  if (before !== undefined && before.diskGb <= picked.diskGb) return undefined;
+  const { displayName, serverNoun } = definition;
+  const planned =
+    before === undefined
+      ? `${recorded}, a custom size whose disk OpsCrew can't compare`
+      : `${recorded} with a ${before.diskGb} GB disk`;
+  return `The newer interview's answers fit ${picked.id} (${picked.diskGb} GB disk), but opscrew/plan.yaml plans the ${serverNoun} as ${planned}, and ${displayName} can't make a ${serverNoun}'s disk smaller, so OpsCrew keeps ${recorded}.`;
 }
 
 /**
@@ -86,8 +107,9 @@ function keptCreated(
  * servers the user owns (ADR 0029, D15): the smallest size in its catalogue that fits the app's
  * sizing (`sizeFor`), unpriced ("no price: uses your own hardware"), served as `access` and
  * `serving` say. The previous plan's `target.created` size is kept until a newer interview, also a
- * custom one the catalogue doesn't list. When no size fits, the largest, with a warning naming it
- * and the provider's pattern for a custom size.
+ * custom one the catalogue doesn't list, and after it whenever the new size's disk would be
+ * smaller, with a warning saying so. When no size fits, the largest, with a warning naming it and
+ * the provider's pattern for a custom size.
  * @throws Error when the catalogue lists no size.
  */
 export async function buildCreatedServerOption(
@@ -102,13 +124,22 @@ export async function buildCreatedServerOption(
   const kept = keptCreated(input.previous, provider, requirements);
 
   const warnings: string[] = [];
-  let server =
-    kept.serverType === undefined ? offers.find((offer) => meets(offer, sizing)) : undefined;
-  if (kept.serverType !== undefined) {
+  let keep = kept.serverType;
+  let server = keep === undefined ? offers.find((offer) => meets(offer, sizing)) : undefined;
+  // A newer interview picks the size again, but never one with a smaller disk than the recorded's.
+  const shrinks =
+    kept.recorded === undefined
+      ? undefined
+      : shrinkingDisk(definition, offers, server ?? largest, kept.recorded);
+  if (shrinks !== undefined) {
+    keep = kept.recorded;
+    warnings.push(shrinks);
+  }
+  if (keep !== undefined) {
     // A custom size's numbers are the provider's to read; the option shows the app's need.
-    server = offers.find((offer) => offer.id === kept.serverType) ?? {
+    server = offers.find((offer) => offer.id === keep) ?? {
       ...largest,
-      id: kept.serverType,
+      id: keep,
       vcpus: sizing.vcpus,
       memoryGb: sizing.memoryGb,
       diskGb: sizing.diskGb,
