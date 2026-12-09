@@ -234,6 +234,25 @@ describe("a created VM's whole-server snapshot, deleted and rolled back destroy-
     expect(creatorApi.events).toEqual([`rebuild ${VM_ID} ${TAKEN_ID}`]);
   });
 
+  it("never says the creator deletes the snapshots taken after the one it rolls back to", async () => {
+    const world = await createdWorld();
+    world.deps.fetch = async () => new Response("ok", { status: 200 });
+    const newer: ServerSnapshot = {
+      id: `${VM_ID}:opscrew-newer`,
+      createdAt: "2026-12-09T12:00:00Z",
+    };
+    const creatorApi = fakeCreator({ snapshots: [held, newer] });
+    await restoreServerSnapshot(world.deps, TAKEN_ID, {
+      services: services(world, creatorApi.api, []),
+    });
+
+    const [request] = world.handler.requests;
+    expect(request?.details).toContain(`The snapshot ${TAKEN_ID} of the ${creator.serverNoun}`);
+    expect(request?.details).not.toContain("It is not the newest");
+    expect(request?.details).not.toContain(newer.id);
+    expect(creatorApi.events).toEqual([`rebuild ${VM_ID} ${TAKEN_ID}`]);
+  });
+
   it("rolls nothing back unless the VM's name is typed", async () => {
     const world = await snapshotWorld(createdStagingPlan(), {
       answer: () => ({ approved: true, confirmation: "shop" }),

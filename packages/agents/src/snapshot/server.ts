@@ -607,7 +607,8 @@ export async function takeServerSnapshot(
  * follows the rebuild) before the typed name. At a provider whose snapshots are included in the
  * price (`snapshots.kind: "included"`), it says first that the rebuild deletes the snapshots of the
  * server taken after this one (`snapshots`: those OpsCrew lists, of every server). The snapshot of
- * an own server OpsCrew created (`created`) holds every disk the server has.
+ * an own server OpsCrew created (`created`) holds every disk the server has, and its rollback keeps
+ * the snapshots taken after it.
  */
 function restoreLines(
   found: ProviderSnapshot,
@@ -619,8 +620,9 @@ function restoreLines(
   const server = entry.server as NonNullable<SnapshotEntry["server"]>;
   const profile = providerProfile(server.provider);
   const noun = profile.serverNoun;
+  // A created server's rollback keeps the snapshots taken after it.
   const newer =
-    cloudProvider(server.provider).offering.snapshots.kind === "included"
+    !created && cloudProvider(server.provider).offering.snapshots.kind === "included"
       ? snapshots
           .map((other) => other.entry)
           .filter(
