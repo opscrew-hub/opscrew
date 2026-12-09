@@ -145,9 +145,10 @@ reviews and merges every pull request; nothing reaches `main` any other way.
      Read the open issues' claims and open pull requests first; never take or edit what another
      agent has claimed, except by taking it over as below.
    - **Taking over work someone else claimed** (the lead's included, say while its agent waits out
-     a usage limit): before you change anything, comment on the work's issue and on its pull
-     request if there is one. Say you're taking it over, from which commit (`<head-sha>`), on which
-     branch, and sign it. The agent that claimed it reads this when it comes back instead of
+     a usage limit): before you change anything, comment once. Comment on its pull request if
+     there is one, since the pull request links the issue; otherwise comment on the issue. Never
+     post on both. Say you're taking it over, from which commit (`<head-sha>`), on which branch,
+     and sign it. The agent that claimed it reads this when it comes back instead of
      building the same thing; hand the work back when it asks.
 4. Read the closest feature folder in `specs/` as the template for your own. For a new server
    provider, follow [Adding a cloud server provider](docs/guide/provider-packages.md) instead, with
