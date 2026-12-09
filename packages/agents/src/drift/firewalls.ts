@@ -1,6 +1,7 @@
 import { type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
+import { createdTarget } from "../provision/created";
 import { type FirewallApis, firewallApi, wantedFirewalls } from "../shared/firewalls";
 import type { DriftedResource } from "./types";
 
@@ -12,7 +13,7 @@ const BUILTIN_PROVIDER = "terraform.io/builtin/terraform";
  * outputs want (`outputs`): each that differs is drift of the resource describing it
  * (`firewallResourceType`, `module.<server>.terraform_data.firewall`), with the differences in
  * plain English. None, without reading the outputs, when no server of `plan` is at such a
- * provider.
+ * provider or was created by one.
  */
 export async function firewallDrift(
   deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version">,
@@ -20,10 +21,15 @@ export async function firewallDrift(
   outputs: () => Promise<Record<string, unknown> | undefined>,
   firewalls: FirewallApis | undefined,
 ): Promise<DriftedResource[]> {
-  const targets = [plan.target, ...(plan.servers ?? []).map((server) => server.target)];
-  const applied = targets.some(
-    ({ provider }) =>
-      isCloudProvider(provider) && cloudProvider(provider).terraform.connectorFirewall,
+  // An own server OpsCrew created counts by the provider that created it (ADR 0029, D15).
+  const created = createdTarget(plan);
+  const providers = [
+    plan.target.provider,
+    ...(created === undefined ? [] : [created.provider]),
+    ...(plan.servers ?? []).map((server) => server.target.provider),
+  ];
+  const applied = providers.some(
+    (provider) => isCloudProvider(provider) && cloudProvider(provider).terraform.connectorFirewall,
   );
   if (!applied) return [];
   const drift: DriftedResource[] = [];
