@@ -324,14 +324,24 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
 - [ ] T7415 Snapshots, rollback and drift
   - **Owns:** `packages/agents/src/snapshot/server.ts` and its test, a new
     `packages/agents/src/snapshot/created.test.ts`, `packages/agents/src/drift/firewalls.ts` and
-    its test.
+    its test; added by the lead (2026-12-09, the first agent's report):
+    `packages/agents/src/snapshot/{provider,store}.ts` and their tests,
+    `packages/agents/src/drift/run.ts` and its test, `packages/contracts/src/connector.ts` (the
+    optional `FirewallApi.notes` only), `packages/providers/proxmox/src/firewalls.ts` and its
+    test.
   - **Reads:** design 6, 7; FR-7411; US3.
   - **Depends:** T7413 (in parallel with T7414).
   - **Accept:** whole-server snapshots of a created own server go through the creator's
     connector, with the "lives and dies with the VM" sentence; delete and rollback destroy-grade
-    (`allowDestroy` and the typed name); storage without snapshots stops before the call; drift
-    reports the VM firewall's differences, and "Proxmox VE's own firewall is off" as a note, not
-    a difference; the refusal in `snapshot/server.ts` (~line 190, "only works on a server OpsCrew
+    (`allowDestroy` and the typed name), reaching a created VM's snapshots (`cloudProviders()`
+    includes the creator's provider, and `SERVER_SNAPSHOT_ID` accepts Proxmox VE's ids such as
+    `100:opscrew-20261207-1200`), and the take's success message points to `opscrew snapshot
+    delete`; storage without snapshots stops before the snapshot call (lead, 2026-12-09: with
+    `--stop` the VM is shut down and started again first, and the error says it was started
+    again; no contract change for an earlier check); drift reports the VM firewall's differences,
+    and "Proxmox VE's own firewall is off" as a note, not a difference, through a new optional
+    `FirewallApi.notes(wanted)` that only the Proxmox connector implements (absent elsewhere,
+    TSDoc says what a note is); the refusal in `snapshot/server.ts` (~line 190, "only works on a server OpsCrew
     created at …") names the host-plan providers too once their whole-VM snapshots exist, read from
     the registry (review of #268).
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/snapshot src/drift`.
