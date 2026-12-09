@@ -35,6 +35,13 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
     to you.
   - **Approved:** merge it after checks on the current `main`.
   - **Stale:** nudge the author once.
+- **The lead's own pull requests** (Mihailo, 2026-12-09).
+  - **Changes requested:** when a review of the lead's own pull request asks for changes, put it
+    back into draft (`gh pr ready <n> --undo`) at once. Mark it ready again (`gh pr ready <n>`)
+    only once the fixes are pushed and re-reviewed.
+  - **When to check:** at every session start and after every usage-limit reset, list the lead's
+    own open pull requests, drafts included (`gh pr list --author @me --state open`). For each
+    draft with findings still open, start the fixes or resume the agent that was making them.
 - **Every workflow run is the lead's to watch, whoever started it.** That covers runs from the
   lead's own pushes and merges, from another agent's or a stand-in's merge, from Dependabot and
   from a release tag.
