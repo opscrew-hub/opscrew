@@ -50,6 +50,9 @@ const PREVIEW_WORKFLOWS = previewWorkflowPathFor().replace(/\.yml$/, "*.yml");
  * infrastructure, the reports, the other environments' and apps' files), every other deploy
  * workflow, every preview workflow, and the folders of the repository's other apps (`ctx.otherAppDirs`) that are not
  * within one of its shared folders. Its shared folders and `reads` then come back.
+ *
+ * The plan's `cicd.skipPaths` come as `!` patterns right before what the run reads (after the
+ * app's folder, or after a root app's leave-outs), so they never leave out a path the run reads.
  */
 export function pushPaths(
   plan: DeployPlan,
@@ -59,7 +62,8 @@ export function pushPaths(
   const own = cleanRepoPath(plan.app.buildContext);
   const shared = (plan.app.sharedPaths ?? []).map(cleanRepoPath);
   const always = [...shared.flatMap(sharedPatterns), ...reads, plan.cicd.workflowPath];
-  if (own !== ".") return [...new Set([inFolder(own), ...always])];
+  const skip = (plan.cicd.skipPaths ?? []).map((path) => `!${path}`);
+  if (own !== ".") return [...new Set([inFolder(own), ...skip, ...always])];
   const apart = (ctx.otherAppDirs ?? [])
     .map(cleanRepoPath)
     .filter((dir) => dir !== "." && !shared.some((folder) => within(folder, dir)));
@@ -70,6 +74,7 @@ export function pushPaths(
       `!${deployWorkflows(plan)}`,
       `!${PREVIEW_WORKFLOWS}`,
       ...apart.map((dir) => `!${inFolder(dir)}`),
+      ...skip,
       ...always,
     ]),
   ];
