@@ -1,0 +1,307 @@
+# Tasks: 077 Deploy only what changed
+
+**Input**: [spec.md](spec.md), [plan.md](plan.md) ("design N." is the plan's Key Design Decision
+N), [research.md](research.md). The plan's lead decisions are binding, and so are its corrections
+to the research.
+
+**Numbering**: T7701-T7799.
+
+**Rules for every task:**
+- **Test first.** Write the failing tests named in Accept, then the code.
+- **Offline:** no task reaches GitHub, a registry or a server. The check step's shell is tested
+  against a temporary Git repository and a fake `.env` (as `workflow/__fixtures__/sh.ts` does for
+  other steps). T7714 is the only live step.
+- **Unchanged elsewhere:** in wave 1, every snapshot and `markers/__snapshots__/revisions.txt`
+  stays byte for byte (SC-7701). From wave 2 on, a task that changes a rendered output bumps its
+  template revision in `TEMPLATE_REVISIONS` and records `revisions.txt` again, and says so in its
+  report.
+- **Scope:** build only what Accept asks for. Report anything else as a finding.
+- **Shared files:** only T7701 edits `packages/plan-schema` (AGENTS.md: the issue comes first).
+- **Never edit:** `tasks.md`, `specs/**`, root configuration, a `package.json`'s dependencies or the
+  lockfile. No new dependency is needed.
+- **Temp files:** `OPSCREW_TEST_TMP=D:/opscrew-test-tmp`. At most two suites run at once.
+- **Worktrees:** each task gets its own worktree from its dependency's branch. Commit with the
+  Co-Authored-By trailer.
+
+**Parallel lanes:**
+- Wave 1: T7701, then T7702 and T7703 in parallel, with T7704 beside them.
+- Wave 2: T7705 and T7706 in parallel, then T7707, then T7708, with T7709 beside them.
+- Wave 3: T7710, then T7711, with T7712 beside them.
+
+## Wave 1: the plan's skip list (shared, its own pull request, merged first)
+
+- [ ] T7701 (shared: plan-schema) `cicd.skipPaths`
+  - **Owns:**
+    - in `packages/plan-schema/src/plan.ts`, only the `cicd` block and `checkCicd`;
+    - a new `packages/plan-schema/src/skip-paths.test.ts`;
+    - `packages/plan-schema/schemas/plan.schema.json` (generated).
+  - **Reads:** design 1; FR-7701, FR-7702; `RepoPathSchema` and `cleanRepoPath` in `enums.ts`;
+    `checkCicd`'s other refusals as the message style.
+  - **Depends:** the `[077]` issue for the shared file (the lead opens it).
+  - **Accept:**
+    - `skipPaths: z.array(SkipPathSchema).max(100).optional()` in `cicd`, with TSDoc: GitHub
+      `on.push.paths` patterns from the repository root, also for an app in a sub-folder, each
+      written as `!<pattern>` before the deploy's own paths;
+    - a test for each refusal (empty, leading `!`, leading `/`, `..` as a whole segment,
+      101 entries), each message saying what to change. `docs/..md` and `a..b/c` are accepted,
+      because neither holds a `..` segment;
+    - accepted as written, never normalized: `docs/**`, `*.md`, `**/*.md`,
+      `.github/ISSUE_TEMPLATE/**`, `.dockerignore`;
+    - a non-empty list refused with `cicd.provider` `gitlab-ci`, `azure-pipelines` and
+      `bitbucket-pipelines`, and accepted with GitHub, Forgejo and Gitea Actions (Q3). An empty
+      list is accepted everywhere;
+    - `plan.schema.json` regenerated, with `json-schema.test.ts` passing; every existing fixture
+      parses as before.
+  - **Verify:** `pnpm --filter @opscrew/plan-schema gen:schemas && pnpm turbo run typecheck --filter=@opscrew/plan-schema && pnpm --filter @opscrew/plan-schema exec vitest run src/skip-paths.test.ts src/json-schema.test.ts src/cicd.test.ts src/schemas.test.ts`.
+  - **Effort:** medium.
+
+- [ ] T7702 The skip entries in every push filter
+  - **Owns:** `packages/iac-templates/src/workflow/paths.ts` and `paths.test.ts`.
+  - **Reads:** design 1; FR-7703, FR-7704, FR-7705; plan "What the code does today" (the callers);
+    research R1.
+  - **Depends:** T7701.
+  - **Accept:**
+    - for a root app, the `!<entry>` lines come after the other apps' folders and before
+      `always`; for a sub-folder app, after `inFolder(own)` and before `always`. The recovery
+      copy stays last. One test for each case, and one with `.github/ISSUE_TEMPLATE/**` and
+      `.dockerignore` as entries;
+    - SC-7702: with `skipPaths: ["**"]`, every `always` entry and the recovery copy come after the
+      last negation, in the rendered workflow of each caller: servers, Portainer, Cloudflare
+      Workers, GitHub Pages, a hosting panel, an SFTP-only host, a Forgejo workflow, a
+      non-prod environment, and the preview's `pull_request.paths`;
+    - each entry is written through `JSON.stringify`, so `!*.md` is quoted;
+    - SC-7701: with the field missing and with `[]`, `revisions.test.ts` and every snapshot pass
+      unchanged (no `-u`).
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/paths.test.ts src/markers/revisions.test.ts src/workflow/preview.test.ts src/workflow/environments.test.ts`.
+  - **Effort:** medium.
+
+- [ ] T7703 Design keeps the skip list
+  - **Owns:** in `packages/agents/src/design/run.ts`, only the `cicd` object of
+    `keepPlanSettings`; one test in `packages/agents/src/design/run.test.ts`.
+  - **Reads:** design 1; FR-7706; the "keeps the recorded version and the user's plan.yaml
+    settings on later designs" test.
+  - **Depends:** T7701 (in parallel with T7702).
+  - **Accept:**
+    - a plan written with `cicd.skipPaths: ["docs/**", "*.md"]` keeps it, in order, after a
+      second `runDesign`;
+    - a plan without it gets no `skipPaths` key, so its plan.yaml doesn't change.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/design/run.test.ts`.
+  - **Effort:** medium.
+
+- [ ] T7704 The guide's skip-list section
+  - **Owns:** `docs/guide/when-deploys-run.md`.
+  - **Reads:** FR-7707; research R1; the page as it is.
+  - **Depends:** T7701 (beside T7702 and T7703).
+  - **Accept:**
+    - a "Skip paths that don't change your app" section with a YAML example of
+      `cicd.skipPaths` listing `docs/**`, `specs/**`, `*.md` and `.github/ISSUE_TEMPLATE/**`;
+    - it says that:
+      - each entry is a GitHub path pattern from the repository root, also for an app in a
+        folder;
+      - `*` stays inside one folder and `**` crosses folders;
+      - OpsCrew adds the `!`;
+      - the deploy's own files still deploy;
+      - a later `opscrew design` keeps the list;
+      - each environment's plan has its own list;
+      - `opscrew provision` rewrites the workflow;
+    - a warning that a path the app's image reads must not be listed (its change would wait for
+      the next deploy), and that Markdown can be the app's public content (docs sites, blogs,
+      CMS content);
+    - a note that GitLab, Azure and Bitbucket pipelines don't take the list;
+    - the "Pushes with many files" section corrected from 300 to 3,000 files (GitHub Docs,
+      workflow syntax, "Git diff comparisons", read 2026-12-09).
+  - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
+  - **Effort:** medium.
+
+## Wave 2: changed since the running version, server targets (one pull request)
+
+- [ ] T7705 The `.dockerignore` matcher
+  - **Owns:** a new `packages/iac-templates/src/workflow/ignore.ts` and `ignore.test.ts`.
+  - **Reads:** design 3; FR-7710; research R2, R3.
+  - **Depends:** wave 1 merged.
+  - **Accept:**
+    - `dockerIgnoreRules(text, context)` returns ordered `{ re, exclude }` rules rooted at the
+      repository, or `undefined` when any line can't be translated exactly;
+    - Docker's rules: `#` comments in column 1, blank lines, trimmed whitespace, `!` exceptions,
+      leading and trailing `/` dropped, `filepath.Clean`, and a match also covering every path
+      below it;
+    - a table test that runs each rule's regular expression (as `awk` gets it, POSIX ERE) over
+      sample paths: Docker's documented examples (`*/temp*`, `*/*/temp*`, `temp?`, `**/*.go`,
+      `*.md` then `!README.md`), `cache` and `cache/` alike (Railpack's note), and a context of
+      `.` and of `apps/web`;
+    - `undefined` for `\` escapes, an unterminated `[`, and a class range whose ends are unclear;
+    - `imageRules(plan, ignore, railpack)`: the context include, then the ignore file's rules,
+      then the Dockerfile and the ignore file included again. Only the context include for
+      buildpacks, for a Railpack app with `railpack.json`, and for `undefined`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/ignore.test.ts`.
+  - **Effort:** high.
+
+- [ ] T7706 The record: `APP_COMMIT` in `.env`
+  - **Owns:**
+    - in `packages/iac-templates/src/workflow/agent.ts`, `WRITE_ENV_WITH_IDS`;
+    - in `packages/iac-templates/src/workflow/switch.ts`, `writeEnvKeepingExisting`,
+      `WRITE_ENV`, `writeEnvFor` and the rollback's restore at `:3037-3040`;
+    - in `packages/iac-templates/src/workflow/index.ts`, the deploy steps' `APP_COMMIT` env line
+      and a `readCommit` beside `readRunning`;
+    - their tests and the snapshots and `revisions.txt` lines they change (`deploy-steps` and
+      `gha-deploy` revisions bumped).
+  - **Reads:** design 2; FR-7708; research R4.
+  - **Depends:** wave 1 merged (in parallel with T7705).
+  - **Accept:**
+    - shell tests on a fake `.env`: a built deploy writes `APP_COMMIT=<sha>` beside `APP_IMAGE`
+      and keeps `OPSCREW_DEPLOY_UID`, `OPSCREW_DEPLOY_GID` and `OPSCREW_PRIVATE_IPV4`;
+    - an empty or malformed `APP_COMMIT` drops the key;
+    - `.env.previous` keeps the earlier one;
+    - the start script's rollback restores `.env.previous`'s `APP_COMMIT`, or drops the key;
+    - a rollback or move dispatch with a digest writes no `APP_COMMIT`;
+    - the agent and non-agent variants, several servers, and localhost.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/switch.test.ts src/workflow/agent.test.ts src/workflow/rollback.test.ts src/workflow/servers.test.ts src/markers/revisions.test.ts`.
+  - **Effort:** high.
+
+- [ ] T7707 The ignore file in the render context
+  - **Owns:**
+    - in `packages/iac-templates/src/types.ts`, only the new `buildIgnore` and `railpackConfig`
+      fields of `RenderContext`;
+    - `packages/agents/src/provision/render.ts` and `render.test.ts`;
+    - in `agents/src/retarget/{session,site-session}.ts`, `agents/src/rollback/local.ts` and
+      `agents/src/localhost/stack.ts`, only the lines that build the context, through one helper
+      in `render.ts`.
+  - **Reads:** design 3 ("The ignore file is read once"); FR-7710, FR-7711.
+  - **Depends:** T7705.
+  - **Accept:**
+    - the helper reads `<Dockerfile>.dockerignore`, else `<context>/.dockerignore`, and
+      `<context>/railpack.json`, through the injected fs, and gives the SHA-256 (or `absent`)
+      and the text;
+    - nothing for a serverless or hosting target;
+    - every caller that renders a server workflow passes the same context, so a provision render
+      and a retarget render of one plan give identical workflows (a test);
+    - the ignore file's text never reaches a log or the reporter.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents exec vitest run src/provision/render.test.ts src/retarget src/localhost`.
+  - **Effort:** medium.
+
+- [ ] T7708 The `changes` job
+  - **Owns:**
+    - a new `packages/iac-templates/src/workflow/changes.ts` and `changes.test.ts`;
+    - in `workflow/index.ts`, only the job list and the `build` job's `needs` and `if`;
+    - in `workflow/build.ts`, `buildReads` (the ignore file added) and the build condition;
+    - `workflow/jobs.ts` conditions where a job must be skipped after `skip`;
+    - `markers/index.ts` `TEMPLATE_REVISIONS`, `revisions.txt` and the workflow snapshots it
+      changes.
+  - **Reads:** design 3, 4; FR-7709-FR-7712; plan "Reaching the server" and Q1; `outgoingStep`
+    (`index.ts:1599`) as the shape of a step that reads the running version.
+  - **Depends:** T7706, T7707.
+  - **Accept:**
+    - **The job:** on `push` only, after `branch`; `contents: read`; the deploy job's runner,
+      `environment` (Q1, as the lead decides), `connect` steps and `Reach`; checkout at depth 1;
+      outputs `decision` and `image`;
+    - **The shell**, tested against a temporary Git repository and a fake `.env`. Each case below
+      gives `deploy`, with its own `reason`:
+      - no record, a malformed record, an unreachable server (the read fails);
+      - a commit the remote doesn't have;
+      - a changed ignore file or `railpack.json`;
+      - an image input changed: one case each for a context file, the Dockerfile, the ignore file
+        and `!README.md` after `*.md`;
+      - a deploy read changed: the compose file, the recovery copy, the workflow file;
+    - The shell gives `skip` when only ignored files changed, and when the diff is empty;
+    - **The graph** (SC-7704), a test over the parsed workflow:
+      - after `skip`, `build`, `verify`, `deploy`, `label`, deploy tags, the outside check,
+        retention and release records are all skipped;
+      - after `deploy`, or after a failed `changes` job, the graph equals today's (only the new
+        `needs`);
+      - a `workflow_dispatch`, a promoted environment, Portainer, a hosting account, Workers and
+        Pages have no `changes` job (snapshot).
+    - **SC-7705:** the top-level permissions and every existing job's permissions are unchanged
+      (a test);
+    - **The summary:** the skip summary names the running commit, the count and up to 20 paths,
+      with no value from `.env` but the commit;
+    - **`buildReads`:** it includes the ignore file for Dockerfile and Railpack builds.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/changes.test.ts src/workflow/job-graph.test.ts src/workflow/paths.test.ts src/workflow/runtime-workflow.test.ts src/workflow/tunnel-workflow.test.ts src/workflow/runner-machine.test.ts src/workflow/forgejo-gitea.test.ts src/markers/revisions.test.ts`.
+  - **Effort:** xhigh.
+
+- [ ] T7709 The guide: changed since the running version
+  - **Owns:** `docs/guide/when-deploys-run.md` (a new section after the skip list).
+  - **Reads:** FR-7715; plan "Targets"; spec US2.
+  - **Depends:** T7708's design (beside it).
+  - **Accept:**
+    - a "Pushes that change nothing your app uses" section: the server keeps the commit it runs;
+      a push compares with it over what the image and the deploy read; `.dockerignore` decides
+      for Dockerfile and Railpack builds; buildpacks and a `railpack.json` never skip;
+    - every case that always deploys, each in one line;
+    - the targets it covers and the ones that always deploy fully;
+    - where to read why a run skipped (its summary);
+    - how to force a deploy (run the workflow by hand).
+  - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
+  - **Effort:** medium.
+
+## Wave 3: the values-only rollout (stacked on wave 2)
+
+- [ ] T7710 The `values_only` dispatch input
+  - **Owns:**
+    - in `packages/iac-templates/src/workflow/shared.ts`, `imageDispatch`, `DEPLOYS_DIGEST` and
+      the image expression;
+    - `workflow/changes.ts` and its test;
+    - in `workflow/jobs.ts`, the deploy job's `APP_COMMIT` and its mode;
+    - `TEMPLATE_REVISIONS`, `revisions.txt` and the snapshots it changes.
+  - **Reads:** design 5; FR-7713; `ROLLBACK_INPUTS`, `CANARY_INPUTS`, the `verify` job.
+  - **Depends:** T7708.
+  - **Accept:**
+    - `values_only` (boolean, default false) on a server workflow that follows a branch, and not
+      on Portainer's or a promoted one's;
+    - **with it, image `same`:** `changes` outputs the running digest and commit. `build` is
+      skipped, `verify` checks the digest as for a rollback, and `deploy` runs in `deploy` mode
+      with that `APP_COMMIT`, the same health check and the same rollback (SC-7706, a job-graph
+      test);
+    - **with it, image `changed`, no record, a missing commit or a malformed digest:** a full
+      build and deploy (one test each);
+    - without it, a dispatch behaves as today.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/changes.test.ts src/workflow/job-graph.test.ts src/workflow/rollback.test.ts src/markers/revisions.test.ts`.
+  - **Effort:** high.
+
+- [ ] T7711 `values set --redeploy` asks for the values-only rollout
+  - **Owns:** `packages/agents/src/values/index.ts` and `index.test.ts`.
+  - **Reads:** design 6; FR-7714; `isBuildValue`; the dispatch at `:470` and the other platforms'
+    copy at `:570-632`.
+  - **Depends:** T7710.
+  - **Accept:**
+    - **the dispatch:** `{ values_only: "true" }` on GitHub, and `{}` when a set or unset name
+      is a build value;
+    - **an older workflow:** a 422 refusal of the input leads to a second dispatch with `{}` and
+      the "older workflow, run `opscrew provision`" line;
+    - **the texts:** the approval text, and the "next deploy" hint in both copies, as design 6
+      gives them;
+    - **unchanged:** the other platforms' pipeline trigger and the promoted-environment refusal.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/values`.
+  - **Effort:** medium.
+
+- [ ] T7712 The guide: the values-only rollout
+  - **Owns:** `docs/guide/environments.md` (the "When the app gets them" item near line 279 only).
+  - **Reads:** FR-7715; design 5, 6.
+  - **Depends:** T7710's design (beside T7711).
+  - **Accept:** `--redeploy` reuses the running image when the code hasn't changed since it was
+    built, rolls out the values with the same health check and rollback, and builds a new image
+    when the code or a build value changed. Server targets on GitHub only.
+  - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
+  - **Effort:** medium.
+
+## Wave 4: the gate and the live check
+
+- [ ] T7713 (lead) Review, `/simplify` and the gate
+  - **Accept:**
+    - each wave is reviewed by an Opus reviewer before its pull request merges;
+    - `/simplify` runs over the feature's diff;
+    - `pnpm check` is green, then the iac-engine tests;
+    - every snapshot and `revisions.txt` change is explained in its pull request.
+
+- [ ] T7714 (Live, the founder's existing server) Docs push, code push, values push
+  - **Needs:** the founder's existing server app on GitHub Actions, with no new paid resources.
+    No secret or address goes in the pull request or the issue.
+  - **Steps:**
+    1. Wave 1: add `cicd.skipPaths: ["docs/**"]`, run `opscrew provision`, merge its pull
+       request, and push a commit that changes only `docs/`. Expected: no run.
+    2. Wave 2: push a commit that changes only a file the `.dockerignore` excludes. Expected: a
+       run that skips, with its summary.
+    3. Push a code change. Expected: a full deploy, and `APP_COMMIT` is the new commit.
+    4. Wave 3: run `opscrew values set <a plain value> --redeploy`. Expected: no build job, the
+       same digest, the new value live.
+  - **Accept:** each step's result in `docs/e2e-coverage.md` ("N of M steps"), and fixes as new
+    tasks.
