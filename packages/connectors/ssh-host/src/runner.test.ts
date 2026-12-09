@@ -142,7 +142,7 @@ describe("the github-runner step", () => {
       ["github-runner.verify", "deploy"],
     ]);
     expect(fake.calls.find((call) => call.name === "github-runner.apply")?.command).toMatch(
-      /^sh -c 'runuser -u deploy -- sh -c '\\''# opscrew-host: github-runner\.apply\n/,
+      /^sh -c 'cd \/ && runuser -u deploy -- sh -c '\\''# opscrew-host: github-runner\.apply\n/,
     );
     expect(fake.runnerPrepared).toBe(true);
     // Only the step's apply got stdin, and that is the token alone.
