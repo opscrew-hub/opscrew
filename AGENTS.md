@@ -140,8 +140,16 @@ reviews and merges every pull request; nothing reaches `main` any other way.
      their task IDs and links the feature's `tasks.md`.
    - **No other issues for the feature's own work:** no per-task or per-wave issues, no
      sub-issues, no "coordination" issues.
-   - **No issue yet:** open it. If the lead already opened one, use that one.
-4. **Claim on the feature's issue** right away, so two people never build the same thing.
+   - **No issue yet: Spec Kit first, then the issue** (Mihailo, 2026-12-09).
+     - **First:** check the open issues and pull requests, so nobody else is on it.
+     - **Then:** write the feature folder (below): `research.md`, `spec.md`, `plan.md` and
+       `tasks.md`. Use the Spec Kit skills with Claude Code; other agents write the same files
+       by hand, with the closest feature folder as the template.
+     - **Last:** open the issue, its body listing the waves with their task IDs and linking
+       `tasks.md`.
+     - **If the lead already opened one:** use that one.
+4. **Claim on the feature's issue** before you build anything, so two people never build the same
+   thing. When you opened the issue yourself, opening it is the claim's first step.
    - **How:** assign yourself (`gh issue edit <n> --add-assignee @me`) and comment "Starting
      (<agent name>)", naming the waves or task IDs you take. If GitHub refuses the assignment, say
      so in your comment; the lead assigns you.
