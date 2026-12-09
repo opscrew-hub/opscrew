@@ -7,11 +7,26 @@ import type {
 } from "@opscrew/contracts";
 import { OpsCrewError, registerEnvSecrets } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { AwsTargetSchema, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import {
+  AwsTargetSchema,
+  type CloudProvider,
+  type DeployPlan,
+  DeployPlanSchema,
+} from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
+import { createdPlan } from "../design/created";
 import { localPlan } from "../localhost/__fixtures__/computer";
+import { recordOwnServer } from "../shared";
 import { snapshotWorld, splitStagingPlan, stagingPlan } from "../snapshot/__fixtures__/world";
-import { firstAppLook, noOtherApps, ownPlan, portainerPlan, secondAppRecord } from "../testing";
+import {
+  firstAppLook,
+  noOtherApps,
+  OWN_IPV4,
+  ownPlan,
+  portainerPlan,
+  secondAppRecord,
+} from "../testing";
 import { pagesTestPlan } from "../testing/pages";
 import { BOOT_ID_CMD, isServerRebootRequest, type RebootServices, rebootServer } from "./run";
 
@@ -441,6 +456,48 @@ describe("rebootServer", () => {
       expect(error.code, c.label).toBe("PHASE_PRECONDITION");
       expect(error.message, c.label).toContain(c.expectText);
     }
+  });
+
+  it("reboots an own server OpsCrew created through its creator's power off and on", async () => {
+    const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+    if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
+    const plan = stagingPlan([], {
+      base: createdPlan(
+        { ...ownPlan({ deployed: true, proxied: false }), services: [] },
+        { provider: creator.id as CloudProvider, serverType: creator.samples.serverType },
+      ),
+    });
+    const world = await keyedWorld(plan, { fetch: healthyFetch().fetch });
+    // The login provision's hand-off recorded.
+    await recordOwnServer(world.deps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: "admin",
+      agent: true,
+      reachable: true,
+    });
+    const vm = creator.samples.server.id;
+    const provider = fakeServerApi({
+      servers: [{ id: vm, name: "shop-staging", status: "running" }],
+    });
+    const asked: string[] = [];
+    const result = await rebootServer(world.deps, {
+      services: {
+        ...services(world, provider.api),
+        serverSnapshots: (id) => {
+          asked.push(id);
+          return id === creator.id ? provider.api : undefined;
+        },
+      },
+    });
+
+    expect(result).toEqual({
+      server: { provider: creator.id, id: vm, name: "shop-staging" },
+      checked: true,
+    });
+    expect(new Set(asked)).toEqual(new Set([creator.id]));
+    expect(provider.events).toEqual(["find:shop-staging", `powerOff:${vm}`, `powerOn:${vm}`]);
+    expect(world.handler.requests[0]?.details).toContain(creator.displayName);
   });
 
   it("names GitHub Pages only for a serverless site", async () => {
