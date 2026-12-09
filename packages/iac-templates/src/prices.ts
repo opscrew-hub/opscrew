@@ -31,22 +31,24 @@ const over = (used: number, included: number) => Math.max(0, used - included);
 /** Each object storage provider's monthly price, keyed like `storage.objectStorage.provider`. */
 export const STORAGE_PRICES = {
   /**
-   * Cloudflare R2 Standard: USD 0.015 per GB-month after 10 GB-months, Class A operations
+   * Cloudflare R2 Standard: USD 0.0185 per GB-month after 10 GB-months, Class A operations
    * USD 4.50 and Class B USD 0.36 per million after 1 and 10 million free, no egress charge.
    * Cloudflare bills each started GB-month and million. Operations are estimated from use,
    * conservatively with objects of about 1 MB: every stored object written once a month (1,000
-   * Class A per GB stored) and one read per MB sent out (1,000 Class B per GB).
+   * Class A per GB stored) and one read per MB sent out (1,000 Class B per GB). Subscriptions
+   * started before 2027-01-01 keep USD 0.015 until 2027-03-15; OpsCrew cannot see when the user's
+   * started, so it quotes the rate every subscription pays from then on.
    */
   r2: {
     monthlyPrice({ storageGb, egressGbPerMonth }: StorageUse): StoragePrice {
-      const storage = 0.015 * Math.ceil(over(storageGb, 10));
+      const storage = 0.0185 * Math.ceil(over(storageGb, 10));
       const classA = 4.5 * Math.ceil(over(storageGb * 1_000, 1e6) / 1e6);
       const classB = 0.36 * Math.ceil(over(egressGbPerMonth * 1_000, 1e7) / 1e6);
       return {
         amount: storage + classA + classB,
         currency: "USD",
         source: "https://developers.cloudflare.com/r2/pricing/",
-        checkedOn: CHECKED_ON,
+        checkedOn: "2026-12-09",
       };
     },
   },

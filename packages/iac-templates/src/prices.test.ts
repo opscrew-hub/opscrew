@@ -18,8 +18,10 @@ describe("STORAGE_PRICES", () => {
     for (const provider of Object.keys(STORAGE_PRICES) as (keyof typeof STORAGE_PRICES)[]) {
       const { source, checkedOn } = price(provider, 10, 50);
       expect(source, provider).toMatch(/^https:\/\//);
-      // Contabo's storage was added (research R15) after the others were checked.
-      expect(checkedOn, provider).toBe(provider === "contabo" ? "2026-11-13" : "2026-10-19");
+      // Contabo's storage was added (research R15) after the others were checked, and R2's
+      // storage rate was read again for Cloudflare's 2027 change.
+      const checked = { contabo: "2026-11-13", r2: "2026-12-09" } as Record<string, string>;
+      expect(checkedOn, provider).toBe(checked[provider] ?? "2026-10-19");
     }
   });
 
@@ -34,17 +36,17 @@ describe("STORAGE_PRICES", () => {
   it("R2: storage after 10 GB-months, by the started GB-month; egress is free", () => {
     expect(price("r2", 0, 0).amount).toBe(0);
     expect(price("r2", 10, 0).amount).toBe(0);
-    expect(price("r2", 11, 0).amount).toBeCloseTo(0.015);
-    expect(price("r2", 10.1, 0).amount).toBeCloseTo(0.015);
-    expect(price("r2", 110, 0).amount).toBeCloseTo(1.5);
+    expect(price("r2", 11, 0).amount).toBeCloseTo(0.0185);
+    expect(price("r2", 10.1, 0).amount).toBeCloseTo(0.0185);
+    expect(price("r2", 110, 0).amount).toBeCloseTo(1.85);
     expect(price("r2", 10, 9_000).amount).toBe(0);
     expect(price("r2", 10, 50).note).toBeUndefined();
   });
 
   it("R2: operations estimated from use, billed by the started million after the free tier", () => {
     // 1,000 Class A per GB stored: the free million lasts up to 1,000 GB.
-    expect(price("r2", 1_000, 0).amount).toBeCloseTo(0.015 * 990);
-    expect(price("r2", 1_001, 0).amount).toBeCloseTo(0.015 * 991 + 4.5);
+    expect(price("r2", 1_000, 0).amount).toBeCloseTo(0.0185 * 990);
+    expect(price("r2", 1_001, 0).amount).toBeCloseTo(0.0185 * 991 + 4.5);
     // 1,000 Class B per GB out: the free 10 million last up to 10,000 GB.
     expect(price("r2", 10, 10_000).amount).toBe(0);
     expect(price("r2", 10, 10_001).amount).toBeCloseTo(0.36);
