@@ -15,6 +15,7 @@ import {
   recordOwnServer,
   serverAddressesFile,
 } from "../shared";
+import { designInspectsServer } from "../shared/own-server-design";
 import { createTestPhaseDeps } from "../testing";
 import { answersToRequirements } from "./answers";
 import { splitFollowUps } from "./follow-ups";
@@ -1263,6 +1264,42 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
     const summary = (await d.state.read()).phases.interview?.summary;
     expect(summary).toContain(`a ${noun} on ${HOST_PLAN.displayName}`);
     expect(summary).not.toContain("203.0.113");
+  });
+
+  it("runInterview forgets an earlier server's login when it first records a new one, so design never inspects it", async () => {
+    const d = await deps();
+    await recordOwnServer(d.paths, {
+      host: "198.51.100.40",
+      port: 22,
+      user: "old-admin",
+      agent: true,
+      reachable: true,
+    });
+    const interview = () =>
+      runInterview(d, {
+        answers: {
+          ...BASE,
+          dataCriticality: "none",
+          provider,
+          server: {
+            address: "203.0.113.50/24",
+            gateway: "203.0.113.1",
+            key: "agent",
+            home: "no",
+            reachable: "yes",
+          },
+        },
+      });
+    await interview();
+    expect(await readOwnServer(d.paths)).toBeUndefined();
+    expect(await designInspectsServer(d.paths, provider)).toBe(false);
+
+    // Once provision recorded the new server's login, a later interview keeps it.
+    const login = { host: "203.0.113.50", port: 22, user: "admin", agent: true, reachable: true };
+    await recordOwnServer(d.paths, login);
+    await interview();
+    expect(await readOwnServer(d.paths)).toMatchObject(login);
+    expect(await designInspectsServer(d.paths, provider)).toBe(true);
   });
 
   it("runInterview refuses invalid answers before anything is written", async () => {

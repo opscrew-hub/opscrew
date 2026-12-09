@@ -353,9 +353,19 @@ describe.skipIf(!findExecutable("git"))(
       expect(planned.isError, textOf(planned)).toBeFalsy();
       expect(before.host.inspections).toBe(0);
 
-      // The login provision's hand-off recorded, its host key pinned.
+      // The interview forgets an earlier server's login; then provision's hand-off records the new
+      // server's, its host key pinned.
       const after = await connect({ login: { hostKey: ED25519_FINGERPRINT } });
       await after.call("opscrew_save_requirements", { answers });
+      expect(await readOwnServer(after.paths)).toBeUndefined();
+      await recordOwnServer(after.paths, {
+        host: OWN_IPV4,
+        port: 22,
+        user: "admin",
+        agent: true,
+        reachable: true,
+        hostKey: ED25519_FINGERPRINT,
+      });
       const result = await after.call("opscrew_design_options");
       expect(result.isError, textOf(result)).toBeFalsy();
       expect(after.host.inspections).toBe(1);

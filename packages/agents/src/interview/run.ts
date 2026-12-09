@@ -39,6 +39,7 @@ import {
   readOwnServer,
   readPortainerConnection,
   recordCreatedServer,
+  recordOwnServer,
   type SharesReference,
   serverlessName,
   setAsideServerAddresses,
@@ -521,6 +522,8 @@ export async function runInterview(
     let ownFirst: OwnFirstApp | undefined;
     let previousServer: OwnServerConnection | undefined;
     let created: CreatedServer | undefined;
+    /** Whether `.opscrew/server.json` held a server OpsCrew creates before this interview. */
+    let createdBefore = false;
     let damagedRecord = false;
     if (requirements.provider === "own") {
       const { damaged, ...loaded } = await loadPreviousRecord(() => readOwnServer(paths));
@@ -567,6 +570,7 @@ export async function runInterview(
     } else if (setsUpByHostPlan(requirements.provider)) {
       // A new server OpsCrew creates on the user's own hardware (ADR 0029, D15).
       const { damaged, ...loaded } = await loadPreviousRecord(() => readCreatedServer(paths));
+      createdBefore = loaded.previous !== undefined;
       damagedRecord = damaged === true;
       if (damagedRecord) {
         reporter.warn(
@@ -673,6 +677,9 @@ export async function runInterview(
     if (created !== undefined) {
       // The new server's address, gateway and login key stay on this computer.
       await recordCreatedServer(paths, created);
+      // A first new server: an earlier server's login is forgotten, so design never inspects it
+      // and provision records the new server's own once it answers.
+      if (!createdBefore) await recordOwnServer(paths, undefined);
       reporter.info(
         "Saved the new server's address and how OpsCrew logs in to it in .opscrew/server.json, on this computer only.",
       );
