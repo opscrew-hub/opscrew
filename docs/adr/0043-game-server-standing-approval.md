@@ -120,6 +120,12 @@ update"; it grants no new write access to game data.
   from the app's folder read-write at `/game-control` in `opscrew-game-agent` alone, and read-only
   at `/opscrew-control` in the game's `app` service. Without `game-update`, neither mount exists.
   The deploy creates the folder as the deploy user.
+- **The app's workers (2026-12-09, #271).** With the agent enabled, the app's workers on the app's
+  own server also mount `./game-data/<dataDir>` read-only at `appDataPath`, and with `game-update`
+  `./game-control/<dataDir>` read-only at `/opscrew-control`, so a template can run a read-only
+  reader of the game's files as a worker. This changes no bound and no hash: the workers run the
+  same image with the same environment as `app`, with less access (no `capAdd`, nothing
+  writable). Workers placed on other servers get neither mount.
 - **The request.** After the world backup succeeds and before the game starts again, the agent
   writes `update-request` there atomically (a temporary file renamed into place): one line, the
   action's request id (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, refused otherwise before anything
