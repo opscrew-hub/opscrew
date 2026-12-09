@@ -18,7 +18,7 @@ import {
   tarStream,
 } from "@opscrew/connector-docker";
 import type { CommandResult, DockerTransport } from "@opscrew/contracts";
-import { ageDecryptStream, NodeStreamRunner, OpsCrewError } from "@opscrew/core";
+import { AGE_IDENTITY_LINE, ageDecryptStream, NodeStreamRunner, OpsCrewError } from "@opscrew/core";
 import { appDir, IMAGES, offsiteFolder, offsiteRoot, rcloneSettings } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, snapshotOffsiteOf } from "@opscrew/plan-schema";
 import { setupCloudflare } from "../provision/credentials";
@@ -343,7 +343,7 @@ export function bucketRead(run: SnapshotRun, bucket: OffsiteBucket, path: string
 export function hideIdentity(run: SnapshotRun, identity: string | undefined): void {
   for (const line of identity?.split(/\r?\n/) ?? []) {
     const key = line.trim();
-    if (key.startsWith("AGE-SECRET-KEY-1")) run.deps.redactor.addLiteral(key, "age-identity");
+    if (AGE_IDENTITY_LINE.test(key)) run.deps.redactor.addLiteral(key, "age-identity");
   }
 }
 

@@ -13,6 +13,7 @@ export * from "./approvals";
 export * from "./audit";
 export * from "./bug-report";
 export {
+  AGE_IDENTITY_LINE,
   ageDecryptStream,
   ageRecipientOf,
   generateAgeIdentity,
