@@ -254,6 +254,18 @@ activity, which wakes your session; start it again after each wake.
 - Wakes are instant through `gh webhook forward` (needs the `admin:repo_hook` scope and admin
   rights on the repository); without it the watcher checks every 5 minutes. Its header comment says
   the rest.
+- **Every event must reach you** (Mihailo, 2026-12-09).
+  - **What to watch:** activity, not only state: issues and their comments, pull requests and
+    their new commits, reviews and review requests.
+  - **Read each wake:** read the event line itself and act on it; never assume what woke you. A
+    watcher whose events only go to a log file reaches nobody: watch that file too, or don't use
+    one.
+  - **The gap between runs:** the watcher records only what happens while it runs. When you
+    start it again, first look at the activity since its last start.
+- **After every pause** (a usage-limit reset, a restart): check that your watcher is running, read
+  everything since the pause, and act on each unhandled event before new work. A running watcher
+  is no proof its events were handled.
+- **CI and deploy runs are the lead's alone** to watch, since only the lead starts them.
 
 **Labels:** each issue and pull request gets its feature's label (`feature/NNN`; ask in the issue
 if it doesn't exist) or `core`, plus a type (`enhancement`, `bug`, `question`, `documentation`),
