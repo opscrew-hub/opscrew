@@ -126,7 +126,7 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   to app-specific environment variable names (such as `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`,
   `KC_DB_URL_HOST`, `MB_DB_PASS`, `QUEUE_BULL_REDIS_HOST`), with full `logins: separate`, PgBouncer,
   Portainer, rotation, and multi-server support. [specs/071-service-variable-names/](071-service-variable-names/)
-- **`077` Deploy only what changed** (the founder, 2026-12-09; next after 074 and before 076, for
+- **`077` Deploy only what changed** (the founder, 2026-12-09; after 074 and 078, before 076, for
   the upcoming release). Today an app whose folder is the repository root deploys on every push
   that isn't under `opscrew/` (its push filter starts from `**`), docs-only commits included, and
   `values set --redeploy` runs the full pipeline (build, seal, scan, push, deploy) for a change of
@@ -147,8 +147,23 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
     out beside the old containers, with the same health check and rollback.
   - **Infrastructure changes** (edge, server, Cloudflare) keep `provision`'s own path; a redeploy
     it starts follows the same rule.
+- **`078` Post-quantum age keys by default** (the founder, 2026-12-09; next after 074, before 077,
+  for the upcoming release 0.2.15). age 1.4.0 (2026-12-01) made hybrid post-quantum keys its
+  default (`age1pq1…`, X-Wing: ML-KEM-768 with X25519) and warns on legacy X25519 keys, whose
+  files "could become retroactively decryptable". OpsCrew makes the recovery copy's key itself
+  (`@opscrew/core`'s age.ts) and makes legacy keys today; sops 3.13.3, already pinned, reads both.
+  Research: [specs/078-post-quantum-age/research.md](078-post-quantum-age/research.md). Needed:
+  - **New keys are hybrid** on Node 24.15+ (Node's own ML-KEM, SHAKE256 and X25519, no new
+    dependency); on Node 22 OpsCrew keeps making legacy keys and says to update Node for a
+    post-quantum one (the founder, 2026-12-09).
+  - **Both kinds accepted** wherever a key or recipient is read, checked, redacted or restored;
+    the 1,959-character hybrid recipient is shown shortened in messages.
+  - **No copy mixes the kinds** (age's spec: mixing defeats the post-quantum protection): a copy
+    sealed to a legacy key gets a warning and the way to re-encrypt it under a new hybrid key
+    (the key change OpsCrew already has, which keeps saying that older commits stay readable with
+    the old key).
 - **`076` A storage server of its own for an app's private files** (the founder, 2026-12-08; after
-  074 and 077, for the upcoming release). An alternative to a provider's bucket (R2 and the like) for
+  074, 078 and 077, for the upcoming release). An alternative to a provider's bucket (R2 and the like) for
   private files. Today Garage runs only as a component on the app's own server, an extra server
   ([split placement](../docs/guide/split-placement.md)) serves no web traffic and holds only
   `services`, and a restore drill covers only the app's server. Needed:
