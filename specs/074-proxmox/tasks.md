@@ -377,9 +377,19 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Accept:** each wave reviewed by an Opus reviewer; `/simplify` over the feature's diff;
     `pnpm check` green, then the iac-engine tests; `OPSCREW_IT=1` `tofu validate` and
     `terraform validate` of the proxmox module; the control-plane release checked for the provider
-    (AGENTS.md "Provider changes"), with a companion issue if it needs one.
+    (AGENTS.md "Provider changes"), with a companion issue if it needs one. From #272's reviews:
+    - **A DHCP lease change** (L-new-3): after the VM's lease changes, provision connects to the old
+      address and can't go on (`provision/created.ts:57-69`, `run.ts:817`). Provision reads the
+      address again through the guest agent before it connects; a fake-backed test covers a
+      changed lease.
+    - **The flaky TLS test:** `packages/providers/proxmox` `tls.test.ts` passes or fails at random;
+      find the cause and make it pass every time (ten runs in a row).
 
 - [ ] T7418 (Live, founder) One VM on the founder's Proxmox VE host
+  - **Skipped for now** (the founder, 2026-12-09): he has no Proxmox VE host, and nested
+    virtualization on the lead's computer costs too much. 074 ships in 0.2.15 on its fake-backed
+    tests; the pass runs once someone has a host. It also checks the wording Proxmox gives when it
+    refuses to roll back past a newer ZFS snapshot, and tightens OpsCrew's message to match.
   - **Needs:** a Proxmox VE 8.x or 9.x host the founder chooses, a domain on Cloudflare, and the
     founder running each command (no secret in the pull request or the issue).
   - **Steps:**
