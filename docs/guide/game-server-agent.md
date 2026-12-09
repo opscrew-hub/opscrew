@@ -46,7 +46,11 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
     `backupLimits`)
 - **`dataDir`** (default `data`): a relative folder under the fixed prefix `./game-data/`,
   mounted at `appDataPath` in the game service (`app`) and at `/game-data` in
-  `opscrew-game-agent` (`:ro` there when `config-edit` is not allowed). Reserved runtime
+  `opscrew-game-agent` (`:ro` there when `config-edit` is not allowed). The app's workers on its
+  own server mount it read-only at `appDataPath` too, and with `game-update` the agent's control
+  folder read-only at `/opscrew-control`, so a reader of the game's files (lock files, the console
+  log) can run as a worker of the app's image; workers placed on other servers get neither.
+  Reserved runtime
   folder names (`game-agent`, `agent`, `edge`, `services`, `tls`, `opscrew`, `game-backups`,
   `game-control`, `backups`, `crontab`, `compose.yaml`) are blocked. All file reads and edits stay
   confined inside `/game-data` using `O_NOFOLLOW`, `realpath` containment checks, preserved

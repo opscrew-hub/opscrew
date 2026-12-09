@@ -603,3 +603,41 @@ describe("when gameServer.agent is enabled", () => {
     expect(() => renderCompose(badWorker)).toThrow(OpsCrewError);
   });
 });
+
+describe("the workers beside a game server", () => {
+  const reader = { workers: [{ name: "reader", command: "node reader.js" }] };
+
+  it("read the game's data folder and the agent's control folder read-only on the app's server", () => {
+    const plan = withProcesses(
+      gamePlan({
+        enabled: true,
+        dataDir: "mc-data",
+        appDataPath: "/data",
+        worldDir: "world",
+        allowedActions: ["status", "game-update"],
+        updateLimits: { requireBackupFirst: true },
+        backupLimits: { dir: "worlds" },
+      }),
+      reader,
+    );
+    const doc = parse(renderCompose(plan).content) as Compose;
+    expect(doc.services.reader?.volumes).toEqual([
+      "./game-data/mc-data:/data:ro",
+      "./game-control/mc-data:/opscrew-control:ro",
+    ]);
+    // The game itself keeps its read-write data folder.
+    expect(doc.services.app?.volumes?.[0]).toBe("./game-data/mc-data:/data");
+  });
+
+  it("get no control folder without game-update, and nothing without the agent", () => {
+    const status = withProcesses(
+      gamePlan({ enabled: true, dataDir: "mc-data", allowedActions: ["status"] }),
+      reader,
+    );
+    const doc = parse(renderCompose(status).content) as Compose;
+    expect(doc.services.reader?.volumes).toEqual(["./game-data/mc-data:/game-data:ro"]);
+
+    const off = withProcesses(gamePlan({ enabled: false, allowedActions: ["status"] }), reader);
+    expect((parse(renderCompose(off).content) as Compose).services.reader?.volumes).toBeUndefined();
+  });
+});
