@@ -167,8 +167,8 @@ reviews and merges every pull request; nothing reaches `main` any other way.
 - **Your pull request:** one per feature into `main` when its waves together are a reasonable size;
   when they are big, one per wave (combine small waves). Never one per task. A wave that changes
   shared files gets its own pull request, so the lead reviews it alone.
-  - **Description:** what it does, which issues it resolves, how you tested it (commands and
-    results), and every open question.
+  - **Description:** what it does, which issues it resolves (a `Fixes #n` line for each), how you
+    tested it (commands and results), and every open question.
   - **Provider changes:** when adding a provider or changing its capabilities, check the matching
     release in `opscrew-control-plane`. Verify the provider appears where users select or view it,
     its credentials can be configured, and the dashboard offers the actions it supports. Record
@@ -180,9 +180,11 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     one signed comment on the pull request: the commits, which finding each fixes, and anything
     you pushed back on or left open. Do this in every review cycle, also on a pull request you
     took over. The lead merges once nothing is open; don't merge it yourself.
-    - Once a pull request is open, its discussion stays there: don't comment on the issue to say
-      you opened it, that a review asked for changes or that you pushed fixes (the pull request
-      links the issue; founder, 2026-12-09).
+  - **The pull request holds its own story** (Mihailo, 2026-12-09). What it does, its checks and
+    every review round go in the pull request: its description and its comments. Don't post them
+    on the task's issue or the parent issue. "Fixes #n" links the pull request, and the reviewer
+    reads it there. An issue gets a comment only to claim or take over its work, to ask a
+    question, or to say where the work stands when you stop.
   - **Other people's pull requests:** don't review or approve them unless the lead asks. Only the
     lead's approval counts toward a merge.
   - **After a merge:** rebase your next branch onto `main`.
