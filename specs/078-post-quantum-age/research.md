@@ -268,3 +268,20 @@ copy). The repository's `engines` says `node >=22.9`.
    be copied into the repository (license not read here).
 7. **X-Wing draft number.** The spec cites hpke-pq-03; X-Wing was read at `-10`. Derivation matched the
    spec's own example, so low risk.
+
+## Still legacy-only after #275 (for 078's tasks)
+
+#275 masks post-quantum identities and registers them with the redactor wherever an identity is
+read. Accepting one is 078's work, and its tasks must cover each of these places:
+- **Restore:** `agents/src/secrets/restore.ts` `identityOf`.
+- **Recipient:** `core/src/crypto/age.ts` `identityScalar`, through `ageRecipientOf`.
+- **Decryption:** `ageDecryptStream`, which finds only `AGE-SECRET-KEY-1`.
+- **Key generation:** `generateAgeIdentity`, with the tests that assert the generated key's legacy
+  prefix (git-platform, actions-state, provision, rotate, secrets, the MCP deploy and secrets
+  tools, age.test).
+- **Text the user sees:**
+  - the paste prompt in `cli/src/commands/secrets.ts`, "Paste your age key (AGE-SECRET-KEY-1…)";
+  - the hint in `age.ts`, "starts with AGE-SECRET-KEY-1";
+  - provision's never-paste hint in `cli/src/commands/provision.ts`.
+
+  Each names both forms once post-quantum keys are accepted.

@@ -30,6 +30,7 @@ export const FAKE_SECRET_KINDS = [
   "supabase-anon-jwt",
   "private-key-pem",
   "age",
+  "age-pq",
   "hcloud-token",
   "cloudflare-token",
   "digitalocean-token",
@@ -139,6 +140,8 @@ export function fakeSecret(kind: FakeSecretKind, seed = "opscrew"): string {
     }
     case "age":
       return `AGE-SECRET-KEY-1${filler(s, 58, UPPER_DIGITS)}`;
+    case "age-pq":
+      return `AGE-SECRET-KEY-PQ-1${filler(s, 58, UPPER_DIGITS)}`;
     case "hcloud-token":
       return filler(s, 64);
     case "cloudflare-token":

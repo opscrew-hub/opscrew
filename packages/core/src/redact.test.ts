@@ -869,6 +869,15 @@ describe("registerEnvSecrets", () => {
     expect(registerEnvSecrets(new Redactor(), env)).toBe(names.length);
   });
 
+  it("masks age keys, the legacy and the post-quantum hybrid form", () => {
+    const r = new Redactor();
+    for (const kind of ["age", "age-pq"] as const) {
+      const key = fakeSecret(kind);
+      const out = r.redact(`SOPS_AGE_KEY=${key}`);
+      expect(out).toBe("SOPS_AGE_KEY=[REDACTED:age-secret-key]");
+    }
+  });
+
   it("masks OpsCrew Managed DNS CLI and ACME DNS-01 bearer tokens (#187)", () => {
     const cli = fakeSecret("dnssrv-cli-token", "redact-test");
     const acme = fakeSecret("dnssrv-acme-token", "redact-test");
