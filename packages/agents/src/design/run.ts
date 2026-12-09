@@ -1991,7 +1991,11 @@ function environmentNames(
   platform: DeployPlan | undefined,
 ): DeployPlan {
   const app = `${baseApp ?? plan.app.name}-${name}`;
-  const cicd = { ...plan.cicd, ...(platform === undefined ? {} : gitPlatformOf(platform)) };
+  const cicd = {
+    ...plan.cicd,
+    ...(platform === undefined ? {} : gitPlatformOf(platform)),
+    ...(platform?.cicd.skipPaths === undefined ? {} : { skipPaths: platform.cicd.skipPaths }),
+  };
   return {
     ...plan,
     environment: EnvironmentSchema.parse({
@@ -2580,6 +2584,7 @@ function keepPlanSettings(
       branch: previous.cicd.branch,
       imageRetention: previous.cicd.imageRetention,
       ...(answeredLater ? {} : { deployTags: previous.cicd.deployTags }),
+      ...(previous.cicd.skipPaths === undefined ? {} : { skipPaths: previous.cicd.skipPaths }),
     },
     supplyChain: answeredLater || serverless ? fresh.supplyChain : previous.supplyChain,
   });

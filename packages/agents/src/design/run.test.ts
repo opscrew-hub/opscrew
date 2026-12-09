@@ -1636,6 +1636,48 @@ describe("runDesign: the image builder and the deploy strategy", () => {
     expect(plan.cicd.imageRetention).toEqual({ enabled: false, keep: 10 });
   });
 
+  it("keeps cicd.skipPaths in order on later designs, and adds none to a plan without it", async () => {
+    const deps = await setup();
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.cicd).not.toHaveProperty("skipPaths");
+    const unchanged = await readFile(deps.paths.files.plan, "utf8");
+    const plain = await runDesign(await later(deps), { catalog: euCatalog() });
+    expect(plain.plan.cicd).not.toHaveProperty("skipPaths");
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(unchanged);
+
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      cicd: { ...first.plan.cicd, skipPaths: ["docs/**", "*.md"] },
+    });
+    const { plan } = await runDesign(await later(deps), { catalog: euCatalog() });
+    expect(plan.cicd.skipPaths).toEqual(["docs/**", "*.md"]);
+  });
+
+  it("starts a new environment with prod's cicd.skipPaths, then keeps its own", async () => {
+    const deps = await setup();
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      cicd: { ...first.plan.cicd, skipPaths: ["docs/**", "*.md"] },
+    });
+    const staging = () =>
+      createTestPhaseDeps({ root: deps.paths.root, env: deps.env, environment: "staging" });
+    const added = await runDesign(await staging(), { catalog: euCatalog() });
+    expect(added.plan.cicd.skipPaths).toEqual(["docs/**", "*.md"]);
+
+    const stagingFile = (await staging()).paths.files.plan;
+    await writeArtifact("plan", stagingFile, {
+      ...added.plan,
+      cicd: { ...added.plan.cicd, skipPaths: ["specs/**"] },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      cicd: { ...first.plan.cicd, skipPaths: ["docs/**", "*.md", "notes/**"] },
+    });
+    const again = await runDesign(await staging(), { catalog: euCatalog() });
+    expect(again.plan.cicd.skipPaths).toEqual(["specs/**"]);
+  });
+
   it("keeps the folders the user added to app.sharedPaths, with the ones detection finds", async () => {
     const deps = await setup(
       nextPostgresFacts({ monorepo: true, appDir: "apps/web", workspacePackages: ["packages/ui"] }),
