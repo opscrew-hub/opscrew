@@ -522,7 +522,7 @@ export async function runInterview(
     let ownFirst: OwnFirstApp | undefined;
     let previousServer: OwnServerConnection | undefined;
     let created: CreatedServer | undefined;
-    /** Whether `.opscrew/server.json` held a server OpsCrew creates before this interview. */
+    /** Whether the last interview already described the server OpsCrew creates at this provider. */
     let createdBefore = false;
     let damagedRecord = false;
     if (requirements.provider === "own") {
@@ -570,7 +570,8 @@ export async function runInterview(
     } else if (setsUpByHostPlan(requirements.provider)) {
       // A new server OpsCrew creates on the user's own hardware (ADR 0029, D15).
       const { damaged, ...loaded } = await loadPreviousRecord(() => readCreatedServer(paths));
-      createdBefore = loaded.previous !== undefined;
+      // Only answered for this provider last time: after your own server, its login isn't the VM's.
+      createdBefore = loaded.previous !== undefined && previous?.provider === requirements.provider;
       damagedRecord = damaged === true;
       if (damagedRecord) {
         reporter.warn(

@@ -1302,6 +1302,45 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
     expect(await designInspectsServer(d.paths, provider)).toBe(true);
   });
 
+  it("runInterview forgets your own server's login when a new server follows it, even after an earlier one", async () => {
+    const d = await deps();
+    const created = () =>
+      runInterview(d, {
+        answers: {
+          ...BASE,
+          dataCriticality: "none",
+          provider,
+          server: {
+            address: "203.0.113.50/24",
+            gateway: "203.0.113.1",
+            key: "agent",
+            home: "no",
+            reachable: "yes",
+          },
+        },
+      });
+    await created();
+    // Then your own server X, whose login the interview records beside the new server's answers.
+    await runInterview(d, {
+      answers: {
+        ...BASE,
+        dataCriticality: "none",
+        provider: "own",
+        "server.host": "198.51.100.40",
+        "server.port": 22,
+        "server.user": "admin",
+        "server.key": "agent",
+        "server.reachable": true,
+      },
+    });
+    expect((await readOwnServer(d.paths))?.host).toBe("198.51.100.40");
+    expect(await readCreatedServer(d.paths)).toBeDefined();
+    // A new server again: X's login is never read as the new server's.
+    await created();
+    expect(await readOwnServer(d.paths)).toBeUndefined();
+    expect(await designInspectsServer(d.paths, provider)).toBe(false);
+  });
+
   it("runInterview refuses invalid answers before anything is written", async () => {
     const d = await deps();
     await expect(
