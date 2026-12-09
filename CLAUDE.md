@@ -69,6 +69,13 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
 - Small documentation-only edits (such as `AGENTS.md`, `CLAUDE.md`, or standalone guide/roadmap
   notes) unrelated to an in-flight feature may be committed directly to `main` after `pnpm lint`,
   without a feature branch or full test gate.
+- **Small fixes go straight to `main`** (Mihailo, 2026-12-09). A small fix is a few lines in one or
+  two files: a redundant button removed, a review nit, a wrong value, a lint fix.
+  - **How:** the lead makes it itself, with no spec workflow run, issue or pull request. Run the
+    local checks for what it touches (`pnpm lint` and the affected package's typecheck and tests),
+    then commit it straight to `main`.
+  - **Not small:** features, and fixes that change specified behaviour. They go through Spec Kit
+    first (`spec.md`, `plan.md`, `tasks.md`), then a GitHub issue, a branch and a pull request.
 - Stalled contributor PRs and issues (urgency-scaled takeover):
   - **Unclaimed ready tasks:** pick up after **1–2 hours** for release-blocking work or **4–6
     hours** for routine work (or immediately when unassigned and you have capacity).
