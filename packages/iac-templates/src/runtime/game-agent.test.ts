@@ -19,7 +19,7 @@ import {
 import { withServices } from "../catalog/__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { workflowWithScripts } from "../workflow/__fixtures__/deploy-scripts";
-import { inEnvironment, withProcesses } from "../workflow/__fixtures__/plans";
+import { inEnvironment, splitPlan, withProcesses } from "../workflow/__fixtures__/plans";
 import {
   GAME_AGENT_TOKEN_SECRET,
   GAME_AGENT_URL_VARIABLE,
@@ -51,7 +51,7 @@ import {
   renderGameAgentBounds,
   renderGameAgentFiles,
 } from "./game-agent";
-import { renderCompose, renderRuntimeFiles } from "./index";
+import { renderCompose, renderRuntimeFiles, renderServerCompose } from "./index";
 
 const VERSION = "0.2.14";
 
@@ -639,5 +639,24 @@ describe("the workers beside a game server", () => {
 
     const off = withProcesses(gamePlan({ enabled: false, allowedActions: ["status"] }), reader);
     expect((parse(renderCompose(off).content) as Compose).services.reader?.volumes).toBeUndefined();
+  });
+
+  it("give a worker placed on another server neither mount, since only the app's server has them", () => {
+    const split = gamePlan(
+      { enabled: true, dataDir: "mc-data", allowedActions: ["status"] },
+      recreateBase(splitPlan()),
+    );
+    const plan = DeployPlanSchema.parse({
+      ...split,
+      processes: {
+        workers: [{ source: "user", name: "reader", command: "node reader.js", servers: ["data"] }],
+        cron: [],
+      },
+    });
+    const onApp = parse(renderCompose(plan).content) as Compose;
+    expect(onApp.services.reader?.volumes).toEqual(["./game-data/mc-data:/game-data:ro"]);
+    const onData = parse(renderServerCompose(plan, "data").content) as Compose;
+    expect(onData.services.reader).toBeDefined();
+    expect(onData.services.reader?.volumes).toBeUndefined();
   });
 });
