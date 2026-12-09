@@ -16,7 +16,8 @@ Cloud and UpCloud, [052 Gemini and open models](052-gemini/), [066 a declared ap
 input](066-declared-app/) and [068 apps without a web process](068-apps-without-web/) as 0.2.14
 (2026-12-05). What these features still list in their `tasks.md` is only live passes waiting on
 the founder (they cost money or need his accounts), 032's website mention and 040's ADR status.
-[074 Proxmox VE](074-proxmox/) is being built for 0.2.15.
+[074 Proxmox VE](074-proxmox/) is being built for 0.2.15, followed by 077's wave 1, 078, the rest of 077, 076 and, last, 075
+Docker Swarm in Portainer.
 **Next:**
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
@@ -1417,8 +1418,15 @@ for a model too weak for the Code-change agent.
   2026-10-21). Swarm gives true zero-downtime redeploys (`deploy.update_config.order:
   start-first`). It needs a Swarm variant of the stack: Portainer's swarm-stack API,
   `deploy.resources` for memory limits, overlay networks, no `depends_on` conditions, and no
-  `env_file: stack.env`. Do it when users with Swarm ask. 018's research chose WireGuard plus
-  Compose over Swarm for OpsCrew's own servers.
+  `env_file: stack.env`. 018's research chose WireGuard plus Compose over Swarm for OpsCrew's own
+  servers.
+  - **`075`, in 0.2.15, the release's last feature** (the founder, 2026-12-09; after 074, 077, 078
+    and 076): [specs/075-docker-swarm/](075-docker-swarm/) on
+    [#257](https://github.com/opscrew-hub/opscrew/pull/257), taken over by the core's lead.
+    0.2.15 ships Swarm environments in Portainer with a single manager, refusing every plan
+    feature not yet supported; the user's own Swarm over SSH (T7507, a second host-plan type and
+    its ADR) follows in the next release. Its live pass runs on a local Swarm and Portainer in
+    Docker, at no cost.
 - **074 Proxmox VE as a provider** (started 2026-12-07:
   [specs/074-proxmox/](074-proxmox/); founder, 2026-10-15): OpsCrew creates the VM through the
   Proxmox API from a cloud-init template, then 009's host setup and tunnel path (Terraform
