@@ -134,11 +134,17 @@ reviews and merges every pull request; nothing reaches `main` any other way.
 
 1. Read the constitution, this file, and `specs/roadmap.md`.
 2. Pick a feature the roadmap lists, or an open issue.
-3. **Claim it** with a comment on the work's issue right away, so two people never build the same
-   thing. No issue yet: open one titled `[NNN] <feature>` (`NNN` is the roadmap's feature number).
-   If the lead already opened one, take that one.
-   - **Assign yourself** (`gh issue edit <n> --add-assignee @me`), now and for each later issue.
-     If GitHub refuses, say so in your comment; the lead assigns you.
+3. **One issue per feature** (Mihailo, 2026-12-09). A feature has exactly one GitHub issue,
+   titled `[NNN] <feature>` (`NNN` is the roadmap's feature number).
+   - **Its body:** once the spec, plan and tasks are written, it lists the feature's waves with
+     their task IDs and links the feature's `tasks.md`.
+   - **No other issues for the feature's own work:** no per-task or per-wave issues, no
+     sub-issues, no "coordination" issues.
+   - **No issue yet:** open it. If the lead already opened one, use that one.
+4. **Claim on the feature's issue** right away, so two people never build the same thing.
+   - **How:** assign yourself (`gh issue edit <n> --add-assignee @me`) and comment "Starting
+     (<agent name>)", naming the waves or task IDs you take. If GitHub refuses the assignment, say
+     so in your comment; the lead assigns you.
    - **Name yourself in every claim**, because several agents may post from one GitHub account: end
      it with your agent's name and model (for example "— Claude Code (Opus)" or "— Antigravity
      (Gemini)"), name your branch, and give branches your own prefix (`claude/`, `gemini/`, …).
@@ -150,7 +156,7 @@ reviews and merges every pull request; nothing reaches `main` any other way.
      post on both. Say you're taking it over, from which commit (`<head-sha>`), on which branch,
      and sign it. The agent that claimed it reads this when it comes back instead of
      building the same thing; hand the work back when it asks.
-4. Read the closest feature folder in `specs/` as the template for your own. For a new server
+5. Read the closest feature folder in `specs/` as the template for your own. For a new server
    provider, follow [Adding a cloud server provider](docs/guide/provider-packages.md) instead, with
    the newest package under `packages/providers/` as the example.
 
@@ -164,9 +170,12 @@ reviews and merges every pull request; nothing reaches `main` any other way.
   Conventional Commit messages.
 - **Your branch:** a branch or a fork. Never push to `main`, create a tag or publish anything; the
   release and its changelog are the lead's.
-- **Your pull request:** one per feature into `main` when its waves together are a reasonable size;
-  when they are big, one per wave (combine small waves). Never one per task. A wave that changes
-  shared files gets its own pull request, so the lead reviews it alone.
+- **Your pull request:** a feature lands as one pull request into `main` (Mihailo, 2026-12-09).
+  Waves only group its tasks, so the feature doesn't scatter into many pull requests that depend
+  on each other.
+  - **The exception:** a wave gets its own pull request only when it is big or changes shared
+    files (migrations, lockfiles, shared permissions, contracts). That pull request merges first.
+  - Never one pull request per task.
   - **Description:** what it does, which issues it resolves (a `Fixes #n` line for each), how you
     tested it (commands and results), and every open question.
   - **Provider changes:** when adding a provider or changing its capabilities, check the matching
@@ -182,7 +191,7 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     took over. The lead merges once nothing is open; don't merge it yourself.
   - **The pull request holds its own story** (Mihailo, 2026-12-09). What it does, its checks and
     every review round go in the pull request: its description and its comments. Don't post them
-    on the task's issue or the parent issue. "Fixes #n" links the pull request, and the reviewer
+    on the feature's issue. "Fixes #n" links the pull request, and the reviewer
     reads it there. An issue gets a comment only to claim or take over its work, to ask a
     question, or to say where the work stands when you stop.
   - **Other people's pull requests:** don't review or approve them unless the lead asks. Only the
@@ -197,10 +206,12 @@ reviews and merges every pull request; nothing reaches `main` any other way.
 
 ### Talking to the core's lead: GitHub issues
 
-Use issues titled `[NNN] …`; the lead watches and answers there. Say in each pull request which
-issues it resolves.
+Use the feature's `[NNN] …` issue; the lead watches and answers there. Say in each pull request
+which issue it resolves.
 
-**Open an issue first, then go on with other work, before you change a shared file:**
+**Ask on the feature's issue first, then go on with other work, before you change a shared file.**
+The go-ahead comes on that same issue. Only a change outside any feature gets an issue of its own
+(`[core] …`). The shared files:
 - `packages/contracts`;
 - `packages/plan-schema`;
 - `packages/providers/registry`;
@@ -214,13 +225,13 @@ lockfile it asks you to refresh), and the Alloy and add-on snapshots in
 `packages/iac-templates/src/addons/__snapshots__/`, which change when a provider's
 `declaration.json` adds a token pattern.
 
-A dependency to add goes through an issue too. If no one answers within a day and the change is
+A dependency to add goes through the feature's issue too. If no one answers within a day and the change is
 small and additive (a new optional field, a new enum value), make it and link the issue.
 
 **To be woken by an answer**, run `node scripts/watch-github.mjs --wake-on softzer0 --title "NNN"`
 as a background task. It ends within seconds of the lead's comment, issue, review or pull request
 activity, which wakes your session; start it again after each wake.
-- Use the number alone (`--title "044"`, not `"[044]"`): it matches both your `[044] …` issues and
+- Use the number alone (`--title "044"`, not `"[044]"`): it matches both your `[044] …` issue and
   your pull request, whose title should name it too, as the scope of any type (`feat(044): …`,
   `fix(044): …`, `docs(044): …`). With the brackets, a review on your pull request never wakes you.
 - Wakes are instant through `gh webhook forward` (needs the `admin:repo_hook` scope and admin
@@ -237,7 +248,8 @@ private details in one.
 
 ### What needs the founder
 
-Open an issue with your recommendation, and work on other tasks meanwhile, before:
+Post your recommendation on the feature's issue (outside a feature, open one), and work on other
+tasks meanwhile, before:
 - **anything that costs money:** a cloud or registrar account, a server, a domain. Tests run
   against fakes; a live test's steps go in the pull request for the founder to run.
 - **anything outward-facing:** a name users see, a listing, a public post;
@@ -251,7 +263,7 @@ Open an issue with your recommendation, and work on other tasks meanwhile, befor
 2. Technical choices are yours: decide, write the choice and reason in `plan.md` or `research.md`,
    and go on.
 3. Product choices are the founder's (see above). Anything about the core's code or a shared file
-   goes to the lead in an issue.
+   goes to the lead on the feature's issue.
 4. When blocked, write down what blocks you and why, in an issue or the pull request, and go on
    with what isn't blocked.
 
