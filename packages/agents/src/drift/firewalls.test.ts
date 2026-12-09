@@ -30,14 +30,12 @@ describe("firewallDrift of an own server OpsCrew created", () => {
   });
   const wanted = fakeWantedFirewall(CREATOR, creator.samples.server.id);
 
+  const outputs = async () => ({ wanted_firewalls: { server: wanted } });
+
   it("reports how the creator's firewall differs, through the creator's connector", async () => {
     const firewalls = new FakeFirewalls();
-    const drift = await firewallDrift(
-      deps,
-      plan,
-      async () => ({ wanted_firewalls: { server: wanted } }),
-      { [CREATOR]: firewalls },
-    );
+    const notes: string[] = [];
+    const drift = await firewallDrift(deps, plan, outputs, { [CREATOR]: firewalls }, notes);
     const resource = creator.terraform.firewallResourceType;
     expect(drift).toEqual([
       {
@@ -51,18 +49,29 @@ describe("firewallDrift of an own server OpsCrew created", () => {
       },
     ]);
     expect(firewalls.calls).toEqual(["differences shop-firewall"]);
+    // The fake has no notes, as every connector but the one that implements them.
+    expect(notes).toEqual([]);
 
     // As the plan wants it: no drift.
     firewalls.seed(wanted);
-    expect(
-      await firewallDrift(deps, plan, async () => ({ wanted_firewalls: { server: wanted } }), {
-        [CREATOR]: firewalls,
-      }),
-    ).toEqual([]);
+    expect(await firewallDrift(deps, plan, outputs, { [CREATOR]: firewalls }, notes)).toEqual([]);
+  });
+
+  it("puts what the connector notes of the firewall into the notes, never into the drift", async () => {
+    const note = "Proxmox VE's own firewall is off (its datacenter firewall).";
+    const firewalls = Object.assign(new FakeFirewalls(), {
+      notes: async () => [note],
+    });
+    firewalls.seed(wanted);
+    const notes: string[] = [];
+    const drift = await firewallDrift(deps, plan, outputs, { [CREATOR]: firewalls }, notes);
+    expect(drift).toEqual([]);
+    expect(notes).toEqual([note]);
   });
 
   it("reads nothing for an own server OpsCrew did not create", async () => {
     let read = false;
+    const notes: string[] = [];
     const drift = await firewallDrift(
       deps,
       ownPlan({ deployed: true }),
@@ -71,8 +80,10 @@ describe("firewallDrift of an own server OpsCrew created", () => {
         return {};
       },
       {},
+      notes,
     );
     expect(drift).toEqual([]);
+    expect(notes).toEqual([]);
     expect(read).toBe(false);
   });
 });

@@ -245,6 +245,12 @@ export interface FirewallApi {
   sync(wanted: WantedFirewall): Promise<string[]>;
   /** How the firewall named `wanted.name` differs from `wanted`, in plain English; none if alike. */
   differences(wanted: WantedFirewall): Promise<string[]>;
+  /**
+   * Notes on the firewall named `wanted.name`, in plain English: facts the user should know that
+   * are not differences from `wanted` (Proxmox VE's own firewall is off, so the VM's rules do not
+   * apply). Read-only; none when there is nothing to say. Absent where a provider has none.
+   */
+  notes?(wanted: WantedFirewall): Promise<string[]>;
   /** Deletes the firewall named `name`; false when there was none. Destroy-grade. */
   remove(name: string): Promise<boolean>;
 }

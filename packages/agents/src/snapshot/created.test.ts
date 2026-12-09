@@ -5,9 +5,10 @@ import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { createdPlan } from "../design/created";
 import { recordOwnServer } from "../shared";
-import { noOtherApps, OWN_IPV4, ownPlan } from "../testing";
+import { firstAppLook, noOtherApps, OWN_IPV4, ownPlan } from "../testing";
 import { type SnapshotWorld, snapshotWorld, stagingPlan } from "./__fixtures__/world";
-import { type ServerSnapshotServices, takeServerSnapshot } from "./server";
+import { deleteSnapshot } from "./delete";
+import { restoreServerSnapshot, type ServerSnapshotServices, takeServerSnapshot } from "./server";
 
 /** The first provider whose servers are set up by host plans, as the registry lists it. */
 const creator = (() => {
@@ -40,6 +41,8 @@ async function createdWorld(): Promise<SnapshotWorld> {
     agent: true,
     reachable: true,
   });
+  // The deploy key for the look at the server for apps from other repositories before a restore.
+  await firstAppLook(world.deps.paths);
   return world;
 }
 
@@ -55,11 +58,12 @@ async function failure(promise: Promise<unknown>): Promise<OpsCrewError> {
 
 /**
  * The creator's connector as a fake: the app's VM `shop-staging`, every call recorded in `events`;
- * `noSnapshots` answers a snapshot as a storage without snapshots does, before any is requested.
+ * `noSnapshots` answers a snapshot as a storage without snapshots does, before any is requested;
+ * `snapshots` are those it already holds.
  */
-function fakeCreator(o: { noSnapshots?: boolean } = {}) {
+function fakeCreator(o: { noSnapshots?: boolean; snapshots?: ServerSnapshot[] } = {}) {
   const events: string[] = [];
-  const snapshots: ServerSnapshot[] = [];
+  const snapshots: ServerSnapshot[] = [...(o.snapshots ?? [])];
   const servers: AppServer[] = [{ id: VM_ID, name: "shop-staging", status: "running" }];
   const api: ServerSnapshotApi = {
     findAppServers: async () => servers,
@@ -75,9 +79,13 @@ function fakeCreator(o: { noSnapshots?: boolean } = {}) {
       snapshots.push({ id: TAKEN_ID, createdAt: "2026-12-08T12:00:00Z" });
       return { snapshotId: TAKEN_ID };
     },
-    listSnapshots: async () => snapshots,
+    listSnapshots: async (serverId) => (serverId === VM_ID ? snapshots : []),
     deleteSnapshot: async (id) => {
       events.push(`delete ${id}`);
+      snapshots.splice(
+        snapshots.findIndex((snapshot) => snapshot.id === id),
+        1,
+      );
     },
     rebuild: async (serverId, id) => {
       events.push(`rebuild ${serverId} ${id}`);
@@ -142,6 +150,8 @@ describe("opscrew snapshot --server on an own server OpsCrew created", () => {
       "snapshot ready",
     ]);
     expect(world.deps.audit.entries[1]?.target).toBe(`${CREATOR} server ${VM_ID}`);
+    // Deleted with OpsCrew, which reaches it (below), not only in the creator's console.
+    expect(text).toContain(`Delete it with \`opscrew snapshot delete ${TAKEN_ID}\``);
   });
 
   it("stops with the creator's reason on a storage without snapshots, taking none", async () => {
@@ -158,6 +168,21 @@ describe("opscrew snapshot --server on an own server OpsCrew created", () => {
     expect(world.deps.audit.entries.map((entry) => entry.action)).not.toContain("snapshot ready");
   });
 
+  it("with --stop on a storage without snapshots, starts the VM again and says so", async () => {
+    const world = await createdWorld();
+    const creatorApi = fakeCreator({ noSnapshots: true });
+    const error = await failure(
+      takeServerSnapshot(world.deps, {
+        stop: true,
+        services: services(world, creatorApi.api, []),
+      }),
+    );
+
+    expect(creatorApi.events).toEqual([`powerOff ${VM_ID}`, `powerOn ${VM_ID}`]);
+    expect(error.message).toContain("does not support VM snapshots");
+    expect(error.message).toContain(`The ${creator.serverNoun} was started again.`);
+  });
+
   it("needs the creator's credentials", async () => {
     const world = await createdWorld();
     const error = await failure(
@@ -166,5 +191,62 @@ describe("opscrew snapshot --server on an own server OpsCrew created", () => {
       }),
     );
     expect(error.code).toBe("CREDENTIALS_MISSING");
+  });
+});
+
+describe("a created VM's whole-server snapshot, deleted and rolled back destroy-grade", () => {
+  const held: ServerSnapshot = { id: TAKEN_ID, createdAt: "2026-12-08T12:00:00Z" };
+
+  it("deletes it at the creator after the id is typed", async () => {
+    const world = await createdWorld();
+    const creatorApi = fakeCreator({ snapshots: [held] });
+    const deleted = await deleteSnapshot(world.deps, TAKEN_ID, {
+      services: services(world, creatorApi.api, []),
+    });
+
+    expect(deleted.outcome).toBe("deleted");
+    expect(world.handler.requests[0]).toMatchObject({
+      allowDestroy: true,
+      confirmPhrase: TAKEN_ID,
+    });
+    expect(creatorApi.events).toEqual([`delete ${TAKEN_ID}`]);
+  });
+
+  it("rolls the VM back after its name is typed, keeping its id, then checks the app", async () => {
+    const world = await createdWorld();
+    world.deps.fetch = async () => new Response("ok", { status: 200 });
+    const creatorApi = fakeCreator({ snapshots: [held] });
+    const restored = await restoreServerSnapshot(world.deps, TAKEN_ID, {
+      services: services(world, creatorApi.api, []),
+    });
+
+    expect(restored).toMatchObject({
+      id: TAKEN_ID,
+      server: { provider: CREATOR, id: VM_ID, name: "shop-staging" },
+      checked: true,
+    });
+    const [request] = world.handler.requests;
+    expect(request).toMatchObject({ allowDestroy: true, confirmPhrase: "shop-staging" });
+    expect(request?.planHash).toMatch(/^[0-9a-f]{64}$/);
+    // The VM's snapshot holds every disk it has.
+    expect(request?.details).toContain(`Every disk of the ${creator.serverNoun} goes back`);
+    expect(request?.details).not.toContain("Volumes attached");
+    expect(creatorApi.events).toEqual([`rebuild ${VM_ID} ${TAKEN_ID}`]);
+  });
+
+  it("rolls nothing back unless the VM's name is typed", async () => {
+    const world = await snapshotWorld(createdStagingPlan(), {
+      answer: () => ({ approved: true, confirmation: "shop" }),
+    });
+    await firstAppLook(world.deps.paths);
+    const creatorApi = fakeCreator({ snapshots: [held] });
+    const error = await failure(
+      restoreServerSnapshot(world.deps, TAKEN_ID, {
+        services: services(world, creatorApi.api, []),
+      }),
+    );
+
+    expect(error.code).toBe("APPROVAL_REFUSED");
+    expect(creatorApi.events).toEqual([]);
   });
 });

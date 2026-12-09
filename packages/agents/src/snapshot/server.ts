@@ -576,7 +576,7 @@ export async function takeServerSnapshot(
   };
   if (priced === undefined) {
     deps.reporter.success(
-      `Took the snapshot ${id} of the ${noun} ${server.name} of ${environment} at ${profile.displayName}, on the ${noun}'s own storage. Delete it in ${where} when you no longer need it.`,
+      `Took the snapshot ${id} of the ${noun} ${server.name} of ${environment} at ${profile.displayName}, on the ${noun}'s own storage. Delete it with \`opscrew snapshot delete ${id}${flags}\` when you no longer need it.`,
     );
     return result;
   }
@@ -606,12 +606,14 @@ export async function takeServerSnapshot(
  * The restore's approval text: what is lost, what stays, the protection's lift, and `more` (what
  * follows the rebuild) before the typed name. At a provider whose snapshots are included in the
  * price (`snapshots.kind: "included"`), it says first that the rebuild deletes the snapshots of the
- * server taken after this one (`snapshots`: those OpsCrew lists, of every server).
+ * server taken after this one (`snapshots`: those OpsCrew lists, of every server). The snapshot of
+ * an own server OpsCrew created (`created`) holds every disk the server has.
  */
 function restoreLines(
   found: ProviderSnapshot,
   snapshots: readonly ProviderSnapshot[],
   more: readonly string[],
+  created: boolean,
 ): string[] {
   const { entry } = found;
   const server = entry.server as NonNullable<SnapshotEntry["server"]>;
@@ -641,7 +643,9 @@ function restoreLines(
           `The ${noun}'s delete and rebuild protection is lifted for the rebuild and set again right after it, whether it succeeds or fails.`,
         ]
       : []),
-    `Volumes attached to the ${noun} are not in the snapshot and are not changed.`,
+    created
+      ? `Every disk of the ${noun} goes back to the snapshot.`
+      : `Volumes attached to the ${noun} are not in the snapshot and are not changed.`,
     `The app is offline until the ${noun} has started from the snapshot; OpsCrew then checks that it answers.`,
     ...more,
     `Typing ${server.name} approves it.`,
@@ -695,11 +699,11 @@ export async function appHealth(
 }
 
 /**
- * `opscrew restore --server <id>` on the environment `deps` belong to: refused on own servers,
- * Portainer, this computer and while a deploy or a move runs; otherwise finds the whole-server
- * snapshot `id` among those OpsCrew took of the app's servers, asks the destroy-grade approval
- * (`allowDestroy`, the server's name typed, `--confirm <name>` in a script; its hash covers the
- * snapshot, the server and the text), rebuilds that server from it in place through its
+ * `opscrew restore --server <id>` on the environment `deps` belong to: refused on own servers
+ * OpsCrew did not create, Portainer, this computer and while a deploy or a move runs; otherwise
+ * finds the whole-server snapshot `id` among those OpsCrew took of the app's servers, asks the
+ * destroy-grade approval (`allowDestroy`, the server's name typed, `--confirm <name>` in a script;
+ * its hash covers the snapshot, the server and the text), rebuilds that server from it in place through its
  * connector, and checks that the app answers, as `opscrew verify` does. A PostgreSQL standby whose
  * primary or standby runs on that server (057) is copied again within the same plan once the
  * server is back, before that check ({@link restoredStandbys}). When the rotation record
@@ -768,14 +772,20 @@ export async function restoreServerSnapshot(
     return { api, ...(await githubCoordinates(gitClient(deps))) };
   });
   const standbys = restoredStandbys(run.plan, extra?.name ?? APP_SERVER, flags);
-  const lines = restoreLines(found, snapshots, [
-    ...(relogin === undefined ? [] : serverReloginLines(relogin)),
-    ...restoredKeyLines(keys, flags),
-    ...standbys.flatMap((standby) => [
-      `Then OpsCrew copies the standby of ${standby.service.name} again (\`opscrew db replica rebuild\`), since the restore replaced a data folder that replication can't follow:`,
-      ...standby.lines,
-    ]),
-  ]);
+  const lines = restoreLines(
+    found,
+    snapshots,
+    [
+      ...(relogin === undefined ? [] : serverReloginLines(relogin)),
+      ...restoredKeyLines(keys, flags),
+      ...standbys.flatMap((standby) => [
+        `Then OpsCrew copies the standby of ${standby.service.name} again (\`opscrew db replica rebuild\`), since the restore replaced a data folder that replication can't follow:`,
+        ...standby.lines,
+      ]),
+    ],
+    // Only the app's server is ever one OpsCrew created for an own target (ADR 0029, D15).
+    extra === undefined && createdTarget(run.plan)?.provider === server.provider,
+  );
   const hash = sha256Hex(
     JSON.stringify({
       provider: server.provider,
