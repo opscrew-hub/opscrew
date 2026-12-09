@@ -25,7 +25,8 @@ to the research.
 
 **Parallel lanes:**
 - Wave 1: T7701, then T7702 and T7703 in parallel, with T7704 beside them.
-- Wave 2: T7705 and T7706 in parallel, then T7707, then T7708, with T7709 beside them.
+- Wave 2: T7715 and T7705 in parallel; T7706 only if T7715 falls back to (a); then T7707, then
+  T7708, with T7709 beside them.
 - Wave 3: T7710, then T7711, with T7712 beside them.
 
 ## Wave 1: the plan's skip list (shared, its own pull request, merged first)
@@ -48,8 +49,9 @@ to the research.
     - accepted as written, never normalized: `docs/**`, `*.md`, `**/*.md`,
       `.github/ISSUE_TEMPLATE/**`, `.dockerignore`;
     - a non-empty list refused with `cicd.provider` `gitlab-ci`, `azure-pipelines` and
-      `bitbucket-pipelines`, and accepted with GitHub, Forgejo and Gitea Actions (Q3). An empty
-      list is accepted everywhere;
+      `bitbucket-pipelines`, each message naming the platform and saying the list works only on
+      GitHub Actions and Forgejo or Gitea Actions (the lead, Q3); accepted with GitHub, Forgejo and
+      Gitea Actions. An empty list is accepted everywhere;
     - `plan.schema.json` regenerated, with `json-schema.test.ts` passing; every existing fixture
       parses as before.
   - **Verify:** `pnpm --filter @opscrew/plan-schema gen:schemas && pnpm turbo run typecheck --filter=@opscrew/plan-schema && pnpm --filter @opscrew/plan-schema exec vitest run src/skip-paths.test.ts src/json-schema.test.ts src/cicd.test.ts src/schemas.test.ts`.
@@ -75,16 +77,20 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/paths.test.ts src/markers/revisions.test.ts src/workflow/preview.test.ts src/workflow/environments.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7703 Design keeps the skip list
+- [ ] T7703 Design keeps the skip list, and a new environment starts with prod's
   - **Owns:** in `packages/agents/src/design/run.ts`, only the `cicd` object of
-    `keepPlanSettings`; one test in `packages/agents/src/design/run.test.ts`.
+    `keepPlanSettings` and the `cicd` line of `environmentNames`; two tests in
+    `packages/agents/src/design/run.test.ts`.
   - **Reads:** design 1; FR-7706; the "keeps the recorded version and the user's plan.yaml
     settings on later designs" test.
   - **Depends:** T7701 (in parallel with T7702).
   - **Accept:**
     - a plan written with `cicd.skipPaths: ["docs/**", "*.md"]` keeps it, in order, after a
       second `runDesign`;
-    - a plan without it gets no `skipPaths` key, so its plan.yaml doesn't change.
+    - a plan without it gets no `skipPaths` key, so its plan.yaml doesn't change;
+    - (the lead, Q4) `opscrew env add`'s design of a new environment copies prod's
+      `cicd.skipPaths` into the new plan; a later design of that environment keeps its own list,
+      also after prod's changes (a test).
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/design/run.test.ts`.
   - **Effort:** medium.
 
@@ -102,18 +108,49 @@ to the research.
       - OpsCrew adds the `!`;
       - the deploy's own files still deploy;
       - a later `opscrew design` keeps the list;
-      - each environment's plan has its own list;
+      - each environment's plan has its own list, and `opscrew env add` starts it with prod's;
       - `opscrew provision` rewrites the workflow;
     - a warning that a path the app's image reads must not be listed (its change would wait for
       the next deploy), and that Markdown can be the app's public content (docs sites, blogs,
       CMS content);
     - a note that GitLab, Azure and Bitbucket pipelines don't take the list;
+    - (the lead, Q5) a note that a docs-only push no longer rebuilds the image, so a floating base
+      image tag (such as `node:22` without a digest) is refreshed only by the next code push or
+      a run of the deploy workflow by hand;
     - the "Pushes with many files" section corrected from 300 to 3,000 files (GitHub Docs,
       workflow syntax, "Git diff comparisons", read 2026-12-09).
   - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
   - **Effort:** medium.
 
 ## Wave 2: changed since the running version, server targets (one pull request)
+
+- [ ] T7715 The running commit from the label's provenance (decides (b) or (a))
+  - **Owns:** a new `packages/iac-templates/src/workflow/running-commit.ts` and
+    `running-commit.test.ts`, a recorded fixture under
+    `packages/iac-templates/src/workflow/__fixtures__/provenance/`. It writes the text of a new
+    research section, "R5. The label's provenance", in its report, and the lead commits it to
+    `research.md` (tasks never edit `specs/**`).
+  - **Reads:** plan design 2 and "The lead's decisions" Q1; `labelJob` (`workflow/jobs.ts:305`);
+    the seal and final builds (`workflow/build.ts:459-485`, `finalBuild`); research R4.
+  - **Depends:** wave 1 merged (in parallel with T7705).
+  - **Accept:**
+    - **R5, official sources only** (Docker's buildx docs on provenance attestations and on
+      `imagetools inspect --format`, and GitHub's docs on GHCR attestations), or a real
+      `docker buildx imagetools inspect --format '{{json .Provenance}}'` output from an image
+      OpsCrew built (no secret, account or address in it). It names the exact field that holds the
+      source commit, for each builder (generated and own Dockerfile, Railpack, buildpacks with
+      the seal) and for an image without the seal build, and says whether Forgejo's and Gitea's
+      registries keep the attestation;
+    - **(b) confirmed:** `readRunningCommit` renders the step that reads `<image>:opscrew-<env>`
+      and prints the commit and the digest, tested with the recorded fixture through a fake
+      `docker` on `PATH`. Every unknown case prints nothing: no label, no provenance, no
+      revision, a malformed revision, a registry error. One test each. R5 ends "Decision: (b)",
+      and T7706 is dropped;
+    - **(b) not confirmed:** R5 says what is missing and ends "Decision: (a), `APP_COMMIT` in
+      `.env`". T7706 runs, and T7709 writes the double-review cost into the guide;
+    - the report holds R5 in full, so the lead can commit it and tick or drop T7706.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/running-commit.test.ts`.
+  - **Effort:** high.
 
 - [ ] T7705 The `.dockerignore` matcher
   - **Owns:** a new `packages/iac-templates/src/workflow/ignore.ts` and `ignore.test.ts`.
@@ -136,7 +173,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/ignore.test.ts`.
   - **Effort:** high.
 
-- [ ] T7706 The record: `APP_COMMIT` in `.env`
+- [ ] T7706 (only if T7715 decides (a)) The record: `APP_COMMIT` in `.env`
   - **Owns:**
     - in `packages/iac-templates/src/workflow/agent.ts`, `WRITE_ENV_WITH_IDS`;
     - in `packages/iac-templates/src/workflow/switch.ts`, `writeEnvKeepingExisting`,
@@ -146,7 +183,7 @@ to the research.
     - their tests and the snapshots and `revisions.txt` lines they change (`deploy-steps` and
       `gha-deploy` revisions bumped).
   - **Reads:** design 2; FR-7708; research R4.
-  - **Depends:** wave 1 merged (in parallel with T7705).
+  - **Depends:** T7715's decision (a).
   - **Accept:**
     - shell tests on a fake `.env`: a built deploy writes `APP_COMMIT=<sha>` beside `APP_IMAGE`
       and keeps `OPSCREW_DEPLOY_UID`, `OPSCREW_DEPLOY_GID` and `OPSCREW_PRIVATE_IPV4`;
@@ -187,16 +224,19 @@ to the research.
     - `workflow/jobs.ts` conditions where a job must be skipped after `skip`;
     - `markers/index.ts` `TEMPLATE_REVISIONS`, `revisions.txt` and the workflow snapshots it
       changes.
-  - **Reads:** design 3, 4; FR-7709-FR-7712; plan "Reaching the server" and Q1; `outgoingStep`
-    (`index.ts:1599`) as the shape of a step that reads the running version.
-  - **Depends:** T7706, T7707.
+  - **Reads:** design 2, 3, 4; FR-7709-FR-7712; T7715's R5 decision; with (a), plan "Reaching
+    the server" and `outgoingStep` (`index.ts:1599`) as the shape of a step that reads the
+    running version.
+  - **Depends:** T7715, T7707, and T7706 only under (a).
   - **Accept:**
-    - **The job:** on `push` only, after `branch`; `contents: read`; the deploy job's runner,
-      `environment` (Q1, as the lead decides), `connect` steps and `Reach`; checkout at depth 1;
-      outputs `decision` and `image`;
+    - **The job:** on `push` only, after `branch`; checkout at depth 1; outputs `decision`,
+      `image` and the running digest. With (b): the build job's runner, `contents: read` and
+      `packages: read`, no `environment:`, the running commit from T7715's reader, and also in
+      Portainer's workflow. With (a): the deploy job's runner, `environment:`, `connect` steps and
+      `Reach`, and `contents: read`;
     - **The shell**, tested against a temporary Git repository and a fake `.env`. Each case below
       gives `deploy`, with its own `reason`:
-      - no record, a malformed record, an unreachable server (the read fails);
+      - no record, a malformed record, an unreachable registry or server (the read fails);
       - a commit the remote doesn't have;
       - a changed ignore file or `railpack.json`;
       - an image input changed: one case each for a context file, the Dockerfile, the ignore file
@@ -208,12 +248,12 @@ to the research.
         retention and release records are all skipped;
       - after `deploy`, or after a failed `changes` job, the graph equals today's (only the new
         `needs`);
-      - a `workflow_dispatch`, a promoted environment, Portainer, a hosting account, Workers and
-        Pages have no `changes` job (snapshot).
-    - **SC-7705:** the top-level permissions and every existing job's permissions are unchanged
-      (a test);
+      - a `workflow_dispatch`, a promoted environment, a hosting account, Workers and Pages have
+        no `changes` job, and neither has Portainer under (a) (snapshot).
+    - **SC-7705:** the top-level permissions and every existing job's permissions are unchanged,
+      and the new job holds only `contents: read` and, with (b), `packages: read` (a test);
     - **The summary:** the skip summary names the running commit, the count and up to 20 paths,
-      with no value from `.env` but the commit;
+      and nothing else read from the registry or `.env`;
     - **`buildReads`:** it includes the ignore file for Dockerfile and Railpack builds.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/changes.test.ts src/workflow/job-graph.test.ts src/workflow/paths.test.ts src/workflow/runtime-workflow.test.ts src/workflow/tunnel-workflow.test.ts src/workflow/runner-machine.test.ts src/workflow/forgejo-gitea.test.ts src/markers/revisions.test.ts`.
   - **Effort:** xhigh.
@@ -228,6 +268,8 @@ to the research.
       for Dockerfile and Railpack builds; buildpacks and a `railpack.json` never skip;
     - every case that always deploys, each in one line;
     - the targets it covers and the ones that always deploy fully;
+    - under (a) only: that an environment with required reviewers asks for review twice per run,
+      once to read the running commit and once to deploy;
     - where to read why a run skipped (its summary);
     - how to force a deploy (run the workflow by hand).
   - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
@@ -247,10 +289,10 @@ to the research.
   - **Accept:**
     - `values_only` (boolean, default false) on a server workflow that follows a branch, and not
       on Portainer's or a promoted one's;
-    - **with it, image `same`:** `changes` outputs the running digest and commit. `build` is
-      skipped, `verify` checks the digest as for a rollback, and `deploy` runs in `deploy` mode
-      with that `APP_COMMIT`, the same health check and the same rollback (SC-7706, a job-graph
-      test);
+    - **with it, image `same`:** `changes` outputs the running digest (the label's with (b),
+      `APP_IMAGE`'s with (a)) and commit. `build` is skipped, `verify` checks the digest as for a
+      rollback, and `deploy` runs in `deploy` mode (with (a), with that `APP_COMMIT`), with the
+      same health check and the same rollback (SC-7706, a job-graph test);
     - **with it, image `changed`, no record, a missing commit or a malformed digest:** a full
       build and deploy (one test each);
     - without it, a dispatch behaves as today.
@@ -300,7 +342,8 @@ to the research.
        request, and push a commit that changes only `docs/`. Expected: no run.
     2. Wave 2: push a commit that changes only a file the `.dockerignore` excludes. Expected: a
        run that skips, with its summary.
-    3. Push a code change. Expected: a full deploy, and `APP_COMMIT` is the new commit.
+    3. Push a code change. Expected: a full deploy, and the next run's `changes` job reads the new
+       commit (from the label, or `APP_COMMIT` under (a)).
     4. Wave 3: run `opscrew values set <a plain value> --redeploy`. Expected: no build job, the
        same digest, the new value live.
   - **Accept:** each step's result in `docs/e2e-coverage.md` ("N of M steps"), and fixes as new

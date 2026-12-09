@@ -88,20 +88,27 @@ address or account appears here. A claim marked **unverified** was not found in 
   last, so it too stays after the negations. A skip entry that covers it would not remove it.
 - Callers of `pushPaths` (each passes what its run reads): `workflow/index.ts:2474` (servers; reads are
   `buildReads`, upload files, server compose files, moved steps), `workflow/portainer.ts:392`,
-  `workflow/cloudflare-workers.ts:653`, `workflow/github-pages.ts:117`, `workflow/preview.ts:496`
-  (`pull_request.paths`, written at `preview.ts:514`). `buildReads(plan)` is at `workflow/build.ts:854`.
+  `workflow/cloudflare-workers.ts:653`, `workflow/github-pages.ts:117`, `hosting/workflow.ts:307`
+  (hosting accounts, panel and SFTP-only, with no reads), `workflow/preview.ts:496`
+  (`pull_request.paths`, written at `preview.ts:514`). Forgejo and Gitea Actions get the same filter
+  without a call of their own: `renderForgejoOrGiteaWorkflow` (`workflow/forgejo-gitea.ts:46`) adapts
+  the server workflow. GitLab CI, Azure Pipelines and Bitbucket Pipelines have no push path filter.
+  `buildReads(plan)` is at `workflow/build.ts:854`. (Corrected 2026-12-09: the first reading missed
+  the hosting caller and the Forgejo and Gitea adaptation.)
 - `RenderContext.otherAppDirs` is declared at `packages/iac-templates/src/types.ts:123`; a plan field for
   the skip list is read from the `DeployPlan` passed to `pushPaths` (no render context needed), but it
   adds a field to `packages/plan-schema` (a shared file: issue first, per `AGENTS.md`).
 - **Marker and digest:** every generated file starts with a marker line
   (`packages/iac-templates/src/markers/index.ts:73`, `markerLine`; digest at `:102`, `contentDigest`, over
   the text without the marker line; classification at `:154`, `classifyCopy`). Changing `pushPaths`'s
-  output changes the digest of every workflow it renders, so `markers/revisions.test.ts`,
-  `__snapshots__/revisions.txt` and the template revision must be bumped together with the change, or a
-  user's unedited workflow would show as `edited` after regeneration (the classifier compares the stored
-  digest with the file's content, not with a re-render, `:159`). A plan with an empty skip list must render
-  byte-identical output, so existing workflows stay `recognized` and the revision needs no bump for
-  them: wave 1 should keep the list optional and absent from the output when empty.
+  output changes the digest of every workflow it renders, and `markers/revisions.test.ts` fails when a
+  template's output changes while its revision stays, so the revision and `__snapshots__/revisions.txt`
+  must be bumped together with such a change. An unedited copy never shows as `edited` because of it:
+  `classifyCopy` compares the copy's stored digest with that copy's own content (`:159`), not with a
+  re-render, so a copy an older OpsCrew wrote stays `recognized`. (Corrected 2026-12-09: the first
+  reading said an unedited workflow would show as `edited`.) A plan with an empty skip list must render
+  byte-identical output, so no fixture's digest changes and the revision needs no bump: wave 1 keeps
+  the list optional and absent from the output when empty.
 - **Demo and environment workflows:** the same renderer produces them. There is no `deploy/demo` string in
   `packages/iac-templates/src` or `packages/plan-schema/src`; an environment is a `DeployPlan` whose
   `plan.environment.name` is not `prod` and whose `plan.cicd.branch` is the branch it follows
@@ -213,11 +220,17 @@ Code reading only (`packages/agents/src/values/index.ts`, `packages/iac-template
   secrets and `opscrew/` values (`:442-449`), then "starts the deploy workflow on its branch"
   (`names.redeploy`, `:435`, the dispatch at `:470` through `github.api.dispatchWorkflow(owner, repo,
   workflowFile, branch, {})`), with empty inputs. The dispatched run goes down the whole pipeline: build,
-  seal, scan, push, deploy. A second copy of the same flow is at `:570`-`:632`. `--redeploy` is refused
+  seal, scan, push, deploy. The block at `:570`-`:632` is not a second copy of this flow: it is the
+  other git platforms' path, which starts their pipeline through `setup.client.triggerPipeline`
+  (corrected 2026-12-09). Values live in the platform's secrets and variables, so a dispatch with no
+  repository change still changes what the app gets. `--redeploy` is refused
   for an environment that follows another's image (`followsBranch`, `:163-166`).
 - **Where the running image is recorded on a server:** in a file on the target. The deploy writes
   `APP_IMAGE=<name>@<digest>` into `.env` in the app's folder together with the deploy user's ids
-  (`workflow/agent.ts:56-59`, `WRITE_ENV_WITH_IDS`). Before replacing it the step saves the old one:
+  (`workflow/agent.ts:56-59`, `WRITE_ENV_WITH_IDS`, with the agent). The other writers are in
+  `workflow/switch.ts`: `writeEnvKeepingExisting` (`:209`), `WRITE_ENV` (`:236`) and `writeEnvFor`, and the
+  start script's rollback reads `.env.previous` back (`:3037`-`:3040`) (corrected 2026-12-09: the first
+  reading named only `agent.ts`). Before replacing it the step saves the old one:
   `.env` is copied to `.env.previous` and the old `APP_IMAGE` is read back
   (`workflow/index.ts:886`, `SAVE_PREVIOUS`; `:892`, the agent variant; `:906`, a read of
   `${dir}/.env`'s `APP_IMAGE`). That is the digest a values-only rollout reuses: read `APP_IMAGE` from
@@ -230,24 +243,34 @@ Code reading only (`packages/agents/src/values/index.ts`, `packages/iac-template
   A dispatch can already take a digest and a commit tag (`imageDispatch`, `shared.ts:784`; promote and
   rollback use it, `shared.ts:618-624`), a ready input for "deploy this digest": the values-only rollout
   can be that existing path with the running digest and no build jobs.
-- **Source commit of the running image: not recorded on the target.** I found no `.env` key, label or
-  file that holds the commit (no OCI `image.revision` or `image.source` label in `packages/iac-templates/src`
-  or `packages/agents/src`: a grep for `org.opencontainers` finds no file). The commit tag exists only in
-  the registry (`<name>:<commit>`), so "the source commit of the image running on the target" needs one of:
+- **Source commit of the running image: not recorded on the target, but recorded in the registry.**
+  No `.env` key or file on the server holds the commit, and no OCI `image.revision` or `image.source`
+  label is set (a grep for `org.opencontainers` finds no file). The registry has two records, though
+  (corrected 2026-12-09; the first reading missed both):
+  - after each healthy deploy the `label` job tags the running image `opscrew-<env>` (and the one
+    before it `opscrew-<env>-previous`, `workflow/jobs.ts:296-330`), in every workflow that runs
+    `afterDeployJobs`, Portainer's included; a rollback's deploy moves the label too;
+  - the build's provenance (mode=max) names the commit: the seal build keeps the checkout as its
+    context "so the provenance names its repository and commit" (`workflow/build.ts:475`). Whether
+    buildx writes it as `vcs:revision` and how `docker buildx imagetools inspect --format` shows it
+    is **unverified** (lead's Q1 task in tasks.md).
+  So "the source commit of the image running on the target" can come from:
+  0. the `opscrew-<env>` label's provenance, read with `packages: read` in a job without the GitHub
+     environment (the lead's preferred option, 2026-12-09, once the field is confirmed);
   1. writing `APP_COMMIT=<sha>` next to `APP_IMAGE` in `.env` at deploy (one line in
      `WRITE_ENV_WITH_IDS` and its variants, plus `.env.previous` handling), the smaller solution: the
      decision reads it through the same read as `:906`;
   2. looking up which tag points at the running digest in the registry (an API call per run; tags move
      and a digest can carry several).
-  Recommend 1, in the plan's wave for the comparison. For targets other than a server (Portainer stacks,
+  The first reading recommended 1; the lead chose 0 first, with 1 as the fallback (plan.md Q1). For targets other than a server (Portainer stacks,
   hosting accounts, Cloudflare Workers, GitHub Pages) where the running version is not in an `.env`,
   each target needs its own record (a stack variable, a file on the hosting account, a Workers
   var or a Pages deployment's commit message). Reading those targets was not done here; **plan.md must
   list them one by one** and give a target without a record the full deploy (the roadmap's rule: when in
   doubt, deploy).
 - **One more place to tell the pipeline apart:** `markers`-style provenance exists for generated files
-  (`markers/index.ts:73`), not for deployed images; there is no existing "what is running" record to
-  extend beyond `.env`.
+  (`markers/index.ts:73`), not for deployed images; the "what is running" records are `.env` on the
+  server and the `opscrew-<env>` label in the registry (above).
 - **Cases to keep (from the roadmap):** a failed or cancelled run leaves the old `.env` and so the old
   commit; the next run compares against it, which is exactly the "changed since the running version" rule.
   A new environment, or one whose `.env` has no `APP_COMMIT`, always deploys fully.

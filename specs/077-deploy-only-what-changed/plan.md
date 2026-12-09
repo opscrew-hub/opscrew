@@ -9,14 +9,15 @@ filter; feature 061 for the marker and template revisions.
 
 - **Packages:**
   - `@opscrew/plan-schema`: the field (shared file, issue first).
-  - `@opscrew/iac-templates`: the push filter, the `.dockerignore` matcher, the `changes` job,
-    the `.env` record and the dispatch input.
+  - `@opscrew/iac-templates`: the push filter, the `.dockerignore` matcher, the `changes` job
+    with its reader of the running commit, and the dispatch input.
   - `@opscrew/agents`: design keeps the field; provision passes the ignore file to the renderer;
     `values set --redeploy`.
 - **Guide pages:** `docs/guide/when-deploys-run.md` and `docs/guide/environments.md`.
 - **Dependencies:** none new. The matcher is a small TypeScript module. The workflow evaluates
   its output with `awk`, `sed`, `git` and `sha256sum`, which every runner OpsCrew supports already
-  has.
+  has. The label's provenance is read with `docker buildx imagetools inspect`, which the `label`
+  job already runs.
 
 ## Lead decisions (2026-12-09, binding)
 
@@ -28,7 +29,8 @@ filter; feature 061 for the marker and template revisions.
    no revision bump. Design keeps the field. The guide documents it. The JSON schema is
    regenerated.
 2. **Wave 2, server targets:**
-   - **The record:** `APP_COMMIT=<sha>` beside `APP_IMAGE` in `.env` (R4 option 1).
+   - **The record:** `APP_COMMIT=<sha>` beside `APP_IMAGE` in `.env` (R4 option 1). Superseded
+     by the decision on Q1 below: the label's provenance first, with this as the fallback.
    - **The rule:** compare the running commit with the head over the files the image reads.
      Unknown means deploy.
    - **Image inputs:** for Dockerfile builds, everything but what `.dockerignore` leaves out. The
@@ -45,15 +47,38 @@ filter; feature 061 for the marker and template revisions.
    deploys. The workflow's permissions don't grow.
 6. **Size:** no interview question, no new command, and no wildcard parsing beyond what's needed.
 
+### The lead's decisions on the draft's questions (2026-12-09)
+
+- **Q1, the record:** (b) first. The `changes` job reads the running commit from the
+  `opscrew-<env>` label's provenance, with `packages: read` and no `environment:`. That avoids a
+  second review on a protected environment and covers Portainer. `vcs:revision` is unverified, so
+  T7715 runs first: it confirms the field from Docker's and GitHub's official docs, or from a
+  real `docker buildx imagetools inspect` output format, and builds the reader against a recorded
+  fixture.
+  - **(b) confirmed:** T7706 (`APP_COMMIT` in `.env`) is dropped.
+  - **(b) not confirmed:** fall back to (a), `APP_COMMIT` in `.env` read by a job with
+    `environment:`. The guide then says that an environment with required reviewers asks for
+    review twice per run. T7715's Accept records which one holds.
+- **Q2, push runs that change only the deploy's own files:** deploy fully.
+- **Q3, `skipPaths` on GitLab, Azure or Bitbucket:** refused, with a plain message that names the
+  platform and says the list works only on GitHub Actions and Forgejo or Gitea Actions.
+- **Q4, a new environment:** `opscrew env add` copies prod's `skipPaths` into the new
+  environment's plan (T7703, with a test).
+- **Q5, base images refresh less often:** accepted. The guide's skip-list section says that a
+  docs-only push no longer rebuilds, so a floating base tag is refreshed only by the next code
+  push or a run of the deploy workflow by hand.
+
 ## Constitution Check
 
 - **I (safety gate):** no infrastructure, DNS or host change. A changed workflow reaches the user
   through `opscrew provision`'s pull request, as every regenerated workflow does. The `changes`
-  job only reads `.env` on the server.
+  job only reads: the registry's label (b), or `.env` on the server under the fallback (a).
 - **II (user owns everything):** the skip list, the rendered rules and the fingerprint are plain
-  text in `opscrew/plan.yaml` and the workflow. The record is one line in the app's `.env`.
+  text in `opscrew/plan.yaml` and the workflow. The record is the label already in the user's
+  registry, or (fallback) one line in the app's `.env`.
 - **III (dual engine):** no HCL.
-- **IV (secrets):** `APP_COMMIT` is a public commit id. The ignore file's text never goes into
+- **IV (secrets):** the running commit is a public commit id; the label read uses the job's own
+  `GITHUB_TOKEN` with `packages: read`, as the `label` job logs in today. The ignore file's text never goes into
   the workflow: only the translated patterns and the file's SHA-256 do. No value is printed.
 - **V (deterministic):** the matcher, the translation and the decision are plain code, tested
   against Docker's documented cases.
@@ -78,7 +103,8 @@ filter; feature 061 for the marker and template revisions.
 - **Design** rebuilds `cicd` in `keepPlanSettings` (`agents/src/design/run.ts:2575`). It takes
   `...fresh.cicd` plus the platform, `workflowPath`, `branch`, `imageRetention` and `deployTags`,
   so today a later design drops any other field. T7703 adds `skipPaths` there. A new environment
-  (`environmentNames`, `run.ts:1986`) starts from a fresh plan, so it doesn't get prod's list
+  (`environmentNames`, `run.ts:1986`, called with `prodPlan` at `:1511`) starts from a fresh plan
+  and takes only prod's git platform (`gitPlatformOf`); T7703 also takes prod's `skipPaths` there
   (Q4).
 - **JSON schema:** `pnpm --filter @opscrew/plan-schema gen:schemas` writes
   `packages/plan-schema/schemas/plan.schema.json`. `pnpm gen:providers` runs it too
@@ -90,7 +116,7 @@ filter; feature 061 for the marker and template revisions.
   changes no fixture's output, so it needs no bump. Waves 2 and 3 change every server workflow
   and deploy-steps output, so they bump `gha-deploy` and `deploy-steps` and record
   `revisions.txt` again.
-- **The `.env` writers:**
+- **The `.env` writers** (needed only under the fallback (a)):
   - `WRITE_ENV_WITH_IDS` (`workflow/agent.ts:59`);
   - `writeEnvKeepingExisting`, `WRITE_ENV` and `writeEnvFor` (`workflow/switch.ts:209-245`);
   - the rollback, which reads `.env.previous` (`switch.ts:3037-3040`);
@@ -104,8 +130,9 @@ filter; feature 061 for the marker and template revisions.
   (`DEPLOYS_DIGEST`, `shared.ts:494`; `imageDispatch`, `shared.ts:~600`). Its at most 5 inputs
   leave room for one more.
 - **Labels:** after a healthy deploy, the `label` job tags the running image `opscrew-<env>`
-  (`workflow/jobs.ts:296-330`). The build's provenance names the commit (`build.ts:475`). This is
-  a second record of the running version that a job could read without the server (Q1).
+  (`workflow/jobs.ts:296-330`), in every workflow that runs `afterDeployJobs` (servers and
+  Portainer, `portainer.ts:403`); a rollback's deploy moves it too. The build's provenance names
+  the commit (`build.ts:475`). This is the record (b) reads, with no server access (Q1).
 - **Values:**
   - `values set --redeploy` on GitHub dispatches with `{}` (`agents/src/values/index.ts:470`).
   - The block at `:570-:632` is the other git platforms' copy (`triggerPipeline`), not a second
@@ -120,17 +147,17 @@ filter; feature 061 for the marker and template revisions.
 | --- | --- | --- | --- |
 | Cloud server, own server, home, created own server | yes | yes | yes |
 | Localhost | yes | yes (the runner's own machine) | yes |
-| Several servers (`servers`) | yes | yes, read from the app's server | yes |
-| Portainer | yes | no record: always deploys fully | no |
+| Several servers (`servers`) | yes | yes (the label; with (a), the app's server) | yes |
+| Portainer | yes | yes with (b), the label; with (a), no record: always deploys fully | no |
 | Hosting account (panel, SFTP) | yes | no record: always deploys fully | no |
 | Cloudflare Workers | yes | no record: always deploys fully | no |
 | GitHub Pages | yes | no record: always deploys fully | no |
 | Preview environment | yes (`pull_request.paths`) | not needed (each PR builds) | no |
 | Promoted environment | no push trigger | dispatch only: unchanged | `--redeploy` already refused |
-| Forgejo, Gitea Actions | yes (same renderer) | yes (no GitHub environment) | no (other platforms' values path) |
+| Forgejo, Gitea Actions | yes (same renderer) | yes if T7715 confirms their registry keeps the provenance; with (a), yes | no (other platforms' values path) |
 | GitLab, Azure, Bitbucket | refused (Q3) | no: always deploys fully | no |
 
-No later wave of this feature covers the "no record" rows. Each would need its own record, as
+No later wave of this feature covers the hosting, Workers and Pages rows. Each would need its own record, as
 R4 lists: a stack variable, a file on the hosting account, a Workers variable, or a Pages
 deployment's commit. They go to the roadmap if the founder wants them.
 
@@ -147,28 +174,46 @@ deployment's commit. They go to the roadmap if the founder wants them.
   - The entries are not run through `cleanRepoPath`, because `posix.normalize` would rewrite
     patterns such as `a/**/../b`. They are rendered exactly as written.
 - **`checkCicd`:** a non-empty list with `gitlab-ci`, `azure-pipelines` or
-  `bitbucket-pipelines` is refused: "…has no path filter for pushes, so OpsCrew can't skip
-  these paths; remove cicd.skipPaths" (Q3).
+  `bitbucket-pipelines` is refused, naming the platform: for example "can't be used with
+  cicd.provider "gitlab-ci": GitLab CI pipelines don't filter pushes by path, so OpsCrew can't
+  skip these paths there. cicd.skipPaths works only on GitHub Actions and Forgejo or Gitea
+  Actions; remove it" (Q3).
 - **`pushPaths`:** `skip = (plan.cicd.skipPaths ?? []).map((p) => \`!${p}\`)`. For a folder app,
   `[inFolder(own), ...skip, ...always]`. For a root app, the list goes after the `apart` entries
   and before `...always`. The `Set` keeps the first copy of a duplicate. A skip entry is always
   a negation and `always` holds only positive entries, so the order rule holds.
 - **Design:** `keepPlanSettings` adds `skipPaths: previous.cicd.skipPaths` when it is defined.
+  `environmentNames` takes `prodPlan.cicd.skipPaths` beside `gitPlatformOf(prodPlan)`, so
+  `opscrew env add` starts the new environment with prod's list; later designs keep that
+  environment's own list (Q4).
 
 ### 2. The record (wave 2)
 
+**(b) first: the label's provenance (T7715 confirms it).**
+- **Reading it:** `docker buildx imagetools inspect "<image>:opscrew-<env>" --format …` with the
+  field T7715 confirms (expected: the provenance's `vcs:revision` build attribute). The value must
+  be 40 hex digits. The job also outputs the label's digest, for wave 3.
+- **Unknown:** no label (a first deploy, or an environment last deployed by an older OpsCrew), a
+  label without provenance, no or a malformed revision, or a registry error: `decision=deploy`.
+- **Why it is right:** the label moves only after a healthy deploy, so a failed or cancelled run
+  leaves the old one, and a rollback's deploy moves it to the image it rolled back to. A
+  crash-loop rollback (feature 058) does not move it; the next push then compares with the
+  release the label names, so code changed since then still deploys.
+- **No change on the server, and no `environment:`:** the job holds `contents: read` and
+  `packages: read`, and logs in to the registry as the `label` job does.
+
+**(a) fallback, only if T7715 can't confirm (b): `APP_COMMIT` in `.env` (T7706).**
 - **Writing it:** every `.env` writer above also writes `APP_COMMIT` when the step's
   `APP_COMMIT` variable is 40 hex digits, and drops the key otherwise. `writeEnvKeepingExisting`
   drops `APP_COMMIT=` with `APP_IMAGE=`.
-- **The value:**
-  - the deploy job sets `APP_COMMIT: ${{ github.sha }}` when the run built its image;
-  - empty for a dispatch with a digest (a rollback or a move): the image's commit isn't checked
-    there, so the next push deploys fully;
-  - the running `APP_COMMIT` for a values-only rollout (design 6).
+- **The value:** `${{ github.sha }}` when the run built its image; empty for a dispatch with a
+  digest (a rollback or a move), so the next push deploys fully; the running `APP_COMMIT` for a
+  values-only rollout.
 - **Rollback in the start script:** the rollback (`switch.ts:3040`) restores `APP_COMMIT` from
   `.env.previous` together with `APP_IMAGE`, or drops it when `.env.previous` has none.
-- **Reading it:** `readCommit(dir)` sits beside `readRunning`:
-  `sed -n "s/^APP_COMMIT=//p"`, then the job checks the value against `^[0-9a-f]{40}$`.
+- **Reading it:** `readCommit(dir)` beside `readRunning`, through the deploy job's `Reach`; the
+  job then needs `environment:` and the `connect` steps, and an environment with required
+  reviewers asks for review twice per run (the guide says so).
 
 ### 3. Image inputs and the matcher (wave 2)
 
@@ -210,11 +255,12 @@ deployment's commit. They go to the roadmap if the founder wants them.
 
 - **When it runs:** first after `branch`, only on `push` events of an environment that follows
   its branch. Otherwise its output is empty.
-- **Setup:** it has the deploy job's runner, `environment:` (for the SSH secrets, Q1),
-  `connect` steps and `Reach`, and `permissions: contents: read`.
+- **Setup, (b):** the build job's runner, `permissions: contents: read` and `packages: read`, no
+  `environment:`. **Under (a):** the deploy job's runner, `environment:`, `connect` steps and
+  `Reach`, and `contents: read`.
 - **Steps:**
   1. `actions/checkout` with the default depth 1.
-  2. Read `APP_COMMIT` through `Reach`. When it isn't 40 hex digits, `decision=deploy`
+  2. Read the running commit (design 2). When it isn't 40 hex digits, `decision=deploy`
      (`reason=no-record`).
   3. `git fetch --no-tags --depth=1 origin "$running"`. When that fails, `decision=deploy`
      (`reason=missing-commit`).
@@ -225,8 +271,8 @@ deployment's commit. They go to the roadmap if the founder wants them.
      matches decides. When any file is included, `decision=deploy`. When none is, or the diff is
      empty, `decision=skip`.
   7. On `skip`, write the summary (FR-7712) and a `::notice::`.
-- **Outputs:** `decision` (`skip` or `deploy`) and, for wave 3, `image`: `same` when no file
-  matched the image rules, else `changed`.
+- **Outputs:** `decision` (`skip` or `deploy`) and, for wave 3, `image` (`same` when no file
+  matched the image rules, else `changed`) and the running digest.
 - **Fail open:** `build` gets `needs: [branch, changes]` and
   `if: … && needs.changes.outputs.decision != 'skip'`, together with the condition's existing
   `!cancelled()`. A failed or skipped `changes` job leaves the output empty, so the build runs.
@@ -241,12 +287,13 @@ deployment's commit. They go to the roadmap if the founder wants them.
   and promoted workflows don't get it.
 - **The `changes` job also runs on `workflow_dispatch`** with `inputs.values_only` and no
   `inputs.digest`. There it only computes `image`.
-- **With `image == same`:** the job outputs `digest` (the running `APP_IMAGE`, checked against
-  `DIGEST_REF_PATTERN`) and `commit` (the running `APP_COMMIT`).
+- **With `image == same`:** the job outputs `digest` (the label's digest with (b), or the running
+  `APP_IMAGE` with (a), checked against `DIGEST_REF_PATTERN`) and `commit` (the running commit).
   - `DEPLOYS_DIGEST` and the image expression take `needs.changes.outputs.digest` where they take
     `inputs.digest` today, so `build` is skipped and `verify` checks that digest as it checks a
     rollback's.
-  - The deploy job runs in `deploy` mode, not `rollback` mode, with `APP_COMMIT` from the output.
+  - The deploy job runs in `deploy` mode, not `rollback` mode (with (a), with `APP_COMMIT` from
+    the output). The `label` job then re-tags the same digest, which leaves the record as it was.
 - **With `image == changed`, or anything unknown:** no `digest` output, so a full build and
   deploy.
 
@@ -268,39 +315,13 @@ deployment's commit. They go to the roadmap if the founder wants them.
 
 - **Wave 1, the skip list (its own pull request, merged first):** T7701 (shared: plan-schema),
   T7702, T7703, T7704.
-- **Wave 2, the running commit (one pull request):** T7705 and T7706 run in parallel, then T7707,
-  then T7708, with T7709 beside them.
+- **Wave 2, the running commit (one pull request):** T7715 (the provenance read) and T7705 run in
+  parallel; T7706 only if T7715 falls back to (a); then T7707, then T7708, with T7709 beside them.
 - **Wave 3, the values-only rollout (stacked on wave 2, its own pull request, or with wave 2 if
   the lead prefers):** T7710, then T7711, with T7712 beside them.
 - **Wave 4:** T7713 (the lead: review, `/simplify`, gate) and T7714 (the live check).
 
-## Open questions for the lead
+## Questions
 
-- **Q1 (blocks T7708): how the `changes` job reaches `.env`.** The job needs the environment's SSH
-  secrets, so it needs `environment:`. On an environment with required reviewers, GitHub then
-  asks for review twice per run, once for `changes` and once for `deploy`, and records two
-  deployments. Two other options:
-  - (b) Read the commit of the `opscrew-<env>` label (`jobs.ts:296`) from its provenance
-    (`docker buildx imagetools inspect --format '{{json .Provenance}}'`, `vcs:revision`, which
-    is unverified) in a job with `packages: read` and no environment. That needs no server
-    access, works for Portainer too, and stays right after a rollback, because the label follows
-    the deployed image. But it replaces decision 2's `.env` record.
-  - (c) Research GitHub's `environment.deployment: false` and whether protection rules still
-    apply to it (unverified).
-  The draft follows decision 2 with (a).
-- **Q2: push runs that change only the deploy's own files.** A merged `values set` pull request
-  (the recovery copy), a compose or proxy change: should the wave 3 digest reuse apply to these
-  too? The roadmap's "one rule" suggests yes, and the cost is one condition in the `changes` job.
-  The draft deploys them fully. The workflow file itself must stay a full deploy, because it
-  holds the build's pins.
-- **Q3: `skipPaths` with GitLab, Azure or Bitbucket.** The draft refuses it there (FR-7702). The
-  alternative is to accept it and document that those pipelines ignore it.
-- **Q4: a new environment and prod's list.** `opscrew env add` builds from a fresh plan, so the
-  new environment has no skip list until the user adds one. Should it start with prod's? That
-  takes one line in `environmentNames`. The draft leaves it out, and the guide says each
-  environment's plan has its own list.
-- **Q5: base images refresh less often.** A docs-only push used to rebuild, and so picked up a
-  patched base image by chance. Fewer rebuilds mean a base image waits for the next code change
-  or a Dependabot pin bump. The draft accepts this, because generated Dockerfiles mostly pin bases
-  by digest (`docker/images.ts`), and Dependabot bumps those pins. A user's own Dockerfile with a
-  floating tag loses those chance rebuilds. A scheduled rebuild would be a new feature.
+The draft's Q1-Q5 are decided (see "The lead's decisions on the draft's questions"). None is
+open; T7715 settles whether the record is (b) or (a).
