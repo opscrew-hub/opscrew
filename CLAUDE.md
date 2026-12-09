@@ -35,6 +35,14 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
     to you.
   - **Approved:** merge it after checks on the current `main`.
   - **Stale:** nudge the author once.
+- **Every workflow run is the lead's to watch, whoever started it.** That covers runs from the
+  lead's own pushes and merges, from another agent's or a stand-in's merge, from Dependabot and
+  from a release tag.
+  - **When to look:** at every session start and wake, and after every merge, run `gh run list
+    --branch main --limit 10` (and for each pushed commit, `gh run list --commit <full sha>`).
+  - **What to do:** follow each queued or running run to its end (`gh run watch <id>
+    --exit-status`), and fix a red one at once.
+  - **Why:** a run nobody started by hand is still a run of `main`.
 - **The review cycle:** build, review, fix the findings, re-review (when the fixes aren't trivial),
   then merge.
   - **Findings:** rated blocking, low or nit. Every one gets fixed before the merge, cheap nits
