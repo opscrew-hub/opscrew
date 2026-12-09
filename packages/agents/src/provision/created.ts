@@ -32,8 +32,10 @@ import {
 } from "../shared/own-server";
 import {
   type CreatedServer,
+  createdAnswers,
   type OwnServerConnection,
   readCreatedServer,
+  readOwnServer,
   recordOwnServer,
   type ServerAddress,
 } from "../shared/server-record";
@@ -311,8 +313,9 @@ function afterCreation(error: unknown, noun: string): unknown {
  * (as given, or DHCP's), id and admin login from the root's outputs by name, waits for SSH from
  * this computer within a bound, records `.opscrew/server.json` → `own` from `created` (the address,
  * port 22, the admin login, the key or the agent, how it is reached), then connects as on a first
- * contact (its host key confirmed, or named with `--host-key`, and pinned) and inspects it
- * read-only. A server at home ({@link checkCreatedHome}) then has its network read and checked.
+ * contact (its host key confirmed, or named with `--host-key`, and pinned; a run going on at the
+ * same address keeps the key it pinned) and inspects it read-only. A server at home
+ * ({@link checkCreatedHome}) then has its network read and checked.
  * The own-server flow goes on from the result (`prepareOwnServer`'s `inspected`).
  * @throws OpsCrewError when the outputs lack the server, it is not reachable from here, the
  * connection or the home's checks stop; each says the server is created but not set up yet.
@@ -336,16 +339,16 @@ export async function handOffCreated(
   const record = await readCreatedServer(deps.paths);
   if (record === undefined) throw createdServerUnknown(created.provider);
   await waitForSsh(deps, created, { address, command, services: input.services });
-  // The server is new: its login comes from the answers, and any host key pinned before is gone.
+  // Its login comes from the answers. A run going on at the same address keeps the host key it
+  // pinned and what it read at home; at another address they are gone.
+  const earlier = await readOwnServer(deps.paths);
+  const same = earlier?.host === address && earlier.port === 22;
   await recordOwnServer(deps.paths, {
     host: address,
     port: 22,
     user,
-    agent: record.agent,
-    ...(record.keyPath !== undefined ? { keyPath: record.keyPath } : {}),
-    ...(record.reachable !== undefined ? { reachable: record.reachable } : {}),
-    serve: record.serve,
-    ...(record.home !== undefined ? { home: record.home } : {}),
+    ...createdAnswers(record, same ? earlier.home : undefined),
+    ...(same && earlier.hostKey !== undefined ? { hostKey: earlier.hostKey } : {}),
   });
   const own = input.services.own ?? {};
   try {

@@ -415,6 +415,41 @@ describe("provision of a created own server (074 design 8, steps 1–6)", () => 
     expect(w.deps.reporter.text()).toContain(said);
   });
 
+  it("keeps the host key pinned before when the hand-off goes on at the same address", async () => {
+    const w = await world();
+    await recordOwnServer(w.deps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: MODULE_USER,
+      agent: false,
+      keyPath: w.key,
+      reachable: true,
+      serve: "dns-only",
+      hostKey: ED25519_FINGERPRINT,
+    });
+    // Nobody here to confirm a key, and none named: the pinned one is used.
+    await handOff(w, createdOutputs(), { hostKey: undefined });
+    expect(await readOwnServer(w.deps.paths)).toMatchObject({
+      host: OWN_IPV4,
+      hostKey: ED25519_FINGERPRINT,
+    });
+
+    // At another address the key pinned before is gone.
+    const other = await world();
+    await recordOwnServer(other.deps.paths, {
+      host: "198.51.100.40",
+      port: 22,
+      user: MODULE_USER,
+      agent: true,
+      reachable: true,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    await expect(handOff(other, createdOutputs(), { hostKey: undefined })).rejects.toMatchObject({
+      message: expect.stringContaining("host key"),
+    });
+    expect((await readOwnServer(other.deps.paths))?.hostKey).toBeUndefined();
+  });
+
   it("records the address DHCP gave it, from the root's outputs", async () => {
     const w = await world({
       plan: createdOwnPlan({ access: "tunnel" }),
