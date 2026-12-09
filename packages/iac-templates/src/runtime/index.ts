@@ -77,6 +77,7 @@ import {
   gameAgentAppVolumes,
   gameAgentBoundsHash,
   gameAgentServices,
+  gameAgentWorkerVolumes,
   renderGameAgentFiles,
 } from "./game-agent";
 import { appHealthcheck } from "./healthcheck";
@@ -346,6 +347,7 @@ export function renderCompose(
         environment(process === "worker" && hasWorkerDbEnv(plan) ? [WORKER_DB_ENV.file] : []),
       dependsOn: backing.dependsOn,
       crontab: local ? { configs: [STACK_CRONTAB] } : { volumes: [SERVER_CRONTAB.mount] },
+      workerVolumes: gameAgentWorkerVolumes(plan),
     }),
     companions.services,
     backing.services,

@@ -19,7 +19,7 @@ import {
 import { withServices } from "../catalog/__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { workflowWithScripts } from "../workflow/__fixtures__/deploy-scripts";
-import { inEnvironment, withProcesses } from "../workflow/__fixtures__/plans";
+import { inEnvironment, splitPlan, withProcesses } from "../workflow/__fixtures__/plans";
 import {
   GAME_AGENT_TOKEN_SECRET,
   GAME_AGENT_URL_VARIABLE,
@@ -51,7 +51,7 @@ import {
   renderGameAgentBounds,
   renderGameAgentFiles,
 } from "./game-agent";
-import { renderCompose, renderRuntimeFiles } from "./index";
+import { renderCompose, renderRuntimeFiles, renderServerCompose } from "./index";
 
 const VERSION = "0.2.14";
 
@@ -601,5 +601,62 @@ describe("when gameServer.agent is enabled", () => {
       ),
     );
     expect(() => renderCompose(badWorker)).toThrow(OpsCrewError);
+  });
+});
+
+describe("the workers beside a game server", () => {
+  const reader = { workers: [{ name: "reader", command: "node reader.js" }] };
+
+  it("read the game's data folder and the agent's control folder read-only on the app's server", () => {
+    const plan = withProcesses(
+      gamePlan({
+        enabled: true,
+        dataDir: "mc-data",
+        appDataPath: "/data",
+        worldDir: "world",
+        allowedActions: ["status", "game-update"],
+        updateLimits: { requireBackupFirst: true },
+        backupLimits: { dir: "worlds" },
+      }),
+      reader,
+    );
+    const doc = parse(renderCompose(plan).content) as Compose;
+    expect(doc.services.reader?.volumes).toEqual([
+      "./game-data/mc-data:/data:ro",
+      "./game-control/mc-data:/opscrew-control:ro",
+    ]);
+    // The game itself keeps its read-write data folder.
+    expect(doc.services.app?.volumes?.[0]).toBe("./game-data/mc-data:/data");
+  });
+
+  it("get no control folder without game-update, and nothing without the agent", () => {
+    const status = withProcesses(
+      gamePlan({ enabled: true, dataDir: "mc-data", allowedActions: ["status"] }),
+      reader,
+    );
+    const doc = parse(renderCompose(status).content) as Compose;
+    expect(doc.services.reader?.volumes).toEqual(["./game-data/mc-data:/game-data:ro"]);
+
+    const off = withProcesses(gamePlan({ enabled: false, allowedActions: ["status"] }), reader);
+    expect((parse(renderCompose(off).content) as Compose).services.reader?.volumes).toBeUndefined();
+  });
+
+  it("give a worker placed on another server neither mount, since only the app's server has them", () => {
+    const split = gamePlan(
+      { enabled: true, dataDir: "mc-data", allowedActions: ["status"] },
+      recreateBase(splitPlan()),
+    );
+    const plan = DeployPlanSchema.parse({
+      ...split,
+      processes: {
+        workers: [{ source: "user", name: "reader", command: "node reader.js", servers: ["data"] }],
+        cron: [],
+      },
+    });
+    const onApp = parse(renderCompose(plan).content) as Compose;
+    expect(onApp.services.reader?.volumes).toEqual(["./game-data/mc-data:/game-data:ro"]);
+    const onData = parse(renderServerCompose(plan, "data").content) as Compose;
+    expect(onData.services.reader).toBeDefined();
+    expect(onData.services.reader?.volumes).toBeUndefined();
   });
 });
