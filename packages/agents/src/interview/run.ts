@@ -32,6 +32,7 @@ import { HOSTING_TOKEN_VAR, hostingReach, SFTP_KEY_VAR } from "../hosting/panels
 import { DEFAULT_CLOUD_PROVIDER, PORTAINER_TOKEN_VAR, providerFromTokens } from "../providers";
 import {
   type CreatedServer,
+  createdAnswers,
   gitClient,
   hidePortainerAddress,
   type OwnServerConnection,
@@ -679,8 +680,21 @@ export async function runInterview(
       // The new server's address, gateway and login key stay on this computer.
       await recordCreatedServer(paths, created);
       // A first new server: an earlier server's login is forgotten, so design never inspects it
-      // and provision records the new server's own once it answers.
-      if (!createdBefore) await recordOwnServer(paths, undefined);
+      // and provision records the new server's own once it answers. The same server again: the
+      // login provision recorded (address, user, port, host key) takes the new answers.
+      const login = createdBefore ? await readOwnServer(paths) : undefined;
+      if (login === undefined) await recordOwnServer(paths, undefined);
+      else {
+        const {
+          agent: _agent,
+          keyPath: _key,
+          reachable: _reach,
+          serve: _serve,
+          home,
+          ...kept
+        } = login;
+        await recordOwnServer(paths, { ...kept, ...createdAnswers(created, home) });
+      }
       reporter.info(
         "Saved the new server's address and how OpsCrew logs in to it in .opscrew/server.json, on this computer only.",
       );

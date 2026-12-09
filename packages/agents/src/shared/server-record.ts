@@ -338,6 +338,24 @@ export type CreatedServer = z.output<typeof CreatedServerSchema>;
 /** {@link CreatedServer} as written by callers. */
 export type CreatedServerInput = z.input<typeof CreatedServerSchema>;
 
+/**
+ * The interview's answers about the server OpsCrew creates as `.opscrew/server.json` → `own` keeps
+ * them beside its login: the key OpsCrew logs in with, how the internet reaches it, how it serves
+ * the site and, at home, `home` over what design and provision read there (`recorded`).
+ */
+export function createdAnswers(
+  created: CreatedServer,
+  recorded?: OwnHome,
+): Pick<OwnServerConnectionInput, "agent" | "keyPath" | "reachable" | "serve" | "home"> {
+  return {
+    agent: created.agent,
+    ...(created.keyPath !== undefined ? { keyPath: created.keyPath } : {}),
+    ...(created.reachable !== undefined ? { reachable: created.reachable } : {}),
+    serve: created.serve,
+    ...(created.home !== undefined ? { home: { ...recorded, ...created.home } } : {}),
+  };
+}
+
 /** Host names Portainer may be reached on over plain HTTP: this computer only. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 

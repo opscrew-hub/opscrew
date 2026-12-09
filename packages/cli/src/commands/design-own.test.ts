@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { readOwnServer, recordOwnServer } from "@opscrew/agents";
 import {
@@ -180,5 +180,31 @@ describe("opscrew design on a server OpsCrew created at home", () => {
     const own = await readOwnServer(paths);
     expect(own?.home?.sshFrom).toBeDefined();
     expect(own?.home?.network).toBeDefined();
+
+    // A later interview says the server's network is not the home connection: design follows it.
+    const moved = path.join(t.dir, "moved.yaml");
+    const { "server.serve": _serve, ...rest } = JSON.parse(await readFile(answers, "utf8"));
+    await writeFile(
+      moved,
+      JSON.stringify({ ...rest, "server.home": false, "server.reachable": false }),
+    );
+    const again = context();
+    expect(await run(again, "interview", "--answers", moved), again.errors).toBe(0);
+    const kept = await readOwnServer(paths);
+    expect(kept).toMatchObject({
+      host: LAN_IPV4,
+      user: "admin",
+      port: 22,
+      hostKey: ED25519_FINGERPRINT,
+      reachable: false,
+    });
+    expect(kept?.home).toBeUndefined();
+    const detections = host.detections;
+    const redesign = context();
+    expect(await run(redesign, "design"), redesign.errors).toBe(0);
+    const replanned = await readArtifact("plan", path.join(t.root, "opscrew", "plan.yaml"));
+    expect(replanned.target).not.toHaveProperty("home");
+    expect(replanned.target).toMatchObject({ access: "tunnel", created: { provider: creator.id } });
+    expect(host.detections).toBe(detections);
   });
 });
