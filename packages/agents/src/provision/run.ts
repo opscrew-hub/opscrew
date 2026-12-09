@@ -762,12 +762,15 @@ async function provisionFlow(
     await checkProvider(deps, provider, check !== undefined ? { provider: check } : {});
   }
   // A deployed server never moves to a type with a smaller disk: the provider refuses only after
-  // switching it off (research R5, S1).
+  // switching it off (research R5, S1). The same holds for the server OpsCrew created for an own
+  // target, sized from its creator's catalogue as design reads it.
   const diskWarnings = await requireNoSmallerDisk({
     root,
     plan,
     catalogFor: async (provider, location) =>
-      (await resolveCatalog(deps, provider, location)).catalog,
+      location === undefined
+        ? vpsConnector(provider, deps).catalog()
+        : (await resolveCatalog(deps, provider, location)).catalog,
     command,
   });
   for (const warning of diskWarnings) deps.reporter.warn(warning);
