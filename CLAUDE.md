@@ -78,6 +78,30 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
     request until the lead is back, the lead posts the handover comment `AGENTS.md` describes,
     on that pull request. That's the only time a pull request still being built gets a comment.
   - After the reset: every open pull request first, then the paused work, then new tasks.
+- **Handing over the review role** (Mihailo, 2026-12-09). When a weekly limit stops the lead, the
+  founder may start a stand-in, another agent posting as `softzer0`, to review and merge until the
+  lead is back.
+  - **Before the lead stops:**
+    - **Each open pull request:** one signed comment with where its review stands: the commit
+      reviewed, the findings still open, and the next step (fixes, a re-review, the merge).
+    - **Each pull request it was still building:** the handover comment `AGENTS.md` describes.
+    - **Lead decisions** not yet written down go into the feature's `plan.md` or `tasks.md`
+      first, so the stand-in reads them from the repo.
+  - **The stand-in:**
+    - **What it follows:** this file's lead rules as written: the review cycle (every finding
+      fixed before a merge), the gate before every merge, and watching every workflow run.
+    - **Signing:** it signs every comment with its own agent's name and model.
+    - **What it decides:** implementation questions, recorded in `plan.md` or the pull request as
+      the lead would. What needs the founder still goes to the founder.
+    - **What it never does:** change the safety model, the roadmap's order or a feature's scope,
+      or cut a release.
+  - **When the lead is back:**
+    - **Reconcile:** read every review, merge and decision the stand-in made: `git log` since
+      the pause, and the pull requests' and issues' comments.
+    - **Check the merged work:** review the stand-in's merges and fix what's wrong as forward
+      commits, the same day.
+    - **Take back the queue:** the stand-in's open pull requests are now the lead's. A stand-in
+      still running hands back with one comment per open pull request, then stops.
 - **Report features exactly as built:** say which case does what and what is still unbuilt, in
   which task. Overstating counts as a cut corner. Any follow-up gets a stated time and is done next.
 - Releases: follow `docs/releasing.md` every time; each release adds its section to `CHANGELOG.md`.
