@@ -180,6 +180,9 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     one signed comment on the pull request: the commits, which finding each fixes, and anything
     you pushed back on or left open. Do this in every review cycle, also on a pull request you
     took over. The lead merges once nothing is open; don't merge it yourself.
+    - Once a pull request is open, its discussion stays there: don't comment on the issue to say
+      you opened it, that a review asked for changes or that you pushed fixes (the pull request
+      links the issue; founder, 2026-12-09).
   - **Other people's pull requests:** don't review or approve them unless the lead asks. Only the
     lead's approval counts toward a merge.
   - **After a merge:** rebase your next branch onto `main`.
