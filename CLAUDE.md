@@ -36,11 +36,17 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
   - **Approved:** merge it after checks on the current `main`.
   - **Stale:** nudge the author once.
 - **The lead's own pull requests** (Mihailo, 2026-12-09).
+  - **The review goes on the pull request, as on anyone else's.** Whoever ran it, a fresh
+    reviewer agent included, the lead posts it on the pull request as one signed comment: the
+    verdict and every finding, rated blocking, low or nit.
   - **Changes requested:** a review asks for changes on a pull request the lead opened, its own
-    work or work it took over. At once, put it back in draft (`gh pr ready <n> --undo`), with the
-    review posted on it, so nobody merges it half-fixed.
-  - **Ready again:** mark it ready (`gh pr ready <n>`) only once the fixes are pushed, their
-    comment is posted and the re-review, when one is due, passes.
+    work or work it took over. Right after posting the review, put it back in draft
+    (`gh pr ready <n> --undo`), so nobody merges it half-fixed.
+  - **The fixes get their comment too,** as `AGENTS.md`'s "When a review arrives" asks of every
+    author: once they're pushed, one signed comment with the commits, which finding each fixes,
+    and anything pushed back on or left open.
+  - **Ready again:** mark it ready (`gh pr ready <n>`) only once that comment is posted and the
+    re-review, when one is due, passes. Post the re-review's result on it as well.
   - **When to check:** at every session start, after every usage-limit reset and after every
     handover. List the lead's own open pull requests in every repository it leads, drafts
     included (`gh pr list --repo <repo> --author @me --state open`).
