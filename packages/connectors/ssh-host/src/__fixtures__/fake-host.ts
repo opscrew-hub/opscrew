@@ -215,7 +215,7 @@ export interface FakeCall {
   script: string;
   params: Record<string, string>;
   sudo: boolean;
-  /** The user a root shell ran the script as (`runuser -u deploy -- sh -c …`). */
+  /** The user a root shell ran the script as (`cd / && runuser -u deploy -- sh -c …`). */
   asUser?: string;
   /** Root through Docker: the image, and the command's whole stdin (the script and its input). */
   docker?: { image: string; stdin: string };
@@ -558,7 +558,13 @@ export class FakeHost implements RemoteExec {
       script = unquote(rest.slice("sh -c ".length));
     }
     let asUser: string | undefined;
-    const wrapped = /^runuser -u (\S+) -- sh -c ('[\s\S]*')$/.exec(script);
+    // A root shell starts in the login's home (/root, mode 700), which deploy cannot enter.
+    if (script.startsWith("runuser ")) {
+      throw new Error(
+        `fake host: runuser from the login's home, which deploy cannot enter: ${command}`,
+      );
+    }
+    const wrapped = /^cd \/ && runuser -u (\S+) -- sh -c ('[\s\S]*')$/.exec(script);
     if (wrapped?.[1] && wrapped[2]) {
       asUser = wrapped[1];
       script = unquote(wrapped[2]);
