@@ -3016,6 +3016,35 @@ const DeployPlanFieldsSchema = z.strictObject({
         keep: z.int().min(2).max(100).default(10),
       })
       .prefault({}),
+    /**
+     * Paths whose pushes don't start a deploy: GitHub `on.push.paths` patterns from the
+     * repository root, also for an app in a sub-folder (`docs/**`, `*.md`). Each is written as
+     * `!<pattern>` before the deploy's own paths, so those still deploy. Kept as written.
+     */
+    skipPaths: z
+      .array(
+        z.string().superRefine((path, ctx) => {
+          const refuse = (message: string) => ctx.addIssue({ code: "custom", message });
+          if (path === "") {
+            refuse(
+              "must not be empty: write a path pattern such as `docs/**`, or remove the entry",
+            );
+          } else if (path.startsWith("!")) {
+            refuse("leave out the `!`: OpsCrew adds it");
+          } else if (path.startsWith("/")) {
+            refuse("write it from the repository root without the leading `/`, such as `docs/**`");
+          } else if (/(^|\/)\.\.(\/|$)/.test(path)) {
+            refuse(
+              "a path inside the repository can't contain `..`: write it from the repository root",
+            );
+          }
+        }),
+      )
+      .max(100, {
+        message:
+          "list at most 100 paths; a folder pattern such as `docs/**` covers everything in it",
+      })
+      .optional(),
   }),
   security: z
     .strictObject({
@@ -3523,6 +3552,18 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
     provider === "bitbucket-pipelines"
   ) {
     checkSshPipeline(plan, ctx);
+    if ((plan.cicd.skipPaths?.length ?? 0) > 0) {
+      const name = {
+        "gitlab-ci": "GitLab CI",
+        "azure-pipelines": "Azure Pipelines",
+        "bitbucket-pipelines": "Bitbucket Pipelines",
+      }[provider];
+      ctx.addIssue({
+        code: "custom",
+        path: ["cicd", "skipPaths"],
+        message: `can't be used with cicd.provider "${provider}": OpsCrew's ${name} pipeline doesn't filter pushes by path, so it can't skip these paths there. cicd.skipPaths works only on GitHub Actions and Forgejo or Gitea Actions; remove it`,
+      });
+    }
   }
 }
 

@@ -3955,6 +3955,13 @@
             }
           },
           "additionalProperties": false
+        },
+        "skipPaths": {
+          "maxItems": 100,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
