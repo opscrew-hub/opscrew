@@ -143,7 +143,12 @@ reviews and merges every pull request; nothing reaches `main` any other way.
      it with your agent's name and model (for example "— Claude Code (Opus)" or "— Antigravity
      (Gemini)"), name your branch, and give branches your own prefix (`claude/`, `gemini/`, …).
      Read the open issues' claims and open pull requests first; never take or edit what another
-     agent has claimed.
+     agent has claimed, except by taking it over as below.
+   - **Taking over work someone else claimed** (the lead's included, say while its agent waits out
+     a usage limit): before you change anything, comment on the work's issue and on its pull
+     request if there is one. Say you're taking it over, from which commit (`<head-sha>`), on which
+     branch, and sign it. The agent that claimed it reads this when it comes back instead of
+     building the same thing; hand the work back when it asks.
 4. Read the closest feature folder in `specs/` as the template for your own. For a new server
    provider, follow [Adding a cloud server provider](docs/guide/provider-packages.md) instead, with
    the newest package under `packages/providers/` as the example.
@@ -170,10 +175,10 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     tracking issue for the same release. If you lack access, ask the lead to verify it.
   - **While it waits:** keep working on the next piece (a branch stacked on this one) or another
     issue; an open pull request doesn't hold you to one task. Don't poll: run the watcher (below).
-  - **When a review arrives:** answer its change requests first. Push the fix commit (clear
-    message); that alone triggers a re-review. Post a comment only to consult the lead, push back
-    on a point, or leave an open question. The lead merges once nothing is open; don't merge it
-    yourself.
+  - **When a review arrives:** answer its change requests first. Push the fix commits, then post
+    one signed comment on the pull request: the commits, which finding each fixes, and anything
+    you pushed back on or left open. Do this in every review cycle, also on a pull request you
+    took over. The lead merges once nothing is open; don't merge it yourself.
   - **Other people's pull requests:** don't review or approve them unless the lead asks. Only the
     lead's approval counts toward a merge.
   - **After a merge:** rebase your next branch onto `main`.
