@@ -34,7 +34,7 @@ so are its corrections to the research.
 
 ## Wave 1: the keys in `@opscrew/core`
 
-- [ ] T7801 Hybrid key formats, kinds and derivation (the default stays legacy)
+- [x] T7801 Hybrid key formats, kinds and derivation (the default stays legacy)
   - **Owns:**
     - in `packages/core/src/crypto/age.ts`, everything above `AGE_VERSION`: the HRPs,
       `agePostQuantumAvailable`, `agePostQuantumDefault`, `generateAgeIdentity`, `identityScalar`
@@ -74,7 +74,7 @@ so are its corrections to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/core && pnpm --filter @opscrew/core exec vitest run src/crypto/age.test.ts src/crypto/xwing.test.ts src/redact.test.ts`.
   - **Effort:** high.
 
-- [ ] T7802 Decrypting a copy made for a hybrid key
+- [x] T7802 Decrypting a copy made for a hybrid key
   - **Owns:**
     - in `packages/core/src/crypto/age.ts`, `unwrapFileKey`, `ageDecryptStream` and the header
       checks they need;
@@ -110,7 +110,7 @@ so are its corrections to the research.
 
 ## Wave 2: the callers
 
-- [ ] T7803 Restore with either kind of key
+- [x] T7803 Restore with either kind of key
   - **Owns:**
     - in `packages/agents/src/secrets/restore.ts`, `identityOf`; `restore.test.ts`;
     - `packages/agents/src/secrets/__fixtures__/fake-sops.ts`;
@@ -133,7 +133,7 @@ so are its corrections to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/secrets/restore.test.ts src/snapshot/restore-offsite.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7804 One kind per copy
+- [x] T7804 One kind per copy
   - **Owns:**
     - in `packages/agents/src/secrets/store.ts`, `checkedRecipients` (and exporting `sealedTo` if
       T7805 needs it);
@@ -164,7 +164,7 @@ so are its corrections to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/secrets src/rotate/addons.test.ts`.
   - **Effort:** high.
 
-- [ ] T7805 The legacy warning and the copy's kind in every status
+- [x] T7805 The legacy warning and the copy's kind in every status
   - **Owns:**
     - in `packages/agents/src/secrets/copy.ts`, `RecoveryStatus`, `recoveryStatus`,
       `recoveryStatusLines`, a new `legacyKeyWarning`, and the `warning` that
@@ -192,7 +192,7 @@ so are its corrections to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=opscrew --filter=@opscrew/mcp-server && pnpm --filter @opscrew/agents exec vitest run src/secrets src/status/certificates.test.ts && pnpm --filter opscrew exec vitest run src/commands/status.test.ts src/commands/secrets.test.ts && pnpm --filter @opscrew/mcp-server exec vitest run src/tools/status.test.ts src/tools/secrets.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7806 Each environment's copy follows its app's rule
+- [x] T7806 Each environment's copy follows its app's rule
   - **Owns:** in `packages/agents/src/secrets/copy.ts`, `refreshRecoveryCopy`'s up-to-date check
     (`:303` today); its tests in `copy.test.ts`.
   - **Reads:** design 7; FR-7811; spec US3 5; `readCopyRule`, `sealedTo`.
@@ -208,7 +208,7 @@ so are its corrections to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/secrets src/rotate/addons.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7807 The texts: both forms, short recipients, mixing caught early
+- [x] T7807 The texts: both forms, short recipients, mixing caught early
   - **Owns:**
     - in `packages/cli/src/commands/secrets.ts`, the paste prompt's text;
     - in `packages/cli/src/commands/provision.ts`, `checkRecipients`;
@@ -237,7 +237,7 @@ so are its corrections to the research.
 
 ## Wave 3: the default, the guide and the gate
 
-- [ ] T7808 Hybrid keys by default
+- [x] T7808 Hybrid keys by default
   - **Owns:**
     - in `packages/core/src/crypto/age.ts`, `agePostQuantumDefault` (now
       `agePostQuantumAvailable()`), and its test in `age.test.ts`;
@@ -259,7 +259,7 @@ so are its corrections to the research.
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/core --filter=@opscrew/agents --filter=opscrew --filter=@opscrew/mcp-server`.
   - **Effort:** medium.
 
-- [ ] T7809 The guide
+- [x] T7809 The guide
   - **Owns:** `docs/guide/secrets-recovery.md`, `docs/guide/snapshots.md` (its off-site
     copies' key and restore paragraphs only), and the requirements line of `README.md`.
   - **Reads:** FR-7813; spec Scope, US1-US3, Edge Cases; research R4.
@@ -285,7 +285,7 @@ so are its corrections to the research.
   - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7810 (lead) Review, `/simplify` and the gate
+- [x] T7810 (lead) Review, `/simplify` and the gate
   - **Accept:**
     - an Opus reviewer reviews the feature's pull request against spec and plan, the crypto in
       T7802 with xhigh effort;
@@ -296,7 +296,7 @@ so are its corrections to the research.
       embed the redactor from `@opscrew/core`;
     - `git grep` finds no `AGE-SECRET-KEY-PQ-1` or `age1pq1` followed by key data in the diff.
 
-- [ ] T7811 (lead, free) Real age and sops on the lead's computer
+- [x] T7811 (lead, free) Real age and sops on the lead's computer
   - **Needs:** no account, no server, no money. age 1.4 (`age`, `age-keygen`) on `PATH` if
     present; sops 3.13.3 as OpsCrew fetches it (`OPSCREW_SOPS_BIN` or OpsCrew's tools folder);
     Docker for step 4. A throwaway folder outside the repository; nothing from it is committed.
