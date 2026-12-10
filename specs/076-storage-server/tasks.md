@@ -562,7 +562,7 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
 "Not settled"); the provider's pinned Terraform docs. **Depends:** wave 1 merged and T7608.
 
 **Every provider task's Accept** includes:
-- the module creates one volume named `<app>-<server>` at the server's location with `size_gb` and
+- the module creates one volume named `<app>-<server>-volume` (the name destroy asks to be typed) at the server's location with `size_gb` and
   the labels, attaches it as the table says, and outputs `volume_id` and `device_path` (a string);
 - registry conformance passes; the module's arguments are snapshot-tested;
 - `infra.test.ts` validates the storage-server root with both engines (`OPSCREW_IT=1`);

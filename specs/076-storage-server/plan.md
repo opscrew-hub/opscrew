@@ -721,3 +721,8 @@ T7604, the verifier (fc47e7c88):
 - **The guide's test vector (T7628):**
   - key: 64 `0`s; `kid`: `k1`; path: `/invoices/2026/a.pdf`; `exp`: `1767225600`;
   - `sig`: `2f4687965d7df233133c5af3faf5c7a1bb6bb54eae395c945b265afcbd11ebc6`, the same from Node and from `openssl dgst -sha256 -mac HMAC`.
+
+PR #294, wave 1 (T7602, T7603):
+- **`offering.volume.pricesAsOf`:** an ISO date-time (`IsoDateTimeSchema`), as `offering.loadBalancer.pricesAsOf` is, not a bare date.
+- **Workers:** disabled workers on the storage server are skipped like disabled services.
+- **The volume's name:** the provider-side volume is named `<app>-<server>-volume`, the same name destroy asks to be typed.
