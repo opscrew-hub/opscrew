@@ -40,6 +40,24 @@ While the server holds only this app, the proxy can be switched: the plan shows 
 short interruption it causes (a few seconds for proxied hostnames, under a minute for DNS-only ones,
 while the new proxy gets its certificates). Switching several apps at once is not supported yet.
 
+## Caddy's memory
+
+Caddy gets 64 MB of memory by default, with no swap beyond it. It needs more with more traffic and open connections, and more for a moment while it reloads its configuration, which every deploy does. When it runs out, the system stops it, and every site on the server goes down until it restarts. To give it more, set `target.caddyMemoryMb` in `opscrew/plan.yaml`, then run `npx opscrew provision`; the next deploy puts it live:
+
+```yaml
+target:
+  provider: hetzner
+  caddyMemoryMb: 128 # whole MB, from 64 to 4096; 64 when absent
+```
+
+- **Several apps on one server** share its Caddy, which gets the largest value among them. Setting it in one app's plan is enough: while another OpsCrew app has a site on the server, a deploy of an app with a smaller value, or none, keeps the server's larger one, and says so. The apps' deploys never switch it back and forth.
+- **To lower it**, lower it in the plan. While the server holds only this app, its next deploy lowers it. With other apps there, lower it in every app's plan on the server, then edit `mem_limit` and `memswap_limit` under `caddy` in `/srv/edge/compose.yaml` on the server to the new value: the next deploy of any of them applies it.
+- **Only the app's own server runs Caddy.** Servers that run only [web copies](scaling.md) or [services placed on them](split-placement.md) have none, so the value applies to the app's server alone.
+- **In [your Portainer](portainer-target.md)**, the Caddy in the app's stack gets the value; each app's stack has its own.
+- **nginx and OpenLiteSpeed** have no Caddy: plans with `target.edge: nginx` or `openlitespeed` refuse `target.caddyMemoryMb`.
+
+Design, provision and [`advise`](advise.md) count the value when they check the server's memory.
+
 ## Your app's own headers
 
 On Caddy, your app may send its own `X-Content-Type-Options`, `X-Frame-Options` or
