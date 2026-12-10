@@ -441,18 +441,23 @@ function unwrapFileKey(
  * chunk only once its tag checks. It fails closed, writing nothing more: `SECRETS_KEY_REJECTED`
  * when the file is not encrypted to any identity, `ARTIFACT_INVALID` for a damaged header, a header
  * MAC or a chunk tag that doesn't check, and a truncated file. On a Node.js without post-quantum
- * support, post-quantum identities are left out and legacy ones still work.
+ * support, post-quantum identities are left out and legacy ones still work; a file none of those
+ * opens but that has post-quantum stanzas stops with `PHASE_PRECONDITION` (Node.js 24.15), since a
+ * left-out identity may be its key.
  * @throws OpsCrewError at once: `INVALID_INPUT` when an identity line of `keyText`, or the whole
  * text, is no age identity; `PHASE_PRECONDITION` when its identities are all post-quantum and this
  * Node.js is older than 24.15.
  */
 export function ageDecryptStream(keyText: string): Transform {
   const identities: Identity[] = [];
+  let postQuantumLeftOut = false;
   for (const identity of ageIdentities(keyText)) {
     // ageIdentities checked the identity's form, so it has a kind.
     const kind = ageKeyKind(identity) as AgeKeyKind;
     if (kind === "legacy" || agePostQuantumAvailable()) {
       identities.push({ kind, secret: identityScalar(identity) });
+    } else {
+      postQuantumLeftOut = true;
     }
   }
   // Only post-quantum identities, and a Node.js that can't open their stanzas: stop now.
@@ -472,6 +477,11 @@ export function ageDecryptStream(keyText: string): Transform {
     const header = parseHeader(pending.subarray(0, end + 1).toString("latin1"));
     const fileKey = unwrapFileKey(identities, header.stanzas);
     if (fileKey === undefined) {
+      // A post-quantum identity left out may be the key of the file's post-quantum stanzas.
+      const pqType = STANZAS["post-quantum"].type;
+      if (postQuantumLeftOut && header.stanzas.some(({ args }) => args[0] === pqType)) {
+        requirePostQuantum();
+      }
       throw new OpsCrewError(
         "SECRETS_KEY_REJECTED",
         "The age key cannot open the encrypted file: it is not one of the keys the file was encrypted to.",

@@ -364,8 +364,9 @@ async function decrypt(
 async function refusal(
   encrypted: Buffer,
   identity: string,
+  open = ageDecryptStream,
 ): Promise<{ code?: string; message?: string }> {
-  return decrypt(encrypted, identity).then(
+  return decrypt(encrypted, identity, 1000, open).then(
     () => ({ code: "none" }),
     (error: { code?: string; message?: string }) => error,
   );
@@ -660,6 +661,49 @@ describe("age decryption", () => {
       true,
     );
   });
+
+  hybrid(
+    `without post-quantum support, a key text of both kinds stops on a post-quantum file and writes nothing ${needs}`,
+    async () => {
+      const { age } = await withoutPostQuantum();
+      const legacy = keyOf("legacy");
+      const pq = keyOf("post-quantum");
+      const keyText = [
+        `# public key: ${legacy.recipient}`,
+        legacy.identity,
+        `# public key: ${pq.recipient}`,
+        pq.identity,
+        "",
+      ].join("\n");
+
+      // A file made only for the post-quantum key: its key is in the text, so not "another key".
+      const out = age.ageDecryptStream(keyText);
+      const written: Buffer[] = [];
+      out.on("data", (data: Buffer) => written.push(data));
+      const forPq = ageEncrypt(randomBytes(70_000), [pq.recipient]);
+      const stop = await pipeline(Readable.from([forPq]), out).then(
+        () => ({ code: "none", message: "" }),
+        (error: { code?: string; message: string }) => error,
+      );
+      expect(stop.code).toBe("PHASE_PRECONDITION");
+      expect(stop.message).toMatch(/Node\.js 24\.15/);
+      expect(stop.message).not.toContain(pq.identity.slice(-58));
+      expect(written).toHaveLength(0);
+
+      // The same key text still opens a legacy file.
+      const plain = randomBytes(70_000);
+      const forLegacy = ageEncrypt(plain, [legacy.recipient]);
+      expect((await decrypt(forLegacy, keyText, 1000, age.ageDecryptStream)).equals(plain)).toBe(
+        true,
+      );
+
+      // A file for neither key, with no post-quantum stanza, is another key's file.
+      const forNeither = ageEncrypt(randomBytes(100), [keyOf("legacy").recipient]);
+      expect((await refusal(forNeither, keyText, age.ageDecryptStream)).code).toBe(
+        "SECRETS_KEY_REJECTED",
+      );
+    },
+  );
 
   it("refuses an identity that is not one at once", () => {
     for (const bad of [
