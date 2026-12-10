@@ -32,6 +32,23 @@ interface FakeCluster {
     number,
     Array<{ name: string; description?: string; snaptime?: number; vmstate?: number }>
   >;
+  /** The guest agent's `network-get-interfaces` answer per VM; absent: the agent isn't running. */
+  agent?: Record<number, unknown>;
+  /** An error status the agent's route answers with per VM, such as 403 for a refused token. */
+  agentStatus?: Record<number, number>;
+}
+
+/** One interface of the guest agent's answer, with its addresses. */
+function agentInterface(name: string, addresses: Array<[type: "ipv4" | "ipv6", ip: string]>) {
+  return {
+    name,
+    "hardware-address": "bc:24:11:00:00:01",
+    "ip-addresses": addresses.map(([type, ip]) => ({
+      "ip-address-type": type,
+      "ip-address": ip,
+      prefix: type === "ipv4" ? 24 : 64,
+    })),
+  };
 }
 
 function makeFakeServerHarness(overrides: Partial<FakeCluster> = {}) {
@@ -144,6 +161,32 @@ function makeFakeServerHarness(overrides: Partial<FakeCluster> = {}) {
       /^\/nodes\/[^/]+\/qemu\/\d+\/status\/(shutdown|start|reboot)$/.test(path)
     ) {
       return ok(upid);
+    }
+
+    const agentMatch = /^\/nodes\/([^/]+)\/qemu\/(\d+)\/agent\/network-get-interfaces$/.exec(path);
+    if (req.method === "GET" && agentMatch) {
+      const vmid = Number(agentMatch[2]);
+      const status = cluster.agentStatus?.[vmid];
+      if (status !== undefined) {
+        return {
+          status,
+          headers: {},
+          text: JSON.stringify({
+            data: null,
+            message: `Permission check failed (/vms/${vmid}, VM.GuestAgent.Audit)\n`,
+          }),
+        };
+      }
+      const answer = cluster.agent?.[vmid];
+      if (answer === undefined) {
+        // Proxmox VE's answer while the guest agent doesn't run.
+        return {
+          status: 500,
+          headers: {},
+          text: JSON.stringify({ data: null, message: "QEMU guest agent is not running\n" }),
+        };
+      }
+      return ok(answer);
     }
 
     if (req.method === "GET" && /^\/nodes\/[^/]+\/tasks\/[^/]+\/status$/.test(path)) {
@@ -299,5 +342,80 @@ describe("074 T7405: Proxmox VE servers and snapshots API", () => {
       "/nodes/pve1/qemu/101/status/reboot",
     ]);
     expect(calls.some((c) => c.path.endsWith("/status/stop"))).toBe(false);
+  });
+});
+
+describe("074 T7417 (L-new-3): the VM's current address from its guest agent", () => {
+  it("reads the first IPv4 that isn't loopback, link-local or unspecified, across interfaces", async () => {
+    const { api, calls } = makeFakeServerHarness({
+      agent: {
+        101: {
+          result: [
+            agentInterface("lo", [
+              ["ipv4", "127.0.0.1"],
+              ["ipv6", "::1"],
+            ]),
+            agentInterface("eth0", [
+              ["ipv6", "fe80::be24:11ff:fe00:1"],
+              ["ipv4", "169.254.10.20"],
+              ["ipv4", "0.0.0.0"],
+            ]),
+            agentInterface("eth1", [
+              ["ipv4", "192.0.2.57"],
+              ["ipv4", "192.0.2.58"],
+            ]),
+          ],
+        },
+      },
+    });
+
+    await expect(api.serverAddress?.("101")).resolves.toBe("192.0.2.57");
+    expect(calls.map((c) => c.path)).toContain("/nodes/pve1/qemu/101/agent/network-get-interfaces");
+  });
+
+  it("is undefined when the VM has only loopback and link-local addresses, or none yet", async () => {
+    const { api } = makeFakeServerHarness({
+      agent: {
+        101: {
+          result: [
+            agentInterface("lo", [["ipv4", "127.0.0.1"]]),
+            agentInterface("eth0", [["ipv4", "169.254.1.1"]]),
+          ],
+        },
+        102: { result: [{ name: "eth0", "hardware-address": "bc:24:11:00:00:02" }] },
+      },
+    });
+
+    await expect(api.serverAddress?.("101")).resolves.toBeUndefined();
+    await expect(api.serverAddress?.("102")).resolves.toBeUndefined();
+  });
+
+  it("is undefined, without throwing, when the guest agent doesn't answer, after one request", async () => {
+    const { api, calls } = makeFakeServerHarness();
+
+    await expect(api.serverAddress?.("101")).resolves.toBeUndefined();
+    // A silent agent costs one round trip: its 500 is not retried as other reads are.
+    expect(calls.filter((c) => c.path.endsWith("/agent/network-get-interfaces"))).toHaveLength(1);
+  });
+
+  it("still stops when Proxmox VE refuses the token on the agent's read", async () => {
+    for (const status of [401, 403]) {
+      const { api } = makeFakeServerHarness({ agentStatus: { 101: status } });
+      await expect(api.serverAddress?.("101")).rejects.toMatchObject({
+        code: "CREDENTIALS_INVALID",
+      });
+    }
+  });
+
+  it("still stops when the VM is not on any node", async () => {
+    const { api } = makeFakeServerHarness();
+
+    await expect(api.serverAddress?.("555")).rejects.toThrow("was not found on any node");
+  });
+
+  it("is undefined when the agent's answer isn't the shape Proxmox VE documents", async () => {
+    const { api } = makeFakeServerHarness({ agent: { 101: { result: "not a list" } } });
+
+    await expect(api.serverAddress?.("101")).resolves.toBeUndefined();
   });
 });

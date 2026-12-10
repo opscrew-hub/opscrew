@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import type {
   AppServer,
   ServerSnapshot,
@@ -14,6 +15,7 @@ import {
   parseProxmoxVmId,
   resolveVmNode,
   VmConfigSchema,
+  vmPath,
 } from "./client";
 
 /** Prefix for every Proxmox VE VM snapshot created and managed by OpsCrew. */
@@ -40,6 +42,31 @@ const ProxmoxSnapshotEntrySchema = z.object({
 });
 
 const UpidSchema = z.string().min(1);
+
+/** The guest agent's `network-get-interfaces` answer: each interface with its addresses. */
+const AgentInterfacesSchema = z.object({
+  result: z.array(
+    z.object({
+      name: z.string(),
+      "ip-addresses": z
+        .array(z.object({ "ip-address-type": z.string(), "ip-address": z.string() }))
+        .optional(),
+    }),
+  ),
+});
+
+/** The first IPv4 in `interfaces` other than loopback, link-local (169.254/16) or 0.0.0.0. */
+function firstUsableIpv4(interfaces: z.output<typeof AgentInterfacesSchema>): string | undefined {
+  for (const { "ip-addresses": addresses = [] } of interfaces.result) {
+    for (const address of addresses) {
+      const ip = address["ip-address"];
+      if (address["ip-address-type"] !== "ipv4" || !isIPv4(ip)) continue;
+      if (ip === "0.0.0.0" || ip.startsWith("127.") || ip.startsWith("169.254.")) continue;
+      return ip;
+    }
+  }
+  return undefined;
+}
 
 /** Parses an OpsCrew Proxmox snapshot ID in the form `<vmid>:<snapname>`. */
 export function parseProxmoxSnapshotId(snapshotId: string): { vmid: number; snapname: string } {
@@ -80,7 +107,7 @@ async function assertStorageSupportsSnapshots(
 ): Promise<void> {
   const [config, storages] = await Promise.all([
     client.get(
-      `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/config`,
+      `${vmPath(node, vmid)}/config`,
       VmConfigSchema,
       `read disk configuration of VM ${vmid}`,
     ),
@@ -151,6 +178,41 @@ export function createProxmoxServerApi(
 ): ServerSnapshotApi {
   const now = options.now ?? (() => new Date());
 
+  /** Sends a VM task (`POST`, or `DELETE`) under VM `vmid`'s path and waits until it finishes. */
+  async function vmTask(
+    vmid: number,
+    node: string,
+    task: {
+      method?: "POST" | "DELETE";
+      path: string;
+      action: string;
+      body?: Record<string, unknown>;
+      timeoutMs?: number | undefined;
+    },
+  ): Promise<void> {
+    const upid = await client.request({
+      method: task.method ?? "POST",
+      path: `${vmPath(node, vmid)}${task.path}`,
+      schema: UpidSchema,
+      action: task.action,
+      ...(task.body === undefined ? {} : { body: task.body }),
+    });
+    await client.waitForTask(node, upid, task.action, {
+      ...(task.timeoutMs === undefined ? {} : { timeoutMs: task.timeoutMs }),
+    });
+  }
+
+  /** A graceful power action on the VM behind `serverId` (`/status/<action>`), never `stop`. */
+  async function powerTask(
+    serverId: string,
+    action: "shutdown" | "start" | "reboot",
+    verb: string,
+  ): Promise<void> {
+    const vmid = parseProxmoxVmId(serverId);
+    const node = await resolveVmNode(client, vmid);
+    await vmTask(vmid, node, { path: `/status/${action}`, action: `${verb} VM ${vmid}`, body: {} });
+  }
+
   return {
     async findAppServers(app: string): Promise<AppServer[]> {
       const targetTag = `opscrew-app-${app.trim().toLowerCase()}`;
@@ -164,6 +226,26 @@ export function createProxmoxServerApi(
         }));
     },
 
+    async serverAddress(serverId: string): Promise<string | undefined> {
+      const vmid = parseProxmoxVmId(serverId);
+      const node = await resolveVmNode(client, vmid);
+      try {
+        // Not repeated on a 5xx: that is how Proxmox VE says the agent doesn't run.
+        const interfaces = await client.request({
+          path: `${vmPath(node, vmid)}/agent/network-get-interfaces`,
+          schema: AgentInterfacesSchema,
+          action: `read VM ${vmid}'s addresses from its guest agent`,
+          retryServerErrors: false,
+        });
+        return firstUsableIpv4(interfaces);
+      } catch (error) {
+        // Proxmox VE answers with an error while the guest agent doesn't run, and an answer that
+        // isn't the documented shape tells nothing either. A refused token still stops.
+        if (error instanceof OpsCrewError && error.code === "PROVIDER_ERROR") return undefined;
+        throw error;
+      }
+    },
+
     async snapshotServer(
       serverId: string,
       request: SnapshotRequest,
@@ -173,18 +255,11 @@ export function createProxmoxServerApi(
       await assertStorageSupportsSnapshots(client, node, vmid);
 
       const snapname = resolveSnapshotName(request.name, now);
-      const upid = await client.post(
-        `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/snapshot`,
-        UpidSchema,
-        `snapshot VM ${vmid}`,
-        {
-          snapname,
-          description: request.description,
-          vmstate: 0,
-        },
-      );
-      await client.waitForTask(node, upid, `snapshot VM ${vmid}`, {
-        ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+      await vmTask(vmid, node, {
+        path: "/snapshot",
+        action: `snapshot VM ${vmid}`,
+        body: { snapname, description: request.description, vmstate: 0 },
+        timeoutMs: request.timeoutMs,
       });
       return { snapshotId: `${vmid}:${snapname}` };
     },
@@ -193,7 +268,7 @@ export function createProxmoxServerApi(
       const vmid = parseProxmoxVmId(serverId);
       const node = await resolveVmNode(client, vmid);
       const entries = await client.get(
-        `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/snapshot`,
+        `${vmPath(node, vmid)}/snapshot`,
         z.array(ProxmoxSnapshotEntrySchema),
         `list snapshots of VM ${vmid}`,
       );
@@ -213,12 +288,11 @@ export function createProxmoxServerApi(
     async deleteSnapshot(snapshotId: string): Promise<void> {
       const { vmid, snapname } = parseProxmoxSnapshotId(snapshotId);
       const node = await resolveVmNode(client, vmid);
-      const upid = await client.delete(
-        `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/snapshot/${encodeURIComponent(snapname)}`,
-        UpidSchema,
-        `delete snapshot "${snapname}" of VM ${vmid}`,
-      );
-      await client.waitForTask(node, upid, `delete snapshot "${snapname}" of VM ${vmid}`);
+      await vmTask(vmid, node, {
+        method: "DELETE",
+        path: `/snapshot/${encodeURIComponent(snapname)}`,
+        action: `delete snapshot "${snapname}" of VM ${vmid}`,
+      });
     },
 
     async rebuild(serverId: string, snapshotId: string): Promise<void> {
@@ -232,51 +306,25 @@ export function createProxmoxServerApi(
         );
       }
       const node = await resolveVmNode(client, vmid);
-      const upid = await client.post(
-        `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/snapshot/${encodeURIComponent(snapname)}/rollback`,
-        UpidSchema,
-        `roll back VM ${vmid} to snapshot "${snapname}"`,
+      await vmTask(vmid, node, {
+        path: `/snapshot/${encodeURIComponent(snapname)}/rollback`,
+        action: `roll back VM ${vmid} to snapshot "${snapname}"`,
         // OpsCrew's snapshots hold no RAM, so the VM is stopped after a rollback: start it again.
-        { start: 1 },
-      );
-      await client.waitForTask(node, upid, `roll back VM ${vmid} to snapshot "${snapname}"`);
+        body: { start: 1 },
+      });
     },
 
     async powerOff(serverId: string): Promise<void> {
-      const vmid = parseProxmoxVmId(serverId);
-      const node = await resolveVmNode(client, vmid);
       // Graceful ACPI shutdown only — never hard power-off (/status/stop).
-      const upid = await client.post(
-        `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/status/shutdown`,
-        UpidSchema,
-        `shut down VM ${vmid}`,
-        {},
-      );
-      await client.waitForTask(node, upid, `shut down VM ${vmid}`);
+      await powerTask(serverId, "shutdown", "shut down");
     },
 
     async powerOn(serverId: string): Promise<void> {
-      const vmid = parseProxmoxVmId(serverId);
-      const node = await resolveVmNode(client, vmid);
-      const upid = await client.post(
-        `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/status/start`,
-        UpidSchema,
-        `start VM ${vmid}`,
-        {},
-      );
-      await client.waitForTask(node, upid, `start VM ${vmid}`);
+      await powerTask(serverId, "start", "start");
     },
 
     async restart(serverId: string): Promise<void> {
-      const vmid = parseProxmoxVmId(serverId);
-      const node = await resolveVmNode(client, vmid);
-      const upid = await client.post(
-        `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/status/reboot`,
-        UpidSchema,
-        `reboot VM ${vmid}`,
-        {},
-      );
-      await client.waitForTask(node, upid, `reboot VM ${vmid}`);
+      await powerTask(serverId, "reboot", "reboot");
     },
   };
 }
