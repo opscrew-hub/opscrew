@@ -388,11 +388,11 @@ OpsCrew today (read in the repository):
 
 ## Open points and the lead's decisions (2026-12-10)
 
-1. **The volume: for the founder.** OpsCrew has no provider-volume resource. R6 proposes a
-   directory on the server's own disk (and a user-chosen directory or mount on an own server), and
-   no provider volume in 076. The roadmap says "a storage volume", so adding attached volumes at
-   created servers (a resource and a token scope per provider) or leaving them out is the
-   founder's call. The spec waits on it.
+1. **The volume: attached volumes** (the founder, 2026-12-10). 076 creates a provider volume
+   (attached block storage) for each storage server it creates, so the storage can grow without
+   changing the server. This replaces R6's own-disk proposal for created servers. On a server the
+   user owns, the data stays in any folder or mount the user names. Each provider's volume
+   resource, attachment, token scope, sizes and prices are R9 (to be written).
 2. **One kind per storage server** (lead). Both kinds want the root of `storage.<domain>`, and
    one kind per server keeps the edge, the snapshot and the drill to one shape each. The plan
    chooses the kind. An app that wants both gets two storage servers in a later feature, if asked.
