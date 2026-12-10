@@ -15,6 +15,7 @@ import {
   type RuntimeFileName,
   SHARED_DIRS,
 } from "./constants";
+import type { DataVolumeFacts } from "./data-volume";
 import {
   type AppRecord,
   AppRecordSchema,
@@ -1240,5 +1241,27 @@ export function parseDnsUpdaterFiles(text: string): DnsUpdaterFiles {
     service: hashed("service"),
     timer: hashed("timer"),
     dir: fileMode(values.get("dir")),
+  };
+}
+
+/** `data-volume.inspect`'s `key=value` lines; a value missing or not a whole number is null. */
+export function parseDataVolume(text: string): DataVolumeFacts {
+  const values = new Map<string, string>();
+  for (const line of linesOf(text)) {
+    const at = line.indexOf("=");
+    const key = line.slice(0, at);
+    if (at > 0 && !values.has(key)) values.set(key, line.slice(at + 1));
+  }
+  const bytes = (key: string) => {
+    const value = values.get(key);
+    return value !== undefined && /^\d{1,16}$/.test(value) ? Number(value) : null;
+  };
+  return {
+    mounted: values.get("mounted") === "yes",
+    marker: values.get("marker") ?? null,
+    sizeBytes: bytes("size"),
+    usedBytes: bytes("used"),
+    diskBytes: bytes("disk"),
+    filesystemBytes: bytes("filesystem"),
   };
 }
