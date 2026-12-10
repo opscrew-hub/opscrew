@@ -513,11 +513,30 @@ describe("applyWithConnectorRemoval of a server OpsCrew adopted (ADR 0029, D14)"
       allowDestroy: true,
       replan: s.replan,
     }).catch((e: unknown) => e);
+    // The release didn't finish, so the server isn't said to be shut down.
+    const console = adopter.texts.destroy.console;
     expect(error).toMatchObject({
       code: "PROVIDER_ERROR",
       message: `OpsCrew could not release the ${adopter.displayName} ${adopter.serverNoun} ${ID}: the panel did not answer. Nothing more was applied, and the infrastructure state is unchanged.`,
+      hint: `Check it in ${console}, then run \`opscrew destroy\` again; a ${adopter.serverNoun} released already is not released again.`,
     });
     expect(s.engine.stateRemoved).toEqual([]);
     expect(s.engine.applied).toEqual([]);
+  });
+
+  it("stops before anything is released when the plan does not say the server's id, never saying it is shut down", async () => {
+    const s = await adopted();
+    const approved = { ...s.approved, planJson: { format_version: "1.2", resource_changes: [] } };
+    const error = await applyWithConnectorRemoval(s.run, approved, {
+      allowDestroy: true,
+      replan: s.replan,
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("so OpsCrew cannot release it. Nothing was released"),
+      hint: "Run `opscrew destroy` again without `--approve` to plan afresh.",
+    });
+    expect(s.events).toEqual([]);
+    expect(s.engine.calls).toEqual([]);
   });
 });

@@ -115,7 +115,6 @@ import {
 } from "../providers";
 import { moveInProgress, requireNoMoveInProgress } from "../provision/guard";
 import {
-  type AdoptedServer,
   adoptsServers,
   appMemoryMb,
   designOptionLine,
@@ -580,17 +579,13 @@ async function serverAnswers(
   if (!(isCloudProvider(provider) && setsUpByHostPlan(provider))) return readOwnServer(deps.paths);
   if (adoptsServers(provider)) {
     const adopted = await readAdoptedServer(deps.paths);
-    return adopted === undefined
-      ? undefined
-      : { reachable: true, serve: adopted.serve, ...adoptedHost(adopted) };
+    if (adopted === undefined) return undefined;
+    // The address is known once provision read it.
+    const host = adopted.ipv4 === undefined ? {} : { host: adopted.ipv4 };
+    return { reachable: true, serve: adopted.serve, ...host };
   }
   const created = await readCreatedServer(deps.paths);
   return created === undefined ? undefined : { ...created, host: created.address };
-}
-
-/** The adopted server's address once provision read it; unknown before. */
-function adoptedHost(adopted: AdoptedServer): { host?: string } {
-  return adopted.ipv4 === undefined ? {} : { host: adopted.ipv4 };
 }
 
 async function ownServerAccess(

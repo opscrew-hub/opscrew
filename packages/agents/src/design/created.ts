@@ -21,6 +21,7 @@ import { requireNoSharedPreviews } from "../previews/host";
 import { vpsConnector } from "../providers";
 import { adoptsServers, readCreatedServer } from "../shared/server-record";
 import type { Components, DesignedComponents } from "./components";
+import { setupFeeTerm } from "./cost";
 import type { HomeDesign } from "./home";
 import {
   CREATED_SERVER_PRICE_NOTE,
@@ -131,8 +132,8 @@ function orderedLocation(
 
 /**
  * What a server the user orders at `definition` costs there (`server` at `location`, its monthly
- * price billed by the provider), and how design says so. A custom size the catalogue doesn't list
- * has no price OpsCrew knows.
+ * price billed by the provider), and how design says so, with its one-time setup fee beside the
+ * monthly price. A custom size the catalogue doesn't list has no price OpsCrew knows.
  */
 function orderedPrice(
   definition: ReturnType<typeof cloudProvider>,
@@ -153,6 +154,7 @@ function orderedPrice(
     };
   }
   const price = `${formatMoney(server.monthly)} a month, ${taxLabel(server.monthly.currency, server.pricesIncludeVat)}`;
+  const fee = setupFeeTerm(server);
   return {
     cost: CostEstimateSchema.parse({
       monthly: server.monthly,
@@ -168,7 +170,7 @@ function orderedPrice(
       source: server.source,
       asOf: server.asOf,
     }),
-    priceNote: `You order the ${serverNoun} in ${displayName}'s portal, in ${where}, and ${displayName} bills it: ${price}.`,
+    priceNote: `You order the ${serverNoun} in ${displayName}'s portal, in ${where}, and ${displayName} bills it: ${price}.${fee === undefined ? "" : ` ${fee}`}`,
   };
 }
 

@@ -127,6 +127,14 @@ describe("adoptionDrift of a server the user ordered (ADR 0029, D14)", () => {
     }
     expect(api.calls).toEqual([]);
   });
+
+  it("stops without the provider's credentials instead of reporting no drift", async () => {
+    // `deps.env` is empty, so the provider's connector has no adoption API.
+    await expect(adoptionDrift(deps, plan, outputs, undefined)).rejects.toMatchObject({
+      code: "CREDENTIALS_MISSING",
+      message: expect.stringContaining(`OpsCrew cannot reach ${adopter.displayName}`),
+    });
+  });
 });
 
 describe("firewallDrift of a server the user ordered (ADR 0029, D8 and D14)", () => {

@@ -644,6 +644,11 @@ describe("a server the user orders, which OpsCrew adopts (ADR 0029, D14)", () =>
     expect(design.priceNote).toContain(`You order the ${definition.serverNoun} in`);
     expect(design.option.summary).toContain(design.priceNote);
     expect(design.option.summary).not.toContain(CREATED_SERVER_PRICE_NOTE);
+    // The provider's one-time setup fee is said beside the monthly price, never counted in it.
+    expect(fitting?.setupFee).toBeDefined();
+    expect(design.priceNote).toMatch(
+      /\. Plus a one-time setup fee of .+ when the server is created, not part of the monthly price\.$/,
+    );
   });
 
   it("stops when the requirements say no region to order the server in", async () => {

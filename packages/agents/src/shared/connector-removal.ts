@@ -201,6 +201,8 @@ async function cancel(
     const reason = reasonOf(error);
     await audit(`${verb} failed`, reason);
     const already = done.length > 0 ? ` ${cancelledText(done)} already.` : "";
+    // A release that failed may not have shut the server down.
+    const shutDown = adopted ? "" : ` ${shutDownText(console)}`;
     throw new OpsCrewError(
       "PROVIDER_ERROR",
       deps.redactor.redact(
@@ -208,7 +210,7 @@ async function cancel(
       ),
       {
         hint: deps.redactor.redact(
-          `${hintOf(error)}Check it in ${console}, then run \`${run.command}\` again; a ${serverNoun} ${did} already is not ${did} again. It is shut down: start it again in ${console} if you keep it.`,
+          `${hintOf(error)}Check it in ${console}, then run \`${run.command}\` again; a ${serverNoun} ${did} already is not ${did} again.${shutDown}`,
         ),
         cause: error,
       },
@@ -224,6 +226,11 @@ async function cancel(
   }
   await audit("cancelled server", `contract ends ${ends}`);
   deps.reporter.success(`Cancelled ${server.label}: its contract ends on ${ends}.`);
+}
+
+/** What a stop says of a server it couldn't cancel: it is shut down, and where to start it again. */
+function shutDownText(console: string): string {
+  return `It is shut down: start it again in ${console} if you keep it.`;
 }
 
 /**
@@ -330,13 +337,16 @@ export async function applyWithConnectorRemoval(
   // Every id first: no server is cancelled when one of them cannot be.
   const unknown = servers.find((server) => server.id === undefined);
   if (unknown !== undefined) {
-    const [verb, did] = adoptedServer(unknown) ? ["release", "released"] : ["cancel", "cancelled"];
+    const adopted = adoptedServer(unknown);
+    const [verb, did] = adopted ? ["release", "released"] : ["cancel", "cancelled"];
+    // Nothing released a server the user ordered, so it isn't said to be shut down.
+    const shutDown = adopted
+      ? ""
+      : ` ${shutDownText(cloudProvider(unknown.provider).texts.destroy.console)}`;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The approved plan deletes ${unknown.label} without saying its id, so OpsCrew cannot ${verb} it. Nothing was ${did}, and the infrastructure state is unchanged.`,
-      {
-        hint: `${afresh(command)}. It is shut down: start it again in ${cloudProvider(unknown.provider).texts.destroy.console} if you keep it.`,
-      },
+      { hint: `${afresh(command)}.${shutDown}` },
     );
   }
   const known = servers.filter((server): server is KnownServer => server.id !== undefined);

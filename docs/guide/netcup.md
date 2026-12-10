@@ -84,7 +84,8 @@ export NETCUP_SCP_REFRESH_TOKEN=…
 
 3. **`npx opscrew design`:** recommends the smallest x86 G12.5 plan that fits your app, at the
    location for your users' region (below), with its net EUR monthly price from the dated list
-   (`2026-12-06`), and records the plan and the location in `opscrew/plan.yaml`. It only prices
+   (`2026-12-06`) and the one-time setup fee of a 1-month contract beside it, and records the plan
+   and the location in `opscrew/plan.yaml`. It only prices
    the server: if it recommends a larger plan than the one you ordered, upgrade it in CCP.
 4. **`npx opscrew adapt`:** prepares the app for container deployment, as on any other provider.
 5. **`npx opscrew provision`:** in this order, and nothing changes before your first approval:
@@ -92,7 +93,9 @@ export NETCUP_SCP_REFRESH_TOKEN=…
       you answered must be there, enabled, with a public IPv4 address, and not tagged for another
       OpsCrew app; otherwise OpsCrew stops and says what to fix. It records the server's addresses
       in `.opscrew/server.json`. It also stops when another server is tagged for your app that the
-      infrastructure state doesn't know.
+      infrastructure state doesn't know. With `--approve <hash>`, for a plan `--plan-only` saved,
+      it records nothing and stops when the server's IPv4 address changed since that plan: plan
+      again.
    2. **Approval 1, the infrastructure plan:** the server's record and its firewall in built-in
       `terraform_data` state (no third-party Terraform provider), and the DNS records. You approve
       its SHA-256 hash; the approval names the server by its id and says OpsCrew never wipes or
@@ -100,7 +103,7 @@ export NETCUP_SCP_REFRESH_TOKEN=…
    3. **The adoption, after that approval only:** OpsCrew adopts the server by the id in the
       approved plan, never by a name: it adds your project's deploy key to SCP's SSH keys and sets
       the server's nickname to `opscrew-app:<app>`. It never wipes or reinstalls the server, and it
-      stops when SCP reports another address than the plan holds.
+      stops when SCP reports another address than the one recorded in `.opscrew/server.json`.
    4. **The apply and the firewall:** OpsCrew applies the plan, then applies netcup's hypervisor
       firewall through SCP (below).
    5. **The first SSH contact:** OpsCrew waits up to five minutes for SSH on the server's IPv4
@@ -180,7 +183,8 @@ cancel billing contracts, it then:
 1. **Removes the app from the server** through a host plan you approve, as on any server you own.
 2. **Releases the server** through the plan you approved with `allowDestroy`: OpsCrew clears its
    `opscrew-app:<app>` nickname on the approved numeric server id and powers it off gracefully, and
-   never deletes it or wipes its disk. It then deletes the DNS records and its hypervisor firewall
+   never deletes it or wipes its disk. It changes nothing on a server tagged for another OpsCrew
+   app, and stops. It then deletes the DNS records and its hypervisor firewall
    policy, and forgets the server's id and login in `.opscrew/server.json`.
 3. **Cancel billing in CCP:** log in to netcup's
    [Customer Control Panel](https://www.customercontrolpanel.de/) and cancel the server contract
