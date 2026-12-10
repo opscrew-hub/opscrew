@@ -189,6 +189,10 @@ reviews and merges every pull request; nothing reaches `main` any other way.
   - Never one pull request per task.
   - **Description:** what it does, which issues it resolves (a `Fixes #n` line for each), how you
     tested it (commands and results), and every open question.
+  - **Draft, then ready** (Mihailo, 2026-12-10): open it as a draft while you build. Once its
+    tasks are done and `pnpm check` is green, mark it ready yourself (`gh pr ready <n>`); that is
+    what asks the lead for a review. After a review asks for changes, it goes back to draft
+    (`gh pr ready <n> --undo`) until the fixes are pushed and their comment is posted.
   - **Notes for the reviewer** (Mihailo, 2026-12-10): right before you mark it ready for review
     (or right after you open it ready), post one signed comment on it, but only when the reviewer
     would otherwise have to ask:
