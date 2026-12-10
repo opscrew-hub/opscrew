@@ -600,6 +600,30 @@ describe("refreshRecoveryCopy", () => {
       warning: expect.stringContaining("opscrew/.sops.yaml, which names the keys that open it"),
     });
   });
+
+  it.skipIf(!agePostQuantumAvailable())(
+    "refuses recorded recipients (D16) that mix the kinds or are no age keys, before sops runs (078 FR-7807; needs Node.js 24.15 or later)",
+    async () => {
+      const { deps, root, sops, identity } = await withFirstCopy();
+      await rm(join(root, "opscrew"), { recursive: true });
+      await writeLocal(deps, { "state/server.json": '{"ipv4":"203.0.113.11"}\n' });
+      const record = await readRecord(deps.paths);
+      const main = ageRecipientOf(identity);
+      const hybrid = generateAgeIdentity(undefined, { postQuantum: true }).recipient;
+      const runs = sops.calls.length;
+      for (const [recipients, says] of [
+        [[main, hybrid], "names a post-quantum age key and a legacy one"],
+        [[main, "age1-not-a-key"], "does not name one or two age keys"],
+      ] as const) {
+        await writeRecord(deps.paths, { ...record, recipients: [...recipients] });
+        const error = await failure(refreshRecoveryCopy(deps, PLAN));
+        expect(error.code).toBe("ARTIFACT_INVALID");
+        expect(error.message).toContain(says);
+        expect(error.message).not.toContain(hybrid);
+      }
+      expect(sops.calls).toHaveLength(runs);
+    },
+  );
 });
 
 describe("rotateRecoveryKey", () => {

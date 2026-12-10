@@ -27,6 +27,7 @@ import type { PhaseDeps } from "../context";
 import { COPY_PATH, copyPath, readLocalFiles } from "./files";
 import {
   CopyMetadataSchema,
+  checkedRecipients,
   copyFile,
   folderCopyPath,
   gitattributesFile,
@@ -376,8 +377,17 @@ export async function refreshRecoveryCopy(
     return { changed: false };
   }
 
-  // A first provision that stopped before its pull request kept them in the record (D16).
-  let recipients = inCheckout?.recipients ?? record.recipients;
+  // A first provision that stopped before its pull request kept them in the record (D16), checked
+  // as a rule is: one or two age keys of one kind (078 FR-7807).
+  let recipients =
+    inCheckout?.recipients ??
+    (record.recipients === undefined
+      ? undefined
+      : checkedRecipients(
+          record.recipients,
+          "The keys this computer kept for the recovery copy (recovery.json in OpsCrew's folder)",
+          deps.paths.app,
+        ));
   if (recipients === undefined && record.copySha256 !== undefined) {
     return {
       changed: false,

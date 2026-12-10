@@ -229,7 +229,7 @@ export interface CopyRule {
  * `recipients` when they are one or two age keys of one kind; otherwise a plain stop naming
  * `where`. A copy sealed to both kinds is only as strong as the legacy key (078 FR-7807).
  */
-function checkedRecipients(
+export function checkedRecipients(
   recipients: string[] | undefined,
   where: string,
   app: string | undefined,
