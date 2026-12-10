@@ -21,7 +21,6 @@ export {
   agePostQuantumAvailable,
   ageRecipientOf,
   generateAgeIdentity,
-  isAgeIdentity,
   isAgeRecipient,
   shortAgeRecipient,
 } from "./crypto/age";
