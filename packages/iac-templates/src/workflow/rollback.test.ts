@@ -1478,6 +1478,76 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       }
     });
 
+    describe("Caddy's memory limit (target.caddyMemoryMb)", () => {
+      /** `plan` with Caddy at `mb`. */
+      const caddyAt = (mb: number) =>
+        DeployPlanSchema.parse({ ...plan, target: { ...plan.target, caddyMemoryMb: mb } });
+      /** Caddy's mem_limit and memswap_limit in the server's edge file. */
+      const serverCaddy = () => {
+        const { caddy } = parse(serverEdge()).services;
+        return [caddy.mem_limit, caddy.memswap_limit];
+      };
+      /** Another app's site on the edge. */
+      const otherSite = () => {
+        mkdirSync(edgeFile("sites"), { recursive: true });
+        writeFileSync(edgeFile("sites/blog.caddy"), "blog.example.com {\n}\n");
+      };
+
+      it("keeps the server's larger limit while another app has a site on the edge", () => {
+        otherSite();
+        const raised = renderEdgeCompose(caddyAt(256)).content;
+        writeFileSync(edgeFile("compose.yaml"), raised);
+        const start = run(rolling.start);
+        expect(start.status, start.output).toBe(0);
+        expect(serverEdge()).toBe(raised);
+        expect(start.output).toContain(
+          "Caddy keeps this server's memory limit of 256 MB, which is larger than this app's 64 MB (target.caddyMemoryMb): the OpsCrew apps on the server share it.",
+        );
+        expect(start.output).not.toContain("now has this app's settings");
+        // The app's own upload stays as it came, and the resolved copy goes.
+        expect(read("edge/compose.yaml")).toBe(renderEdgeCompose(plan).content.trim());
+        expect(existsSync(appFile(".edge.resolved"))).toBe(false);
+      });
+
+      it("keeps it when the upload is a newer edge, which still replaces the server's", () => {
+        otherSite();
+        const older = renderEdgeCompose(caddyAt(256)).content.replace(
+          `${EDGE_VERSION_KEY}: ${EDGE_VERSION}`,
+          `${EDGE_VERSION_KEY}: ${EDGE_VERSION - 1}`,
+        );
+        writeFileSync(edgeFile("compose.yaml"), older);
+        const start = run(rolling.start);
+        expect(start.status, start.output).toBe(0);
+        expect(serverEdge()).toBe(renderEdgeCompose(caddyAt(256)).content);
+        expect(start.output).toContain(
+          `OpsCrew's shared edge on this server is now version ${EDGE_VERSION}.`,
+        );
+      });
+
+      it("takes the upload's limit when it is larger", () => {
+        otherSite();
+        writeFileSync(edgeFile("compose.yaml"), renderEdgeCompose(caddyAt(128)).content);
+        uploaded(caddyAt(256));
+        const start = run(rolling.start);
+        expect(start.status, start.output).toBe(0);
+        expect(serverEdge()).toBe(renderEdgeCompose(caddyAt(256)).content);
+        expect(serverCaddy()).toEqual(["256m", "256m"]);
+        expect(start.output).not.toContain("Caddy keeps");
+      });
+
+      it("takes the app's own limit, a lower one too, while no other app has a site on the edge", () => {
+        writeFileSync(edgeFile("compose.yaml"), renderEdgeCompose(caddyAt(256)).content);
+        // The app's own site from its last deploy does not count.
+        mkdirSync(edgeFile("sites"), { recursive: true });
+        writeFileSync(edgeFile("sites/shop.caddy"), renderCaddyfile(plan, ctx).content);
+        const start = run(rolling.start);
+        expect(start.status, start.output).toBe(0);
+        expect(serverEdge()).toBe(renderEdgeCompose(plan).content);
+        expect(serverCaddy()).toEqual(["64m", "64m"]);
+        expect(start.output).not.toContain("Caddy keeps");
+      });
+    });
+
     describe("with two apps on one server", () => {
       const cloudflare = (domain: string, www: boolean) => ({
         provider: "cloudflare",
@@ -1564,6 +1634,28 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         expect(file("projects.log")).toMatch(
           /deploy blog --target blog-app-\d+:3000 --host blog\.example\.com --health-check-path/,
         );
+      });
+
+      it("gives Caddy the larger app's limit, whichever app deploys, and never switches it back", () => {
+        rmSync(join(work, "srv", "apps", "shop"), { recursive: true });
+        const big = DeployPlanSchema.parse({
+          ...shop,
+          target: { ...shop.target, caddyMemoryMb: 256 },
+        });
+        deploy(big);
+        const raised = serverEdge();
+        expect(parse(raised).services.caddy.mem_limit).toBe("256m");
+        // blog sets no limit (64 MB); each deploy, in turn, leaves the server's edge as it is.
+        for (const p of [blog, big, blog, big]) {
+          repo(p);
+          const steps = scripts(p);
+          expect(run(steps.upload, {}, p.app.name).status).toBe(0);
+          const start = run(steps.start, {}, p.app.name);
+          expect(start.status, start.output).toBe(0);
+          expect(serverEdge(), p.app.name).toBe(raised);
+          expect(start.output).not.toContain("now has this app's settings");
+          expect(start.output).not.toContain("is now version");
+        }
       });
 
       it("gives kamal-proxy only the domain: the edge's proxy redirects www itself", () => {

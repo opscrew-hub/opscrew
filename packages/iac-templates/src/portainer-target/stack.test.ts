@@ -653,6 +653,16 @@ describe("the components in a stack", () => {
     }
   });
 
+  it("gives the stack's Caddy the plan's target.caddyMemoryMb, swap included", () => {
+    const base = portainerTestPlan();
+    const raised = DeployPlanSchema.parse({
+      ...base,
+      target: { ...base.target, caddyMemoryMb: 192 },
+    });
+    const { caddy } = stack(renderPortainerStack(raised, ctx).content).services;
+    expect([caddy?.mem_limit, caddy?.memswap_limit]).toEqual(["192m", "192m"]);
+  });
+
   it("starts the workers and cron after the release command, from the image the stack runs", () => {
     const { worker, cron, app } = componentsStack.services;
     expect(worker?.image).toBe(PORTAINER_IMAGE_PLACEHOLDER);

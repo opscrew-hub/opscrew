@@ -29,7 +29,7 @@ import {
   basicAuthShellCheck,
   basicAuthShellRender,
   basicAuthSiteFor,
-  CADDY_MEMORY_MB,
+  caddyMemoryMb,
 } from "../edge";
 import { offsiteVariables } from "../offsite";
 import { IMAGES } from "../pins";
@@ -801,8 +801,8 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       `${VERSION_VOLUME}:${CADDY_VERSION_DIR}:ro`,
     ],
     depends_on: ["app"],
-    // As the server edge's Caddy (FR-1325, SC-1304).
-    ...memoryLimit(CADDY_MEMORY_MB),
+    // As the server edge's Caddy (FR-1325, SC-1304): `target.caddyMemoryMb`, else 64 MB.
+    ...memoryLimit(caddyMemoryMb(plan)),
     ...hardened({ internal: true }),
   };
   if (web.mode === "tunnel") {
