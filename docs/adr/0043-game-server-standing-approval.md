@@ -154,3 +154,37 @@ with it as before.
   restore, or a rollback that restores the snapshot, stops `opscrew-game-agent` with the app and
   starts it again with the app, so the agent never starts the game or copies its world while the
   data is put back.
+
+## Amendment (2026-12-10): console commands on LinuxGSM images, through the game's tmux socket
+
+**Context.** `console-command` writes to the game container's stdin through the scoped proxy's
+attach. On LinuxGSM images, PID 1 is a bash entrypoint that runs the game in a tmux session as the
+`linuxgsm` user (uid 1000), and nothing reads the container's stdin. So a command never reaches the
+game, while the agent reports `ok`. A save sent before a world backup is lost, and the backup
+copies an unsaved world. Sources: GameServerManagers' `docker-linuxgsm` Dockerfile and
+`entrypoint.sh`, and LinuxGSM's `command_send.sh`.
+
+**Decision (the founder, 2026-12-10).**
+- **The plan says which delivery a game uses.** The game settings get `console: "attach" |
+  "linuxgsm"`, `attach` by default. Design sets `linuxgsm` for a GameServerManagers image.
+- **LinuxGSM: the game's tmux socket, shared.** For `linuxgsm`, the Compose file sets
+  `TMUX_TMPDIR` in the game container to a folder on a volume shared only with the game agent's
+  container. The agent runs as the game's uid and types the command into the game's tmux session
+  (`send-keys -l <command>`, then Enter), the same way LinuxGSM's own `send` does.
+- **What is unchanged:**
+  - the scoped proxy: no exec, no new Docker API path;
+  - the bounds manifest, which still lists `console-command` as an allowed action;
+  - the redaction and the audit entry.
+- **`ok` means the command was typed into the game's console:** the session existed and the keys
+  were sent. It doesn't say whether the game understood the command.
+- **For `attach`,** the reply carries `delivery: "unconfirmed"`.
+- **A failed delivery is an error, never `ok`:** no session, or a socket that's missing.
+
+**What this widens (D7's disclosure).** A tampered agent can use the tmux socket to run commands
+as the game's own unprivileged user inside the game container. It can't run them as root, on the
+host, or in another container. The agent script still sends only `send-keys`, and the plan, the
+design summary and the guide say this plainly.
+
+**Rejected.** Docker exec through the scoped proxy: the proxy can't check an exec's request body
+(`Cmd`, `User`, `Privileged`), and `POST /exec/<id>/start` isn't tied to a container. So a
+tampered agent could run anything as root, which can reach the host.
