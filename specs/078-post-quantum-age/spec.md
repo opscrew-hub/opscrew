@@ -240,7 +240,9 @@ legacy main key and a legacy backup key.
 - **SC-7803:** with the hybrid kind turned off (the Node.js 22 path), every test of the feature
   passes, and the key is legacy with the update-Node line.
 - **SC-7804:** no test path seals a copy to both kinds: one refusal test per case in FR-7807.
-- **SC-7805:** no message in the tests contains a hybrid recipient's first 18 characters.
+- **SC-7805:** no message in the tests contains a hybrid recipient's first 18 characters, except a
+  command OpsCrew prints for the user to copy (such as `--plan-only`'s approving command), which
+  keeps the full recipient so it still works.
 - **SC-7806:** `pnpm check` passes on Node.js 24.15 or later. The hybrid-only tests skip with a
   clear message on older Node.js, as the engine tests skip without `tofu`.
 - **SC-7807 (free):** with age 1.4 and the pinned sops on the lead's computer:

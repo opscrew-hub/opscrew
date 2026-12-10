@@ -325,6 +325,37 @@ to the research.
   - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
   - **Effort:** medium.
 
+## Wave 3b: `workflows update` (stacked on wave 1, its own pull request, first after 078)
+
+- [ ] T7716 `opscrew workflows update`
+  - **Owns:** in `packages/cli/src/commands/workflows.ts`, the `update` subcommand, and
+    `workflows.test.ts`; a new `packages/agents/src/provision/workflows-update.ts` and its test;
+    in `packages/agents/src/index.ts`, its export; `docs/guide/workflow-updates.md` (a new
+    section) and, in `docs/guide/when-deploys-run.md`, the two "Run `npx opscrew provision`"
+    lines, which name the new command.
+  - **Reads:** plan design 7; FR-7716; provision's `repo-write` step and the code that renders its
+    files; how `retarget` and `rollback/local.ts` render workflows without applying; what the
+    last provision records about the plan it applied.
+  - **Depends:** wave 1 (merged).
+  - **Accept:**
+    - **identical files:** for servers, Portainer, a hosting panel, an SFTP-only host, Workers,
+      Pages and a Forgejo workflow, the update writes the same bytes provision writes for one plan
+      (a test per target);
+    - **nothing else:** a test with every infrastructure, provider, SSH and GitHub-settings fake
+      set to throw shows none is called; only the `repo-write` approval and the pull request run;
+    - **the approval:** the same record, file states and `--yes` rules as provision's;
+    - **the refusals:** never provisioned; a plan changed outside `cicd.skipPaths` and
+      `app.sharedPaths`; a managed cloud target. Each a plain message naming `npx opscrew
+      provision`, with the refused exit code;
+    - **nothing to do:** when every file is already current, it says so and opens no pull request;
+    - **the pull request body:** says that merging it deploys the same code once, and that
+      `[skip ci]` in the merge commit's message skips that run;
+    - **the guide:** the command, what it touches and what it refuses.
+    - If the last provision records nothing to compare the plan with, stop and report to the lead
+      before adding a record.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/agents exec vitest run src/provision/workflows-update.test.ts && pnpm --filter opscrew exec vitest run src/commands/workflows.test.ts src/shared-prose.test.ts && pnpm lint`.
+  - **Effort:** high.
+
 ## Wave 4: the gate and the live check
 
 - [ ] T7713 (lead) Review, `/simplify` and the gate
