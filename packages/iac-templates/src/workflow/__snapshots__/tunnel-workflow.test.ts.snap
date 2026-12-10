@@ -180,7 +180,8 @@ jobs:
 
   paused:
     name: Report the deploy pause
-    if: \${{ !(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"shop/prod"') }}
+    needs: changes
+    if: \${{ !cancelled() && needs.changes.outputs.decision != 'skip' && (!(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"shop/prod"')) }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:

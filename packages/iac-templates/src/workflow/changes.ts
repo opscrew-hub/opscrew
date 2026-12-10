@@ -133,10 +133,11 @@ function checkScript(
       ? []
       : [
           "# The rules come from these files as this workflow was written: a change to one makes them stale.",
+          "# Hashed without carriage returns, as the render does, so CRLF and LF checkouts agree.",
           "fingerprint() {",
           '  if [ ! -f "$1" ]; then echo absent',
-          "  elif command -v sha256sum > /dev/null; then sha256sum < \"$1\" | cut -d ' ' -f 1",
-          "  else shasum -a 256 < \"$1\" | cut -d ' ' -f 1",
+          "  elif command -v sha256sum > /dev/null; then tr -d '\\r' < \"$1\" | sha256sum | cut -d ' ' -f 1",
+          "  else tr -d '\\r' < \"$1\" | shasum -a 256 | cut -d ' ' -f 1",
           "  fi",
           "}",
           "stale() {",

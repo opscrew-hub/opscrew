@@ -375,7 +375,11 @@ describe("a server environment that follows its branch (S3)", () => {
     expect(shape).toEqual({
       branch: { if: `\${{ !(${ON_MAIN}) }}` },
       changes: { if: "${{ github.event_name == 'push' }}" },
-      paused: { if: `\${{ !(inputs.rollback || inputs.digest) && ${PAUSED} }}` },
+      // After changes, as it says nothing on a skip: a skipped or failed changes job still says why.
+      paused: {
+        needs: "changes",
+        if: `\${{ !cancelled() && needs.changes.outputs.decision != 'skip' && (!(inputs.rollback || inputs.digest) && ${PAUSED}) }}`,
+      },
       // Its own status check: a skipped (a dispatch) or failed changes job still builds.
       build: {
         needs: "changes",
@@ -458,6 +462,23 @@ describe("a server environment that follows its branch (S3)", () => {
     expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "changes", "paused", "sign"]);
     const move = JSON.stringify({ "shop/prod": { reason: "move", since: SINCE } });
     expect(ran(flow, { inputs: {}, paused: move })).toEqual(["build", "changes", "paused", "sign"]);
+    // A failed changes job still builds, and a run by hand has none: both still say why.
+    expect(ran(flow, { ...PUSH_PAUSED, fail: ["changes"] })).toEqual([
+      "build",
+      "changes",
+      "paused",
+      "sign",
+    ]);
+    expect(ran(flow, { ...BY_HAND, paused: pausedFor("shop/prod") })).toEqual([
+      "build",
+      "paused",
+      "sign",
+    ]);
+  });
+
+  it("says nothing of the pause on a push that changed nothing the app uses: it built nothing", () => {
+    const skip: Run = { ...PUSH_PAUSED, outputs: { changes: { decision: "skip", image: "same" } } };
+    expect(ran(flow, skip)).toEqual(["changes"]);
   });
 
   it("only fails a run started by hand, a rollback or a move on another branch", () => {
@@ -662,6 +683,7 @@ describe("Portainer and the local runner, as a server", () => {
       expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "changes", "paused"]);
       const skip: Run = { ...PUSH, outputs: { changes: { decision: "skip", image: "same" } } };
       expect(ran(flow, skip)).toEqual(["changes"]);
+      expect(ran(flow, { ...skip, paused: PUSH_PAUSED.paused })).toEqual(["changes"]);
       expect(ran(flow, ROLLBACK_PAUSED)).toEqual(["deploy", "label", "verify"]);
     }
     const promoted = content(

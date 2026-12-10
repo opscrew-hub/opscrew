@@ -234,7 +234,7 @@ function givesImage(plan: DeployPlan): string {
  * follows a branch, `changes` ({@link changesJob}), which on a push compares it with the running
  * version over the image's and the deploy's `reads`; `paused` ({@link pausedJob}), which says why a
  * run doesn't deploy while the environment is paused (a dispatch with an image deploys:
- * {@link givesImage}), then the jobs that give the deploy its image ({@link imageJobs}): for an
+ * {@link givesImage}; a `skip` built nothing to deploy), then the jobs that give the deploy its image ({@link imageJobs}): for an
  * environment that follows a branch, the build, which a dispatch with a digest and a `skip` from
  * `changes` skip (a failed or skipped `changes` builds), and the check of the digest it gives
  * ({@link verifyJob}); for a promoted environment, only that check. Every job after the build and
@@ -250,7 +250,7 @@ export function jobsBeforeDeploy(
   return [
     ...changesJob(plan, ctx, reads),
     "",
-    ...pausedJob(plan, givesImage(plan)),
+    ...pausedJob(plan, givesImage(plan), true),
     "",
     ...buildJob(plan, deployBranchIf(plan, built), "changes"),
     "",

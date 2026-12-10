@@ -38,7 +38,7 @@ function canRebuildPostgres(plan: DeployPlan): boolean {
 /** A separate GitHub Actions variable cannot be overwritten by an unrelated environment's pause. */
 export function postgresPauseVariable(plan: DeployPlan): string | undefined {
   return canRebuildPostgres(plan)
-    ? "OPSCREW_PG_MAINTENANCE_" + sha256Hex(checkEnvironmentKey(plan)).slice(0, 24).toUpperCase()
+    ? `OPSCREW_PG_MAINTENANCE_${sha256Hex(checkEnvironmentKey(plan)).slice(0, 24).toUpperCase()}`
     : undefined;
 }
 
@@ -63,10 +63,13 @@ export function unpaused(plan: DeployPlan, exempt?: string): string {
  * expression; see {@link unpaused}): on GitHub's machines with no permission, it reads the
  * environment's entry in {@link DEPLOY_PAUSED_VARIABLE} with jq and says in a notice and the run's
  * summary why the deploy job is skipped and how deploys resume, for a rollback's pin, a credential
- * rotation's window, a database's promotion (with a standby only) or a move's.
+ * rotation's window, a database's promotion (with a standby only) or a move's. With `changes` (a
+ * workflow with the `changes` job) it runs after that job and not on its `skip`, a run that built
+ * nothing; a failed or skipped `changes` job, whose run builds, still lets it say why.
  */
-export function pausedJob(plan: DeployPlan, exempt?: string): string[] {
+export function pausedJob(plan: DeployPlan, exempt?: string, changes = false): string[] {
   exempt = exemption(plan, exempt);
+  const paused = `${postgresPauseVariable(plan) ? `vars.${postgresPauseVariable(plan)} || ` : ""}${exempt === undefined ? "" : `!(${exempt}) && `}${pausedTest(plan)}`;
   const rollback = opscrew(plan, "rollback");
   const deploys = promoted(plan)
     ? `This run didn't deploy. \\\`${rollback} --resume\\\` resumes them; then \\\`${promoteCommand(plan)}\\\` deploys.`
@@ -74,7 +77,10 @@ export function pausedJob(plan: DeployPlan, exempt?: string): string[] {
   return job({
     id: "paused",
     name: "Report the deploy pause",
-    if: `\${{ ${postgresPauseVariable(plan) ? `vars.${postgresPauseVariable(plan)} || ` : ""}${exempt === undefined ? "" : `!(${exempt}) && `}${pausedTest(plan)} }}`,
+    needs: changes ? "changes" : undefined,
+    if: changes
+      ? `\${{ !cancelled() && needs.changes.outputs.decision != 'skip' && (${paused}) }}`
+      : `\${{ ${paused} }}`,
     permissions: [],
     steps: [
       "- name: Say why this run does not deploy",

@@ -272,12 +272,31 @@ describe("buildFilesContext (FR-7710, FR-7711)", () => {
     });
   });
 
-  it("hashes the file's bytes as the repository holds them, a BOM and CRLF included", async () => {
-    const deps = await createTestPhaseDeps();
-    const text = `${String.fromCharCode(0xfeff)}dist\r\n`;
-    await writeRepo(deps, { ".dockerignore": text });
-    const context = await buildFilesContext(deps, builtBy("generated-dockerfile"));
-    expect(context.buildIgnore).toEqual({ path: ".dockerignore", sha256: sha256(text), text });
+  it("hashes the files without carriage returns: a CRLF checkout gives an LF one's fingerprints", async () => {
+    const bom = String.fromCharCode(0xfeff);
+    const files = (end: string) => ({
+      ".dockerignore": `${bom}dist${end}tmp${end}`,
+      "railpack.json": `{${end}  "provider": "node"${end}}${end}`,
+      Dockerfile: `FROM scratch${end}`,
+    });
+    const lf = await createTestPhaseDeps();
+    const crlf = await createTestPhaseDeps();
+    await writeRepo(lf, files("\n"));
+    await writeRepo(crlf, files("\r\n"));
+    for (const builder of ["generated-dockerfile", "railpack"] as const) {
+      const fromLf = await buildFilesContext(lf, builtBy(builder));
+      const fromCrlf = await buildFilesContext(crlf, builtBy(builder));
+      // The text keeps its bytes (the rules trim each line as Docker does); the hash has no CR.
+      expect(fromCrlf.buildIgnore).toEqual({
+        path: ".dockerignore",
+        sha256: sha256(`${bom}dist\ntmp\n`),
+        text: `${bom}dist\r\ntmp\r\n`,
+      });
+      expect(fromLf.buildIgnore).toMatchObject({ sha256: sha256(`${bom}dist\ntmp\n`) });
+      expect(fromCrlf.railpackConfig).toEqual(fromLf.railpackConfig);
+    }
+    const railpack = await buildFilesContext(crlf, builtBy("railpack"));
+    expect(railpack.railpackConfig).toEqual({ sha256: sha256(files("\n")["railpack.json"]) });
   });
 
   it("reads Railpack's context ignore file and railpack.json, never the Dockerfile's", async () => {

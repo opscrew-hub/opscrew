@@ -2894,7 +2894,8 @@ jobs:
 
   paused:
     name: Report the deploy pause
-    if: \${{ !(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"bot/prod"') }}
+    needs: changes
+    if: \${{ !cancelled() && needs.changes.outputs.decision != 'skip' && (!(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"bot/prod"')) }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -3948,7 +3949,8 @@ jobs:
 
   paused:
     name: Report the deploy pause
-    if: \${{ !(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"bot/prod"') }}
+    needs: changes
+    if: \${{ !cancelled() && needs.changes.outputs.decision != 'skip' && (!(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"bot/prod"')) }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -4958,7 +4960,8 @@ jobs:
 
   paused:
     name: Report the deploy pause
-    if: \${{ !(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"bot/prod"') }}
+    needs: changes
+    if: \${{ !cancelled() && needs.changes.outputs.decision != 'skip' && (!(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"bot/prod"')) }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -6013,7 +6016,8 @@ jobs:
 
   paused:
     name: Report the deploy pause
-    if: \${{ !(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"bot/prod"') }}
+    needs: changes
+    if: \${{ !cancelled() && needs.changes.outputs.decision != 'skip' && (!(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"bot/prod"')) }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:

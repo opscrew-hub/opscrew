@@ -51,7 +51,7 @@ const step = (job: Job, id: string) => job.steps.find((s) => s.id === id);
 
 /** The build files of a `.dockerignore` at the repository root with `text`, as provision reads them. */
 const ignoreFile = (text: string, path = ".dockerignore") => ({
-  buildIgnore: { path, sha256: sha256Hex(text), text },
+  buildIgnore: { path, sha256: sha256Hex(text.replaceAll("\r", "")), text },
 });
 
 /** The rules the check step writes for awk, one `<kind><+|-> <expression>` per line. */
@@ -325,11 +325,13 @@ describe.skipIf(!shWorks())(
     /**
      * A remote `origin` whose `main` holds the commit `running` (its files) and on it the commit
      * `head` (files written over it, `null` deleted), and the head checked out from it at depth 1 as
-     * actions/checkout does, in $WORK/checkout. Returns the running commit.
+     * actions/checkout does, in $WORK/checkout, with CRLF line ends when `crlf` (`core.autocrlf`, as
+     * on a Windows runner). Returns the running commit.
      */
     function repository(
       running: Record<string, string>,
       head: Record<string, string | null> = {},
+      crlf = false,
     ): string {
       git(work, "init", "-q", "--bare", "origin.git");
       git(work, "init", "-q", "source");
@@ -349,7 +351,7 @@ describe.skipIf(!shWorks())(
       git(
         work,
         "-c",
-        "core.autocrlf=false",
+        `core.autocrlf=${crlf}`,
         "clone",
         "-q",
         "--depth",
@@ -499,6 +501,26 @@ describe.skipIf(!shWorks())(
         expect(result.summary).toContain("Run `opscrew provision`");
       },
     );
+
+    it("skips in a checkout with CRLF line ends when the workflow was written from LF ones", () => {
+      const plan = withBuild(serverPlan(), "railpack");
+      const config = '{\n  "provider": "node"\n}\n';
+      const running = repository(
+        { ...app("docs\n"), "railpack.json": config },
+        { "docs/guide.md": "x\n" },
+        true,
+      );
+      expect(readFileSync(`${work}/checkout/.dockerignore`, "utf8")).toBe("docs\r\n");
+      expect(readFileSync(`${work}/checkout/railpack.json`, "utf8")).toContain("\r\n");
+      expect(readFileSync(`${work}/checkout/Dockerfile`, "utf8")).toContain("\r\n");
+      expect(check(running, ignoreFile("docs\n")).outputs).toEqual({
+        image: "same",
+        decision: "skip",
+      });
+      // railpack.json matches too: with one, Railpack's image reads the whole context (T7705).
+      const ctx = { ...ignoreFile("docs\n"), railpackConfig: { sha256: sha256Hex(config) } };
+      expect(check(running, ctx, plan).outputs.reason).toBe("image-input");
+    });
 
     it("deploys when railpack.json differs from the one the workflow was written with", () => {
       const plan = withBuild(serverPlan(), "railpack");
