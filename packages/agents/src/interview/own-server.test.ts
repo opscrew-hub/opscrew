@@ -9,8 +9,10 @@ import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import {
   damagedServerAddressesFile,
+  readAdoptedServer,
   readCreatedServer,
   readOwnServer,
+  recordAdoptedServer,
   recordCreatedServer,
   recordOwnServer,
   serverAddressesFile,
@@ -20,9 +22,12 @@ import { createTestPhaseDeps } from "../testing";
 import { answersToRequirements } from "./answers";
 import { splitFollowUps } from "./follow-ups";
 import {
+  ADOPTED_SERVER_FIELDS,
+  answersToAdoptedServer,
   answersToCreatedServer,
   answersToOwnServer,
   askCreatedServerQuestions,
+  buildAdoptedServerQuestions,
   buildCreatedServerQuestions,
   buildServerQuestions,
   CREATED_SERVER_FIELDS,
@@ -1417,5 +1422,131 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
     });
     expect(address).toBe("dhcp");
     expect(rounds[0]).toEqual(["server.address"]);
+  });
+});
+
+describe("a server the user orders, which OpsCrew adopts (ADR 0029, D14)", () => {
+  const ADOPTER = CLOUD_PROVIDERS.find(({ terraform }) => terraform.connectorServerAdoption);
+  if (ADOPTER === undefined) throw new Error("no provider adopts servers");
+  const provider = ADOPTER.id;
+  const noun = ADOPTER.serverNoun;
+  // No domain on Cloudflare: served with DNS only, as runInterview says.
+  const direct = { provider, cloudflareDomain: false };
+  const adopted = (server: Record<string, unknown>) =>
+    splitFollowUps({ server }, "server", ADOPTED_SERVER_FIELDS);
+  const invalid = (message: string) =>
+    expect.objectContaining({ code: "INVALID_INPUT", message: expect.stringContaining(message) });
+
+  it("asks the server's id, the key of its root login and the serving, never an address or user", () => {
+    const questions = buildAdoptedServerQuestions({ provider });
+    expect(questions.map((q) => q.id)).toEqual(["server.id", "server.key", "server.serve"]);
+    for (const q of questions)
+      expect(QuestionSchema.safeParse({ ...q, id: "notes" }).success).toBe(true);
+    const id = questions.find((q) => q.id === "server.id");
+    expect(id?.prompt).toBe(`What is the id of the ${noun} you ordered at ${ADOPTER.displayName}?`);
+    expect(id?.help).toContain("never wipes or reinstalls it");
+    expect(questions.find((q) => q.id === "server.key")).toMatchObject({ default: "agent" });
+    expect(buildAdoptedServerQuestions({ provider, noWeb: true }).map((q) => q.id)).not.toContain(
+      "server.serve",
+    );
+  });
+
+  it("takes the numeric id and the key; refuses anything else, never echoing a secret", () => {
+    expect(answersToAdoptedServer(adopted({ id: " 123456 ", key: "agent" }), direct)).toEqual({
+      serverId: "123456",
+      agent: true,
+      serve: "dns-only",
+    });
+    expect(
+      answersToAdoptedServer(adopted({ id: 123456, key: "~/.ssh/id_ed25519" }), direct),
+    ).toEqual({
+      serverId: "123456",
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      serve: "dns-only",
+    });
+    expect(() => answersToAdoptedServer(adopted({ id: "v2202612345678901" }), direct)).toThrow(
+      invalid(`server.id: write the ${noun}'s numeric id`),
+    );
+    expect(() => answersToAdoptedServer(adopted({ key: "agent" }), direct)).toThrow(
+      invalid("server.id"),
+    );
+    expect(() => answersToAdoptedServer(adopted({ id: "123456", host: IPV4 }), direct)).toThrow(
+      invalid(`server.host: not asked for a ${noun} you ordered`),
+    );
+    const password = fakeSecret("generic-password", "root");
+    let thrown: unknown;
+    try {
+      answersToAdoptedServer(adopted({ id: "123456", password }), direct);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toMatchObject({ code: "INVALID_INPUT" });
+    expect(String((thrown as Error).message)).not.toContain(password);
+  });
+
+  it("keeps the addresses provision read for the same server, never another's", () => {
+    const previous = { serverId: "123456", ipv4: IPV4, agent: true, serve: "dns-only" as const };
+    expect(answersToAdoptedServer(adopted({}), { ...direct, previous })).toEqual(previous);
+    expect(answersToAdoptedServer(adopted({ id: "654321" }), { ...direct, previous })).toEqual({
+      serverId: "654321",
+      agent: true,
+      serve: "dns-only",
+    });
+  });
+
+  it("runInterview records the id in adopted, the region in requirements.yaml, and no login yet", async () => {
+    const d = await deps();
+    await recordOwnServer(d.paths, {
+      host: "198.51.100.40",
+      port: 22,
+      user: "old-admin",
+      agent: true,
+      reachable: true,
+    });
+    const interview = (id: string) =>
+      runInterview(d, {
+        answers: {
+          ...BASE,
+          dataCriticality: "none",
+          provider,
+          region: "eu-central",
+          server: { id, key: "~/.ssh/id_ed25519" },
+        },
+      });
+    await interview("123456");
+    expect(await readAdoptedServer(d.paths)).toEqual({
+      serverId: "123456",
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      serve: "dns-only",
+    });
+    // The earlier server's login is forgotten: provision records the adopted server's own.
+    expect(await readOwnServer(d.paths)).toBeUndefined();
+    expect(await readCreatedServer(d.paths)).toBeUndefined();
+    const text = await readFile(d.paths.files.requirements, "utf8");
+    expect(text).toContain(`provider: ${provider}`);
+    expect(text).toContain("region: eu-central");
+    expect(text).not.toMatch(/123456|id_ed25519/);
+    const summary = (await d.state.read()).phases.interview?.summary;
+    expect(summary).toContain(`the ${noun} you ordered at ${ADOPTER.displayName}`);
+
+    // Once provision recorded the adopted server's login, the same server keeps it.
+    const login = { host: IPV4, port: 22, user: "root", agent: false, reachable: true };
+    await recordOwnServer(d.paths, { ...login, keyPath: "~/.ssh/id_ed25519", hostKey: HOST_KEY });
+    await recordAdoptedServer(d.paths, {
+      serverId: "123456",
+      ipv4: IPV4,
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      serve: "dns-only",
+    });
+    await interview("123456");
+    expect(await readOwnServer(d.paths)).toMatchObject({ ...login, hostKey: HOST_KEY });
+    expect((await readAdoptedServer(d.paths))?.ipv4).toBe(IPV4);
+    // Another server: the login goes, and its address is read again.
+    await interview("654321");
+    expect(await readOwnServer(d.paths)).toBeUndefined();
+    expect((await readAdoptedServer(d.paths))?.ipv4).toBeUndefined();
   });
 });

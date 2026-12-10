@@ -356,6 +356,61 @@ export function createdAnswers(
   };
 }
 
+/**
+ * A server the user ordered in its provider's portal, which OpsCrew adopts once the plan is
+ * approved and then sets up by host plans (ADR 0029, D14 and D15; the plan's `target.created` at a
+ * provider with `connectorServerAdoption`): its id in the provider's panel and the key OpsCrew logs
+ * in as root with, as the interview answered them, and its public addresses as the provider listed
+ * them before the plan. Local only, as `created` is: none of it reaches `opscrew/plan.yaml`.
+ */
+export const AdoptedServerSchema = z
+  .strictObject({
+    /** The server's id in the provider's panel (netcup's SCP id), a positive whole number. */
+    serverId: z.string().regex(/^[1-9][0-9]*$/, { message: "must be the server's numeric id" }),
+    /** Its public IPv4 address as the provider listed it; provision reads it before the plan. */
+    ipv4: z.ipv4().optional(),
+    /** Its public IPv6 address or network as the provider listed it. */
+    ipv6: z.string().min(1).optional(),
+    /** Path to the private key of its root login; absent when the SSH agent holds it. */
+    keyPath: KeyPathSchema.optional(),
+    /** Use the SSH agent. */
+    agent: z.boolean(),
+    /** How the site is served (as for a server the user owns the internet reaches). */
+    serve: z.enum(["tunnel", "proxy", "dns-only"]),
+  })
+  .refine((adopted) => adopted.agent || adopted.keyPath !== undefined, KEY_OR_AGENT);
+
+/** A server OpsCrew adopts (`.opscrew/server.json` → `adopted`). */
+export type AdoptedServer = z.output<typeof AdoptedServerSchema>;
+/** {@link AdoptedServer} as written by callers. */
+export type AdoptedServerInput = z.input<typeof AdoptedServerSchema>;
+
+/**
+ * True when the servers of the provider `id` are ordered in its portal and adopted
+ * (`terraform.connectorServerAdoption`, ADR 0029 D14), so the interview records `adopted` for it
+ * instead of `created`; false for any other id.
+ */
+export function adoptsServers(id: string): boolean {
+  return CLOUD_PROVIDERS.some(
+    (provider) => provider.id === id && provider.terraform.connectorServerAdoption === true,
+  );
+}
+
+/**
+ * The interview's answers about the server OpsCrew adopts as `.opscrew/server.json` → `own` keeps
+ * them beside its login: the key, that the internet reaches it, and how it serves the site.
+ */
+export function adoptedAnswers(
+  adopted: AdoptedServer,
+): Pick<OwnServerConnectionInput, "agent" | "keyPath" | "reachable" | "serve"> {
+  return {
+    agent: adopted.agent,
+    ...(adopted.keyPath !== undefined ? { keyPath: adopted.keyPath } : {}),
+    reachable: true,
+    serve: adopted.serve,
+  };
+}
+
 /** Host names Portainer may be reached on over plain HTTP: this computer only. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -518,6 +573,8 @@ const ServerAddressesSchema = z.strictObject({
   portainer: PortainerConnectionSchema.optional(),
   /** A new server OpsCrew creates on the user's own hardware (`target.created`), as answered. */
   created: CreatedServerSchema.optional(),
+  /** A server the user ordered that OpsCrew adopts (`target.created`, ADR 0029 D14), as answered. */
+  adopted: AdoptedServerSchema.optional(),
   /**
    * The app's extra servers' public addresses by server name: from the root module's
    * `extra_servers` output after apply, or entered at design for a server the user owns.
@@ -694,6 +751,26 @@ export async function recordCreatedServer(
 ): Promise<void> {
   await updateServerAddresses(paths, ({ created: _old, ...rest }) =>
     created === undefined ? rest : { ...rest, created },
+  );
+}
+
+/**
+ * The server OpsCrew adopts, from `.opscrew/server.json`; `undefined` when none is recorded. A
+ * damaged file stops with `ARTIFACT_INVALID` (see {@link readServerAddresses}).
+ */
+export async function readAdoptedServer(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<AdoptedServer | undefined> {
+  return (await readServerAddresses(paths)).adopted;
+}
+
+/** Records the server OpsCrew adopts; `undefined` forgets it. */
+export async function recordAdoptedServer(
+  paths: ProjectPaths,
+  adopted: AdoptedServerInput | undefined,
+): Promise<void> {
+  await updateServerAddresses(paths, ({ adopted: _old, ...rest }) =>
+    adopted === undefined ? rest : { ...rest, adopted },
   );
 }
 

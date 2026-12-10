@@ -3,8 +3,10 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PlanSummary, ResourceChange } from "@opscrew/contracts";
+import type { PlanSummary, ResourceChange, ServerAdoptionApi } from "@opscrew/contracts";
 import { exists, OpsCrewError } from "@opscrew/core";
+import type { CloudProvider } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps, FakeEngine, FakeServers } from "../testing";
 import { applyWithConnectorRemoval } from "./connector-removal";
@@ -85,6 +87,7 @@ async function setup(
     dir,
     env,
     servers: () => servers,
+    app: "shop",
   };
   return { deps, engine, servers, events, approved, replan, planned, run, dir };
 }
@@ -409,6 +412,112 @@ describe("applyWithConnectorRemoval", () => {
     });
     expect(file).toBe(join(s.dir, "destroy-rest.tfplan"));
     expect(await exists(file)).toBe(false);
+    expect(s.engine.applied).toEqual([]);
+  });
+});
+
+describe("applyWithConnectorRemoval of a server OpsCrew adopted (ADR 0029, D14)", () => {
+  const adopter = (() => {
+    const found = CLOUD_PROVIDERS.find(({ terraform }) => terraform.connectorServerAdoption);
+    if (found === undefined) throw new Error("no provider adopts servers ordered in its portal");
+    return found;
+  })();
+  const RECORD = `module.server.${adopter.terraform.serverResourceType}`;
+  const FIREWALL = `module.server.${adopter.terraform.firewallResourceType}`;
+  const ID = adopter.samples.server.id;
+  const NOTE = `Cancel server ${ID} in the provider's portal to stop its billing.`;
+
+  async function adopted() {
+    const dir = await mkdtemp(join(tmpdir(), "opscrew-connector-release-"));
+    const deps = await createTestPhaseDeps({ root: dir });
+    const changes = [change(FIREWALL, "delete"), change(RECORD, "delete")];
+    const engine = new FakeEngine({
+      changes,
+      planJson: {
+        format_version: "1.2",
+        configuration: CONFIGURATION,
+        variables: VARIABLES,
+        resource_changes: changes.map((c) => ({
+          address: c.address,
+          type: c.type,
+          change: {
+            actions: [c.action],
+            before: c.address === RECORD ? { input: { provider: adopter.id, server_id: ID } } : {},
+            after: null,
+          },
+        })),
+      },
+    });
+    const events: string[] = [];
+    const servers = new FakeServers(events, adopter.id as CloudProvider);
+    const adoption: ServerAdoptionApi = {
+      listAdoptable: async () => [],
+      adopt: async () => {
+        throw new Error("never adopted on removal");
+      },
+      release: async (serverId, app) => {
+        events.push(`release:${serverId}:${app}`);
+        return { warnings: [NOTE] };
+      },
+    };
+    const approved = await engine.plan(dir, join(dir, "destroy.tfplan"), { destroy: true });
+    engine.calls.length = 0;
+    const run = {
+      deps,
+      phase: "provision" as const,
+      command: "opscrew destroy",
+      engine,
+      dir,
+      env: {},
+      app: "shop",
+      servers: () => servers,
+      adoption: () => adoption,
+    };
+    const replan = (file: string) => engine.plan(dir, file, { destroy: true });
+    return { deps, engine, events, approved, run, replan };
+  }
+
+  it("releases it through the connector, never cancelling or deleting it, and says what to do about its contract", async () => {
+    const s = await adopted();
+    const result = await applyWithConnectorRemoval(s.run, s.approved, {
+      allowDestroy: true,
+      replan: s.replan,
+    });
+    expect(result.ok).toBe(true);
+    expect(s.events).toEqual([`release:${ID}:shop`]);
+    expect(s.engine.stateRemoved).toEqual([RECORD]);
+    const text = s.deps.reporter.text();
+    expect(text).toContain(
+      `Released the ${adopter.displayName} ${adopter.serverNoun} ${ID}: OpsCrew no longer manages it, and it is shut down, never deleted or wiped.`,
+    );
+    expect(text).toContain(NOTE);
+    expect(text).not.toContain("Cancelled");
+    const entries = s.deps.audit.entries.map((entry) => entry.action);
+    expect(entries).toEqual(expect.arrayContaining(["release server", "released server"]));
+    expect(entries).not.toContain("cancel server");
+  });
+
+  it("stops with the state untouched when the release fails", async () => {
+    const s = await adopted();
+    const run = {
+      ...s.run,
+      adoption: () => ({
+        listAdoptable: async () => [],
+        adopt: async () => ({ serverId: ID, reinstalled: false }),
+        release: async () => {
+          throw new Error("the panel did not answer");
+        },
+      }),
+    };
+    const error = await applyWithConnectorRemoval(run, s.approved, {
+      allowDestroy: true,
+      replan: s.replan,
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PROVIDER_ERROR",
+      message: `OpsCrew could not release the ${adopter.displayName} ${adopter.serverNoun} ${ID}: the panel did not answer. Nothing more was applied, and the infrastructure state is unchanged.`,
+    });
+    expect(s.engine.stateRemoved).toEqual([]);
     expect(s.engine.applied).toEqual([]);
   });
 });

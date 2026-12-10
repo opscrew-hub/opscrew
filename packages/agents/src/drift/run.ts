@@ -23,6 +23,7 @@ import { previewDeploymentFiles } from "../provision/render";
 import { requireStorageKey } from "../provision/storage";
 import { hasDeployment, stringOutput } from "../shared";
 import { appDeployed } from "../status/run";
+import { adoptionDrift } from "./adopted";
 import { cloudflareRulesDrift } from "./cloudflare-rules";
 import { firewallDrift } from "./firewalls";
 import {
@@ -187,10 +188,11 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
     });
     // The firewalls the providers' connectors apply (ADR 0029, D8), against the state's outputs,
     // with what the connectors note of them, and what OpsCrew knows of the automated backups they
-    // turn on, as notes.
+    // turn on, as notes. A server the user ordered is read at its provider (D14).
     drift = [
       ...compared.drift,
       ...(await firewallDrift(deps, plan, compared.outputs, services.firewalls, notes)),
+      ...(await adoptionDrift(deps, plan, compared.outputs, services.provider?.adoption)),
     ];
     notes.push(...(await providerBackupsNotes(deps, plan, compared.outputs)));
     pending = compared.pending;
