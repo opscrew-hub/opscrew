@@ -36,6 +36,7 @@ import {
   readOwnServerRecord,
   requireOwnServerKey,
 } from "../shared/own-server";
+import { createdTarget } from "./created";
 import type { CloudflareApi, GitHubApi, ProvisionServices } from "./types";
 import { accessTokenPermissions, tunnelTokenPermissions } from "./zero-trust";
 
@@ -136,11 +137,14 @@ export const OWN_SERVER_CONNECT_HINT =
 
 /**
  * A server the user owns: its SSH login must be recorded (`.opscrew/server.json` → `own`) and its
- * key file on this computer. The connection and the host key are checked when OpsCrew connects.
+ * key file on this computer. The connection and the host key are checked when OpsCrew connects. A
+ * server OpsCrew creates (`plan`'s `target.created`) has no login until its first apply created it
+ * and it answered SSH; its creator's credentials are checked before every engine run instead.
  */
 async function checkOwnServer(
   deps: PhaseDeps,
   services: Pick<ProvisionServices, "provider" | "own">,
+  plan?: Pick<DeployPlan, "target">,
 ): Promise<void> {
   if (services.provider !== undefined) {
     const result = await services.provider.verify();
@@ -150,6 +154,7 @@ async function checkOwnServer(
     });
   }
   const connection = await readOwnServerRecord(deps.paths);
+  if (connection === undefined && plan !== undefined && createdTarget(plan) !== undefined) return;
   if (connection === undefined) throw ownServerNotSetUp();
   await requireOwnServerKey(connection, deps.env, services.own?.homeDir);
   const check = await vpsConnector("own", deps, {
@@ -162,15 +167,17 @@ async function checkOwnServer(
 
 /**
  * Stops unless the provider's token (for example `HCLOUD_TOKEN`) is set and works. A server the
- * user owns has no token: its SSH login must be recorded instead, and the hints say how to
- * connect (interview answers, host key), never to replace a token.
+ * user owns has no token: its SSH login must be recorded instead (for one OpsCrew creates, once it
+ * exists: `plan`'s `target.created`), and the hints say how to connect (interview answers, host
+ * key), never to replace a token.
  */
 export async function checkProvider(
   deps: PhaseDeps,
   provider: VpsProviderId,
   services: Pick<ProvisionServices, "provider" | "own">,
+  plan?: Pick<DeployPlan, "target">,
 ): Promise<void> {
-  if (provider === "own") return checkOwnServer(deps, services);
+  if (provider === "own") return checkOwnServer(deps, services, plan);
   const connector = vpsConnector(provider, deps);
   const profile = providerProfile(provider);
   const check = services.provider ?? {

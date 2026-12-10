@@ -169,6 +169,7 @@ import {
 import { requireGitPlatformRemote } from "../shared/git-platform";
 import { hostPlanFile } from "../shared/host-plan";
 import { appMemoryMb, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
+import { readOwnServerRecord } from "../shared/own-server";
 import { runPhase } from "../shared/phase-status";
 import { privateReach, serverRemote } from "../shared/server-address";
 import { extraCloudProviders } from "../shared/servers";
@@ -195,6 +196,13 @@ import {
   shutDownCancelled,
 } from "./cancel";
 import { applyCloudCrashLoop, committedHasCrashLoop } from "./crash-loop";
+import {
+  createdHandOffPending,
+  createdStop,
+  createdTarget,
+  handOffCreated,
+  requireNoUnknownServer,
+} from "./created";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import { deploySetupDependabot } from "./dependabot";
 import { renderedServers, requireNoSmallerDisk } from "./disk-guard";
@@ -748,18 +756,21 @@ async function provisionFlow(
         ? `Checking the login to your server, ${others.join("")}Cloudflare and ${platformName} access`
         : `Checking your ${profile.displayName}, ${others.join("")}Cloudflare and ${platformName} access`,
   );
-  if (sharedHost === undefined) await checkProvider(deps, profile.id, services);
+  if (sharedHost === undefined) await checkProvider(deps, profile.id, services, plan);
   for (const provider of extraProviders) {
     const check = services.providers?.[provider];
     await checkProvider(deps, provider, check !== undefined ? { provider: check } : {});
   }
   // A deployed server never moves to a type with a smaller disk: the provider refuses only after
-  // switching it off (research R5, S1).
+  // switching it off (research R5, S1). The same holds for the server OpsCrew created for an own
+  // target, sized from its creator's catalogue as design reads it.
   const diskWarnings = await requireNoSmallerDisk({
     root,
     plan,
     catalogFor: async (provider, location) =>
-      (await resolveCatalog(deps, provider, location)).catalog,
+      location === undefined
+        ? vpsConnector(provider, deps).catalog()
+        : (await resolveCatalog(deps, provider, location)).catalog,
     command,
   });
   for (const warning of diskWarnings) deps.reporter.warn(warning);
@@ -790,8 +801,24 @@ async function provisionFlow(
   // A server the user owns, or the one a second app shares: connected and inspected (read-only)
   // now, so its memory holds this app beside the other OpsCrew apps there before anything is
   // planned (FR-3024); the preparation below goes on from this inspection.
+  // A server OpsCrew creates (ADR 0029, D15) has no login until its first apply created it and it
+  // answered SSH: until then it is planned first and handed to the own-server flow after the apply.
+  // It is handed off until the state holds it, the recorded login is its own and, at home, SSH's
+  // sources are known, so a run that stopped before that goes on from the hand-off.
+  const createdState =
+    ownServer && sharedHost === undefined && createdTarget(plan) !== undefined
+      ? await infrastructureOutputs(deps, plan, {
+          ...(services.engine !== undefined ? { engine: services.engine } : {}),
+          ...(options.engine !== undefined ? { preference: options.engine } : {}),
+        })
+      : undefined;
+  const creating =
+    ownServer &&
+    sharedHost === undefined &&
+    createdTarget(plan) !== undefined &&
+    createdHandOffPending(plan, createdState, await readOwnServerRecord(deps.paths));
   const early =
-    ownServer && sharedHost === undefined
+    ownServer && sharedHost === undefined && !creating
       ? await connectForProvision(deps, { plan, hostKey: options.hostKey, services, phase })
       : undefined;
   // A preview environment on the user's own server is refused first when the server holds another
@@ -1051,7 +1078,7 @@ async function provisionFlow(
   if (usesOriginMtls(plan) && !tunnelMode(plan)) {
     await ensureLocalOriginMtlsValues(deps, plan);
   }
-  const { engine, env: engineEnv } = await provisionEngine(deps, plan, options);
+  const { engine, env: engineEnv, creator } = await provisionEngine(deps, plan, options);
   if (thirdPartyEdge !== undefined) {
     engineEnv[thirdPartyEdge.envVar] = thirdPartyEdge.apiKey;
     if (thirdPartyEdge.dnsProvider !== undefined) {
@@ -1119,6 +1146,17 @@ async function provisionFlow(
     // preview workflow connects on the host's login port.
     await ownEngineEnv(deps, { target: ownTarget(plan), address: sharedRun.address }, engineEnv);
     ownRender = { sshPort: sharedRun.reach.sshPort };
+  } else if (creating) {
+    // Not set up yet: its root's variables come from the interview's answers, and no server of the
+    // app's may be there that the state doesn't know (a read only).
+    await ownEngineEnv(deps, { target: ownTarget(plan) }, engineEnv);
+    ownRender = { sshPort: 22 };
+    await requireNoUnknownServer(deps, {
+      plan,
+      outputs: createdState,
+      ...(services.provider?.servers !== undefined ? { servers: services.provider.servers } : {}),
+      command,
+    });
   } else if (ownServer) {
     ownRun = await prepareOwnServer(deps, {
       plan,
@@ -1712,6 +1750,11 @@ async function provisionFlow(
           "The host plan for your server follows once this infrastructure plan is applied, because it needs the Cloudflare Tunnel's id. Applying it shows the host plan and asks for its approval separately (in scripts: run with `--approve` and this hash, then again with `--approve` and the host plan's hash).",
         );
       }
+    } else if (creating) {
+      appPending = true;
+      deps.reporter.info(
+        "The host plan for the new server follows once this infrastructure plan is applied and the server answers SSH: applying it shows the host plan and asks for its approval separately.",
+      );
     } else if (sharedRun === undefined) {
       // The server's runner on a server OpsCrew created: its own host plan, shown and saved.
       hostPlanHash ??= (
@@ -1728,7 +1771,11 @@ async function provisionFlow(
     // The scheduled check's key on a server that exists: its host plan, shown and saved (a new
     // server gets it at its first boot, from the infrastructure plan).
     let checkKeyPlanHash: string | undefined;
-    if (checkKey !== undefined && !createsServer(applied.plan?.changes ?? [], profile)) {
+    if (
+      checkKey !== undefined &&
+      !creating &&
+      !createsServer(applied.plan?.changes ?? [], profile)
+    ) {
       const server = await checkKeyServer(deps, {
         plan,
         services,
@@ -1808,6 +1855,35 @@ async function provisionFlow(
       applied: false,
       outputs: {},
     };
+  }
+
+  // 5a. A server OpsCrew created (074 design 8): it answers SSH, its host key is pinned and its login
+  // recorded, then it is prepared as a server the user owns, for the host plan below.
+  if (creating) {
+    const handed = await handOffCreated(deps, {
+      plan,
+      outputs: await currentOutputs(applied, engine, dir, engineEnv),
+      hostKey: options.hostKey,
+      services,
+      phase,
+      command,
+    });
+    try {
+      ownRun = await prepareOwnServer(deps, {
+        plan,
+        options,
+        services,
+        deployPublicKey: deployKey.publicKeyOpenSsh,
+        deployKeyFile: deployKey.privateKeyFile,
+        phase,
+        command,
+        inspected: handed,
+        ...(cloudflare !== undefined ? { cloudflare } : {}),
+      });
+    } catch (error) {
+      throw createdStop(plan, error);
+    }
+    serverPlansInput.ownRun = ownRun;
   }
 
   // 5b. Record managed cloud load balancer state for this run's single cutover stage (`prepare`,
@@ -2527,6 +2603,14 @@ async function provisionFlow(
         pushPaths === undefined ? {} : { pushPaths },
       );
   if (secretsStored && merge !== undefined) deps.reporter.info(merge);
+  // A server OpsCrew creates: the certificate trust and the CA's fingerprint its creator's check
+  // found before the engine ran.
+  const createdBy = createdTarget(plan)?.provider;
+  if (creator !== undefined && createdBy !== undefined) {
+    deps.reporter.info(
+      `Checked ${providerProfile(createdBy).displayName} before the engine ran: ${creator}`,
+    );
+  }
   // A server at home: the router's settings, then the check from outside the home.
   for (const line of homeProvisionLines(plan, ownRun?.home)) deps.reporter.info(line);
   const pausedNote = await pausedMergeNote(deps, plan, pinned);

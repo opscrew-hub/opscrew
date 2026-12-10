@@ -33,6 +33,8 @@ export class FakeFirewalls implements FirewallApi {
   constructor(
     /** Hears of each call, e.g. to keep it in order with a test's other events. */
     readonly onCall: (entry: string) => void = () => undefined,
+    /** The provider's display name its messages give (default Contabo). */
+    readonly displayName = "Contabo",
   ) {}
 
   /** Leaves the firewall of a `wanted_firewalls` entry here, as an earlier sync did. */
@@ -56,16 +58,20 @@ export class FakeFirewalls implements FirewallApi {
     const before = this.firewalls.get(wanted.name);
     this.firewalls.set(wanted.name, wanted);
     if (before === undefined) {
-      return [`Created Contabo's firewall ${wanted.name} with ${wanted.rules.length} rules.`];
+      return [
+        `Created ${this.displayName}'s firewall ${wanted.name} with ${wanted.rules.length} rules.`,
+      ];
     }
     return wanted.serverIds
       .filter((id) => !before.serverIds.includes(id))
-      .map((id) => `Added server ${id} to Contabo's firewall ${wanted.name}.`);
+      .map((id) => `Added server ${id} to ${this.displayName}'s firewall ${wanted.name}.`);
   }
 
   async differences(wanted: WantedFirewall): Promise<string[]> {
     this.#call(`differences ${wanted.name}`);
-    return this.firewalls.has(wanted.name) ? [] : [`Contabo has no firewall named ${wanted.name}.`];
+    return this.firewalls.has(wanted.name)
+      ? []
+      : [`${this.displayName} has no firewall named ${wanted.name}.`];
   }
 
   async remove(name: string): Promise<boolean> {

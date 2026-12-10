@@ -5,7 +5,9 @@ import type { ComputeCatalog, FetchLike } from "@opscrew/contracts";
 import { findExecutable, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { afterEach, describe, expect, it } from "vitest";
+import { createdPlan } from "../design/created";
 import {
   createProject,
   createTestPhaseDeps,
@@ -14,6 +16,7 @@ import {
   FakeGitHub,
   MemoryCatalog,
   offer,
+  ownPlan,
   projectRunner,
   ScriptedApprovalHandler,
   testPlan,
@@ -68,8 +71,8 @@ function catalogs(catalog: ComputeCatalog = euCatalog()) {
   const asked: string[] = [];
   return {
     asked,
-    catalogFor: async (provider: CloudProvider, location: string) => {
-      asked.push(`${provider} ${location}`);
+    catalogFor: async (provider: CloudProvider, location?: string) => {
+      asked.push(`${provider} ${location ?? "-"}`);
       return catalog;
     },
   };
@@ -235,6 +238,48 @@ describe("requireNoSmallerDisk", () => {
       requireNoSmallerDisk({ root, plan, catalogFor, command: "opscrew provision" }),
     ).resolves.toEqual([]);
     expect(asked).toEqual([]);
+  });
+
+  it("refuses a created own server's smaller disk, lets a larger size through, and warns of a custom one", async () => {
+    const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+    if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
+    const ladder = creator.connector({ env: {} }).catalog();
+    const [small, medium] = (await ladder.listOffers()).sort((a, b) => a.diskGb - b.diskGb);
+    if (small === undefined || medium === undefined) throw new Error("no sizes");
+    const { asked, catalogFor } = catalogs(ladder);
+    const created = (serverType: string): DeployPlan => ({
+      ...createdPlan(ownPlan({ proxied: false }), {
+        provider: creator.id as CloudProvider,
+        serverType,
+      }),
+      deployment: APPLIED,
+    });
+    const plan = created(small.id);
+    const root = await rootWith(plan, { app_name: "shop", server_type: medium.id });
+
+    const error = await refusal(
+      requireNoSmallerDisk({ root, plan, catalogFor, command: "opscrew provision" }),
+    );
+    const { displayName, serverNoun } = creator;
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toBe(
+      `The ${serverNoun} OpsCrew created can't move from ${medium.id} (${medium.diskGb} GB disk) to ${small.id} (${small.diskGb} GB): ${displayName} can't make a ${serverNoun}'s disk smaller. Set target.created.serverType back to ${medium.id}, or pick a size with at least ${medium.diskGb} GB of disk. Nothing was changed.`,
+    );
+    expect(asked).toEqual([`${creator.id} -`]);
+
+    const larger = await rootWith(plan, { app_name: "shop", server_type: small.id });
+    const guard = (serverType: string) =>
+      requireNoSmallerDisk({
+        root: larger,
+        plan: created(serverType),
+        catalogFor,
+        command: "opscrew provision",
+      });
+    await expect(guard(medium.id)).resolves.toEqual([]);
+    // A custom size isn't refused, but the check it couldn't make is said.
+    await expect(guard("c6-m12-d100")).resolves.toEqual([
+      `${displayName}'s catalogue doesn't list c6-m12-d100, so OpsCrew couldn't check that the ${serverNoun} OpsCrew created keeps at least the disk of ${small.id}. ${displayName} can't make a ${serverNoun}'s disk smaller: check the size before you approve.`,
+    ]);
   });
 });
 

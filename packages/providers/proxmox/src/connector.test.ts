@@ -1,4 +1,5 @@
-import { Redactor } from "@opscrew/core";
+import { createPrivateKey } from "node:crypto";
+import { fingerprintSha256, generateP256, localCaCertificate, Redactor } from "@opscrew/core";
 import { fakeToken } from "@opscrew/core/testing";
 import { describe, expect, it } from "vitest";
 import { proxmoxConnector } from "./connector";
@@ -158,6 +159,30 @@ describe("074 T7407: proxmoxConnector", () => {
     expect(check.message).toContain("opscrew@pve");
     expect(check.message).toContain("pveum user token add");
     expect(called).toBe(false);
+  });
+
+  it("names the pinned CA's full SHA-256 fingerprint in verifyCredentials' message", async () => {
+    const key = createPrivateKey(generateP256().privateKey);
+    const ca = localCaCertificate(key, {
+      commonName: "Proxmox Virtual Environment",
+      days: 30,
+      now: new Date(),
+    });
+    const conn = proxmoxConnector({
+      env: {
+        [PROXMOX_ENV.endpoint]: "https://pve.example.com:8006",
+        [PROXMOX_ENV.apiToken]: SAMPLE_TOKEN,
+        [PROXMOX_ENV.caFile]: "/etc/opscrew/pve-root-ca.pem",
+      },
+      readFile: () => ca,
+      transport: makeHealthyTransport(),
+      sleep: async () => {},
+    });
+    const ok = await conn.verifyCredentials();
+    expect(ok.ok).toBe(true);
+    expect(ok.message).toContain(
+      `TLS via the pinned CA in /etc/opscrew/pve-root-ca.pem, SHA-256 fingerprint ${fingerprintSha256(ca)}`,
+    );
   });
 
   it("runs preflight in verifyCredentials and exposes servers and firewalls when configured", async () => {

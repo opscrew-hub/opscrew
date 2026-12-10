@@ -6,6 +6,7 @@ import {
   type HostFacts,
   type HostPlan,
   inspectHost,
+  isPublicAddress,
   otherActiveApps,
   planAddon,
   planHost,
@@ -108,7 +109,7 @@ import {
   SECOND_APP_ROOT_IMAGE,
 } from "../shared/own-server";
 import { networkSshPort } from "../shared/server-address";
-import type { SharesReference } from "../shared/server-record";
+import type { CreatedServer, SharesReference } from "../shared/server-record";
 import {
   type ConnectorFirst,
   connectorFirst,
@@ -127,6 +128,7 @@ import {
   requireDeployWorkflowSupportsCrashLoop,
   requireValidCrashLoopInstall,
 } from "./crash-loop";
+import { setCreatedVariables } from "./created";
 import { type CloudflareSetup, cloudflareTokenMissing } from "./credentials";
 import { desiredDrills, drillEnv } from "./drills";
 import { type PlanAndApplyResult, planAndApply } from "./plan-apply";
@@ -1050,14 +1052,23 @@ export function homeProvisionLines(plan: DeployPlan, home: OwnHomeRun | undefine
  * `TF_VAR_server_ipv6`, never in a file (FR-902). In tunnel mode the address of an earlier public
  * setup still feeds the old configuration while its records are removed: from the local state, else
  * from the infrastructure state's outputs (`outputs`, read only when needed). A server at home sets
- * none: its root has no address variables, and the home's address never reaches the engine.
+ * none: its root has no address variables, and the home's address never reaches the engine. A
+ * server OpsCrew creates (`target.created`) also gets its own root variables from
+ * `.opscrew/server.json` (`setCreatedVariables`); served directly before it was ever set up, DNS
+ * points at its address when that is a public one.
+ * @throws OpsCrewError `PHASE_PRECONDITION` from `setCreatedVariables`, and when a created server
+ * served directly has no public address DNS could point at before it exists.
  */
 export async function ownEngineEnv(
-  deps: Pick<PhaseDeps, "paths">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor">,
   run: Pick<OwnServerRun, "address" | "target">,
   env: Record<string, string | undefined>,
   outputs?: () => Promise<Record<string, unknown> | undefined>,
 ): Promise<void> {
+  const created =
+    run.target.created === undefined
+      ? undefined
+      : await setCreatedVariables(deps, run.target.created, env);
   if (run.target.access === "public" && run.target.home !== undefined) {
     setAddressVariables(env, undefined);
     return;
@@ -1067,7 +1078,29 @@ export async function ownEngineEnv(
     run.address ??
     recorded ??
     (outputs === undefined ? undefined : addressFromOutputs((await outputs()) ?? {}));
+  if (address === undefined && created !== undefined && run.target.access === "public") {
+    setAddressVariables(env, createdPublicAddress(created));
+    return;
+  }
   setAddressVariables(env, address);
+}
+
+/**
+ * The address DNS points at for a server OpsCrew creates and serves directly, before it was ever
+ * set up: its static address, when that is a public one.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for `dhcp` or a private address, which only the
+ * server itself could tell the public address of.
+ */
+function createdPublicAddress(created: CreatedServer): ServerAddress {
+  const ipv4 = created.address === "dhcp" ? undefined : created.address.split("/")[0];
+  if (ipv4 !== undefined && isPublicAddress(ipv4)) return { ipv4 };
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `The site is served directly from the new server, but its address (${created.address === "dhcp" ? "dhcp" : ipv4}) is not a public one, so OpsCrew can't point the domain at it before the server exists. Nothing was changed.`,
+    {
+      hint: "Give the new server a public static address in `opscrew interview`, or answer that the internet can't reach it (OpsCrew then serves the app through a Cloudflare Tunnel), then run `opscrew design` and `opscrew provision` again.",
+    },
+  );
 }
 
 /** Each {@link OwnAccessMode} in words. */

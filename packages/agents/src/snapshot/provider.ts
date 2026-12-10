@@ -1,20 +1,30 @@
 /**
  * The providers' snapshots of a whole server (024 plan.md 5., T2403) in `snapshot list` and
- * `snapshot delete`: those OpsCrew took of the app's servers at Hetzner and DigitalOcean, read and
- * deleted through the connectors. Taking one is `opscrew snapshot --server`'s (T2409).
+ * `snapshot delete`: those OpsCrew took of the app's servers at their providers (an own server
+ * OpsCrew created, at the provider that created it: ADR 0029, D15), read and deleted through the
+ * connectors. Taking one is `opscrew snapshot --server`'s (T2409).
  */
 import type { ServerSnapshotApi } from "@opscrew/contracts";
 import { type CloudProvider, isCloudProvider } from "@opscrew/plan-schema";
 import { credentialsNotSet, providerProfile, vpsConnector } from "../providers";
+import { createdTarget } from "../provision/created";
 import { extraCloudProviders, extraCloudServers } from "../shared/servers";
 import type { SnapshotRun } from "./run";
 import type { SnapshotEntry } from "./types";
 
-/** The cloud providers of the app's servers OpsCrew created: the app's, then its extra servers'. */
+/**
+ * The cloud providers of the app's servers OpsCrew created: the app's (an own server's creator),
+ * then its extra servers'.
+ */
 export function cloudProviders(run: SnapshotRun): CloudProvider[] {
-  const { plan } = run;
+  const app = appProvider(run.plan);
+  return [...(app === undefined ? [] : [app]), ...extraCloudProviders(run.plan, app)];
+}
+
+/** The provider of the app's server OpsCrew created, the creator of an own one; none otherwise. */
+function appProvider(plan: SnapshotRun["plan"]): CloudProvider | undefined {
   const app = plan.target.provider;
-  return [...(isCloudProvider(app) ? [app] : []), ...extraCloudProviders(plan, app)];
+  return isCloudProvider(app) ? app : createdTarget(plan)?.provider;
 }
 
 /** `provider`'s server API with its token, or `undefined` when none is set. */
@@ -53,7 +63,7 @@ export async function providerSnapshots(run: SnapshotRun): Promise<ProviderSnaps
       continue;
     }
     const names = [
-      ...(plan.target.provider === provider ? [plan.app.name] : []),
+      ...(appProvider(plan) === provider ? [plan.app.name] : []),
       ...extraCloudServers(plan)
         .filter((server) => server.provider === provider)
         .map((server) => server.resource),

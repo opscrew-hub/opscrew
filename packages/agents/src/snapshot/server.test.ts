@@ -15,7 +15,7 @@ import {
   DeployPlanSchema,
   readArtifact,
 } from "@opscrew/plan-schema";
-import { cloudProvider } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { localPlan } from "../localhost/__fixtures__/computer";
 import { networked, splitPlan } from "../network/__fixtures__/plans";
@@ -412,6 +412,8 @@ describe("--server refused where OpsCrew created no server", () => {
       const error = await failure(run());
       expect(error.code).toBe("PHASE_PRECONDITION");
       expect(error.message).toContain("only works on a server OpsCrew created");
+      // Every provider whose whole-server snapshots OpsCrew takes, those set up by host plans too.
+      for (const { displayName } of CLOUD_PROVIDERS) expect(error.message).toContain(displayName);
       expect(error.hint).toContain("`opscrew snapshot` takes a snapshot of the app's data");
     }
     expect(provider.events).toEqual([]);

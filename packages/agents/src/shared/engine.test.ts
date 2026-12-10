@@ -4,16 +4,19 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { IacEngine, IacEngineName, IacRunOptions, ResourceAction } from "@opscrew/contracts";
 import { tfstateFile } from "@opscrew/core";
-import { fakeSecret } from "@opscrew/core/testing";
+import { fakeSecret, fakeToken } from "@opscrew/core/testing";
 import { selectEngine, tofuEncryptionEnv } from "@opscrew/iac-engine";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import type { CloudProvider } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
+import { createdPlan } from "../design/created";
 import {
   createTestPhaseDeps,
   DATA_ZONE,
   encryptedState,
   FakeEngine,
   MANAGED_TUNNEL,
+  ownPlan,
   plainState,
   testPlan,
   withStateList,
@@ -250,6 +253,91 @@ describe("projectEngine", () => {
       "If OpenTofu provisioned this deployment, run `opscrew destroy --engine tofu` instead.",
     );
     expect(existsSync(deps.paths.files.plansDir)).toBe(true);
+  });
+
+  describe("with target.created", () => {
+    const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+    if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
+    const plan = createdPlan(ownPlan(), {
+      provider: creator.id as CloudProvider,
+      serverType: creator.samples.serverType,
+    });
+    /** The creator's settings, with its token from the declaration's sample. */
+    const settings = () => {
+      const [endpoint = "", token = ""] = creator.credentials.envVars;
+      const sample = creator.credentials.tokenRules[0]?.sample ?? "";
+      return { [endpoint]: "https://hypervisor.example.test:8006", [token]: fakeToken(sample) };
+    };
+    /** The creator's flag that turns its certificate checks off (beside its endpoint's name). */
+    const insecureFlag = (creator.credentials.envVars[0] ?? "").replace(/[^_]+$/, "INSECURE");
+    const checked = (result: { ok: boolean; message: string }) => {
+      const verify = vi.fn(async () => result);
+      return { verify, provider: { configured: true, verify } };
+    };
+
+    it("runs the creator connector's credential check before the engine, and says it", async () => {
+      const deps = await createTestPhaseDeps();
+      const order: string[] = [];
+      const { verify, provider } = checked({ ok: true, message: "Ready (TLS via public roots)." });
+      verify.mockImplementation(async () => {
+        order.push("check");
+        return { ok: true, message: "Ready (TLS via public roots)." };
+      });
+      const setup = await projectEngine(deps, plan, {
+        services: {
+          engine: async () => {
+            order.push("engine");
+            return new FakeEngine();
+          },
+          provider,
+        },
+      });
+      expect(order).toEqual(["check", "engine"]);
+      expect(setup.creator).toBe("Ready (TLS via public roots).");
+      expect(deps.reporter.text()).toContain("Ready (TLS via public roots).");
+    });
+
+    it("stops before the engine when the check fails, saying what to fix", async () => {
+      const deps = await createTestPhaseDeps();
+      const engine = vi.fn(tofu);
+      const { provider } = checked({ ok: false, message: "The template is missing." });
+      for (const run of [
+        () => projectEngine(deps, plan, { services: { engine, provider } }),
+        () => existingStateEngine(deps, plan, { services: { engine, provider }, command: "x" }),
+      ]) {
+        await expect(run()).rejects.toMatchObject({
+          code: "CREDENTIALS_INVALID",
+          message: expect.stringMatching(
+            new RegExp(
+              `^OpsCrew checks ${creator.displayName} .*The template is missing\\. Nothing was changed\\.$`,
+            ),
+          ),
+          hint: expect.stringContaining("then run the command again"),
+        });
+      }
+      expect(engine).not.toHaveBeenCalled();
+    });
+
+    it("refuses the creator's insecure flag through its own connector, before any request", async () => {
+      const deps = await createTestPhaseDeps({ env: { ...settings(), [insecureFlag]: "1" } });
+      const engine = vi.fn(tofu);
+      const error = await projectEngine(deps, plan, { services: { engine } }).catch((e) => e);
+      expect(error).toMatchObject({
+        code: "CREDENTIALS_INVALID",
+        message: expect.stringContaining(insecureFlag),
+      });
+      expect(engine).not.toHaveBeenCalled();
+      const token = settings()[creator.credentials.envVars[1] ?? ""] ?? "";
+      expect(`${error.message} ${error.hint}`).not.toContain(token);
+    });
+
+    it("checks nothing for an own server OpsCrew doesn't create", async () => {
+      const deps = await createTestPhaseDeps({ env: { [insecureFlag]: "1" } });
+      const { provider, verify } = checked({ ok: false, message: "never asked" });
+      const setup = await projectEngine(deps, ownPlan(), { services: { engine: tofu, provider } });
+      expect(verify).not.toHaveBeenCalled();
+      expect(setup.creator).toBeUndefined();
+    });
   });
 
   it("tells whether the state file has content", async () => {

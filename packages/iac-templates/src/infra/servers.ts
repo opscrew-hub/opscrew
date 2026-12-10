@@ -1,6 +1,7 @@
 import type { CloudProviderDefinition, VariablePrefix } from "@opscrew/contracts";
 import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
+import { usesCompactEdgeCidrs } from "../predicates";
 import type { RenderContext } from "../types";
 import { moduleBlock, type VariableSpec } from "./hcl";
 
@@ -60,6 +61,75 @@ export function extraServerCalls(plan: DeployPlan): ExtraServerCall[] {
           },
         ],
   );
+}
+
+/**
+ * The server OpsCrew creates for an own target (`target.created`, ADR 0029 D15), rendered as
+ * `module "server"` of the own root and then set up as a server the user owns.
+ */
+export interface CreatedServerCall {
+  provider: CloudProviderDefinition;
+  serverType: string;
+  /** The plan's image, or the provider's default image. */
+  image: string;
+}
+
+/** The own target's created server; none for any other target, or an own server OpsCrew didn't create. */
+export function createdServerCall(plan: DeployPlan): CreatedServerCall | undefined {
+  const { target } = plan;
+  if (target.provider !== "own" || target.created === undefined) return undefined;
+  const provider = cloudProvider(target.created.provider);
+  return {
+    provider,
+    serverType: target.created.serverType,
+    image: target.created.image ?? provider.offering.defaultImage,
+  };
+}
+
+/**
+ * Passed only as `TF_VAR_<name>` from `.opscrew/server.json`, never written to a committed file:
+ * the created server's address and gateway, and the admin login's public key (074 design 5).
+ */
+const CREATED_PASSED: readonly (readonly [string, string])[] = [
+  [
+    "created_address",
+    "IPv4 address of the server OpsCrew creates, with its prefix (for example 192.0.2.10/24), or dhcp.",
+  ],
+  ["created_gateway", "IPv4 gateway of the server OpsCrew creates; empty with dhcp."],
+  [
+    "admin_ssh_public_key",
+    "Public half of the admin login OpsCrew records for the server it creates, which the host plans set it up with.",
+  ],
+];
+
+/**
+ * The created server's variables: its `server_type` and `image` (in `terraform.tfvars.json`, from
+ * `target.created`), and the ones OpsCrew passes as `TF_VAR_*` only ({@link CREATED_PASSED}).
+ */
+export function createdServerVariables(call: CreatedServerCall): VariableSpec[] {
+  const { serverType } = appServerVariables();
+  return [
+    ...serverVariables({ prefix: "", provider: call.provider }).filter(
+      ({ name }) => name === serverType || name === "image",
+    ),
+    ...CREATED_PASSED.map(([name, description]) => ({
+      name,
+      type: "string",
+      description: `${description} OpsCrew passes it as TF_VAR_${name} from .opscrew/server.json; it is never written to a committed file.`,
+    })),
+  ];
+}
+
+/** The values of the created server's `server_type` and `image`. */
+export function createdServerTfvars(call: CreatedServerCall): Record<string, unknown> {
+  return { [appServerVariables().serverType]: call.serverType, image: call.image };
+}
+
+/** CIDRs allowed to reach ports 80/443: compact edge CIDRs when proxied and restricted, else open. */
+export function httpAllowedCidrs(plan: DeployPlan, ctx: RenderContext): string[] {
+  const ranges = ctx.edgeRanges ?? ctx.cloudflareRanges;
+  if (usesCompactEdgeCidrs(plan) && ranges && ranges.length > 0) return [...ranges];
+  return ["0.0.0.0/0", "::/0"];
 }
 
 /** `provider "<name>" {}` with where its credentials come from, followed by a blank line (comment only for `builtinOnly` providers, ADR 0029 D14). */
@@ -221,11 +291,18 @@ export function keyVariables(checkKey: boolean): VariableSpec[] {
   ];
 }
 
-/** The values of {@link keyVariables}. */
-export function keyTfvars(plan: DeployPlan, ctx: RenderContext): Record<string, unknown> {
+/**
+ * The values of {@link keyVariables}; without the scheduled check's key line when `checkKey` is
+ * false (a server whose first boot isn't OpsCrew's never gets it from the root).
+ */
+export function keyTfvars(
+  plan: DeployPlan,
+  ctx: RenderContext,
+  checkKey = true,
+): Record<string, unknown> {
   return {
     deploy_ssh_public_key: ctx.deploySshPublicKey.trim(),
-    ...(ctx.checkKeyLine === undefined ? {} : { [CHECK_KEY_LINE]: ctx.checkKeyLine }),
+    ...(ctx.checkKeyLine === undefined || !checkKey ? {} : { [CHECK_KEY_LINE]: ctx.checkKeyLine }),
     ssh_allowed_cidrs: plan.security.sshAllowedCidrs,
   };
 }

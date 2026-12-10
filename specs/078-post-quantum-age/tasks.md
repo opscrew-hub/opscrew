@@ -246,6 +246,8 @@ so are its corrections to the research.
       `packages/cli/src/commands/provision.test.ts` (`:496`, `:567`), `rotate.test.ts:122`,
       `secrets.test.ts:50`, `packages/mcp-server/src/tools/deploy.test.ts:340` and
       `secrets.test.ts:47`, and any other the Verify run shows.
+    - from T7805: `secrets/copy.test.ts`'s `withFirstCopy` and the `recoveryStatus` test still use
+      core's default kind and a default (legacy) backup; give them an explicit kind.
   - **Reads:** design 1; FR-7802; spec US1.
   - **Depends:** T7802-T7807 merged.
   - **Accept:**
