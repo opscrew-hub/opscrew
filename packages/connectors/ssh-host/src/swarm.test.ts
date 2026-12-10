@@ -1,6 +1,9 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation in sample YAML, not JavaScript templates.
 import type { RemoteExec } from "@opscrew/contracts";
+import { canonicalJson, sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
+import { SH_AVAILABLE } from "./__fixtures__/helpers";
+import { ShellHarness } from "./__fixtures__/shell-harness";
 import {
   applySwarmPlan,
   inspectSwarmHost,
@@ -9,12 +12,14 @@ import {
   planSwarmDeploy,
   planSwarmRemove,
   SWARM_INSPECT_SCRIPT,
+  type SwarmHostPlan,
   swarmPlanHash,
   swarmStackFilePath,
-  swarmStackName,
 } from "./swarm";
 
 const CLUSTER_ID = "jpofkc0i9uo9wtx1zesuk649w";
+const NODE_ID = "x7g2m9k4p1q8r5t3v6w0y2z4a";
+const CADDYFILE = { path: "configs/caddyfile", content: ":80 {\n  reverse_proxy app:3000\n}\n" };
 const SAMPLE_YAML = [
   'version: "3.8"',
   "services:",
@@ -22,10 +27,23 @@ const SAMPLE_YAML = [
   `    image: ghcr.io/acme/shop@sha256:${"a".repeat(64)}`,
   "    environment:",
   "      DATABASE_URL: ${DATABASE_URL}",
+  "  db:",
+  "    image: postgres:17",
+  "    environment:",
+  "      POSTGRES_PASSWORD: ${OPSCREW_DB_PASSWORD}",
+  "    healthcheck:",
+  '      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]',
+  "    deploy:",
+  "      placement:",
+  `        constraints: ["node.id == ${NODE_ID}"]`,
   "networks:",
   "  internal:",
   "    driver: overlay",
   "    internal: true",
+  "configs:",
+  "  caddyfile:",
+  "    name: opscrew-shop-caddyfile-0123456789ab",
+  "    file: ./configs/caddyfile",
 ].join("\n");
 
 function inspectOutput(options: {
@@ -61,6 +79,40 @@ function fakeRemote(
   return { remote, calls };
 }
 
+const MANAGER = {
+  NodeID: NODE_ID,
+  LocalNodeState: "active",
+  ControlAvailable: true,
+  Nodes: 3,
+  Managers: 1,
+  Cluster: { ID: CLUSTER_ID },
+};
+
+const managerFacts = (stacks: Record<string, unknown>[] = [{ Name: "traefik", Services: "1" }]) =>
+  parseSwarmInspectOutput(
+    inspectOutput({
+      swarm: MANAGER,
+      stacks,
+      services: [{ ID: "svc1", Name: "traefik_proxy", Replicas: "1/1", Ports: "*:80->80/tcp" }],
+    }),
+  );
+
+const deployPlan = (stackContent = SAMPLE_YAML) =>
+  planSwarmDeploy(managerFacts(), {
+    app: "shop",
+    stackContent,
+    configFiles: [CADDYFILE],
+    ports: [8080],
+  });
+
+/** A plan made by hand (not by `planSwarmDeploy`), with the hash it would be approved by. */
+function handMade(plan: SwarmHostPlan): { plan: SwarmHostPlan; hash: string } {
+  return { plan, hash: sha256Hex(canonicalJson(plan)) };
+}
+
+const secretValue = () => `postgres://app:${sha256Hex("db").slice(0, 24)}@db:5432/shop`;
+const values = () => ({ DATABASE_URL: secretValue(), OPSCREW_DB_PASSWORD: sha256Hex("pw") });
+
 describe("parseSwarmPublishedPorts", () => {
   it("extracts sorted unique published ports from docker service ls Ports column", () => {
     expect(parseSwarmPublishedPorts("*:80->80/tcp, *:443->443/tcp, *:443->443/udp")).toEqual([
@@ -73,13 +125,7 @@ describe("parseSwarmPublishedPorts", () => {
 describe("inspectSwarmHost", () => {
   it("parses an active Swarm manager with stacks and services cleanly", async () => {
     const stdout = inspectOutput({
-      swarm: {
-        LocalNodeState: "active",
-        ControlAvailable: true,
-        Nodes: 3,
-        Managers: 1,
-        Cluster: { ID: CLUSTER_ID },
-      },
+      swarm: MANAGER,
       stacks: [{ Name: "traefik", Services: "2" }],
       services: [
         {
@@ -99,6 +145,7 @@ describe("inspectSwarmHost", () => {
     expect(facts.active).toBe(true);
     expect(facts.controlAvailable).toBe(true);
     expect(facts.clusterId).toBe(CLUSTER_ID);
+    expect(facts.nodeId).toBe(NODE_ID);
     expect(facts.nodes).toBe(3);
     expect(facts.managers).toBe(1);
     expect(facts.findings).toEqual([]);
@@ -133,120 +180,198 @@ describe("inspectSwarmHost", () => {
   });
 });
 
-describe("planSwarmDeploy and applySwarmPlan", () => {
-  const managerFacts = () =>
-    parseSwarmInspectOutput(
-      inspectOutput({
-        swarm: {
-          LocalNodeState: "active",
-          ControlAvailable: true,
-          Nodes: 3,
-          Managers: 1,
-          Cluster: { ID: CLUSTER_ID },
-        },
-        stacks: [{ Name: "traefik", Services: "1" }],
-        services: [{ ID: "svc1", Name: "traefik_proxy", Replicas: "1/1", Ports: "*:80->80/tcp" }],
-      }),
-    );
-
+describe("planSwarmDeploy", () => {
   it("detects port conflicts and unowned stack name collisions", () => {
-    const facts = managerFacts();
-    const portPlan = planSwarmDeploy(facts, {
+    const portPlan = planSwarmDeploy(managerFacts(), {
       app: "shop",
       stackContent: SAMPLE_YAML,
-      envKeys: ["DATABASE_URL"],
       ports: [80, 443],
     });
     expect(portPlan.findings.map((f) => f.code)).toEqual(["ports-taken"]);
 
-    const ownedFacts = parseSwarmInspectOutput(
-      inspectOutput({
-        swarm: {
-          LocalNodeState: "active",
-          ControlAvailable: true,
-          Cluster: { ID: CLUSTER_ID },
-        },
-        stacks: [{ Name: "opscrew-shop", Services: "2" }],
-      }),
-    );
-    const collisionPlan = planSwarmDeploy(ownedFacts, {
+    const collisionPlan = planSwarmDeploy(managerFacts([{ Name: "opscrew-shop", Services: "2" }]), {
       app: "shop",
       stackContent: SAMPLE_YAML,
-      envKeys: ["DATABASE_URL"],
       ownedByOpsCrew: false,
     });
     expect(collisionPlan.findings.map((f) => f.code)).toEqual(["stack-name-taken"]);
   });
 
-  it("enforces SHA-256 approvedHash, verifies YAML digest, and streams secrets strictly over stdin", async () => {
-    const facts = managerFacts();
-    const plan = planSwarmDeploy(facts, {
-      app: "shop",
-      stackContent: SAMPLE_YAML,
-      envKeys: ["DATABASE_URL"],
-      ports: [8080],
-    });
+  it("binds the cluster, the data node, the files' digests and every variable the stack interpolates", () => {
+    const plan = deployPlan();
     expect(plan.findings).toEqual([]);
-    expect(plan.stackName).toBe(swarmStackName("shop"));
-    expect(plan.stackFilePath).toBe(swarmStackFilePath("shop"));
-    const hash = swarmPlanHash(plan);
+    expect(plan.clusterId).toBe(CLUSTER_ID);
+    expect(plan.nodeId).toBe(NODE_ID);
+    expect(plan.stackFileSha256).toBe(sha256Hex(SAMPLE_YAML));
+    expect(plan.configFiles).toEqual([
+      { path: "configs/caddyfile", sha256: sha256Hex(CADDYFILE.content) },
+    ]);
+    // `$${POSTGRES_USER}` is the container shell's, not the deploy's.
+    expect(plan.envKeys).toEqual(["DATABASE_URL", "OPSCREW_DB_PASSWORD"]);
+  });
 
-    const secretValue = "postgres://app:super-secret-pass@db:5432/shop";
-    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
-
-    // Hash mismatch refuses before any SSH call.
-    await expect(
-      applySwarmPlan(remote, plan, {
-        approvedHash: "0".repeat(64),
-        stackContent: SAMPLE_YAML,
-        env: { DATABASE_URL: secretValue },
-      }),
-    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
-    expect(calls).toEqual([]);
-
-    // Tampered YAML refuses before any SSH call.
-    await expect(
-      applySwarmPlan(remote, plan, {
-        approvedHash: hash,
-        stackContent: `${SAMPLE_YAML}\n# tampered`,
-        env: { DATABASE_URL: secretValue },
-      }),
-    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
-    expect(calls).toEqual([]);
-
-    // Approved apply writes YAML then streams base64 secrets over stdin only.
-    const result = await applySwarmPlan(remote, plan, {
-      approvedHash: hash,
-      stackContent: SAMPLE_YAML,
-      env: { DATABASE_URL: secretValue },
-    });
-    expect(result).toEqual({ action: "deploy", stackName: "opscrew-shop" });
-    expect(calls).toHaveLength(2);
-    expect(calls[0]?.command).toContain("opscrew-host: swarm-write-stack");
-    expect(calls[0]?.input).toBe(SAMPLE_YAML);
-    expect(calls[1]?.command).toContain("opscrew-host: swarm-deploy");
-    expect(calls[1]?.command).toContain("docker stack deploy -c");
-    expect(calls[1]?.command).toContain("--with-registry-auth --prune --resolve-image always");
-    // Secret value NEVER appears in command args or plain text on disk.
-    expect(calls[1]?.command).not.toContain(secretValue);
-    expect(calls[0]?.input).not.toContain(secretValue);
-    expect(calls[1]?.input).toBe(
-      `DATABASE_URL\t${Buffer.from(secretValue, "utf8").toString("base64")}\n`,
+  it("refuses a stack that keeps data on another node than the inspected manager", () => {
+    expect(() => deployPlan(SAMPLE_YAML.replace(NODE_ID, "othernode0000000000000000"))).toThrow(
+      /keeps data on the node othernode0000000000000000, not on the manager OpsCrew inspected/,
     );
   });
 
-  it("requires allowDestroy and exact stackName confirmation for Swarm stack removal", async () => {
-    const facts = parseSwarmInspectOutput(
-      inspectOutput({
-        swarm: {
-          LocalNodeState: "active",
-          ControlAvailable: true,
-          Cluster: { ID: CLUSTER_ID },
-        },
-        stacks: [{ Name: "opscrew-shop", Services: "2" }],
+  it("refuses variables that would change how the deploy itself runs", () => {
+    for (const name of ["DOCKER_HOST", "PATH", "LD_PRELOAD", "IFS", "https_proxy", "STACK_NAME"]) {
+      expect(() => deployPlan(SAMPLE_YAML.replace("${DATABASE_URL}", `\${${name}}`)), name).toThrow(
+        new RegExp(`uses the variable ${name}, which the deploy's shell or the Docker CLI`),
+      );
+    }
+  });
+
+  it("refuses a settings file outside configs/", () => {
+    expect(() =>
+      planSwarmDeploy(managerFacts(), {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [{ path: "../../etc/cron.d/x", content: "x" }],
       }),
+    ).toThrow(/Invalid Swarm settings file path/);
+  });
+});
+
+describe("applySwarmPlan", () => {
+  it("enforces SHA-256 approvedHash, verifies the files' digests, and streams secrets strictly over stdin", async () => {
+    const plan = deployPlan();
+    const hash = swarmPlanHash(plan);
+    const env = values();
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    const deploy = (o: { hash?: string; stack?: string; files?: (typeof CADDYFILE)[] } = {}) =>
+      applySwarmPlan(remote, plan, {
+        approvedHash: o.hash ?? hash,
+        stackContent: o.stack ?? SAMPLE_YAML,
+        configFiles: o.files ?? [CADDYFILE],
+        env,
+      });
+
+    // Hash mismatch, tampered YAML, a changed or missing settings file: refused before any SSH call.
+    await expect(deploy({ hash: "0".repeat(64) })).rejects.toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+    });
+    await expect(deploy({ stack: `${SAMPLE_YAML}\n# tampered` })).rejects.toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+    });
+    await expect(
+      deploy({ files: [{ ...CADDYFILE, content: `${CADDYFILE.content}# tampered\n` }] }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    await expect(deploy({ files: [] })).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    expect(calls).toEqual([]);
+
+    // Approved apply writes the YAML and its settings file, then streams base64 secrets over stdin.
+    const result = await deploy();
+    expect(result).toEqual({ action: "deploy", stackName: "opscrew-shop" });
+    expect(calls).toHaveLength(3);
+    expect(calls[0]?.command).toContain("opscrew-host: swarm-write-file");
+    expect(calls[0]?.command).toContain(swarmStackFilePath("shop"));
+    expect(calls[0]?.input).toBe(SAMPLE_YAML);
+    expect(calls[1]?.command).toContain("/srv/apps/shop/configs/caddyfile");
+    expect(calls[1]?.input).toBe(CADDYFILE.content);
+    expect(calls[2]?.command).toContain("opscrew-host: swarm-deploy");
+    expect(calls[2]?.command).toContain("--with-registry-auth --prune --resolve-image always");
+    // Every script that changes the Swarm checks first that it is still on the plan's Swarm.
+    for (const call of calls) {
+      expect(call.command).toContain(`CLUSTER_ID='\\''${CLUSTER_ID}'\\''`);
+      expect(call.command).toContain('"active true $CLUSTER_ID"');
+    }
+    // Secret values NEVER appear in command args or plain text on disk.
+    for (const call of calls) expect(call.command).not.toContain(env.DATABASE_URL);
+    expect(calls[0]?.input).not.toContain(env.DATABASE_URL);
+    expect(calls[2]?.input).toBe(
+      [
+        `DATABASE_URL\t${Buffer.from(env.DATABASE_URL).toString("base64")}`,
+        `OPSCREW_DB_PASSWORD\t${Buffer.from(env.OPSCREW_DB_PASSWORD).toString("base64")}`,
+        "",
+      ].join("\n"),
     );
-    const plan = planSwarmRemove(facts, { app: "shop", ownedByOpsCrew: true });
+  });
+
+  it("refuses a plan with findings before any SSH call", async () => {
+    const plan = planSwarmDeploy(managerFacts(), {
+      app: "shop",
+      stackContent: SAMPLE_YAML,
+      configFiles: [CADDYFILE],
+      ports: [80],
+    });
+    expect(plan.findings.map((f) => f.code)).toEqual(["ports-taken"]);
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    await expect(
+      applySwarmPlan(remote, plan, {
+        approvedHash: swarmPlanHash(plan),
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        env: values(),
+      }),
+    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses values that are not exactly the plan's variables before any SSH call", async () => {
+    const plan = deployPlan();
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    const deploy = (env: Record<string, string>) =>
+      applySwarmPlan(remote, plan, {
+        approvedHash: swarmPlanHash(plan),
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        env,
+      });
+    const { OPSCREW_DB_PASSWORD: _missing, ...withoutPassword } = values();
+    // A missing `${OPSCREW_DB_PASSWORD}` would make Postgres's password an empty string.
+    await expect(deploy(withoutPassword)).rejects.toThrow(
+      /Missing environment values required by the approved Swarm plan: OPSCREW_DB_PASSWORD/,
+    );
+    await expect(deploy({ ...values(), EXTRA: "x" })).rejects.toThrow(
+      /Environment keys not in the approved Swarm plan: EXTRA/,
+    );
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a hand-made plan whose variables would change how the deploy runs", async () => {
+    const { plan, hash } = handMade({
+      ...deployPlan(),
+      envKeys: ["DATABASE_URL", "DOCKER_HOST", "OPSCREW_DB_PASSWORD"],
+    });
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    await expect(
+      applySwarmPlan(remote, plan, {
+        approvedHash: hash,
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        env: { ...values(), DOCKER_HOST: "tcp://198.51.100.7:2375" },
+      }),
+    ).rejects.toThrow(/uses the variable DOCKER_HOST/);
+    expect(calls).toEqual([]);
+  });
+
+  it("stops with a plain refusal when the server is no longer a manager of the plan's Swarm", async () => {
+    const plan = deployPlan();
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 3, stdout: "" }));
+    await expect(
+      applySwarmPlan(remote, plan, {
+        approvedHash: swarmPlanHash(plan),
+        stackContent: SAMPLE_YAML,
+        configFiles: [CADDYFILE],
+        env: values(),
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        `no longer an active manager of the Docker Swarm ${CLUSTER_ID}`,
+      ),
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("requires allowDestroy and exact stackName confirmation for Swarm stack removal", async () => {
+    const plan = planSwarmRemove(managerFacts([{ Name: "opscrew-shop", Services: "2" }]), {
+      app: "shop",
+      ownedByOpsCrew: true,
+    });
     expect(plan.findings).toEqual([]);
     const hash = swarmPlanHash(plan);
 
@@ -278,5 +403,83 @@ describe("planSwarmDeploy and applySwarmPlan", () => {
     expect(removed).toEqual({ action: "remove", stackName: "opscrew-shop" });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.command).toContain('docker stack rm "$STACK_NAME"');
+    expect(calls[0]?.command).toContain('"active true $CLUSTER_ID"');
+  });
+});
+
+describe.skipIf(!SH_AVAILABLE)("the Swarm apply's scripts in a real shell (docker stubbed)", () => {
+  /** docker: `info` prints `$S/swarm`; `stack deploy` keeps its environment in `$S/deploy-env`. */
+  function harness(swarm: string): ShellHarness {
+    const h = new ShellHarness();
+    h.stub(
+      "docker",
+      `case "$1 $2" in
+  "info --format") cat "$S/swarm" ;;
+  "stack deploy") env > "$S/deploy-env" ;;
+esac`,
+    );
+    h.write("/state/swarm", `${swarm}\n`);
+    return h;
+  }
+
+  /** Runs every command the apply sends in the harness's shell. */
+  const shellRemote = (h: ShellHarness): RemoteExec => ({
+    host: "203.0.113.10",
+    async run(command, options) {
+      const result = h.run(command, options?.input);
+      return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
+    },
+  });
+
+  const deploy = (h: ShellHarness, plan: SwarmHostPlan, env = values()) =>
+    applySwarmPlan(shellRemote(h), plan, {
+      approvedHash: swarmPlanHash(plan),
+      stackContent: SAMPLE_YAML,
+      configFiles: [CADDYFILE],
+      env,
+    });
+
+  it("on the plan's Swarm writes the stack and its settings file and gives docker the values", async () => {
+    const h = harness(`active true ${CLUSTER_ID}`);
+    try {
+      const env = values();
+      await expect(deploy(h, deployPlan(), env)).resolves.toEqual({
+        action: "deploy",
+        stackName: "opscrew-shop",
+      });
+      expect(h.read("/srv/apps/shop/swarm-stack.yaml")).toBe(SAMPLE_YAML);
+      expect(h.read("/srv/apps/shop/configs/caddyfile")).toBe(CADDYFILE.content);
+      const deployed = h.read("/state/deploy-env") ?? "";
+      expect(deployed).toContain(`DATABASE_URL=${env.DATABASE_URL}\n`);
+      expect(deployed).toContain(`OPSCREW_DB_PASSWORD=${env.OPSCREW_DB_PASSWORD}\n`);
+      expect(h.calls()).toContainEqual(
+        `docker stack deploy -c ${h.root}/srv/apps/shop/swarm-stack.yaml --with-registry-auth --prune --resolve-image always opscrew-shop`,
+      );
+      expect(h.calls().join("\n")).not.toContain(env.DATABASE_URL);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it("changes nothing on another Swarm, or once the server is no longer a manager", async () => {
+    for (const swarm of [
+      "active true otherclusterid000000000000",
+      `active false ${CLUSTER_ID}`,
+      "inactive false ",
+    ]) {
+      const h = harness(swarm);
+      try {
+        await expect(deploy(h, deployPlan()), swarm).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+        });
+        expect(h.exists("/srv/apps/shop/swarm-stack.yaml"), swarm).toBe(false);
+        expect(
+          h.calls().some((call) => call.startsWith("docker stack")),
+          swarm,
+        ).toBe(false);
+      } finally {
+        h.dispose();
+      }
+    }
   });
 });

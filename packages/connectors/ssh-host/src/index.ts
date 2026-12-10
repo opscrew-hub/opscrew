@@ -441,6 +441,7 @@ export {
   planSwarmRemove,
   SWARM_HOST_PLAN_VERSION,
   SWARM_INSPECT_SCRIPT,
+  type SwarmConfigFile,
   type SwarmFinding,
   type SwarmFindingCode,
   SwarmFindingCodeSchema,

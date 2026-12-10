@@ -2,12 +2,14 @@
 /**
  * Own Docker Swarm manager adapter over SSH (Feature 075, Wave 2C):
  * - Read-only inspection (`inspectSwarmHost`) checks Docker Swarm state (`docker info`), manager
- *   control (`ControlAvailable`), cluster ID, existing stacks (`docker stack ls`), and Swarm
- *   services (`docker service ls`), without ever running `docker swarm init`.
+ *   control (`ControlAvailable`), cluster and node IDs, existing stacks (`docker stack ls`), and
+ *   Swarm services (`docker service ls`), without ever running `docker swarm init`.
  * - Hash-bound plans (`planSwarmDeploy`, `planSwarmRemove`, `swarmPlanHash`) bind the cluster ID,
- *   stack name, stack YAML SHA-256 digest, and expected env key names (never secret values).
- * - `applySwarmPlan` enforces the SHA-256 `approvedHash`, verifies `stackContent` digest and exact
- *   `env` keys, streams secrets solely over stdin (base64-encoded per line, exported in memory —
+ *   the node the stack keeps its data on, stack name, the SHA-256 of the stack YAML and of each
+ *   settings file beside it, and the env key names the stack interpolates (never secret values).
+ * - `applySwarmPlan` enforces the SHA-256 `approvedHash`, verifies the files' digests and exact
+ *   `env` keys, and stops before any change unless the server is still a manager of the plan's
+ *   Swarm. It streams secrets solely over stdin (base64-encoded per line, exported in memory —
  *   never written to disk as `stack.env` and never in CLI arguments), and executes
  *   `docker stack deploy -c <path> --with-registry-auth --prune --resolve-image always <stack>`.
  * - Teardown (`action: "remove"`) requires `allowDestroy: true` and typed `confirmStackName`.
@@ -35,6 +37,57 @@ const DEPLOY_TIMEOUT_MS = 5 * 60_000;
 const SECTION_SWARM = "---OPSCREW_SWARM_INFO---";
 const SECTION_STACKS = "---OPSCREW_SWARM_STACKS---";
 const SECTION_SERVICES = "---OPSCREW_SWARM_SERVICES---";
+
+/** Where a stack's settings files lie, relative to the stack file's folder: `configs/<key>`. */
+const CONFIG_PATH_RE = /^configs\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** Exit status of a script whose server is no longer an active manager of the plan's Swarm. */
+const NOT_THE_PLANS_SWARM = 3;
+
+/**
+ * The first lines of every script that changes the Swarm: it goes on only while this server is an
+ * active manager of the Swarm the plan was approved for (`CLUSTER_ID`).
+ */
+const SWARM_GUARD = `
+_swarm="$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}}')"
+if [ "$_swarm" != "active true $CLUSTER_ID" ]; then
+  echo "This server is no longer a manager of the Docker Swarm the plan was approved for." >&2
+  exit ${NOT_THE_PLANS_SWARM}
+fi
+`;
+
+/**
+ * Names a stack's value may not have over SSH, compared whatever their case: what the deploy's
+ * shell, the Docker CLI or its Go runtime read (another Docker daemon, other programs or libraries,
+ * another way to split the input, a proxy or certificate authorities for the registry), and the
+ * deploy script's own variables.
+ */
+const HIJACKING_NAMES = new Set([
+  "PATH",
+  "IFS",
+  "ENV",
+  "BASH_ENV",
+  "CDPATH",
+  "HOME",
+  "SHELL",
+  "PS4",
+  "TMPDIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "GODEBUG",
+  "STACK_NAME",
+  "STACK_FILE",
+  "CLUSTER_ID",
+  "_SWARM",
+  "_K",
+  "_B64",
+  "_V",
+]);
+const HIJACKING_PREFIXES = ["DOCKER_", "LD_"];
 
 /** Blocking finding from inspecting or planning a user's own Docker Swarm manager. */
 export const SwarmFindingCodeSchema = z.enum([
@@ -73,6 +126,8 @@ export const SwarmHostFactsSchema = z.strictObject({
   active: z.boolean(),
   controlAvailable: z.boolean(),
   clusterId: z.string().min(1).optional(),
+  /** The inspected node's id (`Swarm.NodeID`): the stack keeps its data on this node. */
+  nodeId: z.string().min(1).optional(),
   nodes: z.number().int().nonnegative().optional(),
   managers: z.number().int().nonnegative().optional(),
   stacks: z.array(SwarmStackEntrySchema),
@@ -82,6 +137,7 @@ export const SwarmHostFactsSchema = z.strictObject({
 export type SwarmHostFacts = z.infer<typeof SwarmHostFactsSchema>;
 
 const DockerSwarmInfoSchema = z.object({
+  NodeID: z.string().optional(),
   LocalNodeState: z.string().optional(),
   ControlAvailable: z.boolean().optional(),
   Nodes: z.number().int().nonnegative().optional(),
@@ -181,6 +237,7 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
   const active = info.LocalNodeState === "active";
   const controlAvailable = info.ControlAvailable === true;
   const clusterId = info.Cluster?.ID?.trim() || undefined;
+  const nodeId = info.NodeID?.trim() || undefined;
   const findings: SwarmFinding[] = [];
 
   if (!active) {
@@ -235,6 +292,7 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
     active,
     controlAvailable,
     ...(clusterId !== undefined && { clusterId }),
+    ...(nodeId !== undefined && { nodeId }),
     ...(info.Nodes !== undefined && { nodes: info.Nodes }),
     ...(info.Managers !== undefined && { managers: info.Managers }),
     stacks,
@@ -283,13 +341,24 @@ export const SwarmHostPlanSchema = z.strictObject({
   app: SwarmAppNameSchema,
   stackName: z.string().regex(SWARM_STACK_NAME_RE),
   clusterId: z.string().min(1).max(128),
+  /** The node the stack pins the services that keep data to (`node.id == <nodeId>`). */
+  nodeId: z.string().min(1).max(128),
   stackFilePath: z.string().min(1).max(256),
   /** SHA-256 hex digest of the rendered Swarm YAML (`deploy` only). */
   stackFileSha256: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .optional(),
-  /** Sorted list of environment variable names required at apply (never values). */
+  /** The settings files written beside the stack file (`configs/<key>`), by SHA-256. */
+  configFiles: z
+    .array(
+      z.strictObject({
+        path: z.string().regex(CONFIG_PATH_RE),
+        sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      }),
+    )
+    .max(32),
+  /** Sorted names of every variable the stack interpolates (never values). */
   envKeys: z.array(z.string().regex(ENV_KEY_RE)).max(256),
   /** Whether the stack already existed on the Swarm at plan time. */
   replacingExisting: z.boolean(),
@@ -302,16 +371,57 @@ export function swarmPlanHash(plan: SwarmHostPlan): string {
   return sha256Hex(canonicalJson(SwarmHostPlanSchema.parse(plan)));
 }
 
+/** A settings file of the stack, written beside the stack file at `path` (`configs/<key>`). */
+export interface SwarmConfigFile {
+  path: string;
+  content: string;
+}
+
 export interface PlanSwarmDeployInput {
   app: string;
-  /** Rendered Swarm v3.8 YAML (validated; contains no secrets). */
+  /** Rendered Swarm v3.8 YAML (contains no secrets); its `${VARS}` become the plan's env keys. */
   stackContent: string;
-  /** Sorted environment variable names referenced by `stackContent` (values supplied at apply). */
-  envKeys: readonly string[];
+  /** The settings files the stack reads (`file: ./configs/<key>`). */
+  configFiles?: readonly SwarmConfigFile[];
   /** Host/ingress ports this stack publishes (e.g. `[80, 443]`), checked for conflicts. */
   ports?: readonly number[];
   /** Whether OpsCrew already recorded owning this Swarm stack on this cluster. */
   ownedByOpsCrew?: boolean;
+}
+
+/**
+ * Every variable `stack` interpolates (`${VAR}`, `${VAR:-…}`, `$VAR`; `$$` is an escape), sorted:
+ * what its deploy must be given, so none becomes an empty string.
+ */
+function stackVariables(stack: string): string[] {
+  const found = new Set<string>();
+  for (const match of stack
+    .replaceAll("$$", "")
+    .matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?+-][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    const name = match[1] ?? match[2];
+    if (name !== undefined) found.add(name);
+  }
+  return [...found].sort();
+}
+
+/**
+ * Refuses variable names that would change how the deploy runs rather than what the stack gets
+ * ({@link HIJACKING_NAMES}, `DOCKER_*`, `LD_*`).
+ */
+function checkEnvNames(keys: readonly string[]): void {
+  const refused = keys.filter((key) => {
+    const upper = key.toUpperCase();
+    return HIJACKING_NAMES.has(upper) || HIJACKING_PREFIXES.some((p) => upper.startsWith(p));
+  });
+  if (refused.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The Swarm stack uses ${refused.length === 1 ? "the variable" : "the variables"} ${refused.join(", ")}, which the deploy's shell or the Docker CLI would read as ${refused.length === 1 ? "its" : "their"} own setting, so OpsCrew refuses to set ${refused.length === 1 ? "it" : "them"} on the Swarm manager.`,
+      {
+        hint: `Rename ${refused.join(", ")} in the app and in its plan, then run the command again.`,
+      },
+    );
+  }
 }
 
 /** Builds a hash-bound Swarm deploy plan from read-only {@link SwarmHostFacts}. */
@@ -328,10 +438,27 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
       "Swarm stack content must be non-empty UTF-8 text of at most 64 KiB without NUL bytes.",
     );
   }
-  const envKeys = [...new Set(input.envKeys)].sort();
-  for (const key of envKeys) {
-    if (!ENV_KEY_RE.test(key)) {
-      throw new OpsCrewError("INVALID_INPUT", `Invalid environment variable name "${key}".`);
+  const envKeys = stackVariables(input.stackContent);
+  checkEnvNames(envKeys);
+  const configFiles = (input.configFiles ?? []).map((file) => {
+    if (!CONFIG_PATH_RE.test(file.path)) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Invalid Swarm settings file path "${file.path}": use configs/<name>.`,
+      );
+    }
+    return { path: file.path, sha256: sha256Hex(file.content) };
+  });
+  if (facts.nodeId !== undefined) {
+    const elsewhere = [...input.stackContent.matchAll(/node\.id\s*==\s*([A-Za-z0-9]+)/g)]
+      .map((match) => match[1])
+      .filter((id) => id !== facts.nodeId);
+    if (elsewhere.length > 0) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `The Swarm stack keeps data on the node ${[...new Set(elsewhere)].join(", ")}, not on the manager OpsCrew inspected (${facts.nodeId}).`,
+        { hint: "Render the stack with the inspected manager's node id, then plan again." },
+      );
     }
   }
 
@@ -374,8 +501,10 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
     app: input.app,
     stackName,
     clusterId: facts.clusterId ?? "unavailable",
+    nodeId: facts.nodeId ?? "unavailable",
     stackFilePath,
     stackFileSha256: sha256Hex(input.stackContent),
+    configFiles: configFiles.sort((a, b) => a.path.localeCompare(b.path)),
     envKeys,
     replacingExisting: existing !== undefined,
     findings,
@@ -411,7 +540,9 @@ export function planSwarmRemove(
     app: input.app,
     stackName,
     clusterId: facts.clusterId ?? "unavailable",
+    nodeId: facts.nodeId ?? "unavailable",
     stackFilePath,
+    configFiles: [],
     envKeys: [],
     replacingExisting: existing !== undefined,
     findings,
@@ -422,6 +553,8 @@ export interface ApplySwarmDeployOptions {
   approvedHash: string;
   /** Must match `plan.stackFileSha256`. */
   stackContent: string;
+  /** Exactly the files of `plan.configFiles`, each with its SHA-256. */
+  configFiles?: readonly SwarmConfigFile[];
   /** Exact values for `plan.envKeys` (streamed over stdin only, never written to disk or argv). */
   env: Readonly<Record<string, string>>;
 }
@@ -469,10 +602,53 @@ function encodeEnvStdin(
   return `${lines.join("\n")}\n`;
 }
 
+/** Writes stdin to `FILE` atomically (mode 0640), once the guard passed. */
+const WRITE_FILE = `${SWARM_GUARD}
+mkdir -p "$(dirname "$FILE")"
+TMP_FILE="$FILE.tmp.$$"
+trap 'rm -f "$TMP_FILE"' EXIT
+cat > "$TMP_FILE"
+chmod 0640 "$TMP_FILE"
+mv "$TMP_FILE" "$FILE"
+trap - EXIT
+`;
+
+/** Runs one script that changes the Swarm; the guard's refusal and failures become errors. */
+async function runChange(
+  remote: RemoteExec,
+  plan: SwarmHostPlan,
+  script: string,
+  input: string,
+  what: string,
+): Promise<void> {
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, {
+    input,
+    timeoutMs: DEPLOY_TIMEOUT_MS,
+  });
+  if (!result.timedOut && result.exitCode === NOT_THE_PLANS_SWARM) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This server is no longer an active manager of the Docker Swarm ${plan.clusterId} the plan was approved for, so OpsCrew did not ${what}.`,
+      {
+        hint: "Connect OpsCrew to a manager of that Swarm, or make and approve a fresh plan for this one.",
+      },
+    );
+  }
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Failed to ${what} (${result.timedOut ? "timed out" : `exit code ${result.exitCode}`}).`,
+      { hint: `Check \`docker stack ps ${plan.stackName}\` on the Swarm manager for task errors.` },
+    );
+  }
+}
+
 /**
  * Applies an approved {@link SwarmHostPlan} on the Swarm manager over SSH.
- * Enforces SHA-256 `approvedHash`, blocks on any finding, verifies stack YAML digest, streams
- * secrets exclusively over stdin, and requires `allowDestroy` + typed stack name for removals.
+ * Enforces SHA-256 `approvedHash`, blocks on any finding, verifies the stack YAML's and settings
+ * files' digests and the exact env keys before any change, stops unless the server is still an
+ * active manager of the plan's Swarm, streams secrets exclusively over stdin, and requires
+ * `allowDestroy` + typed stack name for removals.
  */
 export async function applySwarmPlan(
   remote: RemoteExec,
@@ -497,6 +673,7 @@ export async function applySwarmPlan(
       { hint: valid.findings.map((f) => f.hint).join(" ") },
     );
   }
+  const guard = { CLUSTER_ID: valid.clusterId };
 
   if (valid.action === "remove") {
     const removeOpts = options as ApplySwarmRemoveOptions;
@@ -509,68 +686,57 @@ export async function applySwarmPlan(
     }
     const removeScript = buildScript(
       "swarm-remove",
-      { STACK_NAME: valid.stackName, STACK_FILE: valid.stackFilePath },
-      `
+      {
+        ...guard,
+        STACK_NAME: valid.stackName,
+        STACK_FILE: valid.stackFilePath,
+        CONFIGS_DIR: `${APPS_DIR}/${valid.app}/configs`,
+      },
+      `${SWARM_GUARD}
 docker stack rm "$STACK_NAME"
 rm -f "$STACK_FILE"
+rm -rf "$CONFIGS_DIR"
 `,
     );
-    const res = await remote.run(`sh -c ${shellQuote(removeScript)}`, {
-      timeoutMs: DEPLOY_TIMEOUT_MS,
-    });
-    if (res.timedOut || res.exitCode !== 0) {
-      throw new OpsCrewError(
-        "COMMAND_FAILED",
-        `Failed to remove Swarm stack "${valid.stackName}" (${res.timedOut ? "timed out" : `exit code ${res.exitCode}`}).`,
-      );
-    }
+    await runChange(remote, valid, removeScript, "", `remove Swarm stack "${valid.stackName}"`);
     return { action: "remove", stackName: valid.stackName };
   }
 
   const deployOpts = options as ApplySwarmDeployOptions;
+  const files = new Map((deployOpts.configFiles ?? []).map((file) => [file.path, file.content]));
   if (
     valid.stackFileSha256 === undefined ||
-    sha256Hex(deployOpts.stackContent) !== valid.stackFileSha256
+    sha256Hex(deployOpts.stackContent) !== valid.stackFileSha256 ||
+    files.size !== valid.configFiles.length ||
+    valid.configFiles.some((file) => {
+      const content = files.get(file.path);
+      return content === undefined || sha256Hex(content) !== file.sha256;
+    })
   ) {
     throw new OpsCrewError(
       "PLAN_HASH_MISMATCH",
-      "The Swarm stack YAML no longer matches the SHA-256 digest in the approved plan.",
+      "The Swarm stack YAML or its settings files no longer match the SHA-256 digests in the approved plan.",
       { hint: "Create and approve a fresh Swarm plan for the updated stack file." },
     );
   }
+  checkEnvNames(valid.envKeys);
   const envStdin = encodeEnvStdin(deployOpts.env, valid.envKeys);
 
-  // 1. Write non-secret stack YAML atomically (mode 0640).
-  const writeScript = buildScript(
-    "swarm-write-stack",
-    { STACK_FILE: valid.stackFilePath },
-    `
-STACK_DIR="$(dirname "$STACK_FILE")"
-mkdir -p "$STACK_DIR"
-TMP_FILE="$STACK_FILE.tmp.$$"
-trap 'rm -f "$TMP_FILE"' EXIT
-cat > "$TMP_FILE"
-chmod 0640 "$TMP_FILE"
-mv "$TMP_FILE" "$STACK_FILE"
-trap - EXIT
-`,
-  );
-  const wrote = await remote.run(`sh -c ${shellQuote(writeScript)}`, {
-    input: deployOpts.stackContent,
-    timeoutMs: INSPECT_TIMEOUT_MS,
-  });
-  if (wrote.timedOut || wrote.exitCode !== 0) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `Failed to write Swarm stack file ${valid.stackFilePath} (${wrote.timedOut ? "timed out" : `exit code ${wrote.exitCode}`}).`,
-    );
+  // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640).
+  const appDir = `${APPS_DIR}/${valid.app}`;
+  for (const [file, content] of [
+    [valid.stackFilePath, deployOpts.stackContent],
+    ...valid.configFiles.map((config) => [`${appDir}/${config.path}`, files.get(config.path)]),
+  ] as [string, string][]) {
+    const writeScript = buildScript("swarm-write-file", { ...guard, FILE: file }, WRITE_FILE);
+    await runChange(remote, valid, writeScript, content, `write ${file}`);
   }
 
   // 2. Stream secrets via stdin into memory and deploy the Swarm stack with --prune.
   const deployScript = buildScript(
     "swarm-deploy",
-    { STACK_NAME: valid.stackName, STACK_FILE: valid.stackFilePath },
-    `
+    { ...guard, STACK_NAME: valid.stackName, STACK_FILE: valid.stackFilePath },
+    `${SWARM_GUARD}
 while IFS='	' read -r _k _b64; do
   [ -n "$_k" ] || continue
   _v="$(printf '%s' "$_b64" | base64 -d)"
@@ -580,18 +746,6 @@ unset _k _b64 _v
 docker stack deploy -c "$STACK_FILE" --with-registry-auth --prune --resolve-image always "$STACK_NAME"
 `,
   );
-  const deployed = await remote.run(`sh -c ${shellQuote(deployScript)}`, {
-    input: envStdin,
-    timeoutMs: DEPLOY_TIMEOUT_MS,
-  });
-  if (deployed.timedOut || deployed.exitCode !== 0) {
-    throw new OpsCrewError(
-      "COMMAND_FAILED",
-      `Failed to deploy Swarm stack "${valid.stackName}" (${deployed.timedOut ? "timed out" : `exit code ${deployed.exitCode}`}).`,
-      {
-        hint: `Check \`docker stack ps ${valid.stackName}\` on the Swarm manager for task errors.`,
-      },
-    );
-  }
+  await runChange(remote, valid, deployScript, envStdin, `deploy Swarm stack "${valid.stackName}"`);
   return { action: "deploy", stackName: valid.stackName };
 }
