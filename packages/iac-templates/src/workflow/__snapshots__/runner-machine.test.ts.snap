@@ -4,7 +4,7 @@ exports[`the build job on the environment's runner (build: runner) > runs on the
 "  build:
     name: Build the image
     needs: changes
-    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}
     runs-on: [self-hosted, opscrew-shop-staging]
     defaults:
       run:

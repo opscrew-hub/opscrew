@@ -2786,7 +2786,6 @@ jobs:
     outputs:
       decision: \${{ steps.check.outputs.decision }}
       image: \${{ steps.check.outputs.image }}
-      digest: \${{ steps.running.outputs.digest }}
     steps:
       - uses: <pin:ACTIONS.checkout>
         with:
@@ -2934,7 +2933,7 @@ jobs:
   build:
     name: Build the image
     needs: changes
-    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -3009,7 +3008,8 @@ jobs:
 
   verify:
     name: Check where the image was built
-    if: \${{ github.ref == 'refs/heads/main' && (inputs.rollback || inputs.digest) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && (inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest))) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -3027,7 +3027,7 @@ jobs:
       - id: provenance
         name: Check the image's provenance
         env:
-          DIGEST: \${{ inputs.digest }}
+          DIGEST: \${{ inputs.digest || needs.changes.outputs.digest }}
           TAG: \${{ inputs.tag }}
           BUILD_BRANCH: "main"
           GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
@@ -3852,7 +3852,6 @@ jobs:
     outputs:
       decision: \${{ steps.check.outputs.decision }}
       image: \${{ steps.check.outputs.image }}
-      digest: \${{ steps.running.outputs.digest }}
     steps:
       - uses: <pin:ACTIONS.checkout>
         with:
@@ -4000,7 +3999,7 @@ jobs:
   build:
     name: Build the image
     needs: changes
-    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -4075,7 +4074,8 @@ jobs:
 
   verify:
     name: Check where the image was built
-    if: \${{ github.ref == 'refs/heads/main' && (inputs.rollback || inputs.digest) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && (inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest))) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -4093,7 +4093,7 @@ jobs:
       - id: provenance
         name: Check the image's provenance
         env:
-          DIGEST: \${{ inputs.digest }}
+          DIGEST: \${{ inputs.digest || needs.changes.outputs.digest }}
           TAG: \${{ inputs.tag }}
           BUILD_BRANCH: "main"
           GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
@@ -4842,6 +4842,11 @@ on:
         required: false
         type: boolean
         default: false
+      values_only:
+        description: Roll out the environment's values with the image it runs, or build a new one if the code changed since; \`opscrew values set --redeploy\` sets it.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -4866,7 +4871,7 @@ jobs:
 
   changes:
     name: Check what changed since the running version
-    if: \${{ github.event_name == 'push' }}
+    if: \${{ github.event_name == 'push' || (inputs.values_only && !inputs.digest) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -4874,7 +4879,7 @@ jobs:
     outputs:
       decision: \${{ steps.check.outputs.decision }}
       image: \${{ steps.check.outputs.image }}
-      digest: \${{ steps.running.outputs.digest }}
+      digest: \${{ steps.check.outputs.digest }}
     steps:
       - uses: <pin:ACTIONS.checkout>
         with:
@@ -4910,6 +4915,7 @@ jobs:
         name: Compare the push with the running version
         env:
           RUNNING: \${{ steps.running.outputs.commit }}
+          DIGEST: \${{ steps.running.outputs.digest }}
           TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: |
           # Every case OpsCrew can't decide deploys: deploy <reason> <why> says so and ends the step.
@@ -4961,6 +4967,19 @@ jobs:
           ' "$RUNNER_TEMP/opscrew-rules" "$changed")"
           verdict="$(printf '%s\\n' "$result" | sed -n 1p)"
           path="$(printf '%s\\n' "$result" | sed -n 2p)"
+          # A values-only rollout (opscrew values set --redeploy) deploys the running image when the image
+          # reads no changed path; what only the deploy reads deploys anyway.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            case "$verdict" in
+              'deploy-input same' | 'none same')
+                if ! printf '%s\\n' "$DIGEST" | grep -Eqx '^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$'; then
+                  deploy no-digest "the registry gave no digest of the running version to roll the values out with."
+                fi
+                { echo "image=same"; echo "digest=\${DIGEST#*@}"; } >> "$GITHUB_OUTPUT"
+                echo "This run rolls out the values with the running image $DIGEST: the image reads no file changed since $RUNNING."
+                exit 0 ;;
+            esac
+          fi
           # Only awk's none skips; anything else it prints, or nothing (an awk that failed), deploys.
           case "$verdict" in
             'unreadable path')
@@ -5022,7 +5041,7 @@ jobs:
   build:
     name: Build the image
     needs: changes
-    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -5097,7 +5116,8 @@ jobs:
 
   verify:
     name: Check where the image was built
-    if: \${{ github.ref == 'refs/heads/main' && (inputs.rollback || inputs.digest) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && (inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest))) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -5115,7 +5135,7 @@ jobs:
       - id: provenance
         name: Check the image's provenance
         env:
-          DIGEST: \${{ inputs.digest }}
+          DIGEST: \${{ inputs.digest || needs.changes.outputs.digest }}
           TAG: \${{ inputs.tag }}
           BUILD_BRANCH: "main"
           GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
@@ -5909,6 +5929,11 @@ on:
         required: false
         type: boolean
         default: false
+      values_only:
+        description: Roll out the environment's values with the image it runs, or build a new one if the code changed since; \`opscrew values set --redeploy\` sets it.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -5933,7 +5958,7 @@ jobs:
 
   changes:
     name: Check what changed since the running version
-    if: \${{ github.event_name == 'push' }}
+    if: \${{ github.event_name == 'push' || (inputs.values_only && !inputs.digest) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -5941,7 +5966,7 @@ jobs:
     outputs:
       decision: \${{ steps.check.outputs.decision }}
       image: \${{ steps.check.outputs.image }}
-      digest: \${{ steps.running.outputs.digest }}
+      digest: \${{ steps.check.outputs.digest }}
     steps:
       - uses: <pin:ACTIONS.checkout>
         with:
@@ -5977,6 +6002,7 @@ jobs:
         name: Compare the push with the running version
         env:
           RUNNING: \${{ steps.running.outputs.commit }}
+          DIGEST: \${{ steps.running.outputs.digest }}
           TOKEN: \${{ secrets.GITHUB_TOKEN }}
         run: |
           # Every case OpsCrew can't decide deploys: deploy <reason> <why> says so and ends the step.
@@ -6028,6 +6054,19 @@ jobs:
           ' "$RUNNER_TEMP/opscrew-rules" "$changed")"
           verdict="$(printf '%s\\n' "$result" | sed -n 1p)"
           path="$(printf '%s\\n' "$result" | sed -n 2p)"
+          # A values-only rollout (opscrew values set --redeploy) deploys the running image when the image
+          # reads no changed path; what only the deploy reads deploys anyway.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            case "$verdict" in
+              'deploy-input same' | 'none same')
+                if ! printf '%s\\n' "$DIGEST" | grep -Eqx '^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$'; then
+                  deploy no-digest "the registry gave no digest of the running version to roll the values out with."
+                fi
+                { echo "image=same"; echo "digest=\${DIGEST#*@}"; } >> "$GITHUB_OUTPUT"
+                echo "This run rolls out the values with the running image $DIGEST: the image reads no file changed since $RUNNING."
+                exit 0 ;;
+            esac
+          fi
           # Only awk's none skips; anything else it prints, or nothing (an awk that failed), deploys.
           case "$verdict" in
             'unreadable path')
@@ -6089,7 +6128,7 @@ jobs:
   build:
     name: Build the image
     needs: changes
-    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -6164,7 +6203,8 @@ jobs:
 
   verify:
     name: Check where the image was built
-    if: \${{ github.ref == 'refs/heads/main' && (inputs.rollback || inputs.digest) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && (inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest))) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -6182,7 +6222,7 @@ jobs:
       - id: provenance
         name: Check the image's provenance
         env:
-          DIGEST: \${{ inputs.digest }}
+          DIGEST: \${{ inputs.digest || needs.changes.outputs.digest }}
           TAG: \${{ inputs.tag }}
           BUILD_BRANCH: "main"
           GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}

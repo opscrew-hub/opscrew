@@ -9,7 +9,18 @@ import { dockerfileIgnorePath, OWN_DOCKER_CONFIG } from "./build";
 import { dockerIgnoreRules, type IgnoreRule, imageRules } from "./ignore";
 import { MAX_RUN_LENGTH } from "./long-runs";
 import { readRunningCommit } from "./running-commit";
-import { buildRunner, buildsOnRunner, GHCR_LOGIN, job, provisionCommand, run } from "./shared";
+import {
+  buildRunner,
+  buildsOnRunner,
+  DIGEST_REF_PATTERN,
+  GHCR_LOGIN,
+  job,
+  provisionCommand,
+  ROLLBACK_INPUTS,
+  run,
+  VALUES_ONLY_INPUT,
+  valuesOnlyRollout,
+} from "./shared";
 
 /** The build files the render read from the repository (FR-7710, FR-7711). */
 export type BuildFiles = Pick<RenderContext, "buildIgnore" | "railpackConfig">;
@@ -100,17 +111,45 @@ const DECIDE = [
 ];
 
 /**
+ * The check step's lines for a values-only rollout (design 5, FR-7713), once awk gave its verdict:
+ * on a dispatch, when the image reads no changed path, it outputs `image=same` and the running
+ * image's digest `$DIGEST` (`<name>@sha256:…`, {@link DIGEST_REF_PATTERN}) as `digest`, bare
+ * (`sha256:…`, as the `digest` input), and ends the step without a `decision`: the run deploys that
+ * digest, skipping nothing. A digest of another form deploys in full; any other verdict goes on to
+ * the push's case, which deploys in full.
+ */
+function valuesOnly(): string[] {
+  return [
+    "# A values-only rollout (opscrew values set --redeploy) deploys the running image when the image",
+    "# reads no changed path; what only the deploy reads deploys anyway.",
+    'if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then',
+    '  case "$verdict" in',
+    "    'deploy-input same' | 'none same')",
+    `      if ! printf '%s\\n' "$DIGEST" | grep -Eqx ${shellQuote(DIGEST_REF_PATTERN)}; then`,
+    '        deploy no-digest "the registry gave no digest of the running version to roll the values out with."',
+    "      fi",
+    '      { echo "image=same"; echo "digest=${DIGEST#*@}"; } >> "$GITHUB_OUTPUT"',
+    '      echo "This run rolls out the values with the running image $DIGEST: the image reads no file changed since $RUNNING."',
+    "      exit 0 ;;",
+    "  esac",
+    "fi",
+  ];
+}
+
+/**
  * The check step's script (POSIX shell, design 4): with `$RUNNING` the running commit and `$TOKEN`
  * the job's token, it fetches that commit at depth 1, compares the build files with the ones the
  * workflow was written with, lists the changed paths and gives awk `image` and `deploy` rules (as
  * data, in a file). It outputs `decision` (`skip` or `deploy`, with its `reason`) and, once the
- * rules decide, `image` (`same` or `changed`). Whatever it can't tell deploys.
+ * rules decide, `image` (`same` or `changed`). Whatever it can't tell deploys. With `rollout`
+ * ({@link valuesOnlyRollout}), a dispatch gives the running digest instead ({@link valuesOnly}).
  */
 function checkScript(
   plan: DeployPlan,
   image: readonly IgnoreRule[],
   deploy: readonly IgnoreRule[],
   files: readonly { path: string; sha256: string }[],
+  rollout: boolean,
 ): string[] {
   const rules = [
     ...image.map((rule) => `i${rule.exclude ? "-" : "+"} ${rule.re}`),
@@ -178,6 +217,7 @@ function checkScript(
     '\' "$RUNNER_TEMP/opscrew-rules" "$changed")"',
     'verdict="$(printf \'%s\\n\' "$result" | sed -n 1p)"',
     'path="$(printf \'%s\\n\' "$result" | sed -n 2p)"',
+    ...(rollout ? valuesOnly() : []),
     "# Only awk's none skips; anything else it prints, or nothing (an awk that failed), deploys.",
     'case "$verdict" in',
     "  'unreadable path')",
@@ -211,37 +251,48 @@ function checkScript(
 }
 
 /**
- * The `changes` job (design 4, FR-7709): on a push only, on the build job's runner with
- * `contents: read` and `packages: read` and no GitHub environment. It reads the commit the running
- * version was built from off the `opscrew-<env>` label's provenance ({@link readRunningCommit},
- * after the registry login the label job uses) and compares the push with it over what the image
- * reads ({@link imageRules}, from the build files in `ctx`) and what the deploy reads (`reads`, the
- * push filter's, and the recovery copy). Outputs `decision` (`skip` when neither reads a changed
- * path; `deploy`, or nothing when the job fails, otherwise), `image` (`same` or `changed`) and the
- * running `digest`. An ignore file whose rules would make the step longer than GitHub takes
- * ({@link MAX_RUN_LENGTH}) counts as none: the whole build context is read.
+ * The `changes` job (design 4, FR-7709): on a push, and with {@link valuesOnlyRollout} on a
+ * values-only rollout's dispatch (design 5), on the build job's runner with `contents: read` and
+ * `packages: read` and no GitHub environment. It reads the commit the running version was built
+ * from off the `opscrew-<env>` label's provenance ({@link readRunningCommit}, after the registry
+ * login the label job uses) and compares the run's commit with it over what the image reads
+ * ({@link imageRules}, from the build files in `ctx`) and what the deploy reads (`reads`, the push
+ * filter's, and the recovery copy). Outputs `decision` (`skip` when neither reads a changed path;
+ * `deploy`, or nothing when the job fails, otherwise), `image` (`same` or `changed`) and, in a
+ * values-only rollout whose image reads no changed path, the running `digest`. An ignore file whose
+ * rules would make the step longer than GitHub takes ({@link MAX_RUN_LENGTH}) counts as none: the
+ * whole build context is read.
  */
 export function changesJob(plan: DeployPlan, ctx: BuildFiles, reads: readonly string[]): string[] {
   const own = buildsOnRunner(plan);
+  const rollout = valuesOnlyRollout(plan);
   const railpack = ctx.railpackConfig !== undefined && !("absent" in ctx.railpackConfig);
   const deploy = deployRules(plan, reads);
   const files = fingerprints(plan, ctx);
-  const exact = checkScript(plan, imageRules(plan, ctx.buildIgnore, railpack), deploy, files);
+  const exact = checkScript(
+    plan,
+    imageRules(plan, ctx.buildIgnore, railpack),
+    deploy,
+    files,
+    rollout,
+  );
   const script =
     `${exact.join("\n")}\n`.length <= MAX_RUN_LENGTH
       ? exact
-      : checkScript(plan, imageRules(plan, undefined, railpack), deploy, files);
+      : checkScript(plan, imageRules(plan, undefined, railpack), deploy, files, rollout);
   return job({
     id: "changes",
     name: "Check what changed since the running version",
-    if: "${{ github.event_name == 'push' }}",
+    if: rollout
+      ? `\${{ github.event_name == 'push' || (inputs.${VALUES_ONLY_INPUT} && !inputs.${ROLLBACK_INPUTS.digest}) }}`
+      : "${{ github.event_name == 'push' }}",
     runsOn: buildRunner(plan),
     shell: own ? "bash" : undefined,
     permissions: ["contents: read", "packages: read"],
     outputs: [
       "decision: ${{ steps.check.outputs.decision }}",
       "image: ${{ steps.check.outputs.image }}",
-      "digest: ${{ steps.running.outputs.digest }}",
+      ...(rollout ? ["digest: ${{ steps.check.outputs.digest }}"] : []),
     ],
     steps: [
       ...(own ? OWN_DOCKER_CONFIG : []),
@@ -254,6 +305,7 @@ export function changesJob(plan: DeployPlan, ctx: BuildFiles, reads: readonly st
       "  name: Compare the push with the running version",
       "  env:",
       "    RUNNING: ${{ steps.running.outputs.commit }}",
+      ...(rollout ? ["    DIGEST: ${{ steps.running.outputs.digest }}"] : []),
       "    TOKEN: ${{ secrets.GITHUB_TOKEN }}",
       ...run(script),
     ],
