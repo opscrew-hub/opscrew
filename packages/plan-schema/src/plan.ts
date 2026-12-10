@@ -3033,6 +3033,8 @@ const DeployPlanFieldsSchema = z.strictObject({
             refuse("leave out the `!`: OpsCrew adds it");
           } else if (path.startsWith("/")) {
             refuse("write it from the repository root without the leading `/`, such as `docs/**`");
+          } else if (path.startsWith("./")) {
+            refuse("write it from the repository root without the leading `./`, such as `docs/**`");
           } else if (/(^|\/)\.\.(\/|$)/.test(path)) {
             refuse(
               "a path inside the repository can't contain `..`: write it from the repository root",

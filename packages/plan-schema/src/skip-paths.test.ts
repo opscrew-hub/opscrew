@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { DeployPlanSchema } from "./index";
 
-function basePlan(cicd: Record<string, unknown>) {
+function basePlan(cicd: Record<string, unknown>, target?: Record<string, unknown>) {
   return {
     schemaVersion: 1,
     createdAt: "2026-12-09T00:00:00.000Z",
     updatedAt: "2026-12-09T00:00:00.000Z",
     app: { name: "shop", port: 3000, healthPath: "/health", env: [] },
-    target: {
+    target: target ?? {
       provider: "hetzner",
       mode: "vps-compose",
       location: "nbg1",
@@ -32,8 +32,11 @@ function basePlan(cicd: Record<string, unknown>) {
 }
 
 /** The issues the parse reports on `cicd.skipPaths` (and below it). */
-function skipIssues(cicd: Record<string, unknown>): { path: string; message: string }[] {
-  const result = DeployPlanSchema.safeParse(basePlan(cicd));
+function skipIssues(
+  cicd: Record<string, unknown>,
+  target?: Record<string, unknown>,
+): { path: string; message: string }[] {
+  const result = DeployPlanSchema.safeParse(basePlan(cicd, target));
   return (result.error?.issues ?? [])
     .filter((i) => i.path[0] === "cicd" && i.path[1] === "skipPaths")
     .map((i) => ({ path: i.path.join("."), message: i.message }));
@@ -83,6 +86,15 @@ describe("cicd.skipPaths (077)", () => {
       {
         path: "cicd.skipPaths.0",
         message: "write it from the repository root without the leading `/`, such as `docs/**`",
+      },
+    ]);
+  });
+
+  it("refuses a leading `./`", () => {
+    expect(skipIssues({ skipPaths: ["./docs/**"] })).toEqual([
+      {
+        path: "cicd.skipPaths.0",
+        message: "write it from the repository root without the leading `./`, such as `docs/**`",
       },
     ]);
   });
