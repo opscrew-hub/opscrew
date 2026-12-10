@@ -75,10 +75,10 @@ export function createdHandOffPending(
  * the state's server now (`serverAddress`): a DHCP lease can change after OpsCrew created the
  * server, and the state keeps the address it had then. Only for a server on `dhcp` that the state
  * holds (`server_id`), and only when the creator's servers (default: its connector's) read
- * addresses. `outputs` itself otherwise, and while the creator can't tell.
+ * addresses. `outputs` itself otherwise, and while the creator can't tell (said as a warning).
  */
 export async function withCurrentAddress(
-  deps: Pick<PhaseDeps, "paths" | "env" | "fetch" | "redactor" | "version">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "fetch" | "redactor" | "version" | "reporter">,
   input: {
     plan: Pick<DeployPlan, "target">;
     outputs: Readonly<Record<string, unknown>>;
@@ -90,8 +90,13 @@ export async function withCurrentAddress(
   if (created === undefined || id === undefined) return input.outputs;
   if ((await readCreatedServer(deps.paths))?.address !== "dhcp") return input.outputs;
   const servers = input.servers ?? vpsConnector(created.provider, deps).servers;
-  const address = await servers?.serverAddress?.(id);
-  return address === undefined ? input.outputs : { ...input.outputs, created_ipv4: address };
+  if (servers?.serverAddress === undefined) return input.outputs;
+  const address = await servers.serverAddress(id);
+  if (address !== undefined) return { ...input.outputs, created_ipv4: address };
+  deps.reporter.warn(
+    "The guest agent didn't report the VM's address; using the one in the infrastructure state.",
+  );
+  return input.outputs;
 }
 
 /** The created server's words: `the new VM on <its provider>` and where the user manages it. */

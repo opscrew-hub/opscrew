@@ -591,6 +591,9 @@ describe("provision of a created own server (074 design 8, steps 1–6)", () => 
       const handed = await handOffLeased(w, reporting(undefined));
       expect(handed.address).toEqual({ ipv4: OLD_LEASE });
       expect(scanned(w)).not.toContain(NEW_LEASE);
+      expect(w.deps.reporter.text()).toContain(
+        "The guest agent didn't report the VM's address; using the one in the infrastructure state.",
+      );
     });
   });
 
@@ -1001,6 +1004,8 @@ describe("whether provision hands a created server off", () => {
     );
     expect(servers.serverAddress).toHaveBeenCalledTimes(1);
     expect(await withCurrentAddress(w.deps, { plan: w.plan, outputs, servers: {} })).toBe(outputs);
+    // A creator that can't read addresses was never asked, so nothing is said about it.
+    expect(w.deps.reporter.text()).not.toContain("guest agent");
   });
 
   it("never asks for the address of a server with a static one", async () => {
