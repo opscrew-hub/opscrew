@@ -5,7 +5,7 @@ import { agePostQuantumAvailable, generateAgeIdentity, OpsCrewError } from "@ops
 import { fakeSecret } from "@opscrew/core/testing";
 import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fakeCloudflare, ScriptedRunner, SERVER_IPV4, testPlan } from "../testing";
 import { FakeBucket, OFFSITE_ENV, OFFSITE_KEY } from "./__fixtures__/bucket";
 import { SH_AVAILABLE } from "./__fixtures__/server";
@@ -20,6 +20,21 @@ import { deleteSnapshot } from "./delete";
 import { listSnapshots } from "./list";
 import { bucketDecrypted, offsiteBucket } from "./restore-offsite";
 import { snapshotRun } from "./run";
+
+/** While `on`, Node.js's crypto refuses ML-KEM's raw seeds, as Node.js 22 does. */
+const noPostQuantum = vi.hoisted(() => ({ on: false }));
+vi.mock("node:crypto", async (importOriginal) => {
+  const crypto = await importOriginal<typeof import("node:crypto")>();
+  return {
+    ...crypto,
+    createPrivateKey: (input: Parameters<typeof crypto.createPrivateKey>[0]) => {
+      if (noPostQuantum.on && (input as { format?: string }).format === "raw-seed") {
+        throw new TypeError("Invalid key format");
+      }
+      return crypto.createPrivateKey(input);
+    },
+  };
+});
 
 const ON_SERVER = "20261106T190000Z";
 const ONLY_IN_BUCKET = "20261101T080000Z";
@@ -366,4 +381,74 @@ describe.skipIf(!SH_AVAILABLE)("the off-server bucket from this computer", () =>
     expect(deleted.outcome).toBe("deleted");
     expect(world.handler.requests[0]?.details).not.toContain("off the server");
   });
+
+  it.skipIf(!agePostQuantumAvailable())(
+    "without post-quantum support, a key file holding only post-quantum keys stops the list and the restore before the bucket or a server is read (078 US2 4; the key is made on Node.js 24.15 or later)",
+    async () => {
+      const world = await snapshotWorld(plan());
+      const { bucket } = await bucketWorld(world);
+      const hybrid = generateAgeIdentity(undefined, { postQuantum: true });
+      const keyFile = `# public key: ${hybrid.recipient}\n${hybrid.identity}\n`;
+      const older = await withoutPostQuantum();
+      try {
+        const runs = [
+          () => older.listSnapshots(world.deps, { services: world.services, identity: keyFile }),
+          () =>
+            older.restoreSnapshot(world.deps, ONLY_IN_BUCKET, {
+              services: world.services,
+              from: "offsite",
+              identity: keyFile,
+            }),
+        ];
+        for (const run of runs) {
+          const error = await run().then(
+            () => undefined,
+            (caught: unknown) => caught,
+          );
+          expect(error).toMatchObject({
+            code: "PHASE_PRECONDITION",
+            message: expect.stringContaining("Node.js 24.15 or later"),
+          });
+        }
+        expect(bucket.calls).toEqual([]);
+        expect(await world.servers.app?.calls()).toEqual([]);
+
+        // An object's stream refuses the key before rclone starts.
+        const run = await snapshotRun(world.deps);
+        const offsite = await offsiteBucket(run, {}, "opscrew snapshot list");
+        if (offsite === undefined) throw new Error("no off-server bucket");
+        const calls = bucket.calls.length;
+        expect(() =>
+          older.bucketDecrypted(run, offsite, keyFile, `${ONLY_IN_BUCKET}/about.json.age`),
+        ).toThrow(expect.objectContaining({ code: "PHASE_PRECONDITION" }));
+        expect(bucket.calls).toHaveLength(calls);
+      } finally {
+        older.undo();
+      }
+      expect(everythingShown(world)).not.toContain(hybrid.identity);
+    },
+  );
 });
+
+/**
+ * `listSnapshots` and `restoreSnapshot` loaded afresh, with core, on a Node.js without post-quantum
+ * support: one that refuses ML-KEM's raw seeds ({@link noPostQuantum}), as Node.js 22 does, so
+ * core's own probe answers no. `undo` brings the refusal back off.
+ */
+async function withoutPostQuantum() {
+  noPostQuantum.on = true;
+  vi.resetModules();
+  const [{ listSnapshots }, { restoreSnapshot }, { bucketDecrypted }] = await Promise.all([
+    import("./list"),
+    import("./restore"),
+    import("./restore-offsite"),
+  ]);
+  return {
+    listSnapshots,
+    restoreSnapshot,
+    bucketDecrypted,
+    undo: () => {
+      noPostQuantum.on = false;
+    },
+  };
+}

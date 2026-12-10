@@ -339,12 +339,19 @@ export function bucketRead(run: SnapshotRun, bucket: OffsiteBucket, path: string
   return child.stream.pipe(out);
 }
 
-/** Registers the age key `identity` holds (the key, or its key file's text) with the redactor. */
+/**
+ * Registers the age key `identity` holds (the key, or its key file's text) with the redactor, then
+ * checks it before anything is read, as {@link ageDecryptStream} does: a text with no age identity
+ * stops with `INVALID_INPUT`, and one whose identities are all post-quantum, on a Node.js older than
+ * 24.15, with `PHASE_PRECONDITION`.
+ */
 export function hideIdentity(run: SnapshotRun, identity: string | undefined): void {
-  for (const line of identity?.split(/\r?\n/) ?? []) {
+  if (identity === undefined) return;
+  for (const line of identity.split(/\r?\n/)) {
     const key = line.trim();
     if (AGE_IDENTITY_LINE.test(key)) run.deps.redactor.addLiteral(key, "age-identity");
   }
+  ageDecryptStream(identity).destroy();
 }
 
 /**
@@ -358,8 +365,11 @@ export function bucketDecrypted(
   identity: string,
   path: string,
 ): Readable {
+  // Made first: a key it refuses at once leaves no rclone running.
+  // Made first: a key it refuses at once leaves no rclone running.
+  const decrypt = ageDecryptStream(identity);
   // The error reaches the reader through the decrypted stream, which the pipeline destroys.
-  return pipeline(bucketRead(run, bucket, path), ageDecryptStream(identity), () => {});
+  return pipeline(bucketRead(run, bucket, path), decrypt, () => {});
 }
 
 /** One part's record in the bucket: its `about.json`, as read, and its bytes. */
