@@ -201,6 +201,31 @@ OpsCrew's rules from its VM firewall. The template, the `opscrew` pool, the stor
 and its token stay on your node: remove them with `pveum` when you no longer need them, and delete
 the token in the node's web interface (Datacenter → Permissions → API Tokens).
 
+## Runs on your own runner
+
+Drift, `provision --plan-only` and apply for this target can also run on your own runner, which
+has no `.opscrew/` folder, no SSH key file and no SSH agent. A run there needs, in this order:
+
+1. **Its settings:** the runner secrets `OPSCREW_RECOVERY_KEY` (see
+   [Secrets recovery](secrets-recovery.md)) and `PROXMOX_VE_*` (`PROXMOX_VE_ENDPOINT`,
+   `PROXMOX_VE_API_TOKEN` and, if you use one, `PROXMOX_VE_CA_FILE`), and the variable
+   `OPSCREW_ADMIN_SSH_PUBLIC_KEY`: the one line of the admin key's `.pub` file, such as
+   `ssh-ed25519 AAAA… you@laptop`. It is a public key, so it can be a variable rather than a
+   secret.
+2. **The folder:** `npx opscrew secrets restore --from-env`, which rebuilds `.opscrew/` from the
+   recovery copy committed in the repository: the server's record, the deploy key and the
+   infrastructure state.
+3. **The command itself.**
+
+With `OPSCREW_ADMIN_SSH_PUBLIC_KEY` set, OpsCrew takes the admin key from it and reads neither the
+SSH agent nor the key file. It must be exactly one OpenSSH public key line, of a type OpsCrew
+accepts (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`/`384`/`521`, or a security key's
+`sk-ssh-ed25519@openssh.com` or `sk-ecdsa-sha2-nistp256@openssh.com`). Anything else stops the
+command before anything changes, and the message never repeats the value.
+
+A public repository without a committed recovery copy can't run there: step 2 has nothing to
+restore from.
+
 ## Without OpsCrew
 
 The Terraform code OpsCrew writes to `opscrew/infra/<env>/` runs without OpsCrew too, with the

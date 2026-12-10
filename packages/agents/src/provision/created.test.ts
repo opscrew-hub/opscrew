@@ -243,6 +243,62 @@ describe("the created server's root variables (074 design 5)", () => {
     });
   });
 
+  describe("with OPSCREW_ADMIN_SSH_PUBLIC_KEY (a run on the user's own runner)", () => {
+    const VARIABLE = "OPSCREW_ADMIN_SSH_PUBLIC_KEY";
+    /** A runner that fails the test if it is asked anything: the ssh-agent is never read. */
+    const silent = () =>
+      new ScriptedRunner(() => {
+        throw new Error("the ssh-agent must not be read");
+      });
+    /** A key path that doesn't exist: read, it would stop with the missing `.pub`. */
+    const nowhere = { agent: false, keyPath: join(tmpdir(), "opscrew-no-such-dir", "id_none") };
+
+    it("returns the variable's key, reading neither the ssh-agent nor the key path", async () => {
+      for (const created of [{ agent: true }, nowhere]) {
+        const runner = silent();
+        expect(
+          await adminPublicKey(
+            { env: { [VARIABLE]: `${ADMIN_KEY} ci@runner\n` }, runner },
+            created,
+          ),
+        ).toBe(ADMIN_KEY);
+        expect(runner.calls).toEqual([]);
+      }
+    });
+
+    it("unset or empty, reads the ssh-agent as before", async () => {
+      for (const env of [{}, { [VARIABLE]: "" }]) {
+        const runner = new ScriptedRunner(() => ({
+          exitCode: 0,
+          stdout: `${ADMIN_KEY} me@laptop\n`,
+          stderr: "",
+        }));
+        expect(await adminPublicKey({ env, runner }, { agent: true })).toBe(ADMIN_KEY);
+        expect(runner.calls).toHaveLength(1);
+      }
+    });
+
+    it("stops on anything but one OpenSSH public key line, never repeating the value", async () => {
+      const blob = hostKeyBlob("ssh-ed25519", "other");
+      const other = `ssh-ed25519 ${blob}`;
+      for (const value of [
+        blob,
+        `ssh-dss ${blob}`,
+        `not a key ${blob}`,
+        `${ADMIN_KEY}\n${other}`,
+        `${ADMIN_KEY} a\r\n${other} b\n`,
+      ]) {
+        const stop = adminPublicKey({ env: { [VARIABLE]: value }, runner: silent() }, nowhere);
+        await expect(stop).rejects.toMatchObject({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringMatching(/^OPSCREW_ADMIN_SSH_PUBLIC_KEY .*Nothing was changed\.$/),
+        });
+        const error = (await stop.catch((e: unknown) => e)) as { message: string; hint?: string };
+        for (const text of [error.message, error.hint ?? ""]) expect(text).not.toContain(blob);
+      }
+    });
+  });
+
   it("set no DNS address behind the tunnel, and stop served directly without a public one", async () => {
     const tunnel = await world({
       plan: createdOwnPlan({ access: "tunnel", domain: "shop.example.com" }),
