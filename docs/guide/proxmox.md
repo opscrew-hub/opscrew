@@ -150,9 +150,7 @@ OpsCrew sets the VM up as a server you own with that access:
 - **Static address (the default):** give a free address with its prefix (`192.0.2.10/24`) and the
   gateway. Proxmox VE hands out no addresses itself.
 - **DHCP:** OpsCrew waits up to five minutes for the guest agent to report the address; the
-  template needs the agent (see [The template](#the-template)). OpsCrew doesn't yet follow a lease
-  that changes later: it keeps connecting to the address it read when it created the VM. Give the
-  VM a fixed lease (a reservation on your DHCP server), or use a static address.
+  template needs the agent (see [The template](#the-template)).
 - **Reaching it:** after creating the VM, OpsCrew waits for SSH from the computer it runs on and
   pins the VM's host key on first contact. If the VM is on a private network, run OpsCrew, or a
   [self-hosted runner](runners.md), on a computer in that network.
