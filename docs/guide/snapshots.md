@@ -524,7 +524,12 @@ server on, provision makes that key before it sets the deploy secrets, if there 
 backup key, if you added one, doesn't open the copies.
 
 **Keep your old keys.** After `opscrew rotate recovery-key`, new copies are encrypted to the new
-key, but the copies made before need the old one.
+key from the next `npx opscrew provision` on. The copies made before stay sealed to the old key,
+and OpsCrew doesn't encrypt them again: keep the old key until `snapshots.offsite.days` (the
+`--days` above) has removed the last of them.
+
+A copy made for a [post-quantum key](secrets-recovery.md#two-kinds-of-key) (`age1pq1…`) opens
+only on Node.js 24.15 or later. On an older Node.js, OpsCrew stops and says to update it.
 
 ### Restoring from the copy
 

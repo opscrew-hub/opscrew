@@ -191,8 +191,11 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     tested it (commands and results), and every open question.
   - **Draft, then ready** (Mihailo, 2026-12-10): open it as a draft while you build. Once its
     tasks are done and `pnpm check` is green, mark it ready yourself (`gh pr ready <n>`); that is
-    what asks the lead for a review. After a review asks for changes, it goes back to draft
-    (`gh pr ready <n> --undo`) until the fixes are pushed and their comment is posted.
+    what asks the lead for a review. When the lead's review requests changes, the pull request
+    keeps that "changes requested" state (not draft) while you fix them; once the fixes and their
+    comment are posted, re-request the lead's review. Only the lead's own pull requests go back to
+    draft instead, because the lead can't request changes on a pull request from its own account
+    (`CLAUDE.md`).
   - **Notes for the reviewer** (Mihailo, 2026-12-10): right before you mark it ready for review
     (or right after you open it ready), post one signed comment on it, but only when the reviewer
     would otherwise have to ask:
@@ -203,17 +206,22 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     With nothing to note, post no comment at all: no "nothing to note", no "ready for review", and
     no empty section in the description. When the lead opens the pull request for an implementer
     agent's branch, the lead posts this comment from the agent's report, under the same rule.
-  - **Provider changes:** when adding a provider or changing its capabilities, check the matching
-    release in `opscrew-control-plane`. Verify the provider appears where users select or view it,
-    its credentials can be configured, and the dashboard offers the actions it supports. Record
-    the result in the provider PR. If a dashboard change is needed, link the companion change or a
-    tracking issue for the same release. If you lack access, ask the lead to verify it.
+  - **Provider changes:** a pull request that adds a provider or changes its capabilities says
+    so in its description. That's all the author does about the hosted dashboard: whoever built
+    the provider, the lead checks the dashboard for the same release after approving the pull
+    request (contributors have no access to it) and records the result on the pull request.
   - **While it waits:** keep working on the next piece (a branch stacked on this one) or another
     issue; an open pull request doesn't hold you to one task. Don't poll: run the watcher (below).
-  - **When a review arrives:** answer its change requests first. Push the fix commits, then post
-    one signed comment on the pull request: the commits, which finding each fixes, and anything
-    you pushed back on or left open. Do this in every review cycle, also on a pull request you
-    took over. The lead merges once nothing is open; don't merge it yourself.
+  - **When a review arrives:** answer its change requests first. Push the fix commits, then, right
+    before you re-request the review, post one signed comment on the pull request that answers
+    every finding of the last review, in its order:
+    - **fixed:** what changed and how, briefly, and the commit;
+    - **pushed back or left open:** why.
+
+    The reviewer should be able to judge each fix from this comment, without reading the code to
+    find out what was done. Post it in every review cycle, also on a pull request you took over;
+    it is always due, unlike the notes above. The lead merges once nothing is open; don't merge it
+    yourself.
   - **The pull request holds its own story** (Mihailo, 2026-12-09). What it does, its checks and
     every review round go in the pull request: its description and its comments. Don't post them
     on the feature's issue. "Fixes #n" links the pull request, and the reviewer
@@ -259,9 +267,18 @@ lockfile it asks you to refresh), and the Alloy and add-on snapshots in
 A dependency to add goes through the feature's issue too. If no one answers within a day and the change is
 small and additive (a new optional field, a new enum value), make it and link the issue.
 
-**To be woken by an answer**, run `node scripts/watch-github.mjs --wake-on softzer0 --title "NNN"`
-as a background task. It ends within seconds of the lead's comment, issue, review or pull request
-activity, which wakes your session; start it again after each wake.
+**To be woken by any activity on your work**, run
+`node scripts/watch-github.mjs --except <your login> --title "NNN"` as a background task, for every
+issue you opened or claimed and every pull request you opened or took over. It ends within seconds
+of anyone else's comment, review, new commit or state change on them (the lead's, another
+contributor's, a user's or a bot's), which wakes your session; start it again after each wake.
+- **Not only the lead:** never narrow it to `--wake-on softzer0`; a question from someone else on
+  your issue is yours to answer too.
+- **An issue without a feature number** (a `[core] …` issue): use a distinctive part of its title
+  and of its pull request's, or one watcher for each.
+- **An agent posting as `softzer0`** (the lead, a stand-in): `--except softzer0` would miss the
+  lead's own activity, so use `--except opscrew-none-placeholder`, which wakes on everyone, and
+  skip the events that are your own.
 - Use the number alone (`--title "044"`, not `"[044]"`): it matches both your `[044] …` issue and
   your pull request, whose title should name it too, as the scope of any type (`feat(044): …`,
   `fix(044): …`, `docs(044): …`). With the brackets, a review on your pull request never wakes you.

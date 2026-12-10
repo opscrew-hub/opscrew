@@ -11,7 +11,7 @@ import type {
   WantedFirewall,
 } from "@opscrew/contracts";
 import { findExecutable } from "@opscrew/core";
-import { fakeToken } from "@opscrew/core/testing";
+import { fakeSecret, fakeToken } from "@opscrew/core/testing";
 import type { CloudProvider, DeployPlan } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it, vi } from "vitest";
@@ -53,12 +53,15 @@ import {
   publicOutputs,
   ScriptedApprovalHandler,
   ScriptedRunner,
+  TUNNEL_CHANGES,
+  tunnelOutputs,
 } from "../testing";
 import {
   adminPublicKey,
   createdHandOffPending,
   handOffCreated,
   requireNoUnknownServer,
+  withCurrentAddress,
 } from "./created";
 import { applyOwnHostPlan, ownEngineEnv, ownTarget, prepareOwnServer } from "./own";
 import { planAndApply } from "./plan-apply";
@@ -473,6 +476,127 @@ describe("provision of a created own server (074 design 8, steps 1–6)", () => 
     });
   });
 
+  describe("after its DHCP lease changed (L-new-3)", () => {
+    const OLD_LEASE = "192.168.1.77";
+    const NEW_LEASE = "192.168.1.88";
+    const dhcp = {
+      plan: createdOwnPlan({ access: "tunnel" }),
+      record: {
+        address: "dhcp",
+        gateway: undefined,
+        agent: true,
+        keyPath: undefined,
+        reachable: false,
+        serve: "tunnel",
+      },
+    } satisfies WorldOptions;
+
+    /** A world whose VM the state holds at `OLD_LEASE`, logged in to and pinned there before. */
+    async function leased(o: Pick<WorldOptions, "runner"> = {}) {
+      const w = await world({ ...dhcp, ...o });
+      await recordOwnServer(w.deps.paths, {
+        host: OLD_LEASE,
+        port: 22,
+        user: MODULE_USER,
+        agent: true,
+        reachable: false,
+        serve: "tunnel",
+        hostKey: ED25519_FINGERPRINT,
+      });
+      return w;
+    }
+
+    /** The creator's servers, whose guest agent reports `address` for the VM. */
+    const reporting = (address: string | undefined) => ({
+      findAppServers: async () => [],
+      serverAddress: vi.fn(async (_id: string) => address),
+    });
+
+    /** The hand-off with the state at `OLD_LEASE` before and after, nobody to confirm a key. */
+    const handOffLeased = (
+      w: World,
+      servers: ReturnType<typeof reporting>,
+      known: Record<string, unknown> = createdOutputs(OLD_LEASE),
+    ) =>
+      handOff(w, createdOutputs(OLD_LEASE), {
+        hostKey: undefined,
+        known,
+        services: {
+          sleep: async () => undefined,
+          own: { host: w.host, homeDir: w.home },
+          provider: { configured: true, verify: vi.fn(), servers },
+        },
+      });
+
+    const scanned = (w: World) =>
+      (w.deps.runner as ScriptedRunner).calls
+        .filter((call) => call.command === "ssh-keyscan")
+        .map((call) => call.args[call.args.length - 1]);
+
+    it("goes on at the new address with the key pinned before, when the VM presents it", async () => {
+      const w = await leased();
+      const servers = reporting(NEW_LEASE);
+      const handed = await handOffLeased(w, servers);
+      expect(servers.serverAddress).toHaveBeenCalledWith("101");
+      expect(handed.address).toEqual({ ipv4: NEW_LEASE });
+      expect(await readOwnServer(w.deps.paths)).toMatchObject({
+        host: NEW_LEASE,
+        hostKey: ED25519_FINGERPRINT,
+      });
+      expect(scanned(w)).not.toContain(OLD_LEASE);
+    });
+
+    it("refuses another machine answering at the new address, as a changed host key", async () => {
+      const other = [{ type: "ssh-ed25519", key: hostKeyBlob("ssh-ed25519", "another-machine") }];
+      const w = await leased({ runner: ownRunner(other) });
+      const error = await handOffLeased(w, reporting(NEW_LEASE)).catch((e) => e);
+      expect(error.message).toContain(`at ${NEW_LEASE} (SSH port 22)`);
+      expect(error.message).toContain(
+        `changed since you confirmed it (confirmed: ${ED25519_FINGERPRINT}`,
+      );
+      expect(w.host.inspections).toBe(0);
+    });
+
+    it("keeps the pin after a refusal at the new address, so one bad read can't drop it", async () => {
+      const other = [{ type: "ssh-ed25519", key: hostKeyBlob("ssh-ed25519", "another-machine") }];
+      const w = await leased({ runner: ownRunner(other) });
+      await expect(handOffLeased(w, reporting(NEW_LEASE))).rejects.toMatchObject({
+        message: expect.stringContaining("changed since you confirmed it"),
+      });
+      expect(await readOwnServer(w.deps.paths)).toMatchObject({
+        host: OLD_LEASE,
+        hostKey: ED25519_FINGERPRINT,
+      });
+
+      // The next run, the agent reporting the old address again: the pinned key is still required.
+      const error = await handOffLeased(w, reporting(OLD_LEASE)).catch((e) => e);
+      expect(error.message).toContain(`at ${OLD_LEASE} (SSH port 22)`);
+      expect(error.message).toContain(
+        `changed since you confirmed it (confirmed: ${ED25519_FINGERPRINT}`,
+      );
+    });
+
+    it("trusts nothing pinned for another server the state held before", async () => {
+      const w = await leased();
+      const error = await handOffLeased(w, reporting(NEW_LEASE), {
+        ...createdOutputs(OLD_LEASE),
+        server_id: "100",
+      }).catch((e) => e);
+      expect(error.message).toContain("This is OpsCrew's first connection");
+      expect(error.message).not.toContain("changed since you confirmed it");
+    });
+
+    it("keeps the state's address while the guest agent doesn't answer", async () => {
+      const w = await leased();
+      const handed = await handOffLeased(w, reporting(undefined));
+      expect(handed.address).toEqual({ ipv4: OLD_LEASE });
+      expect(scanned(w)).not.toContain(NEW_LEASE);
+      expect(w.deps.reporter.text()).toContain(
+        "The guest agent didn't report the VM's address; using the one in the infrastructure state.",
+      );
+    });
+  });
+
   it("stops when the state has no address for it, as when DHCP's guest agent reported none", async () => {
     const w = await world({
       plan: createdOwnPlan({ access: "tunnel" }),
@@ -684,6 +808,53 @@ describe.skipIf(!findExecutable("git"))("runProvision for a created own server",
     expect(p.host.inspections).toBeGreaterThan(inspections);
   });
 
+  it("after the VM's DHCP lease changed, sets it up at its new address with the key pinned before", async () => {
+    const p = await provisionWorld({
+      plan: createdOwnPlan({ access: "tunnel" }),
+      record: { address: "dhcp", gateway: undefined, reachable: false, serve: "tunnel" },
+    });
+    // DHCP serves through the tunnel: the apply creates it too.
+    p.engine.changes = [...TUNNEL_CHANGES, SERVER_CREATE];
+    p.engine.nextOutputs = {
+      ...tunnelOutputs({
+        token: `eyJ${fakeSecret("cloudflare-token", "tunnel")}`,
+        clientId: `${fakeSecret("generic-password", "client-id")}.access`,
+        clientSecret: fakeSecret("generic-password", "client-secret"),
+      }),
+      ...createdOutputs(),
+    };
+    let lease: string | undefined;
+    const serverAddress = vi.fn(async (_id: string) => lease);
+    p.services.provider = {
+      configured: true,
+      verify: async () => ({ ok: true, message: TRUST }),
+      servers: { findAppServers: p.findAppServers, serverAddress } as unknown as ServerSnapshotApi,
+    };
+    await runProvision(p.deps, { services: p.services, hostKey: ED25519_FINGERPRINT });
+    expect(await readOwnServer(p.deps.paths)).toMatchObject({ host: OWN_IPV4 });
+    p.engine.changes = [];
+    await p.git(p.root, "checkout", "-q", "main");
+    await p.git(p.root, "merge", "-q", "opscrew/deploy-setup");
+
+    // The guest agent reports a new lease; no key is named, so the one pinned before must hold.
+    lease = "203.0.113.88";
+    const runner = p.deps.runner as ScriptedRunner;
+    const before = runner.calls.length;
+    await runProvision(p.deps, { services: p.services });
+    expect(serverAddress).toHaveBeenCalledWith("101");
+    expect(await readOwnServer(p.deps.paths)).toMatchObject({
+      host: lease,
+      hostKey: ED25519_FINGERPRINT,
+    });
+    const scanned = runner.calls
+      .slice(before)
+      .filter((call) => call.command === "ssh-keyscan")
+      .map((call) => call.args[call.args.length - 1]);
+    expect(scanned).toContain(lease);
+    expect(scanned).not.toContain(OWN_IPV4);
+    expect(p.engine.applies).toHaveLength(1);
+  });
+
   it("sets up the new VM, never the server an earlier interview recorded", async () => {
     const p = await provisionWorld();
     await recordOwnServer(p.deps.paths, {
@@ -816,6 +987,32 @@ describe("whether provision hands a created server off", () => {
     expect(createdHandOffPending(plan, { ...outputs, created_ipv4: undefined }, own)).toBe(true);
     expect(createdHandOffPending(plan, outputs, own)).toBe(false);
     expect(createdHandOffPending(ownPlan(), undefined, undefined)).toBe(false);
+  });
+
+  it("does again once the creator reports a new DHCP lease for the state's server", async () => {
+    const w = await world({ record: { address: "dhcp", gateway: undefined } });
+    const servers = { serverAddress: vi.fn(async (_id: string) => "192.168.1.88") };
+    const current = await withCurrentAddress(w.deps, { plan: w.plan, outputs, servers });
+    expect(current).toMatchObject({ created_ipv4: "192.168.1.88", server_id: "101" });
+    expect(createdHandOffPending(w.plan, current, own)).toBe(true);
+    expect(servers.serverAddress).toHaveBeenCalledWith("101");
+
+    // Not asked without a server in the state, nor for a creator that can't read addresses.
+    const { server_id: _none, ...unheld } = outputs;
+    expect(await withCurrentAddress(w.deps, { plan: w.plan, outputs: unheld, servers })).toBe(
+      unheld,
+    );
+    expect(servers.serverAddress).toHaveBeenCalledTimes(1);
+    expect(await withCurrentAddress(w.deps, { plan: w.plan, outputs, servers: {} })).toBe(outputs);
+    // A creator that can't read addresses was never asked, so nothing is said about it.
+    expect(w.deps.reporter.text()).not.toContain("guest agent");
+  });
+
+  it("never asks for the address of a server with a static one", async () => {
+    const w = await world();
+    const servers = { serverAddress: vi.fn(async (_id: string) => "192.168.1.88") };
+    expect(await withCurrentAddress(w.deps, { plan: w.plan, outputs, servers })).toBe(outputs);
+    expect(servers.serverAddress).not.toHaveBeenCalled();
   });
 
   it("does at home until SSH's sources are recorded", () => {

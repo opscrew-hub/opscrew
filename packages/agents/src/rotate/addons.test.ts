@@ -1,7 +1,7 @@
 // Feature 025 (T2511): `opscrew rotate recovery-key`, which took over `opscrew secrets rotate`.
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { exists, findExecutable } from "@opscrew/core";
+import { ageKeyKind, exists, findExecutable, generateAgeIdentity } from "@opscrew/core";
 import { readArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FakeSops } from "../secrets/__fixtures__/fake-sops";
@@ -26,8 +26,11 @@ import {
 import { publishRotatedKey } from "./addons";
 import { credentialsRecordFile } from "./record";
 
-/** A git project with its first recovery copy committed on main, and approvals `answer` gives. */
-async function rotatable(answer: (kind: string) => boolean = () => true) {
+/**
+ * A git project with its first recovery copy (with `backup`, if given) committed on main, and
+ * approvals `answer` gives.
+ */
+async function rotatable(answer: (kind: string) => boolean = () => true, backup?: string) {
   const project = await createProject();
   const sops = new FakeSops();
   const approvalHandler = new ScriptedApprovalHandler((request) => answer(request.kind));
@@ -41,7 +44,11 @@ async function rotatable(answer: (kind: string) => boolean = () => true) {
   const first = await refreshRecoveryCopy(
     world.deps,
     { app: { name: "shop" } },
-    { repositoryPrivate: async () => true, keyOut: async () => join(world.keys, "first.txt") },
+    {
+      repositoryPrivate: async () => true,
+      keyOut: async () => join(world.keys, "first.txt"),
+      ...(backup !== undefined ? { backup: async () => backup } : {}),
+    },
   );
   if (!first.changed) throw new Error("expected the first copy");
   await writeRepositoryFiles(project.root, first.repositoryFiles);
@@ -119,6 +126,29 @@ describe.skipIf(findExecutable("git") === undefined)("publishRotatedKey", () => 
     expect(error).toMatchObject({ code: "INVALID_INPUT" });
     expect(await exists(credentialsRecordFile(r.deps.paths))).toBe(false);
     expect(await readFile(generatedValuesFile(r.deps), "utf8")).toBe(generated);
+    expect(r.github.api.pulls).toEqual([]);
+  });
+
+  it("a backup of the other kind than the new key: refused, the record and the generations as they were (078)", async () => {
+    // The backup is of the kind core makes by default; the new key is asked of the other kind.
+    const backup = generateAgeIdentity().recipient;
+    const r = await rotatable(undefined, backup);
+    r.deps.agePostQuantum = ageKeyKind(backup) === "legacy";
+    const generated = await readFile(generatedValuesFile(r.deps), "utf8");
+    const keyOut = join(r.keys, "new.txt");
+    const error = await publishRotatedKey(r.deps, {
+      git: r.git,
+      github: r.github,
+      plan: testPlan(),
+      keyOut,
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining("only as strong as the legacy key"),
+    });
+    expect(await exists(credentialsRecordFile(r.deps.paths))).toBe(false);
+    expect(await readFile(generatedValuesFile(r.deps), "utf8")).toBe(generated);
+    expect(await exists(keyOut)).toBe(false);
     expect(r.github.api.pulls).toEqual([]);
   });
 

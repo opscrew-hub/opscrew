@@ -6,6 +6,7 @@
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  ageKeyKind,
   ensureStateDir,
   errorMessage,
   exists,
@@ -209,7 +210,7 @@ const SealedToSchema = z.object({
 });
 
 /** The recipients (`age1…`) a sops copy is sealed to, from its metadata (`sops.age[].recipient`). */
-function sealedTo(copy: string): string[] | undefined {
+export function sealedTo(copy: string): string[] | undefined {
   try {
     return SealedToSchema.safeParse(JSON.parse(copy)).data?.sops.age.map((a) => a.recipient);
   } catch {
@@ -224,26 +225,36 @@ export interface CopyRule {
   own: boolean;
 }
 
-/** `recipients` when they are one or two age keys; otherwise a plain stop naming `where`. */
-function checkedRecipients(
+/**
+ * `recipients` when they are one or two age keys of one kind; otherwise a plain stop naming
+ * `where`. A copy sealed to both kinds is only as strong as the legacy key (078 FR-7807).
+ */
+export function checkedRecipients(
   recipients: string[] | undefined,
   where: string,
   app: string | undefined,
 ): string[] {
+  const rotate = `opscrew rotate recovery-key${app === undefined ? "" : ` --app ${app}`}`;
   if (
     recipients !== undefined &&
     recipients.length > 0 &&
     recipients.length <= 2 &&
     recipients.every(isAgeRecipient)
   ) {
-    return recipients;
+    if (new Set(recipients.map(ageKeyKind)).size === 1) return recipients;
+    throw new OpsCrewError(
+      "ARTIFACT_INVALID",
+      `${where} names a post-quantum age key and a legacy one. A copy sealed to both is only as strong as the legacy key, so OpsCrew does not encrypt the recovery copy to them.`,
+      {
+        hint: `Make a new key with \`${rotate} --key-out <path>\`, with a backup key of the new key's kind (\`--backup <key>\`) or none (\`--no-backup\`).`,
+      },
+    );
   }
-  const rotate = `opscrew rotate recovery-key${app === undefined ? "" : ` --app ${app}`}`;
   throw new OpsCrewError(
     "ARTIFACT_INVALID",
     `${where} does not name one or two age keys (age1…), so OpsCrew cannot tell whom to encrypt the recovery copy to.`,
     {
-      hint: `Put back the file OpsCrew wrote (git restore), or make a new key with \`${rotate}\`.`,
+      hint: `Put back what OpsCrew wrote there, or make a new key with \`${rotate}\`.`,
     },
   );
 }

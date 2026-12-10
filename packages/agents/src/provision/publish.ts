@@ -9,6 +9,7 @@ import {
   OpsCrewError,
   officialPluginSpec,
   sha256Hex,
+  shortAgeRecipient,
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -62,6 +63,7 @@ import {
   scanSecrets,
   workflowItems,
 } from "./checklist";
+import { createdTarget } from "./created";
 import { type GitHubSetup, portainerCloudflare } from "./credentials";
 import { type DependabotStep, dependabotPullRequestLines } from "./dependabot";
 
@@ -230,7 +232,7 @@ export function deploySetupPullRequestBody(
       : home
         ? `the site's CAA records${plan.dns.www ? " and its www record" : ""} at Cloudflare; the address updater on your server keeps its A/AAAA records at your home's address`
         : "the Cloudflare DNS records that point the domain at your server";
-  const created = plan.target.provider === "own" ? plan.target.created : undefined;
+  const created = createdTarget(plan);
   const creator = created === undefined ? undefined : cloudProvider(created.provider);
   // A server OpsCrew creates is in the root too, and `opscrew destroy` deletes it (ADR 0029, D15).
   const serverItself =
@@ -979,7 +981,7 @@ export async function recoveryCopyFiles(
   }
   if (result.changed && result.recipient !== undefined) {
     deps.reporter.info(
-      `The recovery copy of this app's secrets is encrypted to your own age key ${result.recipient}; only that key (or your backup key) opens it.`,
+      `The recovery copy of this app's secrets is encrypted to your own age key ${shortAgeRecipient(result.recipient)}; only that key (or your backup key) opens it.`,
     );
   }
   if (result.changed && result.folderCopy !== undefined) {

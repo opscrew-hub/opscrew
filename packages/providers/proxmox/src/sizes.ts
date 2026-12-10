@@ -79,23 +79,20 @@ export function parseProxmoxSize(raw: string): ProxmoxVmSize {
   const memoryGb = Number.parseInt(match[2] ?? "0", 10);
   const diskGb = Number.parseInt(match[3] ?? "0", 10);
 
-  if (vcpus < PROXMOX_SIZE_LIMITS.minCores || vcpus > PROXMOX_SIZE_LIMITS.maxCores) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Proxmox VE size "${id}" requests ${vcpus} cores (allowed: ${PROXMOX_SIZE_LIMITS.minCores}..${PROXMOX_SIZE_LIMITS.maxCores}).`,
-    );
-  }
-  if (memoryGb < PROXMOX_SIZE_LIMITS.minMemoryGb || memoryGb > PROXMOX_SIZE_LIMITS.maxMemoryGb) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Proxmox VE size "${id}" requests ${memoryGb} GiB memory (allowed: ${PROXMOX_SIZE_LIMITS.minMemoryGb}..${PROXMOX_SIZE_LIMITS.maxMemoryGb}).`,
-    );
-  }
-  if (diskGb < PROXMOX_SIZE_LIMITS.minDiskGb || diskGb > PROXMOX_SIZE_LIMITS.maxDiskGb) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Proxmox VE size "${id}" requests ${diskGb} GiB disk (allowed: ${PROXMOX_SIZE_LIMITS.minDiskGb}..${PROXMOX_SIZE_LIMITS.maxDiskGb}).`,
-    );
+  const { minCores, maxCores, minMemoryGb, maxMemoryGb, minDiskGb, maxDiskGb } =
+    PROXMOX_SIZE_LIMITS;
+  const bounds = [
+    [vcpus, "cores", minCores, maxCores],
+    [memoryGb, "GiB memory", minMemoryGb, maxMemoryGb],
+    [diskGb, "GiB disk", minDiskGb, maxDiskGb],
+  ] as const;
+  for (const [value, unit, min, max] of bounds) {
+    if (value < min || value > max) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Proxmox VE size "${id}" requests ${value} ${unit} (allowed: ${min}..${max}).`,
+      );
+    }
   }
   return { id, vcpus, memoryGb, diskGb };
 }

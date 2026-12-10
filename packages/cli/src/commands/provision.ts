@@ -1,4 +1,5 @@
 import {
+  AGE_KEY_KINDS,
   applyCommand,
   approveLaterHint,
   changesNothing,
@@ -22,9 +23,12 @@ import {
   savedLocalPlanChanges,
   stackFollowsReason,
   stringOutput,
+  UPDATE_NODE,
 } from "@opscrew/agents";
 import type { ApprovalHandler, Clock } from "@opscrew/contracts";
 import {
+  ageKeyKind,
+  agePostQuantumAvailable,
   approvalDecision,
   isAgeRecipient,
   isPlanHash,
@@ -169,8 +173,9 @@ function imageChoice(flags: Pick<InfraFlags, "publicImage" | "privateImage">): b
 
 /**
  * The `--recipient` values, trimmed and without repeats, checked before anything runs: each an
- * age public key, and at most two keys with `--key-out`'s new key (the main key and its backup).
- * A value is never echoed, so a private key pasted by mistake stays unprinted.
+ * age public key, at most two keys with `--key-out`'s new key (the main key and its backup), all
+ * of one kind (078 FR-7807): the new key is of core's default kind. A value is never echoed, so a
+ * private key pasted by mistake stays unprinted.
  */
 function checkRecipients(flags: Pick<InfraFlags, "recipient" | "keyOut">): string[] {
   const recipients = [...new Set((flags.recipient ?? []).map((value) => value.trim()))];
@@ -179,7 +184,7 @@ function checkRecipients(flags: Pick<InfraFlags, "recipient" | "keyOut">): strin
       "INVALID_INPUT",
       "--recipient expects an age public key: one line that starts with age1.",
       {
-        hint: "Pass the public half of your age key, which `age-keygen -y <key file>` prints, never the key itself (AGE-SECRET-KEY-1…).",
+        hint: "Pass the public half of your age key, which `age-keygen -y <key file>` prints, never the key itself (AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…).",
       },
     );
   }
@@ -188,6 +193,27 @@ function checkRecipients(flags: Pick<InfraFlags, "recipient" | "keyOut">): strin
       "INVALID_INPUT",
       "The recovery copy is encrypted to at most two age keys: your main key and a backup key.",
       { hint: "Give --recipient once or twice, or --key-out <path> with one --recipient." },
+    );
+  }
+  const kinds = new Set(recipients.map(ageKeyKind));
+  if (kinds.size > 1) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "The two --recipient keys are a post-quantum age key and a legacy one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.",
+      {
+        hint: `Give two keys of one kind, both post-quantum (${AGE_KEY_KINDS["post-quantum"].form}) or both legacy (${AGE_KEY_KINDS.legacy.form}), or one --recipient.`,
+      },
+    );
+  }
+  const newKind = agePostQuantumAvailable() ? "post-quantum" : "legacy";
+  const [backupKind] = kinds;
+  if (flags.keyOut !== undefined && backupKind !== undefined && backupKind !== newKind) {
+    const { name, form } = AGE_KEY_KINDS[newKind];
+    const update = newKind === "legacy" ? ` ${UPDATE_NODE}` : "";
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `--key-out makes ${name} age key and the --recipient backup key is ${AGE_KEY_KINDS[backupKind].name} one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.`,
+      { hint: `Give ${name} backup key (${form}) with --recipient, or none.${update}` },
     );
   }
   return recipients;
@@ -204,9 +230,9 @@ function provisionRecovery(
   keyOut: string | undefined,
   recipients: readonly string[],
 ): Pick<ProvisionOptions, "recovery"> {
-  const base = recoveryOptions(ctx, keyOut);
-  if (recipients.length === 0) return base;
   const [main, backup] = keyOut === undefined ? recipients : [undefined, recipients[0]];
+  const base = recoveryOptions(ctx, keyOut, main);
+  if (recipients.length === 0) return base;
   return {
     recovery: {
       ...base.recovery,

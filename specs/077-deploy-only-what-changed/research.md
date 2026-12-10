@@ -274,3 +274,35 @@ Code reading only (`packages/agents/src/values/index.ts`, `packages/iac-template
 - **Cases to keep (from the roadmap):** a failed or cancelled run leaves the old `.env` and so the old
   commit; the next run compares against it, which is exactly the "changed since the running version" rule.
   A new environment, or one whose `.env` has no `APP_COMMIT`, always deploys fully.
+
+## R5. The label's provenance (T7715, 2026-12-10)
+
+Sources:
+- Docker Docs: "SLSA definitions" (`docs.docker.com/build/metadata/attestations/slsa-definitions/`), "Provenance attestations" (`…/attestations/slsa-provenance/`), "Attestations" (`…/metadata/attestations/`), "Build variables" (`…/build/building/variables/`) and the `imagetools inspect` reference;
+- GitHub Docs: "Working with the Container registry" and "Using artifact attestations";
+- Gitea's and Forgejo's (v17) container registry pages;
+- feature 012's R8 (GitHub runners, GHCR);
+- outputs recorded on 2026-12-10.
+
+- **The field:** `SLSA.runDetails.metadata.buildkit_metadata.vcs.revision` in `docker buildx imagetools inspect <image> --format '{{json .Provenance}}'`. In SLSA v0.2 it's `metadata."https://mobyproject.org/buildkit@v1#metadata".vcs`.
+  - Docker's SLSA definitions say this object is present in mode=min and mode=max.
+  - For a local folder as the build context, the build client fills it from its `vcs:source` and `vcs:revision` options. Buildx does this from the checkout's Git repository unless `BUILDX_GIT_INFO=0`, which OpsCrew never sets.
+  - v1 is the default provenance version.
+  - The request's `args` also hold a `"vcs:revision"` key; the reader doesn't use it.
+- **Output format:** `{{json .Provenance}}` is `{"SLSA": {…}}` for an image built for one platform, indented. An image without provenance gives `{}`, and a missing tag makes the command exit 1 ("not found").
+- **Per builder** (recorded with buildx v0.39.0 / BuildKit v0.35.1 and `finalBuild`'s options, provenance mode=max plus an SBOM; fixtures under `workflow/__fixtures__/provenance/`):
+  - **The seal build** (the checkout `.` as context, the Dockerfile in `$RUNNER_TEMP`): `vcs` is `{ "localdir:context": ".", "revision": <commit>, "source": <origin URL> }`. Every sealed build ends in it: Railpack, Buildpacks (`.git` is moved back before the seal), and the user's own Dockerfile when the seal is used.
+  - **No seal** (a generated or own Dockerfile built with `context: <buildContext>`, a sub-folder included): `vcs` is `{ "localdir:context", "localdir:dockerfile", "revision", "source" }`, with the same commit. Buildx finds the repository root above the context.
+  - **Uncommitted files** don't change the revision. Buildx adds `-dirty` only with `BUILDX_GIT_CHECK_DIRTY=1`, which OpsCrew never sets; the reader treats such a value as unknown.
+- **On GitHub runners and GHCR** (012 R8, `ubuntu-24.04` runs):
+  - The provenance is SLSA v1. With `provenance-add-gha=false` it keeps `vcs.source` and `vcs.revision`, because the job checks out the code.
+  - GHCR keeps the attestation manifest, shown as an untagged version. 012's live runs on 2026-10-19 passed "the provenance names the repository and the commit" for the generated Dockerfile, Buildpacks and Railpack.
+  - GitHub's own docs don't describe BuildKit attestation manifests in GHCR.
+- **The label keeps it:** `imagetools create --tag <name>:opscrew-<env> <name>@<digest>` keeps the index digest and its attestation manifest (015 R2 on GHCR; recorded again with the same digest and byte-identical provenance).
+- **Forgejo and Gitea:** their docs say only "follows the OCI specs" and don't mention attestations. Tested locally with Gitea 28.4.0, Forgejo 13.0.5 and Forgejo 17.0.2, both keep it:
+  - a copy of the seal build's index under the label tag kept its digest;
+  - the index listed the attestation manifest (`unknown/unknown`, `vnd.docker.reference.type: attestation-manifest`);
+  - `{{json .Provenance}}` read back byte for byte, revision included.
+- **Trust:** Docker's docs say BuildKit doesn't verify the `vcs` values ("should only be used as a metadata hint"). Only someone who can push to the package can write the label, and they could push any image. A wrong value can only skip a deploy, never deploy an image, and anything unknown means a full deploy.
+- **The reader:** one `imagetools inspect` of `<image>:opscrew-<env>` with `--format '{{.Manifest.Digest}}{{"\n"}}{{json .Provenance}}'`, so the digest and the provenance belong to the same image. It needs `packages: read` and a registry login, and no `environment:`.
+- **Decision: (b).** The `changes` job reads the running commit from the `opscrew-<env>` label's provenance. T7706 is dropped, and Forgejo and Gitea Actions get the running-commit check too.

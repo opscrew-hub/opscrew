@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandRunner } from "@opscrew/contracts";
-import { findExecutable } from "@opscrew/core";
+import {
+  agePostQuantumAvailable,
+  findExecutable,
+  generateAgeIdentity,
+  shortAgeRecipient,
+} from "@opscrew/core";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
@@ -52,7 +57,12 @@ async function provisioned() {
   const plan = await readArtifact("plan", deps.paths.files.plan);
   const workflowPath = plan.cicd.workflowPath;
   const publish = (
-    options: { keyOut?: string; paths?: string[]; recoveryCopy?: RecoveryCopy } = {},
+    options: {
+      keyOut?: string;
+      recipient?: string;
+      paths?: string[];
+      recoveryCopy?: RecoveryCopy;
+    } = {},
   ) =>
     publishDeploySetup(deps, {
       git: gitClient(deps),
@@ -61,6 +71,9 @@ async function provisioned() {
       paths: options.paths ?? ["opscrew/plan.yaml"],
       push: true,
       ...(options.keyOut !== undefined ? { recovery: { keyOut: async () => options.keyOut } } : {}),
+      ...(options.recipient !== undefined
+        ? { recovery: { recipient: async () => options.recipient } }
+        : {}),
       ...(options.recoveryCopy !== undefined ? { recoveryCopy: options.recoveryCopy } : {}),
     });
   /** Writes the deploy workflow (`content`), which the first setup adds. */
@@ -488,6 +501,31 @@ describe.skipIf(!findExecutable("git"))("publishDeploySetup and the recovery cop
     expect(p.github.pulls[0]?.body).not.toContain("opscrew/secrets.sops.json");
     expect(p.sops.calls).toHaveLength(1);
   });
+
+  it("names a legacy own key whole", async () => {
+    const p = await provisioned();
+    const own = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+    await p.publish({ recipient: own });
+    expect(p.deps.reporter.text()).toContain(
+      `The recovery copy of this app's secrets is encrypted to your own age key ${own}; only that key (or your backup key) opens it.`,
+    );
+  });
+
+  it.skipIf(!agePostQuantumAvailable())(
+    "names a post-quantum own key short, never its first 18 characters (needs Node.js 24.15 or later)",
+    async () => {
+      const p = await provisioned();
+      const own = generateAgeIdentity(undefined, { postQuantum: true }).recipient;
+      await p.publish({ recipient: own });
+      const said = p.deps.reporter.text();
+      expect(said).toContain(
+        `The recovery copy of this app's secrets is encrypted to your own age key ${shortAgeRecipient(own)}; only that key (or your backup key) opens it.`,
+      );
+      expect(said).not.toContain(own.slice(0, 18));
+      // The files keep the full key.
+      expect(await readFile(join(p.root, "opscrew", ".sops.yaml"), "utf8")).toContain(own);
+    },
+  );
 
   it("without a file for the first key: the deployment files go out alone, with a warning", async () => {
     const p = await provisioned();
