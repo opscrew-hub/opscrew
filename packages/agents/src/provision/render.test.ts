@@ -1,18 +1,44 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
+import { findExecutable } from "@opscrew/core";
 import { AGENT_SERVICE, runtimeDir, workflowStepPaths } from "@opscrew/iac-templates";
-import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import {
+  type AppBuild,
+  type DeployPlan,
+  DeployPlanSchema,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { renderedCheckKeyLine } from "../check/provision";
 import type { PhaseDeps } from "../context";
+import { localPlan } from "../localhost/__fixtures__/computer";
+import { localSite } from "../localhost/site";
+import { localRenderContext } from "../localhost/stack";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
+import { openSession, renderFiles } from "../retarget/session";
 import { hostPlanFile, keepServerSetup } from "../shared/host-plan";
 import { updateServerAddresses } from "../shared/server-record";
-import { createTestPhaseDeps, testKeyMaker, testPlan } from "../testing";
-import { deploymentFiles, deploymentRenderContext, recordedRenderContext } from "./render";
+import {
+  createTestPhaseDeps,
+  moveHarness,
+  SERVER_IPV4,
+  sitePlan,
+  testKeyMaker,
+  testPlan,
+} from "../testing";
+import { serverAgentOf } from "./agent";
+import { buildFilesContext } from "./build-files";
+import {
+  deploymentFiles,
+  deploymentRenderContext,
+  recordedRenderContext,
+  withCloudflareZone,
+} from "./render";
 
 /** The render input of a server app with no Cloudflare and no known server. */
 const inputFor = (plan: DeployPlan) => ({
@@ -179,5 +205,171 @@ describe("recordedRenderContext", () => {
       }),
     ).rejects.toThrow();
     expect(existsSync(deps.paths.files.deployKeyPub)).toBe(false);
+  });
+});
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** `plan` built by `builder`, from `context` with `dockerfile` (both repository paths). */
+function builtBy(
+  builder: AppBuild["builder"],
+  o: { context?: string; dockerfile?: string } = {},
+): DeployPlan {
+  const plan = testPlan();
+  return DeployPlanSchema.parse({
+    ...plan,
+    app: {
+      ...plan.app,
+      buildContext: o.context ?? ".",
+      dockerfile: o.dockerfile ?? "Dockerfile",
+      build: {
+        builder,
+        chosen: builder === "generated-dockerfile" ? "auto" : "user",
+        reason: "The reason.",
+        runtime: { language: "node", version: "24" },
+        probe: "bash",
+      },
+    },
+  });
+}
+
+/** Writes `files` (repository path to text) into `deps`' repository. */
+async function writeRepo(deps: Pick<PhaseDeps, "paths">, files: Record<string, string>) {
+  for (const [path, text] of Object.entries(files)) {
+    const file = join(deps.paths.root, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, text);
+  }
+}
+
+/** An ignore file whose text the tests look for in everything printed. */
+const IGNORE = "# keep-out-of-logs\nnode_modules\n";
+
+describe("buildFilesContext (FR-7710, FR-7711)", () => {
+  it("reads the Dockerfile's own ignore file first, else the context's, else marks it absent", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = builtBy("own-dockerfile", { context: "web", dockerfile: "docker/web.Dockerfile" });
+    expect(await buildFilesContext(deps, plan)).toEqual({
+      buildIgnore: { path: "web/.dockerignore", absent: true },
+    });
+
+    await writeRepo(deps, { "web/.dockerignore": "node_modules\n" });
+    expect(await buildFilesContext(deps, plan)).toEqual({
+      buildIgnore: {
+        path: "web/.dockerignore",
+        sha256: sha256("node_modules\n"),
+        text: "node_modules\n",
+      },
+    });
+
+    await writeRepo(deps, { "docker/web.Dockerfile.dockerignore": "*.md\n" });
+    expect(await buildFilesContext(deps, plan)).toEqual({
+      buildIgnore: {
+        path: "docker/web.Dockerfile.dockerignore",
+        sha256: sha256("*.md\n"),
+        text: "*.md\n",
+      },
+    });
+  });
+
+  it("hashes the file's bytes as the repository holds them, a BOM and CRLF included", async () => {
+    const deps = await createTestPhaseDeps();
+    const text = `${String.fromCharCode(0xfeff)}dist\r\n`;
+    await writeRepo(deps, { ".dockerignore": text });
+    const context = await buildFilesContext(deps, builtBy("generated-dockerfile"));
+    expect(context.buildIgnore).toEqual({ path: ".dockerignore", sha256: sha256(text), text });
+  });
+
+  it("reads Railpack's context ignore file and railpack.json, never the Dockerfile's", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = builtBy("railpack", { context: "app" });
+    await writeRepo(deps, { "Dockerfile.dockerignore": "*\n" });
+    expect(await buildFilesContext(deps, plan)).toEqual({
+      buildIgnore: { path: "app/.dockerignore", absent: true },
+      railpackConfig: { absent: true },
+    });
+
+    const config = '{ "provider": "node" }\n';
+    await writeRepo(deps, { "app/.dockerignore": "tmp\n", "app/railpack.json": config });
+    expect(await buildFilesContext(deps, plan)).toEqual({
+      buildIgnore: { path: "app/.dockerignore", sha256: sha256("tmp\n"), text: "tmp\n" },
+      railpackConfig: { sha256: sha256(config) },
+    });
+  });
+
+  it("gives nothing for Buildpacks, a server-less site or a hosting account", async () => {
+    const deps = await createTestPhaseDeps();
+    await writeRepo(deps, { ".dockerignore": "tmp\n", "railpack.json": "{}\n" });
+    expect(await buildFilesContext(deps, builtBy("buildpacks"))).toEqual({});
+    const site = sitePlan();
+    expect(await buildFilesContext(deps, site)).toEqual({});
+    expect((await deploymentRenderContext(deps, inputFor(site))).buildIgnore).toBeUndefined();
+    // Only the target's provider decides it.
+    const hosting = { ...testPlan(), target: { provider: "hosting" } } as unknown as DeployPlan;
+    expect(await buildFilesContext(deps, hosting)).toEqual({});
+  });
+
+  it("goes into provision's and the local stack's contexts, and never into a log", async () => {
+    const deps = await createTestPhaseDeps();
+    await writeRepo(deps, { ".dockerignore": IGNORE });
+    const expected = { path: ".dockerignore", sha256: sha256(IGNORE), text: IGNORE };
+    const ctx = await deploymentRenderContext(deps, inputFor(testPlan()));
+    expect(ctx.buildIgnore).toEqual(expected);
+    const local = localPlan();
+    const localCtx = await localRenderContext(deps, local, await localSite(deps.paths, local));
+    expect(localCtx.buildIgnore).toEqual(expected);
+    expect((deps.reporter as unknown as { text(): string }).text()).not.toContain(
+      "keep-out-of-logs",
+    );
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("a move and provision render one plan alike", () => {
+  it("gives identical workflows, both rendered with the repository's ignore file", async () => {
+    const h = await moveHarness();
+    await writeRepo(h.deps, { ".dockerignore": IGNORE });
+    const plan = DeployPlanSchema.parse({
+      ...h.plan,
+      dns: { ...h.plan.dns, zone: "example.com" },
+      retarget: {
+        from: { target: h.plan.target },
+        step: "started",
+        startedAt: "2026-11-06T12:00:00.000Z",
+      },
+    });
+    await writeArtifact("plan", h.paths.files.plan, plan);
+    const session = await openSession(h.deps, plan, {
+      command: "opscrew retarget",
+      providers: [h.from, h.to],
+      services: h.services,
+      servers: { from: { ipv4: SERVER_IPV4 } },
+    });
+    const moved = (await renderFiles(session)).find((f) => f.path === plan.cicd.workflowPath);
+
+    // Provision's render of the same plan, from the same records.
+    const zoned = withCloudflareZone(plan, session.cloudflare);
+    const repository = `${session.github.owner}/${session.github.repo}`;
+    const checkKeyLine = await renderedCheckKeyLine(h.deps, zoned, repository);
+    const ctx = await deploymentRenderContext(h.deps, {
+      plan: zoned,
+      requirements: session.requirements,
+      github: { owner: session.github.owner, repo: session.github.repo },
+      deployPublicKey: session.deployKey.publicKeyOpenSsh,
+      cloudflare: session.cloudflare,
+      own: session.committedRender,
+      edge: session.site.edge,
+      builderBranch: session.builderBranch,
+      serverAgent: (await serverAgentOf(h.deps, zoned, session.github)).serverAgent,
+      ...(checkKeyLine !== undefined ? { checkKeyLine } : {}),
+    });
+    expect(ctx.buildIgnore).toEqual({
+      path: ".dockerignore",
+      sha256: sha256(IGNORE),
+      text: IGNORE,
+    });
+    const provisioned = deploymentFiles(zoned, ctx).find((f) => f.path === plan.cicd.workflowPath);
+    expect(moved?.content).toBeDefined();
+    expect(moved?.content).toBe(provisioned?.content);
+    expect(h.reporter.text()).not.toContain("keep-out-of-logs");
   });
 });
