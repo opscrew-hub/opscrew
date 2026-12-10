@@ -1,4 +1,4 @@
-import { GAME_APP_TMUX_PATH } from "@opscrew/plan-schema";
+import { GAME_APP_TMUX_ROOT } from "@opscrew/plan-schema";
 
 /** The console relay's own mount of the folder it shares with the game-server agent. */
 export const GAME_RELAY_CONSOLE_DIR = "/opscrew-console";
@@ -17,8 +17,8 @@ export const CONSOLE_RELAY_REPLY = "reply";
  * - reads `<id> <command>` lines from {@link CONSOLE_RELAY_PIPE}, which it creates writable by the
  *   agent (whatever the agent's uid) and keeps open, so the agent's writes never end it;
  * - types the command into LinuxGSM's session, named after its script (`GAMESERVER`), through the
- *   one socket `<session>-<id>` in the game's tmux folder ({@link GAME_APP_TMUX_PATH}), with the
- *   game's own tmux client: `send-keys -t <session> -l -- "$command"`, then
+ *   one socket `<session>-<id>` in the game's tmux folder (`/tmp/tmux-<uid>`, the relay's uid
+ *   being the game's: the deploy user's), with the game's own tmux client: `send-keys -t <session> -l -- "$command"`, then
  *   `send-keys -t <session> Enter`. The command is one argument, never evaluated; `--` keeps a
  *   leading `-` from reading as an option, and a trailing `;`, which tmux reads as the end of its
  *   command, goes as `\;`, which tmux types as `;`;
@@ -39,7 +39,7 @@ pipe="$CONSOLE_DIR/${CONSOLE_RELAY_PIPE}"
 reply="$CONSOLE_DIR/${CONSOLE_RELAY_REPLY}"
 # LinuxGSM names its tmux session after its script, and its socket "<session>-<id>".
 session="\${GAMESERVER:?GAMESERVER is not set: the console relay runs on a LinuxGSM image}"
-sockets=${GAME_APP_TMUX_PATH}
+sockets="${GAME_APP_TMUX_ROOT}/tmux-$(id -u)"
 
 deliver() {
   set -- "$sockets/$session"-*

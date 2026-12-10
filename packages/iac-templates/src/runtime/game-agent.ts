@@ -2,7 +2,7 @@
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
-  GAME_APP_TMUX_PATH,
+  GAME_APP_TMUX_ROOT,
   type GameServerAction,
   type GameServerBackupLimits,
   type GameServerConsole,
@@ -75,11 +75,8 @@ export const GAME_CONSOLE_RELAY_SERVICE = "opscrew-console-relay";
 /** Memory limit (MB) of the console relay. */
 export const GAME_CONSOLE_RELAY_MEMORY_MB = 32;
 
-/** LinuxGSM's `linuxgsm` user in its images (UID and GID 1000), which the console relay runs as. */
-export const LINUXGSM_USER = "1000:1000";
-
 /**
- * Named volume of the game's tmux folder, mounted at {@link GAME_APP_TMUX_PATH} in `app` and in the
+ * Named volume of the game's tmux folder, mounted at {@link GAME_TMUX_PATH} in `app` and in the
  * console relay alone. It sits at tmux's own default path, so every tmux call in the game's
  * container finds it, the image's cron jobs too, which never see Compose's environment.
  */
@@ -294,13 +291,13 @@ function safeRelativeMountPath(rawPath: string, label: string): string {
  * (`./game-data/<dataDir>:<appDataPath>`, `/game-data` by default, never colliding with runtime
  * folders like `game-agent/` or `edge/`), and with `game-update` the agent's control folder read-only
  * (`./game-control/<dataDir>:/opscrew-control:ro`), and with `console: linuxgsm` the game's tmux
- * folder shared with the console relay (`game-tmux:/tmp/tmux-1000`). Returns `[]` when
- * `gameServer.agent` is absent or disabled (keeping existing plans byte-identical).
+ * folder shared with the console relay (`game-tmux:/tmp/tmux-<the deploy user's UID>`). Returns
+ * `[]` when `gameServer.agent` is absent or disabled (keeping existing plans byte-identical).
  */
 export function gameAgentAppVolumes(plan: DeployPlan): string[] {
   return [
     ...gameDataVolumes(plan),
-    ...(gameConsoleOf(plan) === "linuxgsm" ? [`${GAME_TMUX_VOLUME}:${GAME_APP_TMUX_PATH}`] : []),
+    ...(gameConsoleOf(plan) === "linuxgsm" ? [`${GAME_TMUX_VOLUME}:${GAME_TMUX_PATH}`] : []),
   ];
 }
 
@@ -444,35 +441,37 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
 }
 
 /**
- * A named volume in memory, owned by LinuxGSM's user, holding one of the relay's folders: nothing
- * on it runs, and it holds no setuid file or device.
+ * A named volume in memory, owned by the game's user (the deploy user), holding one of the relay's
+ * folders: nothing on it runs, and it holds no setuid file or device.
  */
 function relayTmpfs(mode: string): object {
+  const owner = `uid=${deployId("OPSCREW_DEPLOY_UID")},gid=${deployId("OPSCREW_DEPLOY_GID")}`;
   return {
     driver_opts: {
       type: "tmpfs",
       device: "tmpfs",
-      o: `size=1m,uid=1000,gid=1000,mode=${mode},noexec,nosuid,nodev`,
+      o: `size=1m,${owner},mode=${mode},noexec,nosuid,nodev`,
     },
   };
 }
 
 /**
  * The console relay's Compose service (`console: linuxgsm`): the game's image (`appImage`, its
- * digest included), as LinuxGSM's user, with no network, a read-only root and no capabilities,
- * mounting only its script (read-only), the game's tmux folder and the folder it shares with the
- * agent. No env file: it gets none of the app's secrets.
+ * digest included), as the game's user (the deploy user, {@link gameAgentAppEnvironment}), with
+ * no network, a read-only root and no capabilities, mounting only its script (read-only), the
+ * game's tmux folder and the folder it shares with the agent. No env file: it gets none of the
+ * app's secrets.
  */
 function consoleRelayService(appImage: string): object {
   return {
     image: appImage,
     entrypoint: ["/bin/sh", GAME_RELAY_SCRIPT_PATH],
     restart: "unless-stopped",
-    user: LINUXGSM_USER,
+    user: DEPLOY_USER_IDS,
     network_mode: "none",
     volumes: [
       `./${GAME_CONSOLE_RELAY_SCRIPT_FILE}:${GAME_RELAY_SCRIPT_PATH}:ro`,
-      `${GAME_TMUX_VOLUME}:${GAME_APP_TMUX_PATH}`,
+      `${GAME_TMUX_VOLUME}:${GAME_TMUX_PATH}`,
       `${GAME_CONSOLE_VOLUME}:${GAME_RELAY_CONSOLE_DIR}`,
     ],
     read_only: true,
@@ -486,6 +485,24 @@ function consoleRelayService(appImage: string): object {
 /** A Compose variable the deploy writes into `.env`, required. */
 function deployId(name: string): string {
   return `\${${name}:?${name} is not set; deploy with the OpsCrew workflow}`;
+}
+
+/** The deploy user's `<uid>:<gid>`: the agent's user, and with `console: linuxgsm` the game's. */
+const DEPLOY_USER_IDS = `${deployId("OPSCREW_DEPLOY_UID")}:${deployId("OPSCREW_DEPLOY_GID")}`;
+
+/** The game's tmux folder with `console: linuxgsm`: tmux's default for the deploy user. */
+const GAME_TMUX_PATH = `${GAME_APP_TMUX_ROOT}/tmux-${deployId("OPSCREW_DEPLOY_UID")}`;
+
+/**
+ * The game's user on a LinuxGSM image (`console: linuxgsm`, whatever the actions): LinuxGSM's
+ * `UID` and `GID`, which its entrypoint gives `/data` to at each start and runs the game as, set
+ * to the deploy user's. So the agent edits the game's files as their owner, and the console relay
+ * reaches the game's tmux session. `{}` otherwise.
+ */
+export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string> {
+  return gameServerAgentOf(plan)?.console === "linuxgsm"
+    ? { UID: deployId("OPSCREW_DEPLOY_UID"), GID: deployId("OPSCREW_DEPLOY_GID") }
+    : {};
 }
 
 /**
@@ -504,8 +521,8 @@ function deployId(name: string): string {
  *   actions on the single game service container `<project>-app-1` (never `containers/json`);
  * - with `console: linuxgsm`, `opscrew-console-relay` on the game's image `appImage`, and the two
  *   in-memory volumes it shares: the game's tmux folder with `app`, its pipe and reply with the
- *   agent (mounted at `/game-console`, which reads `OPSCREW_GAME_CONSOLE: linuxgsm`). The agent
- *   keeps its deploy uid.
+ *   agent (mounted at `/game-console`, which reads `OPSCREW_GAME_CONSOLE: linuxgsm`). The agent,
+ *   the relay and the game all run as the deploy user.
  */
 export function gameAgentServices(
   plan: DeployPlan,
@@ -570,7 +587,7 @@ export function gameAgentServices(
     image: IMAGES.nodeAlpine.ref,
     command: ["node", "--max-old-space-size=32", "/game-agent/game-agent.mjs"],
     restart: "unless-stopped",
-    user: `${deployId("OPSCREW_DEPLOY_UID")}:${deployId("OPSCREW_DEPLOY_GID")}`,
+    user: DEPLOY_USER_IDS,
     env_file: [{ path: GAME_AGENT_ENV_FILE, required: false }],
     environment: {
       OPSCREW_APP: plan.app.name,

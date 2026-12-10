@@ -11,7 +11,7 @@ import {
   DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS,
   DeclaredAppSchema,
   DeployPlanSchema,
-  GAME_APP_TMUX_PATH,
+  GAME_APP_TMUX_ROOT,
   GAME_SERVER_ACTIONS,
   GAME_SERVER_CONSOLES,
   GameServerAgentSchema,
@@ -802,8 +802,9 @@ describe("gameServer.agent.console: how console-command reaches the game", () =>
     expect(parsed.error?.issues[0]?.path).toEqual(["console"]);
   });
 
-  it("keeps appDataPath apart from the game's tmux folder with linuxgsm alone", () => {
-    for (const appDataPath of ["/tmp", GAME_APP_TMUX_PATH, `${GAME_APP_TMUX_PATH}/world`]) {
+  it("keeps appDataPath apart from the game's tmux folder, whatever the deploy user's UID, with linuxgsm alone", () => {
+    expect(GAME_APP_TMUX_ROOT).toBe("/tmp");
+    for (const appDataPath of ["/tmp", "/tmp/tmux-1000", "/tmp/tmux-1001/world", "/tmp/game"]) {
       const linuxgsm = { ...VALID_FULL_AGENT, console: "linuxgsm", appDataPath };
       const parsed = GameServerAgentSchema.safeParse(linuxgsm);
       expect(parsed.success, appDataPath).toBe(false);

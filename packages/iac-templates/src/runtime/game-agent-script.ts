@@ -13,7 +13,8 @@ import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script"
  *   cannot exhaust disk space;
  * - confines config edits inside `/game-data` to allowlisted `key=value` files (`.properties`,
  *   `.ini`, `.cfg`, `.conf`, `.txt`) and keys using `O_NOFOLLOW`, `realpathSync`, preserved file
- *   modes, temp file + fsync + atomic rename;
+ *   modes, temp file + fsync + atomic rename. An edit keeps the file's owner and group: when the
+ *   agent's temp file would get another uid or gid, the file is left as it is and the edit refused;
  * - stores backups in the isolated `/game-backups` sibling mount (never mounted by `app`),
  *   enforcing `maxCount` and `minFreeDiskMb`;
  * - serializes `game-update` with an in-flight lock, stops the container before backing up for a
@@ -352,12 +353,19 @@ function resolveControlRoot() {
 }
 
 // Writes text to target whole: a new temp file beside it (mode kept), synced, renamed into
-// place. On any failure the temp file is removed before the error goes on.
-function writeAtomic(target, text, mode) {
+// place. With owner, a temp file of another uid or gid stops it first, since the rename would
+// give target that owner. On any failure the temp file is removed before the error goes on.
+function writeAtomic(target, text, mode, owner) {
   const tmp = \`\${target}.tmp-\${randomBytes(6).toString("hex")}\`;
   const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, mode);
   try {
     try {
+      const st = fs.fstatSync(fd);
+      if (owner !== undefined && (st.uid !== owner.uid || st.gid !== owner.gid)) {
+        throw new Error(
+          \`\${target} belongs to uid \${owner.uid} and gid \${owner.gid}, and the agent, as the deploy user, would give it to uid \${st.uid} and gid \${st.gid}, so it was left as it is. Make the game's files belong to the deploy user (with console: linuxgsm, the game's entrypoint does it each time the game starts), then try again.\`,
+        );
+      }
       fs.writeSync(fd, text, undefined, "utf8");
       fs.fchmodSync(fd, mode);
       fs.fsyncSync(fd);
@@ -419,6 +427,7 @@ function applyConfigEdit(bounds, relPath, updates) {
   const target = resolveInsideDataRoot(relPath);
   let current = "";
   let fileMode = 0o644;
+  let owner;
   try {
     // Non-blocking and regular files only: the game owns its data, and a named pipe in a config's
     // place must not stall the agent.
@@ -427,6 +436,7 @@ function applyConfigEdit(bounds, relPath, updates) {
       const st = fs.fstatSync(fd);
       if (!st.isFile()) throw new Error(\`Config file is not a regular file: \${relPath}\`);
       if (st.mode) fileMode = st.mode & 0o777;
+      owner = { uid: st.uid, gid: st.gid };
       current = fs.readFileSync(fd, "utf8");
     } finally {
       fs.closeSync(fd);
@@ -434,7 +444,8 @@ function applyConfigEdit(bounds, relPath, updates) {
   } catch (err) {
     if (!err || err.code !== "ENOENT") throw err;
   }
-  const lines = current.length === 0 ? [] : current.split(/\\r?\\n/);
+  // The final newline ends the last line; it starts no empty one.
+  const lines = current.length === 0 ? [] : current.replace(/\\r?\\n$/, "").split(/\\r?\\n/);
   const remaining = new Map(Object.entries(updates || {}));
   const next = lines.map((line) => {
     const idx = line.indexOf("=");
@@ -448,7 +459,7 @@ function applyConfigEdit(bounds, relPath, updates) {
   for (const [key, val] of remaining.entries()) {
     next.push(\`\${key}=\${String(val).replace(/[\\r\\n\\0]/g, "")}\`);
   }
-  writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode);
+  writeAtomic(target, \`\${next.join("\\n")}\\n\`, fileMode, owner);
 }
 
 function runWorldBackup(bounds) {

@@ -94,7 +94,7 @@ unchanged:
   `/game-data`, so `worldDir`, `writableConfigs` and `buildMarkerPath` stay relative to it. It
   must be an absolute path without `..`, not `/` or a system path (`/etc`, `/proc`, `/sys`,
   `/dev`, `/var/run`), apart from `/opscrew-control` and, with `console: linuxgsm`, apart from
-  `/tmp/tmux-1000`. A plan is refused when one of the app's
+  `/tmp`, which holds the game's tmux folder. A plan is refused when one of the app's
   storage folders (`storage.sqlite`, `storage.files` or `storage.volumes`) is that same folder,
   inside it or around it: the shared game-data folder already keeps the game's data there.
 - **`app.capAdd`**: Linux capabilities added back to the app's container. The app still drops
@@ -123,6 +123,18 @@ gameServer:
 
 Its console commands go through the console relay (`console: linuxgsm`, see
 [How a console command reaches the game](#how-a-console-command-reaches-the-game)).
+
+`console: linuxgsm` also sets LinuxGSM's `UID` and `GID` variables in `app` to the deploy user's
+UID and GID, whatever the actions. At each start the image's entrypoint hands `/data` to them and
+runs the game as them, so the game's files belong to the deploy user. The agent runs as the deploy
+user, so `config-edit` edits a config file as its owner: the file keeps its owner, group and mode.
+The image's own default user (UID 1000) is usually not the deploy user, so without this the agent
+could not write the game's folders.
+
+`config-edit` never changes a file's owner or group. When the agent's new copy of a file would
+belong to another UID or GID than the file it replaces (the game's files belong to another user,
+for example because the game has not started again since `console: linuxgsm` was set), it leaves
+the file as it is, and the reply says whom the file belongs to.
 
 The app's workers run the same image and entrypoint with their own command, but get no `capAdd`
 (they keep `cap_drop: [ALL]`) and the game's folders read-only. So the entrypoint must hand a
@@ -157,23 +169,23 @@ writes it into `gameServer.agent.console` there. Without a declared one, `plan.y
 ### The console relay (`console: linuxgsm`)
 
 - **The relay** (`opscrew-console-relay`) runs the game's own image and digest, so its tmux matches
-  the game's, as LinuxGSM's `linuxgsm` user (UID and GID 1000, the image's default), with no
-  network, a read-only root, no capabilities, no env file and the image's health check off. It runs
+  the game's, as the game's user (the deploy user's UID and GID, which `console: linuxgsm` gives
+  the game, see [above](#images-that-keep-their-data-elsewhere-or-start-as-root)), with no network,
+  a read-only root, no capabilities, no env file and the image's health check off. It runs
   OpsCrew's script `game-agent/console-relay.sh`, mounted read-only, instead of the image's
   entrypoint.
-- **The game's tmux folder** (`/tmp/tmux-1000`, tmux's own default for that user) is a volume in
-  memory that only `app` and the relay mount, so the image's own commands, its update cron job
-  included, still find the game's session.
+- **The game's tmux folder** (`/tmp/tmux-<the deploy user's UID>`, tmux's own default for that
+  user) is a volume in memory that only `app` and the relay mount, so the image's own commands,
+  its update cron job included, still find the game's session.
 - **The pipe:** the relay and the agent share a second volume in memory, mounted at
-  `/game-console` in the agent, which keeps the deploy user's UID. It holds the relay's named pipe
-  `console.pipe`, which the agent may write, and its answer `reply`, which the agent may read. On
-  a server OpsCrew creates, the deploy user is most likely UID 1000 too, the relay's, so the agent
-  may own this folder as well. That widens nothing: the relay writes only `<hex id> <digits>`
-  there, and its only other writable mount is the game's tmux folder, which the agent never
-  mounts. Both volumes are mounted `noexec,nosuid,nodev`.
+  `/game-console` in the agent, which runs as the deploy user too. It holds the relay's named pipe
+  `console.pipe`, which the agent may write, and its answer `reply`, which the agent may read. The
+  agent and the relay share a UID, so the agent owns this folder as well. That widens nothing: the
+  relay writes only `<hex id> <digits>` there, and its only other writable mount is the game's
+  tmux folder, which the agent never mounts. Both volumes are mounted `noexec,nosuid,nodev`.
 - **A command:** the agent refuses a line with a control character (a newline included) and writes
   `<id> <line>` to the pipe, one command at a time. The relay types the line into the session
-  `$GAMESERVER` (LinuxGSM's name for it, on the socket `/tmp/tmux-1000/$GAMESERVER-*`) as one
+  `$GAMESERVER` (LinuxGSM's name for it, on the socket `/tmp/tmux-<UID>/$GAMESERVER-*`) as one
   literal argument of `tmux send-keys -l`, never through a shell, presses Enter, and writes
   `<id> <exit status>` to `reply`. A trailing `;`, which tmux would read as the end of its
   command, goes as `\;`, which tmux types as `;`.
@@ -186,8 +198,9 @@ writes it into `gameServer.agent.console` there. Without a declared one, `plan.y
   console replies.
 - **No attach:** the agent's proxy gets no attach route, and `app` no `stdin_open`.
 
-The relay works only while the game runs as UID 1000; an image told to use another UID (LinuxGSM's
-`UID` and `GID` variables) does not share its session with the relay.
+The relay works only while the game runs as the deploy user. An image that ignores LinuxGSM's
+`UID` and `GID` variables keeps its session in another user's tmux folder, out of the relay's
+reach, and the relay answers 3.
 
 What a tampered relay could do is part of the disclosure the approval shows, and so of the bounds
 manifest's SHA-256 digest: switching `console` needs a new hash-approved host plan. A tampered agent

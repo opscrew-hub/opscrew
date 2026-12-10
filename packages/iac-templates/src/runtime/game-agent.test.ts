@@ -4,7 +4,6 @@ import {
   DEFAULT_GAME_DATA_DIR,
   type DeployPlan,
   DeployPlanSchema,
-  GAME_APP_TMUX_PATH,
   GAME_SERVER_ACTIONS,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -53,13 +52,18 @@ import {
   gameAgentBoundsHash,
   gameAgentHostBoundsPath,
   gameServerBoundsDisclosure,
-  LINUXGSM_USER,
   renderGameAgentBounds,
   renderGameAgentFiles,
 } from "./game-agent";
 import { renderCompose, renderRuntimeFiles, renderServerCompose } from "./index";
 
 const VERSION = "0.2.14";
+
+/** The deploy user's UID and GID, which the deploy writes into `.env` for Compose. */
+const DEPLOY_UID =
+  "${OPSCREW_DEPLOY_UID:?OPSCREW_DEPLOY_UID is not set; deploy with the OpsCrew workflow}";
+const DEPLOY_GID =
+  "${OPSCREW_DEPLOY_GID:?OPSCREW_DEPLOY_GID is not set; deploy with the OpsCrew workflow}";
 
 interface Service {
   image?: string;
@@ -624,13 +628,15 @@ describe("console: linuxgsm, the console relay", () => {
     console: "linuxgsm",
     allowedActions: ["status", "console-command"],
   };
+  // tmux's own folder for the game's user, the deploy user.
+  const tmuxFolder = `${GAME_TMUX_VOLUME}:/tmp/tmux-${DEPLOY_UID}`;
   const relayVolumes = [
     "./game-agent/console-relay.sh:/opscrew-console-relay.sh:ro",
-    `${GAME_TMUX_VOLUME}:${GAME_APP_TMUX_PATH}`,
+    tmuxFolder,
     `${GAME_CONSOLE_VOLUME}:/opscrew-console`,
   ];
 
-  it("runs on the game's image as LinuxGSM's user with no network, sharing the tmux folder with app alone and the pipe with the agent alone", () => {
+  it("runs on the game's image as the game's user, the deploy user, with no network, sharing the tmux folder with app alone and the pipe with the agent alone", () => {
     const base = recreateBase();
     const plan = gamePlan(LINUXGSM_AGENT, base);
     const file = renderCompose(plan, { opscrewVersion: VERSION });
@@ -651,7 +657,7 @@ describe("console: linuxgsm, the console relay", () => {
     expect(relay.image).toBe(app.image);
     expect(relay.entrypoint).toEqual(["/bin/sh", "/opscrew-console-relay.sh"]);
     expect(relay.command).toBeUndefined();
-    expect(relay.user).toBe(LINUXGSM_USER);
+    expect(relay.user).toBe(`${DEPLOY_UID}:${DEPLOY_GID}`);
     expect(relay.network_mode).toBe("none");
     expect(relay.networks).toBeUndefined();
     expect(relay.ports).toBeUndefined();
@@ -665,16 +671,13 @@ describe("console: linuxgsm, the console relay", () => {
     expect(relay.environment).toBeUndefined();
     expect(relay.volumes).toEqual(relayVolumes);
 
-    // The game types nothing from stdin and gets its tmux folder on the shared volume.
+    // The game types nothing from stdin and gets its tmux folder on the shared volume. LinuxGSM's
+    // entrypoint runs it as UID and GID: the deploy user, so the agent and the relay share its uid.
     expect(app.stdin_open).toBeUndefined();
-    expect(app.volumes).toEqual([
-      "./game-data/mc-data:/data",
-      `${GAME_TMUX_VOLUME}:${GAME_APP_TMUX_PATH}`,
-    ]);
+    expect(app.volumes).toEqual(["./game-data/mc-data:/data", tmuxFolder]);
+    expect(app.environment).toEqual({ PORT: "3000", UID: DEPLOY_UID, GID: DEPLOY_GID });
     // The agent keeps its deploy uid and reaches only the relay's pipe and reply.
-    expect(agent.user).toBe(
-      "${OPSCREW_DEPLOY_UID:?OPSCREW_DEPLOY_UID is not set; deploy with the OpsCrew workflow}:${OPSCREW_DEPLOY_GID:?OPSCREW_DEPLOY_GID is not set; deploy with the OpsCrew workflow}",
-    );
+    expect(agent.user).toBe(`${DEPLOY_UID}:${DEPLOY_GID}`);
     expect(agent.volumes).toContain(`${GAME_CONSOLE_VOLUME}:/game-console`);
     expect(agent.environment?.OPSCREW_GAME_CONSOLE).toBe("linuxgsm");
 
@@ -687,7 +690,8 @@ describe("console: linuxgsm, the console relay", () => {
     expect(mounting(GAME_TMUX_VOLUME)).toEqual(["app", GAME_CONSOLE_RELAY_SERVICE]);
     expect(mounting(GAME_CONSOLE_VOLUME)).toEqual([GAME_AGENT_SERVICE, GAME_CONSOLE_RELAY_SERVICE]);
 
-    // Both in memory and owned by LinuxGSM's user; tmux wants its folder private.
+    // Both in memory and owned by the game's user; tmux wants its folder private.
+    const owned = `size=1m,uid=${DEPLOY_UID},gid=${DEPLOY_GID}`;
     expect(doc.volumes).toEqual({
       ...before.volumes,
       [GAME_AGENT_PROXY_VOLUME]: {},
@@ -695,14 +699,14 @@ describe("console: linuxgsm, the console relay", () => {
         driver_opts: {
           type: "tmpfs",
           device: "tmpfs",
-          o: "size=1m,uid=1000,gid=1000,mode=0700,noexec,nosuid,nodev",
+          o: `${owned},mode=0700,noexec,nosuid,nodev`,
         },
       },
       [GAME_CONSOLE_VOLUME]: {
         driver_opts: {
           type: "tmpfs",
           device: "tmpfs",
-          o: "size=1m,uid=1000,gid=1000,mode=0755,noexec,nosuid,nodev",
+          o: `${owned},mode=0755,noexec,nosuid,nodev`,
         },
       },
     });
@@ -746,7 +750,7 @@ describe("console: linuxgsm, the console relay", () => {
     expect(gameAgentBoundsHash(linuxGsm)).not.toBe(gameAgentBoundsHash(attach));
   });
 
-  it("adds nothing for attach, explicit or absent, nor without console-command", () => {
+  it("adds nothing for attach, explicit or absent, and without console-command only the game's user", () => {
     const { console: _, ...absent } = LINUXGSM_AGENT;
     const attach = gamePlan({ ...LINUXGSM_AGENT, console: "attach" });
     expect(renderCompose(attach).content).toBe(renderCompose(gamePlan(absent)).content);
@@ -754,15 +758,41 @@ describe("console: linuxgsm, the console relay", () => {
     const doc = parse(renderCompose(attach).content) as Compose;
     expect(doc.services[GAME_CONSOLE_RELAY_SERVICE]).toBeUndefined();
     expect(doc.services.app?.stdin_open).toBe(true);
+    expect(doc.services.app?.environment).toEqual({ PORT: "3000" });
     expect(renderCompose(attach).content).not.toContain(GAME_TMUX_VOLUME);
     expect(renderCompose(attach).content).not.toContain(GAME_CONSOLE_VOLUME);
 
     const noCommand = { ...LINUXGSM_AGENT, allowedActions: ["status"] };
     const { console: __, ...noCommandAbsent } = noCommand;
-    expect(renderCompose(gamePlan(noCommand)).content).toBe(
-      renderCompose(gamePlan(noCommandAbsent)).content,
-    );
-    expect(renderCompose(gamePlan(noCommand)).content).not.toContain(GAME_CONSOLE_RELAY_SERVICE);
+    const withoutRelay = parse(renderCompose(gamePlan(noCommand)).content) as Compose;
+    const app = withoutRelay.services.app as Service;
+    expect(app.environment).toEqual({ PORT: "3000", UID: DEPLOY_UID, GID: DEPLOY_GID });
+    // Nothing else: no relay, no tmux folder, no pipe.
+    app.environment = { PORT: "3000" };
+    expect(withoutRelay).toEqual(parse(renderCompose(gamePlan(noCommandAbsent)).content));
+  });
+
+  it("gives the game's files to the deploy user, which config-edit writes as, with or without the relay", () => {
+    const configEdit = {
+      ...LINUXGSM_AGENT,
+      allowedActions: ["status", "config-edit"],
+      writableConfigs: [{ path: "serverfiles/server.properties", allowedKeys: ["motd"] }],
+    };
+    for (const agentSettings of [
+      configEdit,
+      { ...configEdit, allowedActions: ["status", "console-command", "config-edit"] },
+    ]) {
+      const doc = parse(renderCompose(gamePlan(agentSettings)).content) as Compose;
+      const app = doc.services.app as Service;
+      const agent = doc.services[GAME_AGENT_SERVICE] as Service;
+      // LinuxGSM's entrypoint hands /data to UID and GID at each start and runs the game as them.
+      expect(app.environment?.UID).toBe(DEPLOY_UID);
+      expect(app.environment?.GID).toBe(DEPLOY_GID);
+      expect(agent.user).toBe(`${DEPLOY_UID}:${DEPLOY_GID}`);
+      expect(agent.volumes).toContain("./game-data/mc-data:/game-data");
+      expect(agent.cap_drop).toEqual(["ALL"]);
+      expect(agent.cap_add).toBeUndefined();
+    }
   });
 
   it("keeps the tmux folder from the workers and the relay's name from the plan's own services", () => {

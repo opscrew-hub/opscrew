@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import {
+import fs, {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -413,6 +414,79 @@ describe("the game-server agent's reads of the build marker", () => {
     expect(reply.ok).toBe(true);
     expect(reply.buildBefore).toBe(`${"y".repeat(128)}...[truncated]`);
     expect(reply.buildAfter).toBe(`${"y".repeat(128)}...[truncated]`);
+  });
+});
+
+describe("the game-server agent's config-edit", () => {
+  const CONFIG = {
+    ...BOUNDS,
+    allowedActions: ["config-edit"],
+    writableConfigs: [
+      { path: "serverfiles/server.properties", allowedKeys: ["motd", "max-players"] },
+    ],
+  };
+  const file = "game-data/serverfiles/server.properties";
+  const original = "# A server\nmotd=A server\npvp=true\n";
+  const edit = (requestId: string, updates: Record<string, string>) => ({
+    requestId,
+    action: "config-edit",
+    path: "serverfiles/server.properties",
+    updates,
+  });
+
+  beforeEach(() => {
+    mkdirSync(at("game-data/serverfiles"));
+    writeFileSync(at(file), original);
+    chmodSync(at(file), 0o640);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sets the allowlisted keys in place, keeping the file's owner, group and mode, with no blank line added", async () => {
+    const before = statSync(at(file));
+    const agent = await loadAgent();
+    const first = await agent.handleAction(
+      CONFIG,
+      edit("cfg-1", { motd: "New", "max-players": "20" }),
+    );
+    expect(first).toEqual({ ok: true, requestId: "cfg-1" });
+    const second = await agent.handleAction(CONFIG, edit("cfg-2", { motd: "Again" }));
+    expect(second).toEqual({ ok: true, requestId: "cfg-2" });
+
+    expect(read(file)).toBe("# A server\nmotd=Again\npvp=true\nmax-players=20\n");
+    const after = statSync(at(file));
+    expect([after.uid, after.gid, after.mode]).toEqual([before.uid, before.gid, before.mode]);
+    expect(readdirSync(at("game-data/serverfiles"))).toEqual(["server.properties"]);
+    expect(audit().at(-1)).toMatchObject({
+      requestId: "cfg-2",
+      action: "config-edit",
+      target: "serverfiles/server.properties",
+      keys: ["motd"],
+      outcome: "ok",
+    });
+  });
+
+  it("leaves a file of another user as it is, since the agent's copy would change its owner", async () => {
+    const agent = await loadAgent();
+    // The game's own user owns the file: the edit's first fstat, the file's, reports its ids.
+    const fstat = fs.fstatSync;
+    vi.spyOn(fs, "fstatSync").mockImplementationOnce(((fd: number) =>
+      Object.assign(fstat(fd), { uid: 4242, gid: 4343 })) as typeof fs.fstatSync);
+    const reply = await agent.handleAction(CONFIG, edit("cfg-3", { motd: "New" }));
+
+    expect(reply.ok).toBe(false);
+    expect(reply.error).toContain("belongs to uid 4242 and gid 4343");
+    expect(reply.error).toContain("Make the game's files belong to the deploy user");
+    expect(read(file)).toBe(original);
+    expect(readdirSync(at("game-data/serverfiles"))).toEqual(["server.properties"]);
+    expect(audit().at(-1)).toMatchObject({
+      requestId: "cfg-3",
+      action: "config-edit",
+      target: "serverfiles/server.properties",
+      outcome: "refused",
+    });
   });
 });
 

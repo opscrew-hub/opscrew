@@ -44,7 +44,8 @@ export const GAME_APP_CONTROL_PATH = "/opscrew-control";
 /**
  * How `console-command` reaches the game (ADR 0043, 2026-12-10 amendment): `attach` writes the
  * line to the game container's stdin; `linuxgsm` types it into a LinuxGSM image's tmux session
- * through OpsCrew's console relay.
+ * through OpsCrew's console relay. `linuxgsm` also runs the game as the deploy user (LinuxGSM's
+ * `UID` and `GID`), so the agent can edit the game's files without changing their owner.
  */
 export const GAME_SERVER_CONSOLES = ["attach", "linuxgsm"] as const;
 
@@ -52,11 +53,11 @@ export const GameServerConsoleSchema = z.enum(GAME_SERVER_CONSOLES);
 export type GameServerConsole = z.output<typeof GameServerConsoleSchema>;
 
 /**
- * The game's tmux folder in a LinuxGSM image (`/tmp/tmux-<uid>` for its `linuxgsm` user, uid
- * 1000), which `console: linuxgsm` shares with the console relay alone; `appDataPath` must stay
- * apart from it.
+ * The folder holding the game's tmux folder in a LinuxGSM image (`/tmp/tmux-<uid>`, for the
+ * game's user: the deploy user with `console: linuxgsm`, whose UID only the server knows), which
+ * the console relay shares; `appDataPath` must stay apart from it.
  */
-export const GAME_APP_TMUX_PATH = "/tmp/tmux-1000";
+export const GAME_APP_TMUX_ROOT = "/tmp";
 
 /** True when two normalized absolute container paths are equal or one is inside the other. */
 export function containerPathsOverlap(a: string, b: string): boolean {
@@ -430,7 +431,8 @@ export const GameServerAgentSchema = z
     /**
      * How `console-command` reaches the game: `attach` (when absent) writes to the game
      * container's stdin; `linuxgsm` types into a LinuxGSM image's tmux session through OpsCrew's
-     * console relay. Set it explicitly; a declared app's `game.console` replaces it in
+     * console relay, and runs the game as the deploy user (LinuxGSM's `UID` and `GID`) whatever
+     * the actions. Set it explicitly; a declared app's `game.console` replaces it in
      * `opscrew/plan.yaml` when it has `gameServer.agent`.
      */
     console: GameServerConsoleSchema.optional(),
@@ -465,12 +467,12 @@ export const GameServerAgentSchema = z
     }
     if (
       agent.console === "linuxgsm" &&
-      containerPathsOverlap(agent.appDataPath, GAME_APP_TMUX_PATH)
+      containerPathsOverlap(agent.appDataPath, GAME_APP_TMUX_ROOT)
     ) {
       ctx.addIssue({
         code: "custom",
         path: ["appDataPath"],
-        message: `must be apart from ${GAME_APP_TMUX_PATH}, the game's tmux folder the console relay shares with console: linuxgsm; choose a folder such as /data`,
+        message: `must be apart from ${GAME_APP_TMUX_ROOT}, which holds the game's tmux folder (${GAME_APP_TMUX_ROOT}/tmux-<the deploy user's UID>) the console relay shares with console: linuxgsm; choose a folder such as /data`,
       });
     }
     if (actions.has("config-edit")) {

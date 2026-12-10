@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { GAME_APP_TMUX_PATH } from "@opscrew/plan-schema";
+import { GAME_APP_TMUX_ROOT } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CONSOLE_RELAY_PIPE,
@@ -45,7 +45,8 @@ function startRelay(env: Record<string, string> = {}): void {
   let script = renderConsoleRelayScript();
   for (const [line, moved] of [
     [`CONSOLE_DIR=${GAME_RELAY_CONSOLE_DIR}\n`, `CONSOLE_DIR=${at("console")}\n`],
-    [`sockets=${GAME_APP_TMUX_PATH}\n`, `sockets=${at("tmux")}\n`],
+    // tmux's own folder for the relay's uid, which is the game's.
+    [`sockets="${GAME_APP_TMUX_ROOT}/tmux-$(id -u)"\n`, `sockets=${at("tmux")}\n`],
   ] as const) {
     expect(script).toContain(line);
     script = script.replace(line, moved);

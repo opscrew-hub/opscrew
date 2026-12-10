@@ -74,6 +74,7 @@ import {
 } from "./components";
 import {
   checkGameServerAgent,
+  gameAgentAppEnvironment,
   gameAgentAppVolumes,
   gameAgentBoundsHash,
   gameAgentServices,
@@ -266,10 +267,11 @@ export function renderCompose(
   // `files`: the env files a container reads after app.env (the release's own with logins, the
   // workers' own beside a pooler).
   const web = webProcessOf(plan);
-  const envMap =
-    web !== undefined
-      ? { PORT: String(web.port), ...imageEnvironment(plan) }
-      : imageEnvironment(plan);
+  const envMap = {
+    ...(web !== undefined ? { PORT: String(web.port) } : {}),
+    ...imageEnvironment(plan),
+    ...gameAgentAppEnvironment(plan),
+  };
   const environment = (files: readonly string[] = []) => ({
     env_file: ["app.env", ...files],
     ...(Object.keys(envMap).length > 0 ? { environment: { ...envMap } } : {}),
