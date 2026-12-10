@@ -254,6 +254,17 @@ describe("sizeFor", () => {
     const nginx = sizeFor(kafka, makeRequirements(), components, "nginx");
     expect(nginx).toMatchObject({ edge: "nginx", edgeMb: 192, memoryGb: 3136 / 1024 });
     expect(busy.edgeMb).toBe(128);
+    // Caddy at 512 MB (target.caddyMemoryMb), so the edge's 576 MB: 2560 + 576 + 384 = 3520 MB.
+    const caddy = sizeFor(
+      kafka,
+      makeRequirements(),
+      components,
+      "caddy",
+      undefined,
+      undefined,
+      512,
+    );
+    expect(caddy).toMatchObject({ edge: "caddy", edgeMb: 576, memoryGb: 3520 / 1024 });
     // Redpanda's smallest server is 2 GB, above what its limits need on a static site.
     const redpanda = sizeFor(staticSpaFacts(), makeRequirements(), {
       ...sizing.components,

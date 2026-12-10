@@ -1,6 +1,6 @@
 import { otherActiveApps, tunnelOf } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
-import { AGENT_SERVICE, edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
+import { AGENT_SERVICE, caddyMemoryMb, edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, replicasOn } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { onAppServer } from "../design/placement";
@@ -64,7 +64,7 @@ export function requireServerFit(
     appMemoryMb({ ...here, services: [...here.services, ...standbys] }) +
       (agent ? AGENT_TOTAL_MEMORY_MB : 0),
     others,
-    edgeMemoryMb(edgeProxy(plan)),
+    edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan)),
     undefined,
     { again },
   );

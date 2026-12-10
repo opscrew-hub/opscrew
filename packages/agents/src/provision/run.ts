@@ -17,6 +17,7 @@ import {
   allocateLoadBalancerPrivateIps,
   appServerVariables,
   type CloudInitInputs,
+  caddyMemoryMb,
   checkEnvironmentKey,
   DEPLOY_SECRETS,
   edgeMemoryMb,
@@ -2873,7 +2874,7 @@ async function requireRoomForOtherApps(
   const memoryGb = offers.find((offer) => offer.id === resizeTo)?.memoryGb;
   const appMb = appMemoryMb(plan);
   const othersMb = active.reduce((sum, record) => sum + record.memoryMb + KAMAL_PROXY_MEMORY_MB, 0);
-  const edgeMb = edgeMemoryMb(edgeProxy(plan));
+  const edgeMb = edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan));
   const needMb = appMb + othersMb + edgeMb + SYSTEM_RESERVE_MB;
   const instead = `Pick a server type with at least ${needMb} MB of memory with \`opscrew design\`, lower the memory limits in opscrew/plan.yaml, or remove an app from the server; then run \`${again}\` again.`;
   if (memoryGb === undefined) {

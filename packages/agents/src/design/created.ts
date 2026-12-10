@@ -1,6 +1,6 @@
 import type { ComputeCatalog, ComputeOffer } from "@opscrew/contracts";
 import { lowerFirst, OpsCrewError, toPosixRelative } from "@opscrew/core";
-import type { EdgeProxy } from "@opscrew/iac-templates";
+import { caddyMemoryMb, type EdgeProxy } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type DeployPlan,
@@ -120,7 +120,16 @@ export async function buildCreatedServerOption(
   const offers = (await input.catalog.listOffers()).filter(usableOffer).sort(smallestFirst);
   const largest = offers.at(-1);
   if (largest === undefined) throw new Error(`${definition.displayName} lists no server sizes.`);
-  const sizing = sizeFor(facts, requirements, input.components, input.edge);
+  const caddyMb = input.previous === undefined ? undefined : caddyMemoryMb(input.previous);
+  const sizing = sizeFor(
+    facts,
+    requirements,
+    input.components,
+    input.edge,
+    undefined,
+    undefined,
+    caddyMb,
+  );
   const kept = keptCreated(input.previous, provider, requirements);
 
   const warnings: string[] = [];

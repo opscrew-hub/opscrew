@@ -1636,6 +1636,19 @@ describe("runDesign: the image builder and the deploy strategy", () => {
     expect(plan.cicd.imageRetention).toEqual({ enabled: false, keep: 10 });
   });
 
+  it("keeps target.caddyMemoryMb on later designs", async () => {
+    const deps = await setup();
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.target).not.toHaveProperty("caddyMemoryMb");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      target: { ...cloudTarget(first.plan.target), caddyMemoryMb: 192 },
+    });
+    const again = await later(deps);
+    const { plan } = await runDesign(again, { catalog: euCatalog() });
+    expect(plan.target).toMatchObject({ edge: "caddy", caddyMemoryMb: 192 });
+  });
+
   it("keeps cicd.skipPaths in order on later designs, and adds none to a plan without it", async () => {
     const deps = await setup();
     const first = await runDesign(deps, { catalog: euCatalog() });

@@ -18,6 +18,7 @@ import {
   type SiteDetection,
 } from "@opscrew/detect";
 import {
+  caddyMemoryMb,
   type EdgeProxy,
   edgeMemoryMb,
   edgeProxy,
@@ -660,6 +661,7 @@ async function priceOwnServer(
   designed: Designed,
   onApp: Components,
   edge: EdgeProxy,
+  caddyMb: number | undefined,
   previews: PlanBasis["previews"],
   noWeb: HealthCheck | undefined,
 ): Promise<DesignPreview> {
@@ -681,6 +683,7 @@ async function priceOwnServer(
     serving,
     components: onApp,
     edge,
+    ...(caddyMb === undefined ? {} : { caddyMb }),
     ...(previews === undefined ? {} : { previewCap: previews.cap }),
     ...(previews?.host === undefined ? {} : { previewHost: previews.host }),
     ...(first === undefined ? {} : { shares: sharedServerOption(first, input?.apps ?? []) }),
@@ -1081,6 +1084,8 @@ async function priceOptions(
         ? "caddy"
         : edgeProxy(ownServer.shares.first)
       : edgeProxy(previous);
+  // Caddy's memory limit carries over from the earlier plan too (`keptTarget`).
+  const caddyMb = previous === undefined ? undefined : caddyMemoryMb(previous);
   // The app's server holds what plan.yaml does not place on another server.
   const components = {
     ...designed.components,
@@ -1113,6 +1118,7 @@ async function priceOptions(
       designed,
       components,
       edge,
+      caddyMb,
       basis.previews,
       noWeb,
     );
@@ -1148,7 +1154,7 @@ async function priceOptions(
         : await previewCapacity(
             from,
             previews,
-            sizeFor(sizedFacts, requirements, components, edge),
+            sizeFor(sizedFacts, requirements, components, edge, undefined, undefined, caddyMb),
             regionLocations(region, provider),
           );
     const options = await buildDesignOptionSet({
@@ -1158,6 +1164,7 @@ async function priceOptions(
       now,
       components,
       edge,
+      ...(caddyMb === undefined ? {} : { caddyMb }),
       deployed,
       environment: deps.paths.environment,
       ...(planned === undefined ? {} : { backups: planned }),
@@ -1633,7 +1640,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   // Neither a server-less site nor a hosting account has a server: no proxy of OpsCrew's runs.
   // An app without a web process runs no edge and no kamal-proxy either (FR-6813).
   const noServer = serverless !== undefined || hosting !== undefined;
-  const edgeMb = noServer || noWeb !== undefined ? 0 : edgeMemoryMb(edgeProxy(kept));
+  const edgeMb =
+    noServer || noWeb !== undefined ? 0 : edgeMemoryMb(edgeProxy(kept), caddyMemoryMb(kept));
   const placement = await designPlacement(
     deps,
     {
@@ -1696,7 +1704,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       chosen.target.memoryGb * 1024,
       cap,
       appMemoryMb(onApp),
-      edgeMemoryMb(edgeProxy(plan)),
+      edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan)),
       previewHost,
     );
   } else if (chosen.target.provider === "own") {
@@ -1705,7 +1713,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
     const ownEdgeMb =
       noWeb !== undefined && (shares === undefined || webProcessOf(shares.first) === undefined)
         ? 0
-        : edgeMemoryMb(edgeProxy(plan));
+        : edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan));
     const memory = ownServerMemory(
       chosen.target.memoryGb * 1024,
       appMemoryMb(onApp),
@@ -2713,9 +2721,10 @@ function keptObservability(fresh: DeployPlan, kept: Observability): Observabilit
 
 /**
  * `fresh` with what the user may set on the same kind of target kept from `previous`: on a server
- * OpsCrew creates (the same provider) its image, between server targets their proxy (`edge`), and
- * on Cloudflare's hosting the Worker's name, its `workers.dev` address and its preview URLs. A
- * Worker new to the plan is named after the app's kept name, `name`.
+ * OpsCrew creates (the same provider) its image, between server targets their proxy (`edge`),
+ * between targets that run Caddy its memory limit (`caddyMemoryMb`), and on Cloudflare's hosting
+ * the Worker's name, its `workers.dev` address and its preview URLs. A Worker new to the plan is
+ * named after the app's kept name, `name`.
  */
 function keptTarget(fresh: DeployTarget, previous: DeployTarget, name: string): DeployTarget {
   if (fresh.provider === "cloudflare-workers") {
@@ -2723,10 +2732,16 @@ function keptTarget(fresh: DeployTarget, previous: DeployTarget, name: string): 
     const { worker, workersDev, previewUrls } = previous;
     return { ...fresh, worker, workersDev, previewUrls };
   }
-  if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
-    return { ...fresh, image: previous.image, edge: previous.edge };
-  }
-  return "edge" in fresh && "edge" in previous ? { ...fresh, edge: previous.edge } : fresh;
+  const caddyMb = "caddyMemoryMb" in previous ? previous.caddyMemoryMb : undefined;
+  const kept =
+    isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider
+      ? { ...fresh, image: previous.image, edge: previous.edge }
+      : "edge" in fresh && "edge" in previous
+        ? { ...fresh, edge: previous.edge }
+        : fresh;
+  if (caddyMb === undefined) return kept;
+  if ("edge" in kept) return kept.edge === "caddy" ? { ...kept, caddyMemoryMb: caddyMb } : kept;
+  return kept.provider === "portainer" ? { ...kept, caddyMemoryMb: caddyMb } : kept;
 }
 
 /**

@@ -6,7 +6,7 @@
  */
 import type { ComputeOffer } from "@opscrew/contracts";
 import { plural } from "@opscrew/core";
-import { edgeMemoryMb, edgeProxy, serviceSpec } from "@opscrew/iac-templates";
+import { caddyMemoryMb, edgeMemoryMb, edgeProxy, serviceSpec } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type DeployPlan,
@@ -526,7 +526,8 @@ function holdsContainers(
   const serverMb = offer.memoryGb * 1024;
   if (name === APP_SERVER) {
     const limitsMb = appMemoryMb(onAppServer(plan)) + besideAppMb;
-    return memoryHeadroom(serverMb, limitsMb, edgeMemoryMb(edgeProxy(plan))).fits;
+    return memoryHeadroom(serverMb, limitsMb, edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan)))
+      .fits;
   }
   const need = extraServerNeed(servicesOn(plan, name), [
     ...copyServerLimits(plan, name),

@@ -67,6 +67,8 @@ export interface BuildDesignOptionsInput {
   components?: Components;
   /** The server's proxy (`target.edge`), whose memory the sizing counts; Caddy by default. */
   edge?: EdgeProxy;
+  /** Caddy's memory limit (`target.caddyMemoryMb`), which the sizing counts; 64 MB by default. */
+  caddyMb?: number;
   /** The app's server as deployed on this provider (`deployedAppServer`), which keeps its disk. */
   deployed?: ServerSize;
   /** The self-hosted monitoring, whose containers on the app's server the sizing counts. */
@@ -145,7 +147,15 @@ export async function buildDesignOptionSet(
   const { profile } = wording;
   const region = requestedRegion(requirements);
   if (region === undefined) throw new Error(`${provider} requirements need a region.`);
-  const app = sizeFor(facts, requirements, input.components, input.edge, input.monitoring);
+  const app = sizeFor(
+    facts,
+    requirements,
+    input.components,
+    input.edge,
+    input.monitoring,
+    undefined,
+    input.caddyMb,
+  );
   const sizing =
     input.previewCap !== undefined
       ? previewSizing(app, input.previewCap)
