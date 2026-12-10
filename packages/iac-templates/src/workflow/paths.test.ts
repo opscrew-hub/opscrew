@@ -643,6 +643,21 @@ describe("the plan's skip list (cicd.skipPaths)", () => {
     }
   });
 
+  it("keeps a skip entry that equals one of the run's own patterns, in both places", () => {
+    // A Node.js site in a folder reads the root's files but Markdown (`*`, `!*.md`).
+    const site = skipping(PLANS["a site on GitHub Pages in a folder"] as DeployPlan, ["*.md"]);
+    const filter = filterOf(deployment(site).flow);
+    expect(filter.slice(0, 2)).toEqual(["sites/docs/**", "!*.md"]);
+    expect(filter.slice(filter.indexOf("*"))).toContain("!*.md");
+    expect(included(filter, "README.md")).toBe(false);
+    expect(included(filter, "package.json")).toBe(true);
+    // A root app that shares the whole repository reads every path, listed or not.
+    const whole = skipping(inFolder(serverPlan(), ".", ["."]), ["docs/**"]);
+    const { flow } = deployment(whole);
+    expect(filterOf(flow).indexOf("**", 1)).toBeGreaterThan(filterOf(flow).indexOf("!docs/**"));
+    expect(runs(flow, ["docs/setup.md"])).toBe(true);
+  });
+
   /** The deploy workflow of `plan`; a hosting account's has no deployment to render around it. */
   const workflowOf = (plan: DeployPlan) =>
     plan.target.provider === "hosting"
