@@ -33,7 +33,12 @@ import {
   testPlan,
 } from "@opscrew/agents/testing";
 import type { FetchLike, RemoteExec, ResourceChange } from "@opscrew/contracts";
-import { findExecutable } from "@opscrew/core";
+import {
+  AGE_IDENTITY_LINE,
+  ageKeyKind,
+  agePostQuantumAvailable,
+  findExecutable,
+} from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { defaultScanners } from "@opscrew/secops";
@@ -337,8 +342,11 @@ describe.skipIf(!findExecutable("git"))(
       expect(result.isError, textOf(result)).toBeFalsy();
       const identity = (await readFile(keyOut, "utf8"))
         .split("\n")
-        .find((line) => line.startsWith("AGE-SECRET-KEY-1"));
+        .find((line) => AGE_IDENTITY_LINE.test(line));
       expect(identity).toBeDefined();
+      expect(ageKeyKind(identity ?? "")).toBe(
+        agePostQuantumAvailable() ? "post-quantum" : "legacy",
+      );
       expect(textOf(result)).toContain(`OpsCrew wrote your new age key to ${keyOut}.`);
       const audit = await auditText(h.root, h.deps.env);
       expect(audit).toContain('"action":"pull-request"');

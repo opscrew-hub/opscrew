@@ -19,7 +19,15 @@ import {
   FakeZone,
 } from "@opscrew/connector-cloudflare/testing";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
-import { ageRecipientOf, generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
+import {
+  AGE_IDENTITY_LINE,
+  ageKeyKind,
+  agePostQuantumAvailable,
+  ageRecipientOf,
+  generateAgeIdentity,
+  resolveProjectPaths,
+  shortAgeRecipient,
+} from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
@@ -39,6 +47,10 @@ import {
   run,
   ScriptedPrompts,
 } from "../ui/__fixtures__/harness";
+
+/** A legacy and a post-quantum age recipient, made at run time. */
+const legacy = () => generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+const hybrid = () => generateAgeIdentity(undefined, { postQuantum: true }).recipient;
 
 let project: DeployProject | undefined;
 afterEach(async () => {
@@ -493,8 +505,9 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
     async function identityIn(file: string): Promise<string> {
       const line = (await readFile(file, "utf8"))
         .split("\n")
-        .find((text) => text.startsWith("AGE-SECRET-KEY-1"));
+        .find((text) => AGE_IDENTITY_LINE.test(text));
       if (line === undefined) throw new Error(`no age key in ${file}`);
+      expect(ageKeyKind(line)).toBe(agePostQuantumAvailable() ? "post-quantum" : "legacy");
       return line;
     }
 
@@ -564,7 +577,8 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
         const file = path.join(entry.parentPath, entry.name);
         if (!entry.isFile() || file.split(path.sep).some((part) => part.endsWith(".git"))) continue;
-        if ((await readFile(file, "utf8")).includes("AGE-SECRET-KEY-1")) found.push(file);
+        const lines = (await readFile(file, "utf8")).split("\n");
+        if (lines.some((line) => AGE_IDENTITY_LINE.test(line))) found.push(file);
       }
       return found;
     }
@@ -588,7 +602,7 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       const { printed, said } = await planThenApply(project, new FakeSops(), ["--recipient", own]);
       // The approving command repeats it.
       expect(printed).toMatch(new RegExp(` --recipient ${own}$`));
-      expect(said).toContain(`encrypted to your own age key ${own}`);
+      expect(said).toContain(`encrypted to your own age key ${shortAgeRecipient(own)}`);
       expect(said).not.toContain("wrote your new age key");
       expect(await copyRecipients(project)).toEqual([own]);
       expect(
@@ -634,6 +648,9 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
         expect(ctx.errors).toContain(
           "--recipient expects an age public key: one line that starts with age1.",
         );
+        expect(ctx.errors).toContain(
+          "never the key itself (AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…)",
+        );
       }
       expect(`${ctx.output}${ctx.errors}`).not.toContain(secret);
       const [a, b] = [generateAgeIdentity().recipient, generateAgeIdentity().recipient];
@@ -646,6 +663,63 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       expect(github.secrets.size).toBe(0);
       expect(github.pulls).toEqual([]);
     });
+
+    it.skipIf(!agePostQuantumAvailable())(
+      `two post-quantum --recipient keys open the copy, and the message shortens them (needs Node.js 24.15 or later)`,
+      async () => {
+        project = await deployProject();
+        project.env.OPSCREW_SOPS_BIN = FAKE_SOPS;
+        const [main, backup] = [hybrid(), hybrid()];
+        const { said } = await planThenApply(project, new FakeSops(), [
+          "--recipient",
+          main,
+          "--recipient",
+          backup,
+        ]);
+        expect(await copyRecipients(project)).toEqual([main, backup]);
+        // SC-7805: the message names the key short, never its first 18 characters.
+        expect(said).toContain(`encrypted to your own age key ${shortAgeRecipient(main)}`);
+        expect(said).not.toContain(main.slice(0, 18));
+      },
+    );
+
+    it.skipIf(!agePostQuantumAvailable())(
+      `refuses --recipient keys of two kinds, or of the other kind than --key-out's new key, before anything runs (needs Node.js 24.15 or later)`,
+      async () => {
+        project = await deployProject();
+        const { ctx, engine, github } = context(project);
+        const approve = ["provision", "--approve", "a".repeat(64), "--yes"];
+        const [pq, old] = [hybrid(), legacy()];
+        expect(await run(ctx, ...approve, "--recipient", old, "--recipient", pq)).toBe(2);
+        expect(ctx.errors).toContain(
+          "The two --recipient keys are a post-quantum age key and a legacy one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.",
+        );
+        expect(ctx.errors).toContain(
+          "Give two keys of one kind, both post-quantum (age1pq1…) or both legacy (age1…), or one --recipient.",
+        );
+
+        const postQuantum = agePostQuantumAvailable();
+        const other = postQuantum ? old : pq;
+        const keyFile = path.join(project.dir, "age-key.txt");
+        expect(await run(ctx, ...approve, "--key-out", keyFile, "--recipient", other)).toBe(2);
+        expect(ctx.errors).toContain(
+          postQuantum
+            ? "--key-out makes a post-quantum age key and the --recipient backup key is a legacy one."
+            : "--key-out makes a legacy age key and the --recipient backup key is a post-quantum one.",
+        );
+        expect(ctx.errors).toContain(
+          postQuantum
+            ? "Give a post-quantum backup key (age1pq1…) with --recipient, or none."
+            : "Give a legacy backup key (age1…) with --recipient, or none. Or update Node.js to 24.15 or later, which makes post-quantum keys.",
+        );
+        const said = `${ctx.output}${ctx.errors}`;
+        for (const value of [pq, old]) expect(said).not.toContain(value.slice(0, 18));
+        expect(engine.calls).toEqual([]);
+        expect(github.secrets.size).toBe(0);
+        expect(github.pulls).toEqual([]);
+        await expect(stat(keyFile)).rejects.toThrow();
+      },
+    );
 
     it("a public repository: a script with --recipient commits no copy, as with --key-out", async () => {
       project = await deployProject();

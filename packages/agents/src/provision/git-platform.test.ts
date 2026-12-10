@@ -3,7 +3,16 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { GitPlatformClient, SealedSecretSink } from "@opscrew/contracts";
-import { ageRecipientOf, findExecutable, OpsCrewError } from "@opscrew/core";
+import {
+  AGE_IDENTITY_LINE,
+  ageKeyKind,
+  agePostQuantumAvailable,
+  ageRecipientOf,
+  findExecutable,
+  generateAgeIdentity,
+  OpsCrewError,
+  shortAgeRecipient,
+} from "@opscrew/core";
 import { fakeFetch, fakeSecret } from "@opscrew/core/testing";
 import { EDGE_PROVIDERS } from "@opscrew/edge-providers";
 import { gitPlatform } from "@opscrew/git-platforms";
@@ -11,6 +20,7 @@ import { gitlabEnvironmentName, usesSharedOriginHeader } from "@opscrew/iac-temp
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { FAKE_SOPS, FakeSops } from "../secrets/__fixtures__/fake-sops";
+import { provisionedFiles, writeLocal } from "../secrets/__fixtures__/world";
 import { repositoryPrivate } from "../shared/github";
 import {
   createProject,
@@ -1256,7 +1266,10 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
         environment_scope: "*",
       });
       const recoveryIdentity = String(recoveryVar?.value ?? "");
-      expect(recoveryIdentity.startsWith("AGE-SECRET-KEY-1")).toBe(true);
+      expect(recoveryIdentity).toMatch(AGE_IDENTITY_LINE);
+      expect(ageKeyKind(recoveryIdentity)).toBe(
+        agePostQuantumAvailable() ? "post-quantum" : "legacy",
+      );
 
       // Recovery copy files were encrypted to that age key's recipient and written to the repo.
       const sopsYaml = await readFile(join(project.root, "opscrew/.sops.yaml"), "utf8");
@@ -1397,7 +1410,10 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
       expect(storedSecrets.has("OPSCREW_SSH_PRIVATE_KEY")).toBe(true);
       expect(storedSecrets.has("OPSCREW_APP_ENV")).toBe(true);
       const recoveryIdentity = storedSecrets.get(RECOVERY_KEY_SECRET) ?? "";
-      expect(recoveryIdentity.startsWith("AGE-SECRET-KEY-1")).toBe(true);
+      expect(recoveryIdentity).toMatch(AGE_IDENTITY_LINE);
+      expect(ageKeyKind(recoveryIdentity)).toBe(
+        agePostQuantumAvailable() ? "post-quantum" : "legacy",
+      );
 
       const sopsYaml = await readFile(join(project.root, "opscrew/.sops.yaml"), "utf8");
       expect(sopsYaml).toContain(ageRecipientOf(recoveryIdentity));
@@ -1719,6 +1735,68 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
     expect(calls).toEqual([]);
     expect(addedPaths).toEqual(["opscrew/plan.yaml"]);
   });
+});
+
+describe.skipIf(!findExecutable("git"))("the recovery copy on GitLab, Forgejo and Gitea", () => {
+  /** Publishes the deployment for GitLab with the user's own key `own`; returns what was said. */
+  async function publishWithOwnKey(own: string) {
+    const project = await createProject();
+    const sops = new FakeSops();
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      env: { OPSCREW_HOME: join(project.root, ".home-opscrew"), OPSCREW_SOPS_BIN: FAKE_SOPS },
+      runner: sops.runner(projectRunner()),
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeLocal(deps, provisionedFiles());
+    const fakeGit = {
+      currentBranch: async () => "main",
+      add: async () => undefined,
+      hasStagedChanges: async () => false,
+    } as unknown as Parameters<typeof publishPlatformDeployment>[1]["git"];
+    await publishPlatformDeployment(deps, {
+      git: fakeGit,
+      setup: {
+        platform: gitPlatform("gitlab"),
+        remote: { host: "gitlab.com", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+        client: { getRepo: async () => ({ private: true }) } as unknown as GitPlatformClient,
+        defaultBranch: "main",
+        containerImage: "registry.gitlab.com/acme/shop",
+      },
+      plan: gitlabPlan(),
+      files: [],
+      push: false,
+      secretsStored: true,
+      phase: "provision",
+      recovery: { recipient: async () => own },
+    });
+    return {
+      said: deps.reporter.text(),
+      sopsYaml: await readFile(join(project.root, "opscrew/.sops.yaml"), "utf8"),
+    };
+  }
+
+  it("names a legacy own key whole", async () => {
+    const own = generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+    const { said } = await publishWithOwnKey(own);
+    expect(said).toContain(
+      `The recovery copy of this app's secrets is encrypted to your own age key ${own}; only that key (or your backup key) opens it.`,
+    );
+  });
+
+  it.skipIf(!agePostQuantumAvailable())(
+    "names a post-quantum own key short, never its first 18 characters (needs Node.js 24.15 or later)",
+    async () => {
+      const own = generateAgeIdentity(undefined, { postQuantum: true }).recipient;
+      const { said, sopsYaml } = await publishWithOwnKey(own);
+      expect(said).toContain(
+        `The recovery copy of this app's secrets is encrypted to your own age key ${shortAgeRecipient(own)}; only that key (or your backup key) opens it.`,
+      );
+      expect(said).not.toContain(own.slice(0, 18));
+      // The file keeps the full key.
+      expect(sopsYaml).toContain(own);
+    },
+  );
 });
 
 describe("git-platform agents integration (Bitbucket Cloud, 062)", () => {

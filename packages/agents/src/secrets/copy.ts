@@ -4,13 +4,18 @@
  * restore does.
  */
 import {
+  type AgeKeyKind,
+  ageKeyKind,
+  agePostQuantumAvailable,
   errorText,
   generateAgeIdentity,
   isAgeRecipient,
   OpsCrewError,
+  type ProjectPaths,
   plural,
   readTextIfExists,
   sha256Hex,
+  shortAgeRecipient,
   sopsEncrypt,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -22,6 +27,7 @@ import type { PhaseDeps } from "../context";
 import { COPY_PATH, copyPath, readLocalFiles } from "./files";
 import {
   CopyMetadataSchema,
+  checkedRecipients,
   copyFile,
   folderCopyPath,
   gitattributesFile,
@@ -37,6 +43,7 @@ import {
   readSopsConfig,
   requireOwnCopy,
   SOPS_CONFIG_PATH,
+  sealedTo,
   sopsBinary,
   sopsConfigFile,
   writeKeyFile,
@@ -91,6 +98,13 @@ function sameHashes(a: Record<string, string>, b: Record<string, string> | undef
   if (b === undefined) return false;
   const keys = Object.keys(a);
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
+
+/** The same age recipients, in any order. */
+function sameRecipients(a: readonly string[] | undefined, b: readonly string[] | undefined) {
+  if (a === undefined || b === undefined) return false;
+  const set = new Set(a);
+  return set.size === new Set(b).size && b.every((recipient) => set.has(recipient));
 }
 
 function hashesOf(files: Record<string, string>): Record<string, string> {
@@ -158,11 +172,63 @@ export function oldCommitsNote(path: string): string {
   return `Older commits of ${path} can still be opened with the old key. If the old key may have leaked, change the secrets themselves too (the generated passwords, the deploy key and the state passphrase), because anyone with the old key and an old commit can read them.`;
 }
 
-/** A new age key, registered with the redactor at once. */
+/** `--app` for a further app's copy and `--env` for another environment's than prod. */
+function copyFlags(paths: Pick<ProjectPaths, "app" | "environment">): string {
+  return `${paths.app === undefined ? "" : ` --app ${paths.app}`}${paths.environment === "prod" ? "" : ` --env ${paths.environment}`}`;
+}
+
+/**
+ * 078 FR-7808: the warning for a copy sealed to a legacy age key, with the command that moves it to
+ * a post-quantum one (`--app`/`--env` when `paths` need them), or on a Node.js that cannot make one,
+ * the update first; it ends with {@link oldCommitsNote}.
+ */
+export function legacyKeyWarning(
+  paths: Pick<ProjectPaths, "root" | "artefactsDir" | "app" | "environment">,
+): string {
+  const rotate = `\`opscrew rotate recovery-key${copyFlags(paths)} --key-out <path>\``;
+  const fix = agePostQuantumAvailable()
+    ? `Run ${rotate} to move it to a post-quantum key.`
+    : `Update Node.js to 24.15 or later, which makes post-quantum keys, then run ${rotate}.`;
+  return `The recovery copy is sealed to a legacy age key, which age 1.4 warns about: a copy recorded today could be opened once quantum computers can break X25519. ${fix} ${oldCommitsNote(copyPath(paths))}`;
+}
+
+/** The kind of the age keys this run makes: `deps.agePostQuantum`, else whether this Node.js can make post-quantum ones. */
+function newKeyKind(deps: PhaseDeps): AgeKeyKind {
+  return (deps.agePostQuantum ?? agePostQuantumAvailable()) ? "post-quantum" : "legacy";
+}
+
+/** A new age key of {@link newKeyKind}, registered with the redactor at once. */
 function newKey(deps: PhaseDeps): { identity: string; recipient: string } {
-  const key = generateAgeIdentity();
+  const key = generateAgeIdentity(undefined, {
+    postQuantum: newKeyKind(deps) === "post-quantum",
+  });
   deps.redactor.addLiteral(key.identity, "age-identity");
   return key;
+}
+
+/** How each kind of age key is named in messages, and how its recipient starts. */
+export const AGE_KEY_KINDS: Record<AgeKeyKind, { name: string; form: string }> = {
+  "post-quantum": { name: "a post-quantum", form: "age1pq1…" },
+  legacy: { name: "a legacy", form: "age1…" },
+};
+
+/** What a run that makes a legacy key adds when it refuses a backup of the other kind. */
+export const UPDATE_NODE = "Or update Node.js to 24.15 or later, which makes post-quantum keys.";
+
+/**
+ * Stops, before anything is encrypted or written, when the backup recipient is not of `kind`, the
+ * main key's (`main` names it): a copy sealed to both kinds is only as strong as the legacy key
+ * (078 FR-7807). The message shows recipients shortened; `instead` says what to give.
+ */
+function requireBackupKind(kind: AgeKeyKind, main: string, backup: string, instead: string) {
+  // checkRecipient has checked it is a recipient, of one kind or the other.
+  const other = ageKeyKind(backup) as AgeKeyKind;
+  if (other === kind) return;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `${main} is ${AGE_KEY_KINDS[kind].name} age key and the backup key (${shortAgeRecipient(backup)}) is ${AGE_KEY_KINDS[other].name} one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.`,
+    { hint: instead },
+  );
 }
 
 /** An age recipient the user gave (`what` names it), refused when it is not one. */
@@ -274,7 +340,8 @@ async function planApp(deps: PhaseDeps): Promise<string> {
 
 /**
  * Brings the recovery copy up to date with this computer's files, comparing their SHA-256 hashes
- * with `.opscrew/recovery.json`. On a change it encrypts them with sops to the app's recipients
+ * with `.opscrew/recovery.json`. On a change, or when the copy is sealed to other keys than the
+ * app's rule (another environment's rotation, 078 FR-7811), it encrypts them with sops to the app's recipients
  * (`readCopyRule`: its rule in `opscrew/.sops.yaml`, else the keys its copy is sealed to; no
  * private key needed, and a missing rule of its own is added), or, while neither is here, to
  * those the record kept (D16: a first provision that stopped before its pull request), writes the
@@ -299,12 +366,28 @@ export async function refreshRecoveryCopy(
   const files = await readLocalFiles(deps.paths, deps.redactor);
   if (Object.keys(files).length === 0) return { changed: false };
   const hashes = hashesOf(files);
-  // The repository's copy is up to date when it is in this checkout and holds these files.
-  if (repositoryCopy !== undefined && sameHashes(hashes, record.hashes)) return { changed: false };
-
   const inCheckout = await readCopyRule(deps.paths);
-  // A first provision that stopped before its pull request kept them in the record (D16).
-  let recipients = inCheckout?.recipients ?? record.recipients;
+  // The repository's copy is up to date when it is in this checkout, holds these files and is
+  // sealed to the app's rule: another environment's rotation changes the rule (078 FR-7811).
+  if (
+    repositoryCopy !== undefined &&
+    sameHashes(hashes, record.hashes) &&
+    sameRecipients(sealedTo(repositoryCopy), inCheckout?.recipients)
+  ) {
+    return { changed: false };
+  }
+
+  // A first provision that stopped before its pull request kept them in the record (D16), checked
+  // as a rule is: one or two age keys of one kind (078 FR-7807).
+  let recipients =
+    inCheckout?.recipients ??
+    (record.recipients === undefined
+      ? undefined
+      : checkedRecipients(
+          record.recipients,
+          "The keys this computer kept for the recovery copy (recovery.json in OpsCrew's folder)",
+          deps.paths.app,
+        ));
   if (recipients === undefined && record.copySha256 !== undefined) {
     return {
       changed: false,
@@ -334,8 +417,20 @@ export async function refreshRecoveryCopy(
         return { changed: false, warning: NO_KEY_FILE };
       }
     }
-    const backup = await options.backup?.();
-    recipients = [main, ...(backup !== undefined ? [checkRecipient(backup, "backup key")] : [])];
+    const offered = await options.backup?.();
+    const backup = offered === undefined ? undefined : checkRecipient(offered, "backup key");
+    if (backup !== undefined) {
+      const kind = ageKeyKind(main) as AgeKeyKind;
+      requireBackupKind(
+        kind,
+        own === undefined
+          ? "The new key OpsCrew makes"
+          : `Your age key (${shortAgeRecipient(own)})`,
+        backup,
+        `Give ${AGE_KEY_KINDS[kind].name} backup key (${AGE_KEY_KINDS[kind].form}), or none.${own === undefined && kind === "legacy" ? ` ${UPDATE_NODE}` : ""}`,
+      );
+    }
+    recipients = [main, ...(backup !== undefined ? [backup] : [])];
   }
 
   const folderCopy = await folderCopyFor(deps, async () => plan.app.name);
@@ -376,6 +471,9 @@ export async function refreshRecoveryCopy(
     await options.sealFirstKey(key.identity);
   }
   const placed = await placeCopy(deps, copyPlan, copy, newRule);
+  const warnings = recipients.every((r) => ageKeyKind(r) === "post-quantum")
+    ? placed.warnings
+    : [...placed.warnings, legacyKeyWarning(deps.paths)];
   return {
     changed: true,
     repositoryFiles: placed.repositoryFiles,
@@ -383,7 +481,7 @@ export async function refreshRecoveryCopy(
     ...(placed.folderCopy !== undefined ? { folderCopy: placed.folderCopy } : {}),
     ...(firstKey !== undefined ? { firstKey } : {}),
     ...(own !== undefined ? { recipient: own } : {}),
-    ...(placed.warnings.length > 0 ? { warning: placed.warnings.join(" ") } : {}),
+    ...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
   };
 }
 
@@ -395,7 +493,9 @@ export async function refreshRecoveryCopy(
  * encrypted again to the new recipients, the folder copy is rewritten, and the copy and
  * `opscrew/.sops.yaml` are returned for a pull request. A public repository follows the first
  * copy's rule (`repositoryPrivate`): until the user agreed, only the folder copy is written and the
- * message says why. The message says that older commits stay readable with the old key.
+ * message says why. The message says that older commits stay readable with the old key; for a
+ * legacy new key it ends with {@link legacyKeyWarning} instead, after saying that the copy moves
+ * from a post-quantum key to a legacy one when the app's rule was post-quantum (078 FR-7808).
  */
 export async function rotateRecoveryKey(
   deps: PhaseDeps,
@@ -426,6 +526,16 @@ export async function rotateRecoveryKey(
       : input.backup !== undefined
         ? checkRecipient(input.backup, "backup key")
         : (await readRecipients(deps.paths))?.[1];
+  const kind = newKeyKind(deps);
+  if (backup !== undefined) {
+    requireBackupKind(
+      kind,
+      "The new key OpsCrew makes",
+      backup,
+      `Give ${AGE_KEY_KINDS[kind].name} backup key with \`--backup ${AGE_KEY_KINDS[kind].form}\`, or drop it with \`--no-backup\`.${kind === "legacy" ? ` ${UPDATE_NODE}` : ""}`,
+    );
+  }
+  const wasPostQuantum = kind === "legacy" && (await rulePostQuantum(deps));
   const folderCopy = await folderCopyFor(deps, () => planApp(deps));
   const decided = await mayCommit(deps, record, input, repositoryCopy !== undefined);
   const command = "opscrew rotate recovery-key";
@@ -448,6 +558,18 @@ export async function rotateRecoveryKey(
   const copy = await encryptCopy(deps, await sopsBinary(deps), copyPlan);
   const handover = await writeKeyFile(deps, key.file, key);
   const placed = await placeCopy(deps, copyPlan, copy, true);
+  // A legacy key is warned about, not refused: a rotation after a leak must not be blocked.
+  const legacy =
+    kind === "post-quantum"
+      ? [oldCommitsNote(copyPath(deps.paths))]
+      : [
+          ...(wasPostQuantum
+            ? [
+                "The copy moves from a post-quantum key to a legacy one, because this Node.js can't make post-quantum keys.",
+              ]
+            : []),
+          legacyKeyWarning(deps.paths),
+        ];
   return {
     handover,
     files: placed.repositoryFiles,
@@ -458,9 +580,23 @@ export async function rotateRecoveryKey(
         ? `Merge the pull request with ${copyPath(deps.paths)} and ${SOPS_CONFIG_PATH} to put it in the repository.`
         : `Merge the pull request with ${SOPS_CONFIG_PATH}, which names the new key.`,
       ...placed.warnings,
-      oldCommitsNote(copyPath(deps.paths)),
+      ...legacy,
     ].join(" "),
   };
+}
+
+/**
+ * Whether the app's rule ({@link readCopyRule}) names only post-quantum keys. A rule that names no
+ * age keys, or both kinds, is not, and the rotation replaces it.
+ */
+async function rulePostQuantum(deps: PhaseDeps): Promise<boolean> {
+  try {
+    const rule = await readCopyRule(deps.paths);
+    return rule?.recipients.every((r) => ageKeyKind(r) === "post-quantum") === true;
+  } catch (error) {
+    if (error instanceof OpsCrewError && error.code === "ARTIFACT_INVALID") return false;
+    throw error;
+  }
 }
 
 /** What `opscrew status` and `opscrew secrets status` show of the recovery copy. */
@@ -471,25 +607,43 @@ export interface RecoveryStatus {
   lastModified?: string;
   /** How many age keys open it (`sops.age`). */
   recipients: number;
+  /** The kind of the keys it is sealed to; `legacy` when any of them is. */
+  kind?: AgeKeyKind;
+  /** {@link legacyKeyWarning}, while the app's rule names a legacy key. */
+  warning?: string;
   /** A file on this computer changed since the repository's copy was made. */
   behind: boolean;
+  /**
+   * Why the copy is behind its app's rule, with the command that encrypts it again: it is sealed to
+   * other keys than `opscrew/.sops.yaml` names (another environment's rotation, 078 FR-7811).
+   */
+  otherKeys?: string;
   /** The folder the copy is also written to. */
   folder?: string;
   /** The environment's copy in the repository (`copyPath`); absent for prod's, {@link COPY_PATH}. */
   path?: string;
 }
 
+/** The kind of `recipients` together: `legacy` when any of them is. */
+function kindOf(recipients: readonly string[]): AgeKeyKind | undefined {
+  const kinds = new Set(recipients.map(ageKeyKind));
+  return kinds.has("legacy") ? "legacy" : kinds.has("post-quantum") ? "post-quantum" : undefined;
+}
+
 /**
- * The copy's last update and recipient count (from its sops metadata: the repository's copy, or
- * else the folder's), whether this computer's files changed since the repository's copy was made,
- * the folder, and for an environment other than prod its copy's path.
+ * The copy's last update, recipient count and their kind (from its sops metadata: the repository's
+ * copy, or else the folder's), whether this computer's files changed since the repository's copy
+ * was made, whether it is sealed to other keys than its app's rule ({@link readCopyRule}) names,
+ * {@link legacyKeyWarning} while that rule (else the copy) names a legacy key, the folder, and for
+ * an environment other than prod its copy's path.
  */
 export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const folder = await readFolder(deps.paths);
   const record = await readRecord(deps.paths);
   const files = await readLocalFiles(deps.paths, deps.redactor);
   const behind = Object.keys(files).length > 0 && !sameHashes(hashesOf(files), record.hashes);
-  let copy = await readRepositoryCopy(deps.paths);
+  const repositoryCopy = await readRepositoryCopy(deps.paths);
+  let copy = repositoryCopy;
   if (copy === undefined && folder !== undefined) {
     copy = await readTextIfExists(folderCopyPath(folder, await planApp(deps)));
   }
@@ -513,18 +667,32 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
       { hint: `Put back the copy OpsCrew wrote (git restore ${path}).` },
     );
   }
+  const sealed = sealedTo(copy) ?? [];
+  const kind = kindOf(sealed);
+  const rule = (await readCopyRule(deps.paths))?.recipients;
+  // Only the repository copy: provision never encrypts the folder copy again for a changed rule.
+  const otherKeys =
+    repositoryCopy !== undefined && rule !== undefined && !sameRecipients(sealed, rule);
   return {
     exists: true,
     ...(metadata.lastmodified !== undefined ? { lastModified: metadata.lastmodified } : {}),
     recipients: metadata.age?.length ?? 0,
+    ...(kind !== undefined ? { kind } : {}),
+    // Rotating again helps only while the rule itself names a legacy key.
+    ...(kindOf(rule ?? sealed) === "legacy" ? { warning: legacyKeyWarning(deps.paths) } : {}),
     ...status,
+    ...(otherKeys
+      ? {
+          otherKeys: `sealed to other keys than ${SOPS_CONFIG_PATH} names; the next \`opscrew provision${copyFlags(deps.paths)}\` encrypts it again.`,
+        }
+      : {}),
   };
 }
 
 /**
  * What `opscrew secrets status` and `opscrew_secrets_status` show of the environment's recovery
- * copy: its path, its last update and how many keys open it, whether it is behind, and the folder
- * copy.
+ * copy: its path, its last update and how many keys of which kind open it, whether it is behind
+ * (its files, or the keys it is sealed to), the legacy-key warning, and the folder copy.
  */
 export function recoveryStatusLines(copy: RecoveryStatus): string[] {
   const folder =
@@ -540,10 +708,17 @@ export function recoveryStatusLines(copy: RecoveryStatus): string[] {
   const updated =
     copy.lastModified === undefined ? "" : `, last updated ${formatUtc(copy.lastModified)}`;
   return [
-    `Recovery copy (${copy.path ?? COPY_PATH})${updated}: ${plural(copy.recipients, "key")} can open it.`,
-    copy.behind
-      ? "Behind: files on this computer changed since the copy in the repository was made; the next `opscrew provision` updates it."
-      : "Up to date with the files on this computer.",
+    `Recovery copy (${copy.path ?? COPY_PATH})${updated}: ${plural(copy.recipients, "key")} can open it${copy.kind === undefined ? "" : ` (${copy.kind})`}.`,
+    ...(copy.behind
+      ? [
+          "Behind: files on this computer changed since the copy in the repository was made; the next `opscrew provision` updates it.",
+        ]
+      : []),
+    ...(copy.otherKeys !== undefined ? [`Behind: ${copy.otherKeys}`] : []),
+    ...(!copy.behind && copy.otherKeys === undefined
+      ? ["Up to date with the files on this computer."]
+      : []),
+    ...(copy.warning !== undefined ? [`Warning: ${copy.warning}`] : []),
     folder,
   ];
 }

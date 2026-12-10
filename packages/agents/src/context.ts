@@ -57,4 +57,9 @@ export interface PhaseDeps {
    * passed: secret writes seal ciphertext into `report.json` instead of calling GitHub's API.
    */
   sealedSecrets?: SealedSecretSink;
+  /**
+   * Whether this run makes post-quantum age keys for the recovery copy (feature 078); unset, core's
+   * default (post-quantum whenever `agePostQuantumAvailable`).
+   */
+  agePostQuantum?: boolean;
 }

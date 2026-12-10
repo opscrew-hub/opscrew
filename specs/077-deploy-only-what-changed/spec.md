@@ -198,7 +198,9 @@ a temporary Git repository and a fake `.env`. The live pass (T7714).
   the same `repo-write` approval and pull request. It changes no infrastructure, no server, no DNS
   and no GitHub secret, variable or environment. It refuses when the environment was never
   provisioned, or when the plan changed since then in anything but `cicd.skipPaths` and
-  `app.sharedPaths`, and names `opscrew provision` instead.
+  `app.sharedPaths`, and names `opscrew provision` instead. Provision records what it applied as
+  `deployment.provisionedPlanSha256` in the plan. In 0.2.15 it covers server targets (GitHub and
+  Forgejo or Gitea workflows); other targets refuse and name `opscrew provision`.
 
 ## Success Criteria
 

@@ -189,7 +189,10 @@ export function createsServer(
 }
 
 /** A string root-module output, when it is set and not empty. */
-export function stringOutput(outputs: Record<string, unknown>, name: string): string | undefined {
+export function stringOutput(
+  outputs: Readonly<Record<string, unknown>>,
+  name: string,
+): string | undefined {
   const value = outputs[name];
   return typeof value === "string" && value !== "" ? value : undefined;
 }

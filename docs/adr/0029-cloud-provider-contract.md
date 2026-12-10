@@ -171,6 +171,20 @@ kinds, not on which cloud.
       `<type>.<name>` matching, scoped to `input.provider` when present.
     - No code outside `@opscrew/providers` branches on the provider's id; all behavior gates on
       `definition.terraform.connectorServerAdoption` and `definition.terraform.builtinOnly`.
+  - **How an adopted server is set up (the lead, 2026-12-10, feature 063's T6313):** an adopted
+    server isn't reinstalled, so OpsCrew's first boot (D5) never runs on it. Such a provider
+    therefore declares `serverSetup: "host-plan"` and is a D15 creator: the plan is an own target
+    with `created: { provider, serverType, location? }`, and the server is set up by the own-server
+    host plans over the root login the provider gives a new server, host key pinned at first
+    contact.
+    - `checkHostPlan` allows `connectorRemoval` and `builtinOnly` with `host-plan` only when
+      `connectorServerAdoption` is `true`: such a plan never deletes the server, the connector
+      releases it.
+    - `created.location` is optional and only for providers whose prices differ by location. A
+      region in the requirements is allowed only for an adoption creator.
+    - `created` stays amd64-only.
+    - The server's numeric id is recorded locally beside D15's created server and reaches the root
+      as an input of the hash-approved plan; adoption runs only after that approval.
 - **D15: a provider whose servers are set up as servers the user owns** (feature 074, Proxmox VE;
   the core's lead's decision, 2026-12-07, over a cloud target with a first boot over SSH).
   - **Why** (074's research, Decisions 2 and 5):

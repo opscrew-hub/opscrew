@@ -190,7 +190,7 @@ describe("cicd.skipPaths (077)", () => {
         {
           path: "cicd.skipPaths",
           message:
-            "can't be used on a managed cloud target: its deploy workflow has no path filter, so it can't skip these paths. cicd.skipPaths works only where OpsCrew's GitHub Actions deploy workflow runs; remove it",
+            "can't be used on a managed cloud target (AWS, Azure or Google Cloud): its services' deploy workflows have no path filter, and OpsCrew keeps one rule for every managed cloud, an ec2-compose host's server workflow included. cicd.skipPaths works on the other targets' GitHub, Forgejo or Gitea Actions workflows; remove it",
         },
       ]);
       for (const cicd of [{}, { skipPaths: [] }]) {

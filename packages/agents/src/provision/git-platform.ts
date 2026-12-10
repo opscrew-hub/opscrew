@@ -9,7 +9,13 @@ import type {
   GitPlatformSetSecretResult,
   PhaseName,
 } from "@opscrew/contracts";
-import { isActionsRun, OpsCrewError, toPosixRelative, writeFileAtomic } from "@opscrew/core";
+import {
+  isActionsRun,
+  OpsCrewError,
+  shortAgeRecipient,
+  toPosixRelative,
+  writeFileAtomic,
+} from "@opscrew/core";
 import { gitPlatformByCicdProvider, gitPlatformWording } from "@opscrew/git-platforms";
 import {
   bitbucketEnvironmentName,
@@ -553,7 +559,7 @@ async function platformRecoveryCopyFiles(
   }
   if (result.changed && result.recipient !== undefined) {
     deps.reporter.info(
-      `The recovery copy of this app's secrets is encrypted to your own age key ${result.recipient}; only that key (or your backup key) opens it.`,
+      `The recovery copy of this app's secrets is encrypted to your own age key ${shortAgeRecipient(result.recipient)}; only that key (or your backup key) opens it.`,
     );
   }
   if (result.changed && result.folderCopy !== undefined) {

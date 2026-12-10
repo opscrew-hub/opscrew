@@ -20,6 +20,9 @@ firewall is on.
   it (see [The three network shapes](#the-three-network-shapes)).
 - **A single node:** OpsCrew creates one VM on the node that holds your template. Clusters with HA
   or migration, containers (LXC), and any cluster- or node-wide setting are outside what it does.
+- **Not tested on a real Proxmox VE node yet.** OpsCrew's Proxmox VE support is tested against
+  fakes of Proxmox VE's API, of the OpenTofu or Terraform run, and of SSH to the VM. Where something
+  below waits on a first run on a real node, it says so.
 
 ## The template
 
@@ -54,7 +57,7 @@ qm template 9000
   virt-customize -a noble-server-cloudimg-amd64.img --install qemu-guest-agent
   ```
 
-  The live pass confirms this step.
+  This step is not yet confirmed on a real node.
 
 `npx opscrew init` checks the template before any plan: the template flag, the cloud-init drive,
 the agent option with DHCP, and that the size's disk is not smaller than the template's.
@@ -85,9 +88,9 @@ pveum user token add opscrew@pve opscrew --privsep 0
 - **The token:** the last command prints the secret once. With privilege separation off
   (`--privsep 0`), the token has exactly its user's rights, so there is one set of rights to
   review.
-- **Not yet confirmed on a live node:** the exact privilege list and these `pveum` flags. The live
-  pass confirms them; until then, `npx opscrew init` reads the token's rights on each path and
-  names any privilege that is missing, with the `pveum` line that grants it.
+- **Not yet confirmed on a real node:** the exact privilege list and these `pveum` flags. Until
+  they are, `npx opscrew init` reads the token's rights on each path and names any privilege that
+  is missing, with the `pveum` line that grants it.
 
 Set both variables where OpsCrew runs:
 
@@ -123,8 +126,8 @@ by default, so choose one of these:
      `sudo update-ca-certificates`; on macOS, `sudo security add-trusted-cert -d -r trustRoot -k
      /Library/Keychains/System.keychain pve-root-ca.pem`; on Windows, `certutil -addstore -f Root
      pve-root-ca.pem` in an administrator's terminal. On Linux, setting `SSL_CERT_FILE` to the file
-     for the engine's run alone also works. The live pass confirms that the Terraform provider
-     uses these trusted authorities, and that `SSL_CERT_FILE` works.
+     for the engine's run alone also works. Not yet confirmed on a real node: that the Terraform
+     provider uses these trusted authorities, and that `SSL_CERT_FILE` works.
    - **What this trust grants:** this computer then trusts every certificate the cluster's authority
      signs, for any name. Anyone with root on a node of the cluster can sign one. Do it only on a
      computer that works with your own cluster.
@@ -147,7 +150,10 @@ OpsCrew sets the VM up as a server you own with that access:
 - **Static address (the default):** give a free address with its prefix (`192.0.2.10/24`) and the
   gateway. Proxmox VE hands out no addresses itself.
 - **DHCP:** OpsCrew waits up to five minutes for the guest agent to report the address; the
-  template needs the agent (see [The template](#the-template)).
+  template needs the agent (see [The template](#the-template)). If the VM's lease changes later,
+  run `npx opscrew provision` again: it reads the new address from the guest agent, and the VM must
+  present the host key OpsCrew pinned. Until then, `status`, `logs` and the other commands use the
+  address provision recorded. A DHCP reservation for the VM avoids all of this.
 - **Reaching it:** after creating the VM, OpsCrew waits for SSH from the computer it runs on and
   pins the VM's host key on first contact. If the VM is on a private network, run OpsCrew, or a
   [self-hosted runner](runners.md), on a computer in that network.
@@ -194,6 +200,31 @@ and snapshots through a plan you approve with `allowDestroy` and the VM's name t
 OpsCrew's rules from its VM firewall. The template, the `opscrew` pool, the storage, OpsCrew's user
 and its token stay on your node: remove them with `pveum` when you no longer need them, and delete
 the token in the node's web interface (Datacenter → Permissions → API Tokens).
+
+## Runs on your own runner
+
+Drift, `provision --plan-only` and apply for this target can also run on your own runner, which
+has no `.opscrew/` folder, no SSH key file and no SSH agent. A run there needs, in this order:
+
+1. **Its settings:** the runner secrets `OPSCREW_RECOVERY_KEY` (see
+   [Secrets recovery](secrets-recovery.md)) and `PROXMOX_VE_*` (`PROXMOX_VE_ENDPOINT`,
+   `PROXMOX_VE_API_TOKEN` and, if you use one, `PROXMOX_VE_CA_FILE`), and the variable
+   `OPSCREW_ADMIN_SSH_PUBLIC_KEY`: the one line of the admin key's `.pub` file, such as
+   `ssh-ed25519 AAAA… you@laptop`. It is a public key, so it can be a variable rather than a
+   secret.
+2. **The folder:** `npx opscrew secrets restore --from-env`, which rebuilds `.opscrew/` from the
+   recovery copy committed in the repository: the server's record, the deploy key and the
+   infrastructure state.
+3. **The command itself.**
+
+With `OPSCREW_ADMIN_SSH_PUBLIC_KEY` set, OpsCrew takes the admin key from it and reads neither the
+SSH agent nor the key file. It must be exactly one OpenSSH public key line, of a type OpsCrew
+accepts (`ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`/`384`/`521`, or a security key's
+`sk-ssh-ed25519@openssh.com` or `sk-ecdsa-sha2-nistp256@openssh.com`). Anything else stops the
+command before anything changes, and the message never repeats the value.
+
+A public repository without a committed recovery copy can't run there: step 2 has nothing to
+restore from.
 
 ## Without OpsCrew
 

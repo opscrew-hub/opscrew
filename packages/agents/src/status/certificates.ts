@@ -253,7 +253,10 @@ function proxyLine(plan: DeployPlan): string {
   return `Proxy: ${EDGE_PROXIES[edgeProxy(plan)].label}`;
 }
 
-/** The secrets copy: when it was last updated, how many keys open it, and whether it is behind. */
+/**
+ * The secrets copy: when it was last updated, how many keys of which kind open it, whether it is
+ * behind (its files, or the keys it is sealed to), and the legacy-key warning.
+ */
 async function copyLines(deps: PhaseDeps): Promise<string[]> {
   try {
     const copy = await recoveryStatus(deps);
@@ -263,12 +266,14 @@ async function copyLines(deps: PhaseDeps): Promise<string[]> {
     const updated =
       copy.lastModified === undefined ? "" : `last updated ${formatUtc(copy.lastModified)}, `;
     return [
-      `Secrets copy: ${updated}${plural(copy.recipients, "key")} can open it${copy.folder !== undefined ? `, also in ${copy.folder}` : ""}.`,
+      `Secrets copy: ${updated}${plural(copy.recipients, "key")} can open it${copy.kind === undefined ? "" : ` (${copy.kind})`}${copy.folder !== undefined ? `, also in ${copy.folder}` : ""}.`,
       ...(copy.behind
         ? [
             "  Warning: files on this computer changed since the copy in the repository was made; the next `opscrew provision` updates it.",
           ]
         : []),
+      ...(copy.otherKeys !== undefined ? [`  Warning: the copy is ${copy.otherKeys}`] : []),
+      ...(copy.warning !== undefined ? [`  Warning: ${copy.warning}`] : []),
     ];
   } catch (error) {
     if (!isUserFacingError(error)) throw error;

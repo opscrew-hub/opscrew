@@ -173,7 +173,8 @@ human sees and approves every change.
 - The brand is written **OpsCrew** in prose and `opscrew` in anything machine-facing (CLI, npm
   package `opscrew` and scope `@opscrew/*`, env vars `OPSCREW_*`, directories). Agents keep plain
   functional names (Analyst, Interviewer, Architect, Code-change, Infra, Domain, SecOps,
-  Verifier). The product says "Powered by Claude" and never uses "Claude Code" in its naming.
+  Verifier). The product names the AI companies and apps it can be operated through, and never
+  uses "Claude Code" in its own naming.
 
 ### X. Simplicity and Lean Dependencies
 
@@ -240,4 +241,4 @@ human sees and approves every change.
 - Every plan includes a Constitution Check; violations are either fixed or justified in the plan's
   Complexity Tracking table. Every reviewer pass checks constitution compliance.
 
-**Version**: 1.14.0 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-04
+**Version**: 1.14.1 | **Ratified**: 2026-10-11 | **Last Amended**: 2026-12-10

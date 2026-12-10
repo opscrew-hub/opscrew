@@ -1,4 +1,5 @@
 export {
+  AGE_KEY_KINDS,
   type RecoveryStatus,
   type RefreshRecoveryOptions,
   type RefreshRecoveryResult,
@@ -6,6 +7,7 @@ export {
   recoveryStatusLines,
   refreshRecoveryCopy,
   rotateRecoveryKey,
+  UPDATE_NODE,
 } from "./copy";
 export { COPY_PATH, copyPath } from "./files";
 export { type RestoreResult, restoreConflictText, restoreRecoveryCopy } from "./restore";
