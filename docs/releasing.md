@@ -7,6 +7,8 @@ which pin the same version. Follow these steps in order for every release.
 
 - `main` is green: `pnpm check` and `node plugin/validate.mjs` pass, and the last CI runs on `main`
   succeeded.
+- The macOS and Windows passes, which run only weekly or by hand to save Actions minutes, pass on
+  `main`: `gh workflow run localhost.yml --ref main`, then watch the run to its end.
 - `node scripts/provider-fixture-smoke.mjs` passes: a provider package alone still adds a provider.
 - Core's template action pins match any merged Dependabot updates to
   `.github/workflows/opscrew-template-pins.yml`: run
