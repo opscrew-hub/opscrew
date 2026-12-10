@@ -134,7 +134,10 @@ could not write the game's folders.
 `config-edit` never changes a file's owner or group. When the agent's new copy of a file would
 belong to another UID or GID than the file it replaces (the game's files belong to another user,
 for example because the game has not started again since `console: linuxgsm` was set), it leaves
-the file as it is, and the reply says whom the file belongs to.
+the file as it is, and the reply says whom the file belongs to. It also refuses anything in a
+config file's place that isn't a regular file, such as a named pipe, without waiting on it. With
+`attach` (an image OpsCrew can't set the user of), `config-edit` works only when the game's files
+already belong to the deploy user.
 
 The app's workers run the same image and entrypoint with their own command, but get no `capAdd`
 (they keep `cap_drop: [ALL]`) and the game's folders read-only. So the entrypoint must hand a
