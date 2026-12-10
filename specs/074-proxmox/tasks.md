@@ -349,7 +349,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
 
 ## Wave 5: the guide, the gate and the live pass
 
-- [ ] T7416 The guide page
+- [x] T7416 The guide page
   - **Owns:** `docs/guide/proxmox.md` (new).
   - **Reads:** FR-7413; research R2, R3, R4, R5, R7, Decisions 3–7; netcup's guide page for the
     shape; `docs/guide/own-server.md` and `docs/guide/home-hosting.md` for the links.
@@ -373,7 +373,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7417 (lead) Review, `/simplify` and the gate
+- [x] T7417 (lead) Review, `/simplify` and the gate
   - **Accept:** each wave reviewed by an Opus reviewer; `/simplify` over the feature's diff;
     `pnpm check` green, then the iac-engine tests; `OPSCREW_IT=1` `tofu validate` and
     `terraform validate` of the proxmox module; the control-plane release checked for the provider
