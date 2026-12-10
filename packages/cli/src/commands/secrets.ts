@@ -82,7 +82,7 @@ async function readIdentity(
   const prompts = promptsOf(ctx);
   const answer = await prompts.password({
     message:
-      "Paste your age key (AGE-SECRET-KEY-1…). It is not shown, and OpsCrew does not keep it.",
+      "Paste your age key (AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…). It is not shown, and OpsCrew does not keep it.",
   });
   if (prompts.isCancel(answer)) throw cancelled("the restore", `opscrew secrets restore${flag}`);
   return answer;

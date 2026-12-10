@@ -155,7 +155,13 @@ describe.skipIf(GIT === undefined)("opscrew secrets", () => {
     const prompts = new ScriptedPrompts([identity]);
     const asked = context(project, sops, { interactive: true, prompts }).ctx;
     expect(await run(asked, "secrets", "restore"), asked.errors).toBe(0);
-    expect(prompts.calls).toEqual([expect.objectContaining({ kind: "password" })]);
+    expect(prompts.calls).toEqual([
+      {
+        kind: "password",
+        message:
+          "Paste your age key (AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…). It is not shown, and OpsCrew does not keep it.",
+      },
+    ]);
     expect(asked.output).toContain("nothing was written");
     expect(`${asked.output}${asked.errors}`).not.toContain(identity);
 
