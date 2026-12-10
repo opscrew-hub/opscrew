@@ -420,7 +420,7 @@ own runner. That runner has no `.opscrew/` folder.
 - **What's left:** the admin login's public key, which `adminPublicKey` reads from an ssh-agent or
   from a key path that only exists on the provisioning computer.
 
-- [ ] T7419 The admin public key from the environment
+- [x] T7419 The admin public key from the environment
   - **Owns:** in `packages/agents/src/provision/created.ts`, `adminPublicKey` and its test;
     `docs/guide/proxmox.md` (a new section, "Runs on your own runner").
   - **Accept:**
