@@ -549,6 +549,10 @@
                 "image": {
                   "type": "string",
                   "minLength": 1
+                },
+                "location": {
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "required": ["provider", "serverType"],
@@ -5369,6 +5373,10 @@
                           "minLength": 1
                         },
                         "image": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "location": {
                           "type": "string",
                           "minLength": 1
                         }

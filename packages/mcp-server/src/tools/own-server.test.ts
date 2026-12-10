@@ -332,7 +332,9 @@ describe.skipIf(!findExecutable("git"))(
     });
 
     it("design inspects a server OpsCrew created once provision recorded its login, and not before", async () => {
-      const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+      const creator = CLOUD_PROVIDERS.find(
+        ({ id, terraform }) => setsUpByHostPlan(id) && !terraform.connectorServerAdoption,
+      );
       if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
       const answers = {
         provider: creator.id,

@@ -619,7 +619,12 @@ describe("DeployPlan target on a server the user owns", () => {
       home?: { ipv4: boolean } | undefined;
       shares?: { app: string; provider: CloudProvider } | undefined;
       created?:
-        | { provider: CloudProvider; serverType: string; image?: string | undefined }
+        | {
+            provider: CloudProvider;
+            serverType: string;
+            image?: string | undefined;
+            location?: string | undefined;
+          }
         | undefined;
       edge: "caddy" | "nginx" | "openlitespeed";
     }>();

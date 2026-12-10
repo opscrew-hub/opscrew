@@ -963,7 +963,9 @@ describe("a server at home", () => {
 });
 
 describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15)", () => {
-  const [HOST_PLAN] = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+  const HOST_PLAN = CLOUD_PROVIDERS.find(
+    ({ id, terraform }) => setsUpByHostPlan(id) && !terraform.connectorServerAdoption,
+  );
   if (HOST_PLAN === undefined) throw new Error("no provider sets its servers up by host plans");
   const provider = HOST_PLAN.id;
   const noun = `new ${HOST_PLAN.serverNoun}`;

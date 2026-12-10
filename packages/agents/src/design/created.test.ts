@@ -38,7 +38,9 @@ const NOW = new Date("2026-12-08T12:00:00.000Z");
 
 /** The provider whose servers are set up by host plans, found through the registry. */
 const creator = (() => {
-  const found = CLOUD_PROVIDERS.find((provider) => setsUpByHostPlan(provider.id));
+  const found = CLOUD_PROVIDERS.find(
+    (provider) => setsUpByHostPlan(provider.id) && !provider.terraform.connectorServerAdoption,
+  );
   if (found === undefined) throw new Error("The registry lists no host-plan provider.");
   return found.id as CloudProvider;
 })();

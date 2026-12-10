@@ -72,18 +72,35 @@ export interface CreatedServerCall {
   serverType: string;
   /** The plan's image, or the provider's default image. */
   image: string;
+  /**
+   * Where the user ordered the server, for a provider whose servers are ordered in its portal and
+   * adopted (`terraform.connectorServerAdoption`, ADR 0029 D14); none for any other.
+   */
+  location?: string;
 }
 
-/** The own target's created server; none for any other target, or an own server OpsCrew didn't create. */
+/**
+ * The own target's created server; none for any other target, or an own server OpsCrew didn't
+ * create.
+ * @throws Error when a server ordered in its provider's portal has no `target.created.location`.
+ */
 export function createdServerCall(plan: DeployPlan): CreatedServerCall | undefined {
   const { target } = plan;
   if (target.provider !== "own" || target.created === undefined) return undefined;
-  const provider = cloudProvider(target.created.provider);
-  return {
+  const { created } = target;
+  const provider = cloudProvider(created.provider);
+  const call = {
     provider,
-    serverType: target.created.serverType,
-    image: target.created.image ?? provider.offering.defaultImage,
+    serverType: created.serverType,
+    image: created.image ?? provider.offering.defaultImage,
   };
+  if (provider.terraform.connectorServerAdoption !== true) return call;
+  if (created.location === undefined) {
+    throw new Error(
+      `opscrew/plan.yaml has no target.created.location for the ${provider.displayName} ${provider.serverNoun} you ordered: run \`opscrew design\` again, which records it.`,
+    );
+  }
+  return { ...call, location: created.location };
 }
 
 /**
@@ -103,26 +120,55 @@ const CREATED_PASSED: readonly (readonly [string, string])[] = [
 ];
 
 /**
+ * Passed only as `TF_VAR_<name>` from `.opscrew/server.json`, never written to a committed file:
+ * the id and addresses of a server the user ordered in its provider's portal, which provision
+ * reads from the provider's API before the plan (ADR 0029, D14). The IPv6 address may be null.
+ */
+const ADOPTED_PASSED: readonly (readonly [string, string, string?])[] = [
+  [
+    "adopted_server_id",
+    "The provider's numeric id of the server you ordered, which OpsCrew adopts once the plan is approved.",
+  ],
+  ["adopted_ipv4", "Public IPv4 address of the server you ordered, as its provider reports it."],
+  [
+    "adopted_ipv6",
+    "Public IPv6 address of the server you ordered as its provider reports it, or null when it has none.",
+    "null",
+  ],
+];
+
+/**
  * The created server's variables: its `server_type` and `image` (in `terraform.tfvars.json`, from
- * `target.created`), and the ones OpsCrew passes as `TF_VAR_*` only ({@link CREATED_PASSED}).
+ * `target.created`), with its `location` for a server ordered in its provider's portal, and the
+ * ones OpsCrew passes as `TF_VAR_*` only ({@link CREATED_PASSED}, or {@link ADOPTED_PASSED} for a
+ * server ordered in its provider's portal).
  */
 export function createdServerVariables(call: CreatedServerCall): VariableSpec[] {
-  const { serverType } = appServerVariables();
+  const { location, serverType } = appServerVariables();
+  const kept =
+    call.location === undefined ? [serverType, "image"] : [location, serverType, "image"];
+  const passed = call.location === undefined ? CREATED_PASSED : ADOPTED_PASSED;
   return [
-    ...serverVariables({ prefix: "", provider: call.provider }).filter(
-      ({ name }) => name === serverType || name === "image",
+    ...serverVariables({ prefix: "", provider: call.provider }).filter(({ name }) =>
+      kept.includes(name),
     ),
-    ...CREATED_PASSED.map(([name, description]) => ({
+    ...passed.map(([name, description, value]) => ({
       name,
       type: "string",
       description: `${description} OpsCrew passes it as TF_VAR_${name} from .opscrew/server.json; it is never written to a committed file.`,
+      ...(value !== undefined ? { default: value } : {}),
     })),
   ];
 }
 
-/** The values of the created server's `server_type` and `image`. */
+/** The values of the created server's `server_type` and `image`, and its `location` when it has one. */
 export function createdServerTfvars(call: CreatedServerCall): Record<string, unknown> {
-  return { [appServerVariables().serverType]: call.serverType, image: call.image };
+  const { location, serverType } = appServerVariables();
+  return {
+    ...(call.location !== undefined ? { [location]: call.location } : {}),
+    [serverType]: call.serverType,
+    image: call.image,
+  };
 }
 
 /** CIDRs allowed to reach ports 80/443: compact edge CIDRs when proxied and restricted, else open. */
