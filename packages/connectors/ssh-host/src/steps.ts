@@ -104,6 +104,15 @@ import {
 import { COPY_CONTROL_KEY_LINE_RE, copyControlStepScripts } from "./copy-control";
 import { crashLoopStepScripts } from "./crash-loop";
 import {
+  DATA_VOLUME_FSTAB_OPTIONS,
+  DATA_VOLUME_GROW_SLACK,
+  DATA_VOLUME_LABEL,
+  DATA_VOLUME_MARKER_FILE,
+  type DataVolumeParams,
+  DataVolumeParamsSchema,
+  GIB,
+} from "./data-volume";
+import {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_PRIVATE_STATE_DIR,
   DNS_UPDATER_SCRIPT,
@@ -2225,6 +2234,201 @@ sysctl -p "$FILE" >/dev/null`,
     doing: "raising the kernel settings the app's services need",
     timeoutMs: MINUTE,
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// data-volume: a storage server's volume, mounted and never reformatted (see data-volume.ts)
+
+/** Shell functions of the `data-volume` step, on a volume and on a user's folder alike. */
+const DATA_VOLUME_HELPERS = `GIB=${GIB}
+marker_text() {
+  head -c 256 "$MARKER_FILE" 2>/dev/null | head -n 1
+}
+# Writes the marker, or stops when the one there names another app or server.
+mark() {
+  if [ -e "$MARKER_FILE" ]; then
+    found_marker=$(marker_text)
+    [ "$found_marker" = "$MARKER" ] || fail "$1 is marked \\"$found_marker\\", not \\"$MARKER\\": it belongs to another app or server, so OpsCrew writes nothing to it. Check that the plan names the right volume or folder."
+  else
+    printf '%s\\n' "$MARKER" | write_file "$MARKER_FILE" 0644
+  fi
+}`;
+
+/** Shell functions of the `data-volume` step on a created server's volume. */
+const VOLUME_HELPERS = `${DATA_VOLUME_HELPERS}
+SLACK=${DATA_VOLUME_GROW_SLACK}
+# What blkid -p finds on $1, as KEY=value lines in probed, its exit code in probe_rc (2: nothing).
+probe() {
+  probe_rc=0
+  probed=$(blkid -p -o export "$1") || probe_rc=$?
+}
+tag() {
+  printf '%s\\n' "$probed" | sed -n "s/^$1=//p" | head -n 1
+}
+# The size in bytes of the disk $1, or nothing.
+disk_bytes() {
+  b=$(lsblk -bdnro SIZE "$1" 2>/dev/null) || return 0
+  case "$b" in ''|*[!0-9]*) ;; *) printf '%s\\n' "$b" ;; esac
+}
+# The size in bytes of the ext4 file system on $1, or nothing.
+fs_bytes() {
+  dumpe2fs -h "$1" 2>/dev/null | awk -F: '/^Block count:/ { c = $2 } /^Block size:/ { s = $2 } END { if (c > 0 && s > 0) printf "%.0f\\n", c * s }'
+}
+# Whether a disk of $1 bytes is the plan's size, give or take 1 GiB (providers count GB or GiB).
+planned_size() {
+  d=$(($1 - SIZE_BYTES))
+  [ "$d" -le "$GIB" ] && [ "$d" -ge "-$GIB" ]
+}
+fstab_line() {
+  printf 'UUID=%s %s ext4 %s 0 2\\n' "$1" "$MOUNT_POINT" "$OPTIONS"
+}`;
+
+/** The `data-volume` step on a created server: find the disk, format only an empty one, mount, mark, grow. */
+function volumeScripts(p: Extract<DataVolumeParams, { devicePath: string }>): StepScripts {
+  return scripts({
+    name: "data-volume",
+    params: {
+      DEVICE: p.devicePath,
+      SIZE_BYTES: p.sizeBytes,
+      MOUNT_POINT: p.mountPoint,
+      MARKER: p.marker,
+      MARKER_FILE: `${p.mountPoint}/${DATA_VOLUME_MARKER_FILE}`,
+      LABEL: DATA_VOLUME_LABEL,
+      OPTIONS: DATA_VOLUME_FSTAB_OPTIONS,
+    },
+    helpers: VOLUME_HELPERS,
+    verify: `  [ -e "$DEVICE" ] || return 1
+  dev=$(readlink -f "$DEVICE")
+  mountpoint -q "$MOUNT_POINT" || return 1
+  src=$(findmnt -nvo SOURCE --mountpoint "$MOUNT_POINT") || return 1
+  [ "$(readlink -f "$src")" = "$dev" ] || return 1
+  probe "$dev"
+  [ "$probe_rc" = 0 ] && [ "$(tag TYPE)" = ext4 ] && [ "$(tag LABEL)" = "$LABEL" ] || return 1
+  grep -qxF "$(fstab_line "$(tag UUID)")" /etc/fstab || return 1
+  [ "$(marker_text)" = "$MARKER" ] || return 1
+  bytes=$(disk_bytes "$dev")
+  fs=$(fs_bytes "$dev")
+  [ -n "$bytes" ] && [ -n "$fs" ] && planned_size "$bytes" || return 1
+  [ $((bytes - fs)) -le "$SLACK" ]`,
+    apply: `[ -e "$DEVICE" ] || fail "The volume's disk $DEVICE is not on the server, so OpsCrew changed nothing. Check in your provider's console that the volume is attached to this server, then run the command again."
+dev=$(readlink -f "$DEVICE")
+# Never guess a disk: only the device path the plan names, and only a whole, unused one.
+tree=$(lsblk -nrpo NAME,TYPE,MOUNTPOINT "$dev" 2>/dev/null) || fail "$DEVICE ($dev) is not a disk lsblk can read, so OpsCrew changed nothing."
+if printf '%s\\n' "$tree" | awk '$3 == "/" { r = 1 } END { exit !r }'; then
+  fail "$DEVICE ($dev) holds the server's root file system. OpsCrew never touches the root disk, so it changed nothing; check the volume's device path."
+fi
+type=$(printf '%s\\n' "$tree" | awk 'NR == 1 { print $2 }')
+mnt=$(printf '%s\\n' "$tree" | awk 'NR == 1 { print $3 }')
+[ "$type" = disk ] || fail "$DEVICE ($dev) is a $type, not a whole disk, so OpsCrew changed nothing."
+others=$(printf '%s\\n' "$tree" | awk 'NR > 1 { printf "%s%s", s, $1; s = ", " }')
+[ -z "$others" ] || fail "$DEVICE ($dev) has partitions or other devices on it ($others). OpsCrew formats only an empty disk and mounts only its own, so it changed nothing."
+bytes=$(disk_bytes "$dev")
+[ -n "$bytes" ] || fail "OpsCrew could not read the size of $DEVICE ($dev), so it changed nothing."
+planned_size "$bytes" || fail "$DEVICE ($dev) is $bytes bytes, but the plan's volume is $SIZE_BYTES bytes, so OpsCrew changed nothing. Check that the infrastructure plan was applied and that the device path is this volume's."
+if [ -n "$mnt" ] && [ "$mnt" != "$MOUNT_POINT" ]; then
+  fail "$DEVICE ($dev) is mounted at $mnt, so OpsCrew changed nothing. Unmount it, then run the command again."
+fi
+if [ "$mnt" != "$MOUNT_POINT" ]; then
+  if mountpoint -q "$MOUNT_POINT"; then fail "Another disk is mounted at $MOUNT_POINT, so OpsCrew changed nothing."; fi
+  [ ! -d "$MOUNT_POINT" ] || [ -z "$(ls -A "$MOUNT_POINT")" ] || fail "$MOUNT_POINT already holds files on the root disk, so OpsCrew changed nothing. Move them away, then run the command again."
+fi
+existing=$(awk -v m="$MOUNT_POINT" '$1 !~ /^#/ && $2 == m { print $1 }' /etc/fstab)
+# Never reformat: format only a disk blkid finds nothing on, and never with -F.
+probe "$dev"
+case "$probe_rc" in
+  0) ;;
+  2)
+    [ -z "$existing" ] || fail "/etc/fstab already has a line for $MOUNT_POINT ($existing), so OpsCrew changed nothing. Remove it, then run the command again."
+    out=$(mkfs.ext4 -q -L "$LABEL" "$dev" 2>&1 </dev/null) || fail "mkfs.ext4 could not format $DEVICE ($dev): $(printf '%s\\n' "$out" | tail -n 1)"
+    probe "$dev"
+    [ "$probe_rc" = 0 ] || fail "blkid finds nothing on $DEVICE ($dev) after formatting it."
+    ;;
+  *) fail "blkid could not tell what is on $DEVICE ($dev) (exit code $probe_rc), so OpsCrew changed nothing." ;;
+esac
+pttype=$(tag PTTYPE)
+fstype=$(tag TYPE)
+label=$(tag LABEL)
+[ -z "$pttype" ] || fail "$DEVICE ($dev) holds a $pttype partition table, so OpsCrew changed nothing: it formats only an empty disk."
+[ -n "$fstype" ] || fail "$DEVICE ($dev) holds data blkid gives no file system type for, so OpsCrew changed nothing."
+[ "$fstype" = ext4 ] || fail "$DEVICE ($dev) holds a $fstype file system, so OpsCrew changed nothing: it mounts only ext4 labelled $LABEL."
+[ "$label" = "$LABEL" ] || fail "$DEVICE ($dev) holds an ext4 file system labelled \\"$label\\", not $LABEL, so it is not OpsCrew's and OpsCrew changed nothing."
+uuid=$(tag UUID)
+case "$uuid" in ''|*[!0-9a-f-]*) fail "blkid gives no usable UUID for $DEVICE ($dev)." ;; esac
+line=$(fstab_line "$uuid")
+if ! grep -qxF "$line" /etc/fstab; then
+  [ -z "$existing" ] || fail "/etc/fstab already has a line for $MOUNT_POINT ($existing) that is not this volume's, so OpsCrew did not mount it. Remove that line, then run the command again."
+  { cat /etc/fstab; if [ -n "$(tail -c 1 /etc/fstab)" ]; then echo; fi; printf '%s\\n' "$line"; } | write_file /etc/fstab 0644
+  systemctl daemon-reload
+fi
+if [ "$mnt" != "$MOUNT_POINT" ]; then
+  install -d -m 0755 "$MOUNT_POINT"
+  # Immutable while empty: with the volume missing, nothing can be written to the root disk there.
+  chattr +i "$MOUNT_POINT"
+  mount "$MOUNT_POINT"
+  mountpoint -q "$MOUNT_POINT" || fail "The volume did not mount at $MOUNT_POINT."
+fi
+mark "The volume at $MOUNT_POINT"
+fs=$(fs_bytes "$dev")
+[ -n "$fs" ] || fail "OpsCrew could not read the size of the file system on $DEVICE ($dev)."
+if [ $((bytes - fs)) -gt "$SLACK" ]; then
+  # ext4 grows while mounted.
+  out=$(resize2fs "$dev" 2>&1) || fail "resize2fs could not grow the file system on $DEVICE ($dev): $(printf '%s\\n' "$out" | tail -n 1)"
+fi`,
+    failed: `The volume is not mounted at ${p.mountPoint} with OpsCrew's marker, its /etc/fstab line and its full size.`,
+    doing: "mounting the storage volume",
+    timeoutMs: 30 * MINUTE,
+  });
+}
+
+/** The `data-volume` step on a server the user owns: check the user's folder and mark it. */
+function dirScripts(p: Extract<DataVolumeParams, { dir: string }>): StepScripts {
+  return scripts({
+    name: "data-volume.dir",
+    params: {
+      DIR: p.dir,
+      MOUNT: p.mount,
+      MARKER: p.marker,
+      MARKER_FILE: `${p.dir}/${DATA_VOLUME_MARKER_FILE}`,
+    },
+    helpers: `${DATA_VOLUME_HELPERS}
+# Prints what to fix about the first folder from $1 up to / that is not root's or that its group
+# or others can write to; fails when there is none.
+unsafe_folder() {
+  d=$1
+  while :; do
+    info=$(stat -c '%u %a' "$d" 2>/dev/null) || { printf 'OpsCrew could not read who owns %s\\n' "$d"; return 0; }
+    uid=\${info% *}
+    mode=\${info#* }
+    if [ "$uid" != 0 ]; then printf '%s belongs to user id %s, not root. Run chown root:root %s\\n' "$d" "$uid" "$d"; return 0; fi
+    case "$mode" in *[2367][0-7]|*[2367]) printf '%s can be written by its group or by others (mode %s). Run chmod go-w %s\\n' "$d" "$mode" "$d"; return 0 ;; esac
+    if [ "$d" = / ]; then return 1; fi
+    d=$(dirname "$d")
+  done
+}`,
+    verify: `  [ -d "$DIR" ] && [ "$(readlink -f "$DIR")" = "$DIR" ] || return 1
+  if unsafe_folder "$DIR" >/dev/null; then return 1; fi
+  [ "$MOUNT" != true ] || mountpoint -q "$DIR" || return 1
+  [ "$(marker_text)" = "$MARKER" ]`,
+    apply: `[ -d "$DIR" ] || fail "OpsCrew changed nothing: $DIR does not exist on the server. Make it (owned by root, mode 0755), then run the command again."
+real=$(readlink -f "$DIR")
+[ "$real" = "$DIR" ] || fail "OpsCrew changed nothing: $DIR goes through a symbolic link (it is $real). Name the real folder in dir, then run the command again."
+if problem=$(unsafe_folder "$DIR"); then fail "OpsCrew changed nothing: $problem, then run the command again."; fi
+if [ "$MOUNT" = true ] && ! mountpoint -q "$DIR"; then
+  fail "OpsCrew changed nothing: $DIR is not a mount point, and the plan says mount: true. Mount your disk there (with its /etc/fstab line) or set mount: false, then run the command again."
+fi
+avail=$(df -P -B1 "$DIR" | awk 'NR == 2 { print $4 }')
+case "$avail" in ''|*[!0-9]*) fail "OpsCrew could not read the free space in $DIR, so it changed nothing." ;; esac
+[ "$avail" -ge "$GIB" ] || fail "OpsCrew changed nothing: $DIR has $avail bytes free, and the storage folder needs at least 1 GiB. Free some space there, then run the command again."
+mark "$DIR"`,
+    failed: `${p.dir} is not checked and marked as the storage folder.`,
+    doing: "checking the storage folder",
+    timeoutMs: MINUTE,
+  });
+}
+
+function dataVolumeScripts(step: HostStep): StepScripts {
+  const p = params(step, DataVolumeParamsSchema);
+  return "dir" in p ? dirScripts(p) : volumeScripts(p);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5245,6 +5449,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return dnsUpdaterScripts(plan, step);
     case "drills":
       return drillsScripts(plan, step);
+    case "data-volume":
+      return dataVolumeScripts(step);
     case "github-runner":
       return runnerScripts(plan, step);
     case "edge":

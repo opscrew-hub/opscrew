@@ -137,6 +137,7 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "app-record": "The app's record (in /etc/opscrew/apps)",
   "dns-updater": "The address updater (keeps the app's DNS records at this server's address)",
   drills: "Scheduled restore drills (their recipe, values and cron line)",
+  "data-volume": "The storage volume or folder",
   "github-runner": "The GitHub Actions runner",
   edge: "The shared edge (/srv/edge)",
   "tunnel-connector": "Cloudflare Tunnel connector",
@@ -898,7 +899,8 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
       return tunnelDetails(facts, step, app);
     case "portainer":
       return portainerDetails(facts, step);
-    // Planned by planNetwork, planPublicSsh, planServerFirewall and planGrant, never in the setup plan drift compares with.
+    // Planned by planNetwork, planPublicSsh, planServerFirewall, planGrant and planDataVolume, never in the setup plan drift compares with.
+    case "data-volume":
     case "network":
     case "network-filter":
     case "public-ssh":

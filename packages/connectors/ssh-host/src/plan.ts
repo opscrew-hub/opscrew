@@ -77,6 +77,17 @@ import {
 } from "./constants";
 import { buildCopyControlStep, copyControlInstalledFor } from "./copy-control";
 import { crashLoopStep, crashLoopTeardownStep, crashLoopUndoStep } from "./crash-loop";
+import {
+  DATA_VOLUME_GROW_SLACK,
+  DATA_VOLUME_LABEL,
+  DATA_VOLUME_MARKER_FILE,
+  type DataVolumeFacts,
+  DataVolumeFactsSchema,
+  type DataVolumeInput,
+  DataVolumeInputSchema,
+  dataVolumeParams,
+  GIB,
+} from "./data-volume";
 import { dnsUpdaterStep, dnsUpdaterTeardownStep, dnsUpdaterUndoStep } from "./dns-updater";
 import {
   type AppRecord,
@@ -288,6 +299,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "crash-loop",
   "autoscale",
   "drills",
+  "data-volume",
   "github-runner",
   "tunnel-connector",
   "network",
@@ -3735,6 +3747,75 @@ export function planPublicSsh(
     `${reason} The change runs under the automatic undo: when new SSH logins fail, the server puts the previous rules back on its own.`,
   );
   return networkPlan(input.app, [item], found);
+}
+
+/**
+ * A one-step host plan of the `data-volume` step (feature 076, plan design 4): a created storage
+ * server's volume (`devicePath`, `sizeGb`), found only by that path, formatted as ext4 only when
+ * empty, mounted at `/srv/storage` by UUID and marked; or a folder of a server the user owns
+ * (`dir`, `mount`), only checked and marked. `facts` are {@link inspectDataVolume}'s of the
+ * storage folder. The step is in place when the folder is mounted (or needs not be), carries this
+ * app's and server's marker and, on a volume, the file system fills a disk of the planned size; it
+ * is blocked when the marker names another app or server.
+ */
+export function planDataVolume(facts: DataVolumeFacts, input: DataVolumeInput): HostPlan {
+  const f = parseInput(
+    DataVolumeFactsSchema,
+    facts,
+    "The storage folder's facts are not valid",
+    "Inspect the server again with OpsCrew before planning.",
+  );
+  const p = dataVolumeParams(
+    parseInput(
+      DataVolumeInputSchema,
+      input,
+      "The storage settings for this server are not valid",
+      "Check the storage server's settings in opscrew/plan.yaml, then run the command again.",
+    ),
+  );
+  const found: HostFinding[] = [];
+  const where = "dir" in p ? p.dir : p.mountPoint;
+  if (f.marker !== null && f.marker !== p.marker) {
+    found.push({
+      code: "data-volume-foreign",
+      message: `${where} is marked "${f.marker}", not "${p.marker}": it belongs to another app or server.`,
+      hint: "Check that the plan names the right volume or folder; OpsCrew never writes to another app's.",
+    });
+  }
+  const marked = f.marker === p.marker;
+  let item: HostStep;
+  if ("dir" in p) {
+    const title = `Check ${p.dir} as the storage folder${p.mount ? " (a mount point)" : ""} and mark it`;
+    item = networkStep(
+      "data-volume",
+      title,
+      p,
+      found[0],
+      marked && (!p.mount || f.mounted),
+      `OpsCrew checks that ${p.dir} exists, that it and every folder above it belong to root and nobody else can write to them${p.mount ? ", that it is a mount point" : ""} and that it has at least 1 GiB free, then writes its marker ${DATA_VOLUME_MARKER_FILE} there. Nothing is formatted or mounted.`,
+    );
+  } else {
+    const gb = p.sizeBytes / GIB;
+    const sized =
+      f.diskBytes !== null &&
+      Math.abs(f.diskBytes - p.sizeBytes) <= GIB &&
+      f.filesystemBytes !== null;
+    const full = sized && (f.diskBytes ?? 0) - (f.filesystemBytes ?? 0) <= DATA_VOLUME_GROW_SLACK;
+    const grow = f.mounted && marked && sized && !full;
+    item = networkStep(
+      "data-volume",
+      grow
+        ? `Grow the storage volume's file system to ${gb} GB, while mounted at ${p.mountPoint}`
+        : `Mount the storage volume (${gb} GB) at ${p.mountPoint}`,
+      p,
+      found[0],
+      f.mounted && marked && full,
+      grow
+        ? `resize2fs grows the ext4 file system on ${p.devicePath} to the volume's new size; the files stay.`
+        : `OpsCrew finds the volume only at ${p.devicePath} and checks that it is a whole, unused disk of ${gb} GB and not the root disk. It formats it as ext4 labelled ${DATA_VOLUME_LABEL} only when blkid finds nothing on it, never with a force flag; a disk that holds anything else but OpsCrew's own stops the step. It makes the empty ${p.mountPoint} immutable, so nothing is written to the root disk there while the volume is missing, mounts the volume there by UUID with nofail through /etc/fstab, and writes its marker ${DATA_VOLUME_MARKER_FILE}.`,
+    );
+  }
+  return networkPlan(p.app, [item], found);
 }
 
 /**

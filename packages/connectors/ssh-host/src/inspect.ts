@@ -51,6 +51,7 @@ import {
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "./copy-control";
 import { CRASH_LOOP_INSPECT_SNIPPET, parseCrashLoopFacts } from "./crash-loop";
+import { DATA_VOLUME_MARKER_FILE, type DataVolumeFacts } from "./data-volume";
 import {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_SCRIPT,
@@ -92,6 +93,7 @@ import {
   parseAvx,
   parseBoard,
   parseContainers,
+  parseDataVolume,
   parseDf,
   parseDirs,
   parseDnsUpdaterFiles,
@@ -1521,4 +1523,58 @@ export async function inspectUptimeReport(
     );
   }
   return parseUptimeReport(result.stdout);
+}
+
+/**
+ * The `data-volume` inspection of the storage folder `$DIR` (read-only): whether it is a mount
+ * point, its marker's first line, its size and use (`df`), and, when mounted, the size of its disk
+ * and of an ext4 file system on it.
+ */
+const DATA_VOLUME_SNIPPET = `if mountpoint -q "$DIR"; then echo mounted=yes; else echo mounted=no; fi
+if [ -f "$DIR/${DATA_VOLUME_MARKER_FILE}" ]; then printf 'marker=%s\\n' "$(head -c 256 "$DIR/${DATA_VOLUME_MARKER_FILE}" | head -n 1)"; fi
+df -P -B1 "$DIR" 2>/dev/null | awk 'NR == 2 { print "size=" $2; print "used=" $3 }'
+if mountpoint -q "$DIR" && src=$(findmnt -nvo SOURCE --mountpoint "$DIR"); then
+  printf 'disk=%s\\n' "$(lsblk -bdnro SIZE "$src" 2>/dev/null)"
+  dumpe2fs -h "$src" 2>/dev/null | awk -F: '/^Block count:/ { c = $2 } /^Block size:/ { s = $2 } END { if (c > 0 && s > 0) printf "filesystem=%.0f\\n", c * s }'
+fi`;
+
+/** The read-only script {@link inspectDataVolume} runs for the storage folder `dir`. */
+export function dataVolumeInspectScript(dir: string): string {
+  return buildScript("data-volume.inspect", { DIR: dir }, DATA_VOLUME_SNIPPET, { tolerant: true });
+}
+
+/**
+ * Reads the storage folder `dir` (`/srv/storage`, or the user's `dir` on a server the user owns)
+ * as root, the way the apply becomes root (`options.rootImage`: the `docker` privilege's image):
+ * mounted or not, the marker, size and use, and the disk's and file system's sizes. Read-only; for
+ * `planDataVolume`, drift and status. Refuses plainly when the login cannot become root.
+ */
+export async function inspectDataVolume(
+  remote: RemoteExec,
+  dir: string,
+  options: { rootImage?: string } = {},
+): Promise<DataVolumeFacts> {
+  const privilege = await probePrivilege(remote);
+  if (privilege === "sudo-password" || privilege === "none") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew cannot become root on this server, so it cannot read or set up the storage folder there.",
+      { hint: "Give the login passwordless sudo, then run the command again." },
+    );
+  }
+  const result = await readAsRoot(
+    remote,
+    privilege,
+    options.rootImage,
+    dataVolumeInspectScript(dir),
+    "OpsCrew could not read the storage folder on the server.",
+  );
+  if (result.exitCode !== 0) {
+    throw readFailure(
+      result,
+      "OpsCrew could not read the storage folder on the server.",
+      "Check that the server is reachable, then try again.",
+    );
+  }
+  return parseDataVolume(result.stdout);
 }

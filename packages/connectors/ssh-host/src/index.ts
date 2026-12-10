@@ -252,6 +252,7 @@ export {
   planCrashLoopRearm,
   renderCrashLoopScript,
 } from "./crash-loop";
+export type { DataVolumeFacts, DataVolumeInput } from "./data-volume";
 export {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_ERRORS,
@@ -358,6 +359,7 @@ export {
   HomeNetworkSchema,
 } from "./home-network";
 export {
+  inspectDataVolume,
   inspectHost,
   inspectRunners,
   inspectUptimeReport,
@@ -380,6 +382,7 @@ export {
   type AddonEnable,
   type AddonPlanKind,
   planAddon,
+  planDataVolume,
   planGrant,
   planHost,
   planLoadBalancerPrivateFilter,
