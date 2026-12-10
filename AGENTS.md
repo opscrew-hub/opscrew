@@ -206,11 +206,9 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     With nothing to note, post no comment at all: no "nothing to note", no "ready for review", and
     no empty section in the description. When the lead opens the pull request for an implementer
     agent's branch, the lead posts this comment from the agent's report, under the same rule.
-  - **Provider changes:** when adding a provider or changing its capabilities, check the matching
-    release in `opscrew-control-plane`. Verify the provider appears where users select or view it,
-    its credentials can be configured, and the dashboard offers the actions it supports. Record
-    the result in the provider PR. If a dashboard change is needed, link the companion change or a
-    tracking issue for the same release. If you lack access, ask the lead to verify it.
+  - **Provider changes:** a pull request that adds a provider or changes its capabilities says
+    so in its description. The lead checks the hosted dashboard for the same release (contributors
+    have no access to it) and records the result on the pull request before merging.
   - **While it waits:** keep working on the next piece (a branch stacked on this one) or another
     issue; an open pull request doesn't hold you to one task. Don't poll: run the watcher (below).
   - **When a review arrives:** answer its change requests first. Push the fix commits, then post
