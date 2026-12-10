@@ -364,3 +364,21 @@ filter, so a second subcommand beside `workflows check` writes the pipeline file
 
 The draft's Q1-Q5 are decided (see "The lead's decisions on the draft's questions"). None is
 open; T7715 settles whether the record is (b) or (a).
+
+## Wave 3: the lead's decisions on the implementation (2026-12-10)
+
+- **Conditions:**
+  - `DEPLOYS_DIGEST` is unchanged, because it also lets a run deploy while the environment is paused, and a values-only rollout waits like a push.
+  - The build and verify conditions use new `GIVES_DIGEST` and `DIGEST_TO_VERIFY` (`workflow/shared.ts`).
+  - `verify` needs `changes`, has a `!cancelled()` check, and checks `inputs.digest || needs.changes.outputs.digest`.
+- **Where the input exists:** only a GitHub Actions server workflow that follows its branch, localhost included, has `values_only`.
+  - Portainer and Forgejo/Gitea share a server's build and verify conditions, with an empty values-only part.
+  - Their unused `changes.outputs.digest` is removed, which bumps their revisions.
+- **Outputs and reasons:**
+  - No `commit` output: under (b), verify works the commit out from the build run, and the label job re-tags the same digest.
+  - A values-only `changes` job outputs no `decision`, so it never skips.
+  - A digest that doesn't match `DIGEST_REF_PATTERN` deploys in full, with reason `no-digest`.
+- **`values set --redeploy`:**
+  - Only servers ask for `values_only`; sites (Workers, Pages) dispatch `{}`.
+  - The fallback matches the connector's "Unexpected inputs" message, re-throws any other refusal, and names `opscrew workflows update`.
+- **Rollback (before the review):** a failed values-only rollout restores the previous values, `.env.previous` and `app.env`'s previous copy, as SC-7706 requires. A full redeploy restores `app.env` too.
