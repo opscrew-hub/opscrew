@@ -117,7 +117,7 @@ describe("services", () => {
       await reloadEdge(remote, proxy, { redact: identity, folder: FOLDER });
     }
     expect(remote.calls.map((call) => call.command)).toEqual([
-      "cd /srv/edge && docker compose exec -T caddy caddy reload --force --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null",
+      "cd /srv/edge && docker compose exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load -H Cache-Control:must-revalidate < /dev/null",
       "cd /srv/edge && docker compose exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null",
       "cd /srv/edge && docker compose exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null",
     ]);
