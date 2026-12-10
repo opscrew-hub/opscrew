@@ -414,6 +414,11 @@ matches how other providers label. A resource pool is the second way and also gi
    `size`, and of `import_from` for disks in the same apply.
 10. The datacenter firewall's default state on a fresh install (the docs say disabled) and what
     turning it on does to the admin's existing access.
+11. Reading the datacenter firewall's state (`GET /cluster/firewall/options`, which the preflight
+    and every firewall sync do) needs `Sys.Audit` on `/`, which the OpsCrew role's grants on the
+    pool, template, storage and bridge don't give. The preflight asks for
+    `pveum aclmod / -user opscrew@pve -role PVEAuditor -propagate 0`; confirm that this grant is
+    enough, that without propagation it gives nothing below `/`, and add it to the guide's commands.
 
 ---
 

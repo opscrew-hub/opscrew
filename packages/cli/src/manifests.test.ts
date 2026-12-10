@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import {
   antigravityServers,
@@ -57,7 +57,7 @@ describe("setJsonField", () => {
 });
 
 describe("fillBlocks", () => {
-  const ids = CLOUD_PROVIDERS.map(({ id }) => `\`${id}\``).join(", ");
+  const ids = CLOUD_TARGET_PROVIDERS.map(({ id }) => `\`${id}\``).join(", ");
 
   it("fills a block on its own lines and a block inside a line, and leaves the rest", () => {
     const text = [
@@ -95,14 +95,50 @@ describe("fillBlocks", () => {
 });
 
 describe("the generated blocks", () => {
-  it("are the five ADR 0041 D9 names", () => {
+  it("are the five ADR 0041 D9 names, then the capability lists", () => {
     expect([...BLOCK_NAMES]).toEqual([
       "guide-links",
       "readme-clouds",
       "codex-env-vars",
       "rotation-table",
       "retarget-ids",
+      "live-price-clouds",
+      "no-price-api-clouds",
+      "resize-clouds",
+      "backup-clouds",
+      "per-gb-snapshot-clouds",
+      "included-snapshot-clouds",
+      "server-bound-snapshot-clouds",
     ]);
+  });
+
+  it("name the providers with each capability, linked to their guide pages", () => {
+    const names = (block: Parameters<typeof renderBlock>[0]) =>
+      [...renderBlock(block).matchAll(/\[([^\]]+)\]\(([a-z]+)\.md\)/g)].map((m) => m[2]);
+    const ids = (keep: (p: (typeof CLOUD_PROVIDERS)[number]) => boolean) =>
+      CLOUD_PROVIDERS.filter(keep).map(({ id }) => id);
+    expect(names("live-price-clouds")).toEqual(
+      ids((p) => p.texts.design.livePricesVar !== undefined),
+    );
+    expect(names("no-price-api-clouds")).toEqual(
+      ids((p) => p.texts.design.livePricesVar === undefined),
+    );
+    expect(names("resize-clouds")).toEqual(ids((p) => p.offering.resize));
+    expect(names("backup-clouds")).toEqual(ids((p) => p.offering.providerBackups));
+    expect(names("per-gb-snapshot-clouds")).toEqual(
+      ids((p) => p.offering.snapshots.kind === "per-gb"),
+    );
+    expect(names("included-snapshot-clouds")).toEqual(
+      ids((p) => p.offering.snapshots.kind === "included"),
+    );
+    expect(names("server-bound-snapshot-clouds")).toEqual(
+      ids((p) => !p.offering.serverSnapshotsOutliveServer),
+    );
+    expect(names("live-price-clouds")).toContain("hetzner");
+    expect(names("no-price-api-clouds")).toContain("contabo");
+    expect(renderBlock("resize-clouds")).toMatch(
+      /^\[Hetzner Cloud\]\(hetzner\.md\), .+ and \[[^\]]+\]\([a-z]+\.md\)$/,
+    );
   });
 
   it("list every built-in cloud provider in the registry's order", () => {
@@ -115,9 +151,16 @@ describe("the generated blocks", () => {
     expect(renderBlock("readme-clouds")).toBe(
       `${links.slice(0, -1).join(", ")}, and ${links.at(-1)}`,
     );
+    // A move goes only to a cloud target (ADR 0029 D15).
     expect(renderBlock("retarget-ids")).toBe(
-      CLOUD_PROVIDERS.map(({ id }) => `\`${id}\``).join(", "),
+      CLOUD_TARGET_PROVIDERS.map(({ id }) => `\`${id}\``).join(", "),
     );
+    const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+    expect(hostPlan.length).toBeGreaterThan(0);
+    for (const { id } of hostPlan) {
+      expect(renderBlock("retarget-ids")).not.toContain(`\`${id}\``);
+      expect(renderBlock("rotation-table")).not.toContain(`| \`${id}\` |`);
+    }
     expect(renderBlock("codex-env-vars")).toBe(`\`\`\`toml\n${codexTable("<version>")}\`\`\``);
   });
 
@@ -125,7 +168,7 @@ describe("the generated blocks", () => {
     const rows = renderBlock("rotation-table").split("\n");
     expect(rows.slice(0, 2)).toEqual(["| Name | Read from |", "|---|---|"]);
     expect(rows.slice(2).map((row) => row.split(" | ")[0])).toEqual(
-      CLOUD_PROVIDERS.map(({ id }) => `| \`${id}\``),
+      CLOUD_TARGET_PROVIDERS.map(({ id }) => `| \`${id}\``),
     );
     const row = (id: string) => rows.find((line) => line.startsWith(`| \`${id}\` |`));
     expect(row("hetzner")).toBe("| `hetzner` | `HCLOUD_TOKEN` |");

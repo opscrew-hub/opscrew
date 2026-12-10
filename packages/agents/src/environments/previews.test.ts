@@ -12,7 +12,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 import { appPaths } from "../apps/list";
@@ -242,7 +242,7 @@ describe("addEnvironment with previews", () => {
       "`opscrew domain buy <name>` buys one",
     );
     expect(questions[0]?.options?.map((o) => o.value)).toEqual([
-      ...CLOUD_PROVIDERS.map(({ id }) => id),
+      ...CLOUD_TARGET_PROVIDERS.map(({ id }) => id),
       "own",
     ]);
     const plan = await readArtifact("plan", preview.paths.files.plan);
@@ -744,7 +744,7 @@ describe("addEnvironment with previews on another environment's server (US9)", (
     expect(await nothingWritten(preview)).toBe(true);
     const [where, confirm] = asked;
     expect(where?.[0]?.options?.map((o) => o.value)).toEqual([
-      ...CLOUD_PROVIDERS.map(({ id }) => id),
+      ...CLOUD_TARGET_PROVIDERS.map(({ id }) => id),
       "own",
       "share:dev",
     ]);

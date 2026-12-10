@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { NodeCommandRunner } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { checkDialect, detectEngines } from "@opscrew/iac-engine";
-import { type DeployPlan, DeployPlanSchema, VpsProviderSchema } from "@opscrew/plan-schema";
+import { CLOUD_TARGET_PROVIDER_IDS, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it, type TestContext } from "vitest";
 import { ACCOUNT_ID, testCloudflare, testContext, testPlan } from "../__fixtures__/plans";
 import { MODULE_FILES } from "../generated/modules";
@@ -409,7 +409,7 @@ describe("the cloudflare-dns module's GitHub Pages mode", () => {
 
 describe("server roots", () => {
   it("vendor the server DNS module without the GitHub Pages mode", () => {
-    for (const provider of VpsProviderSchema.options) {
+    for (const provider of [...CLOUD_TARGET_PROVIDER_IDS, "own"] as const) {
       const files = renderInfra(testPlan({ provider, domain: "shop.example.com" }), ctx());
       expect(
         files.filter((f) => f.path.includes("/cloudflare-dns/")).map((f) => f.path),

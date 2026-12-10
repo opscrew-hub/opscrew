@@ -1,6 +1,6 @@
 # Specification: Tailscale and Headscale Private Mesh Network (Feature 056)
 
-**Status:** Implemented (PR 1 of 2) | **Issue:** `#82`
+**Status:** PR 1 merged; PR 2 (T5609) in review | **Issue:** `#82`, `#236`
 
 ## Problem Statement
 
@@ -9,7 +9,7 @@ Feature `018` links an app's servers and operator devices over plain WireGuard (
 ## Two-PR Scope Split (Core Lead Decision)
 
 - **PR 1 (this PR):** Standalone mesh-only mode (`plan.network.mesh` + `mesh.nodes`), additive mode beside existing WireGuard, host-side `tailscale0` `network-filter`, Docker `tailscaled` reboot ordering drop-in, hash-approved `tailscale-mesh` join/leave, automated Tailscale Policy API v2 & Headscale CLI ACL merge/apply/removal, `opscrew secure --close-public-ssh` on mesh-only apps, `status`/`vpn list`/`drift`, and pinned Headscale `v0.29.8` config/compose rendering & user docs.
-- **PR 2 (follow-up 056 PR):** Deploying and managing a self-hosted Headscale coordinator directly on the user's own server behind TLS through OpsCrew's Caddy edge proxy (with pinned `v0.29.8` image, version tracking in `plan.yaml`, and sequential upgrade checks).
+- **PR 2 (`T5609`, self-hosted Headscale coordinator add-on):** Deploying and managing a hardened Headscale `v0.29.8` coordinator directly on the app's cloud or own server behind OpsCrew's HTTPS reverse proxy (`caddy`, `nginx`, or `openlitespeed`), with file-mode ACL policy (`config/policy.hujson` reloaded via `SIGHUP`), pinned version tracking in `opscrew/plan.yaml` and `$DIR/.version`, fail-closed `0600` pre-upgrade SQLite backups, sequential minor-version upgrade checks at both plan and host level, `--keep-data` preserving `backups/`, `config/policy.hujson`, `.version`, and the data volume, refusal behind Cloudflare proxy (`dns.proxied: true`) or Cloudflare Tunnel (`target.access: "tunnel"`), `baseDomain` vs `hostname` validation, and destroy/shared-server warnings.
 
 ## User Stories
 

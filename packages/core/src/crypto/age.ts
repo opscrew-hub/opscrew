@@ -1,27 +1,51 @@
 /**
- * age X25519 keys in age's Bech32 forms: the identity `AGE-SECRET-KEY-1…` (upper case) and the
- * recipient `age1…` (lower case). sops embeds age, so these are all OpsCrew needs to make a key.
- * {@link ageDecryptStream} opens an age file encrypted to such a key, such as a snapshot's
- * off-server copy (024 plan.md 6.).
+ * age keys in age's Bech32 forms, of two kinds: legacy X25519 keys (the identity
+ * `AGE-SECRET-KEY-1…`, upper case, and the recipient `age1…`, lower case) and post-quantum hybrid
+ * ML-KEM-768 with X25519 ones (`AGE-SECRET-KEY-PQ-1…` and `age1pq1…`, 1,959 characters). sops
+ * embeds age, so these are all OpsCrew needs to make a key. {@link ageDecryptStream} opens an age
+ * file encrypted to such a key, such as a snapshot's off-server copy (024 plan.md 6.).
  */
+import * as nodeCrypto from "node:crypto";
 import {
-  createDecipheriv,
   createHmac,
   createPrivateKey,
   createPublicKey,
   diffieHellman,
   hkdfSync,
-  type KeyObject,
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
 import { Transform, type TransformCallback } from "node:stream";
 import { OpsCrewError } from "../errors";
+import { hpkeOpenBase, openChaCha20Poly1305, xwingDecapsulate, xwingPublicKey } from "./xwing";
 
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const GENERATOR = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+/**
+ * The start of an age identity's line, the legacy X25519 one (`AGE-SECRET-KEY-1…`) or the
+ * post-quantum hybrid one (`AGE-SECRET-KEY-PQ-1…`), for registering a key with the redactor.
+ */
+export const AGE_IDENTITY_LINE = /^AGE-SECRET-KEY-(?:PQ-)?1/;
+
 const IDENTITY_HRP = "age-secret-key-";
 const RECIPIENT_HRP = "age";
+const PQ_IDENTITY_HRP = "age-secret-key-pq-";
+const PQ_RECIPIENT_HRP = "age1pq";
+/** The kind of an age key: post-quantum hybrid (ML-KEM-768 with X25519) or legacy X25519. */
+export type AgeKeyKind = "post-quantum" | "legacy";
+/** Every form an age key takes: its HRP, its role, its kind and its payload's length. */
+const KEY_FORMS: readonly {
+  hrp: string;
+  role: "identity" | "recipient";
+  kind: AgeKeyKind;
+  bytes: number;
+}[] = [
+  { hrp: IDENTITY_HRP, role: "identity", kind: "legacy", bytes: 32 },
+  { hrp: PQ_IDENTITY_HRP, role: "identity", kind: "post-quantum", bytes: 32 },
+  { hrp: RECIPIENT_HRP, role: "recipient", kind: "legacy", bytes: 32 },
+  // The ML-KEM-768 encapsulation key (1,184 bytes), then the X25519 public key.
+  { hrp: PQ_RECIPIENT_HRP, role: "recipient", kind: "post-quantum", bytes: 1216 },
+];
 /** PKCS#8 DER of an X25519 private key, up to its 32 raw bytes (RFC 8410). */
 const X25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b656e04220420", "hex");
 
@@ -97,53 +121,142 @@ function recipientOfScalar(scalar: Uint8Array): string {
   return bech32Encode(RECIPIENT_HRP, new Uint8Array(spki.subarray(spki.length - 32)));
 }
 
+let postQuantumAvailable: boolean | undefined;
+
 /**
- * A new age X25519 key: the identity (`AGE-SECRET-KEY-1…`, the private key) and its recipient
- * (`age1…`). `random` supplies the 32 secret bytes (tests pass known ones).
+ * Whether this Node.js can make and open post-quantum age keys (Node.js 24.15 or later): it derives
+ * a key from a zero seed and looks for `crypto.decapsulate`, once per process.
  */
-export function generateAgeIdentity(random: (size: number) => Uint8Array = randomBytes): {
-  identity: string;
-  recipient: string;
-} {
+export function agePostQuantumAvailable(): boolean {
+  if (postQuantumAvailable === undefined) {
+    try {
+      xwingPublicKey(new Uint8Array(32));
+      postQuantumAvailable = typeof Reflect.get(nodeCrypto, "decapsulate") === "function";
+    } catch {
+      postQuantumAvailable = false;
+    }
+  }
+  return postQuantumAvailable;
+}
+
+/** Stops when this Node.js can't make or derive a post-quantum key. */
+function requirePostQuantum(): void {
+  if (!agePostQuantumAvailable()) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "A post-quantum age key needs Node.js 24.15 or later, and this Node.js is older.",
+      { hint: "Update Node.js to 24.15 or later, then run the command again." },
+    );
+  }
+}
+
+/**
+ * A new age key: the identity (the private key) and its recipient. `random` supplies the 32 secret
+ * bytes (tests pass known ones). `postQuantum` asks for a hybrid key (`AGE-SECRET-KEY-PQ-1…`,
+ * `age1pq1…`) or a legacy X25519 one (`AGE-SECRET-KEY-1…`, `age1…`); unset, a post-quantum key
+ * whenever this Node.js can make one ({@link agePostQuantumAvailable}, 078 design 1).
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a post-quantum key on Node.js older than 24.15.
+ */
+export function generateAgeIdentity(
+  random: (size: number) => Uint8Array = randomBytes,
+  options: { postQuantum?: boolean } = {},
+): { identity: string; recipient: string } {
+  const postQuantum = options.postQuantum ?? agePostQuantumAvailable();
+  if (postQuantum) requirePostQuantum();
   const scalar = random(32);
   if (scalar.length !== 32) throw new Error("An age identity needs exactly 32 random bytes.");
+  if (!postQuantum) {
+    return {
+      identity: bech32Encode(IDENTITY_HRP, scalar).toUpperCase(),
+      recipient: recipientOfScalar(scalar),
+    };
+  }
   return {
-    identity: bech32Encode(IDENTITY_HRP, scalar).toUpperCase(),
-    recipient: recipientOfScalar(scalar),
+    identity: bech32Encode(PQ_IDENTITY_HRP, scalar).toUpperCase(),
+    recipient: bech32Encode(PQ_RECIPIENT_HRP, xwingPublicKey(scalar)),
   };
 }
 
-/** The 32 secret bytes of an age identity; surrounding whitespace is ignored. */
+/** The age key whose form `text` has (no surrounding whitespace), or `undefined`. */
+function keyForm(text: string): { role: "identity" | "recipient"; kind: AgeKeyKind } | undefined {
+  const decoded = bech32Decode(text);
+  if (decoded === undefined) return undefined;
+  const form = KEY_FORMS.find((f) => f.hrp === decoded.hrp && f.bytes === decoded.bytes.length);
+  if (form === undefined) return undefined;
+  const cased = form.role === "identity" ? text.toUpperCase() : text.toLowerCase();
+  return text === cased ? form : undefined;
+}
+
+/**
+ * The kind of an age identity or recipient, by its form alone (HRP, case, checksum, length), or
+ * `undefined` when `text` is neither. It runs on every supported Node.js.
+ */
+export function ageKeyKind(text: string): AgeKeyKind | undefined {
+  return keyForm(text)?.kind;
+}
+
+/** True for an age identity of either kind, by its form alone: upper case, valid checksum. */
+export function isAgeIdentity(text: string): boolean {
+  return keyForm(text)?.role === "identity";
+}
+
+/** True for an age recipient of either kind, by its form alone: lower case, valid checksum. */
+export function isAgeRecipient(text: string): boolean {
+  return keyForm(text)?.role === "recipient";
+}
+
+/** The refusal of a text that is not an age identity; it never repeats the text. */
+function notAnIdentity(): OpsCrewError {
+  return new OpsCrewError("INVALID_INPUT", "That is not an age identity.", {
+    hint: "An age identity is one line that starts with AGE-SECRET-KEY-PQ-1 or AGE-SECRET-KEY-1.",
+  });
+}
+
+/** The 32 secret bytes of an age identity of either kind; surrounding whitespace is ignored. */
 function identityScalar(identity: string): Uint8Array {
   const text = identity.trim();
   const decoded = bech32Decode(text);
-  if (
-    decoded === undefined ||
-    decoded.hrp !== IDENTITY_HRP ||
-    decoded.bytes.length !== 32 ||
-    text !== text.toUpperCase()
-  ) {
-    throw new OpsCrewError("INVALID_INPUT", "That is not an age identity.", {
-      hint: "An age identity is one line that starts with AGE-SECRET-KEY-1.",
-    });
-  }
+  if (decoded === undefined || !isAgeIdentity(text)) throw notAnIdentity();
   return decoded.bytes;
 }
 
-/** The recipient (`age1…`) of an age identity; surrounding whitespace is ignored. */
+/**
+ * The recipient (`age1…` or `age1pq1…`) of an age identity of either kind; surrounding whitespace
+ * is ignored.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a post-quantum identity on Node.js older than 24.15.
+ */
 export function ageRecipientOf(identity: string): string {
-  return recipientOfScalar(identityScalar(identity));
+  const scalar = identityScalar(identity);
+  if (ageKeyKind(identity.trim()) === "legacy") return recipientOfScalar(scalar);
+  requirePostQuantum();
+  return bech32Encode(PQ_RECIPIENT_HRP, xwingPublicKey(scalar));
 }
 
-/** True for an age X25519 recipient: `age1…`, lower case, with a valid checksum and 32 bytes. */
-export function isAgeRecipient(text: string): boolean {
-  const decoded = bech32Decode(text);
-  return (
-    decoded !== undefined &&
-    text === text.toLowerCase() &&
-    decoded.hrp === RECIPIENT_HRP &&
-    decoded.bytes.length === 32
-  );
+/**
+ * Every identity of an age key text (one, or a key file with age-keygen's comment lines; blank
+ * lines skipped, CRLF accepted), each trimmed and checked by form. A text with no identity line is
+ * checked whole.
+ * @throws OpsCrewError `INVALID_INPUT` when an identity line, or the whole text, is not an identity.
+ */
+export function ageIdentities(text: string): string[] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => AGE_IDENTITY_LINE.test(line));
+  const identities = lines.length > 0 ? lines : [text.trim()];
+  if (!identities.every(isAgeIdentity)) throw notAnIdentity();
+  return identities;
+}
+
+/**
+ * A recipient short enough for a message: a post-quantum one (1,959 characters) as its first 17
+ * characters, `…` and its last 8 (the end of its checksum, to compare with a key file's
+ * `# public key:` line); anything else whole.
+ */
+export function shortAgeRecipient(recipient: string): string {
+  return recipient.startsWith(`${PQ_RECIPIENT_HRP}1`)
+    ? `${recipient.slice(0, 17)}…${recipient.slice(-8)}`
+    : recipient;
 }
 
 /** The first line of every age file (age-encryption.org/v1). */
@@ -152,6 +265,8 @@ export const AGE_VERSION = "age-encryption.org/v1";
 export const X25519_SPKI_PREFIX = Buffer.from("302a300506032b656e032100", "hex");
 /** The X25519 stanza's HKDF info. */
 export const X25519_INFO = "age-encryption.org/v1/X25519";
+/** The mlkem768x25519 stanza's HPKE info. */
+export const MLKEM768X25519_INFO = "age-encryption.org/mlkem768x25519";
 /** A plaintext chunk of the payload's STREAM, and its Poly1305 tag. */
 export const CHUNK_BYTES = 64 * 1024;
 const TAG_BYTES = 16;
@@ -182,21 +297,6 @@ function base64Of(text: string, bytes?: number): Buffer {
 /** HKDF-SHA-256 of `ikm` to 32 bytes. */
 export function hkdf(ikm: Uint8Array, salt: Uint8Array, info: string): Buffer {
   return Buffer.from(hkdfSync("sha256", ikm, salt, info, 32));
-}
-
-/** ChaCha20-Poly1305's opening of `sealed` (its tag last), or `undefined` when the tag is wrong. */
-function open(key: Buffer, nonce: Buffer, sealed: Buffer): Buffer | undefined {
-  if (sealed.length < TAG_BYTES) return undefined;
-  const decipher = createDecipheriv("chacha20-poly1305", key, nonce, { authTagLength: TAG_BYTES });
-  decipher.setAuthTag(sealed.subarray(sealed.length - TAG_BYTES));
-  try {
-    return Buffer.concat([
-      decipher.update(sealed.subarray(0, sealed.length - TAG_BYTES)),
-      decipher.final(),
-    ]);
-  } catch {
-    return undefined;
-  }
 }
 
 /** An age stanza of the header: its type, its arguments and its body. */
@@ -243,57 +343,118 @@ function parseHeader(text: string): Header {
 }
 
 /**
- * The file key of the first X25519 stanza `scalar` opens (age's X25519 recipient type), or
- * `undefined` when none is for this key.
+ * The file key an `X25519` stanza (`share`, `body`) wraps for the legacy identity `scalar` (age's
+ * X25519 recipient type), or `undefined` when the stanza is for another key. A share of low order
+ * is a damaged header, as age's `x25519_low_order` vector has it.
  */
-function unwrapFileKey(scalar: Uint8Array, stanzas: readonly Stanza[]): Buffer | undefined {
-  const privateKey: KeyObject = createPrivateKey({
+function unwrapX25519(scalar: Uint8Array, share: Buffer, body: Buffer): Buffer | undefined {
+  const privateKey = createPrivateKey({
     key: Buffer.concat([X25519_PKCS8_PREFIX, scalar]),
     format: "der",
     type: "pkcs8",
   });
   const spki = createPublicKey(privateKey).export({ format: "der", type: "spki" });
-  const own = spki.subarray(spki.length - 32);
-  for (const { args, body } of stanzas) {
-    if (args[0] !== "X25519") continue;
-    if (args.length !== 2 || body.length !== 32) throw damaged("has a damaged header");
-    const share = base64Of(args[1] as string, 32);
-    let shared: Buffer;
-    try {
-      const publicKey = createPublicKey({
-        key: Buffer.concat([X25519_SPKI_PREFIX, share]),
-        format: "der",
-        type: "spki",
-      });
-      shared = diffieHellman({ privateKey, publicKey });
-    } catch {
-      // A share of low order: no key can open it.
-      continue;
+  let shared: Buffer;
+  try {
+    const publicKey = createPublicKey({
+      key: Buffer.concat([X25519_SPKI_PREFIX, share]),
+      format: "der",
+      type: "spki",
+    });
+    shared = diffieHellman({ privateKey, publicKey });
+  } catch {
+    // Node.js refuses the all-zero secret a share of low order gives.
+    throw damaged("has a damaged header");
+  }
+  if (shared.every((byte) => byte === 0)) throw damaged("has a damaged header");
+  const wrap = hkdf(shared, Buffer.concat([share, spki.subarray(spki.length - 32)]), X25519_INFO);
+  return openChaCha20Poly1305(wrap, Buffer.alloc(12), body);
+}
+
+/**
+ * The file key an `mlkem768x25519` stanza (`enc`, `body`) wraps for the post-quantum identity
+ * `seed` (age's hybrid recipient type: X-Wing, then HPKE's base mode), or `undefined` when the
+ * stanza is for another key. An X25519 share of low order in `enc` is a damaged header, as age's
+ * `hybrid_low_order` vector has it.
+ */
+function unwrapHybrid(seed: Uint8Array, enc: Buffer, body: Buffer): Buffer | undefined {
+  const sharedSecret = xwingDecapsulate(seed, enc);
+  if (sharedSecret === undefined) throw damaged("has a damaged header");
+  return hpkeOpenBase(sharedSecret, MLKEM768X25519_INFO, body);
+}
+
+/** The stanza each kind of identity reads: its type, its argument's bytes, how it unwraps. */
+const STANZAS: Record<
+  AgeKeyKind,
+  {
+    type: string;
+    argBytes: number;
+    unwrap: (secret: Uint8Array, arg: Buffer, body: Buffer) => Buffer | undefined;
+  }
+> = {
+  legacy: { type: "X25519", argBytes: 32, unwrap: unwrapX25519 },
+  "post-quantum": { type: "mlkem768x25519", argBytes: 1120, unwrap: unwrapHybrid },
+};
+
+/** An identity of a key text: its kind and its 32 secret bytes. */
+interface Identity {
+  kind: AgeKeyKind;
+  secret: Uint8Array;
+}
+
+/**
+ * The file key of the first stanza an identity opens, trying each identity in turn on the stanzas
+ * of its kind (c2sp.org/age): `X25519` for a legacy identity, `mlkem768x25519` for a post-quantum
+ * one. It skips stanzas of other types, refuses one of its type without exactly one argument in
+ * canonical base64 of the type's length or with a body other than 32 bytes, and gives `undefined`
+ * when no stanza is for any identity.
+ */
+function unwrapFileKey(
+  identities: readonly Identity[],
+  stanzas: readonly Stanza[],
+): Buffer | undefined {
+  for (const { kind, secret } of identities) {
+    const { type, argBytes, unwrap } = STANZAS[kind];
+    for (const { args, body } of stanzas) {
+      if (args[0] !== type) continue;
+      if (args.length !== 2 || body.length !== 32) throw damaged("has a damaged header");
+      const fileKey = unwrap(secret, base64Of(args[1] as string, argBytes), body);
+      if (fileKey !== undefined) return fileKey;
     }
-    if (shared.every((byte) => byte === 0)) continue;
-    const wrap = hkdf(shared, Buffer.concat([share, own]), X25519_INFO);
-    const fileKey = open(wrap, Buffer.alloc(12), body);
-    if (fileKey?.length === 16) return fileKey;
   }
   return undefined;
 }
 
 /**
- * A stream that decrypts an age file (age-encryption.org/v1, research R3) with the X25519
- * `identity` (`AGE-SECRET-KEY-1…`, or the text of an age key file, whose comment lines are
- * skipped), such as the recovery copy's key the user keeps on this computer. It holds at most two
- * of the payload's 64 KiB chunks at a time, so a file of any size
- * streams through, and writes a chunk only once its tag checks. It fails closed, writing nothing
- * more: `SECRETS_KEY_REJECTED` when the file is not encrypted to the identity, `ARTIFACT_INVALID`
- * for a damaged header, a header MAC or a chunk tag that doesn't check, and a truncated file.
- * @throws OpsCrewError `INVALID_INPUT` at once when `identity` is no age identity.
+ * A stream that decrypts an age file (age-encryption.org/v1, research R3) with the identities of
+ * `keyText`: one identity of either kind (`AGE-SECRET-KEY-1…` or `AGE-SECRET-KEY-PQ-1…`), or the
+ * text of an age key file with one or more, whose comment lines are skipped, such as the recovery
+ * copy's key the user keeps on this computer. Each identity is tried in turn. It holds at most two
+ * of the payload's 64 KiB chunks at a time, so a file of any size streams through, and writes a
+ * chunk only once its tag checks. It fails closed, writing nothing more: `SECRETS_KEY_REJECTED`
+ * when the file is not encrypted to any identity, `ARTIFACT_INVALID` for a damaged header, a header
+ * MAC or a chunk tag that doesn't check, and a truncated file. On a Node.js without post-quantum
+ * support, post-quantum identities are left out and legacy ones still work; a file none of those
+ * opens but that has post-quantum stanzas stops with `PHASE_PRECONDITION` (Node.js 24.15), since a
+ * left-out identity may be its key.
+ * @throws OpsCrewError at once: `INVALID_INPUT` when an identity line of `keyText`, or the whole
+ * text, is no age identity; `PHASE_PRECONDITION` when its identities are all post-quantum and this
+ * Node.js is older than 24.15.
  */
-export function ageDecryptStream(identity: string): Transform {
-  const line = identity
-    .split(/\r?\n/)
-    .map((text) => text.trim())
-    .find((text) => text.startsWith("AGE-SECRET-KEY-1"));
-  const scalar = identityScalar(line ?? identity);
+export function ageDecryptStream(keyText: string): Transform {
+  const identities: Identity[] = [];
+  let postQuantumLeftOut = false;
+  for (const identity of ageIdentities(keyText)) {
+    // ageIdentities checked the identity's form, so it has a kind.
+    const kind = ageKeyKind(identity) as AgeKeyKind;
+    if (kind === "legacy" || agePostQuantumAvailable()) {
+      identities.push({ kind, secret: identityScalar(identity) });
+    } else {
+      postQuantumLeftOut = true;
+    }
+  }
+  // Only post-quantum identities, and a Node.js that can't open their stanzas: stop now.
+  if (identities.length === 0) requirePostQuantum();
   let pending: Buffer = Buffer.alloc(0);
   let payloadKey: Buffer | undefined;
   let counter = 0;
@@ -307,8 +468,13 @@ export function ageDecryptStream(identity: string): Transform {
       return false;
     }
     const header = parseHeader(pending.subarray(0, end + 1).toString("latin1"));
-    const fileKey = unwrapFileKey(scalar, header.stanzas);
+    const fileKey = unwrapFileKey(identities, header.stanzas);
     if (fileKey === undefined) {
+      // A post-quantum identity left out may be the key of the file's post-quantum stanzas.
+      const pqType = STANZAS["post-quantum"].type;
+      if (postQuantumLeftOut && header.stanzas.some(({ args }) => args[0] === pqType)) {
+        requirePostQuantum();
+      }
       throw new OpsCrewError(
         "SECRETS_KEY_REJECTED",
         "The age key cannot open the encrypted file: it is not one of the keys the file was encrypted to.",
@@ -330,7 +496,7 @@ export function ageDecryptStream(identity: string): Transform {
     const nonce = Buffer.alloc(12);
     nonce.writeUIntBE(counter, 5, 6);
     nonce[11] = last ? 1 : 0;
-    const plain = open(payloadKey as Buffer, nonce, sealed);
+    const plain = openChaCha20Poly1305(payloadKey as Buffer, nonce, sealed);
     if (plain === undefined) {
       throw damaged(last ? "is cut short or was changed" : "was changed");
     }

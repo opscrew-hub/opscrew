@@ -1,6 +1,7 @@
 import type { ComputeOffer, Money } from "@opscrew/contracts";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { STATIC_PRICES_AS_OF } from "@opscrew/provider-hetzner";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { EXCHANGE_RATE_NOTE } from "../../design/cost";
 import { makeRequirements, offer, ownPlan, portainerPlan, testPlan } from "../../testing";
@@ -175,6 +176,32 @@ describe("costRules: the other provider", () => {
     );
     expect(why).toContain(`${EXCHANGE_RATE_NOTE.slice(0, -1)} []`);
     expect(why).toContain("maintenance window");
+  });
+
+  it("never proposes a provider whose servers are set up by host plans (ADR 0029 D15)", async () => {
+    const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+    expect(hostPlan.length).toBeGreaterThan(0);
+    // Its offers carry no price, so it would be the cheapest move of all were it offered.
+    const free = await Promise.all(
+      hostPlan.map(async ({ connector, samples: { location } }): Promise<PriceList> => {
+        const catalog = connector({ env: {} }).catalog();
+        const offers = await catalog.listOffers(location);
+        return {
+          provider: catalog.provider,
+          location,
+          offers,
+          extras: await catalog.extras(location),
+        };
+      }),
+    );
+    const readings = readingsOf(droplet, {
+      servers: { app: server(reading({ cpus: 1 })) },
+      prices: [...free, ...(await prices())],
+      requirements: eu,
+    });
+    expect(costed(readings).map((proposal) => proposal.apply)).toEqual([
+      { kind: "command", command: "opscrew retarget --to hetzner" },
+    ]);
   });
 
   it("proposes no move when the other provider costs more", async () => {

@@ -154,7 +154,9 @@ export function registerSecretsTools(
           .string()
           .nullable()
           .optional()
-          .describe("Backup public key (age1…) to use instead; null drops it; omit to keep it."),
+          .describe(
+            "Backup public key (age1… or age1pq1…) to use instead; null drops it; omit to keep it.",
+          ),
       }),
       annotations: {
         readOnlyHint: false,

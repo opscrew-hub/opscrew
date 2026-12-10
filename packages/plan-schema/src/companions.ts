@@ -40,6 +40,26 @@ export const COMPANION_CAP_ALLOWLIST = [
 export const CompanionCapabilitySchema = z.enum(COMPANION_CAP_ALLOWLIST);
 export type CompanionCapability = z.output<typeof CompanionCapabilitySchema>;
 
+/**
+ * A container's `capAdd` (a companion's, and the app's own `app.capAdd`): 1 to all of
+ * {@link COMPANION_CAP_ALLOWLIST}, each once, added back after `cap_drop: [ALL]`.
+ */
+export const CapAddSchema = z
+  .array(CompanionCapabilitySchema)
+  .min(1, { message: "must list at least one capability, or omit capAdd" })
+  .max(COMPANION_CAP_ALLOWLIST.length)
+  .superRefine((caps, ctx) => {
+    for (const [i, cap] of caps.entries()) {
+      if (caps.indexOf(cap) !== i) {
+        ctx.addIssue({
+          code: "custom",
+          path: [i],
+          message: `duplicate capability "${cap}"; list each capability once`,
+        });
+      }
+    }
+  });
+
 /** OCI image repository name (optionally with registry host and port; no tag, digest, or spaces). */
 const IMAGE_REPO =
   /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?(?::[0-9]+)?(?:\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)*$/;
@@ -324,14 +344,9 @@ export const CompanionServiceSchema = z
       .max(8, { message: "supports at most 8 tmpfs mounts per companion" })
       .optional()
       .describe("Optional writable in-memory tmpfs paths (useful with readOnlyRoot: true)."),
-    capAdd: z
-      .array(CompanionCapabilitySchema)
-      .min(1, { message: "must list at least one capability, or omit capAdd" })
-      .max(COMPANION_CAP_ALLOWLIST.length)
-      .optional()
-      .describe(
-        "Strictly allowlisted Linux capabilities added back after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
-      ),
+    capAdd: CapAddSchema.optional().describe(
+      "Strictly allowlisted Linux capabilities added back after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
+    ),
   })
   .superRefine((companion, ctx) => {
     if (companion.envFrom !== undefined) {
@@ -410,21 +425,6 @@ export const CompanionServiceSchema = z
           });
         } else {
           seenTmpfs.add(clean);
-        }
-      }
-    }
-
-    if (companion.capAdd !== undefined) {
-      const seenCaps = new Set<string>();
-      for (const [i, cap] of companion.capAdd.entries()) {
-        if (seenCaps.has(cap)) {
-          ctx.addIssue({
-            code: "custom",
-            path: ["capAdd", i],
-            message: `duplicate capability "${cap}"; list each capability once`,
-          });
-        } else {
-          seenCaps.add(cap);
         }
       }
     }

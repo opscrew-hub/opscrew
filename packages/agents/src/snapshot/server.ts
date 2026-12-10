@@ -1,11 +1,12 @@
 /**
  * `opscrew snapshot --server [--stop] [--server-name <name>]` and `opscrew restore --server <id>`
  * (024 US4, FR-2405, plan.md 5., D5): the provider's snapshot of a whole server OpsCrew created at
- * Hetzner Cloud or DigitalOcean, and a rebuild of that server from one in place, keeping its id,
- * addresses and firewall. Both go through the connectors only, never `tofu apply`; the server
- * modules ignore the image, so the next provision plans no replacement. A restore is
- * destroy-grade (`allowDestroy` and the server's name typed) and ends with the app's health check
- * `opscrew verify` runs. Own servers, Portainer and this computer are refused, naming the data
+ * a cloud server provider (an own server OpsCrew created, at the provider that created it: ADR
+ * 0029, D15), and a rebuild of that server from one in place, keeping its id, addresses and
+ * firewall. Both go through the connectors only, never `tofu apply`; the server modules ignore the
+ * image, so the next provision plans no replacement. A restore is destroy-grade (`allowDestroy`
+ * and the server's name typed) and ends with the app's health check `opscrew verify` runs. Own
+ * servers OpsCrew did not create, Portainer and this computer are refused, naming the data
  * snapshot instead.
  */
 import type {
@@ -42,7 +43,8 @@ import { destroyTexts } from "../destroy/texts";
 import { requireNoOtherPause, withDeploysPausedUntilDone } from "../move/deploys";
 import { refusedBeforeChange } from "../previews/host";
 import { NOTHING_CHANGED } from "../promote/shared";
-import { providerProfile, VPS_PROVIDERS, vpsConnector } from "../providers";
+import { CLOUD_SERVER_PROVIDERS, providerProfile, vpsConnector } from "../providers";
+import { createdTarget } from "../provision/created";
 import { missing } from "../provision/credentials";
 import type { GitHubApi } from "../provision/types";
 import { primaryServer, type ReplicatedService } from "../replica/bootstrap";
@@ -187,7 +189,7 @@ function noProviderServer(run: SnapshotRun, which: string, command: string): Ops
         : `${which === APP_SERVER ? "The app's server" : `Server ${which}`} of ${environment} is your own server`;
   return new OpsCrewError(
     "PHASE_PRECONDITION",
-    `${place}, and \`${command}\` only works on a server OpsCrew created at ${orText(VPS_PROVIDERS.map((id) => providerProfile(id).displayName))}, whose provider snapshots and rebuilds it. ${NOTHING_CHANGED}`,
+    `${place}, and \`${command}\` only works on a server OpsCrew created at ${orText(CLOUD_SERVER_PROVIDERS.map((id) => providerProfile(id).displayName))}, whose provider snapshots and rebuilds it. ${NOTHING_CHANGED}`,
     {
       hint: `\`opscrew snapshot${flags}\` takes a snapshot of the app's data there, \`opscrew snapshot list${flags}\` shows them and \`opscrew restore <id>${flags}\` restores one.`,
     },
@@ -207,19 +209,45 @@ interface FoundServer {
   provider: CloudProvider;
   api: ServerSnapshotApi;
   server: AppServer;
-  /** Its location and size in the plan. */
-  target: { location: string; serverType: string };
+  /**
+   * Its location and size in the plan; absent for an own server OpsCrew created, which the user
+   * owns and whose snapshots have no price.
+   */
+  target?: { location: string; serverType: string };
 }
 
-/** The server `--server-name` names (default the app's) with its provider and API, found there. */
-async function serverToSnapshot(run: SnapshotRun, which: string): Promise<FoundServer> {
+/** What a whole-server command does to the server it finds, for {@link serverToSnapshot}'s refusals. */
+export interface ServerAction {
+  /** The verb: `snapshot`, `reboot`. */
+  verb: string;
+  /** The sentence that says nothing changed: {@link NOTHING_TAKEN}. */
+  nothing: string;
+  /** The refusal where OpsCrew created no server (`which`: `app` or an extra server's name). */
+  noServer: (run: SnapshotRun, which: string) => OpsCrewError;
+}
+
+const SNAPSHOT_ACTION: ServerAction = {
+  verb: "snapshot",
+  nothing: NOTHING_TAKEN,
+  noServer: (run, which) => noProviderServer(run, which, "opscrew snapshot --server"),
+};
+
+/**
+ * The server `--server-name` names (default the app's) with its provider and API, found there;
+ * `action` words the refusals (default the snapshot's).
+ */
+export async function serverToSnapshot(
+  run: SnapshotRun,
+  which: string,
+  action: ServerAction = SNAPSHOT_ACTION,
+): Promise<FoundServer> {
   const { plan, environment, flags } = run;
   const extra = plan.servers?.find((server) => server.name === which);
   if (which !== APP_SERVER && extra === undefined) {
     const names = (plan.servers ?? []).map((server) => server.name);
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `${environment} has no server ${which}. ${NOTHING_TAKEN}`,
+      `${environment} has no server ${which}. ${action.nothing}`,
       {
         hint:
           names.length === 0
@@ -229,10 +257,11 @@ async function serverToSnapshot(run: SnapshotRun, which: string): Promise<FoundS
     );
   }
   const target = extra === undefined ? plan.target : extra.target;
-  if (!isCloudProvider(target.provider) || !("serverType" in target)) {
-    throw noProviderServer(run, which, "opscrew snapshot --server");
-  }
-  const provider = target.provider;
+  // The app's own server OpsCrew created goes through the provider that created it (ADR 0029, D15).
+  const created = extra === undefined ? createdTarget(plan) : undefined;
+  const cloud = isCloudProvider(target.provider) && "serverType" in target ? target : undefined;
+  const provider = created?.provider ?? cloud?.provider;
+  if (provider === undefined) throw action.noServer(run, which);
   const profile = providerProfile(provider);
   const api = serverApi(run, provider);
   if (api === undefined) throw noToken(run, provider);
@@ -244,14 +273,14 @@ async function serverToSnapshot(run: SnapshotRun, which: string): Promise<FoundS
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       server === undefined
-        ? `OpsCrew found no ${noun} ${name} of ${environment} at ${profile.displayName}. ${NOTHING_TAKEN}`
-        : `Several ${noun}s at ${profile.displayName} are named ${name}, so OpsCrew cannot tell which one to snapshot. ${NOTHING_TAKEN}`,
+        ? `OpsCrew found no ${noun} ${name} of ${environment} at ${profile.displayName}. ${action.nothing}`
+        : `Several ${noun}s at ${profile.displayName} are named ${name}, so OpsCrew cannot tell which one to ${action.verb}. ${action.nothing}`,
       {
         hint: `Check the ${noun}s in ${where} (\`opscrew drift${flags}\` shows what changed outside OpsCrew), then try again.`,
       },
     );
   }
-  return { provider, api, server, target };
+  return { provider, api, server, ...(cloud === undefined ? {} : { target: cloud }) };
 }
 
 /** `€0.011`: a rate with the digits it has, unlike {@link formatMoney}'s two. */
@@ -278,7 +307,7 @@ function priceText(price: Money): string {
 async function prices(
   deps: PhaseDeps,
   services: ServerSnapshotServices,
-  { provider, target }: FoundServer,
+  { provider, target }: FoundServer & { target: NonNullable<FoundServer["target"]> },
 ): Promise<{ extras: ProviderExtras; diskGb?: number; includedSnapshots?: number }> {
   const catalog = services.catalog?.(provider) ?? vpsConnector(provider, deps).catalog();
   const offer = (await catalog.listOffers(target.location)).find(
@@ -473,12 +502,14 @@ async function snapshotWith(
 }
 
 /**
- * `opscrew snapshot --server` on the environment `deps` belong to: refused on own servers,
- * Portainer, this computer and while a deploy or a move runs; otherwise shows what it costs (at
- * most the server's disk at the provider's snapshot rate) and that attached volumes are not in it,
- * then takes the provider's snapshot of the app's server (or `--server-name`'s), while it runs
- * after writing its memory to its disk, or with `--stop` shut down after approving that
- * downtime and started again. The result has its billed size and monthly price, once known.
+ * `opscrew snapshot --server` on the environment `deps` belong to: refused on own servers OpsCrew
+ * did not create, Portainer, this computer and while a deploy or a move runs; otherwise shows what
+ * it costs (at most the server's disk at the provider's snapshot rate) and that attached volumes
+ * are not in it, or, for an own server OpsCrew created, that its snapshot has no price and lives
+ * and dies with it, then takes the provider's snapshot of the app's server (or `--server-name`'s),
+ * while it runs after writing its memory to its disk, or with `--stop` shut down after approving
+ * that downtime and started again. The result has its billed size and monthly price, once known
+ * (never for an own server OpsCrew created).
  * @throws OpsCrewError `PHASE_PRECONDITION` for each refusal, `INVALID_INPUT` for an unknown
  * `--server-name`, `CREDENTIALS_MISSING` without the provider's token, `APPROVAL_REFUSED` when the
  * downtime is not approved, `PROVIDER_ERROR` when the provider fails.
@@ -501,16 +532,28 @@ export async function takeServerSnapshot(
   await requireNoDeployOrMove(run, "take a snapshot of a server");
   const profile = providerProfile(provider);
   const { noun, console: where } = destroyTexts(provider);
-  const { extras, diskGb, includedSnapshots } = await prices(deps, options.services ?? {}, found);
-  await requireSnapshotRoom(run, found, includedSnapshots);
+  // An own server OpsCrew created (no location or size in the plan) is the user's: no price.
+  const priced =
+    found.target === undefined
+      ? undefined
+      : await prices(deps, options.services ?? {}, { ...found, target: found.target });
+  if (priced !== undefined) await requireSnapshotRoom(run, found, priced.includedSnapshots);
   const lines = [
     `A snapshot of the whole ${noun} ${server.name} of ${environment} at ${profile.displayName}:`,
     stop
       ? `- The ${noun} is shut down for it and started again after: the app is offline meanwhile, usually a few minutes (up to 5 minutes to shut down cleanly, then as long as the snapshot takes).`
       : `- It is taken while the ${noun} runs. OpsCrew first writes what the ${noun} holds in memory to its disk, so the data the app saved is in it; data being written at that very moment can still be incomplete. \`opscrew snapshot --server --stop${flags}\` shuts the ${noun} down for it instead.`,
-    `- ${priceLine(provider, extras, diskGb, includedSnapshots)}`,
-    `- It holds the ${noun}'s own disk only: volumes attached to it at ${profile.displayName} are not included.`,
-    `- It stays at ${profile.displayName} until you delete it (\`opscrew snapshot delete <id>${flags}\`).`,
+    ...(priced === undefined
+      ? []
+      : [`- ${priceLine(provider, priced.extras, priced.diskGb, priced.includedSnapshots)}`]),
+    ...(priced === undefined
+      ? [
+          `- It is kept on the ${noun}'s own storage, so it lives and dies with the ${noun}: deleting the ${noun} deletes it too. OpsCrew's encrypted off-server snapshots (\`opscrew snapshot${flags}\`) stay the durable backup.`,
+        ]
+      : [
+          `- It holds the ${noun}'s own disk only: volumes attached to it at ${profile.displayName} are not included.`,
+          `- It stays at ${profile.displayName} until you delete it (\`opscrew snapshot delete <id>${flags}\`).`,
+        ]),
   ];
   deps.reporter.info(lines.join("\n"));
   if (stop) {
@@ -526,6 +569,18 @@ export async function takeServerSnapshot(
     }
   }
   const id = await snapshotWith(run, { provider, api, server, which, stop });
+  const result = {
+    id,
+    where: `at ${profile.displayName} (${noun} ${server.name})`,
+    server: { provider, id: server.id, name: server.name },
+  };
+  if (priced === undefined) {
+    deps.reporter.success(
+      `Took the snapshot ${id} of the ${noun} ${server.name} of ${environment} at ${profile.displayName}, on the ${noun}'s own storage. Delete it with \`opscrew snapshot delete ${id}${flags}\` when you no longer need it.`,
+    );
+    return result;
+  }
+  const { extras } = priced;
   const sizeGb = (await api.listSnapshots(server.id)).find((s) => s.id === id)?.sizeGb;
   const rate = extras.snapshotPerGbMonth;
   const monthly = sizeGb === undefined || rate === undefined ? undefined : priceOf(sizeGb, rate);
@@ -541,9 +596,7 @@ export async function takeServerSnapshot(
     `Took the snapshot ${id} of the ${noun} ${server.name} of ${environment} at ${profile.displayName} (${billed}). Delete it in ${where} or with \`opscrew snapshot delete ${id}${flags}\` when you no longer need it.`,
   );
   return {
-    id,
-    where: `at ${profile.displayName} (${noun} ${server.name})`,
-    server: { provider, id: server.id, name: server.name },
+    ...result,
     ...(sizeGb === undefined ? {} : { sizeGb }),
     ...(monthly === undefined ? {} : { monthly }),
   };
@@ -553,19 +606,23 @@ export async function takeServerSnapshot(
  * The restore's approval text: what is lost, what stays, the protection's lift, and `more` (what
  * follows the rebuild) before the typed name. At a provider whose snapshots are included in the
  * price (`snapshots.kind: "included"`), it says first that the rebuild deletes the snapshots of the
- * server taken after this one (`snapshots`: those OpsCrew lists, of every server).
+ * server taken after this one (`snapshots`: those OpsCrew lists, of every server). The snapshot of
+ * an own server OpsCrew created (`created`) holds every disk the server has, and its rollback keeps
+ * the snapshots taken after it.
  */
 function restoreLines(
   found: ProviderSnapshot,
   snapshots: readonly ProviderSnapshot[],
   more: readonly string[],
+  created: boolean,
 ): string[] {
   const { entry } = found;
   const server = entry.server as NonNullable<SnapshotEntry["server"]>;
   const profile = providerProfile(server.provider);
   const noun = profile.serverNoun;
+  // A created server's rollback keeps the snapshots taken after it.
   const newer =
-    cloudProvider(server.provider).offering.snapshots.kind === "included"
+    !created && cloudProvider(server.provider).offering.snapshots.kind === "included"
       ? snapshots
           .map((other) => other.entry)
           .filter(
@@ -588,7 +645,9 @@ function restoreLines(
           `The ${noun}'s delete and rebuild protection is lifted for the rebuild and set again right after it, whether it succeeds or fails.`,
         ]
       : []),
-    `Volumes attached to the ${noun} are not in the snapshot and are not changed.`,
+    created
+      ? `Every disk of the ${noun} goes back to the snapshot.`
+      : `Volumes attached to the ${noun} are not in the snapshot and are not changed.`,
     `The app is offline until the ${noun} has started from the snapshot; OpsCrew then checks that it answers.`,
     ...more,
     `Typing ${server.name} approves it.`,
@@ -599,9 +658,9 @@ function restoreLines(
  * The app's health endpoint, as `opscrew verify` checks it, polled until it answers 200 or 5
  * minutes have passed; `undefined` when this computer does not know where the app is.
  */
-async function appHealth(
+export async function appHealth(
   run: SnapshotRun,
-  services: ServerSnapshotServices,
+  services: Pick<ServerSnapshotServices, "sleep" | "now">,
 ): Promise<CheckResult | undefined> {
   const { deps, plan, flags } = run;
   let url = siteUrl(plan);
@@ -642,11 +701,11 @@ async function appHealth(
 }
 
 /**
- * `opscrew restore --server <id>` on the environment `deps` belong to: refused on own servers,
- * Portainer, this computer and while a deploy or a move runs; otherwise finds the whole-server
- * snapshot `id` among those OpsCrew took of the app's servers, asks the destroy-grade approval
- * (`allowDestroy`, the server's name typed, `--confirm <name>` in a script; its hash covers the
- * snapshot, the server and the text), rebuilds that server from it in place through its
+ * `opscrew restore --server <id>` on the environment `deps` belong to: refused on own servers
+ * OpsCrew did not create, Portainer, this computer and while a deploy or a move runs; otherwise
+ * finds the whole-server snapshot `id` among those OpsCrew took of the app's servers, asks the
+ * destroy-grade approval (`allowDestroy`, the server's name typed, `--confirm <name>` in a script;
+ * its hash covers the snapshot, the server and the text), rebuilds that server from it in place through its
  * connector, and checks that the app answers, as `opscrew verify` does. A PostgreSQL standby whose
  * primary or standby runs on that server (057) is copied again within the same plan once the
  * server is back, before that check ({@link restoredStandbys}). When the rotation record
@@ -715,14 +774,20 @@ export async function restoreServerSnapshot(
     return { api, ...(await githubCoordinates(gitClient(deps))) };
   });
   const standbys = restoredStandbys(run.plan, extra?.name ?? APP_SERVER, flags);
-  const lines = restoreLines(found, snapshots, [
-    ...(relogin === undefined ? [] : serverReloginLines(relogin)),
-    ...restoredKeyLines(keys, flags),
-    ...standbys.flatMap((standby) => [
-      `Then OpsCrew copies the standby of ${standby.service.name} again (\`opscrew db replica rebuild\`), since the restore replaced a data folder that replication can't follow:`,
-      ...standby.lines,
-    ]),
-  ]);
+  const lines = restoreLines(
+    found,
+    snapshots,
+    [
+      ...(relogin === undefined ? [] : serverReloginLines(relogin)),
+      ...restoredKeyLines(keys, flags),
+      ...standbys.flatMap((standby) => [
+        `Then OpsCrew copies the standby of ${standby.service.name} again (\`opscrew db replica rebuild\`), since the restore replaced a data folder that replication can't follow:`,
+        ...standby.lines,
+      ]),
+    ],
+    // Only the app's server is ever one OpsCrew created for an own target (ADR 0029, D15).
+    extra === undefined && createdTarget(run.plan)?.provider === server.provider,
+  );
   const hash = sha256Hex(
     JSON.stringify({
       provider: server.provider,

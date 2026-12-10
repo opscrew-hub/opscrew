@@ -1,6 +1,6 @@
 import { sha256Hex } from "@opscrew/core";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { homePlan, testContext, testPlan } from "../__fixtures__/plans";
@@ -595,7 +595,7 @@ describe("OpsCrew's cloud servers", () => {
   const template = SERVER_MODULE_FILES["cloud-init.yaml.tftpl"] ?? "";
 
   it("create the edge's, the apps' and the data folders for deploy at first boot, as on own servers", () => {
-    for (const { terraform } of CLOUD_PROVIDERS) {
+    for (const { terraform } of CLOUD_TARGET_PROVIDERS) {
       expect(MODULE_FILES[`${terraform.module.name}/cloud-init.yaml.tftpl`]).toBe(template);
     }
     // The template's whole-line directives (`%{ if web ~}`) are not YAML; the lines between stay.

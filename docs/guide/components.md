@@ -78,13 +78,15 @@ When it reaches its limit, only that container is restarted. Design adds up:
   uses one);
 - 384 MB for the system.
 
-On [Hetzner Cloud](hetzner.md) and [DigitalOcean](digitalocean.md) it picks a server that fits. Design refuses when the limits do not
+On a server OpsCrew creates at one of
+[the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs), it picks a server
+that fits. Design refuses when the limits do not
 fit the server, and warns when less than 15% of its memory stays free. On a server you already
 have, it uses the memory it reads there, minus the limits of the other OpsCrew apps on it (see
 [Deploy to a server you already have](own-server.md)).
 
 Each service also has a smallest server it runs well on, from 512 MB for [NATS](https://nats.io/) or Valkey to 4 GB
-for [OpenSearch](https://opensearch.org/), Elasticsearch and Neo4j. On Hetzner Cloud and DigitalOcean, design picks a server
+for [OpenSearch](https://opensearch.org/), Elasticsearch and Neo4j. At a cloud provider, design picks a server
 at least that big. On a server you already have, it warns you when the server is smaller.
 
 ## The app's kept folder
@@ -139,7 +141,8 @@ broker is yours to choose, because its data may need a migration.
 
 ## Where components run
 
-- **Hetzner Cloud and DigitalOcean:** one app per server, with its components next to it. A service
+- **A server OpsCrew creates at a cloud provider:** the app, with its components next to it
+  (another app can [share the server](shared-server.md)). A service
   can also get a server of its own, linked privately to the app's: see
   [split placement](split-placement.md).
 - **A server you already have:** several OpsCrew apps can share it, each with its own components

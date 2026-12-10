@@ -68,10 +68,14 @@ export function asLogin(script: string): string {
 
 /**
  * The command that runs `script` as the deploy user, for a root shell ({@link asRoot}): `runuser`
- * without a login shell, so stdin (a secret) reaches the script.
+ * without a login shell, so stdin (a secret) reaches the script. It starts in `/`: a root login's
+ * shell starts in `/root` (mode 700) and an admin's in a home deploy cannot enter either, `runuser`
+ * keeps that folder, and Docker Compose 5.8 then stops on `stat .: permission denied`. The `cd`
+ * comes before `runuser`, so the script's first line stays its header; `cd` reads no stdin, so a
+ * secret piped into the command ({@link pipedScript}) still reaches `runuser`.
  */
 export function asDeployUser(script: string): string {
-  return `runuser -u deploy -- sh -c ${shellQuote(script)}`;
+  return `cd / && runuser -u deploy -- sh -c ${shellQuote(script)}`;
 }
 
 /**

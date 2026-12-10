@@ -1,9 +1,16 @@
 import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { generateAgeIdentity, NodeCommandRunner, sha256Hex, sopsEncrypt } from "@opscrew/core";
+import {
+  agePostQuantumAvailable,
+  generateAgeIdentity,
+  NodeCommandRunner,
+  sha256Hex,
+  sopsEncrypt,
+} from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { LOCAL_TOOLS } from "@opscrew/iac-templates";
-import { writeArtifact } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readReportKey } from "../check/key";
 import { planProvisionUptime, provisionUptime, readUptimeRecord } from "../check/uptime";
 import {
@@ -14,7 +21,8 @@ import {
   WEBHOOK_URL,
 } from "../check/uptime.fakes";
 import { recordServerAddress } from "../shared/server-record";
-import { SERVER_IPV4 } from "../testing";
+import { SERVER_IPV4, testPlan } from "../testing";
+import { writeAppValues } from "../values/record";
 import { FAKE_SOPS } from "./__fixtures__/fake-sops";
 import {
   exposed,
@@ -29,6 +37,16 @@ import {
 import { refreshRecoveryCopy } from "./copy";
 import { localPath } from "./files";
 import { restoreRecoveryCopy } from "./restore";
+
+/** The Node.js 22 path: while `forced` is set, it stands in for core's probe. */
+const probe = vi.hoisted(() => ({ forced: undefined as boolean | undefined }));
+vi.mock("@opscrew/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@opscrew/core")>();
+  return {
+    ...actual,
+    agePostQuantumAvailable: () => probe.forced ?? actual.agePostQuantumAvailable(),
+  };
+});
 
 const PLAN = { app: { name: "shop" } } as const;
 const POSIX = process.platform !== "win32";
@@ -168,6 +186,45 @@ describe("restoreRecoveryCopy", () => {
     });
     expect(asked).toEqual([]);
     expect(again?.plan.changes).toEqual([]);
+  });
+
+  it("keeps a mapped service host readable in its output and still masks a mapped password (071)", async () => {
+    const password = fakeSecret("generic-password", "mapped");
+    const first = await recoveryWorld();
+    await writeAppValues(
+      first.deps,
+      { app: { env: [] } },
+      { app: { WORDPRESS_DB_HOST: "db-pooler", WORDPRESS_DB_PASSWORD: password }, build: {} },
+    );
+    const keyFile = join(first.keys, "age-key.txt");
+    const made = await refreshRecoveryCopy(first.deps, PLAN, {
+      repositoryPrivate: async () => true,
+      keyOut: async () => keyFile,
+    });
+    if (!made.changed) throw new Error(`no copy: ${made.warning}`);
+
+    // A clone on another computer: the plan maps the database's host and password to the app's names.
+    const second = await recoveryWorld({ sops: first.sops });
+    await writeRepositoryFiles(second.root, made.repositoryFiles);
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      services: base.services.map((service) =>
+        service.kind === "postgres"
+          ? {
+              ...service,
+              variables: { host: "WORDPRESS_DB_HOST", password: "WORDPRESS_DB_PASSWORD" },
+            }
+          : service,
+      ),
+    });
+    await writeArtifact("plan", second.deps.paths.files.plan, plan);
+    const result = await restoreRecoveryCopy(second.deps, {
+      identity: await readFile(keyFile, "utf8"),
+    });
+    expect(result.restored).toContain("home/app_values.json");
+    expect(second.deps.redactor.redact("the host is db-pooler")).toBe("the host is db-pooler");
+    expect(second.deps.redactor.redact(`x ${password} y`)).not.toContain(password);
   });
 
   it("a wrong key, or text that is no key, writes nothing", async () => {
@@ -313,6 +370,132 @@ describe("restoreRecoveryCopy", () => {
     );
     expect(error.code).toBe("PHASE_PRECONDITION");
     expect(error.message).toContain("no recovery copy (opscrew/secrets.sops.json)");
+  });
+});
+
+const NO_PQ = !agePostQuantumAvailable();
+type AgeKey = ReturnType<typeof generateAgeIdentity>;
+
+/** age-keygen's key file text holding `keys`, each with its comment lines. */
+function keyFileText(keys: readonly AgeKey[], eol = "\n"): string {
+  const lines = keys.flatMap((key) => [
+    "# created: 2026-12-10T10:00:00Z",
+    `# public key: ${key.recipient}`,
+    key.identity,
+  ]);
+  return `${lines.join(eol)}${eol}`;
+}
+
+/** The identity lines of a key text. */
+function ageLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("AGE-SECRET-KEY-"))
+    .map((line) => line.trim());
+}
+
+/**
+ * A copy the fake sops sealed to the user's own `recipient`; `clone()` gives a fresh clone of its
+ * repository on another computer.
+ */
+async function sealedCopy(recipient: string) {
+  const first = await recoveryWorld();
+  await writeLocal(first.deps, provisionedFiles());
+  const made = await refreshRecoveryCopy(first.deps, PLAN, {
+    repositoryPrivate: async () => true,
+    recipient: async () => recipient,
+  });
+  if (!made.changed) throw new Error(`no copy: ${made.warning}`);
+  return {
+    sops: first.sops,
+    clone: async () => {
+      const second = await recoveryWorld({ sops: first.sops });
+      await writeRepositoryFiles(second.root, made.repositoryFiles);
+      return second;
+    },
+  };
+}
+
+describe("restoreRecoveryCopy with either kind of key (078)", () => {
+  afterEach(() => {
+    probe.forced = undefined;
+  });
+
+  it.skipIf(NO_PQ)(
+    "opens a post-quantum copy with its key file, the key alone and a file of both keys, and a legacy copy with that file (needs Node.js 24.15 or later)",
+    async () => {
+      const legacy = generateAgeIdentity(undefined, { postQuantum: false });
+      const hybrid = generateAgeIdentity(undefined, { postQuantum: true });
+      const both = keyFileText([legacy, hybrid], "\r\n");
+      const copies = [
+        { copy: await sealedCopy(hybrid.recipient), key: keyFileText([hybrid]) },
+        // `--from-env`'s text: the key alone.
+        { copy: await sealedCopy(hybrid.recipient), key: `${hybrid.identity}\n` },
+        { copy: await sealedCopy(hybrid.recipient), key: both },
+        { copy: await sealedCopy(legacy.recipient), key: both },
+      ];
+      for (const { copy, key } of copies) {
+        const { deps } = await copy.clone();
+        expect(await restoreRecoveryCopy(deps, { identity: key })).toEqual({
+          restored: [...PATHS].sort(),
+        });
+        expect(await readLocal(deps, PATHS)).toEqual(provisionedFiles());
+        const redacted = deps.redactor.redact(`${legacy.identity} ${hybrid.identity}`);
+        for (const identity of ageLines(key)) expect(redacted).not.toContain(identity);
+      }
+      // Every identity reaches sops, one per line, and no comment.
+      const decrypt = copies[2]?.copy.sops.calls.find((call) => call.args[0] === "decrypt");
+      expect(decrypt?.env?.SOPS_AGE_KEY).toBe(`${legacy.identity}\n${hybrid.identity}`);
+    },
+  );
+
+  it.skipIf(NO_PQ)(
+    "on a Node.js that can't derive a post-quantum key, still hands it to sops, which opens the copy (needs Node.js 24.15 or later to make the key)",
+    async () => {
+      const legacy = generateAgeIdentity(undefined, { postQuantum: false });
+      const hybrid = generateAgeIdentity(undefined, { postQuantum: true });
+      const copy = await sealedCopy(hybrid.recipient);
+      const { deps } = await copy.clone();
+      probe.forced = false;
+      expect(agePostQuantumAvailable()).toBe(false);
+      const result = await restoreRecoveryCopy(deps, {
+        identity: keyFileText([legacy, hybrid]),
+      });
+      expect(result.restored).toEqual([...PATHS].sort());
+      const decrypt = copy.sops.calls.find((call) => call.args[0] === "decrypt");
+      expect(decrypt?.env?.SOPS_AGE_KEY?.split("\n")).toEqual([legacy.identity, hybrid.identity]);
+    },
+  );
+
+  it.skipIf(NO_PQ)(
+    "stops a file of two other keys with SECRETS_KEY_REJECTED and writes nothing (needs Node.js 24.15 or later)",
+    async () => {
+      const hybrid = generateAgeIdentity(undefined, { postQuantum: true });
+      const others = [
+        generateAgeIdentity(undefined, { postQuantum: false }),
+        generateAgeIdentity(undefined, { postQuantum: true }),
+      ];
+      const { deps } = await (await sealedCopy(hybrid.recipient)).clone();
+      const error = await failure(restoreRecoveryCopy(deps, { identity: keyFileText(others) }));
+      expect(error.code).toBe("SECRETS_KEY_REJECTED");
+      for (const { identity } of others) expect(error.message).not.toContain(identity);
+      expect(await readLocal(deps, PATHS)).toEqual(
+        Object.fromEntries(PATHS.map((p) => [p, undefined])),
+      );
+    },
+  );
+
+  it("refuses a key file with a line that is no age identity before sops runs, without repeating it", async () => {
+    const legacy = generateAgeIdentity(undefined, { postQuantum: false });
+    const copy = await sealedCopy(legacy.recipient);
+    const { deps } = await copy.clone();
+    const broken = `${legacy.identity.slice(0, -1)}${legacy.identity.endsWith("Q") ? "P" : "Q"}`;
+    const error = await failure(
+      restoreRecoveryCopy(deps, { identity: `${legacy.identity}\n${broken}\n` }),
+    );
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(`${error.message} ${error.hint}`).not.toContain(broken.slice(16));
+    expect(copy.sops.calls.filter((call) => call.args[0] === "decrypt")).toEqual([]);
   });
 });
 

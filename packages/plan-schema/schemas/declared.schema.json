@@ -234,6 +234,10 @@
         "servers": {
           "description": "Set by design, not declared.",
           "not": {}
+        },
+        "capAdd": {
+          "description": "Set by design, not declared.",
+          "not": {}
         }
       },
       "additionalProperties": false
@@ -385,6 +389,58 @@
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
               },
+              "variables": {
+                "description": "App-specific environment variable names mapped from this service's connection settings (url, host, port, database, user, password, replicaUrl, replicaHost, replicaPort).",
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "host": {
+                    "description": "Variable name receiving the service's host (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "port": {
+                    "description": "Variable name receiving the service's port (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "database": {
+                    "description": "Variable name receiving the SQL database name (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "user": {
+                    "description": "Variable name receiving the SQL database username (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "password": {
+                    "description": "Variable name receiving the service's password (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaUrl": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's connection URL (secret; postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaHost": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's host (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaPort": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's port (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  }
+                },
+                "additionalProperties": false
+              },
               "version": {
                 "description": "Set by design, not declared.",
                 "not": {}
@@ -456,6 +512,58 @@
                 "description": "The extra server it runs on; absent: the app's server.",
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "variables": {
+                "description": "App-specific environment variable names mapped from this service's connection settings (url, host, port, database, user, password, replicaUrl, replicaHost, replicaPort).",
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "host": {
+                    "description": "Variable name receiving the service's host (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "port": {
+                    "description": "Variable name receiving the service's port (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "database": {
+                    "description": "Variable name receiving the SQL database name (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "user": {
+                    "description": "Variable name receiving the SQL database username (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "password": {
+                    "description": "Variable name receiving the service's password (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaUrl": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's connection URL (secret; postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaHost": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's host (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaPort": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's port (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  }
+                },
+                "additionalProperties": false
               },
               "version": {
                 "description": "Set by design, not declared.",
@@ -554,6 +662,58 @@
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
               },
+              "variables": {
+                "description": "App-specific environment variable names mapped from this service's connection settings (url, host, port, database, user, password, replicaUrl, replicaHost, replicaPort).",
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "host": {
+                    "description": "Variable name receiving the service's host (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "port": {
+                    "description": "Variable name receiving the service's port (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "database": {
+                    "description": "Variable name receiving the SQL database name (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "user": {
+                    "description": "Variable name receiving the SQL database username (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "password": {
+                    "description": "Variable name receiving the service's password (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaUrl": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's connection URL (secret; postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaHost": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's host (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaPort": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's port (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  }
+                },
+                "additionalProperties": false
+              },
               "version": {
                 "description": "Set by design, not declared.",
                 "not": {}
@@ -615,6 +775,58 @@
                 "description": "The extra server it runs on; absent: the app's server.",
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "variables": {
+                "description": "App-specific environment variable names mapped from this service's connection settings (url, host, port, database, user, password, replicaUrl, replicaHost, replicaPort).",
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "host": {
+                    "description": "Variable name receiving the service's host (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "port": {
+                    "description": "Variable name receiving the service's port (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "database": {
+                    "description": "Variable name receiving the SQL database name (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "user": {
+                    "description": "Variable name receiving the SQL database username (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "password": {
+                    "description": "Variable name receiving the service's password (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaUrl": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's connection URL (secret; postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaHost": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's host (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaPort": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's port (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  }
+                },
+                "additionalProperties": false
               },
               "version": {
                 "description": "Set by design, not declared.",
@@ -688,6 +900,58 @@
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
               },
+              "variables": {
+                "description": "App-specific environment variable names mapped from this service's connection settings (url, host, port, database, user, password, replicaUrl, replicaHost, replicaPort).",
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "host": {
+                    "description": "Variable name receiving the service's host (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "port": {
+                    "description": "Variable name receiving the service's port (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "database": {
+                    "description": "Variable name receiving the SQL database name (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "user": {
+                    "description": "Variable name receiving the SQL database username (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "password": {
+                    "description": "Variable name receiving the service's password (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaUrl": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's connection URL (secret; postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaHost": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's host (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaPort": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's port (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  }
+                },
+                "additionalProperties": false
+              },
               "version": {
                 "description": "Set by design, not declared.",
                 "not": {}
@@ -749,6 +1013,58 @@
                 "description": "The extra server it runs on; absent: the app's server.",
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "variables": {
+                "description": "App-specific environment variable names mapped from this service's connection settings (url, host, port, database, user, password, replicaUrl, replicaHost, replicaPort).",
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "host": {
+                    "description": "Variable name receiving the service's host (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "port": {
+                    "description": "Variable name receiving the service's port (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "database": {
+                    "description": "Variable name receiving the SQL database name (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "user": {
+                    "description": "Variable name receiving the SQL database username (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "password": {
+                    "description": "Variable name receiving the service's password (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaUrl": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's connection URL (secret; postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaHost": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's host (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaPort": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's port (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  }
+                },
+                "additionalProperties": false
               },
               "version": {
                 "description": "Set by design, not declared.",
@@ -819,6 +1135,58 @@
                 "description": "The extra server it runs on; absent: the app's server.",
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,14}$"
+              },
+              "variables": {
+                "description": "App-specific environment variable names mapped from this service's connection settings (url, host, port, database, user, password, replicaUrl, replicaHost, replicaPort).",
+                "type": "object",
+                "properties": {
+                  "url": {
+                    "description": "Variable name receiving the service's full connection URL (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "host": {
+                    "description": "Variable name receiving the service's host (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "port": {
+                    "description": "Variable name receiving the service's port (SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "database": {
+                    "description": "Variable name receiving the SQL database name (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "user": {
+                    "description": "Variable name receiving the SQL database username (postgres, mysql, mariadb).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "password": {
+                    "description": "Variable name receiving the service's password (secret; SQL and Redis-protocol services).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaUrl": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's connection URL (secret; postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaHost": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's host (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  },
+                  "replicaPort": {
+                    "description": "Variable name receiving a PostgreSQL standby replica's port (postgres only).",
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                  }
+                },
+                "additionalProperties": false
               },
               "version": {
                 "description": "Set by design, not declared.",
@@ -1273,6 +1641,10 @@
       "not": {}
     },
     "gitea": {
+      "description": "Set by design, not declared.",
+      "not": {}
+    },
+    "headscale": {
       "description": "Set by design, not declared.",
       "not": {}
     },

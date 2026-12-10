@@ -1,4 +1,4 @@
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { MODULE_FILES } from "./modules";
 
@@ -66,7 +66,7 @@ function imageAttribute(main: string, body: string): string | undefined {
 // plan no replacement for it.
 describe("the server modules after a rebuild from a snapshot", () => {
   it.each(
-    CLOUD_PROVIDERS.map(({ terraform }) => [
+    CLOUD_TARGET_PROVIDERS.map(({ terraform }) => [
       `${terraform.module.name}/main.tf`,
       terraform.serverResourceType,
     ]),

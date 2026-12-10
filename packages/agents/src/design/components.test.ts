@@ -783,7 +783,7 @@ describe("designComponents: storage", () => {
         monthly: 0,
         currency: "USD",
         source: "https://developers.cloudflare.com/r2/pricing/",
-        checkedOn: "2026-10-19",
+        checkedOn: "2026-12-09",
       },
     });
     expect(small.components.externalServices).toEqual([]);

@@ -10,6 +10,14 @@ arguments from the plan as 0.2.9 on 2026-11-15, [028 moving an app to another Cl
 account](028-cloudflare-account-move/) as 0.2.10. [029 hosting at home](029-home-hosting/), [030
 several apps on a server OpsCrew created](030-shared-created-server/) and [031 a move's maintenance
 window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 2026-11-21.
+[032 a Codex plugin](032-codex-plugin/) and 035's OVHcloud shipped as 0.2.12; [040 OpsCrew's
+agent on the server](040-server-agent/) and 035's Kamatera as 0.2.13 (2026-11-28); 035's IONOS
+Cloud and UpCloud, [052 Gemini and open models](052-gemini/), [066 a declared app as
+input](066-declared-app/) and [068 apps without a web process](068-apps-without-web/) as 0.2.14
+(2026-12-05). What these features still list in their `tasks.md` is only live passes waiting on
+the founder (they cost money or need his accounts), 032's website mention and 040's ADR status.
+[074 Proxmox VE](074-proxmox/) is being built for 0.2.15, followed by 077's wave 1, 078, the rest of 077, 076 and, last, 075
+Docker Swarm in Portainer.
 **Next:**
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
@@ -119,7 +127,71 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   `app`, with explicit memory accounting, shared `storage.volumes` mounts, acyclic `dependsOn`,
   optional `publicPorts`, and non-negotiable container hardening (`cap_drop: [ALL]`,
   `no-new-privileges`, no `privileged` or raw `docker.sock`). [specs/070-companions/](070-companions/)
-- **Later, when needed:** database settings under app-specific variable names.
+- **`071` Database and service settings under app-specific variable names** (2026-12-06;
+  [#238](https://github.com/opscrew-hub/opscrew/issues/238)). Optional `services[].variables` map
+  on `PlanServiceSchema` and `DeclaredAppSchema` mapping SQL and Redis-protocol connection fields
+  (`url`, `host`, `port`, `database`, `user`, `password`, and PostgreSQL `replicaUrl`/`replicaHost`/`replicaPort`)
+  to app-specific environment variable names (such as `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`,
+  `KC_DB_URL_HOST`, `MB_DB_PASS`, `QUEUE_BULL_REDIS_HOST`), with full `logins: separate`, PgBouncer,
+  Portainer, rotation, and multi-server support. [specs/071-service-variable-names/](071-service-variable-names/)
+- **`077` Deploy only what changed** (the founder, 2026-12-09; after 074 and 078, before 076, for
+  the upcoming release). Today an app whose folder is the repository root deploys on every push
+  that isn't under `opscrew/` (its push filter starts from `**`), docs-only commits included, and
+  `values set --redeploy` runs the full pipeline (build, seal, scan, push, deploy) for a change of
+  values alone. Needed:
+  - **One rule, "changed since the running version":** the deploy reads the source commit of the
+    image running on the target and compares it with the branch head over the files the image is
+    built from. Nothing the image reads changed: no new image. Otherwise a full deploy, so code
+    never deployed (after a skip, a cancelled or a failed run) goes out with the next value,
+    infrastructure or app change.
+  - **Pushes that don't change the app don't deploy:** a push is skipped only for files the image
+    provably doesn't contain: what `.dockerignore` leaves out of a Dockerfile build (research
+    checks Railpack and buildpacks), and repository-only files the build doesn't copy in. Markdown
+    is not skipped by default (the founder, 2026-12-09: it can be the app's public docs or
+    content); the user can list more paths to skip in the plan. A run that skips says why in its
+    summary.
+  - **A values-only rollout:** with no image input changed, `values set --redeploy` reuses the
+    running image's digest: no build, seal, scan or push. It uploads the new environment and rolls
+    out beside the old containers, with the same health check and rollback.
+  - **Infrastructure changes** (edge, server, Cloudflare) keep `provision`'s own path; a redeploy
+    it starts follows the same rule.
+- **`078` Post-quantum age keys by default** (the founder, 2026-12-09; next after 074, before 077,
+  for the upcoming release 0.2.15). age 1.4.0 (2026-12-01) made hybrid post-quantum keys its
+  default (`age1pq1…`, X-Wing: ML-KEM-768 with X25519) and warns on legacy X25519 keys, whose
+  files "could become retroactively decryptable". OpsCrew makes the recovery copy's key itself
+  (`@opscrew/core`'s age.ts) and makes legacy keys today; sops 3.13.3, already pinned, reads both.
+  Research: [specs/078-post-quantum-age/research.md](078-post-quantum-age/research.md). Needed:
+  - **New keys are hybrid** on Node 24.15+ (Node's own ML-KEM, SHAKE256 and X25519, no new
+    dependency); on Node 22 OpsCrew keeps making legacy keys and says to update Node for a
+    post-quantum one (the founder, 2026-12-09).
+  - **Both kinds accepted** wherever a key or recipient is read, checked, redacted or restored;
+    the 1,959-character hybrid recipient is shown shortened in messages.
+  - **No copy mixes the kinds** (age's spec: mixing defeats the post-quantum protection): a copy
+    sealed to a legacy key gets a warning and the way to re-encrypt it under a new hybrid key
+    (the key change OpsCrew already has, which keeps saying that older commits stay readable with
+    the old key).
+- **`076` A storage server of its own for an app's private files** (the founder, 2026-12-08; after
+  074, 078 and 077, for the upcoming release). An alternative to a provider's bucket (R2 and the like) for
+  private files. Today Garage runs only as a component on the app's own server, an extra server
+  ([split placement](../docs/guide/split-placement.md)) serves no web traffic and holds only
+  `services`, and a restore drill covers only the app's server. Needed:
+  - **A storage-only server:** a small server (2–4 GB of memory) with a storage volume, created or
+    the user's own, never the app's production server, joined like split placement's servers.
+  - **Two kinds of storage on it,** chosen in the plan:
+    - **(a) SFTP and signed links:** a key-only SFTP user chrooted to the app's storage folder, and a
+      web server with TLS on a storage subdomain (for example `storage.<domain>`) that serves files
+      only through signed links that expire in minutes. The app signs them with a shared secret that
+      OpsCrew generates and gives the app as one of its values. The web server is OpsCrew's Caddy
+      edge, the only option (the founder, 2026-12-08: no nginx; nginx's `secure_link` has only MD5,
+      so either needs a small verifier). Caddy serves only valid, unexpired links; research picks
+      how it checks them (for example a small verifier it asks before serving). The signing scheme is HMAC-SHA256
+      (not `secure_link`'s MD5) and is documented exactly in the guide: the signed string, the
+      parameter names, the expiry and the allowed clock skew, so an app can generate matching links.
+      The secret can be rotated without breaking links still within their few minutes (the old
+      secret stays valid for one link lifetime).
+    - **(b) S3-compatible:** Garage (or MinIO) on that server, behind the same TLS subdomain.
+  - **Backups:** snapshots of the storage volume (on the server and off it, as 024 and its off-site
+    copies do), and a restore drill for that server's volume.
 
 
 ## 019 Rollback
@@ -246,16 +318,17 @@ hash-bound approval). Deterministic first (thresholds on the figures); a model o
 judgment it adds. Placed by the lead after the figures exist and before AWS, so AWS's
 managed-service choices reuse the same advice; the founder can move it.
 
-## Later, if users ask: monitoring for several apps on one of the user's own servers
+## 072 Multi-app Grafana Alloy monitoring on a shared own server
 
-A server runs one Grafana Alloy, rendered from one app's plan, so a second OpsCrew app on the same
-own server is refused Grafana Cloud and the self-hosted monitoring (017, 020). The founder asked
-for it on 2026-11-04 and left the call to the lead, who left it out of 021: it needs several
-OpsCrew apps on one own server with more than one wanting monitoring, the first app's monitoring
-already shows the whole server, Beszel shows every container, and the change would rework the
-Alloy path just released in 0.2.1. A design that works (one Alloy per server, a configuration
-folder with one file per app, written by that app's own repository) is in
-[021's research R4](021-advise/research.md).
+In progress (#239): [research](072-multi-app-alloy/research.md),
+[spec](072-multi-app-alloy/spec.md), [plan](072-multi-app-alloy/plan.md),
+[tasks](072-multi-app-alloy/tasks.md). Lifts the single-app Grafana Alloy restriction on a user's
+own server (originally noted in [021's research R4](021-advise/research.md)): one shared
+`opscrew-alloy` runs from `/etc/alloy/conf.d` (`00-server.alloy` + one self-contained
+`app-<app>.alloy` per app with prefixed component labels, per-app credentials under `apps/<app>/`,
+version-stamped shared files, `alloy validate` before reload, and multi-app ownership in
+`/etc/opscrew/host.json` removed only with the last app). Beszel and `opscrew-monitoring` stay
+one per server.
 
 ## 022 Preview environments per pull request
 
@@ -1314,12 +1387,14 @@ for a model too weak for the Code-change agent.
   marketplace, an operations knowledge base, chaos testing, and compliance evidence reports until
   a customer asks. Sharding a database too: the app must be written for it, it pays off only far
   beyond one large server, and AWS's managed databases (034) serve apps that big.
-- **Down migrations for Alembic projects with several heads, if users ask** (founder, 2026-11-06,
-  from 019's database rollback): Alembic's several bases or `branch_labels`, which modular
-  codebases use on purpose; no widely used package is known to ship its own branch. Since T1943
-  they deploy with `alembic upgrade heads` and their rollback offers the snapshot or keep. Down
-  migrations would record one revision per head and migrate each branch down
-  (`alembic downgrade <branch>@<rev>`, to check against a real container).
+- **073 Down migrations for Alembic projects with several heads** (in progress, #241):
+  [research](073-alembic-multi-head/research.md), [spec](073-alembic-multi-head/spec.md),
+  [plan](073-alembic-multi-head/plan.md), [tasks](073-alembic-multi-head/tasks.md). Extends
+  Alembic and Flask-Migrate migration recording and rollback to multi-head projects (multiple bases
+  or `branch_labels`): records one sorted `version=<rev>` line per head, downgrades changed target
+  revisions and steps newly added branches down one revision at a time (`<head>@-1`), verifies
+  exact state match fail-closed, and emits `app.migrations` during detection alongside
+  `upgrade heads`.
 - **A password in front of an environment, as a follow-up to 022** (founder, 2026-11-05, from
   022; kept for later as 022's follow-up, founder, 2026-11-06): HTTP basic authentication in the
   Caddy site (a bcrypt hash made on the user's computer; the health route left open), opt-in per
@@ -1343,8 +1418,15 @@ for a model too weak for the Code-change agent.
   2026-10-21). Swarm gives true zero-downtime redeploys (`deploy.update_config.order:
   start-first`). It needs a Swarm variant of the stack: Portainer's swarm-stack API,
   `deploy.resources` for memory limits, overlay networks, no `depends_on` conditions, and no
-  `env_file: stack.env`. Do it when users with Swarm ask. 018's research chose WireGuard plus
-  Compose over Swarm for OpsCrew's own servers.
+  `env_file: stack.env`. 018's research chose WireGuard plus Compose over Swarm for OpsCrew's own
+  servers.
+  - **`075`, in 0.2.15, the release's last feature** (the founder, 2026-12-09; after 074, 077, 078
+    and 076): [specs/075-docker-swarm/](075-docker-swarm/) on
+    [#257](https://github.com/opscrew-hub/opscrew/pull/257), taken over by the core's lead.
+    0.2.15 ships Swarm environments in Portainer with a single manager, refusing every plan
+    feature not yet supported; the user's own Swarm over SSH (T7507, a second host-plan type and
+    its ADR) follows in the next release. Its live pass runs on a local Swarm and Portainer in
+    Docker, at no cost.
 - **074 Proxmox VE as a provider** (started 2026-12-07:
   [specs/074-proxmox/](074-proxmox/); founder, 2026-10-15): OpsCrew creates the VM through the
   Proxmox API from a cloud-init template, then 009's host setup and tunnel path (Terraform

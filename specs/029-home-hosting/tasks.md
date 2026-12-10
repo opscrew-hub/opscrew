@@ -944,8 +944,8 @@ MySQL.
 
 - [x] T2920 (lead) The live pass H0–H8 (plan 18., quickstart), results in `docs/e2e-coverage.md`
 - [x] T2921 (lead) /simplify over the feature, and the repeated strings gathered (noted: `dnsModule` in `infra/cloudflare.ts` takes an optional `ipv4Record` so `infra/own.ts`'s home `module "dns"` stops repeating five arguments; `token.ts`'s `reachText` beside `updaterTokenReach`; the token recipe's "run `opscrew provision` again" in design's summary; `detectHomeNetwork` made required on `HostAdapterApi` once the fakes have it; a test in agents that `runbook/own.ts`'s updater unit names and paths equal ssh-host's `dns-updater.ts` constants, as iac-templates doesn't depend on ssh-host; one `drillEnv` (exported from `snapshot/drill.ts`, not copied in `provision/own.ts`) and the drill constants in ssh-host's `constants.ts`, `index.ts`'s TSDoc naming the `drills` step; one `UpdaterStateSchema` in `home/` for status and verify; one pi-power text; one away-from-home helper for status, verify and secure; one shared test temp-folder cleanup that retries an EBUSY rmdir on Windows (two gate flakes on 2026-11-18: cli interview.test.ts, mcp-server home.test.ts); the move pass's `Leg` not recording a leg refused before it opens (T2919's finding 8); `HomePass.drill`/`removeDrill` in `home-support.ts` beside T2940's `approvedDrill` in `snapshots-checks.ts`; who owns the SSH table on a machine that is both a runner host with `harden.firewall` and an app server, so neither plan removes the other's, T2943's finding)
-- [ ] T2922 (lead) CLAUDE.md and the roadmap (029 done)
-- [ ] T2923 (lead) The release (`docs/releasing.md`); the CHANGELOG names the moves-only plan every
+- [x] T2922 (lead) CLAUDE.md and the roadmap (029 done)
+- [x] T2923 (lead) The release (`docs/releasing.md`); the CHANGELOG names the moves-only plan every
   app with DNS on Cloudflare gets at its next provision (`a` → `a[0]`), and the web filter's new nftables drop-in every server with origin protection gets (T2943)
 
 ## Dependencies

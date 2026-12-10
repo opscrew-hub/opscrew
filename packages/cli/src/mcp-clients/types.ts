@@ -13,6 +13,11 @@ export const CLIENT_IDS = [
 /** One of {@link CLIENT_IDS}. */
 export type ClientId = (typeof CLIENT_IDS)[number];
 
+/** `--client` ids as users read them: `cursor` keeps its id after the app became Grok Build. */
+export const CLIENT_ID_LABELS: readonly string[] = CLIENT_IDS.map((id) =>
+  id === "cursor" ? "cursor (Grok Build)" : id,
+);
+
 /** Whether OpsCrew's entry is added (`install`) or removed (`uninstall`). */
 export type McpClientsAction = "install" | "uninstall";
 

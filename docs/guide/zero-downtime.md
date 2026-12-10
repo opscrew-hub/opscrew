@@ -2,7 +2,8 @@
 
 When you merge a change, the deploy workflow builds a new image and switches your server to it.
 Visitors keep being served during the switch, and a release that does not work never replaces one
-that does. This works on [Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md) and a server you already have.
+that does. This works on a server OpsCrew creates at any of
+[the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs) and on a server you already have.
 
 ## How a deploy switches
 

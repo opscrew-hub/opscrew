@@ -322,6 +322,49 @@ describe("NonInteractiveApprovalHandler with a promotion", () => {
   });
 });
 
+describe("NonInteractiveApprovalHandler with a server reboot (opscrew reboot)", () => {
+  const REBOOT = "78".repeat(32);
+  const reboot = (overrides: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
+    kind: "remote-exec",
+    title: "Reboot the server shop-staging of staging at Hetzner Cloud",
+    details: `Reboot the server…\n- Boot ID: 0f6d2c1e-8a4b-4c3d-9e2f-1a2b3c4d5e6f. This approval works once.\nPlan hash: ${REBOOT}`,
+    planHash: REBOOT,
+    ...overrides,
+  });
+  const handler = (hashes: string[]) =>
+    new NonInteractiveApprovalHandler({
+      approvePlanHashes: hashes,
+      approver: "--approve flag",
+      clock,
+    });
+
+  it("grants a reboot bound to the server's boot ID only for its hash", async () => {
+    expect((await handler([REBOOT]).request(reboot())).approved).toBe(true);
+    const other = await handler([HASH]).request(reboot());
+    expect(other.approved).toBe(false);
+    expect(other.reason).toContain("does not match --approve");
+  });
+
+  it("leaves a reboot without the boot-ID binding to the terminal", async () => {
+    const unbound = await handler([REBOOT]).request(
+      reboot({ details: "Reboot the server…\nPlan hash: x" }),
+    );
+    expect(unbound.approved).toBe(false);
+    expect(unbound.reason).toContain("Run the command in an interactive terminal");
+    expect(unbound.reason).not.toContain("--approve");
+  });
+
+  it("never grants another remote-exec request, or one that deletes or needs a typed name", async () => {
+    for (const request of [
+      reboot({ title: "Run a command on shop-staging" }),
+      reboot({ allowDestroy: true }),
+      reboot({ confirmPhrase: "shop-staging" }),
+    ]) {
+      expect((await handler([REBOOT]).request(request)).approved).toBe(false);
+    }
+  });
+});
+
 describe("NonInteractiveApprovalHandler with a Pages plan (a GitHub Pages site)", () => {
   const PAGES = "78".repeat(32);
   const handler = (hashes: string[], assumeYes = false) =>

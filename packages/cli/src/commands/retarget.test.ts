@@ -10,6 +10,7 @@ import {
   readArtifact,
   writeArtifact,
 } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { afterEach, describe, expect, it } from "vitest";
 import { MaintenanceWindowApproval, NonInteractiveApprovalHandler } from "../approval";
 import { CANCEL, GIT, run, ScriptedPrompts } from "../ui/__fixtures__/harness";
@@ -390,6 +391,19 @@ describe.skipIf(!GIT)("opscrew retarget", () => {
     move = await moveProject();
     const ctx = move.context();
     expect(await run(ctx, "retarget", ...args)).toBe(2);
+    expect(move.events).toEqual([]);
+    expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeUndefined();
+  });
+
+  it("refuses --to a provider whose servers are set up by host plans (ADR 0029 D15)", async () => {
+    const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+    expect(hostPlan.length).toBeGreaterThan(0);
+    move = await moveProject();
+    for (const { id } of hostPlan) {
+      const ctx = move.context();
+      expect(await run(ctx, "retarget", "--to", id)).toBe(2);
+      expect(ctx.errors).toContain(`argument '${id}' is invalid`);
+    }
     expect(move.events).toEqual([]);
     expect((await readArtifact("plan", move.paths.files.plan)).retarget).toBeUndefined();
   });

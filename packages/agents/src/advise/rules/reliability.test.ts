@@ -166,7 +166,7 @@ describe("reliabilityRules: snapshots on an own server or Portainer (024)", () =
           },
         ],
         // provision's price data: R2's bucket costs nothing below its free storage.
-        price: { before: 0, after: 0, currency: "USD", source: "static", asOf: "2026-10-19" },
+        price: { before: 0, after: 0, currency: "USD", source: "static", asOf: "2026-12-09" },
         apply: { kind: "command", command: "opscrew snapshot offsite on --to r2 --app web" },
       },
     ]);

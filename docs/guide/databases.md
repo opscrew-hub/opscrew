@@ -60,7 +60,11 @@ the names it reads. OpsCrew derives them and never asks for them:
 
 For a database on [a server of its own](split-placement.md), the host is its private address.
 With two SQL databases, the app gets the settings of the one its `DATABASE_URL` names, else of the
-first one, and design names it. The password is kept like the other generated passwords. For a
+first one, and design names it. If your app reads its own prefixed variable names instead (for
+example `WORDPRESS_DB_*`, `DB_POSTGRESDB_*`, or `KC_DB_*`), map them with `services[].variables`
+in `opscrew/declared.yaml` or `opscrew/plan.yaml` — see
+[Mapping service settings to app-specific variable names](declared-app.md#mapping-service-settings-to-app-specific-variable-names-servicesvariables).
+The password is kept like the other generated passwords. For a
 web installer that asks for it once, read it on your computer: see
 [An installer that asks for the database's password](builders.md#an-installer-that-asks-for-the-databases-password).
 
@@ -944,7 +948,8 @@ If you keep it, OpsCrew runs nothing for it: set its address in your app's produ
 
 ## Backups
 
-On [Hetzner Cloud](hetzner.md) and [DigitalOcean](digitalocean.md), the provider's server backups (on by default in prod) cover the database folders. They
+At <!-- opscrew:generated backup-clouds -->[Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [Contabo](contabo.md), [Akamai Cloud (Linode)](linode.md), [Vultr](vultr.md) and [UpCloud](upcloud.md)<!-- /opscrew:generated -->, the provider's server
+backups (on by default in prod) cover the database folders. They
 copy a running server, so they are crash-consistent only: the database recovers from them as after
 a power cut, and the last seconds of writes can be missing. For a copy you can restore anywhere,
 dump the database from the app's folder on the server, for example:
@@ -958,8 +963,9 @@ docker compose exec -T mongodb sh -c 'mongodump --archive -u "$MONGO_INITDB_ROOT
 
 On every target, `npx opscrew snapshot` copies every database, SQLite included, and
 `npx opscrew restore <id>` puts it back. Scheduled snapshots with an encrypted copy off the server
-are the backup on a server you already have and in your Portainer, where no provider backs up the
-data: see [Snapshots and restores](snapshots.md).
+are the backup on a server you already have, in your Portainer, and at the cloud providers whose
+server backups OpsCrew doesn't turn on, where no provider backs up the data: see
+[Snapshots and restores](snapshots.md).
 
 ## Snapshots for a rollback
 

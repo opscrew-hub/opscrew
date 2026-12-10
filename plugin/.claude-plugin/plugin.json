@@ -25,6 +25,7 @@
     "upcloud",
     "ionos",
     "netcup",
+    "proxmox",
     "cloudflare",
     "security",
     "supabase"

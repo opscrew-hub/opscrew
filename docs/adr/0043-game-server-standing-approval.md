@@ -110,3 +110,138 @@ apply`:
 - Game server administration answers in under a second without weakening Principle I's hash-bound
   boundary for infrastructure, ports, secrets or destructive wipes.
 - Public UDP/TCP game ports remain outside this ADR and arrive with feature 067.
+
+## Amendment (2026-12-07): the control folder through which `game-update` asks for the update
+
+Issue #246. This is how the agent carries out D3's approved action, "running the game's own
+update"; it grants no new write access to game data.
+
+- **The folder.** With `game-update` in `allowedActions`, Compose mounts `./game-control/<dataDir>`
+  from the app's folder read-write at `/game-control` in `opscrew-game-agent` alone, and read-only
+  at `/opscrew-control` in the game's `app` service. Without `game-update`, neither mount exists.
+  The deploy creates the folder as the deploy user.
+- **The app's workers (2026-12-09, #271).** With the agent enabled, the app's workers on the app's
+  own server also mount `./game-data/<dataDir>` read-only at `appDataPath`, and with `game-update`
+  `./game-control/<dataDir>` read-only at `/opscrew-control`, so a template can run a read-only
+  reader of the game's files as a worker. This changes no bound and no hash: the workers run the
+  same image with the same environment as `app`, with less access (no `capAdd`, nothing
+  writable). Workers placed on other servers get neither mount.
+- **The request.** After the world backup succeeds and before the game starts again, the agent
+  writes `update-request` there atomically (a temporary file renamed into place): one line, the
+  action's request id (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`, refused otherwise before anything
+  stops). The audit entry records it as `updateRequestId`. A failed backup writes no request.
+- **The game's side.** The game image's entrypoint compares the id with the last one it applied,
+  kept in its own data, and runs its own update once for each new id. The guide
+  (`docs/guide/game-server-agent.md`) states the contract for image authors.
+- **What stays.** The agent's `/game-data` mount stays read-only unless `config-edit` is allowed,
+  and `requireBackupFirst`, the in-flight lock, `minIntervalSeconds`, `minFreeDiskMb`, the restart
+  after a failed backup and the before and after build ids are unchanged.
+
+## Amendment (2026-12-07, #259): the game's capabilities and the world in snapshots
+
+Two decisions on how the game's container runs and how its world is kept (decided by the core's
+lead). Neither changes an approval or a plan-hash rule: both are fields of the plan, approved
+with it as before.
+
+- **Capabilities.** The game's `app` container still drops every Linux capability and keeps
+  `no-new-privileges`. Through `app.capAdd` it may add back only the capabilities the companions'
+  allowlist names (`CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `NET_BIND_SERVICE`, `FOWNER`,
+  `FSETID`, `KILL`), for an image that starts as root and drops to its own user; SecOps blocks any
+  other.
+- **The world in snapshots.** Snapshots copy and restore the game's shared data folder
+  (`game-data`), and a game drill's cleanup removes its copy, through the digest-pinned busybox
+  image running as root with no network, with only that folder (or `.drill`) bind-mounted. A
+  restore, or a rollback that restores the snapshot, stops `opscrew-game-agent` with the app and
+  starts it again with the app, so the agent never starts the game or copies its world while the
+  data is put back.
+
+## Amendment (2026-12-10): console commands on LinuxGSM images, through the game's tmux socket
+
+**Context.** `console-command` writes to the game container's stdin through the scoped proxy's
+attach. On LinuxGSM images, PID 1 is a bash entrypoint that runs the game in a tmux session as the
+`linuxgsm` user (uid 1000), and nothing reads the container's stdin. So a command never reaches the
+game, while the agent reports `ok`. A save sent before a world backup is lost, and the backup
+copies an unsaved world. Sources: GameServerManagers' `docker-linuxgsm` Dockerfile and
+`entrypoint.sh`, and LinuxGSM's `command_send.sh`.
+
+**Decision (the founder, 2026-12-10).**
+- **The plan says which delivery a game uses.** The game settings get `console: "attach" |
+  "linuxgsm"` (`gameServer.agent.console`), `attach` by default. It is set explicitly (by the
+  dashboard's catalog template or the user): the game's image is built from the repository's
+  Dockerfile, and the plan doesn't record its base image.
+- **LinuxGSM: the game's tmux socket, shared.** For `linuxgsm`, the Compose file mounts tmux's
+  default socket folder (`/tmp/tmux-<uid>`, the game's uid) in the game container from a small volume shared only
+  with the console relay below. `TMUX_TMPDIR` isn't used, because LinuxGSM's update job runs
+  without the container's environment and would miss a moved socket. The console relay (below)
+  runs as the game's uid and types the command into the game's tmux session (`send-keys -l
+  <command>`, then Enter), the same way LinuxGSM's own `send` does. The agent keeps its deploy uid.
+- **A declared console wins.** When the declared settings set `game.console`, it replaces
+  `gameServer.agent.console` in `opscrew/plan.yaml`.
+- **What is unchanged:**
+  - the scoped proxy: no exec, no new Docker API path;
+  - the bounds manifest, which still lists `console-command` as an allowed action;
+  - the redaction and the audit entry.
+- **`ok` means the command was typed into the game's console:** the session existed and the keys
+  were sent. It doesn't say whether the game understood the command.
+- **For `attach`,** the reply carries `delivery: "unconfirmed"`.
+- **A failed delivery is an error, never `ok`:** no session, or a socket that's missing.
+
+**What this widens (D7's disclosure).** A tampered agent can use the tmux socket to run commands
+as the game's own unprivileged user inside the game container. It can't run them as root, on the
+host, or in another container. The agent script still sends only `send-keys`, and the plan, the
+design summary and the guide say this plainly.
+
+**Rejected.** Docker exec through the scoped proxy: the proxy can't check an exec's request body
+(`Cmd`, `User`, `Privileged`), and `POST /exec/<id>/start` isn't tied to a container. So a
+tampered agent could run anything as root, which can reach the host.
+
+### How the command reaches tmux (the lead, 2026-12-10)
+
+The agent's container (`node:24-alpine`, non-root, read-only root) has no tmux client. Adding one
+would need an image OpsCrew publishes, or a build on the server. And a tmux client only talks to a
+server of the same uid and a matching tmux version. So the socket goes to a **console relay**
+instead of the agent:
+
+- **The relay:** a small service in the app's Compose project for `console: linuxgsm` only. It
+  starts from the game's own pinned image, runs as the game's user, and gets no network. It mounts
+  only the shared tmux folder and a folder shared with the agent.
+  - It reads one command per line from a named pipe in that folder.
+  - It runs `tmux send-keys -t <session> -l "$line"`, then `send-keys Enter`, with the line passed
+    as a single argument, never evaluated.
+  - It writes `<request id> <exit code>` to a reply file.
+  - Its tmux is the game's own binary, so the versions always match.
+- **The agent:** keeps its deploy uid, its mounts and the scoped proxy as they are.
+  - It refuses a command that holds a newline or a control character.
+  - It writes the request id and the command to the pipe and waits for the relay's reply.
+  - `ok` means exit 0. No reply within the timeout is an error.
+- **The reach:** the relay, not the agent, holds the tmux socket. A tampered agent can only type
+  one line into the game's console. A tampered relay has the same reach the amendment above
+  discloses: commands as the game's user, inside the game container. The relay's script is
+  rendered by OpsCrew and mounted read-only, like the agent's.
+- **The game is not trusted either.** The game owns the tmux folder, so it can put its own server
+  there, and a tmux client runs what its server tells it to. The relay's folder shared with the
+  agent is therefore untrusted: the agent opens the reply file without following links and
+  without blocking, and reads it only when it is a plain file. A tampered game can spoof or stall
+  its own console replies and nothing more.
+
+### Whose files they are (the lead, 2026-12-10)
+
+`config-edit` failed on LinuxGSM images: the game's files belong to the image's `linuxgsm` user
+(uid 1000, mode 644), and the agent runs as the deploy user, so it couldn't write them, and a
+writable folder would have handed each edited file to the deploy user.
+
+- **The game runs as the deploy user.** With `console: linuxgsm`, the app gets LinuxGSM's own
+  documented `UID` and `GID` settings, set to the deploy user's ids; its entrypoint applies them
+  (`usermod`, `groupmod`, `chown -R /data`) at each start. The game, the console relay and the
+  agent then share one uid, each in its own container. On servers where the deploy user is uid
+  1000, nothing changes.
+- **The tmux folder follows:** `/tmp/tmux-<deploy uid>`, its tmpfs volumes owned by the deploy
+  ids. With `console: linuxgsm`, `appDataPath` stays apart from all of `/tmp`.
+- **An edit keeps the file's owner, group and mode.** When the file belongs to another uid or gid,
+  nothing is written and the error names the owner.
+- **The reach is unchanged.** The agent could already change the allowlisted configs; a tampered
+  agent writing other game files can at most run code as the game's user inside the game
+  container, which the disclosure above already states. Nothing runs as root, and the proxy,
+  the bounds and the disclosure are unchanged.
+- **`attach` images:** `config-edit` works only when the game's files belong to the deploy user;
+  OpsCrew can't set an unknown image's user. Otherwise the edit is refused with the owner named.

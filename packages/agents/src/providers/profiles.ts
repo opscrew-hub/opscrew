@@ -11,7 +11,7 @@ import {
   type Requirements,
   type ServerlessProvider,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS, cloudProvider } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, cloudProvider } from "@opscrew/providers";
 
 /** What the phases need to know about a VPS provider, so none of them imports its connector. */
 export interface ProviderProfile {
@@ -276,18 +276,28 @@ const GITHUB_PAGES: GithubPagesProfile = {
 };
 
 /**
- * Every cloud provider OpsCrew creates servers on (with an API token), in the registry's order,
- * Hetzner first. A server the user already owns (`own`) is not one of them.
+ * Every cloud provider OpsCrew creates servers on (with an API token), in the registry's order:
+ * the cloud targets and those whose servers are set up by host plans (ADR 0029, D15).
  */
-export const VPS_PROVIDERS: readonly CloudProvider[] = CLOUD_PROVIDERS.map(({ id }) =>
+export const CLOUD_SERVER_PROVIDERS: readonly CloudProvider[] = CLOUD_PROVIDERS.map(({ id }) =>
+  CloudProviderSchema.parse(id),
+);
+
+/**
+ * The cloud providers a plan may name as a cloud target, in the registry's order, Hetzner first:
+ * every one but those whose servers are set up by host plans (ADR 0029, D15). A server the user
+ * already owns (`own`) is not one of them.
+ */
+export const VPS_PROVIDERS: readonly CloudProvider[] = CLOUD_TARGET_PROVIDERS.map(({ id }) =>
   CloudProviderSchema.parse(id),
 );
 
 /** The cloud provider when nothing names one (no answer, no token): the registry's first. */
 export const DEFAULT_CLOUD_PROVIDER = VPS_PROVIDERS[0] as CloudProvider;
 
+/** Every provider's profile: a host-plan provider's connector and texts are read here too. */
 const PROFILES: ReadonlyMap<VpsProviderId, ProviderProfile> = new Map([
-  ...VPS_PROVIDERS.map((id) => [id, cloudProfile(id)] as const),
+  ...CLOUD_SERVER_PROVIDERS.map((id) => [id, cloudProfile(id)] as const),
   ["own", OWN] as const,
 ]);
 
@@ -320,7 +330,7 @@ export function providerProfile(
   const profile = PROFILES.get(id);
   if (profile === undefined) {
     throw new OpsCrewError("INVALID_INPUT", `OpsCrew does not know the server provider "${id}".`, {
-      hint: `Use ${orText([...VPS_PROVIDERS, "own", "portainer"])} as the provider in opscrew/requirements.yaml and opscrew/plan.yaml.`,
+      hint: `Use ${orText([...CLOUD_SERVER_PROVIDERS, "own", "portainer"])} as the provider in opscrew/requirements.yaml and opscrew/plan.yaml.`,
     });
   }
   return profile;
@@ -430,13 +440,14 @@ export function credentialsNotSet(
 }
 
 /**
- * The provider whose credentials are set, when exactly one provider has them: its token, or every
- * credential of a provider that needs a set of them.
+ * The provider whose credentials are set, when exactly one provider of `ids` (the cloud targets
+ * by default) has them: its token, or every credential of a provider that needs a set of them.
  */
 export function providerFromTokens(
   env: Readonly<Record<string, string | undefined>>,
-): VpsProviderId | undefined {
-  const withToken = VPS_PROVIDERS.filter(
+  ids: readonly CloudProvider[] = VPS_PROVIDERS,
+): CloudProvider | undefined {
+  const withToken = ids.filter(
     (id) => providerCredentials(providerProfile(id), env).set !== undefined,
   );
   return withToken.length === 1 ? withToken[0] : undefined;

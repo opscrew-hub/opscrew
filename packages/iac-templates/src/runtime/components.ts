@@ -574,6 +574,14 @@ export function appVolumes(plan: DeployPlan, own: readonly string[] = []): { vol
   return all.length > 0 ? { volumes: all } : {};
 }
 
+/**
+ * The app service's `cap_add` from `app.capAdd` (the companions' allowlist), placed after
+ * {@link hardened}'s `cap_drop: [ALL]`; nothing without it.
+ */
+export function appCapAdd(plan: DeployPlan): { cap_add?: string[] } {
+  return plan.app.capAdd === undefined ? {} : { cap_add: [...plan.app.capAdd] };
+}
+
 /** Where supercronic finds the crontab in the cron container. */
 const CRONTAB = "/etc/opscrew/crontab";
 
@@ -794,6 +802,8 @@ export interface ProcessBase {
   dependsOn: Record<string, { condition: string }>;
   /** How the crontab reaches the cron service: a mounted file, or a config. */
   crontab: { volumes: string[] } | { configs: { source: string; target: string }[] };
+  /** A worker's own mounts before {@link appVolumes}'s: the game's folders, read-only (162). */
+  workerVolumes?: readonly string[];
 }
 
 /**
@@ -829,7 +839,7 @@ export function renderProcesses(
       restart: "unless-stopped",
       ...base.environment("worker"),
       ...workerStart(plan, worker),
-      ...appVolumes(plan),
+      ...appVolumes(plan, base.workerVolumes),
       stop_grace_period: `${worker.stopGraceSeconds}s`,
       deploy: { replicas: worker.count },
       ...end(worker.memoryMb),

@@ -41,10 +41,15 @@ import {
   YES_DESCRIPTION,
 } from "./provision";
 
-/** An add-on: `beszel`, `grafana-cloud`, `monitoring`, or `gitea` (self-hosted). */
-type AddonKind = keyof typeof ADDON_NAMES | "monitoring" | "gitea";
+/** An add-on: `beszel`, `grafana-cloud`, `monitoring`, `gitea`, or `headscale` (self-hosted). */
+type AddonKind = keyof typeof ADDON_NAMES | "monitoring" | "gitea" | "headscale";
 
-const KINDS: AddonKind[] = [...(Object.keys(ADDON_NAMES) as AddonKind[]), "monitoring", "gitea"];
+const KINDS: AddonKind[] = [
+  ...(Object.keys(ADDON_NAMES) as AddonKind[]),
+  "monitoring",
+  "gitea",
+  "headscale",
+];
 
 interface ChangeFlags extends AppEnvFlags {
   planOnly?: boolean;
@@ -79,6 +84,10 @@ interface EnableFlags extends ChangeFlags {
   webhookPath?: string;
   ssh?: boolean;
   sshPort?: number;
+  /** Self-hosted Headscale coordinator options. */
+  headscaleVersion?: string;
+  baseDomain?: string;
+  headscaleAdminUser?: string[];
 }
 
 interface DisableFlags extends ChangeFlags {
@@ -89,11 +98,12 @@ interface DisableFlags extends ChangeFlags {
   confirm?: string;
 }
 
-/** The `<beszel|grafana-cloud|monitoring|gitea>` argument. */
+/** The `<beszel|grafana-cloud|monitoring|gitea|headscale>` argument. */
 function kindArgument(): Argument {
-  return new Argument("<addon>", "The add-on: beszel, grafana-cloud, monitoring or gitea").choices(
-    KINDS,
-  );
+  return new Argument(
+    "<addon>",
+    "The add-on: beszel, grafana-cloud, monitoring, gitea or headscale",
+  ).choices(KINDS);
 }
 
 /** Commander parser of `--port <local>`: a TCP port, 1 to 65535. */
@@ -204,15 +214,23 @@ async function runChange(
       requireServer(plan, `\`opscrew addon ${sub} ${kind}\``, ON_HOSTING_INSTEAD.addons);
       const app = plan.app.name;
       const giteaResource = plan.gitea?.hostname ?? "opscrew-gitea";
-      const confirmTarget = kind === "gitea" ? giteaResource : app;
+      const headscaleResource = plan.headscale?.hostname ?? "opscrew-headscale";
+      const confirmTarget =
+        kind === "gitea" ? giteaResource : kind === "headscale" ? headscaleResource : app;
       const confirm = flags.confirm?.trim();
       checkConfirmName(
         confirm,
         confirmTarget,
-        kind === "gitea" ? "Gitea's hostname" : "the app's name",
+        kind === "gitea"
+          ? "Gitea's hostname"
+          : kind === "headscale"
+            ? "Headscale's hostname"
+            : "the app's name",
         kind === "gitea"
           ? `To delete Gitea's data in a script, run \`opscrew addon disable gitea${flag} --delete-data --approve <hash> --confirm ${giteaResource}\`.`
-          : `To delete Beszel's history in a script, run \`opscrew addon disable beszel${flag} --approve <hash> … --confirm ${app}\`.`,
+          : kind === "headscale"
+            ? `To delete Headscale's database and Noise private key in a script, run \`opscrew addon disable headscale${flag} --delete-data --approve <hash> --confirm ${headscaleResource}\`.`
+            : `To delete Beszel's history in a script, run \`opscrew addon disable beszel${flag} --approve <hash> … --confirm ${app}\`.`,
       );
       const deps = createPhaseDeps(ctx, {
         ai: false,
@@ -227,7 +245,9 @@ async function runChange(
                   what:
                     kind === "gitea"
                       ? "deleting self-hosted Gitea's repositories and database"
-                      : "deleting Beszel's history",
+                      : kind === "headscale"
+                        ? "deleting self-hosted Headscale's SQLite database and Noise private key"
+                        : "deleting Beszel's history",
                   names: confirm === undefined ? [] : [confirm],
                   hashes,
                   interactive: ctx.isInteractive,
@@ -378,6 +398,19 @@ export function register(program: Command, ctx: CliContext): void {
         "Gitea: external Git SSH port when --ssh is set (default 2222)",
         parsePort,
       )
+      .option(
+        "--headscale-version <semver>",
+        "Headscale: pinned release version (for example 0.29.8; sequential minor upgrades enforced)",
+      )
+      .option(
+        "--base-domain <domain>",
+        "Headscale: MagicDNS base domain inside the tailnet (default mesh.internal)",
+      )
+      .option(
+        "--headscale-admin-user <user>",
+        "Headscale: admin user for group:opscrew-admins (repeatable, default admin@)",
+        collect,
+      )
       .addOption(skipOtherAppsOption("Beszel")),
   ).action((kind: AddonKind, flags: EnableFlags) =>
     runChange(ctx, "enable", kind, flags, (deps, plan, options) =>
@@ -405,6 +438,13 @@ export function register(program: Command, ctx: CliContext): void {
         ...(flags.webhookPath === undefined ? {} : { webhookPath: flags.webhookPath }),
         ...(flags.ssh === true ? { sshEnabled: true } : {}),
         ...(flags.sshPort === undefined ? {} : { sshPort: flags.sshPort }),
+        ...(flags.headscaleVersion === undefined
+          ? {}
+          : { headscaleVersion: flags.headscaleVersion }),
+        ...(flags.baseDomain === undefined ? {} : { baseDomain: flags.baseDomain }),
+        ...((flags.headscaleAdminUser ?? []).length === 0
+          ? {}
+          : { adminUsers: flags.headscaleAdminUser }),
       }),
     ),
   );
@@ -413,23 +453,23 @@ export function register(program: Command, ctx: CliContext): void {
     addon
       .command("disable")
       .description(
-        "Remove Beszel, Grafana Alloy, self-hosted Gitea or self-hosted monitoring from the app's server",
+        "Remove Beszel, Grafana Alloy, self-hosted Gitea, self-hosted Headscale or self-hosted monitoring from the app's server",
       )
       .addArgument(kindArgument())
-      .option("--keep-data", "Beszel/Gitea: keep data volumes on the server")
+      .option("--keep-data", "Beszel/Gitea/Headscale: keep data volumes on the server")
       .option(
         "--delete-data",
-        "Gitea: permanently delete repositories and database volumes (requires --confirm <app>)",
+        "Gitea/Headscale: permanently delete data volumes (requires --confirm <hostname>)",
       )
       .option(
         "--confirm <name>",
-        "The app's name, to approve deleting Beszel's history or Gitea's data without a prompt (for scripts; with --approve and the host plan's hash)",
+        "The app's name or add-on hostname, to approve deleting data without a prompt (for scripts; with --approve and the host plan's hash)",
       ),
   ).action((kind: AddonKind, flags: DisableFlags) =>
     runChange(ctx, "disable", kind, flags, (deps, plan, options) =>
       addonDisable(deps, plan, kind, {
         ...options,
-        ...(kind === "gitea"
+        ...(kind === "gitea" || kind === "headscale"
           ? { keepData: flags.deleteData !== true }
           : flags.keepData === true
             ? { keepData: true }

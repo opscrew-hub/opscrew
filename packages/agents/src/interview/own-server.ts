@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { canonicalSshSource, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
+import { canonicalSshSource, isPublicAddress, MAX_SSH_SOURCES } from "@opscrew/connector-ssh-host";
 import { listText, normalizeHostName, OpsCrewError, type ProjectPaths } from "@opscrew/core";
 import {
   AppKeySchema,
@@ -10,10 +10,14 @@ import {
   type Question,
   type RepositoryApp,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import { FIRST_APP, mayHaveFurtherApps } from "../apps/choice";
 import {
+  type CreatedServer,
+  CreatedServerSchema,
   deepDomainProblem,
+  gatewayInNetwork,
   type OwnServerConnection,
   readOwnServer,
   recordOwnServer,
@@ -53,13 +57,30 @@ export const SERVER_FIELDS = [...OWN_FIELDS, ...SHARES_FIELDS] as const;
 /** One follow-up answer for a server the user already has. */
 export type ServerField = (typeof SERVER_FIELDS)[number];
 /**
+ * The follow-up answers for a new server OpsCrew creates on the user's own hardware, through a
+ * provider whose servers are set up by host plans (ADR 0029, D15): its address with the network's
+ * prefix (or `dhcp`), the gateway, the key OpsCrew logs in with and how the internet reaches it
+ * (`server.<field>` in answers files, as for a server the user already has).
+ */
+export const CREATED_SERVER_FIELDS = [
+  "address",
+  "gateway",
+  "home",
+  "key",
+  "reachable",
+  "serve",
+  "sshFrom",
+] as const;
+/** One follow-up answer for a new server OpsCrew creates on the user's own hardware. */
+export type CreatedServerField = (typeof CREATED_SERVER_FIELDS)[number];
+/**
  * The terminal's first question for a server the user already has: one of theirs, or the server
  * of another of their OpsCrew apps ({@link askServerQuestions}). Never an answer of its own: the
  * `server.shares` answers say the second.
  */
 export const SERVER_KIND_ID = "server.kind";
 /** Id of a follow-up question, for example `server.host`. */
-export type ServerQuestionId = `server.${ServerField}` | typeof SERVER_KIND_ID;
+export type ServerQuestionId = `server.${ServerField | CreatedServerField}` | typeof SERVER_KIND_ID;
 
 /** A follow-up question for a server the user already has (same shape as a {@link Question}). */
 export interface ServerQuestion extends Omit<Question, "id"> {
@@ -241,6 +262,19 @@ export interface OwnServerContext {
 }
 
 /**
+ * What the access defaults read of an earlier record: its address (unknown for a new server that
+ * takes its address by DHCP) and how the internet reached it.
+ */
+type AccessPrevious = Pick<OwnServerConnection, "home" | "reachable" | "serve" | "publicIpv4"> & {
+  host?: string;
+};
+
+/** The context of the access answers (home, reachability, serving), for any server of the user's. */
+interface AccessContext extends Omit<OwnServerContext, "previous"> {
+  previous?: AccessPrevious;
+}
+
+/**
  * `context` for a server of the user's own: a record of another app's server (`own.shares`)
  * pre-fills nothing, since its login is that app's `deploy`.
  */
@@ -255,7 +289,7 @@ function ownContext(context: OwnServerContext): OwnServerContext {
  * server at home only when it was at home then too); else Cloudflare's proxy at home and the
  * tunnel elsewhere.
  */
-function serveDefault(context: OwnServerContext, home: boolean): OwnServerServe {
+function serveDefault(context: AccessContext, home: boolean): OwnServerServe {
   if (context.noWeb === true || context.cloudflareDomain === false) return "dns-only";
   const { previous } = context;
   if (home) return (previous?.home !== undefined ? previous.serve : undefined) ?? "proxy";
@@ -266,9 +300,9 @@ function serveDefault(context: OwnServerContext, home: boolean): OwnServerServe 
  * Whether the server is at home when `server.home` isn't answered: the earlier answer for the same
  * address, else yes for a private or local address ({@link suggestReachable} false), else no.
  */
-function homeDefault(context: OwnServerContext, host?: string): boolean {
+function homeDefault(context: AccessContext, host?: string): boolean {
   const { previous } = context;
-  if (previous !== undefined && (host === undefined || sameHost(host, previous.host))) {
+  if (previous !== undefined && (host === undefined || sameKnownHost(host, previous.host))) {
     return previous.home !== undefined;
   }
   return host !== undefined && suggestReachable(host) === false;
@@ -294,8 +328,11 @@ const HOME_SERVE_OPTIONS = [
 ] as const;
 
 /** What `server.home`'s help says about the ISP's terms and large media. */
-const HOME_HELP =
-  "Yes for a computer at home, such as a mini PC or a Raspberry Pi, that your router connects to the internet: OpsCrew serves the site from your home's own address and keeps its DNS record current when the address changes. Check your internet provider's terms first: residential plans often restrict running servers. Don't serve large media, such as videos or big downloads, through Cloudflare's proxy: Cloudflare's terms limit that without its paid services.";
+const HOME_TERMS =
+  "Check your internet provider's terms first: residential plans often restrict running servers. Don't serve large media, such as videos or big downloads, through Cloudflare's proxy: Cloudflare's terms limit that without its paid services.";
+
+/** `server.home`'s help for a server the user already has. */
+const HOME_HELP = `Yes for a computer at home, such as a mini PC or a Raspberry Pi, that your router connects to the internet: OpsCrew serves the site from your home's own address and keeps its DNS record current when the address changes. ${HOME_TERMS}`;
 
 /** The refusal of a `server.reachable` answer for a server at home. */
 const HOME_NOT_REACHABLE =
@@ -319,16 +356,66 @@ const SERVE_OPTIONS = [
   },
 ] as const;
 
-function reachableDefault(context: OwnServerContext, host?: string): boolean {
+function reachableDefault(context: AccessContext, host?: string): boolean {
   if (context.suggestedReachable !== undefined) return context.suggestedReachable;
   const { previous } = context;
-  if (previous?.reachable !== undefined && (host === undefined || sameHost(host, previous.host))) {
+  if (
+    previous?.reachable !== undefined &&
+    (host === undefined || sameKnownHost(host, previous.host))
+  ) {
     return previous.reachable;
   }
   return (host === undefined ? undefined : suggestReachable(host)) ?? true;
 }
 
 const sameHost = (a: string, b: string) => normalizeHostName(a) === normalizeHostName(b);
+/** `a` is `b`, an address that may be unknown (a new server's, before DHCP gives it one). */
+const sameKnownHost = (a: string, b: string | undefined) => b !== undefined && sameHost(a, b);
+/** The same address, or both unknown. */
+const sameAddress = (a: string | undefined, b: string | undefined) =>
+  a === undefined || b === undefined ? a === b : sameHost(a, b);
+
+/**
+ * The question how the site is served, labelled for a server at home when `home`; none for an app
+ * without a web process.
+ */
+function serveQuestions(context: AccessContext, home: boolean): ServerQuestion[] {
+  if (context.noWeb === true) return [];
+  if (context.cloudflareDomain === false) {
+    return [
+      {
+        id: "server.serve",
+        prompt: "How should your server serve the site?",
+        help: "Your domain is not on Cloudflare, so the site is served directly with DNS only: everyone can reach your server on ports 80 and 443. A Cloudflare Tunnel or Cloudflare's proxy needs the domain on your Cloudflare account.",
+        kind: "single-select",
+        options: [SERVE_OPTIONS[2]].map((option) => ({ ...option })),
+        default: "dns-only",
+        required: true,
+      },
+    ];
+  }
+  return [
+    home
+      ? {
+          id: "server.serve",
+          prompt: "How should your server at home serve the site?",
+          help: "From your home's own address, your router forwards the web ports to the server; behind Cloudflare's proxy visitors never see that address. The tunnel needs no forwards and works on any connection. Without a domain on Cloudflare the only choice is dns-only.",
+          kind: "single-select",
+          options: HOME_SERVE_OPTIONS.map((option) => ({ ...option })),
+          default: serveDefault(context, true),
+          required: true,
+        }
+      : {
+          id: "server.serve",
+          prompt: "If the internet can reach your server, how should it serve the site?",
+          help: "Matters for a server the internet can reach with a domain on Cloudflare; a server it cannot reach always uses the Cloudflare Tunnel, and without a domain on Cloudflare the only choice is dns-only (a tunnel or Cloudflare's proxy needs the domain on your Cloudflare account). The tunnel is the safest choice: nothing on the server is open to the web.",
+          kind: "single-select",
+          options: SERVE_OPTIONS.map((option) => ({ ...option })),
+          default: serveDefault(context, false),
+          required: true,
+        },
+  ];
+}
 
 /**
  * The follow-up questions for a server the user already has: address, whether it is at home, SSH
@@ -389,39 +476,7 @@ export function buildServerQuestions(given: OwnServerContext = {}): ServerQuesti
       default: reachableDefault(context, context.host),
       required: true,
     },
-    ...(context.noWeb === true
-      ? []
-      : [
-          context.cloudflareDomain === false
-            ? {
-                id: "server.serve" as const,
-                prompt: "How should your server serve the site?",
-                help: "Your domain is not on Cloudflare, so the site is served directly with DNS only: everyone can reach your server on ports 80 and 443. A Cloudflare Tunnel or Cloudflare's proxy needs the domain on your Cloudflare account.",
-                kind: "single-select" as const,
-                options: [SERVE_OPTIONS[2]].map((option) => ({ ...option })),
-                default: "dns-only",
-                required: true,
-              }
-            : home
-              ? {
-                  id: "server.serve" as const,
-                  prompt: "How should your server at home serve the site?",
-                  help: "From your home's own address, your router forwards the web ports to the server; behind Cloudflare's proxy visitors never see that address. The tunnel needs no forwards and works on any connection. Without a domain on Cloudflare the only choice is dns-only.",
-                  kind: "single-select" as const,
-                  options: HOME_SERVE_OPTIONS.map((option) => ({ ...option })),
-                  default: serveDefault(context, true),
-                  required: true,
-                }
-              : {
-                  id: "server.serve" as const,
-                  prompt: "If the internet can reach your server, how should it serve the site?",
-                  help: "Matters for a server the internet can reach with a domain on Cloudflare; a server it cannot reach always uses the Cloudflare Tunnel, and without a domain on Cloudflare the only choice is dns-only (a tunnel or Cloudflare's proxy needs the domain on your Cloudflare account). The tunnel is the safest choice: nothing on the server is open to the web.",
-                  kind: "single-select" as const,
-                  options: SERVE_OPTIONS.map((option) => ({ ...option })),
-                  default: serveDefault(context, false),
-                  required: true,
-                },
-        ]),
+    ...serveQuestions(context, home),
   ];
 }
 
@@ -664,33 +719,77 @@ export function answersToOwnServer(
     problems.push("server.user (the SSH user) is missing");
   }
 
-  let agent = previous?.agent ?? true;
-  let keyPath = previous?.keyPath;
-  if (given("key")) {
-    const key = text("key");
-    if (key.toLowerCase() === "agent") {
-      agent = true;
-      keyPath = undefined;
-    } else if (looksLikeKeyMaterial(key)) {
-      // Never echo what looks like a private key.
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        "server.key must be the path to your SSH key file, never the key itself.",
-        { hint: "Give the path, for example ~/.ssh/id_ed25519, or `agent` to use the SSH agent." },
-      );
-    } else if (!ABSOLUTE_PATH.test(key) || key.startsWith("-")) {
-      problems.push(
-        "server.key: write the full path to the private key, such as ~/.ssh/id_ed25519, or agent",
-      );
-    } else {
-      agent = false;
-      keyPath = key;
-    }
-  }
+  const { agent, keyPath } = keyAnswer(
+    split.values.key,
+    { agent: previous?.agent ?? true, keyPath: previous?.keyPath },
+    problems,
+  );
+  const access = accessAnswers(split.values, context, host, host !== undefined, problems);
 
+  if (problems.length > 0 || host === undefined || user === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Some answers about your server are missing or not valid: ${problems.join("; ")}.`,
+      { hint: FIX_ANSWERS_HINT },
+    );
+  }
+  return OwnServerAnswersSchema.parse({
+    host,
+    port,
+    user,
+    ...(agent ? {} : { keyPath }),
+    agent,
+    ...access,
+  });
+}
+
+/**
+ * `server.key`: the path to the private key, or `agent`; `current` when it isn't given or isn't
+ * valid (a plain reason is added to `problems` then). Key material is refused and never echoed.
+ */
+function keyAnswer(
+  value: unknown,
+  current: { agent: boolean; keyPath?: string | undefined },
+  problems: string[],
+): { agent: boolean; keyPath?: string | undefined } {
+  if (isBlank(value)) return current;
+  const key = String(value).trim();
+  if (key.toLowerCase() === "agent") return { agent: true };
+  if (looksLikeKeyMaterial(key)) {
+    // Never echo what looks like a private key.
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "server.key must be the path to your SSH key file, never the key itself.",
+      { hint: "Give the path, for example ~/.ssh/id_ed25519, or `agent` to use the SSH agent." },
+    );
+  }
+  if (!ABSOLUTE_PATH.test(key) || key.startsWith("-")) {
+    problems.push(
+      "server.key: write the full path to the private key, such as ~/.ssh/id_ed25519, or agent",
+    );
+    return current;
+  }
+  return { agent: false, keyPath: key };
+}
+
+/**
+ * How the internet reaches a server of the user's (`server.home`, `server.reachable`,
+ * `server.sshFrom`, `server.serve`), with the defaults for the address `host` (unknown for a new
+ * server given its address by DHCP; `known` says whether it is known or will be). Each missing or
+ * invalid answer, and a domain too deep for how the site is served, adds a reason to `problems`.
+ */
+function accessAnswers(
+  values: Partial<Record<"home" | "reachable" | "sshFrom" | "serve", unknown>>,
+  context: AccessContext,
+  host: string | undefined,
+  known: boolean,
+  problems: string[],
+): { home?: OwnServerHome; reachable?: boolean; serve: OwnServerServe } {
+  const { previous } = context;
+  const given = (field: keyof typeof values) => !isBlank(values[field]);
   let home = homeDefault(context, host);
   if (given("home")) {
-    const answer = booleanAnswer(split.values.home);
+    const answer = booleanAnswer(values.home);
     if (answer === undefined) problems.push("server.home: answer yes or no");
     else home = answer;
   }
@@ -699,13 +798,12 @@ export function answersToOwnServer(
   if (given("reachable")) {
     if (home) problems.push(HOME_NOT_REACHABLE);
     else {
-      reachable = booleanAnswer(split.values.reachable);
+      reachable = booleanAnswer(values.reachable);
       if (reachable === undefined) problems.push("server.reachable: answer yes or no");
     }
   }
 
-  const samePrevious =
-    previous !== undefined && host !== undefined && sameHost(previous.host, host);
+  const samePrevious = previous !== undefined && known && sameAddress(previous.host, host);
   let sshFrom = samePrevious ? previous.home?.sshFrom : undefined;
   if (given("sshFrom")) {
     if (!home) {
@@ -713,7 +811,7 @@ export function answersToOwnServer(
         "server.sshFrom: only a server at home limits SSH to the networks it names; answer server.home yes, or remove server.sshFrom",
       );
     } else {
-      const sources = sshSources(split.values.sshFrom);
+      const sources = sshSources(values.sshFrom);
       if (typeof sources === "string") problems.push(`server.sshFrom: ${sources}`);
       else sshFrom = sources;
     }
@@ -721,7 +819,7 @@ export function answersToOwnServer(
 
   let serve = serveDefault(context, home);
   if (given("serve")) {
-    const answer = text("serve").toLowerCase();
+    const answer = String(values.serve).trim().toLowerCase();
     if (!(SERVE_VALUES as readonly string[]).includes(answer)) {
       problems.push("server.serve: answer tunnel, proxy or dns-only");
     } else if (context.cloudflareDomain === false && answer !== "dns-only") {
@@ -735,7 +833,7 @@ export function answersToOwnServer(
 
   // Behind Cloudflare's proxy the web filter publishes the site on IPv4 only.
   const knownIpv4 =
-    previous?.publicIpv4 !== undefined && host !== undefined && sameHost(previous.host, host);
+    previous?.publicIpv4 !== undefined && host !== undefined && sameKnownHost(host, previous.host);
   if (!home && serve === "proxy" && host?.includes(":") && !knownIpv4) {
     problems.push(
       "server.serve: proxy needs your server's public IPv4 address (behind Cloudflare's proxy OpsCrew publishes the site on IPv4 only); give the IPv4 address as server.host, or answer tunnel",
@@ -743,8 +841,7 @@ export function answersToOwnServer(
   }
 
   // Through the tunnel or behind the proxy Cloudflare serves the domain with its own certificate.
-  const unreachable =
-    !home && host !== undefined && (reachable ?? reachableDefault(context, host)) === false;
+  const unreachable = !home && known && (reachable ?? reachableDefault(context, host)) === false;
   if (context.domain !== undefined && context.cloudflareDomain !== false) {
     const deep =
       unreachable || serve === "tunnel"
@@ -760,24 +857,12 @@ export function answersToOwnServer(
     if (deep !== undefined) problems.push(`domain: ${deep.reason}; ${deep.next}`);
   }
 
-  if (problems.length > 0 || host === undefined || user === undefined) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Some answers about your server are missing or not valid: ${problems.join("; ")}.`,
-      { hint: FIX_ANSWERS_HINT },
-    );
-  }
-  return OwnServerAnswersSchema.parse({
-    host,
-    port,
-    user,
-    ...(agent ? {} : { keyPath }),
-    agent,
+  return {
     ...(home
       ? { home: sshFrom === undefined ? {} : { sshFrom } }
       : { reachable: reachable ?? reachableDefault(context, host) }),
     serve,
-  });
+  };
 }
 
 /**
@@ -831,6 +916,233 @@ export async function recordOwnServerAnswers(
         }
       : {};
   await recordOwnServer(paths, { ...server, ...kept });
+}
+
+/** Options of {@link buildCreatedServerQuestions} and {@link answersToCreatedServer}. */
+export interface CreatedServerContext
+  extends Pick<OwnServerContext, "suggestedReachable" | "cloudflareDomain" | "domain" | "noWeb"> {
+  /** The provider that creates the server, one whose servers are set up by host plans. */
+  provider: string;
+  /** The answers recorded earlier (`.opscrew/server.json` → `created`); pre-filled as defaults. */
+  previous?: CreatedServer;
+  /** The address typed in an earlier round of a terminal's questions. */
+  address?: string;
+  /** Whether the server's network is at home, as typed in an earlier round. */
+  home?: boolean;
+}
+
+/** True for the answer `dhcp` (in any letter case). */
+const isDhcp = (address: string) => address.trim().toLowerCase() === "dhcp";
+
+/** The IPv4 address of `192.168.1.50/24`; `undefined` for `dhcp`, which is learnt at provision. */
+export function addressHost(address: string): string | undefined {
+  return isDhcp(address) ? undefined : address.trim().split("/")[0];
+}
+
+/** `context` for the access answers, whose earlier address is the recorded one's. */
+function createdAccess(context: CreatedServerContext): AccessContext {
+  const { provider: _provider, previous, address: _address, ...rest } = context;
+  if (previous === undefined) return rest;
+  const host = addressHost(previous.address);
+  return { ...rest, previous: { ...previous, ...(host === undefined ? {} : { host }) } };
+}
+
+/** "new VM" and the provider's name, for the questions and refusals. */
+function createdNames(provider: string): { noun: string; displayName: string } {
+  const { serverNoun, displayName } = cloudProvider(provider);
+  return { noun: `new ${serverNoun}`, displayName };
+}
+
+/**
+ * The follow-up questions for a new server OpsCrew creates on the user's own hardware: its address
+ * with the network's prefix (or `dhcp`), the gateway (not with `dhcp`), whether its network is the
+ * user's home connection, the SSH key OpsCrew logs in with (a path, or the SSH agent), whether the
+ * internet reaches it and how it serves the site. Never an address to reach it by, a port, a user,
+ * a password or a passphrase: OpsCrew gives the server its address and its login.
+ */
+export function buildCreatedServerQuestions(context: CreatedServerContext): ServerQuestion[] {
+  const { noun, displayName } = createdNames(context.provider);
+  const { previous } = context;
+  const access = createdAccess(context);
+  const address = context.address ?? previous?.address;
+  const host = address === undefined ? undefined : addressHost(address);
+  const home = context.home ?? homeDefault(access, host);
+  return [
+    {
+      id: "server.address",
+      prompt: `What address should the ${noun} on ${displayName} have?`,
+      help: "Its IPv4 address with the network's prefix, for example 192.168.1.50/24, or `dhcp` to take one from your network's DHCP server (OpsCrew then reads it from the guest agent, which your template needs). OpsCrew keeps it on this computer only, never in your repository.",
+      kind: "text",
+      ...withDefault(previous?.address),
+      required: true,
+    },
+    ...(address !== undefined && isDhcp(address)
+      ? []
+      : [
+          {
+            id: "server.gateway",
+            prompt: `Which gateway does the ${noun}'s network use?`,
+            help: "Your router's address in that network, for example 192.168.1.1. OpsCrew keeps it on this computer only. Not asked with dhcp, where the network gives the gateway.",
+            kind: "text",
+            ...withDefault(previous?.gateway),
+            required: true,
+          } satisfies ServerQuestion,
+        ]),
+    {
+      id: "server.home",
+      prompt: `Is the ${noun}'s network your home internet connection?`,
+      help: `Yes when your router at home connects that network to the internet: OpsCrew serves the site from your home's own address and keeps its DNS record current when the address changes. ${HOME_TERMS}`,
+      kind: "confirm",
+      default: home,
+      required: true,
+    },
+    {
+      id: "server.key",
+      prompt: `Which SSH key should OpsCrew log in to the ${noun} with?`,
+      help: "The path to your private key, for example ~/.ssh/id_ed25519, or `agent` to use the key in your SSH agent (also for a key with a passphrase). OpsCrew gives the new server its public half when it creates it, and never asks for a password or passphrase.",
+      kind: "text",
+      default: previous?.keyPath ?? "agent",
+      required: true,
+    },
+    {
+      id: "server.reachable",
+      prompt: `Can the internet reach the ${noun} directly?`,
+      help: "Yes when its address is a static public one. No for a network nothing outside reaches: OpsCrew then serves the app through a Cloudflare Tunnel, which needs a domain on your Cloudflare account. Not asked at home: your router's forwards reach it.",
+      kind: "confirm",
+      default: reachableDefault(access, host),
+      required: true,
+    },
+    ...serveQuestions(access, home),
+  ];
+}
+
+/**
+ * Asks the follow-up questions for a new server OpsCrew creates on the user's own hardware in a
+ * terminal, in three rounds: the address; then the gateway (not with `dhcp`) and whether its
+ * network is at home, its default the one for that address; then the rest, built for those
+ * answers, without `server.reachable` at home. Answers every round's answers keyed by question id.
+ */
+export async function askCreatedServerQuestions(
+  ask: (questions: ServerQuestion[]) => Promise<InterviewAnswers>,
+  context: CreatedServerContext,
+): Promise<InterviewAnswers> {
+  const first = await ask(only(buildCreatedServerQuestions(context), "server.address"));
+  const address = isBlank(first["server.address"])
+    ? undefined
+    : String(first["server.address"]).trim();
+  const typed = { ...context, ...(address === undefined ? {} : { address }) };
+  const second = await ask(
+    buildCreatedServerQuestions(typed).filter(
+      (q) => q.id === "server.gateway" || q.id === "server.home",
+    ),
+  );
+  const home = booleanAnswer(second["server.home"]);
+  const rest = buildCreatedServerQuestions({
+    ...typed,
+    ...(home === undefined ? {} : { home }),
+  }).filter(
+    (q) =>
+      !["server.address", "server.gateway", "server.home"].includes(q.id) &&
+      !(home === true && q.id === "server.reachable"),
+  );
+  return { ...first, ...second, ...(await ask(rest)) };
+}
+
+/**
+ * Validates the follow-up answers for a new server OpsCrew creates on the user's own hardware.
+ * Answers that were not given fall back to `context.previous` (the SSH agent and the suggestions
+ * for the address when there is none). The address is IPv4 with the network's prefix, or `dhcp`;
+ * a static address needs a gateway in its network, and `dhcp` takes none. The access answers are
+ * those of a server the user already has; served directly (not at home, not through the tunnel)
+ * the address must be a static public one. Throws `OpsCrewError("INVALID_INPUT")` naming each
+ * missing or invalid answer; a password, a passphrase or key material is always refused, and never
+ * echoed.
+ */
+export function answersToCreatedServer(
+  split: Pick<FollowUps<CreatedServerField>, "values" | "unknown">,
+  context: CreatedServerContext,
+): CreatedServer {
+  const { noun } = createdNames(context.provider);
+  const { previous } = context;
+  const problems: string[] = [];
+  refuseSecretAnswers(split.unknown);
+  if (split.unknown.length > 0) {
+    problems.push(
+      `${split.unknown.join(", ")}: not asked for a ${noun} (use ${CREATED_SERVER_FIELDS.map((f) => `server.${f}`).join(", ")})`,
+    );
+  }
+  const given = (field: CreatedServerField) => !isBlank(split.values[field]);
+  const text = (field: CreatedServerField) => String(split.values[field]).trim();
+
+  let address = previous?.address;
+  if (given("address")) {
+    const typed = text("address");
+    if (isDhcp(typed)) address = "dhcp";
+    else if (z.cidrv4().safeParse(typed).success) address = typed;
+    else {
+      address = undefined;
+      problems.push(
+        z.ipv4().safeParse(typed).success
+          ? "server.address: add the network's prefix, such as 192.168.1.50/24"
+          : "server.address: write an IPv4 address with its network's prefix, such as 192.168.1.50/24, or dhcp",
+      );
+    }
+  } else if (address === undefined) {
+    problems.push(`server.address (the ${noun}'s address) is missing`);
+  }
+
+  let gateway = previous?.gateway;
+  if (address === "dhcp") {
+    if (given("gateway")) {
+      problems.push(
+        "server.gateway: with dhcp the network gives the gateway; remove server.gateway",
+      );
+    }
+    gateway = undefined;
+  } else {
+    if (given("gateway")) gateway = text("gateway");
+    if (address !== undefined) {
+      if (gateway === undefined) {
+        problems.push("server.gateway (the gateway of the network) is missing");
+      } else if (!z.ipv4().safeParse(gateway).success || !gatewayInNetwork(address, gateway)) {
+        problems.push(
+          `server.gateway: write another address in the network of ${address}, such as your router's`,
+        );
+      }
+    }
+  }
+
+  const { agent, keyPath } = keyAnswer(
+    split.values.key,
+    { agent: previous?.agent ?? true, keyPath: previous?.keyPath },
+    problems,
+  );
+  const host = address === undefined ? undefined : addressHost(address);
+  const access = accessAnswers(split.values, createdAccess(context), host, true, problems);
+  // Served directly, its DNS record points at the server before it exists: only a static public
+  // address can be known then. At home and through the tunnel any address works.
+  const direct =
+    access.home === undefined && access.reachable === true && access.serve !== "tunnel";
+  if (address !== undefined && direct && (host === undefined || !isPublicAddress(host))) {
+    problems.push(
+      `server.address: serving the site directly needs a static public address (such as 203.0.113.10/24), because its DNS record points there before the ${noun} exists; give one, answer server.home yes when its network is your home internet connection, or answer server.reachable no to serve it through a Cloudflare Tunnel`,
+    );
+  }
+
+  if (problems.length > 0 || address === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Some answers about the ${noun} are missing or not valid: ${problems.join("; ")}.`,
+      { hint: FIX_ANSWERS_HINT },
+    );
+  }
+  return CreatedServerSchema.parse({
+    address,
+    ...(gateway === undefined ? {} : { gateway }),
+    ...(agent ? {} : { keyPath }),
+    agent,
+    ...access,
+  });
 }
 
 /** True when `path` is a folder on this computer. */

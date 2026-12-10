@@ -8,6 +8,7 @@ import {
 import { listText } from "@opscrew/core";
 import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, readOptionalArtifact } from "@opscrew/plan-schema";
+import { setsUpByHostPlan } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
 import { onAppServer } from "../design/placement";
 import type { OwnServerDesignInput, SharedServerDesignInput } from "../design/run";
@@ -44,6 +45,23 @@ interface DesignInspectOptions {
 
 /** What design reads a server with: a second app's login also needs the clock. */
 type DesignInspectDeps = OwnServerDeps & Pick<PhaseDeps, "clock">;
+
+/**
+ * Whether design inspects the server ({@link inspectOwnServerForDesign}) for requirements naming
+ * `provider`: the user's own server, and a server OpsCrew creates (ADR 0029, D15) once provision
+ * recorded its login, so design reads its home network as on any server at home.
+ */
+export async function designInspectsServer(
+  paths: Pick<PhaseDeps["paths"], "stateDir">,
+  provider: string | undefined,
+): Promise<boolean> {
+  if (provider === "own") return true;
+  return (
+    provider !== undefined &&
+    setsUpByHostPlan(provider) &&
+    (await readOwnServer(paths)) !== undefined
+  );
+}
 
 /**
  * What design needs from the user's own server: connects with the login the interview recorded

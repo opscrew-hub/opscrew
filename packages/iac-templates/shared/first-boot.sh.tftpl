@@ -24,7 +24,10 @@ printf '%s' '${cloud_config_b64}' | base64 -d >"$seed/user-data"
 printf 'instance-id: opscrew-%s\n' "$(date +%s)" >"$seed/meta-data"
 cloud-init init --local
 cloud-init init
-cloud-init modules --mode=final
+# The config stage writes runcmd's script (and sets apt, NTP and the time zone); the final stage runs it.
+cloud-init modules --mode=config
+# The marker comes first: the final stage may end with a reboot that cuts this script short.
 install -d -m 0755 /var/lib/opscrew
 date -Is >/var/lib/opscrew/first-boot.done
+cloud-init modules --mode=final
 echo "opscrew: first boot done $(date -Is)"

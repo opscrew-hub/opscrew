@@ -285,7 +285,10 @@ describe("requirements naming a provider whose servers are set up by host plans"
 
 describe("hostPlanProviderIds", () => {
   it("are the declarations' providers whose servers are set up by host plans", () => {
-    expect([...hostPlanProviderIds(DECLARATIONS)]).toEqual([HOST_PLAN]);
+    expect([...hostPlanProviderIds(DECLARATIONS)]).toEqual(
+      DECLARATIONS.filter(({ serverSetup }) => serverSetup === "host-plan").map(({ id }) => id),
+    );
+    expect(hostPlanProviderIds(DECLARATIONS).has(HOST_PLAN)).toBe(true);
     expect([...hostPlanProviderIds()]).toEqual(
       CLOUD_PROVIDER_DECLARATIONS.filter(({ serverSetup }) => serverSetup === "host-plan").map(
         ({ id }) => id,

@@ -64,15 +64,16 @@ OpsCrew estimates each option for the use your app expects, from the interview's
 You can change these figures in `opscrew/plan.yaml` (`storage.objectStorage.expected`), and
 `npx opscrew design` prices the options again. No provider publishes these prices through an API
 OpsCrew reads, so OpsCrew keeps each provider's published prices with their source; they were
-checked on 2026-10-19. Prices exclude VAT and sales tax.
+checked on 2026-10-19 (Cloudflare R2's on 2026-12-09). Prices exclude VAT and sales tax.
 
 - **Cloudflare R2** ([pricing](https://developers.cloudflare.com/r2/pricing/)), in USD: storage
-  costs 0.015 per GB-month after the first 10 GB; write requests (Class A) cost 4.50 per million
+  costs 0.0185 per GB-month after the first 10 GB (an account that subscribed before
+  January 1, 2027 pays 0.015 until March 15, 2027; OpsCrew quotes the later rate); write requests (Class A) cost 4.50 per million
   after the first million, and read requests (Class B) 0.36 per million after the first 10 million;
   downloads are free. Cloudflare bills each started GB and million. OpsCrew counts, for objects of
   about 1 MB, every stored object written once a month and one read per MB sent:
 
-  `0.015 × ⌈stored GB − 10⌉ + 4.50 × ⌈(stored GB × 1,000 − 1,000,000) / 1,000,000⌉ + 0.36 × ⌈(sent GB × 1,000 − 10,000,000) / 1,000,000⌉`
+  `0.0185 × ⌈stored GB − 10⌉ + 4.50 × ⌈(stored GB × 1,000 − 1,000,000) / 1,000,000⌉ + 0.36 × ⌈(sent GB × 1,000 − 10,000,000) / 1,000,000⌉`
 
   with each part at least 0.
 - **DigitalOcean Spaces** ([pricing](https://docs.digitalocean.com/products/spaces/details/pricing/)),

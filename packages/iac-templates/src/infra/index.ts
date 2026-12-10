@@ -16,7 +16,7 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { type ManagedLoadBalancerRoot, managedLoadBalancerRoot } from "../load-balancer";
-import { thirdPartyEdgeId, usesCompactEdgeCidrs, webOnlyFromCloudflare } from "../predicates";
+import { thirdPartyEdgeId, webOnlyFromCloudflare } from "../predicates";
 import { cloudTarget, wrongTarget } from "../providers";
 import type { InfraLayout, LayoutSide, RenderContext, RenderedFile, ServerModule } from "../types";
 import {
@@ -51,6 +51,7 @@ import {
   extraServerCalls,
   extraServerModules,
   extraServersOutput,
+  httpAllowedCidrs,
   keyTfvars,
   keyVariables,
   meshSshArgument,
@@ -119,21 +120,12 @@ export {
   withServerImports,
 } from "./takeover";
 
-const OPEN_TO_ALL = ["0.0.0.0/0", "::/0"];
-
 /** Added to `main.tf` below the header while a move is in progress (a layout is given). */
 function moveNote(to: "provider" | "server"): string {
   return [
     `# A move to another ${to} is in progress: \`opscrew retarget\` manages these files until the`,
     "# move is finished (`opscrew retarget --finish`) or aborted (`opscrew retarget --abort`).",
   ].join("\n");
-}
-
-/** CIDRs allowed to reach ports 80/443: compact edge CIDRs when proxied and restricted; open for dynamic-ips edges. */
-function httpAllowedCidrs(plan: DeployPlan, ctx: RenderContext): string[] {
-  const ranges = ctx.edgeRanges ?? ctx.cloudflareRanges;
-  if (usesCompactEdgeCidrs(plan) && ranges && ranges.length > 0) return [...ranges];
-  return OPEN_TO_ALL;
 }
 
 /** A server module call of the root module: a side OpsCrew creates. */

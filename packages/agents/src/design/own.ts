@@ -97,6 +97,27 @@ export const OWN_SERVER_BACKUPS_NOTE =
 /** Why an own-server option has no price. */
 export const OWN_SERVER_PRICE_NOTE = "No server price: you already pay for this server.";
 
+/** Why the option on a server OpsCrew creates on the user's own hardware has no price. */
+export const CREATED_SERVER_PRICE_NOTE = "No price: uses your own hardware.";
+
+/**
+ * A server OpsCrew creates on the user's own hardware and then sets up as one the user owns (ADR
+ * 0029, D15): what design says of it instead of the inspected server's.
+ */
+export interface CreatedServerOption {
+  /** The option's title. */
+  title: string;
+  /** What a summary calls the server, from the provider's texts (`texts.design.summaryNoun`). */
+  noun: string;
+  /** Its size (the plan's `target.created.serverType`). */
+  serverType: string;
+  /**
+   * The size is one plan.yaml sets that the provider's catalogue doesn't list, so design doesn't
+   * know its cores, memory or disk and says none of them.
+   */
+  custom: boolean;
+}
+
 /** Id of the only design option on a server the user owns. */
 export const OWN_SERVER_OPTION_ID = "own-server";
 
@@ -331,8 +352,7 @@ export function distinctAmounts(a: number, b: number): [string, string] {
  * @throws OpsCrewError `PHASE_PRECONDITION` when the server has not been inspected (no offer).
  */
 export async function buildOwnServerOption(input: OwnServerOptionInput): Promise<OwnServerDesign> {
-  const { facts, requirements, catalog, access } = input;
-  const serving = input.serving ?? (access === "tunnel" ? "tunnel" : "dns-only");
+  const { catalog } = input;
   if (catalog.provider !== "own") {
     throw new Error(`Design needs the own-server catalogue but got the ${catalog.provider} one.`);
   }
@@ -346,21 +366,42 @@ export async function buildOwnServerOption(input: OwnServerOptionInput): Promise
       },
     );
   }
+  return ownServerOption(input, server);
+}
+
+/**
+ * {@link buildOwnServerOption}'s option for `server`, or, with `created`, for a server OpsCrew
+ * creates on the user's own hardware at `server`'s size: no price ("uses your own hardware"), and
+ * none of the inspected server's memory and disk warnings (the size is chosen to fit, or the
+ * caller's warning says it doesn't).
+ */
+export function ownServerOption(
+  input: Omit<OwnServerOptionInput, "catalog">,
+  server: ComputeOffer,
+  created?: CreatedServerOption,
+): OwnServerDesign {
+  const { facts, requirements, access } = input;
+  const serving = input.serving ?? (access === "tunnel" ? "tunnel" : "dns-only");
   const sizing = sizeFor(facts, requirements, input.components, input.edge);
   const containers = containersText(sizing);
   const arch = server.architecture === "arm" ? "arm64" : "amd64";
   requirePostgisArch(sizing.services, arch, "your server");
 
   // One warning per shortfall: a service's own smallest server, else the server's size overall.
-  const warnings = smallServerWarnings(sizing.services, server.memoryGb * 1024);
-  if (warnings.length === 0 && server.memoryGb < sizing.memoryGb * OWN_SERVER_MEMORY_TOLERANCE) {
+  const warnings =
+    created === undefined ? smallServerWarnings(sizing.services, server.memoryGb * 1024) : [];
+  if (
+    created === undefined &&
+    warnings.length === 0 &&
+    server.memoryGb < sizing.memoryGb * OWN_SERVER_MEMORY_TOLERANCE
+  ) {
     const [has, needs] = distinctAmounts(server.memoryGb, sizing.memoryGb);
     warnings.push(
       `Your server has ${has} GB of memory, but OpsCrew plans at least ${needs} GB for ${containers} at the number of users you expect. The app may slow down or stop when memory runs out: add memory to the server, or expect fewer users.`,
     );
   }
   const freeDiskNeed = ownServerFreeDiskGb(sizing);
-  if (server.diskGb < freeDiskNeed) {
+  if (created === undefined && server.diskGb < freeDiskNeed) {
     const [has, needs] = distinctAmounts(server.diskGb, freeDiskNeed);
     warnings.push(
       `Your server has ${has} GB of free disk, but OpsCrew plans at least ${needs} GB of free disk for ${containers}, their images and updates. Free up space or add disk before you deploy.`,
@@ -375,16 +416,19 @@ export async function buildOwnServerOption(input: OwnServerOptionInput): Promise
   const { shares } = input;
   const hostLine = host === undefined ? undefined : hostServerNote(host.environment);
   const cost = noServerCost(
-    shares !== undefined
-      ? sharedServerCostItem(shares.app)
-      : host === undefined
-        ? "Your own server (you already pay for it)"
-        : `${host.environment}'s server (priced with ${host.environment})`,
+    created !== undefined
+      ? `A new ${created.noun} (no price: uses your own hardware)`
+      : shares !== undefined
+        ? sharedServerCostItem(shares.app)
+        : host === undefined
+          ? "Your own server (you already pay for it)"
+          : `${host.environment}'s server (priced with ${host.environment})`,
     requirements.budgetMonthly.currency,
     server.asOf,
   );
 
-  const os = server.description === undefined ? "" : `, ${server.description}`;
+  const os =
+    created !== undefined || server.description === undefined ? "" : `, ${server.description}`;
   const served =
     shares !== undefined
       ? shares.proxied
@@ -400,38 +444,52 @@ export async function buildOwnServerOption(input: OwnServerOptionInput): Promise
             ? " The app is served directly behind Cloudflare's proxy; a filter in Docker lets only Cloudflare's addresses reach ports 80 and 443."
             : "";
   const where =
-    shares !== undefined
-      ? `The ${shares.provider} server OpsCrew created for "${shares.app}"`
-      : host === undefined
-        ? "Your own server"
-        : `${host.environment}'s server`;
+    created !== undefined
+      ? `A new ${created.noun} ${created.serverType}`
+      : shares !== undefined
+        ? `The ${shares.provider} server OpsCrew created for "${shares.app}"`
+        : host === undefined
+          ? "Your own server"
+          : `${host.environment}'s server`;
+  const disk = created === undefined ? "free disk" : "disk";
+  const details = created?.custom
+    ? `the size plan.yaml sets, ${arch}`
+    : `${server.vcpus} vCPU, ${gb(server.memoryGb)} GB memory, ${gb(server.diskGb)} GB ${disk}, ${arch}${os}`;
+  // A size design doesn't know the memory of has no memory line.
+  const memoryLine = created?.custom
+    ? []
+    : [
+        input.previewCap === undefined
+          ? memoryText(
+              sizing.components,
+              server.memoryGb * 1024,
+              sizing.edgeMb,
+              undefined,
+              undefined,
+              shares?.others ?? [],
+            )
+          : previewMemoryText(
+              sizing.components,
+              input.previewCap,
+              server.memoryGb * 1024,
+              sizing.edgeMb,
+              input.previewHost,
+            ),
+      ];
   const summary = [
-    `${where} (${server.vcpus} vCPU, ${gb(server.memoryGb)} GB memory, ${gb(server.diskGb)} GB free disk, ${arch}${os}) running ${containers} with Docker Compose behind ${EDGE_PROXIES[sizing.edge].label}.${served}`,
-    input.previewCap === undefined
-      ? memoryText(
-          sizing.components,
-          server.memoryGb * 1024,
-          sizing.edgeMb,
-          undefined,
-          undefined,
-          shares?.others ?? [],
-        )
-      : previewMemoryText(
-          sizing.components,
-          input.previewCap,
-          server.memoryGb * 1024,
-          sizing.edgeMb,
-          input.previewHost,
-        ),
-    ...(shares !== undefined
-      ? [
-          sharedPriceNote(shares.app),
-          sharedBackupsNote(shares.app),
-          sharedAccessWarning(shares.app),
-        ]
-      : hostLine === undefined
-        ? [OWN_SERVER_PRICE_NOTE, OWN_SERVER_BACKUPS_NOTE]
-        : [hostLine]),
+    `${where} (${details}) running ${containers} with Docker Compose behind ${EDGE_PROXIES[sizing.edge].label}.${served}`,
+    ...memoryLine,
+    ...(created !== undefined
+      ? [CREATED_SERVER_PRICE_NOTE, OWN_SERVER_BACKUPS_NOTE]
+      : shares !== undefined
+        ? [
+            sharedPriceNote(shares.app),
+            sharedBackupsNote(shares.app),
+            sharedAccessWarning(shares.app),
+          ]
+        : hostLine === undefined
+          ? [OWN_SERVER_PRICE_NOTE, OWN_SERVER_BACKUPS_NOTE]
+          : [hostLine]),
   ].join(" ");
 
   const tradeoffs = [...warnings];
@@ -470,16 +528,18 @@ export async function buildOwnServerOption(input: OwnServerOptionInput): Promise
   const option = DesignOptionSchema.parse({
     id: OWN_SERVER_OPTION_ID,
     title:
-      shares !== undefined
-        ? `Beside "${shares.app}" on its ${shares.provider} server`
-        : host === undefined
-          ? "Your server"
-          : `${host.environment}'s server`,
+      created !== undefined
+        ? created.title
+        : shares !== undefined
+          ? `Beside "${shares.app}" on its ${shares.provider} server`
+          : host === undefined
+            ? "Your server"
+            : `${host.environment}'s server`,
     summary,
     target: {
       provider: "own",
-      location: OWN_SERVER_LOCATION,
-      serverType: OWN_SERVER_TYPE,
+      location: created === undefined ? OWN_SERVER_LOCATION : server.location,
+      serverType: created === undefined ? OWN_SERVER_TYPE : created.serverType,
       vcpus: server.vcpus,
       // The option schema needs positive sizes; a full disk (0 GB free) already has its warning.
       memoryGb: Math.max(server.memoryGb, 0.01),

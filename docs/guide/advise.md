@@ -23,9 +23,10 @@ through `opscrew provision` and your approval (see [Applying a proposal](#applyi
   read-only queries on the monitoring server.
 - **Your plan and the interview's answers:** what runs where, the budget you gave, the region, and
   how much the app's data matters.
-- **The providers' prices,** live from [Hetzner](hetzner.md)'s and [DigitalOcean](digitalocean.md)'s price lists when their tokens
-  can read them, otherwise OpsCrew's dated list, and it says so with the date. [Contabo](https://contabo.com/)
-  has no price API, so its prices always come from OpsCrew's dated list.
+- **The providers' prices,** live from the price lists of <!-- opscrew:generated live-price-clouds -->[Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [OVHcloud](ovhcloud.md), [Akamai Cloud (Linode)](linode.md), [Vultr](vultr.md) and [Scaleway](scaleway.md)<!-- /opscrew:generated -->
+  when their tokens can read them, otherwise OpsCrew's dated list, and it says so with the date.
+  <!-- opscrew:generated no-price-api-clouds -->[Contabo](contabo.md), [Kamatera](kamatera.md), [UpCloud](upcloud.md), [IONOS Cloud](ionos.md), [netcup](netcup.md) and [Proxmox VE](proxmox.md)<!-- /opscrew:generated --> have no price API, so
+  their prices always come from OpsCrew's dated list.
 - **[GitHub](https://github.com/):** the repository's [Dependabot](https://docs.github.com/en/code-security/dependabot) alerts and Dependabot's open pull requests, the
   [scheduled check](alerts.md)'s issues of the last 14 days when the check is on, and when your
   GitHub token expires.
@@ -49,7 +50,8 @@ and a quiet one look very different, so it is careful with them:
   since waiting costs more than checking.
 - Each figure says what it rests on: 14 days (or as many as there are), or one reading.
 
-For servers OpsCrew created on Hetzner Cloud or DigitalOcean without monitoring, a report on one
+For servers OpsCrew created at any of
+[the cloud providers OpsCrew creates servers on](index.md#where-your-app-runs) without monitoring, a report on one
 reading ends with a line suggesting self-hosted monitoring, whose history advise uses from the
 first day:
 
@@ -196,7 +198,9 @@ npx opscrew provision
 `--apply` reads everything again first, so it refuses an id that no longer stands (the figures may
 have changed) and lists the current ones. Then:
 
-- **A server's type, a container's memory limit, backups or the scheduled check:** it writes that
+- **A server's type (where the provider changes it in place, see
+  [Changing a server's type](#changing-a-servers-type)), a container's memory limit, backups or the
+  scheduled check:** it writes that
   one field of `opscrew/plan.yaml`, and only that, and prints the change and the new monthly price.
   Nothing else changes yet. `npx opscrew provision` then shows the change and applies it once you
   approve its hash, as for every change.
@@ -208,10 +212,17 @@ A proposal already written to the plan but not provisioned yet says so, and name
 
 ### Changing a server's type
 
-- **The app is offline while the server changes type:** one to three minutes at Hetzner, while it
-  restarts on its new type; at DigitalOcean about a minute per GB of disk in use, often less. Its
-  addresses stay the same.
-- **The disk grows with the type, and neither provider makes it smaller again.** So once a server
+<!-- opscrew:generated resize-clouds -->[Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [Akamai Cloud (Linode)](linode.md), [Vultr](vultr.md) and [Proxmox VE](proxmox.md)<!-- /opscrew:generated --> change a server's type in
+place. At the other providers, a proposal to change it doesn't write the plan: it says the provider
+can't change the server's size in place and names the two ways to another size, a move to another
+provider with [`opscrew retarget`](retarget.md), or a new server at the same provider through a
+[snapshot](snapshots.md) of the data, `opscrew destroy`, `opscrew design`, `opscrew provision` and
+a restore. Where the type changes in place:
+
+- **The app is offline while the server changes type,** and the proposal says for how long at
+  its provider: for example one to three minutes at Hetzner, while it restarts on its new type, or
+  about a minute per GB of disk in use at DigitalOcean, often less. Its addresses stay the same.
+- **The disk grows with the type, and no provider makes it smaller again.** So once a server
   is larger, it can't go back to its previous type. Advise says so in the proposal.
 - **A smaller server is rare at Hetzner:** within a line of types each smaller one has a smaller
   disk, and a type with the same disk in another line costs more. The usual saving is a cheaper type
@@ -237,8 +248,8 @@ Advise uses the tokens you already gave OpsCrew, and only reads with them:
   advice still comes. Add it to the token to have the alerts read (see
   [The GitHub token](security.md#the-github-token)). The scheduled check's issues need "Issues: Read",
   which the check already asks for.
-- **The provider's token** reads the live prices; without one, the dated list is used. Contabo has
-  no price API, so its dated list is always used.
+- **The provider's token** reads the live prices; without one, the dated list is used. A provider
+  without a price API (see [What it reads](#what-it-reads)) always has its dated list used.
 - **The Cloudflare token** is only checked for its expiry date.
 
 ## From your AI app

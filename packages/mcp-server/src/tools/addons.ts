@@ -9,6 +9,7 @@ import {
   addonStatus,
   describeAddonStatus,
   describeGiteaStatus,
+  describeHeadscaleStatus,
   describeMonitoringStatus,
   type PhaseDeps,
 } from "@opscrew/agents";
@@ -36,11 +37,12 @@ export interface AddonToolOptions {
   services?: AddonServices;
 }
 
-type AddonKind = keyof typeof ADDON_NAMES | "monitoring" | "gitea";
+type AddonKind = keyof typeof ADDON_NAMES | "monitoring" | "gitea" | "headscale";
 
 const KINDS: [AddonKind, ...AddonKind[]] = [
   "monitoring",
   "gitea",
+  "headscale",
   ...(Object.keys(ADDON_NAMES) as AddonKind[]),
 ];
 
@@ -80,6 +82,7 @@ function statusText(status: AddonStatus, app: string, now: Date): string {
     ...status.addons.map((state) => describeAddonStatus(state, app)),
     ...(status.monitoring === undefined ? [] : [describeMonitoringStatus(status.monitoring, now)]),
     ...(status.gitea === undefined ? [] : [describeGiteaStatus(status.gitea)]),
+    ...(status.headscale === undefined ? [] : [describeHeadscaleStatus(status.headscale, app)]),
     [SECRETS_NOTE, ...(status.monitoring === undefined ? [] : [MONITORING_NOTE])].join(" "),
   ].join("\n\n");
 }
@@ -191,7 +194,7 @@ export function registerAddonTools(
     {
       title: "Add-on status",
       description:
-        "Show active add-ons (Beszel, Grafana Cloud, monitoring, Gitea), container state/memory, and how to open them. Read-only; no secrets.",
+        "Show active add-ons (Beszel, Grafana Cloud, monitoring, Gitea, Headscale), container state/memory, and how to open them. Read-only; no secrets.",
       inputSchema: z.object({ ...projectDirInput, ...appInput, ...environmentInput }),
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -216,7 +219,7 @@ export function registerAddonTools(
     {
       title: "Turn an add-on on",
       description:
-        "Enable Beszel, Grafana Cloud, monitoring, or Gitea. Tokens come from env only. USER approves plans in a dialog; monitoring writes plan for `npx opscrew provision`.",
+        "Enable Beszel, Grafana Cloud, monitoring, Gitea, or Headscale. Tokens come from env only. USER approves plans in a dialog; monitoring writes plan for `npx opscrew provision`.",
       inputSchema: z.object({
         ...projectDirInput,
         ...appInput,
@@ -240,6 +243,9 @@ export function registerAddonTools(
         adminEmail: z.string().optional().describe("Gitea admin email."),
         database: z.enum(["sqlite", "postgres"]).optional().describe("Gitea DB."),
         webhookPath: z.string().optional().describe("Gitea webhook path."),
+        headscaleVersion: z.string().optional().describe("Headscale version."),
+        baseDomain: z.string().optional().describe("Headscale base domain."),
+        adminUsers: z.array(z.string()).optional().describe("Headscale admins."),
         ...skipOtherAppsCheckInput,
       }),
       annotations: IDEMPOTENT_WRITE,
@@ -264,7 +270,7 @@ export function registerAddonTools(
         const { phase, plan, terminal } = await planOf(call, app, environment, {
           approvalHandler: handler,
         });
-        if (addon !== "gitea") {
+        if (addon !== "gitea" && addon !== "headscale") {
           await requireToken(phase, addon, request.mode, terminal);
         }
         const result = await addonEnable(phase, plan, addon, { ...given, ...services });
@@ -306,9 +312,11 @@ export function registerAddonTools(
         const { phase, plan, terminal } = await planOf(call, app, environment, {
           approvalHandler: handler,
         });
-        // Beszel's hub and self-hosted Gitea keep their data here; deleting data is terminal-only.
+        // Beszel's hub, self-hosted Gitea, and Headscale keep their data here; deleting data is terminal-only.
         const keepData =
-          addon === "gitea" || (addon === "beszel" && plan.observability?.beszel?.mode !== "agent");
+          addon === "gitea" ||
+          addon === "headscale" ||
+          (addon === "beszel" && plan.observability?.beszel?.mode !== "agent");
         const result = await addonDisable(phase, plan, addon, {
           ...(keepData ? { keepData: true } : {}),
           ...services,
@@ -318,7 +326,9 @@ export function registerAddonTools(
               "",
               addon === "gitea"
                 ? `Self-hosted Gitea data volumes stay on the server. Deleting them needs the app's name typed by the user: ask them to run \`npx opscrew addon disable gitea --delete-data${terminal}\` in a terminal.`
-                : `Beszel's history stays on the server. Deleting it needs the app's name typed by the user: ask them to run \`npx opscrew addon disable beszel${terminal}\` in a terminal.`,
+                : addon === "headscale"
+                  ? `Self-hosted Headscale's data volume stays on the server. Deleting it needs Headscale's hostname typed by the user: ask them to run \`npx opscrew addon disable headscale --delete-data${terminal}\` in a terminal.`
+                  : `Beszel's history stays on the server. Deleting it needs the app's name typed by the user: ask them to run \`npx opscrew addon disable beszel${terminal}\` in a terminal.`,
             ]
           : [];
         return {

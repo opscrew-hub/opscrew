@@ -56,7 +56,12 @@
  * `specs/020-self-hosted-monitoring/contracts/monitoring.md`.
  */
 
-export { keyFingerprint } from "./addons";
+export { alloyLegacyBlocked, keyFingerprint } from "./addons";
+export {
+  needsEnvOf,
+  type SharedAlloyMeta,
+  SharedAlloyMetaSchema,
+} from "./alloy-shared";
 export { applyHostPlan, HostApplyError } from "./apply";
 export {
   AUTOSCALE_COPY_PROXY_PORT,
@@ -136,7 +141,13 @@ export {
 export {
   ADDON_PROJECTS,
   type AddonKind,
+  ALLOY_APPS_DIR,
+  ALLOY_COMPOSE_TEMPLATE_FILE,
+  ALLOY_CONF_DIR,
   ALLOY_DESTINATIONS_FILE,
+  ALLOY_NEEDS_FILE,
+  ALLOY_SERVER_CONFIG,
+  ALLOY_SHARED_VERSION_FILE,
   addonDir,
   appDirs,
   checkKeyComment,
@@ -286,6 +297,7 @@ export {
   type AppRecord,
   type AutoscaleFacts,
   AutoscaleFactsSchema,
+  alloyOwners,
   type CrashLoopFacts,
   CrashLoopFactsSchema,
   type DnsUpdaterConfig,
@@ -326,6 +338,19 @@ export {
 } from "./gitea";
 export { type GrantParams, GrantParamsSchema, MONITOR_LOGIN } from "./grant";
 export { hostPlanHash } from "./hash";
+export {
+  HEADSCALE_HOST_PROJECT,
+  HEADSCALE_HOST_VOLUME,
+  HEADSCALE_PROXY_PARAM_PREFIX,
+  HEADSCALE_UPGRADE_GUARD_SH,
+  type HeadscaleDisablePlanInput,
+  type HeadscaleEdgeProxy,
+  type HeadscaleEnablePlanInput,
+  headscaleHostDir,
+  headscaleStepScripts,
+  type PlanHeadscaleOptions,
+  planHeadscale,
+} from "./headscale";
 export {
   agreedIpv4,
   detectHomeNetwork,

@@ -2,19 +2,9 @@
  * Environment-variable reference extraction and classification. Only variable names are ever
  * collected; values (including those in `.env.example`) are never kept.
  */
+import { CLIENT_ENV_PREFIXES } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { basenameRel } from "./paths";
-
-/** Prefixes that bundlers inline into client-side code. */
-export const CLIENT_EXPOSED_PREFIXES = [
-  "VITE_",
-  "NEXT_PUBLIC_",
-  "REACT_APP_",
-  "PUBLIC_",
-  "NUXT_PUBLIC_",
-  "EXPO_PUBLIC_",
-  "GATSBY_",
-] as const;
 
 const SECRET_MARKERS = [
   "SECRET",
@@ -102,7 +92,7 @@ const IGNORED_NAMES = new Set(["NODE_ENV", "MODE", "DEV", "PROD", "SSR", "BASE_U
 /** True when bundlers expose the variable to browser code. */
 export function isClientExposed(name: string): boolean {
   const upper = name.toUpperCase();
-  return CLIENT_EXPOSED_PREFIXES.some((prefix) => upper.startsWith(prefix));
+  return CLIENT_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
 }
 
 /**
@@ -113,7 +103,7 @@ export function isClientExposed(name: string): boolean {
  */
 function isClientSecret(upper: string): boolean {
   if (CLIENT_SECRET_MARKERS.some((marker) => upper.includes(marker))) return true;
-  const prefix = CLIENT_EXPOSED_PREFIXES.filter((p) => upper.startsWith(p)).sort(
+  const prefix = CLIENT_ENV_PREFIXES.filter((p) => upper.startsWith(p)).sort(
     (a, b) => b.length - a.length,
   )[0];
   const segments = upper

@@ -17,6 +17,7 @@ import {
   type PortainerServices,
   type PromoteServices,
   type ProvisionServices,
+  type RebootServices,
   type RegistryDsLookup,
   type RegistryNsLookup,
   type RestoreServices,
@@ -141,6 +142,8 @@ export interface CliServices {
    * the health checks for `snapshot` and `restore`.
    */
   snapshot?: ServerSnapshotServices & RestoreServices;
+  /** Provider server API, GitHub deploy check, SSH, other-apps check and waits for `reboot`. */
+  reboot?: RebootServices;
   /** The deploy user's shell, host adapter, engine, Cloudflare and own-server fakes for `addon`. */
   addon?: AddonServices;
   /**

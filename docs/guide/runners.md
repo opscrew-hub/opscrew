@@ -7,7 +7,7 @@ Each environment's deploy job can run in one of four places. By default the imag
 | `environment.runner` | Where the deploy job runs | For |
 |---|---|---|
 | `github` (the default) | on GitHub's machines, which reach your server over SSH | every target |
-| `server` | on a runner OpsCrew installs on the server itself | a server OpsCrew creates ([Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md)) or [one you already have](own-server.md) |
+| `server` | on a runner OpsCrew installs on the server itself | a server OpsCrew creates ([any cloud provider](index.md#where-your-app-runs)) or [one you already have](own-server.md) |
 | `local` | on a runner on your computer, while you run it | an environment [on your computer](localhost.md) |
 | `host` | on a [runner machine](#runner-machines) of yours: a home server, a spare PC or a VM, which reaches your server over SSH | a server OpsCrew creates or one you already have |
 
@@ -298,7 +298,7 @@ npx opscrew env add dev --target localhost --runner local --build runner
   [promoted](environments.md#promotion) from another runs the image that one built, so it builds
   nothing.
 - **The runner's CPU must be the server's.** The image is built for the runner's architecture,
-  without emulation. Every server type OpsCrew offers at Hetzner Cloud and DigitalOcean is x86-64
+  without emulation. Every server type design chooses at a cloud provider is x86-64
   (amd64), so an ARM64 machine (a Raspberry Pi, a VM on an Apple silicon Mac) cannot build for
   them; on a server you already have, its own CPU counts; on your computer, its CPU is the target's.
   OpsCrew refuses a machine whose CPU does not match when you choose it, and says which server

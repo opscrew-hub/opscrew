@@ -168,6 +168,12 @@ export interface ServerSnapshotApi {
    * with labels or tags may ignore them.
    */
   findAppServers(app: string, names?: readonly string[]): Promise<AppServer[]>;
+  /**
+   * The server's current IPv4 as the provider reports it (a guest agent's DHCP lease), or
+   * `undefined` while the provider can't tell (its guest agent doesn't answer). Only for a
+   * provider whose servers' addresses can change.
+   */
+  serverAddress?(serverId: string): Promise<string | undefined>;
   /** Snapshots the server and resolves when the provider reports it complete. */
   snapshotServer(serverId: string, request: SnapshotRequest): Promise<{ snapshotId: string }>;
   /** The server's snapshots OpsCrew took, oldest first. */
@@ -245,6 +251,13 @@ export interface FirewallApi {
   sync(wanted: WantedFirewall): Promise<string[]>;
   /** How the firewall named `wanted.name` differs from `wanted`, in plain English; none if alike. */
   differences(wanted: WantedFirewall): Promise<string[]>;
+  /**
+   * Notes on the firewall named `wanted.name`, in plain English: facts the user should know that
+   * are not differences from `wanted` (such as the provider's own firewall being off, so the
+   * server's rules do not apply). Read-only; none when there is nothing to say. Absent where a
+   * provider has none.
+   */
+  notes?(wanted: WantedFirewall): Promise<string[]>;
   /** Deletes the firewall named `name`; false when there was none. Destroy-grade. */
   remove(name: string): Promise<boolean>;
 }

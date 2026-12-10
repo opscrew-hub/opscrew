@@ -48,6 +48,7 @@ import { OPENLITESPEED_SITE_FILES } from "../edge/openlitespeed";
 import { loadBalancerPrivateBind, usesManagedLoadBalancer } from "../load-balancer";
 import { hostSettingsServices, siteHosts } from "../runtime";
 import { writeCompanionEnvFilesScript } from "../runtime/companions";
+import { GAME_AGENT_SERVICE } from "../runtime/game-agent";
 import { servicesRunningOn } from "../runtime/move";
 import { privateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
@@ -751,21 +752,35 @@ export function startProcesses(services: readonly string[], failed: readonly str
 }
 
 /**
- * Stops the app's web, workers, cron, and enabled companions ({@link processServices},
- * {@link companionServices}), as the data under them changes (restore, retarget, database rollback).
+ * Stops the app's web, workers, cron, enabled companions ({@link processServices},
+ * {@link companionServices}) and the game-server agent, as the data under them changes (a snapshot
+ * restore, the holds of `opscrew restore` and of the changes on extra servers ({@link holdApp}), a
+ * database rollback): the agent never starts the game or copies its world meanwhile.
  */
 export function stopApp(plan: DeployPlan): string {
-  return `docker compose stop ${["app", ...processServices(plan), ...companionServices(plan)].join(" ")}`;
+  const game = gameServerAgentOf(plan) === undefined ? [] : [GAME_AGENT_SERVICE];
+  return `docker compose stop ${["app", ...processServices(plan), ...companionServices(plan), ...game].join(" ")}`;
+}
+
+/**
+ * Starts the game-server agent {@link stopApp} stopped, when it has a container (`docker compose
+ * start` fails for a service without one); nothing without the agent.
+ */
+function startGameAgent(plan: DeployPlan): string | undefined {
+  if (gameServerAgentOf(plan) === undefined) return undefined;
+  return `if [ -n "$(docker compose ps -aq ${GAME_AGENT_SERVICE} 2> /dev/null)" ]; then docker compose start ${GAME_AGENT_SERVICE}; fi`;
 }
 
 /**
  * Starts the stopped web again, with the workers and cron that ran ({@link PREVIOUS_PROCESSES},
- * which {@link recordProcesses} wrote before {@link stopApp}) and any enabled companions.
+ * which {@link recordProcesses} wrote before {@link stopApp}), any enabled companions and the
+ * game-server agent ({@link startGameAgent}).
  */
 export function startApp(plan: DeployPlan): string {
   const processes = processServices(plan).length > 0;
   const companions = companionServices(plan);
-  return `docker compose start app${processes ? ` $(cat ${PREVIOUS_PROCESSES} 2> /dev/null || true)` : ""}${companions.length > 0 ? ` ${companions.join(" ")}` : ""}`;
+  const game = startGameAgent(plan);
+  return `docker compose start app${processes ? ` $(cat ${PREVIOUS_PROCESSES} 2> /dev/null || true)` : ""}${companions.length > 0 ? ` ${companions.join(" ")}` : ""}${game === undefined ? "" : `; ${game}`}`;
 }
 
 /** The edge's Compose project, from any folder: `edge up -d`, `edge exec -T kamal-proxy …`. */
@@ -2989,6 +3004,7 @@ export function rollbackCommands(
   ];
   const agent = o.serverAgent === "on";
   /** The switch to `$APP_IMAGE` by `p`'s strategy, then the workers and cron that ran. */
+  const game = startGameAgent(plan);
   const back = (p: DeployPlan) => [
     ...switchApp(
       p,
@@ -3000,6 +3016,8 @@ export function rollbackCommands(
         : {},
     ),
     ...restoreProcesses(processServices(plan)),
+    // The game-server agent a database rollback stopped with the app (stopApp).
+    ...(game === undefined ? [] : [game]),
   ];
   const data = databaseRollback(plan, o);
   return [

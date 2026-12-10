@@ -2,6 +2,8 @@ name: PostgreSQL rebuild
 
 on:
   pull_request:
+    # Drafts run nothing: a pull request is tested once it is marked ready, then on each push.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - packages/agents/src/provision/postgres-*
       - packages/agents/src/snapshot/cold-postgres*
@@ -25,6 +27,7 @@ concurrency:
 jobs:
   recovery:
     name: Populated PostgreSQL cutover and recovery
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -32,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm

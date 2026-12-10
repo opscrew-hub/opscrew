@@ -2,7 +2,12 @@
  * `opscrew addon enable monitoring`: the self-hosted monitoring written into the plan, after the
  * checks of plan.md 9., with what it costs, takes and keeps. Only the plan changes (FR-2002).
  */
-import { type HostFacts, otherActiveApps } from "@opscrew/connector-ssh-host";
+import {
+  alloyLegacyBlocked,
+  alloyOwners,
+  type HostFacts,
+  otherActiveApps,
+} from "@opscrew/connector-ssh-host";
 import type { ComputeCatalog, Money } from "@opscrew/contracts";
 import { formatMoney, listText, OpsCrewError, upperFirst } from "@opscrew/core";
 import { edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
@@ -367,17 +372,21 @@ async function inspectOwnServers(
     const stack =
       (where.kind === "app" && name === APP_SERVER) ||
       (where.kind === "server" && where.server === name);
-    const owner = [addons?.alloy, stack ? addons?.monitoring : undefined].find(
-      (app) => app !== undefined && app !== plan.app.name,
-    );
-    if (owner !== undefined) {
+    // The self-hosted monitoring stack remains single-owner per server.
+    if (stack && addons?.monitoring !== undefined && addons.monitoring !== plan.app.name) {
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `${upperFirst(serverWords(name))} is your own, and its monitoring already belongs to the app "${owner}": a server runs one Grafana Alloy${stack ? " and one monitoring stack" : ""}, so OpsCrew doesn't turn monitoring on for a second app there. Nothing was changed.`,
+        `${upperFirst(serverWords(name))} is your own, and its monitoring stack already belongs to the app "${addons.monitoring}": a server runs one monitoring stack, so OpsCrew doesn't turn monitoring on for a second app there. Nothing was changed.`,
         {
-          hint: `Turn monitoring and Grafana Cloud off in the project of "${owner}" first, or run this app on a server of its own, then run this command again.`,
+          hint: `Turn monitoring off in the project of "${addons.monitoring}" first, or place this app's monitoring stack on a server of its own (or share "${addons.monitoring}"'s stack), then run this command again.`,
         },
       );
+    }
+    // Shared multi-app Alloy (feature 072) lets multiple apps coexist on one own server; only a
+    // pre-072 single-file Alloy owned by another active app requires migrating the first app once.
+    const otherAlloyOwners = alloyOwners(addons).filter((app) => app !== plan.app.name);
+    if (otherAlloyOwners.length > 0 && server.facts.alloy?.shared !== true) {
+      throw alloyLegacyBlocked(otherAlloyOwners[0] as string);
     }
     facts[name] = server.facts;
   }

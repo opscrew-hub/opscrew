@@ -14,7 +14,8 @@ import { readPortainerConnection } from "./server-record";
 
 /**
  * The variables the root module of `plan` gets only from OpsCrew's local records, set in `env`,
- * never a file: an own server's address (`TF_VAR_server_ipv4`/`_ipv6`), and Portainer's address
+ * never a file: an own server's address (`TF_VAR_server_ipv4`/`_ipv6`) and, for one OpsCrew
+ * creates, its address, gateway and admin key (`ownEngineEnv`), and Portainer's address
  * (`TF_VAR_portainer_origin`, never from this computer's environment) with the records' address.
  * `env` already holds the state's `TF_ENCRYPTION`.
  * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no record of the Portainer.

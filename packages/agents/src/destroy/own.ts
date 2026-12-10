@@ -15,15 +15,24 @@ import {
   snapshotsDir,
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
-import { listText, lowerFirst, OpsCrewError, plural, replaceNames } from "@opscrew/core";
+import {
+  listText,
+  lowerFirst,
+  OpsCrewError,
+  plural,
+  replaceNames,
+  tfstateFile,
+} from "@opscrew/core";
 import { IMAGES, offsiteExpires, offsitePlace, usesTunnel } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   backupsBucketOf,
   type DeployPlan,
   giteaOf,
+  headscaleOf,
   snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
 import { providerProfile } from "../providers";
@@ -35,6 +44,7 @@ import {
   ownTarget,
   providerBucket,
 } from "../provision";
+import { type CreatedTarget, createdTarget } from "../provision/created";
 import { connectSecondApp, secondAppAdapter, sharesOf } from "../provision/own";
 import {
   lazyRepository,
@@ -49,6 +59,7 @@ import {
   adapterBlocked,
   approvalEntry,
   approveAndApplyHostPlan,
+  describeChanges,
   type HostAdapterApi,
   type HostPlanOutcome,
   hasDeployment,
@@ -58,6 +69,7 @@ import {
   readOwnServer,
   readServerAddresses,
   readValidJson,
+  recordCreatedServer,
   recordOwnServer,
   writePlan,
 } from "../shared";
@@ -93,6 +105,7 @@ import {
   nothingDeployed,
   pauseCheckForTeardown,
   previewCloudflareRemoval,
+  type RemovalServerWords,
   recordTeardown,
   removeDeploySecrets,
   requireInfraCode,
@@ -259,6 +272,78 @@ function stillUnprotected(error: unknown, servers: readonly string[]): unknown {
 /** Why the tunnel goes last, said in the approval and the summary. */
 const TUNNEL_AFTER_SERVER =
   "Cloudflare deletes a tunnel only after its connector on your server has stopped,";
+
+/** The root module of the own server OpsCrew created (ADR 0029, D15): the teardown deletes it. */
+const CREATED_MODULE = "module.server.";
+
+/** How the teardown words the own server OpsCrew created (074 design 8). */
+interface CreatedWords {
+  /** What its provider calls a server. */
+  noun: string;
+  /** Where it was created, by its provider's display name. */
+  on: string;
+  /** What stays where it was created, said with each approval and in what remains. */
+  stays: string;
+}
+
+/** {@link CreatedWords} of the server `created` OpsCrew made for the app `name`. */
+function createdWords(created: CreatedTarget, name: string): CreatedWords {
+  const provider = cloudProvider(created.provider);
+  return {
+    noun: provider.serverNoun,
+    on: provider.displayName,
+    stays: `Everything else on ${provider.displayName} stays: OpsCrew deletes only the ${provider.serverNoun} ${name} it created, with its disks and its own snapshots.`,
+  };
+}
+
+/** What deleting the created server deletes with it, for the warning before the typed name. */
+function createdDataLoss(plan: DeployPlan, vm: CreatedWords): string {
+  const lost = [
+    ...serverData(plan),
+    `everything the app stored in ${appDirs(plan.app.name).data} and in its Docker volumes`,
+  ];
+  return `Deleting the ${vm.noun} also deletes everything on it: ${listText(lost)}.${offsiteCopiesStay(plan)} Its own snapshots go with it, so this cannot be undone unless you have your own backup.`;
+}
+
+/**
+ * How the teardown's plan is worded when it deletes the created server too (`gone`: the state no
+ * longer holds it, so the plan deletes only what is left).
+ */
+function createdServerWords(vm: CreatedWords, name: string, gone: boolean): RemovalServerWords {
+  return {
+    deletes: (appChanges) =>
+      gone
+        ? `The ${vm.noun} ${name} on ${vm.on} is deleted already; this plan deletes what is left.`
+        : `This deletes the ${vm.noun} ${name} on ${vm.on} with everything on it, its disks and its own snapshots. ${
+            appChanges
+              ? `OpsCrew removes the app from the ${vm.noun} first (the next approval) and applies this plan after that.`
+              : `Nothing of the app is left on the ${vm.noun} to remove first.`
+          }`,
+    nothingLeft: `Nothing is left to delete on ${vm.on} or Cloudflare.`,
+    left: `The app is removed from the ${vm.noun}; the ${vm.noun} itself is still there.`,
+    applying: gone ? "deleting the Cloudflare resources" : `deleting the ${vm.noun} ${name}`,
+  };
+}
+
+/**
+ * The intro of the removal of a preview environment's previews from the server (`stays`: what
+ * stays of the server, which a created server's words say goes with the teardown).
+ */
+export function previewsRemovalIntro(name: string, stays: string = SERVER_STAYS): string[] {
+  return [
+    `This removes every preview of ${name} with its data, then the previews' recipe and values, the preview key and the hourly cleanup; the app's removal follows.`,
+    stays,
+  ];
+}
+
+/** Whether the infrastructure state still holds the created server (`module.server`). */
+async function stateHoldsServer(deps: PhaseDeps, setup: ProjectEngine): Promise<boolean> {
+  const listed = await setup.engine
+    .stateResources(tfstateFile(deps.paths), { env: setup.env })
+    // A state OpsCrew cannot list is treated as holding it: the teardown connects as before.
+    .catch(() => [CREATED_MODULE]);
+  return listed.some((address) => address.startsWith(CREATED_MODULE));
+}
 
 /**
  * A teardown or undo host plan through {@link approveAndApplyHostPlan}: saved as
@@ -440,6 +525,15 @@ function dataLoss(plan: DeployPlan, facts: HostFacts): string {
   ) {
     lost.push(`self-hosted Gitea's repositories and database (${giteaOf(plan)?.hostname})`);
   }
+  if (
+    headscaleOf(plan) !== undefined &&
+    otherApps(plan, facts).length === 0 &&
+    sharesOf(plan) === undefined
+  ) {
+    lost.push(
+      `self-hosted Headscale's SQLite database and Noise private key (${headscaleOf(plan)?.hostname})`,
+    );
+  }
   const undone =
     snapshots === undefined
       ? "OpsCrew takes no snapshot of your own server"
@@ -525,8 +619,25 @@ function remainingOnOwnServer(input: {
   files: DeploymentFiles;
   /** A second app's first app, whose server OpsCrew created: its setup and the edge stay. */
   firstApp?: string;
+  /** The own server OpsCrew created, which the teardown deleted with everything on it. */
+  vm?: CreatedWords;
 }): string[] {
-  const { plan, github, others, files, firstApp } = input;
+  const { plan, github, others, files, firstApp, vm } = input;
+  if (vm !== undefined) {
+    return [
+      vm.stays,
+      ...(input.keptBucket !== undefined ? [input.keptBucket] : []),
+      ...(input.removedApp
+        ? [
+            ...deploySecretsLeft(github, { plan, removed: input.secretsRemoved }),
+            containerImagesLeft(github, plan),
+            ...zeroTrustLeft(plan),
+            `The deployment files in the repository (${files.folder}/ and ${plan.cicd.workflowPath}). Pushes still build an image, but the deploy step fails until \`${files.provision}\` creates a new ${vm.noun} from these files.`,
+            `The ${vm.noun}'s address and login in .opscrew/server.json are cleared with it, and the project's SSH deploy key on this computer stays: \`opscrew interview\` asks about a new ${vm.noun} again.`,
+          ]
+        : []),
+    ];
+  }
   const items = [
     firstApp !== undefined
       ? sharedServerStays(firstApp)
@@ -599,48 +710,52 @@ export async function destroyOwnServer(
   // A second app on a server OpsCrew created for another app: only its own parts go.
   const shares = sharesOf(plan);
   if (shares !== undefined && options.undoHost === true) throw undoRefused(name, shares.app);
+  // An own server OpsCrew created (ADR 0029, D15) is deleted with the rest of the teardown.
+  const created = shares === undefined ? createdTarget(plan) : undefined;
+  const vm = created === undefined ? undefined : createdWords(created, name);
+  let undoHost = options.undoHost === true;
+  if (vm !== undefined && undoHost) {
+    // Its host setup goes with it: there is nothing on it to undo.
+    deps.reporter.info(
+      `\`--undo-host\` has nothing to undo: the ${vm.noun} OpsCrew created goes with the teardown, with OpsCrew's changes on it.`,
+    );
+    undoHost = false;
+  }
   // What the user runs again after a stop, in the findings and the hints of the host adapter.
-  const command = options.undoHost === true ? `${COMMAND} --undo-host` : COMMAND;
+  const command = undoHost ? `${COMMAND} --undo-host` : COMMAND;
   const stateHere = await hasState(deps.paths);
   // A finished teardown records `destroyedAt`; an interrupted one does not, so it continues.
   const removeApp = hasDeployment(plan) || (stateHere && plan.deployment.destroyedAt === undefined);
-  if (!removeApp && options.undoHost !== true) {
+  if (!removeApp && !undoHost) {
     // Only what a stopped provision left in OpsCrew's shared Cloudflare rules, when any.
     const removed = await removeSharedOnly(deps, plan, services);
     if (removed !== undefined) return removed;
     throw nothingDeployed(plan);
   }
   // An extra server its provider's connector removes is cancelled through `services.servers`.
-  const scope = { ...teardownScope(deps, plan, "own"), servers: services.servers };
+  // A created server's firewall goes after the plan that deletes it (`removeFirewalls`).
+  const scope = {
+    ...teardownScope(deps, plan, "own"),
+    servers: services.servers,
+    firewalls: services.firewalls,
+  };
   // The extra servers OpsCrew created are in the same root module: deleted with the rest, each
   // after its own typed name, with Hetzner's delete protection lifted first.
   const extras = extraCloudServers(given);
   const vars = extraProtectionVars(given);
   const extra = {
-    servers: extras.map((server) => server.module),
+    servers: [
+      ...(vm !== undefined ? [CREATED_MODULE] : []),
+      ...extras.map((server) => server.module),
+    ],
     ...(Object.keys(vars).length > 0 ? { vars } : {}),
   };
-  const cloudflareWhat = usesTunnel(given)
-    ? "Cloudflare Tunnel, its DNS records and Access"
-    : "DNS records on Cloudflare";
-  // What stays of the server: a second app's is the first app's.
-  const stays = shares === undefined ? SERVER_STAYS : sharedServerStays(shares.app);
-  const words: CloudflareRemovalWords = {
-    what:
-      extras.length === 0
-        ? cloudflareWhat
-        : `${cloudflareWhat} and the ${extras.length === 1 ? "server" : "servers"} ${listText(extras.map((server) => server.resource))}`,
-    place: "your server",
-    tunnelAfter: TUNNEL_AFTER_SERVER,
-    stays,
-  };
-
   // 1. Preconditions: the state of the cloud resources (Cloudflare's and the extra servers OpsCrew
   // created, when the plan has any) and the infrastructure code that matches it. Without the state
   // OpsCrew cannot remove the DNS records, the tunnel or those servers, so it changes nothing, not
   // even on the server.
   const managesCloudResources =
-    plan.dns.provider === "cloudflare" || usesTunnel(plan) || extras.length > 0;
+    plan.dns.provider === "cloudflare" || usesTunnel(plan) || extras.length > 0 || vm !== undefined;
   if (removeApp && managesCloudResources && !stateHere)
     throw await teardownStateNotHere(deps.paths.root, plan);
   if (removeApp && stateHere) {
@@ -650,14 +765,41 @@ export async function destroyOwnServer(
       `the removal of the app's ${extras.length > 0 ? "cloud" : "Cloudflare"} resources`,
     );
   }
+  // 1b. A created server the state no longer holds was deleted by an earlier run that stopped
+  // after it: nothing reaches it again, and the teardown finishes what is left.
+  const early =
+    vm !== undefined && removeApp && stateHere ? await setupEngine(deps, plan, options) : undefined;
+  const gone = early !== undefined && !(await stateHoldsServer(deps, early));
+  const cloudflareWhat = usesTunnel(given)
+    ? "Cloudflare Tunnel, its DNS records and Access"
+    : "DNS records on Cloudflare";
+  // What stays of the server: a second app's is the first app's; a created one goes.
+  const stays = vm?.stays ?? (shares === undefined ? SERVER_STAYS : sharedServerStays(shares.app));
+  const onCloudflare = plan.dns.provider === "cloudflare" || usesTunnel(given);
+  const serverWhat =
+    vm === undefined || gone
+      ? cloudflareWhat
+      : `${vm.noun} ${name}${onCloudflare ? ` and its ${cloudflareWhat}` : ""}`;
+  const words: CloudflareRemovalWords = {
+    what:
+      extras.length === 0
+        ? serverWhat
+        : `${serverWhat} and the ${extras.length === 1 ? "server" : "servers"} ${listText(extras.map((server) => server.resource))}`,
+    place: "your server",
+    tunnelAfter: TUNNEL_AFTER_SERVER,
+    stays,
+    ...(vm !== undefined ? { server: createdServerWords(vm, name, gone) } : {}),
+  };
 
   // 2. Credentials: the extra servers' providers too, whose servers the teardown deletes
   const cloudflare = removeApp && stateHere && plan.dns.provider === "cloudflare";
   const clouds = removeApp && stateHere ? extraCloudProviders(given) : [];
   deps.reporter.step(
-    `Checking the login to your server${clouds.map((cloud) => `, your ${providerProfile(cloud).displayName} access`).join("")}${cloudflare ? ", your Cloudflare access" : ""}${removeApp ? " and GitHub access" : ""}`,
+    gone
+      ? `Checking ${listText([...clouds.map((cloud) => `your ${providerProfile(cloud).displayName} access`), ...(cloudflare ? ["your Cloudflare access"] : []), "GitHub access"])}`
+      : `Checking the login to your server${clouds.map((cloud) => `, your ${providerProfile(cloud).displayName} access`).join("")}${cloudflare ? ", your Cloudflare access" : ""}${removeApp ? " and GitHub access" : ""}`,
   );
-  await checkProvider(deps, "own", services);
+  if (!gone) await checkProvider(deps, "own", services);
   for (const cloud of clouds) await checkProvider(deps, cloud, services);
   if (cloudflare) await checkCloudflare(deps, plan, services);
   const github: GitHubTarget = removeApp ? await resolveGitHub(deps, services) : {};
@@ -678,14 +820,20 @@ export async function destroyOwnServer(
   // 2b. With public SSH closed, it opens again first on the user's servers (each with a host plan
   // of its own, reached over the private network): their networks go with the teardown, and with
   // them the SSH rule on the network's interface.
-  plan = await reopenPublicSsh(deps, plan, [APP_SERVER, ...extraOwnServers(plan)], services);
+  plan = await reopenPublicSsh(
+    deps,
+    plan,
+    [...(gone ? [] : [APP_SERVER]), ...extraOwnServers(plan)],
+    services,
+  );
 
   // 3. Connect (pinned host key) and inspect (read-only); never another app's server. A second
   // app logs in with its own deploy key and reads the records as root through Docker: the first
   // app's folder isn't needed.
   const adapter = shares === undefined ? undefined : secondAppAdapter(own.host);
-  const inspected =
-    adapter === undefined
+  const inspected = gone
+    ? undefined
+    : adapter === undefined
       ? await connectAndInspectOwnServer(deps, {
           hostKey: options.hostKey,
           services: own,
@@ -697,21 +845,24 @@ export async function destroyOwnServer(
           phase: "provision",
           detail: "destroy",
         });
-  const { session } = inspected;
-  const host: OwnHost = {
-    session,
-    apply: (remote, hostPlan, applyOptions) =>
-      (adapter ?? boundHostAdapter(own.host)).apply(remote, hostPlan, applyOptions),
-    verifyLogin:
-      own.verifyLogin ??
-      ownServerLoginCheck(deps, session, {
-        deployKeyFile: deps.paths.files.deployKey,
-        ...(own.homeDir !== undefined ? { homeDir: own.homeDir } : {}),
-      }),
-    repository: runnerRepo,
-  };
-  const facts = inspected.facts;
-  requireOwnApp(plan, deps.paths.projectId, facts);
+  const session = inspected?.session;
+  const host: OwnHost | undefined =
+    session === undefined
+      ? undefined
+      : {
+          session,
+          apply: (remote, hostPlan, applyOptions) =>
+            (adapter ?? boundHostAdapter(own.host)).apply(remote, hostPlan, applyOptions),
+          verifyLogin:
+            own.verifyLogin ??
+            ownServerLoginCheck(deps, session, {
+              deployKeyFile: deps.paths.files.deployKey,
+              ...(own.homeDir !== undefined ? { homeDir: own.homeDir } : {}),
+            }),
+          repository: runnerRepo,
+        };
+  const facts = inspected?.facts;
+  if (facts !== undefined) requireOwnApp(plan, deps.paths.projectId, facts);
   // What a host plan leaves on the server, and why (a step that keeps it), said once each.
   const noted = new Set<string>();
   const noteKept = (hostPlan: HostPlan | undefined) => {
@@ -734,7 +885,7 @@ export async function destroyOwnServer(
   let earlier: EarlierSnapshots = {};
   let effectiveWords = words;
   if (removeApp && stateHere) {
-    const setup = await setupEngine(deps, plan, options);
+    const setup = early ?? (await setupEngine(deps, plan, options));
     const dir = join(deps.paths.root, plan.infra.dir);
     // The server's address reaches the engine only as TF_VAR_* (FR-902).
     await ownEngineEnv(deps, { target: ownTarget(plan) }, setup.env, () =>
@@ -764,10 +915,9 @@ export async function destroyOwnServer(
         ...dropped.map((s) => s.name ?? cloudServerName(given, s.server)),
       ];
       const serverPhrase = `the ${allResources.length === 1 ? "server" : "servers"} ${listText(allResources)}`;
-      const hasCloudflare = plan.dns.provider === "cloudflare" || usesTunnel(given);
       effectiveWords = {
         ...words,
-        what: hasCloudflare ? `${cloudflareWhat} and ${serverPhrase}` : serverPhrase,
+        what: onCloudflare || vm !== undefined ? `${serverWhat} and ${serverPhrase}` : serverPhrase,
       };
     }
     earlier = await readEarlierSnapshots(iac, snapshots, services);
@@ -776,27 +926,31 @@ export async function destroyOwnServer(
   // The extra servers the teardown deletes whose provider cancels them instead (FR-2609).
   const cancelling = cancelledServers(snapshots);
   // Without its record (deleted on the server) the plan names the app (T931).
-  const teardown = removeApp
-    ? planTeardown(
-        facts,
-        {
-          deleteData,
-          app: name,
-          projectId: deps.paths.projectId,
-          ...repository,
-          // A second app is never the last one, and removes only its own key lines.
-          ...(shares === undefined
-            ? {}
-            : {
-                shares: true as const,
-                image: IMAGES.busybox.ref,
-                deployKey: await readDeployPublicKey(deps, `cannot remove ${name} from the server`),
-                firstApp: shares.app,
-              }),
-        },
-        command,
-      )
-    : undefined;
+  const teardown =
+    removeApp && facts !== undefined
+      ? planTeardown(
+          facts,
+          {
+            deleteData,
+            app: name,
+            projectId: deps.paths.projectId,
+            ...repository,
+            // A second app is never the last one, and removes only its own key lines.
+            ...(shares === undefined
+              ? {}
+              : {
+                  shares: true as const,
+                  image: IMAGES.busybox.ref,
+                  deployKey: await readDeployPublicKey(
+                    deps,
+                    `cannot remove ${name} from the server`,
+                  ),
+                  firstApp: shares.app,
+                }),
+          },
+          command,
+        )
+      : undefined;
   if (teardown !== undefined) {
     requireNoHostBlockers(teardown, `remove ${name} from your server`, command);
   }
@@ -805,7 +959,7 @@ export async function destroyOwnServer(
   // A preview environment: its previews with their data, the recipe, the preview key and the
   // cleanup go first, in a destroying host plan of their own (planned now, from the facts).
   const previews =
-    removeApp && plan.environment?.previews !== undefined
+    removeApp && facts !== undefined && plan.environment?.previews !== undefined
       ? planAddon("previews", {
           app: name,
           runAs: "root",
@@ -821,19 +975,34 @@ export async function destroyOwnServer(
   const deletesData =
     deleteData &&
     (teardown?.steps ?? []).some((step) => step.id === "app-dirs" && step.state === "change");
-  const others = otherApps(plan, facts);
-  const kept = keptData(facts, name, others.length === 0 && shares === undefined);
-  if (deleteData && kept !== undefined) {
+  const others = facts === undefined ? [] : otherApps(plan, facts);
+  const kept =
+    facts === undefined
+      ? undefined
+      : keptData(facts, name, others.length === 0 && shares === undefined);
+  const hasData = facts !== undefined && hasAppData(facts, name);
+  if (vm === undefined && deleteData && kept !== undefined) {
     // Never a `--delete-data` that silently keeps the data (Constitution IX).
     if (!removeApp) throw dataNotDeletable(name, kept, true);
-    if (hasAppData(facts, name) && !deletesData) throw dataNotDeletable(name, kept, false);
+    if (hasData && !deletesData) throw dataNotDeletable(name, kept, false);
   } else if (deleteData && !removeApp) {
     deps.reporter.info(
       "None of the app's data is left on your server, so `--delete-data` has nothing to delete.",
     );
   }
-  const dataWarning = deleteData && hasAppData(facts, name) ? dataLoss(plan, facts) : undefined;
-  const snapshotsHere = appSnapshots(facts, name);
+  // A created server's data goes with it, whatever `--delete-data` says.
+  const dataWarning =
+    vm !== undefined
+      ? gone
+        ? undefined
+        : createdDataLoss(plan, vm)
+      : deleteData && facts !== undefined && hasAppData(facts, name)
+        ? dataLoss(plan, facts)
+        : undefined;
+  /** The created server's resources the teardown deletes (none for any other server). */
+  const vmChanges =
+    vm === undefined ? [] : resources.filter((change) => change.address.startsWith(CREATED_MODULE));
+  const snapshotsHere = facts === undefined ? undefined : appSnapshots(facts, name);
   const keptSnapshots =
     snapshotsHere === undefined ? "" : `, and its snapshots in ${snapshotsHere}`;
   // This app's hostnames in OpsCrew's shared Cloudflare rules: removed after the rest.
@@ -846,10 +1015,24 @@ export async function destroyOwnServer(
   let bucket: BucketDeletion | undefined;
   if (removeApp) {
     const removed = [...previewSteps, ...hostSteps].map((step) => step.title);
-    deps.reporter.info(teardownSummary({ resources, removed, words }));
+    deps.reporter.info(
+      teardownSummary({
+        resources: resources.filter((change) => !vmChanges.includes(change)),
+        removed,
+        words,
+        ...(vm !== undefined && vmChanges.length > 0
+          ? {
+              notes: [
+                `Then it deletes the ${vm.noun} ${name} on ${vm.on}, with its disks and its own snapshots:`,
+                ...describeChanges(vmChanges),
+              ],
+            }
+          : {}),
+      }),
+    );
     if (cloudflarePlan !== undefined) deps.reporter.info(cloudflarePlan);
     if (dataWarning !== undefined) deps.reporter.warn(dataWarning);
-    else if (hasAppData(facts, name)) {
+    else if (vm === undefined && hasData) {
       // `--delete-data` works only while the teardown still removes the app; after that OpsCrew
       // deletes no data of it.
       const canDelete =
@@ -877,6 +1060,19 @@ export async function destroyOwnServer(
     const withData = snapshots.filter(
       (s) => s.inState && !snapshotsOutlive(s.provider) && s.data.serverData,
     );
+    // The created server: OpsCrew's own snapshot, off the server, is offered first; its
+    // provider's snapshots go with it.
+    if (created !== undefined && vmChanges.length > 0) {
+      withData.unshift({
+        server: APP_SERVER,
+        provider: created.provider,
+        module: CREATED_MODULE,
+        inState: true,
+        ids: [],
+        data: { serverData: true, backups: false },
+        wanted: false,
+      });
+    }
     if (withData.length > 0) {
       const { flag } = await planWhere(deps.paths.root, plan);
       deps.reporter.info(dataSnapshotOffer(plan, withData, flag));
@@ -885,7 +1081,11 @@ export async function destroyOwnServer(
     for (const line of earlierSnapshotsLines(name, snapshots, earlier)) deps.reporter.info(line);
     const confirmation = {
       name,
-      confirmPrompt: destroyConfirmPrompt(name, "own"),
+      confirmPrompt: destroyConfirmPrompt(
+        name,
+        "own",
+        vm === undefined ? undefined : { noun: vm.noun, gone },
+      ),
       provider: "own" as const,
       deleteProtection: false,
       resources: [...resources, ...(bucket?.summary.changes ?? [])],
@@ -969,16 +1169,13 @@ export async function destroyOwnServer(
   let lifted: string[] = [];
   let snapshotIds: Record<string, string | undefined> = {};
   try {
-    if (previews !== undefined && previewSteps.length > 0) {
+    if (previews !== undefined && previewSteps.length > 0 && host !== undefined) {
       const result = await applyHostPlanApproved(deps, host, previews, {
         deployPlan: plan,
         name,
         command,
         title: `Remove the previews of ${name} from your server with their data`,
-        intro: [
-          `This removes every preview of ${name} with its data, then the previews' recipe and values, the preview key and the hourly cleanup; the app's removal follows.`,
-          SERVER_STAYS,
-        ],
+        intro: previewsRemovalIntro(name, vm?.stays),
         refused: `The removal of the previews of ${name} was not approved, so nothing on your server was changed.`,
       });
       previewsApproval = result.approval;
@@ -1040,21 +1237,27 @@ export async function destroyOwnServer(
         },
       });
     }
-    if (iac !== undefined && removal !== undefined && !removal.tunnel) {
+    // The plan goes after the app when it deletes the tunnel or the server the app runs on.
+    const removalLast = removal !== undefined && (removal.tunnel || vm !== undefined);
+    if (iac !== undefined && removal !== undefined && !removalLast) {
       destroyed = await applyRemoval(iac, removal);
     }
-    if (teardown !== undefined && hostSteps.length > 0) {
+    if (teardown !== undefined && hostSteps.length > 0 && host !== undefined) {
       /** True for a second app when its teardown removed its deploy key's line (`applied`). */
       const removedKey = (applied: readonly string[]) =>
         shares !== undefined && applied.includes("deploy-key");
-      const serverFirst = removal?.tunnel === true;
+      const serverFirst = removalLast;
       const already = serverFirst
-        ? " and nothing in Cloudflare was deleted"
+        ? vm !== undefined
+          ? " and nothing was deleted"
+          : " and nothing in Cloudflare was deleted"
         : destroyed.length > 0
           ? ". The app's Cloudflare resources are deleted already"
           : "";
       const afterFailure = serverFirst
-        ? "Nothing in Cloudflare was deleted yet (the tunnel goes only after the app is off your server). Run `opscrew destroy` again to finish."
+        ? vm !== undefined
+          ? `Nothing was deleted yet (the ${vm.noun} goes only after the app is off it). Run \`opscrew destroy\` again to finish.`
+          : "Nothing in Cloudflare was deleted yet (the tunnel goes only after the app is off your server). Run `opscrew destroy` again to finish."
         : destroyed.length > 0
           ? "The app's Cloudflare resources are deleted already; the app is still on your server. Run `opscrew destroy` again to finish."
           : undefined;
@@ -1064,11 +1267,13 @@ export async function destroyOwnServer(
         command,
         title: `Remove ${name} from your server (${plural(hostSteps.length, "change")})`,
         intro: [
-          deleteData
-            ? `This removes ${name} from your server, including its data.`
-            : `This removes ${name} from your server; its data in ${appDirs(name).data} and its Docker volumes${keptSnapshots}${keptSnapshots === "" ? "" : ","} stay.`,
+          vm !== undefined
+            ? `This removes ${name} from the ${vm.noun} first, so that it stops cleanly; the approved plan then deletes the ${vm.noun} with everything on it.`
+            : deleteData
+              ? `This removes ${name} from your server, including its data.`
+              : `This removes ${name} from your server; its data in ${appDirs(name).data} and its Docker volumes${keptSnapshots}${keptSnapshots === "" ? "" : ","} stay.`,
           ...(dataWarning !== undefined ? [dataWarning] : []),
-          ...(serverFirst
+          ...(serverFirst && vm === undefined
             ? [
                 `${TUNNEL_AFTER_SERVER} so this goes first; the approved Cloudflare plan follows once Cloudflare reports no active connections for the tunnel.`,
               ]
@@ -1093,7 +1298,7 @@ export async function destroyOwnServer(
         `Removed ${name} from your server (${plural(result.steps.length, "change")}).`,
       );
     }
-    if (iac !== undefined && removal?.tunnel === true) {
+    if (iac !== undefined && removal !== undefined && removalLast) {
       destroyed = await applyRemoval(iac, removal);
     }
     // The user's own extra servers: OpsCrew's part removed from each, after the app.
@@ -1147,19 +1352,29 @@ export async function destroyOwnServer(
       sharedApproval,
     ];
     current = await recordTeardown(deps, plan, approvals, {
-      summary: "app removed from your server",
+      summary: vm === undefined ? "app removed from your server" : `app and its ${vm.noun} removed`,
       forgetAddress: true,
     });
+    if (vm !== undefined) {
+      // The server is gone: its login and the interview's answers about it go too.
+      await recordOwnServer(deps.paths, undefined);
+      await recordCreatedServer(deps.paths, undefined);
+    }
     await deps.audit.append({
       kind: "phase",
       actor: "opscrew",
       action: "destroy",
       phase: "provision",
       target: name,
-      detail: `app removed: ${plural(destroyed.length, "Cloudflare resource")} deleted, ${plural(hostSteps.length, "change")} on the server, ${plural(secretsRemoved.length, "deploy secret")} removed${deleteData ? ", app data deleted" : ", app data kept"}; the server itself stays`,
+      detail:
+        vm === undefined
+          ? `app removed: ${plural(destroyed.length, "Cloudflare resource")} deleted, ${plural(hostSteps.length, "change")} on the server, ${plural(secretsRemoved.length, "deploy secret")} removed${deleteData ? ", app data deleted" : ", app data kept"}; the server itself stays`
+          : `app removed: ${plural(hostSteps.length, "change")} on the ${vm.noun}, then ${plural(destroyed.length, "resource")} deleted with the ${vm.noun}, ${plural(secretsRemoved.length, "deploy secret")} removed`,
     });
     deps.reporter.success(
-      `${name} is removed. Your server stays as it is otherwise; opscrew/plan.yaml records when.`,
+      vm === undefined
+        ? `${name} is removed. Your server stays as it is otherwise; opscrew/plan.yaml records when.`
+        : `${name} is removed, with the ${vm.noun} OpsCrew created for it; opscrew/plan.yaml records when.`,
     );
     // With the repository's last app at home, a pull request removes the outside check.
     homeLeft = [
@@ -1170,10 +1385,11 @@ export async function destroyOwnServer(
 
   // 8. --undo-host: reverse OpsCrew's own host changes, as a separate approved plan
   let undone = false;
-  if (options.undoHost === true) {
+  // Never a created server (its undo goes with it), so the server was reached above.
+  if (undoHost && host !== undefined && facts !== undefined) {
     const after =
       removeApp && hostSteps.length > 0
-        ? await inspectOwnHost(deps, session, {
+        ? await inspectOwnHost(deps, host.session, {
             services: own,
             phase: "provision",
             detail: "destroy",
@@ -1213,7 +1429,7 @@ export async function destroyOwnServer(
                 "It deletes the deploy user OpsCrew created and its home directory with everything in it; this cannot be undone.",
               ]
             : []),
-          `SSH and firewall changes are undone under a safety switch: the server puts them back on its own unless new logins as deploy and as ${session.connection.user} still work afterwards.`,
+          `SSH and firewall changes are undone under a safety switch: the server puts them back on its own unless new logins as deploy and as ${host.session.connection.user} still work afterwards.`,
           SERVER_STAYS,
         ],
         refused: removeApp
@@ -1249,9 +1465,10 @@ export async function destroyOwnServer(
     undone,
     removedApp: removeApp,
     others,
-    portainer: facts.portainer.installed,
+    portainer: facts?.portainer.installed ?? false,
     files: await deploymentFiles(deps, plan),
     ...(shares !== undefined ? { firstApp: shares.app } : {}),
+    ...(vm !== undefined ? { vm } : {}),
   });
   // The extra servers OpsCrew deleted: their snapshots and kept backups, by their names.
   remaining.push(...extraServersRemaining(given, snapshotIds, earlier, snapshots));

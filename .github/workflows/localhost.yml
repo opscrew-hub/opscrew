@@ -20,6 +20,8 @@ on:
       - packages/cli/test/e2e/localhost*.ts
       - .github/workflows/localhost.yml
   pull_request:
+    # Drafts run nothing: a pull request is tested once it is marked ready, then on each push.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - packages/agents/src/localhost/**
       - packages/iac-templates/src/edge/**
@@ -47,6 +49,7 @@ concurrency:
 jobs:
   docker-linux:
     name: Docker pass (Linux)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -54,7 +57,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -70,6 +73,9 @@ jobs:
 
   docker-macos-intel:
     name: Docker pass (Intel macOS, Colima)
+    # macOS minutes cost ten times Linux's and this pass takes up to 75: it runs weekly, by hand, and
+    # once before each release (docs/releasing.md), never on a push or a pull request.
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: macos-15-intel
     # Intel macOS runners have a shelf life and Colima takes about 6 minutes to start (research R5).
     # The off-Linux Buildpacks build runs by hand on Windows: here a plain `docker pull` of the
@@ -85,7 +91,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -131,6 +137,8 @@ jobs:
 
   unit:
     name: Localhost unit tests (${{ matrix.os }})
+    # Not on a push to main: the pull request ran them on its merge with main already.
+    if: ${{ github.event_name != 'push' && !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:
@@ -145,7 +153,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm

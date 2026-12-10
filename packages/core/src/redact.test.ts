@@ -774,11 +774,14 @@ describe("DEFAULT_REDACTION_RULES", () => {
 
   it("masks a JWT around a declared token whole, never less than the token", () => {
     // Moving the declared rules after `jwt` can only mask more: a JWT holding a token-shaped run
-    // is masked whole, where the run alone was masked before.
-    for (const { sample } of declared) {
+    // is masked whole, where the run alone was masked before. A token with characters a JWT never
+    // holds (`@`, `!`, `=`) leaves no JWT, and its own rule then masks the whole run instead.
+    for (const { id, sample } of declared) {
       const jwt = fakeSecret("supabase-anon-jwt");
       const inside = `${jwt.slice(0, jwt.lastIndexOf("."))}.${fakeToken(sample)}`;
-      expect(new Redactor().redact(`t=${inside};`)).toBe("t=[REDACTED:jwt];");
+      expect(["t=[REDACTED:jwt];", `t=[REDACTED:${id}];`], id).toContain(
+        new Redactor().redact(`t=${inside};`),
+      );
     }
   });
 });
@@ -864,6 +867,15 @@ describe("registerEnvSecrets", () => {
     ];
     const env = Object.fromEntries(names.map((name) => [name, `FAKE-value-of-${name}`]));
     expect(registerEnvSecrets(new Redactor(), env)).toBe(names.length);
+  });
+
+  it("masks age keys, the legacy and the post-quantum hybrid form", () => {
+    const r = new Redactor();
+    for (const kind of ["age", "age-pq"] as const) {
+      const key = fakeSecret(kind);
+      const out = r.redact(`SOPS_AGE_KEY=${key}`);
+      expect(out).toBe("SOPS_AGE_KEY=[REDACTED:age-secret-key]");
+    }
   });
 
   it("masks OpsCrew Managed DNS CLI and ACME DNS-01 bearer tokens (#187)", () => {

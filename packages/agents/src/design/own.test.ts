@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import type { ComputeOffer } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
 import {
   type Architecture,
@@ -23,12 +24,15 @@ import {
 } from "../testing";
 import {
   buildOwnServerOption,
+  CREATED_SERVER_PRICE_NOTE,
   distinctAmounts,
   OWN_SERVER_BACKUPS_NOTE,
   OWN_SERVER_LOCATION,
+  OWN_SERVER_PRICE_NOTE,
   OWN_SERVER_TYPE,
   type OwnServerAccess,
   type OwnServerOptionInput,
+  ownServerOption,
   sharedAccessWarning,
 } from "./own";
 import { optionToPlan } from "./plan";
@@ -317,6 +321,68 @@ describe("buildOwnServerOption", () => {
     );
     const direct = optionToPlan(option, { ...input, access: "public", serving: "dns-only" });
     expect(direct.dns).toMatchObject({ domain: "api.shop.example.com", proxied: false });
+  });
+});
+
+describe("ownServerOption for a server OpsCrew creates", () => {
+  const facts = staticSpaFacts();
+  const requirements = ownRequirements();
+  const size: ComputeOffer = {
+    provider: "own",
+    id: "size-m",
+    description: "A medium size",
+    vcpus: 2,
+    memoryGb: 4,
+    diskGb: 40,
+    cpuType: "dedicated",
+    architecture: "x86",
+    location: "node",
+    monthly: { amount: 0, currency: "EUR" },
+    billing: "monthly",
+    pricesIncludeVat: false,
+    deprecated: false,
+    available: true,
+    source: "static",
+    asOf: NOW.toISOString(),
+  };
+  const created = { title: "A new VM", noun: "Example VM", serverType: "size-m", custom: false };
+
+  it("names the size, says it has no price as it uses the user's own hardware", () => {
+    const { option, warnings } = ownServerOption({ facts, requirements, access: "public" }, size, {
+      ...created,
+    });
+    expect(option).toMatchObject({
+      title: "A new VM",
+      target: { provider: "own", serverType: "size-m", location: "node", memoryGb: 4 },
+      cost: { monthly: { amount: 0 } },
+    });
+    expect(option.summary).toMatch(
+      /^A new Example VM size-m \(2 vCPU, 4 GB memory, 40 GB disk, amd64\) running /,
+    );
+    expect(option.summary).toContain(CREATED_SERVER_PRICE_NOTE);
+    expect(option.summary).not.toContain(OWN_SERVER_PRICE_NOTE);
+    expect(warnings).toEqual([]);
+  });
+
+  it("says no numbers of a custom size, and has no memory line for it", () => {
+    const { option } = ownServerOption({ facts, requirements, access: "tunnel" }, size, {
+      ...created,
+      serverType: "size-custom",
+      custom: true,
+    });
+    expect(option.summary).toMatch(
+      /^A new Example VM size-custom \(the size plan\.yaml sets, amd64\) running /,
+    );
+    expect(option.summary).not.toContain("GB memory");
+    expect(option.target.serverType).toBe("size-custom");
+  });
+
+  it("leaves out the inspected server's memory and disk warnings", () => {
+    const tiny = { ...size, vcpus: 1, memoryGb: 0.5, diskGb: 5 };
+    const own = ownServerOption({ facts, requirements, access: "public" }, tiny);
+    expect(own.warnings.length).toBeGreaterThan(0);
+    const { warnings } = ownServerOption({ facts, requirements, access: "public" }, tiny, created);
+    expect(warnings).toEqual([]);
   });
 });
 

@@ -72,6 +72,7 @@ services:
       PORT: "3000"
     volumes:
       - ./game-data/data:/game-data
+      - ./game-control/data:/opscrew-control:ro
     stop_grace_period: 35s
     mem_limit: 512m
     memswap_limit: 512m
@@ -167,6 +168,7 @@ services:
       - game_docker_scoped:/run/opscrew-game-docker
       - ./game-data/data:/game-data
       - ./game-backups/worlds:/game-backups
+      - ./game-control/data:/game-control
     networks:
       - game-agent
     read_only: true

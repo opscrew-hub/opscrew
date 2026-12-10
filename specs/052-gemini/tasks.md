@@ -124,7 +124,7 @@
     script, both tests, `validate.mjs`'s checks, the release step and `docs/releasing.md`'s steps
     are gone.
 
-- [ ] T5207 [US3] Antigravity: confirm its plugin layout from its official docs, then add it or document the manual setup
+- [x] T5207 [US3] Antigravity: confirm its plugin layout from its official docs, then add it or document the manual setup
   - **Owns:** `plugin/.antigravity-plugin/**` (only if the layout fits), `specs/052-gemini/research.md` (lead appends the finding)
   - **Depends:** T5206
   - **Effort:** medium
@@ -147,4 +147,4 @@
 - [ ] T5209 Gemini API key: `analyze` and `adapt` on an example app, cost line checked (founder's key); also confirm a bad key's error shape, and that the tool-less retry (a history with `functionCall` parts and no `tools`) is accepted; if not, keep `tools` with `functionCallingConfig.mode: NONE`
 - [ ] T5210 Vertex AI with Application Default Credentials (founder's project, if he has one)
 - [ ] T5211 Ollama on this machine with a tool-calling model: `analyze`, and `adapt` with its warning (free; the lead runs it)
-- [ ] T5212 **Dropped on 2026-12-03 with the extension (T5206); not run.** `gemini extensions install` from the release archive in a clean Gemini CLI, `opscrew` tools listed (lead); also check that a provider token set in the shell (e.g. HCLOUD_TOKEN) reaches the MCP server: Gemini CLI passes only variables an extension declares as `settings`, and ours declares none. If it doesn't, declare the tokens OpsCrew reads as `settings` in the generated manifest
+- [x] T5212 **Dropped on 2026-12-03 with the extension (T5206); not run.** `gemini extensions install` from the release archive in a clean Gemini CLI, `opscrew` tools listed (lead); also check that a provider token set in the shell (e.g. HCLOUD_TOKEN) reaches the MCP server: Gemini CLI passes only variables an extension declares as `settings`, and ours declares none. If it doesn't, declare the tokens OpsCrew reads as `settings` in the generated manifest

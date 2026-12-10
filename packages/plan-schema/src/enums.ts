@@ -3,7 +3,12 @@
  * The enum values are exhaustive for schema v1 (see data-model.md).
  */
 import { posix } from "node:path";
-import { CLOUD_PROVIDER_IDS, PHASES } from "@opscrew/contracts";
+import {
+  CLOUD_PROVIDER_DECLARATIONS,
+  CLOUD_PROVIDER_IDS,
+  type CloudProviderDeclaration,
+  PHASES,
+} from "@opscrew/contracts";
 import { z } from "zod";
 
 /** Programming languages detected in a repository. */
@@ -147,6 +152,30 @@ export type VpsProvider = z.infer<typeof VpsProviderSchema>;
 /** Cloud providers on which OpsCrew creates the server itself. */
 export const CloudProviderSchema = VpsProviderSchema.exclude(["own"]);
 export type CloudProvider = z.infer<typeof CloudProviderSchema>;
+
+/**
+ * The ids of the cloud server providers among `declarations` whose servers are set up by host
+ * plans (ADR 0029, D15): the one place OpsCrew tells them apart.
+ */
+export function hostPlanProviderIds(
+  declarations: readonly Pick<
+    CloudProviderDeclaration,
+    "id" | "serverSetup"
+  >[] = CLOUD_PROVIDER_DECLARATIONS,
+): ReadonlySet<string> {
+  return new Set(
+    declarations.filter(({ serverSetup }) => serverSetup === "host-plan").map(({ id }) => id),
+  );
+}
+
+/**
+ * The cloud server providers a plan may name as a cloud target, in order: every declared one but
+ * those whose servers are set up by host plans (ADR 0029, D15), which only `target.created` names.
+ */
+export const CLOUD_TARGET_PROVIDER_IDS: readonly CloudProvider[] = (() => {
+  const hostPlan = hostPlanProviderIds();
+  return CLOUD_PROVIDER_DECLARATIONS.map(({ id }) => id).filter((id) => !hostPlan.has(id));
+})();
 
 /**
  * The server-less targets, which have no server at all: Cloudflare's hosting (`cloudflare-workers`,
@@ -339,6 +368,34 @@ export const UrlPathSchema = z
 export const EnvVarNameSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, {
   message: "must be an environment variable name such as `DATABASE_URL` (never a value)",
 });
+
+/** The engines on Redis's protocol, which take the same modes (`options.mode`). */
+export const REDIS_PROTOCOL_KINDS = ["valkey", "redis", "dragonfly"] as const;
+
+/** Prefixes of environment variables that frameworks bake into the frontend at build time. */
+export const CLIENT_ENV_PREFIXES = [
+  "VITE_",
+  "NEXT_PUBLIC_",
+  "REACT_APP_",
+  "PUBLIC_",
+  "NUXT_PUBLIC_",
+  "EXPO_PUBLIC_",
+  "GATSBY_",
+] as const;
+
+/** True when a variable is read at build time and shipped to browsers (never put secrets there). */
+export function isClientExposedEnvName(name: string): boolean {
+  return CLIENT_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
+/**
+ * Prefixes the app's variables may not use in a stack: OpsCrew's own values, and the settings
+ * Docker Compose reads from the environment it runs in (`COMPOSE_PROJECT_NAME`, `COMPOSE_FILE`, …).
+ */
+export const RESERVED_PREFIXES = [
+  { prefix: "OPSCREW_", reason: "OpsCrew keeps for its own values in the stack's environment" },
+  { prefix: "COMPOSE_", reason: "Docker Compose reads as its own settings" },
+] as const;
 
 /** What a host-list variable holds: host names or origins (`https://<host>`). */
 export type HostListKind = "hosts" | "origins";

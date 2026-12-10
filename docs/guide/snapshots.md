@@ -33,6 +33,8 @@ one for its kept folder:
 | The app's SQLite volume | Every SQLite database in it through SQLite's backup API, and its other files as they are, while the app runs |
 | The app's kept folder (`storage.files.dir`: a plain PHP app's `storage/`, [Laravel](https://laravel.com/)'s `storage/app`) | Its files as they are, in one archive (`files.tar`), while the app runs |
 | Named persistent volumes (`storage.volumes`: up to 16 extra app folders) | Each volume as its own gzip archive (`volumes/<name>.tar.gz`), copied live while the app runs; data that needs a consistent dump belongs in `storage.sqlite` or a backing service |
+| The game's shared data folder (`game-data/<dataDir>`, whenever the [game-server agent](game-server-agent.md) runs) | The folder as it is, in one archive (`game-data.tar`), while the game runs; copied and put back by a container as root, so files the game wrote as its own user keep their owners |
+| The [game-server agent's](game-server-agent.md) world backups (`game-backups/<backupLimits.dir>`, when the agent keeps them) | The folder as it is, in one archive (`game-backups.tar`), while the game runs |
 | Every other service with data: RabbitMQ, NATS, Kafka, Redpanda, OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse, Neo4j, Garage | That service alone stops, its files are copied, and it starts again |
 
 A snapshot's id is the UTC time it was taken, for example `20261106T190000Z`. It records the
@@ -318,9 +320,13 @@ npx opscrew restore --server <id>                  # rebuild the server from it
   the data your app saved is in the snapshot; data being written at that very moment can still be
   incomplete. `--stop` shuts the server down first and starts it after; you approve that downtime
   first (`--allow-downtime` in a script).
-- **Its price:** the summary shows the provider's rate and the most the snapshot can cost a month.
-  After it is taken, OpsCrew shows its billed size and monthly price. It stays at the provider
-  until you delete it.
+- **Its price:** billed per GB a month at <!-- opscrew:generated per-gb-snapshot-clouds -->[Hetzner Cloud](hetzner.md), [DigitalOcean](digitalocean.md), [OVHcloud](ovhcloud.md), [Kamatera](kamatera.md), [Akamai Cloud (Linode)](linode.md), [Vultr](vultr.md), [Scaleway](scaleway.md), [UpCloud](upcloud.md) and [IONOS Cloud](ionos.md)<!-- /opscrew:generated -->,
+  where the summary shows the provider's rate and the most the snapshot can cost a month, and after
+  it is taken, its billed size and monthly price. Included in the server's price, up to the number
+  of snapshots its plan allows, at <!-- opscrew:generated included-snapshot-clouds -->[Contabo](contabo.md), [netcup](netcup.md) and [Proxmox VE](proxmox.md)<!-- /opscrew:generated -->.
+  It stays at the provider until you delete it (Kamatera hasn't confirmed this yet, see below); at
+  <!-- opscrew:generated server-bound-snapshot-clouds -->[Contabo](contabo.md), [netcup](netcup.md) and [Proxmox VE](proxmox.md)<!-- /opscrew:generated --> it goes when
+  the server does.
 - **Volumes** attached to the server are not in it.
 - **Restoring rebuilds the server in place** from the snapshot: its disk is replaced, so everything
   written since, the app's data, version and settings included, is lost for good. Its addresses
@@ -518,7 +524,12 @@ server on, provision makes that key before it sets the deploy secrets, if there 
 backup key, if you added one, doesn't open the copies.
 
 **Keep your old keys.** After `opscrew rotate recovery-key`, new copies are encrypted to the new
-key, but the copies made before need the old one.
+key from the next `npx opscrew provision` on. The copies made before stay sealed to the old key,
+and OpsCrew doesn't encrypt them again: keep the old key until `snapshots.offsite.days` (the
+`--days` above) has removed the last of them.
+
+A copy made for a [post-quantum key](secrets-recovery.md#two-kinds-of-key) (`age1pq1…`) opens
+only on Node.js 24.15 or later. On an older Node.js, OpsCrew stops and says to update it.
 
 ### Restoring from the copy
 

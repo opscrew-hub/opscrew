@@ -4,9 +4,14 @@
  * stack's files and containers (the `monitoring` step), compared with what OpsCrew renders from
  * the plans now. Every difference names its server, never its address. Read-only.
  */
-import { type HostFacts, inspectHost } from "@opscrew/connector-ssh-host";
+import {
+  ALLOY_NEEDS_FILE,
+  type HostFacts,
+  inspectHost,
+  needsEnvOf,
+} from "@opscrew/connector-ssh-host";
 import { errorText, isUserFacingError, listText, sha256Hex } from "@opscrew/core";
-import { IMAGES, renderMonitoringStack } from "@opscrew/iac-templates";
+import { alloyAppConfigFile, IMAGES, renderMonitoringStack } from "@opscrew/iac-templates";
 import { type DeployPlan, monitoringOf, monitoringServerName } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { senderPlans } from "../monitoring/repository";
@@ -41,17 +46,39 @@ export function alloyDifferences(
       ),
     ];
   }
-  const planned = monitoringAlloy(plan, server);
+  const shared = facts.alloy?.shared === true;
+  const planned = monitoringAlloy(plan, server, shared);
   const wanted = planned.destinations ?? [];
-  const sends = facts.alloy?.destinations ?? [];
   const out: string[] = [];
+  const words = (list: readonly string[]) =>
+    list.length === 0
+      ? "nowhere"
+      : listText(list.map((d) => (d === "monitoring" ? "the monitoring stack" : "Grafana Cloud")));
+  if (shared) {
+    const appFact = facts.alloy?.apps?.[plan.app.name];
+    if (appFact === undefined) {
+      out.push("Grafana Alloy on this server has no configuration for this app.");
+    } else {
+      if (wanted.join(" ") !== appFact.destinations.join(" ")) {
+        out.push(`It sends to ${words(appFact.destinations)}, and the plan says ${words(wanted)}.`);
+      }
+      const appConfName = alloyAppConfigFile(plan.app.name);
+      const plannedConf = planned.files[appConfName];
+      const plannedNeeds = planned.shared === undefined ? undefined : needsEnvOf(planned.shared);
+      if (
+        (plannedConf !== undefined && appFact.files[appConfName] !== sha256Hex(plannedConf)) ||
+        (plannedNeeds !== undefined && appFact.files[ALLOY_NEEDS_FILE] !== sha256Hex(plannedNeeds))
+      ) {
+        out.push(
+          "This app's Alloy configuration was edited, or the plan changed since the last provision.",
+        );
+      }
+    }
+    if (!alloy.running) out.push("It is not running.");
+    return out.map((detail) => stepDifference("alloy", detail));
+  }
+  const sends = facts.alloy?.destinations ?? [];
   if (wanted.join(" ") !== sends.join(" ")) {
-    const words = (list: readonly string[]) =>
-      list.length === 0
-        ? "nowhere"
-        : listText(
-            list.map((d) => (d === "monitoring" ? "the monitoring stack" : "Grafana Cloud")),
-          );
     out.push(`It sends to ${words(sends)}, and the plan says ${words(wanted)}.`);
   }
   if (alloy.composeSha256 !== sha256Hex(planned.files["compose.yaml"] as string)) {

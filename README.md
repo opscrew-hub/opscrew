@@ -24,7 +24,8 @@ Documentation is at [docs.opscrew.dev](https://docs.opscrew.dev), with the [GitH
 
 ## What OpsCrew does
 
-OpsCrew is a CLI, a Claude Code plugin, an OpenAI Codex plugin and an MCP server. For your app it:
+OpsCrew is a CLI, a Claude Code plugin, an OpenAI Codex plugin, a Google Antigravity plugin and an
+MCP server. For your app it:
 
 - reads how the app is built: its frameworks, services and environment variables;
 - asks only what it can't work out (traffic, budget, region, cloud provider and domain);
@@ -46,7 +47,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 
 ### Cloud servers and managed clouds
 
-- Cloud server providers, built in: <!-- opscrew:generated readme-clouds -->[Hetzner Cloud](https://docs.opscrew.dev/hetzner/), [DigitalOcean](https://docs.opscrew.dev/digitalocean/), [Contabo](https://docs.opscrew.dev/contabo/), [OVHcloud](https://docs.opscrew.dev/ovhcloud/), [Kamatera](https://docs.opscrew.dev/kamatera/), [Akamai Cloud (Linode)](https://docs.opscrew.dev/linode/), [Vultr](https://docs.opscrew.dev/vultr/), [Scaleway](https://docs.opscrew.dev/scaleway/), [UpCloud](https://docs.opscrew.dev/upcloud/), [IONOS Cloud](https://docs.opscrew.dev/ionos/), and [netcup](https://docs.opscrew.dev/netcup/)<!-- /opscrew:generated -->.
+- Cloud server providers, built in: <!-- opscrew:generated readme-clouds -->[Hetzner Cloud](https://docs.opscrew.dev/hetzner/), [DigitalOcean](https://docs.opscrew.dev/digitalocean/), [Contabo](https://docs.opscrew.dev/contabo/), [OVHcloud](https://docs.opscrew.dev/ovhcloud/), [Kamatera](https://docs.opscrew.dev/kamatera/), [Akamai Cloud (Linode)](https://docs.opscrew.dev/linode/), [Vultr](https://docs.opscrew.dev/vultr/), [Scaleway](https://docs.opscrew.dev/scaleway/), [UpCloud](https://docs.opscrew.dev/upcloud/), [IONOS Cloud](https://docs.opscrew.dev/ionos/), [netcup](https://docs.opscrew.dev/netcup/), and [Proxmox VE](https://docs.opscrew.dev/proxmox/)<!-- /opscrew:generated -->.
 - [AWS](https://docs.opscrew.dev/aws/), [Google Cloud](https://docs.opscrew.dev/gcp/) and [Microsoft Azure](https://docs.opscrew.dev/azure/), through official provider plugins (`npx opscrew plugin add aws`, `gcp` or `azure`) that design with each cloud's managed services. On AWS that means Lambda web functions, Lightsail containers, ECS on Fargate or EC2, EC2 with Docker Compose, RDS, ElastiCache Valkey, S3 with CloudFront and CloudWatch.
 - Servers you run yourself: [a VPS you already own](https://docs.opscrew.dev/own-server/), [a computer at home](https://docs.opscrew.dev/home-hosting/), [an existing Portainer](https://docs.opscrew.dev/portainer-target/) (or a [Portainer OpsCrew installs](https://docs.opscrew.dev/portainer/)), and [your own computer's Docker](https://docs.opscrew.dev/localhost/).
 - Serverless, static and shared hosting: [Cloudflare](https://docs.opscrew.dev/cloudflare-hosting/), [GitHub Pages](https://docs.opscrew.dev/github-pages/), and [cPanel, Plesk, DirectAdmin or SFTP-only](https://docs.opscrew.dev/hosting-accounts/) hosting accounts.
@@ -96,7 +97,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 
 ### Databases, queues, monitoring and backups
 
-- [Databases](https://docs.opscrew.dev/databases/): PostgreSQL, MySQL, MariaDB, MongoDB and SQLite, plus [object storage](https://docs.opscrew.dev/object-storage/) (Cloudflare R2, DigitalOcean Spaces, Hetzner Object Storage, Garage).
+- [Databases](https://docs.opscrew.dev/databases/): PostgreSQL, MySQL, MariaDB, MongoDB and SQLite, plus [object storage](https://docs.opscrew.dev/object-storage/) (Cloudflare R2, your cloud provider's own object storage where OpsCrew offers it, or Garage).
 - [Workers, brokers and search](https://docs.opscrew.dev/components/): [workers and cron jobs](https://docs.opscrew.dev/workers-and-cron/); [Valkey, Redis 8, Dragonfly, RabbitMQ, NATS, Kafka and Redpanda](https://docs.opscrew.dev/brokers/); [OpenSearch, Elasticsearch, Meilisearch, Typesense, ClickHouse and Neo4j](https://docs.opscrew.dev/search-and-analytics/).
 - [Monitoring on your own servers](https://docs.opscrew.dev/monitoring/) with Prometheus, Loki and Grafana, or free [Grafana Cloud](https://docs.opscrew.dev/grafana-cloud/) and [Beszel](https://docs.opscrew.dev/beszel/), with [scheduled alerts](https://docs.opscrew.dev/alerts/) to Slack, Discord or ntfy and the [OpsCrew server agent](https://docs.opscrew.dev/server-agent/) for live logs in the dashboard.
 - [Snapshots and restores](https://docs.opscrew.dev/snapshots/) of your servers, from OpsCrew.
@@ -105,7 +106,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 
 ## Quickstart: deploy from Git to production
 
-You need Node.js 22.9 or later, `git`, OpenTofu or Terraform, a Git repository on one of the platforms above, and your cloud provider's API token. For a custom domain's DNS add `CLOUDFLARE_API_TOKEN`, plus a Git token (`GITHUB_TOKEN` or `gh`, or `GITLAB_TOKEN` or `glab`). An AI model key is optional: [`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or an open model on your own server](https://docs.opscrew.dev/ai-models/). Without one, pass `--no-ai` to `analyze` and `adapt`, and everything runs free.
+You need Node.js 22.9 or later (24.15 or later for post-quantum recovery keys), `git`, OpenTofu or Terraform, a Git repository on one of the platforms above, and your cloud provider's API token. For a custom domain's DNS add `CLOUDFLARE_API_TOKEN`, plus a Git token (`GITHUB_TOKEN` or `gh`, or `GITLAB_TOKEN` or `glab`). An AI model key is optional: [`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or an open model on your own server](https://docs.opscrew.dev/ai-models/). Without one, pass `--no-ai` to `analyze` and `adapt`, and everything runs free.
 
 Run these in your app's repository, in order:
 
@@ -143,7 +144,7 @@ your-app/
     └── RUNBOOK.md                      # How to reach, back up & remove the deployment
 ```
 
-## OpsCrew in Claude Code, OpenAI Codex, Google Antigravity, Cursor and VS Code
+## OpsCrew in Claude Code, OpenAI Codex, Google Antigravity, Grok Build (formerly Cursor) and VS Code
 
 The same workflow, with the same approvals, runs inside your AI coding assistant.
 
@@ -167,7 +168,7 @@ Google Antigravity plugin, for the Antigravity App, CLI, IDE and VS Code extensi
 agy plugin install ./opscrew/plugin
 ```
 
-The MCP server, for Claude Code, Claude Desktop, Codex, Cursor, VS Code and Google Antigravity in one step ([OpsCrew in other AI apps](https://docs.opscrew.dev/mcp-clients/)):
+The MCP server, for Claude Code, Claude Desktop, Codex, Grok Build, VS Code and Google Antigravity in one step ([OpsCrew in other AI apps](https://docs.opscrew.dev/mcp-clients/)):
 
 ```bash
 npx opscrew mcp install
@@ -179,10 +180,10 @@ npx opscrew mcp install
 | --- | --- | --- | --- | --- |
 | Control-plane server required | No (runs locally or in CI) | Yes (an always-on UI server) | No (CLI over SSH) | Run by the vendor |
 | Plain IaC and CI/CD in your repo | Yes (OpenTofu and CI workflows) | Kept in the panel's database | Config YAML only | Managed by the platform |
-| Clouds and Git platforms | 10 cloud server providers, AWS, Google Cloud and Azure; GitHub, GitLab, Gitea, Forgejo, Bitbucket and Azure DevOps | Any VPS and Git | Any VPS | The vendor's cloud |
+| Clouds and Git platforms | 11 cloud server providers, AWS, Google Cloud and Azure; GitHub, GitLab, Gitea, Forgejo, Bitbucket and Azure DevOps | Any VPS and Git | Any VPS | The vendor's cloud |
 | Deploys with zero downtime | Built in (`kamal-proxy` with Caddy or nginx) | Built in | Built in (`kamal-proxy`) | Built in |
 | Server hardening and secret scan | Built in (`opscrew scan` and `secure`) | Basic | Manual | Managed |
-| Claude Code, Codex and MCP | Yes | No | No | Partly |
+| Claude Code, Codex and MCP | Yes (plugins and an MCP server) | Yes (official MCP servers) | No | Yes (official MCP servers and agent plugins) |
 | Lock-in if you stop using it | None (your infrastructure keeps running) | Medium (the panel manages the stack) | Low | High |
 
 The Wiki has the full comparison: [OpsCrew vs Coolify, Dokploy, Kamal, Vercel and Heroku](https://github.com/opscrew-hub/opscrew/wiki/OpsCrew-vs-Coolify-Dokploy-Kamal-and-Vercel).
@@ -208,7 +209,7 @@ The Wiki has the full comparison: [OpsCrew vs Coolify, Dokploy, Kamal, Vercel an
 - [Git platforms, CI/CD and edge proxies](https://github.com/opscrew-hub/opscrew/wiki/Git-Platforms-CI-CD-and-Edge-Proxies): the Git platforms, runners, and Cloudflare, Bunny, Gcore and Fastly.
 - [Deploys with zero downtime and rollbacks](https://github.com/opscrew-hub/opscrew/wiki/Zero-Downtime-Deployments-and-Rollbacks): the `kamal-proxy` switch behind Caddy or nginx, migrations and rollbacks by digest.
 - [Security hardening and private networking](https://github.com/opscrew-hub/opscrew/wiki/Security-Hardening-and-Private-Networking): `opscrew scan`, SSH and `fail2ban`, WireGuard, SOPS and credential rotation.
-- [AI assistants: Claude Code, Codex and MCP](https://github.com/opscrew-hub/opscrew/wiki/AI-Assistants-Claude-Code-Codex-and-MCP): the plugins, and `npx opscrew mcp install` for Claude, Codex, Cursor and VS Code.
+- [AI assistants: Claude Code, Codex and MCP](https://github.com/opscrew-hub/opscrew/wiki/AI-Assistants-Claude-Code-Codex-and-MCP): the plugins, and `npx opscrew mcp install` for Claude, Codex, Grok Build and VS Code.
 - [Scaling, databases and monitoring](https://github.com/opscrew-hub/opscrew/wiki/Scaling-Databases-and-Self-Hosted-Monitoring): scaling across servers, split placement, Prometheus, Loki and Grafana, and snapshots.
 - [OpsCrew vs Coolify, Dokploy, Kamal and Vercel](https://github.com/opscrew-hub/opscrew/wiki/OpsCrew-vs-Coolify-Dokploy-Kamal-and-Vercel): how they differ and how to move.
 - [FAQ and troubleshooting](https://github.com/opscrew-hub/opscrew/wiki/FAQ-and-Troubleshooting): `--no-ai`, lock-in, drift checks and failed deploys.
@@ -251,4 +252,5 @@ The specifications are in `specs/`, and the project constitution is in `.specify
 
 Apache-2.0 (see [`LICENSE`](LICENSE)). Anything mainly useful to an individual developer stays free.
 
-OpsCrew uses Claude by Anthropic. Powered by Claude.
+OpsCrew can be operated through Claude and Claude Code (Anthropic), Codex and ChatGPT (OpenAI),
+Gemini and Antigravity (Google), Grok Build, VS Code, or an open model on your own server.

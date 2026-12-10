@@ -69,7 +69,7 @@ export const FILE_APPS: readonly FileApp[] = [
   jsonApp(
     {
       id: "cursor",
-      name: "Cursor",
+      name: "Grok Build",
       locate: async (system) => {
         const folder = path.join(system.home, ".cursor");
         return { found: await isFolder(folder), files: [path.join(folder, "mcp.json")] };

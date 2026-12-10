@@ -4,6 +4,16 @@ What changed in each release of OpsCrew: the `opscrew` CLI on npm and the Claude
 installs the same version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Until 1.0, a release can change the files OpsCrew writes and the commands' flags.
 
+## [Unreleased]
+
+### Changed
+
+- **A service move switches the app's split host settings too.** Moving a database or cache now
+  switches `DB_HOST`, `REDIS_HOST` and hosts mapped through `services[].variables` to the new
+  copy, not only the full address. If an app reading split settings is in the middle of a move
+  (switched but not finished), finish it with `npx opscrew provision --finish-move` on the version
+  that started it before you upgrade.
+
 ## [0.2.14] - 2026-12-05
 
 This release adds five new cloud server providers, apps without a web process, OpsCrew Managed DNS (`dnssrv`), Azure DevOps and Bitbucket support, the Google Antigravity plugin with user-reviewed bug reporting across every plugin, generated workflow security markers with `opscrew workflows check`, environment password protection, Tailscale/Headscale private mesh networking, database read replicas and standby failover, managed load balancers, canary rollouts, crash-loop auto-rollback foundations, and bounded standing approval for day-to-day game server actions.

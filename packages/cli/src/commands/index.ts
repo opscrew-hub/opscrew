@@ -26,6 +26,7 @@ import * as preview from "./preview";
 import * as promote from "./promote";
 import * as providers from "./providers";
 import * as provision from "./provision";
+import * as reboot from "./reboot";
 import * as restore from "./restore";
 import * as retarget from "./retarget";
 import * as rollback from "./rollback";
@@ -67,6 +68,7 @@ export const ALL_COMMANDS: readonly CommandModule[] = [
   dns,
   domain,
   secure,
+  reboot,
   verify,
   drift,
   workflows,

@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { placementEstimate, resolveCatalog } from "@opscrew/agents";
 import type { ComputeCatalog } from "@opscrew/contracts";
 import { formatMoney, OpsCrewError } from "@opscrew/core";
-import { readArtifact, VpsProviderSchema } from "@opscrew/plan-schema";
+import { CLOUD_TARGET_PROVIDER_IDS, readArtifact, type VpsProvider } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import type { ResolvedMcpDeps } from "../deps";
@@ -56,13 +56,14 @@ export function registerPlacementTool(
     ({ projectDir, app, environment, service, provider: given, location, serverType }, ctx) =>
       runTool(deps, ctx, "opscrew_placement_estimate", projectDir, async (call) => {
         // A plain string, so the tool list does not grow with every provider (issue #9).
-        const parsed = VpsProviderSchema.safeParse(given);
-        if (!parsed.success) {
+        // Never a provider whose servers are set up by host plans (ADR 0029, D15): none is a target.
+        const targets: readonly VpsProvider[] = [...CLOUD_TARGET_PROVIDER_IDS, "own"];
+        const provider = targets.find((id) => id === given);
+        if (provider === undefined) {
           throw new OpsCrewError("INVALID_INPUT", `OpsCrew has no provider called "${given}".`, {
-            hint: `Pass one of: ${VpsProviderSchema.options.join(", ")}.`,
+            hint: `Pass one of: ${targets.join(", ")}.`,
           });
         }
-        const provider = parsed.data;
         const { appKey, name } = await toolEnvironment(call.projectDir, app, environment);
         const phase = await call.phaseDeps({ app: appKey, environment: name });
         const plan = await readArtifact("plan", phase.paths.files.plan);

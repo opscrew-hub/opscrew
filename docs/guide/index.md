@@ -19,6 +19,7 @@ an app yet.
 - [Deploy to UpCloud](upcloud.md)
 - [Deploy to IONOS Cloud](ionos.md)
 - [Deploy to netcup](netcup.md)
+- [Deploy to Proxmox VE](proxmox.md)
 <!-- /opscrew:generated -->
 
 ### Managed clouds, your own servers, and sites
@@ -117,7 +118,7 @@ catalogue. Its schema is
 - [OpsCrew in Claude Code: the plugin](claude-code-plugin.md)
 - [OpsCrew in Codex: the plugin](codex-plugin.md)
 - [OpsCrew in Google Antigravity: the plugin](antigravity-plugin.md)
-- [OpsCrew in other AI apps: Claude Desktop, Codex, Cursor, VS Code and Antigravity](mcp-clients.md)
+- [OpsCrew in other AI apps: Claude Desktop, Codex, Grok Build (formerly Cursor), VS Code and Antigravity](mcp-clients.md)
 - [Reporting an OpsCrew bug from your AI app](bug-reports.md)
 
 ## Contributing

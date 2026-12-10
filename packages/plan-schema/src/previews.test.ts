@@ -3,12 +3,12 @@ import { orText } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { previewPlanOf } from "./__fixtures__/preview-plan";
 import {
+  CLOUD_TARGET_PROVIDER_IDS,
   DeployPlanSchema,
   PreviewsSchema,
   ProjectFactsSchema,
   parseArtifact,
   serializeArtifact,
-  VpsProviderSchema,
 } from "./index";
 
 const FIXTURES = new URL("./__fixtures__/", import.meta.url);
@@ -145,7 +145,7 @@ describe("environment.previews", () => {
     });
     expect(issue.path).toBe("target.provider");
     expect(issue.message).toContain(
-      `can be ${orText(VpsProviderSchema.options.map((id) => `"${id}"`))} with previews`,
+      `can be ${orText([...CLOUD_TARGET_PROVIDER_IDS, "own"].map((id) => `"${id}"`))} with previews`,
     );
   });
 

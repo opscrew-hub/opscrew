@@ -7,7 +7,7 @@ import {
   restoreRecoveryCopy,
   setRecoveryFolder,
 } from "@opscrew/agents";
-import { errorText, listText, OpsCrewError, plural } from "@opscrew/core";
+import { AGE_IDENTITY_LINE, errorText, listText, OpsCrewError, plural } from "@opscrew/core";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
 import { createPhaseDeps, promptsOf } from "../deps";
@@ -32,7 +32,7 @@ export async function readKeyFile(ctx: CliContext, keyFile: string): Promise<str
   }
   for (const line of text.split(/\r?\n/)) {
     const key = line.trim();
-    if (key.startsWith("AGE-SECRET-KEY-1")) ctx.redactor.addLiteral(key, "age-identity");
+    if (AGE_IDENTITY_LINE.test(key)) ctx.redactor.addLiteral(key, "age-identity");
   }
   return text;
 }
@@ -65,7 +65,7 @@ async function readIdentity(
     }
     for (const line of text.split(/\r?\n/)) {
       const key = line.trim();
-      if (key.startsWith("AGE-SECRET-KEY-1")) ctx.redactor.addLiteral(key, "age-identity");
+      if (AGE_IDENTITY_LINE.test(key)) ctx.redactor.addLiteral(key, "age-identity");
     }
     return text;
   }
@@ -82,7 +82,7 @@ async function readIdentity(
   const prompts = promptsOf(ctx);
   const answer = await prompts.password({
     message:
-      "Paste your age key (AGE-SECRET-KEY-1…). It is not shown, and OpsCrew does not keep it.",
+      "Paste your age key (AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…). It is not shown, and OpsCrew does not keep it.",
   });
   if (prompts.isCancel(answer)) throw cancelled("the restore", `opscrew secrets restore${flag}`);
   return answer;

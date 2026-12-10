@@ -19,7 +19,7 @@ import {
 import { withServices } from "../catalog/__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { workflowWithScripts } from "../workflow/__fixtures__/deploy-scripts";
-import { inEnvironment, withProcesses } from "../workflow/__fixtures__/plans";
+import { inEnvironment, splitPlan, withProcesses } from "../workflow/__fixtures__/plans";
 import {
   GAME_AGENT_TOKEN_SECRET,
   GAME_AGENT_URL_VARIABLE,
@@ -27,12 +27,15 @@ import {
 } from "../workflow/game-agent";
 import {
   buildGameAgentBounds,
+  GAME_AGENT_APP_CONTROL_DIR,
   GAME_AGENT_AUDIT_LOG_FILE,
   GAME_AGENT_BACKUP_PREFIX,
   GAME_AGENT_CONTAINER_AUDIT_LOG_PATH,
   GAME_AGENT_CONTAINER_BACKUP_DIR,
   GAME_AGENT_CONTAINER_BOUNDS_PATH,
+  GAME_AGENT_CONTAINER_CONTROL_DIR,
   GAME_AGENT_CONTAINER_DATA_DIR,
+  GAME_AGENT_CONTROL_PREFIX,
   GAME_AGENT_DATA_PREFIX,
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_NETWORK,
@@ -48,7 +51,7 @@ import {
   renderGameAgentBounds,
   renderGameAgentFiles,
 } from "./game-agent";
-import { renderCompose, renderRuntimeFiles } from "./index";
+import { renderCompose, renderRuntimeFiles, renderServerCompose } from "./index";
 
 const VERSION = "0.2.14";
 
@@ -164,10 +167,12 @@ describe("when gameServer.agent is enabled", () => {
       GAME_AGENT_SERVICE,
       GAME_AGENT_PROXY_SERVICE,
     ]);
-    // Both `app` and `opscrew-game-agent` share the fixed-prefix ./game-data/<dataDir> mount (N3).
-    expect(doc.services.app?.volumes).toContain(
+    // Both `app` and `opscrew-game-agent` share the fixed-prefix ./game-data/<dataDir> mount (N3);
+    // `app` reads the agent's control folder only, for its update requests.
+    expect(doc.services.app?.volumes).toEqual([
       `./${GAME_AGENT_DATA_PREFIX}/${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_CONTAINER_DATA_DIR}`,
-    );
+      `./${GAME_AGENT_CONTROL_PREFIX}/${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_APP_CONTROL_DIR}:ro`,
+    ]);
     // `app` NEVER mounts the sibling backup folder (N4).
     expect(
       doc.services.app?.volumes?.some((v) =>
@@ -246,6 +251,7 @@ describe("when gameServer.agent is enabled", () => {
       `${GAME_AGENT_PROXY_VOLUME}:${GAME_AGENT_PROXY_SOCKET_DIR}`,
       `./${GAME_AGENT_DATA_PREFIX}/${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_CONTAINER_DATA_DIR}`,
       `./${GAME_AGENT_BACKUP_PREFIX}/worlds:${GAME_AGENT_CONTAINER_BACKUP_DIR}`,
+      `./${GAME_AGENT_CONTROL_PREFIX}/${DEFAULT_GAME_DATA_DIR}:${GAME_AGENT_CONTAINER_CONTROL_DIR}`,
     ]);
 
     expect(agent.environment).toEqual({
@@ -343,6 +349,74 @@ describe("when gameServer.agent is enabled", () => {
       agent.volumes?.some((v) => (typeof v === "string" ? v.includes(":/game-data/") : false)),
     ).toBe(false);
     expect(doc.services.app?.stdin_open).toBeUndefined();
+  });
+
+  it("gives game-update alone a control folder: writable in the agent, read-only in app, never world data", () => {
+    const update = gamePlan({
+      enabled: true,
+      dataDir: "mc-data",
+      worldDir: "world",
+      allowedActions: ["status", "game-update"],
+      updateLimits: { requireBackupFirst: true },
+      backupLimits: { dir: "worlds" },
+    });
+    const doc = parse(renderCompose(update).content) as Compose;
+    expect(doc.services.app?.volumes).toEqual([
+      "./game-data/mc-data:/game-data",
+      "./game-control/mc-data:/opscrew-control:ro",
+    ]);
+    const agent = doc.services[GAME_AGENT_SERVICE] as Service;
+    // World data stays read-only in the agent: game-update writes only its control folder.
+    expect(agent.volumes?.slice(-3)).toEqual([
+      "./game-data/mc-data:/game-data:ro",
+      "./game-backups/worlds:/game-backups",
+      "./game-control/mc-data:/game-control",
+    ]);
+    const wf = workflowWithScripts(update, testContext()).content;
+    expect(wf).toContain(
+      "mkdir -p game-data/mc-data game-data/mc-data/world game-backups/worlds game-control/mc-data",
+    );
+
+    // Without game-update, no service mounts the control folder and the deploy makes none.
+    for (const actions of [["status", "world-backup"], ["status"], ["config-edit"]]) {
+      const other = gamePlan({
+        enabled: true,
+        dataDir: "mc-data",
+        worldDir: "world",
+        allowedActions: actions,
+        backupLimits: { dir: "worlds" },
+        writableConfigs: [{ path: "server.properties", allowedKeys: ["motd"] }],
+      });
+      expect(gameAgentAppVolumes(other)).toEqual(["./game-data/mc-data:/game-data"]);
+      const text = renderCompose(other).content;
+      expect(text).not.toContain(GAME_AGENT_CONTROL_PREFIX);
+      expect(text).not.toContain(GAME_AGENT_APP_CONTROL_DIR);
+      expect(workflowWithScripts(other, testContext()).content).not.toContain(
+        GAME_AGENT_CONTROL_PREFIX,
+      );
+    }
+  });
+
+  it("mounts the shared data folder at appDataPath in app, and at /game-data in the agent", () => {
+    const linuxGsm = gamePlan({
+      enabled: true,
+      dataDir: "mc-data",
+      appDataPath: "/data",
+      worldDir: "world",
+      allowedActions: ["status", "game-update"],
+      updateLimits: { requireBackupFirst: true },
+      backupLimits: { dir: "worlds" },
+    });
+    expect(gameAgentAppVolumes(linuxGsm)).toEqual([
+      "./game-data/mc-data:/data",
+      "./game-control/mc-data:/opscrew-control:ro",
+    ]);
+    const doc = parse(renderCompose(linuxGsm).content) as Compose;
+    expect(doc.services[GAME_AGENT_SERVICE]?.volumes).toContain(
+      "./game-data/mc-data:/game-data:ro",
+    );
+    // The bounds manifest, and so its approved hash, does not carry it.
+    expect(JSON.stringify(buildGameAgentBounds(linuxGsm))).not.toContain("appDataPath");
   });
 
   it("reflects staging environment and minimal read-only bounds without data mounts or POST routes", () => {
@@ -455,7 +529,9 @@ describe("when gameServer.agent is enabled", () => {
     expect(wf).toContain(GAME_AGENT_URL_VARIABLE);
     expect(wf).toContain(GAME_AGENT_TOKEN_SECRET);
     expect(wf).toContain(`umask 077 && cat > /srv/apps/shop/${GAME_AGENT_ENV_FILE}`);
-    expect(wf).toContain("mkdir -p game-data/data game-data/data/world game-backups/worlds");
+    expect(wf).toContain(
+      "mkdir -p game-data/data game-data/data/world game-backups/worlds game-control/data",
+    );
     expect(wf).toContain(`touch ${GAME_AGENT_AUDIT_LOG_FILE}`);
     expect(wf).toContain(`--force-recreate ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE}`);
 
@@ -525,5 +601,62 @@ describe("when gameServer.agent is enabled", () => {
       ),
     );
     expect(() => renderCompose(badWorker)).toThrow(OpsCrewError);
+  });
+});
+
+describe("the workers beside a game server", () => {
+  const reader = { workers: [{ name: "reader", command: "node reader.js" }] };
+
+  it("read the game's data folder and the agent's control folder read-only on the app's server", () => {
+    const plan = withProcesses(
+      gamePlan({
+        enabled: true,
+        dataDir: "mc-data",
+        appDataPath: "/data",
+        worldDir: "world",
+        allowedActions: ["status", "game-update"],
+        updateLimits: { requireBackupFirst: true },
+        backupLimits: { dir: "worlds" },
+      }),
+      reader,
+    );
+    const doc = parse(renderCompose(plan).content) as Compose;
+    expect(doc.services.reader?.volumes).toEqual([
+      "./game-data/mc-data:/data:ro",
+      "./game-control/mc-data:/opscrew-control:ro",
+    ]);
+    // The game itself keeps its read-write data folder.
+    expect(doc.services.app?.volumes?.[0]).toBe("./game-data/mc-data:/data");
+  });
+
+  it("get no control folder without game-update, and nothing without the agent", () => {
+    const status = withProcesses(
+      gamePlan({ enabled: true, dataDir: "mc-data", allowedActions: ["status"] }),
+      reader,
+    );
+    const doc = parse(renderCompose(status).content) as Compose;
+    expect(doc.services.reader?.volumes).toEqual(["./game-data/mc-data:/game-data:ro"]);
+
+    const off = withProcesses(gamePlan({ enabled: false, allowedActions: ["status"] }), reader);
+    expect((parse(renderCompose(off).content) as Compose).services.reader?.volumes).toBeUndefined();
+  });
+
+  it("give a worker placed on another server neither mount, since only the app's server has them", () => {
+    const split = gamePlan(
+      { enabled: true, dataDir: "mc-data", allowedActions: ["status"] },
+      recreateBase(splitPlan()),
+    );
+    const plan = DeployPlanSchema.parse({
+      ...split,
+      processes: {
+        workers: [{ source: "user", name: "reader", command: "node reader.js", servers: ["data"] }],
+        cron: [],
+      },
+    });
+    const onApp = parse(renderCompose(plan).content) as Compose;
+    expect(onApp.services.reader?.volumes).toEqual(["./game-data/mc-data:/game-data:ro"]);
+    const onData = parse(renderServerCompose(plan, "data").content) as Compose;
+    expect(onData.services.reader).toBeDefined();
+    expect(onData.services.reader?.volumes).toBeUndefined();
   });
 });

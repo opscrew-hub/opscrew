@@ -3,7 +3,8 @@ import type { CheckResult } from "@opscrew/contracts";
 import { HOST_CHECKS } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
 import type { Credential, CredentialDate } from "../../rotate/inventory";
-import { testPlan } from "../../testing";
+import { splitStagingPlan } from "../../snapshot/__fixtures__/world";
+import { ownPlan, testPlan } from "../../testing";
 import { pagesTestPlan } from "../../testing/pages";
 import { sitePlan } from "../../testing/serverless";
 import { type Readings, THRESHOLDS } from "../types";
@@ -145,7 +146,7 @@ describe("upkeepRules: the servers' updates and host checks", () => {
         ],
         apply: {
           kind: "manual",
-          text: "Reboot server app during a quiet moment: from the provider's console, or `sudo reboot` from your own login on it",
+          text: "Reboot server app during a quiet moment: run `opscrew reboot`, or reboot it from the provider's console",
         },
       },
       {
@@ -163,6 +164,29 @@ describe("upkeepRules: the servers' updates and host checks", () => {
         },
       },
     ]);
+  });
+
+  it("names the environment and an extra server in the reboot command", () => {
+    const readings = readingsOf(splitStagingPlan(), {
+      upkeep: { pulls: [], tokens: [], hostChecks: { data: [reboot] } },
+      flags: " --env staging",
+    });
+    const [proposal] = rules(readings);
+    expect(proposal?.apply).toEqual({
+      kind: "manual",
+      text: "Reboot server data during a quiet moment: run `opscrew reboot --server-name data --env staging`, or reboot it from the provider's console",
+    });
+  });
+
+  it("offers no reboot command for a server the user already owns", () => {
+    const readings = readingsOf(ownPlan(), {
+      upkeep: { pulls: [], tokens: [], hostChecks: { app: [reboot] } },
+    });
+    const [proposal] = rules(readings);
+    expect(proposal?.apply).toEqual({
+      kind: "manual",
+      text: "Reboot server app during a quiet moment: from the provider's console, or `sudo reboot` from your own login on it",
+    });
   });
 
   it("says how to turn automatic updates back on when they are off", () => {

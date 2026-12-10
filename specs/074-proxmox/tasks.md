@@ -80,7 +80,7 @@ any of them.
 Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsconfig.json`,
 `vitest.config.ts`, an empty `src/index.ts`, copied from netcup's) with the refreshed lockfile.
 
-- [ ] T7403 The pinned transport and the API client
+- [x] T7403 The pinned transport and the API client
   - **Owns:** `packages/providers/proxmox/src/{tls,client}.ts` and their tests,
     `packages/providers/proxmox/src/index.ts`.
   - **Reads:** design 1–2; research R2, R7, Decision 7; `packages/providers/netcup/src/client.ts`
@@ -100,7 +100,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** high.
 
-- [ ] T7404 The preflight
+- [x] T7404 The preflight
   - **Owns:** `packages/providers/proxmox/src/checks.ts` and `checks.test.ts`.
   - **Reads:** design 3; research R2, R3, R5; FR-7405, FR-7406.
   - **Depends:** T7403.
@@ -112,7 +112,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** high.
 
-- [ ] T7405 Servers and snapshots
+- [x] T7405 Servers and snapshots
   - **Owns:** `packages/providers/proxmox/src/servers.ts` and `servers.test.ts`.
   - **Reads:** design 7; research R6, Decision 8; `ServerSnapshotApi` in `@opscrew/contracts`.
   - **Depends:** T7403 (in parallel with T7404 and T7406).
@@ -124,7 +124,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** high.
 
-- [ ] T7406 The VM firewall
+- [x] T7406 The VM firewall
   - **Owns:** `packages/providers/proxmox/src/firewalls.ts` and `firewalls.test.ts`.
   - **Reads:** design 6; research R5, Decision 6; `FirewallApi`, `WantedFirewall`; netcup's
     `firewalls.ts` for the sentinel addresses.
@@ -140,7 +140,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** high.
 
-- [ ] T7407 Sizes and the connector
+- [x] T7407 Sizes and the connector
   - **Owns:** `packages/providers/proxmox/src/{sizes,connector}.ts` and their tests.
   - **Reads:** design 3, 9, 10; FR-7407; netcup's `connector.ts` and `catalog.ts`.
   - **Depends:** T7404, T7405, T7406.
@@ -151,7 +151,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-proxmox`.
   - **Effort:** medium.
 
-- [ ] T7408 The module
+- [x] T7408 The module
   - **Owns:** `packages/providers/proxmox/module/**`.
   - **Reads:** design 4–6; research R1, R3, R4; netcup's and another provider's `module/`.
   - **Depends:** none (any time in wave 2).
@@ -165,7 +165,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
 
 ## Wave 3: registration
 
-- [ ] T7409 The definition, the declaration and the generated lists
+- [x] T7409 The definition, the declaration and the generated lists
   - **Owns:** `packages/providers/proxmox/{declaration.json,src/definition.ts,src/definition.test.ts,src/generated/**}`;
     the generated outputs the provider guide lists; in the shared test fakes
     (`packages/agents/src/testing/{deploy,move,destroy}.ts`,
@@ -193,7 +193,14 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     - hints: `design/servers.ts`, `design/own-servers.ts`, `environments/previews.ts` and
       `vpn/servers.ts` name the target list (through `VPS_PROVIDERS`, or switched from
       `CLOUD_PROVIDERS`); `hosting/fit.ts` and `providers/connector.ts` stay on every provider
-      (the interview and `requirements.yaml` take the `host-plan` one).
+      (the interview and `requirements.yaml` take the `host-plan` one);
+    - (lead, 2026-12-08, found while building) also to the target list:
+      `packages/cli/src/manifests.ts`'s `retarget-ids` and the rotation table's `record`/`inventory`
+      blocks, the preview `--target` help in `packages/cli/src/commands/env.ts`, and the generated
+      retarget doc they feed; the `packages/providers/proxmox/src/index.ts` `definition` export;
+    - SecOps: `packages/secops`'s provider checks read the planned VM's SSH key from the module's
+      nested `initialization.user_account.keys` block (today `ssh-keys-set` fails on it), with a
+      test, and nothing else in SecOps changes.
   - **Reads:** plan "What the contract already expresses", design 1–10; netcup's
     `definition.ts`; `docs/guide/provider-packages.md`.
   - **Depends:** T7402, T7407, T7408.
@@ -205,7 +212,8 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
       protection off, snapshots included and not outliving the VM, removal by deletion, the
       firewall texts of design 6); samples from the ladder;
     - the registry's conformance tests and SecOps's provider checks pass for it (the VM's key is
-      found in the planned VM; if SecOps can't read the nested block, report it);
+      found in the planned VM's nested block); the registry's guide-page test passes with T7416,
+      which ships in the same pull request (lead, 2026-12-08);
     - `pnpm gen:providers` twice is stable; the fixture smoke passes;
     - advise never proposes a `host-plan` provider; `retarget --to` refuses one; the MCP retarget
       list omits it; a test for each.
@@ -214,7 +222,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
 
 ## Wave 4: the own-server flow for a created server (shared wiring, gated on `target.created`)
 
-- [ ] T7410 The own root renders the creator's module
+- [x] T7410 The own root renders the creator's module
   - **Owns:** `packages/iac-templates/src/infra/{own,servers,modules}.ts` and their tests, a new
     `packages/iac-templates/src/infra/created.test.ts` and `src/__fixtures__/created.ts`.
   - **Reads:** design 5, 8; `own.ts`'s extra-server path; `extraServerModules`, `providerBlock`.
@@ -229,7 +237,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** high.
 
-- [ ] T7411 The interview and the server record
+- [x] T7411 The interview and the server record
   - **Owns:** `packages/agents/src/interview/{questions,own-server,answers}.ts` and their tests,
     `packages/agents/src/shared/server-record.ts` and its test.
   - **Reads:** spec US1 2; design 5, 8; FR-7408; the own-server questions as they are.
@@ -238,11 +246,14 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     name>"; then the own server's access questions, the VM's address with its prefix and the
     gateway (or DHCP), and the login key (a file or the agent); validated; recorded in
     `.opscrew/server.json` as `created` (address, gateway) beside the login, never in a committed
-    file; an existing own server's questions unchanged.
+    file; an existing own server's questions unchanged; the damaged-record hint in
+    `shared/server-record.ts` (~line 472) offers "start over, delete .opscrew/server.json" only for
+    the cloud-target providers, never for a created own server, whose record holds `created` and the
+    login (review of #268).
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/interview src/shared/server-record`.
   - **Effort:** high.
 
-- [ ] T7412 Design
+- [x] T7412 Design
   - **Owns:** `packages/agents/src/design/own.ts` and its test, a new
     `packages/agents/src/design/created.ts` and `created.test.ts`, and in
     `packages/agents/src/design/run.ts` only the line that routes `requirements.provider`.
@@ -256,7 +267,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/design`.
   - **Effort:** high.
 
-- [ ] T7413 Provision
+- [x] T7413 Provision
   - **Owns:** `packages/agents/src/provision/own.ts` and its test, a new
     `packages/agents/src/provision/created.ts` and `created.test.ts`,
     `packages/agents/src/shared/{root-variables,firewalls,engine}.ts` and their tests.
@@ -270,11 +281,35 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
     state doesn't know stops provision; the summary names the TLS trust and the CA fingerprint; no
     API call before approval 1 (SC-7401); with `target.created`, every engine run (provision,
     destroy, drift) first runs the creator connector's credential check, which refuses the insecure
-    flag, a test for each, with no provider id in shared code.
+    flag, a test for each, with no provider id in shared code;
+    reads T7410's root outputs by name: `created_ipv4` (the VM's own address, which can differ from
+    `server_ipv4`, the address DNS points at), `server_id`, and `wanted_firewalls.server` for
+    `firewalls.sync` (T7414 reads the same for `firewalls.remove`). A host-plan provider's module
+    outputs `ipv4`, as design 4 and 8 specify (lead, from T7410's report);
+    from T7411's report (lead, 2026-12-08):
+    - **The record:** the interview writes a top-level `created` in `.opscrew/server.json`
+      (address with prefix or `dhcp`, gateway, the login key's path or `agent`, access). Once the VM
+      answers, provision writes the record's `own` from it: the address, the pinned host key, port
+      22 and the admin user;
+    - **The admin user:** the creator's module outputs `admin_user` (today `ubuntu`), and the own
+      root re-exports it as `created_admin_user`; provision reads that output, never a literal.
+      Owns extended to the creator's `module/outputs.tf`,
+      `packages/iac-templates/src/infra/{own,servers}.ts` and their test and snapshot;
+    - **The agent key:** with `agent`, `admin_ssh_public_key` is the agent's key read through the
+      existing `ssh-add` reader in `shared/own-server.ts`: exactly one key is used; none or several
+      stop before approval 1 with "name the key file in `opscrew interview`".
+    - **A created server at home** (from T7412's report): design plans `target.home` without the
+      network read. Once the VM answers SSH, before approval 2, provision:
+      - reads the network on the VM (`detectHomeNetwork`);
+      - runs `designHome`'s checks with that read and the plan as the previous plan. If its ipv4
+        result differs from the plan's `target.home.ipv4`, it stops with "run `opscrew design`
+        again";
+      - records `own.home.sshFrom` and `own.home.network` with `recordHomeDesign`;
+      - shows the router's forwards and the IPv4 / carrier-grade NAT lines.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/provision src/shared`.
   - **Effort:** xhigh.
 
-- [ ] T7414 Destroy
+- [x] T7414 Destroy
   - **Owns:** `packages/agents/src/destroy/{own,deletion}.ts` and their tests, a new
     `packages/agents/src/destroy/created.test.ts`.
   - **Reads:** design 8 (destroy); FR-7412; US4.
@@ -286,23 +321,35 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/destroy`.
   - **Effort:** high.
 
-- [ ] T7415 Snapshots, rollback and drift
+- [x] T7415 Snapshots, rollback and drift
   - **Owns:** `packages/agents/src/snapshot/server.ts` and its test, a new
     `packages/agents/src/snapshot/created.test.ts`, `packages/agents/src/drift/firewalls.ts` and
-    its test.
+    its test; added by the lead (2026-12-09, the first agent's report):
+    `packages/agents/src/snapshot/{provider,store}.ts` and their tests,
+    `packages/agents/src/drift/run.ts` and its test, `packages/contracts/src/connector.ts` (the
+    optional `FirewallApi.notes` only), `packages/providers/proxmox/src/firewalls.ts` and its
+    test.
   - **Reads:** design 6, 7; FR-7411; US3.
   - **Depends:** T7413 (in parallel with T7414).
   - **Accept:** whole-server snapshots of a created own server go through the creator's
     connector, with the "lives and dies with the VM" sentence; delete and rollback destroy-grade
-    (`allowDestroy` and the typed name); storage without snapshots stops before the call; drift
-    reports the VM firewall's differences, and "Proxmox VE's own firewall is off" as a note, not
-    a difference.
+    (`allowDestroy` and the typed name), reaching a created VM's snapshots (`cloudProviders()`
+    includes the creator's provider, and `SERVER_SNAPSHOT_ID` accepts Proxmox VE's ids such as
+    `100:opscrew-20261207-1200`), and the take's success message points to `opscrew snapshot
+    delete`; storage without snapshots stops before the snapshot call (lead, 2026-12-09: with
+    `--stop` the VM is shut down and started again first, and the error says it was started
+    again; no contract change for an earlier check); drift reports the VM firewall's differences,
+    and "Proxmox VE's own firewall is off" as a note, not a difference, through a new optional
+    `FirewallApi.notes(wanted)` that only the Proxmox connector implements (absent elsewhere,
+    TSDoc says what a note is); the refusal in `snapshot/server.ts` (~line 190, "only works on a server OpsCrew
+    created at …") names the host-plan providers too once their whole-VM snapshots exist, read from
+    the registry (review of #268).
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/snapshot src/drift`.
   - **Effort:** high.
 
 ## Wave 5: the guide, the gate and the live pass
 
-- [ ] T7416 The guide page
+- [x] T7416 The guide page
   - **Owns:** `docs/guide/proxmox.md` (new).
   - **Reads:** FR-7413; research R2, R3, R4, R5, R7, Decisions 3–7; netcup's guide page for the
     shape; `docs/guide/own-server.md` and `docs/guide/home-hosting.md` for the links.
@@ -323,16 +370,26 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
       the datacenter switch OpsCrew never touches; snapshots; removing the app; running the
       vendored HCL without OpsCrew; **What OpsCrew reaches**: your node's API at
       `PROXMOX_VE_ENDPOINT` and the VM over SSH.
-  - **Verify:** `pnpm lint && pnpm --filter @opscrew/cli exec vitest run src/shared-prose.test.ts`.
+  - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7417 (lead) Review, `/simplify` and the gate
+- [x] T7417 (lead) Review, `/simplify` and the gate
   - **Accept:** each wave reviewed by an Opus reviewer; `/simplify` over the feature's diff;
     `pnpm check` green, then the iac-engine tests; `OPSCREW_IT=1` `tofu validate` and
     `terraform validate` of the proxmox module; the control-plane release checked for the provider
-    (AGENTS.md "Provider changes"), with a companion issue if it needs one.
+    (AGENTS.md "Provider changes"), with a companion issue if it needs one. From #272's reviews:
+    - **A DHCP lease change** (L-new-3): after the VM's lease changes, provision connects to the old
+      address and can't go on (`provision/created.ts:57-69`, `run.ts:817`). Provision reads the
+      address again through the guest agent before it connects; a fake-backed test covers a
+      changed lease.
+    - **The flaky TLS test:** `packages/providers/proxmox` `tls.test.ts` passes or fails at random;
+      find the cause and make it pass every time (ten runs in a row).
 
 - [ ] T7418 (Live, founder) One VM on the founder's Proxmox VE host
+  - **Skipped for now** (the founder, 2026-12-09): he has no Proxmox VE host, and nested
+    virtualization on the lead's computer costs too much. 074 ships in 0.2.15 on its fake-backed
+    tests; the pass runs once someone has a host. It also checks the wording Proxmox gives when it
+    refuses to roll back past a newer ZFS snapshot, and tightens OpsCrew's message to match.
   - **Needs:** a Proxmox VE 8.x or 9.x host the founder chooses, a domain on Cloudflare, and the
     founder running each command (no secret in the pull request or the issue).
   - **Steps:**
@@ -351,3 +408,34 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
        (listed to prove it).
     8. Optional: the same with DHCP and the guest agent (R9.8).
   - **Accept:** each step's result in `docs/e2e-coverage.md` ("N of M steps"), fixes as new tasks.
+
+## Wave 6: runs on the user's own runner (the lead, 2026-12-10)
+
+The dashboard runs drift, `provision --plan-only` and apply for a Proxmox VE target on the user's
+own runner. That runner has no `.opscrew/` folder.
+
+- **Already there:** `opscrew secrets restore --from-env`, with `OPSCREW_RECOVERY_KEY` as a runner
+  secret, rebuilds the folder from the recovery copy committed in the repository:
+  `.opscrew/server.json` (the created record), the deploy key and the infrastructure state.
+- **What's left:** the admin login's public key, which `adminPublicKey` reads from an ssh-agent or
+  from a key path that only exists on the provisioning computer.
+
+- [x] T7419 The admin public key from the environment
+  - **Owns:** in `packages/agents/src/provision/created.ts`, `adminPublicKey` and its test;
+    `docs/guide/proxmox.md` (a new section, "Runs on your own runner").
+  - **Accept:**
+    - **The variable:** when `OPSCREW_ADMIN_SSH_PUBLIC_KEY` is set, `adminPublicKey` returns it, and
+      neither the ssh-agent nor the key path is read.
+      - It must be exactly one OpenSSH public key line, of a type OpsCrew accepts.
+      - Anything else stops with a plain message that never repeats the value.
+      - The key is public, so it isn't redacted, but it's never logged in full either.
+    - **Tests:** set; unset (today's behaviour); malformed; two keys.
+    - **The guide:** what a runner run needs, and in what order:
+      1. the runner secrets `OPSCREW_RECOVERY_KEY` and `PROXMOX_VE_*`, and the variable
+         `OPSCREW_ADMIN_SSH_PUBLIC_KEY`;
+      2. `npx opscrew secrets restore --from-env`;
+      3. the command.
+
+      It also says that a public repository without a committed recovery copy can't do this.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/provision/created.test.ts && pnpm lint`.
+  - **Effort:** medium.

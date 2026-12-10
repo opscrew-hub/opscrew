@@ -85,6 +85,49 @@ Path                                  State       Template      Generator
   (`run \`npx opscrew provision\` with OpsCrew <fixedIn> or later`) and exits with code **1**.
 - Pass `--json` for machine-readable output in scripts or CI.
 
+## Writing the workflow again
+
+After you change `cicd.skipPaths` or `app.sharedPaths` in `opscrew/plan.yaml` (see
+[When deploys run](when-deploys-run.md)), write the deploy workflow again without a full provision:
+
+```bash
+npx opscrew workflows update            # prod
+npx opscrew workflows update --env staging
+```
+
+- **What it writes:** the pipeline files `npx opscrew provision` wrote for that environment (the
+  deploy workflow, or the preview workflow of a preview environment, and the deploy-step files
+  it runs), rendered from the current plan by provision's own code, so both write the same bytes.
+- **What it touches:** nothing else. It plans and applies no infrastructure, calls no cloud
+  provider, Cloudflare or registrar, connects to no server, and changes no GitHub secret, variable
+  or environment. It reads the repository on GitHub (or Forgejo or Gitea) only to push and open the
+  pull request.
+- **The approval:** the same `repo-write` approval and file states as provision. An `edited`,
+  `unknown` or `newer` file gets its own approval with its diff and its path to type, and `--yes`
+  never overwrites one. In a script, `--yes` approves the rest, the push and the pull request.
+- **The pull request:** it commits the files with `opscrew/plan.yaml` on OpsCrew's deploy branch
+  and opens a pull request, or adds to the one already open. The workflow file is in its own push
+  filter, so merging it deploys the same code once. Put `[skip ci]` in the merge commit's message
+  to skip that run. A preview environment's workflow deploys nothing when merged: the next pull
+  requests get their previews with it.
+- **Nothing to do:** when every file is already current, it says so and opens no pull request.
+
+It refuses, changes nothing, and tells you to run `npx opscrew provision` instead, when:
+
+- the environment was never provisioned, or was last provisioned by an OpsCrew that didn't record
+  it: provision records what it applied as `deployment.provisionedPlanSha256`, with its version
+  as `deployment.provisionedBy`, in the plan;
+- the plan changed since that provision in anything but `cicd.skipPaths` and `app.sharedPaths`
+  (a move or a replica change that provision recorded counts as a change too);
+- you run another OpsCrew version than the one that provisioned the environment. A newer
+  version's files can expect changes on the server that only its provision makes, so provision
+  records its version with the plan (`deployment.provisionedBy`). Run `npx opscrew provision`
+  with the new version, or keep the provision and run the version that made it:
+  `npx opscrew@<that version> workflows update`. The refusal names that version;
+- the app isn't on a server with a GitHub, Forgejo or Gitea Actions workflow: Portainer, a hosting
+  account, Cloudflare's hosting, GitHub Pages, this computer and a managed cloud are refused, and
+  so are GitLab CI, Azure Pipelines and Bitbucket Pipelines, which have no path filter.
+
 ## Repairing an affected or outdated copy
 
 There is no separate `--fix` flag: `npx opscrew provision` is the single repair path.

@@ -13,10 +13,16 @@ export * from "./approvals";
 export * from "./audit";
 export * from "./bug-report";
 export {
+  AGE_IDENTITY_LINE,
+  type AgeKeyKind,
   ageDecryptStream,
+  ageIdentities,
+  ageKeyKind,
+  agePostQuantumAvailable,
   ageRecipientOf,
   generateAgeIdentity,
   isAgeRecipient,
+  shortAgeRecipient,
 } from "./crypto/age";
 export {
   formatHtpasswdLine,

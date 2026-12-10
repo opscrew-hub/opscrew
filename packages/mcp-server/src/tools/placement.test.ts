@@ -15,7 +15,11 @@ import {
 import type { FetchLike } from "@opscrew/contracts";
 import { resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { writeArtifact } from "@opscrew/plan-schema";
+import {
+  CLOUD_TARGET_PROVIDER_IDS,
+  hostPlanProviderIds,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
 import { registerPlacementTool } from "./placement";
@@ -81,6 +85,18 @@ describe("opscrew_placement_estimate", () => {
     expect(result.isError).toBe(true);
     expect(text).toContain('OpsCrew has no provider called "nowhere"');
     expect(text).toContain("hetzner");
+  });
+
+  it("refuses a provider whose servers are set up by host plans, which is never a target", async () => {
+    const { call } = await connect();
+    const hostPlan = [...hostPlanProviderIds()];
+    expect(hostPlan.length).toBeGreaterThan(0);
+    for (const provider of hostPlan) {
+      const { result, text } = await call({ service: "db", provider, location: "x" });
+      expect(result.isError).toBe(true);
+      expect(text).toContain(`OpsCrew has no provider called "${provider}"`);
+      expect(text).toContain(`Pass one of: ${[...CLOUD_TARGET_PROVIDER_IDS, "own"].join(", ")}.`);
+    }
   });
 
   it("prices a new cloud server for one service and estimates each query's delay", async () => {

@@ -1610,6 +1610,7 @@ describe("runDesign: the image builder and the deploy strategy", () => {
         ...first.plan.app,
         build: { ...build, runtime: { language: "node", version: "22" } },
         maxBodyMb: 512,
+        capAdd: ["CHOWN", "SETUID"],
       },
       target: { ...cloudTarget(first.plan.target), edge: "nginx" },
       deploy: { strategy: "recreate", drainSeconds: 60 },
@@ -1624,6 +1625,7 @@ describe("runDesign: the image builder and the deploy strategy", () => {
     const { plan } = await runDesign(again, { catalog: euCatalog() });
     expect(plan.app.build?.runtime).toEqual({ language: "node", version: "22" });
     expect(plan.app.maxBodyMb).toBe(512);
+    expect(plan.app.capAdd).toEqual(["CHOWN", "SETUID"]);
     expect(plan.target).toMatchObject({ edge: "nginx" });
     expect(plan.deploy).toEqual({ strategy: "recreate", drainSeconds: 60 });
     expect(again.reporter.text()).toContain(
@@ -1632,6 +1634,63 @@ describe("runDesign: the image builder and the deploy strategy", () => {
     expect(plan.supplyChain).toEqual({ sign: true });
     expect(plan.cicd.deployTags).toEqual({ enabled: true, release: false });
     expect(plan.cicd.imageRetention).toEqual({ enabled: false, keep: 10 });
+  });
+
+  it("keeps cicd.skipPaths in order on later designs, and adds none to a plan without it", async () => {
+    const deps = await setup();
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.cicd).not.toHaveProperty("skipPaths");
+    const unchanged = await readFile(deps.paths.files.plan, "utf8");
+    const plain = await runDesign(await later(deps), { catalog: euCatalog() });
+    expect(plain.plan.cicd).not.toHaveProperty("skipPaths");
+    expect(await readFile(deps.paths.files.plan, "utf8")).toBe(unchanged);
+
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      cicd: { ...first.plan.cicd, skipPaths: ["docs/**", "*.md"] },
+    });
+    const { plan } = await runDesign(await later(deps), { catalog: euCatalog() });
+    expect(plan.cicd.skipPaths).toEqual(["docs/**", "*.md"]);
+  });
+
+  it("starts a new environment with prod's cicd.skipPaths, then keeps its own", async () => {
+    const deps = await setup();
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      cicd: { ...first.plan.cicd, skipPaths: ["docs/**", "*.md"] },
+    });
+    const staging = () =>
+      createTestPhaseDeps({ root: deps.paths.root, env: deps.env, environment: "staging" });
+    const added = await runDesign(await staging(), { catalog: euCatalog() });
+    expect(added.plan.cicd.skipPaths).toEqual(["docs/**", "*.md"]);
+
+    const stagingFile = (await staging()).paths.files.plan;
+    await writeArtifact("plan", stagingFile, {
+      ...added.plan,
+      cicd: { ...added.plan.cicd, skipPaths: ["specs/**"] },
+    });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      cicd: { ...first.plan.cicd, skipPaths: ["docs/**", "*.md", "notes/**"] },
+    });
+    const again = await runDesign(await staging(), { catalog: euCatalog() });
+    expect(again.plan.cicd.skipPaths).toEqual(["specs/**"]);
+  });
+
+  it("leaves an environment without cicd.skipPaths when prod adds a list later", async () => {
+    const deps = await setup();
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    const staging = () =>
+      createTestPhaseDeps({ root: deps.paths.root, env: deps.env, environment: "staging" });
+    const added = await runDesign(await staging(), { catalog: euCatalog() });
+    expect(added.plan.cicd).not.toHaveProperty("skipPaths");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      cicd: { ...first.plan.cicd, skipPaths: ["docs/**"] },
+    });
+    const again = await runDesign(await staging(), { catalog: euCatalog() });
+    expect(again.plan.cicd).not.toHaveProperty("skipPaths");
   });
 
   it("keeps the folders the user added to app.sharedPaths, with the ones detection finds", async () => {

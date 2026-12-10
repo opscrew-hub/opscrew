@@ -664,6 +664,7 @@ function keepServices(
       enabled: before.enabled,
       options: keptOptions(before, service),
       ...(before.variable === undefined ? {} : { variable: before.variable }),
+      ...(before.variables === undefined ? {} : { variables: before.variables }),
       ...(before.kind === service.kind
         ? {}
         : {

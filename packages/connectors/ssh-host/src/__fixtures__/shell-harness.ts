@@ -78,15 +78,16 @@ export class ShellHarness {
     mkdirSync(join(this.dir, "bin"), { recursive: true });
     mkdirSync(join(this.dir, "state"), { recursive: true });
     mkdirSync(join(this.dir, "work"), { recursive: true });
-    // `install -o/-g` would need real users, and some test machines cannot chmod directories in a
-    // temp tree: the stub drops owner, group and mode (not under test) and calls the real one.
+    // `install -o/-g` would need real users: the stub drops owner and group and calls the real
+    // one. It keeps `-m` (the tests check modes) except on Windows, where Git Bash keeps no modes.
+    const dropped = process.platform === "win32" ? "-o|-g|-m" : "-o|-g";
     this.stub(
       "install",
       `skip=no
 for a do
   shift
   if [ "$skip" = yes ]; then skip=no; continue; fi
-  case "$a" in -o|-g|-m) skip=yes; continue ;; esac
+  case "$a" in ${dropped}) skip=yes; continue ;; esac
   set -- "$@" "$a"
 done
 exec '${this.realInstall}' "$@"`,
@@ -131,7 +132,9 @@ exec '${this.realInstall}' "$@"`,
    */
   stub(name: string, body: string, options: { log?: boolean } = {}): void {
     const file = join(this.dir, "bin", name);
-    const log = options.log === false ? "" : `echo "${name} $*" >> '${this.root}/calls.log'\n`;
+    // printf, not echo: dash's echo would turn a `\n` in the arguments into a line break.
+    const log =
+      options.log === false ? "" : `printf '%s\\n' "${name} $*" >> '${this.root}/calls.log'\n`;
     writeFileSync(file, `#!/bin/sh\nS='${this.root}/state'\n${log}${body}\n`);
     chmodSync(file, 0o755);
   }
