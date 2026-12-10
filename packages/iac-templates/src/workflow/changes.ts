@@ -5,7 +5,7 @@ import { ACTIONS } from "../pins";
 import { shellQuote } from "../runtime/services";
 import { recoveryCopyPath } from "../runtime-dir";
 import type { RenderContext } from "../types";
-import { OWN_DOCKER_CONFIG } from "./build";
+import { dockerfileIgnorePath, OWN_DOCKER_CONFIG } from "./build";
 import { dockerIgnoreRules, type IgnoreRule, imageRules } from "./ignore";
 import { MAX_RUN_LENGTH } from "./long-runs";
 import { readRunningCommit } from "./running-commit";
@@ -33,10 +33,18 @@ function deployRules(plan: DeployPlan, reads: readonly string[]): IgnoreRule[] {
   });
 }
 
-/** The repository files the rules were rendered from, each with its SHA-256 or `absent`. */
+/**
+ * The repository files the rules were rendered from, each with its SHA-256 or `absent`. Provision
+ * reads a Dockerfile build's own ignore file ({@link dockerfileIgnorePath}) before the context's,
+ * so when the render's ignore file is another one, the Dockerfile's was absent: a push that adds
+ * it, which BuildKit then reads instead, changes the rules.
+ */
 function fingerprints(plan: DeployPlan, ctx: BuildFiles): { path: string; sha256: string }[] {
   const { buildIgnore, railpackConfig } = ctx;
   const railpack = posix.join(cleanRepoPath(plan.app.buildContext), "railpack.json");
+  const builder = plan.app.build?.builder;
+  const own = dockerfileIgnorePath(plan);
+  const dockerfileBuild = builder !== "railpack" && builder !== "buildpacks";
   return [
     ...(buildIgnore === undefined
       ? []
@@ -46,6 +54,9 @@ function fingerprints(plan: DeployPlan, ctx: BuildFiles): { path: string; sha256
             sha256: "absent" in buildIgnore ? "absent" : buildIgnore.sha256,
           },
         ]),
+    ...(dockerfileBuild && buildIgnore !== undefined && buildIgnore.path !== own
+      ? [{ path: own, sha256: "absent" }]
+      : []),
     ...(railpackConfig === undefined
       ? []
       : [
@@ -104,12 +115,13 @@ function checkScript(
   ];
   const locale = matchesOneCharacter(image)
     ? [
-        "# Docker's ? and [^...] match one character: awk needs a UTF-8 locale for that.",
+        "# Docker's ? and [^...] match one character: awk needs a UTF-8 locale for that. Without one",
+        "# (mawk, busybox), bytes match a path in ASCII as Docker does, and any other path deploys.",
         "locale=C",
         "if printf '\\303\\251\\n' | LC_ALL=C.UTF-8 awk '{ exit length($0) != 1 }' 2> /dev/null; then",
         "  locale=C.UTF-8",
-        "else",
-        '  echo "This runner\'s awk has no UTF-8 locale, so OpsCrew compared the changed paths byte by byte: a \\`?\\` or a \\`[^...]\\` class in the build\'s ignore file matched one byte of a character outside ASCII." >> "$GITHUB_STEP_SUMMARY"',
+        "elif LC_ALL=C grep -q '[^ -~]' \"$changed\"; then",
+        "  deploy non-ascii \"a changed path has a character outside ASCII, which this runner's awk can't match as Docker does: it has no UTF-8 locale.\"",
         "fi",
       ]
     : ["locale=C"];
@@ -163,13 +175,18 @@ function checkScript(
     '\' "$RUNNER_TEMP/opscrew-rules" "$changed")"',
     'verdict="$(printf \'%s\\n\' "$result" | sed -n 1p)"',
     'path="$(printf \'%s\\n\' "$result" | sed -n 2p)"',
-    'echo "image=${verdict#* }" >> "$GITHUB_OUTPUT"',
+    "# Only awk's none skips; anything else it prints, or nothing (an awk that failed), deploys.",
     'case "$verdict" in',
-    '  image-input*) deploy image-input "$path changed since $RUNNING, and the image reads it." ;;',
-    '  deploy-input*) deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;',
+    "  'image-input changed')",
+    '    echo "image=changed" >> "$GITHUB_OUTPUT"',
+    '    deploy image-input "$path changed since $RUNNING, and the image reads it." ;;',
+    "  'deploy-input same')",
+    '    echo "image=same" >> "$GITHUB_OUTPUT"',
+    '    deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;',
+    '  \'none same\') echo "image=same" >> "$GITHUB_OUTPUT" ;;',
+    '  *) deploy unknown "awk gave no verdict OpsCrew knows, so it could not tell what the image and the deploy read." ;;',
     "esac",
     'count="$(wc -l < "$changed" | tr -d \' \')"',
-    'echo "decision=skip" >> "$GITHUB_OUTPUT"',
     "{",
     "  echo '### Nothing to deploy'",
     "  echo",
@@ -182,6 +199,8 @@ function checkScript(
     "  fi",
     '  if [ "$count" -gt 20 ]; then echo; echo "And $((count - 20)) more."; fi',
     '} >> "$GITHUB_STEP_SUMMARY"',
+    "# Last: a step that fails before here builds and deploys.",
+    'echo "decision=skip" >> "$GITHUB_OUTPUT"',
     'echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."',
   ];
 }

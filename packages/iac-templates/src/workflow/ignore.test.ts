@@ -160,6 +160,12 @@ describe("dockerIgnoreRules", () => {
     ["a ] outside a class", "file]"],
     ["a ^ outside a class", "^file"],
     ["a lone !", "!"],
+    // Each would break the workflow's YAML or end a line of its rules.
+    ["a control character", "fi\u0007le"],
+    ["a tab inside a pattern", "fi\tle"],
+    ["U+0085", "fi\u0085le"],
+    ["U+2028", "fi\u2028le"],
+    ["U+2029", "fi\u2029le"],
   ])("gives undefined for %s", (_, line) => {
     expect(dockerIgnoreRules(`dist\n${line}\n`, ".")).toBeUndefined();
   });
@@ -180,14 +186,17 @@ describe.skipIf(!shWorks())("imageRules", () => {
       "apps/web/README.md",
       "apps/web/Dockerfile",
       "apps/web/.dockerignore",
+      "apps/web/Dockerfile.dockerignore",
       "docs/guide.md",
       "apps/api/main.ts",
     ];
+    // The Dockerfile's own ignore file too: one added later replaces the context's.
     expect(decide(rules, paths)).toEqual({
       "apps/web/src/main.ts": "I",
       "apps/web/README.md": "E",
       "apps/web/Dockerfile": "I",
       "apps/web/.dockerignore": "I",
+      "apps/web/Dockerfile.dockerignore": "I",
       "docs/guide.md": "none",
       "apps/api/main.ts": "none",
     });
@@ -220,7 +229,7 @@ describe.skipIf(!shWorks())("imageRules", () => {
   it("includes the ignore file's path when there is none", () => {
     const plan = inFolder(serverPlan(), "apps/web", "apps/web/Dockerfile");
     const rules = imageRules(plan, { path: "apps/web/.dockerignore", absent: true }, false);
-    expect(rules.map((rule) => rule.exclude)).toEqual([false, false, false]);
+    expect(rules.map((rule) => rule.exclude)).toEqual([false, false, false, false]);
     expect(decide(rules, ["apps/web/a", "apps/web/.dockerignore", "b"])).toEqual({
       "apps/web/a": "I",
       "apps/web/.dockerignore": "I",

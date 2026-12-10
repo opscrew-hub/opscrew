@@ -154,13 +154,18 @@ jobs:
           ' "$RUNNER_TEMP/opscrew-rules" "$changed")"
           verdict="$(printf '%s\\n' "$result" | sed -n 1p)"
           path="$(printf '%s\\n' "$result" | sed -n 2p)"
-          echo "image=\${verdict#* }" >> "$GITHUB_OUTPUT"
+          # Only awk's none skips; anything else it prints, or nothing (an awk that failed), deploys.
           case "$verdict" in
-            image-input*) deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
-            deploy-input*) deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+            'image-input changed')
+              echo "image=changed" >> "$GITHUB_OUTPUT"
+              deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
+            'deploy-input same')
+              echo "image=same" >> "$GITHUB_OUTPUT"
+              deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+            'none same') echo "image=same" >> "$GITHUB_OUTPUT" ;;
+            *) deploy unknown "awk gave no verdict OpsCrew knows, so it could not tell what the image and the deploy read." ;;
           esac
           count="$(wc -l < "$changed" | tr -d ' ')"
-          echo "decision=skip" >> "$GITHUB_OUTPUT"
           {
             echo '### Nothing to deploy'
             echo
@@ -173,6 +178,8 @@ jobs:
             fi
             if [ "$count" -gt 20 ]; then echo; echo "And $((count - 20)) more."; fi
           } >> "$GITHUB_STEP_SUMMARY"
+          # Last: a step that fails before here builds and deploys.
+          echo "decision=skip" >> "$GITHUB_OUTPUT"
           echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."
 
   paused:
@@ -990,13 +997,18 @@ jobs:
           ' "$RUNNER_TEMP/opscrew-rules" "$changed")"
           verdict="$(printf '%s\\n' "$result" | sed -n 1p)"
           path="$(printf '%s\\n' "$result" | sed -n 2p)"
-          echo "image=\${verdict#* }" >> "$GITHUB_OUTPUT"
+          # Only awk's none skips; anything else it prints, or nothing (an awk that failed), deploys.
           case "$verdict" in
-            image-input*) deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
-            deploy-input*) deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+            'image-input changed')
+              echo "image=changed" >> "$GITHUB_OUTPUT"
+              deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
+            'deploy-input same')
+              echo "image=same" >> "$GITHUB_OUTPUT"
+              deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+            'none same') echo "image=same" >> "$GITHUB_OUTPUT" ;;
+            *) deploy unknown "awk gave no verdict OpsCrew knows, so it could not tell what the image and the deploy read." ;;
           esac
           count="$(wc -l < "$changed" | tr -d ' ')"
-          echo "decision=skip" >> "$GITHUB_OUTPUT"
           {
             echo '### Nothing to deploy'
             echo
@@ -1009,6 +1021,8 @@ jobs:
             fi
             if [ "$count" -gt 20 ]; then echo; echo "And $((count - 20)) more."; fi
           } >> "$GITHUB_STEP_SUMMARY"
+          # Last: a step that fails before here builds and deploys.
+          echo "decision=skip" >> "$GITHUB_OUTPUT"
           echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."
 
   paused:

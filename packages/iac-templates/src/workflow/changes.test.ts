@@ -54,6 +54,9 @@ const ignoreFile = (text: string, path = ".dockerignore") => ({
   buildIgnore: { path, sha256: sha256Hex(text.replaceAll("\r", "")), text },
 });
 
+/** Exits 0 when awk counts the line it reads (`é`) as one character under C.UTF-8. */
+const UTF8_PROBE = "LC_ALL=C.UTF-8 awk '{ exit length($0) != 1 }'";
+
 /** The rules the check step writes for awk, one `<kind><+|-> <expression>` per line. */
 function rulesOf(job: Job): string[] {
   const script = step(job, "check")?.run ?? "";
@@ -202,8 +205,10 @@ describe("the changes job", () => {
       "i+ ^(README[.]md)(/.*)?$",
       "i+ ^Dockerfile$",
       "i+ ^[.]dockerignore$",
+      "i+ ^Dockerfile[.]dockerignore$",
       "d+ ^(Dockerfile)(/.*)?$",
       "d+ ^([.]dockerignore)(/.*)?$",
+      "d+ ^(Dockerfile[.]dockerignore)(/.*)?$",
       "d+ ^(opscrew/runtime/compose[.]yaml)(/.*)?$",
       "d+ ^(opscrew/runtime/edge/.*)(/.*)?$",
       "d+ ^(opscrew/deploy-steps/.*)(/.*)?$",
@@ -226,6 +231,11 @@ describe("the changes job", () => {
     const sha = sha256Hex("docs\n");
     const dockerfile = step(changesOf(serverPlan(), ignoreFile("docs\n")), "check")?.run ?? "";
     expect(dockerfile).toContain(`if [ "$(fingerprint '.dockerignore')" != '${sha}' ]; then`);
+    // The Dockerfile's own ignore file, which BuildKit would read first, wasn't there.
+    const own = `if [ "$(fingerprint 'Dockerfile.dockerignore')" != 'absent' ]; then`;
+    expect(dockerfile).toContain(own);
+    const withOwn = changesOf(serverPlan(), ignoreFile("docs\n", "Dockerfile.dockerignore"));
+    expect(step(withOwn, "check")?.run).not.toContain(own);
     const railpack = step(
       changesOf(withBuild(serverPlan(), "railpack"), {
         buildIgnore: { path: ".dockerignore", absent: true },
@@ -235,6 +245,14 @@ describe("the changes job", () => {
     )?.run;
     expect(railpack).toContain(`if [ "$(fingerprint '.dockerignore')" != 'absent' ]; then`);
     expect(railpack).toContain(`if [ "$(fingerprint 'railpack.json')" != '${sha}' ]; then`);
+    expect(railpack).not.toContain("Dockerfile.dockerignore");
+  });
+
+  it("writes the skip decision last, after the summary", () => {
+    const script = step(changesOf(serverPlan(), ignoreFile("docs\n")), "check")?.run ?? "";
+    expect(script.indexOf('echo "decision=skip"')).toBeGreaterThan(
+      script.indexOf('} >> "$GITHUB_STEP_SUMMARY"'),
+    );
   });
 
   it("leaves out an ignore file whose rules make the step too long for GitHub: the whole context counts", () => {
@@ -248,9 +266,16 @@ describe("the changes job", () => {
 
   it("the build reads the ignore file for Dockerfile and Railpack builds, and the push filter has it", () => {
     const ignore = { path: "apps/web/.dockerignore", absent: true as const };
+    // A Dockerfile build also reads the Dockerfile's own ignore file once one is there.
     expect(buildReads(serverPlan(), { buildIgnore: ignore })).toEqual([
       "Dockerfile",
       "apps/web/.dockerignore",
+      "Dockerfile.dockerignore",
+    ]);
+    const own = { path: "Dockerfile.dockerignore", absent: true as const };
+    expect(buildReads(serverPlan(), { buildIgnore: own })).toEqual([
+      "Dockerfile",
+      "Dockerfile.dockerignore",
     ]);
     expect(buildReads(withBuild(serverPlan(), "railpack"), { buildIgnore: ignore })).toEqual([
       "apps/web/.dockerignore",
@@ -522,6 +547,42 @@ describe.skipIf(!shWorks())(
       expect(check(running, ctx, plan).outputs.reason).toBe("image-input");
     });
 
+    it("deploys when a push adds the Dockerfile's own ignore file, which BuildKit reads first", () => {
+      const allow = "*\n!src\n";
+      const running = repository(
+        { ...app(allow), "public/a.css": "a\n" },
+        { "Dockerfile.dockerignore": "*\n!public\n", "public/a.css": "b\n" },
+      );
+      const result = check(running, ignoreFile(allow));
+      expect(result.outputs).toEqual({ decision: "deploy", reason: "ignore-changed" });
+      expect(result.summary).toContain("Dockerfile.dockerignore changed since");
+    });
+
+    it("deploys when a push adds an ignore file beside a Dockerfile outside the context", () => {
+      const plan = DeployPlanSchema.parse({
+        ...serverPlan(),
+        app: { ...serverPlan().app, buildContext: "web", dockerfile: "docker/Dockerfile" },
+      });
+      const ctx = { buildIgnore: { path: "web/.dockerignore", absent: true as const } };
+      const running = repository(
+        { "docker/Dockerfile": "FROM scratch\nCOPY . /app\n", "web/index.html": "a\n" },
+        { "docker/Dockerfile.dockerignore": "*.html\n" },
+      );
+      expect(flow(plan, ctx).on.push?.paths).toContain("docker/Dockerfile.dockerignore");
+      expect(check(running, ctx, plan).outputs).toEqual({
+        decision: "deploy",
+        reason: "ignore-changed",
+      });
+    });
+
+    it("deploys when awk gives no verdict it knows", () => {
+      fakeBin(work, { awk: "#!/bin/sh\nexit 0" });
+      const running = repository(app("docs\n"), { "docs/guide.md": "x\n" });
+      const result = check(running, ignoreFile("docs\n"));
+      expect(result.outputs).toEqual({ decision: "deploy", reason: "unknown" });
+      expect(result.summary).toBe("");
+    });
+
     it("deploys when railpack.json differs from the one the workflow was written with", () => {
       const plan = withBuild(serverPlan(), "railpack");
       const running = repository(
@@ -556,14 +617,19 @@ describe.skipIf(!shWorks())(
       expect(check(running, ignore, plan).outputs.reason).toBe("image-input");
     });
 
-    it("matches Docker's ? to one character, also outside ASCII", () => {
+    it("matches Docker's ? to one character outside ASCII with a UTF-8 awk, else deploys", () => {
       const running = repository(app("docs\ntemp?\n"), { tempé: "x\n" });
       const result = check(running, ignoreFile("docs\ntemp?\n"));
-      expect(result.outputs.decision, result.output).toBe("skip");
-      expect(result.summary).not.toContain("UTF-8");
+      // gawk (Git for Windows') reads UTF-8; mawk (Debian's) and busybox's awk count bytes.
+      const utf8 =
+        spawnSync("sh", ["-c", `printf '\\303\\251\\n' | ${UTF8_PROBE}`], { encoding: "utf8" })
+          .status === 0;
+      if (utf8) expect(result.outputs.decision, result.output).toBe("skip");
+      else expect(result.outputs).toEqual({ decision: "deploy", reason: "non-ascii" });
     });
 
-    it("falls back to bytes with a note when awk has no UTF-8 locale", () => {
+    /** An awk on PATH that has no UTF-8 locale, as mawk and busybox's awk behave. */
+    function byteAwk() {
       const awk = spawnSync("sh", ["-c", "command -v awk"], { encoding: "utf8" }).stdout.trim();
       fakeBin(work, {
         awk: [
@@ -572,11 +638,24 @@ describe.skipIf(!shWorks())(
           `exec "${awk}" "$@"`,
         ].join("\n"),
       });
-      const running = repository(app("docs\ntemp?\n"), { tempé: "x\n" });
-      const result = check(running, ignoreFile("docs\ntemp?\n"));
-      // One byte of é: the path is not left out, so the run deploys.
-      expect(result.outputs).toMatchObject({ decision: "deploy", reason: "image-input" });
-      expect(result.summary).toContain("no UTF-8 locale");
+    }
+
+    it("deploys a changed path outside ASCII when awk has no UTF-8 locale", () => {
+      byteAwk();
+      // With bytes, a?? would leave out aé, which Docker sends: a?? is three characters.
+      const running = repository(app("docs\na??\n"), { aé: "x\n" });
+      const result = check(running, ignoreFile("docs\na??\n"));
+      expect(result.outputs).toEqual({ decision: "deploy", reason: "non-ascii" });
+      expect(result.stdout).toContain("outside ASCII");
+    });
+
+    it("compares paths in ASCII byte by byte when awk has no UTF-8 locale", () => {
+      byteAwk();
+      const running = repository(app("docs\ntemp?\n"), { tempx: "x\n" });
+      expect(check(running, ignoreFile("docs\ntemp?\n")).outputs).toEqual({
+        image: "same",
+        decision: "skip",
+      });
     });
 
     describe("after the running commit's read", () => {

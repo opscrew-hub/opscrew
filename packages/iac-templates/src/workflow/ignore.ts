@@ -103,9 +103,12 @@ function charClass(chars: string[], start: number): { re: string; next: number }
  * `Pattern.match`): an exact, prefix (`foo/**`) or suffix (`**` then `/foo`) match for a pattern
  * with no other wildcard, else its regular expression (`*` and `?` within one folder, `**`
  * across folders). Undefined for what doesn't translate exactly: a `\` escape, a `]` or `^`
- * outside a class, and a class {@link charClass} doesn't take.
+ * outside a class, and a class {@link charClass} doesn't take; and for a control character or a
+ * line or paragraph separator (U+0085, U+2028, U+2029), which would break the workflow's YAML or
+ * end a line of the rules file.
  */
 function translate(pattern: string): string | undefined {
+  if (/[\p{Cc}\u2028\u2029]/u.test(pattern)) return undefined;
   const chars = [...pattern];
   let re = "";
   let type: "exact" | "prefix" | "suffix" | "regexp" = "exact";
@@ -164,8 +167,9 @@ export function dockerIgnoreRules(text: string, context: string): IgnoreRule[] |
 
 /**
  * What the image of `plan`'s app reads (FR-7710): every path in the build context
- * (`app.buildContext`), less what `ignore` leaves out, plus the Dockerfile of a build from one and
- * the ignore file itself, which the builder always gets. Buildpacks, Railpack with a
+ * (`app.buildContext`), less what `ignore` leaves out, plus the build's own reads
+ * ({@link buildReads}: the Dockerfile of a build from one, the ignore file itself and the
+ * Dockerfile's own ignore file), which the builder always gets. Buildpacks, Railpack with a
  * `railpack.json` in the context (`railpack`), an ignore file not read (`undefined`) or one the
  * matcher can't translate give the whole context.
  */
@@ -182,7 +186,7 @@ export function imageRules(
   }
   const rules = "absent" in ignore ? [] : dockerIgnoreRules(ignore.text, context);
   if (rules === undefined) return [all];
-  const again = [...buildReads(plan), ignore.path].map((path) => ({
+  const again = buildReads(plan, { buildIgnore: ignore }).map((path) => ({
     re: `^${literal(cleanRepoPath(path))}$`,
     exclude: false,
   }));

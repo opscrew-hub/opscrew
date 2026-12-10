@@ -2,6 +2,7 @@
 import { posix } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import {
+  cleanRepoPath,
   type DeployPlan,
   hasLocalStorage,
   type RuntimeLanguage,
@@ -13,7 +14,6 @@ import { SECRET_FILE_PATTERNS } from "../docker";
 import { supercronicAdd } from "../docker/stacks";
 import { ACTIONS, IMAGES, TOOLS, toolDownloadUrl } from "../pins";
 import { railpackLaravel } from "../railpack-laravel";
-import type { RenderContext } from "../types";
 import {
   buildArch,
   buildRunner,
@@ -849,19 +849,30 @@ export const OWN_DOCKER_CONFIG = [
 ];
 
 /**
+ * A Dockerfile build's own ignore file, `<Dockerfile>.dockerignore`, which BuildKit reads instead
+ * of the build context's `.dockerignore` when it exists.
+ */
+export function dockerfileIgnorePath(plan: DeployPlan): string {
+  return `${cleanRepoPath(plan.app.dockerfile)}.dockerignore`;
+}
+
+/**
  * The repository files the build job reads besides `app.buildContext`: the Dockerfile
  * (`app.dockerfile`) of a build from one ({@link dockerfileSteps}), which may lie outside the
  * context, and with `ctx.buildIgnore` the ignore file of a Dockerfile or Railpack build, there or
- * not, so that no skip entry leaves out a change to it. Buildpacks read only the context.
+ * not, so that no skip entry leaves out a change to it. A Dockerfile build then also reads the
+ * Dockerfile's own ignore file ({@link dockerfileIgnorePath}), which a push may add later.
+ * Buildpacks read only the context.
  */
 export function buildReads(
   plan: DeployPlan,
-  ctx: Pick<RenderContext, "buildIgnore"> = {},
+  ctx: { buildIgnore?: { path: string } | undefined } = {},
 ): string[] {
   const builder = plan.app.build?.builder;
   if (builder === "buildpacks") return [];
-  const ignore = ctx.buildIgnore === undefined ? [] : [ctx.buildIgnore.path];
-  return builder === "railpack" ? ignore : [plan.app.dockerfile, ...ignore];
+  if (ctx.buildIgnore === undefined) return builder === "railpack" ? [] : [plan.app.dockerfile];
+  if (builder === "railpack") return [ctx.buildIgnore.path];
+  return [...new Set([plan.app.dockerfile, ctx.buildIgnore.path, dockerfileIgnorePath(plan)])];
 }
 
 /**

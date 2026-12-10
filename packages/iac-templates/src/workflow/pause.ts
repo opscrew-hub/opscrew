@@ -38,7 +38,7 @@ function canRebuildPostgres(plan: DeployPlan): boolean {
 /** A separate GitHub Actions variable cannot be overwritten by an unrelated environment's pause. */
 export function postgresPauseVariable(plan: DeployPlan): string | undefined {
   return canRebuildPostgres(plan)
-    ? `OPSCREW_PG_MAINTENANCE_${sha256Hex(checkEnvironmentKey(plan)).slice(0, 24).toUpperCase()}`
+    ? "OPSCREW_PG_MAINTENANCE_" + sha256Hex(checkEnvironmentKey(plan)).slice(0, 24).toUpperCase()
     : undefined;
 }
 
