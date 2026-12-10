@@ -386,7 +386,10 @@ describe.skipIf(!SH_AVAILABLE)("the off-server bucket from this computer", () =>
     const world = await snapshotWorld(plan());
     const { bucket } = await bucketWorld(world);
     const keyFile = "# a comment only, no-key-here\n";
-    const error = await listSnapshots(world.deps, { services: world.services, identity: keyFile }).then(
+    const error = await listSnapshots(world.deps, {
+      services: world.services,
+      identity: keyFile,
+    }).then(
       () => undefined,
       (caught: unknown) => caught,
     );
