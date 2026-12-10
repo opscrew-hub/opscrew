@@ -139,14 +139,6 @@ export function agePostQuantumAvailable(): boolean {
   return postQuantumAvailable;
 }
 
-/**
- * Whether {@link generateAgeIdentity} makes a post-quantum key when the caller doesn't say: yes
- * whenever this Node.js can make one (078 design 1).
- */
-export function agePostQuantumDefault(): boolean {
-  return agePostQuantumAvailable();
-}
-
 /** Stops when this Node.js can't make or derive a post-quantum key. */
 function requirePostQuantum(): void {
   if (!agePostQuantumAvailable()) {
@@ -161,15 +153,15 @@ function requirePostQuantum(): void {
 /**
  * A new age key: the identity (the private key) and its recipient. `random` supplies the 32 secret
  * bytes (tests pass known ones). `postQuantum` asks for a hybrid key (`AGE-SECRET-KEY-PQ-1…`,
- * `age1pq1…`) or a legacy X25519 one (`AGE-SECRET-KEY-1…`, `age1…`); unset, it is
- * {@link agePostQuantumDefault}.
+ * `age1pq1…`) or a legacy X25519 one (`AGE-SECRET-KEY-1…`, `age1…`); unset, a post-quantum key
+ * whenever this Node.js can make one ({@link agePostQuantumAvailable}, 078 design 1).
  * @throws OpsCrewError `PHASE_PRECONDITION` for a post-quantum key on Node.js older than 24.15.
  */
 export function generateAgeIdentity(
   random: (size: number) => Uint8Array = randomBytes,
   options: { postQuantum?: boolean } = {},
 ): { identity: string; recipient: string } {
-  const postQuantum = options.postQuantum ?? agePostQuantumDefault();
+  const postQuantum = options.postQuantum ?? agePostQuantumAvailable();
   if (postQuantum) requirePostQuantum();
   const scalar = random(32);
   if (scalar.length !== 32) throw new Error("An age identity needs exactly 32 random bytes.");

@@ -12,7 +12,6 @@ import {
   ageIdentities,
   ageKeyKind,
   agePostQuantumAvailable,
-  agePostQuantumDefault,
   ageRecipientOf,
   bech32Decode,
   bech32Encode,
@@ -169,7 +168,6 @@ describe("age keys", () => {
 
   it("makes post-quantum keys unless asked, whenever this Node.js can (design 1)", () => {
     const postQuantum = agePostQuantumAvailable();
-    expect(agePostQuantumDefault()).toBe(postQuantum);
     const kind = postQuantum ? "post-quantum" : "legacy";
     const { identity, recipient } = generateAgeIdentity();
     expect(ageKeyKind(identity)).toBe(kind);

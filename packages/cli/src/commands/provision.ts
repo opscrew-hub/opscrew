@@ -26,7 +26,7 @@ import {
 import type { ApprovalHandler, Clock } from "@opscrew/contracts";
 import {
   ageKeyKind,
-  agePostQuantumDefault,
+  agePostQuantumAvailable,
   approvalDecision,
   isAgeRecipient,
   isPlanHash,
@@ -203,7 +203,7 @@ function checkRecipients(flags: Pick<InfraFlags, "recipient" | "keyOut">): strin
       },
     );
   }
-  const newKind = agePostQuantumDefault() ? "post-quantum" : "legacy";
+  const newKind = agePostQuantumAvailable() ? "post-quantum" : "legacy";
   const [backupKind] = kinds;
   if (flags.keyOut !== undefined && backupKind !== undefined && backupKind !== newKind) {
     const form = newKind === "legacy" ? "age1…" : "age1pq1…";

@@ -1,4 +1,4 @@
-import { agePostQuantumAvailable, agePostQuantumDefault, generateAgeIdentity } from "@opscrew/core";
+import { agePostQuantumAvailable, generateAgeIdentity } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { withServices } from "../deps";
 import { createTestContext } from "../test-context";
@@ -77,7 +77,7 @@ describe("recoveryOptions' first-copy prompts", () => {
   it.skipIf(!agePostQuantumAvailable())(
     `with a new key, refuse a backup of the other kind than the key OpsCrew makes ${NEEDS_PQ}`,
     async () => {
-      const postQuantum = agePostQuantumDefault();
+      const postQuantum = agePostQuantumAvailable();
       const backup = postQuantum ? legacy() : hybrid();
       const expected = postQuantum
         ? "Your new key is a post-quantum age key: paste a post-quantum backup key (age1pq1…), or leave this empty."

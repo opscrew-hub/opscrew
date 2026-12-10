@@ -23,7 +23,6 @@ import {
   AGE_IDENTITY_LINE,
   ageKeyKind,
   agePostQuantumAvailable,
-  agePostQuantumDefault,
   ageRecipientOf,
   generateAgeIdentity,
   resolveProjectPaths,
@@ -699,7 +698,7 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
           "Give two keys of one kind, both post-quantum (age1pq1…) or both legacy (age1…), or one --recipient.",
         );
 
-        const postQuantum = agePostQuantumDefault();
+        const postQuantum = agePostQuantumAvailable();
         const other = postQuantum ? old : pq;
         const keyFile = path.join(project.dir, "age-key.txt");
         expect(await run(ctx, ...approve, "--key-out", keyFile, "--recipient", other)).toBe(2);

@@ -19,7 +19,6 @@ export {
   ageIdentities,
   ageKeyKind,
   agePostQuantumAvailable,
-  agePostQuantumDefault,
   ageRecipientOf,
   generateAgeIdentity,
   isAgeIdentity,

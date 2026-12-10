@@ -59,7 +59,7 @@ export interface PhaseDeps {
   sealedSecrets?: SealedSecretSink;
   /**
    * Whether this run makes post-quantum age keys for the recovery copy (feature 078); unset, core's
-   * default (`agePostQuantumDefault`).
+   * default (post-quantum whenever `agePostQuantumAvailable`).
    */
   agePostQuantum?: boolean;
 }

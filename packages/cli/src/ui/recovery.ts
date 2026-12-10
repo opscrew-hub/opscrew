@@ -1,7 +1,12 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import type { ProvisionOptions } from "@opscrew/agents";
-import { type AgeKeyKind, ageKeyKind, agePostQuantumDefault, isAgeRecipient } from "@opscrew/core";
+import {
+  type AgeKeyKind,
+  ageKeyKind,
+  agePostQuantumAvailable,
+  isAgeRecipient,
+} from "@opscrew/core";
 import type { CliContext } from "../context";
 import { promptsOf } from "../deps";
 
@@ -53,9 +58,9 @@ function otherKindLine(main: MainKey): string {
   return `Your ${main.owner} key is ${name} age key: paste ${name} backup key (${form}), or leave this empty.${update}`;
 }
 
-/** The key OpsCrew makes for the first copy, of core's default kind. */
+/** The key OpsCrew makes for the first copy: post-quantum whenever this Node.js can make one. */
 function newKey(): MainKey {
-  return { owner: "new", kind: agePostQuantumDefault() ? "post-quantum" : "legacy" };
+  return { owner: "new", kind: agePostQuantumAvailable() ? "post-quantum" : "legacy" };
 }
 
 /**

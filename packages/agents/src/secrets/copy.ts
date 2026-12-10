@@ -7,7 +7,6 @@ import {
   type AgeKeyKind,
   ageKeyKind,
   agePostQuantumAvailable,
-  agePostQuantumDefault,
   errorText,
   generateAgeIdentity,
   isAgeRecipient,
@@ -188,9 +187,9 @@ export function legacyKeyWarning(
   return `The recovery copy is sealed to a legacy age key, which age 1.4 warns about: a copy recorded today could be opened once quantum computers can break X25519. ${fix} ${oldCommitsNote(copyPath(paths))}`;
 }
 
-/** The kind of the age keys this run makes: `deps.agePostQuantum`, else core's default. */
+/** The kind of the age keys this run makes: `deps.agePostQuantum`, else whether this Node.js can make post-quantum ones. */
 function newKeyKind(deps: PhaseDeps): AgeKeyKind {
-  return (deps.agePostQuantum ?? agePostQuantumDefault()) ? "post-quantum" : "legacy";
+  return (deps.agePostQuantum ?? agePostQuantumAvailable()) ? "post-quantum" : "legacy";
 }
 
 /** A new age key of {@link newKeyKind}, registered with the redactor at once. */
