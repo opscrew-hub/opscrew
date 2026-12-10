@@ -276,6 +276,9 @@ contributor's, a user's or a bot's), which wakes your session; start it again af
   your issue is yours to answer too.
 - **An issue without a feature number** (a `[core] …` issue): use a distinctive part of its title
   and of its pull request's, or one watcher for each.
+- **An agent posting as `softzer0`** (the lead, a stand-in): `--except softzer0` would miss the
+  lead's own activity, so use `--except opscrew-none-placeholder`, which wakes on everyone, and
+  skip the events that are your own.
 - Use the number alone (`--title "044"`, not `"[044]"`): it matches both your `[044] …` issue and
   your pull request, whose title should name it too, as the scope of any type (`feat(044): …`,
   `fix(044): …`, `docs(044): …`). With the brackets, a review on your pull request never wakes you.
