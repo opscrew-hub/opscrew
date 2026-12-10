@@ -124,18 +124,44 @@ function publicKeys(text: string): string[] {
 const NAME_THE_KEY =
   "Name the key file in `opscrew interview` (server.key, the path to your private key such as ~/.ssh/id_ed25519), then run the command again.";
 
+/** The variable that gives the admin public key on a runner without the key file or an agent. */
+const ADMIN_KEY_VARIABLE = "OPSCREW_ADMIN_SSH_PUBLIC_KEY";
+
+/**
+ * The key in {@link ADMIN_KEY_VARIABLE}'s `value`, as `<type> <base64>`. The key is public, but
+ * the stop never repeats the value.
+ * @throws OpsCrewError `PHASE_PRECONDITION` unless `value` is exactly one public key line of a
+ * type OpsCrew accepts.
+ */
+function variableKey(value: string): string {
+  const lines = value.trim().split(/\r?\n/);
+  const [key] = publicKeys(value);
+  if (lines.length === 1 && key !== undefined) return key;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${ADMIN_KEY_VARIABLE} must hold exactly one OpenSSH public key line, and it holds ${lines.length === 1 ? "no public key of a type OpsCrew accepts" : `${lines.length} lines`}. Nothing was changed.`,
+    {
+      hint: `Set ${ADMIN_KEY_VARIABLE} to the one line of the admin key's .pub file (ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256/384/521, sk-ssh-ed25519@openssh.com or sk-ecdsa-sha2-nistp256@openssh.com), then run the command again.`,
+    },
+  );
+}
+
 /**
  * The public half of the login OpsCrew records for the server it creates (074 design 5), which
- * the server gets when it is created: the key file's `.pub` beside it (the private key is never
- * read), or with the SSH agent the one key it holds (`ssh-add -L`).
- * @throws OpsCrewError `PHASE_PRECONDITION` before anything changes when the `.pub` file is
- * missing or holds no key, or the agent holds no key or several.
+ * the server gets when it is created: `OPSCREW_ADMIN_SSH_PUBLIC_KEY` when set (a run on the user's
+ * own runner, which has neither the key file nor an agent); otherwise the key file's `.pub` beside
+ * it (the private key is never read), or with the SSH agent the one key it holds (`ssh-add -L`).
+ * @throws OpsCrewError `PHASE_PRECONDITION` before anything changes when the variable holds
+ * anything but one public key line, the `.pub` file is missing or holds no key, or the agent holds
+ * no key or several.
  */
 export async function adminPublicKey(
   deps: Pick<PhaseDeps, "env" | "runner">,
   created: Pick<CreatedServer, "agent" | "keyPath">,
   homeDir?: string,
 ): Promise<string> {
+  const value = deps.env[ADMIN_KEY_VARIABLE];
+  if (value !== undefined && value !== "") return variableKey(value);
   if (created.agent) {
     const listed = await deps.runner.run("ssh-add", ["-L"], { timeoutMs: 15_000 });
     const keys = listed.exitCode === 0 ? publicKeys(listed.stdout) : [];

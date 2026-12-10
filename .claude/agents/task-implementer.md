@@ -32,6 +32,8 @@ the feature directory and the effort level. Follow these rules exactly.
   temp dir with `materializeFixture()` (both exported by `@opscrew/core/testing`).
 - When an SDK or library API matters, read its installed type definitions under `node_modules`
   instead of guessing.
+- To re-record snapshots, put `-u` after the test paths (`vitest run <file> -u`). Vitest 5's `-u`
+  takes an optional value, so `vitest run -u <file>` updates every snapshot in the package.
 - Keep public APIs minimal and documented with short TSDoc comments.
 - Build only what `Accept:` asks for. No unrequested features, options or configurability, no
   abstraction with a single caller, and no new helper when one already exists in the repository
