@@ -169,9 +169,10 @@ copies an unsaved world. Sources: GameServerManagers' `docker-linuxgsm` Dockerfi
   "linuxgsm"` (`gameServer.agent.console`), `attach` by default. It is set explicitly (by the
   dashboard's catalog template or the user): the game's image is built from the repository's
   Dockerfile, and the plan doesn't record its base image.
-- **LinuxGSM: the game's tmux socket, shared.** For `linuxgsm`, the Compose file sets
-  `TMUX_TMPDIR` in the game container to a folder on a volume shared only with the game agent's
-  container. The agent runs as the game's uid and types the command into the game's tmux session
+- **LinuxGSM: the game's tmux socket, shared.** For `linuxgsm`, the Compose file mounts tmux's
+  default socket folder (`/tmp/tmux-1000`) in the game container from a small volume shared only
+  with the console relay below. `TMUX_TMPDIR` isn't used, because LinuxGSM's update job runs
+  without the container's environment and would miss a moved socket. The agent runs as the game's uid and types the command into the game's tmux session
   (`send-keys -l <command>`, then Enter), the same way LinuxGSM's own `send` does.
 - **What is unchanged:**
   - the scoped proxy: no exec, no new Docker API path;
