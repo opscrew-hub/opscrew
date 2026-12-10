@@ -296,7 +296,7 @@ import {
   postgresTargetCommitted,
   stagePostgres,
 } from "./postgres-rebuild-stage";
-import { type RecoveryCopy, requireDeployCheckout } from "./publish";
+import { provisionedPlanSha256, type RecoveryCopy, requireDeployCheckout } from "./publish";
 import { workflowPushPaths } from "./push-paths";
 import {
   committedTfvars,
@@ -2564,6 +2564,18 @@ async function provisionFlow(
       }
     }
   }
+
+  // What this run provisioned, as it is committed, and with which OpsCrew, which
+  // `opscrew workflows update` compares the plan with.
+  const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
+  plan = {
+    ...plan,
+    deployment: {
+      ...plan.deployment,
+      provisionedPlanSha256: provisioned,
+      provisionedBy: deps.version,
+    },
+  };
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy
   // uploads, and the recovery copy when this computer's files changed).

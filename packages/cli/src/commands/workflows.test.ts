@@ -1,21 +1,41 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AffectedRevision } from "@opscrew/agents";
-import { testPlan } from "@opscrew/agents/testing";
+import { FakeEngine, FakeGitHub, testPlan } from "@opscrew/agents/testing";
+import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
+import { materializeFixture } from "@opscrew/core/testing";
 import { ACTIONS, stampMarker, TEMPLATE_REVISIONS } from "@opscrew/iac-templates";
-import { DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
+import { DeployPlanSchema, readArtifact, writeArtifact } from "@opscrew/plan-schema";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
 import { main } from "../program";
 import { createTestContext } from "../test-context";
+import { DeployRunner, deployProject, provisionServices } from "../ui/__fixtures__/deploy";
+import {
+  GIT,
+  git,
+  projectContext,
+  run,
+  ScriptedPrompts,
+  type TempProject,
+  tempProject,
+} from "../ui/__fixtures__/harness";
 
 const dirs: string[] = [];
+const projects: TempProject[] = [];
 afterEach(async () => {
   for (const dir of dirs.splice(0)) {
     await rm(dir, { recursive: true, force: true });
   }
+  for (const project of projects.splice(0)) await project.cleanup();
 });
+
+/** A repository with two apps: the first in apps/api, and `web` in apps/web. */
+const MONOREPO = fileURLToPath(
+  new URL("../../../detect/test/fixtures/monorepo-two-apps/", import.meta.url),
+);
 
 const WORKFLOW_BODY = `name: Deploy
 on:
@@ -233,4 +253,96 @@ describe("opscrew workflows check (T6108 / FR-6106)", () => {
     expect(ctx.output).toContain("Note:");
     expect(ctx.output).toContain("opscrew/plan.yaml");
   });
+});
+
+describe("opscrew workflows update (T7716 / FR-7716)", () => {
+  /** A fetch that throws, so a refusal is shown to come before any call. */
+  const throwing = async (): Promise<Response> => {
+    throw new Error("workflows update must refuse before reaching anything");
+  };
+
+  it("refuses prod (the default) when it was never provisioned, naming npx opscrew provision (exit 1)", async () => {
+    const { cwd } = await createFixtureRepo();
+    const ctx = withServices(createTestContext({ cwd, version: "0.2.15" }), { fetch: throwing });
+    expect(await main(["node", "opscrew", "workflows", "update"], ctx)).toBe(1);
+    expect(ctx.errors).toContain("opscrew/plan.yaml has no record of an `opscrew provision`");
+    expect(ctx.errors).toContain("Run `npx opscrew provision --env prod`");
+  });
+
+  it("refuses another environment's changed plan with --env, naming its provision (exit 1)", async () => {
+    const { cwd, staging } = await createFixtureRepo();
+    const file = join(cwd, "opscrew", "environments", "staging", "plan.yaml");
+    await writeArtifact("plan", file, {
+      ...staging,
+      deployment: {
+        ...staging.deployment,
+        provisionedPlanSha256: "0".repeat(64),
+        provisionedBy: "0.2.15",
+      },
+    });
+    const ctx = withServices(createTestContext({ cwd, version: "0.2.15" }), { fetch: throwing });
+    expect(await main(["node", "opscrew", "workflows", "update", "--env", "staging"], ctx)).toBe(1);
+    expect(ctx.errors).toContain("changed since the last `opscrew provision`");
+    expect(ctx.errors).toContain("Run `npx opscrew provision --env staging`");
+  });
+
+  it("asks once which app it is for in a terminal", async () => {
+    const created = await tempProject();
+    projects.push(created);
+    await materializeFixture(MONOREPO, created.root);
+    const setup = projectContext(created);
+    expect(await run(setup, "analyze", "--no-ai", "--dir", "apps/api"), setup.errors).toBe(0);
+    expect(await run(setup, "app", "add", "web", "--dir", "apps/web"), setup.errors).toBe(0);
+
+    const prompts = new ScriptedPrompts(["web"]);
+    const ctx = projectContext(created, { interactive: true, services: { prompts } });
+    // `web` has no plan yet, so the update stops after the choice.
+    expect(await run(ctx, "workflows", "update")).not.toBe(0);
+    expect(prompts.calls.map((call) => call.message)).toEqual(["Which app is this for?"]);
+  });
+});
+
+/** Approves everything, as a person at the terminal would. */
+const approveAll: ApprovalHandler = {
+  request: async (request: ApprovalRequest): Promise<ApprovalDecision> => ({
+    approved: true,
+    approver: "test",
+    decidedAt: "2026-10-11T12:00:00.000Z",
+    ...(request.confirmPhrase === undefined ? {} : { confirmation: request.confirmPhrase }),
+  }),
+};
+
+describe.skipIf(GIT === undefined)("opscrew workflows update after a provision", () => {
+  it("--yes keeps a hand-edited workflow and says so", async () => {
+    const project = await deployProject();
+    projects.push(project);
+    const github = new FakeGitHub();
+    const context = (approvals?: ApprovalHandler) =>
+      withServices(
+        projectContext(project, {
+          services: {
+            runner: new DeployRunner(),
+            ...(approvals === undefined ? {} : { approvalHandler: approvals }),
+          },
+        }),
+        { provision: provisionServices(new FakeEngine(), github) },
+      );
+    const first = context(approveAll);
+    expect(await run(first, "provision"), first.errors).toBe(0);
+    await git(project.env, project.root, "checkout", "-q", "main");
+    await git(project.env, project.root, "merge", "-q", "--ff-only", "opscrew/deploy-setup");
+    await git(project.env, project.root, "push", "-q", "origin", "main");
+
+    const plan = await readArtifact("plan", join(project.root, "opscrew", "plan.yaml"));
+    const file = join(project.root, plan.cicd.workflowPath);
+    const edited = `${await readFile(file, "utf8")}# my own line\n`;
+    await writeFile(file, edited);
+
+    const ctx = context();
+    expect(await run(ctx, "workflows", "update", "--yes"), ctx.errors).toBe(0);
+    expect(ctx.output).toContain(`Kept your copy of ${plan.cicd.workflowPath}`);
+    expect(await readFile(file, "utf8")).toBe(edited);
+    // Provision's own pull request alone.
+    expect(github.pulls).toHaveLength(1);
+  }, 120_000);
 });

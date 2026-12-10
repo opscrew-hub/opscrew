@@ -8,6 +8,7 @@ import {
   isUserFacingError,
   OpsCrewError,
   officialPluginSpec,
+  sha256Hex,
   shortAgeRecipient,
   upperFirst,
   writeFileAtomic,
@@ -33,6 +34,7 @@ import {
   isManagedCloudTarget,
   isServerlessProvider,
   type ManagedCloudProvider,
+  serializeArtifact,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { parse } from "yaml";
@@ -641,14 +643,23 @@ export interface DeployBranch {
 }
 
 /**
- * Commands that publish the deployment files: the phases, and destroy, which removes the outside
+ * Commands that publish the deployment files: the phases; destroy, which removes the outside
  * check's workflow with the repository's last app at home (audited as `provision`, as the rest of
- * a teardown).
+ * a teardown); and `workflows` (`opscrew workflows update`), which writes provision's pipeline
+ * files again (audited as `provision`, which wrote them first).
  */
-export type PublishPhase = Extract<PhaseName, "provision" | "dns" | "retarget"> | "destroy";
+export type PublishPhase =
+  | Extract<PhaseName, "provision" | "dns" | "retarget">
+  | "destroy"
+  | "workflows";
 
 /** The phase a publishing command's audit entries name. */
-const auditPhase = (phase: PublishPhase): PhaseName => (phase === "destroy" ? "provision" : phase);
+const auditPhase = (phase: PublishPhase): PhaseName =>
+  phase === "destroy" || phase === "workflows" ? "provision" : phase;
+
+/** The command a stop tells the user to run again. */
+const rerunCommand = (phase: PublishPhase): string =>
+  phase === "workflows" ? "opscrew workflows update" : `opscrew ${phase}`;
 
 /** The GitHub calls the choice of the deploy branch makes, and the repository. */
 export type BranchGitHub = Omit<GitHubSetup, "api"> & {
@@ -714,7 +725,7 @@ interface BaseCheck {
 function baseStop(check: BaseCheck, reason: string, rerun: string): OpsCrewError {
   const { phase, base } = check;
   return branchStop(phase, reason, {
-    rerun: `${rerun}, then run \`opscrew ${phase}\` again.`,
+    rerun: `${rerun}, then run \`${rerunCommand(phase)}\` again.`,
     retarget: `Switch to the latest ${base} (\`git checkout ${base} && git pull\`), then ${PUBLISH_BY_HAND}`,
     destroy: `${rerun}, then ${PROPOSE_BY_HAND}`,
   });
@@ -861,7 +872,7 @@ export async function chooseDeployBranch(
   plan: Pick<DeployPlan, "app" | "cicd" | "environment">,
   phase: PublishPhase = "provision",
 ): Promise<DeployBranch> {
-  const command = `opscrew ${phase}`;
+  const command = rerunCommand(phase);
   const key = plan.app.key;
   const names = appBranchNames(DEPLOY_SETUP_BRANCH, key);
   const current = await git.currentBranch();
@@ -1036,19 +1047,47 @@ async function changesOf(
 
 /**
  * A plan file without what OpsCrew records as it deploys and verifies (`updatedAt`,
- * `deployment.firstDeployAt`, `lastApplyAt`, `lastPlanHash`, `generatedBy`), which alone is no
- * change to propose.
+ * `deployment.firstDeployAt`, `lastApplyAt`, `lastPlanHash`, `provisionedPlanSha256`,
+ * `provisionedBy`, `generatedBy`), which alone is no change to propose.
  */
-function withoutRecords(text: string): unknown {
+function withoutRecords(text: string): Record<string, unknown> {
   const { updatedAt: _updated, deployment, ...rest } = parse(text) ?? {};
   const {
     firstDeployAt: _first,
     lastApplyAt: _apply,
     lastPlanHash: _hash,
+    provisionedPlanSha256: _provisioned,
+    provisionedBy: _provisionedBy,
     generatedBy: _generatedBy,
     ...kept
   } = deployment ?? {};
   return { ...rest, deployment: kept };
+}
+
+/**
+ * What `deployment.provisionedPlanSha256` records for `plan` as OpsCrew `version` provisions it:
+ * the SHA-256 of the plan with that version, without the plan's records ({@link withoutRecords}),
+ * `deployment.url`, `approvals` and `cost` (no workflow reads them, and other commands change
+ * them: `opscrew verify` writes and removes the address), and `cicd.skipPaths` and
+ * `app.sharedPaths`, the two settings `opscrew workflows update` writes into the pipeline files
+ * without a provision. With the version in it, another OpsCrew's update doesn't match: its files
+ * can expect server changes only its provision makes.
+ */
+export function provisionedPlanSha256(plan: DeployPlan, version: string): string {
+  const {
+    app,
+    cicd,
+    deployment,
+    approvals: _approvals,
+    cost: _cost,
+    ...rest
+  } = withoutRecords(serializeArtifact("plan", plan));
+  const { sharedPaths: _shared, ...ownApp } = app as Record<string, unknown>;
+  const { skipPaths: _skip, ...pipeline } = cicd as Record<string, unknown>;
+  const { url: _url, ...recorded } = deployment as Record<string, unknown>;
+  return sha256Hex(
+    JSON.stringify({ ...rest, app: ownApp, cicd: pipeline, deployment: recorded, version }),
+  );
 }
 
 /**

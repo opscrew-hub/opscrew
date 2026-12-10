@@ -46,6 +46,8 @@ export {
   writeEdgeOriginToken,
 } from "./provision/edge-origin-token";
 export { syncOriginMtls } from "./provision/fastly-origin-mtls";
+// `opscrew workflows update` (077 design 7).
+export { updateWorkflows, type WorkflowsUpdateResult } from "./provision/workflows-update";
 // `opscrew reboot` (issue #200).
 export * from "./reboot";
 // `opscrew db promote` and `opscrew db replica rebuild` (057).
