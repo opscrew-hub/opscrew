@@ -611,6 +611,11 @@ export type ClusterVm = z.infer<typeof ClusterVmSchema>;
 /** A VM's configuration (`GET /nodes/{node}/qemu/{vmid}/config`), read key by key. */
 export const VmConfigSchema = z.record(z.string(), z.unknown());
 
+/** The API path of VM `vmid` on `node` (`/nodes/{node}/qemu/{vmid}`). */
+export function vmPath(node: string, vmid: number): string {
+  return `/nodes/${encodeURIComponent(node)}/qemu/${vmid}`;
+}
+
 /** True for a template in the cluster's VM list. */
 export function isTemplate(vm: ClusterVm): boolean {
   return vm.template === 1 || vm.template === true;

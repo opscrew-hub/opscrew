@@ -13,6 +13,7 @@ import {
   STORAGE_PRIVILEGES,
   TEMPLATE_PRIVILEGES,
   VmConfigSchema,
+  vmPath,
 } from "./client";
 import { isDatacenterFirewallEnabled, PROXMOX_DATACENTER_FIREWALL_COMMAND } from "./firewalls";
 
@@ -254,7 +255,7 @@ export async function runProxmoxPreflight(
     templateVmId = match.vmid;
 
     const config = await client.get(
-      `/nodes/${encodeURIComponent(node)}/qemu/${templateVmId}/config`,
+      `${vmPath(node, templateVmId)}/config`,
       VmConfigSchema,
       `read configuration of template VM ${templateVmId}`,
     );

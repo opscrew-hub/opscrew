@@ -13,10 +13,10 @@ import { readFile } from "node:fs/promises";
 import type { HostFacts } from "@opscrew/connector-ssh-host";
 import type { PhaseName, ServerSnapshotApi } from "@opscrew/contracts";
 import { durationText, OpsCrewError } from "@opscrew/core";
-import type { DeployPlan, OwnDeployTarget } from "@opscrew/plan-schema";
+import type { DeployPlan } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
-import { createdServerUnknown } from "../design/created";
+import { type CreatedTarget, createdServerUnknown } from "../design/created";
 import { designHome, recordHomeDesign } from "../design/home";
 import { readHomeNetwork } from "../home/network";
 import { ISP_TERMS } from "../home/texts";
@@ -42,8 +42,7 @@ import {
 import { pollUntil, scanHostKeys } from "../shared/wait";
 import type { OwnServerServices, ProvisionServices } from "./types";
 
-/** The server OpsCrew creates for an own target (ADR 0029, D15). */
-export type CreatedTarget = NonNullable<OwnDeployTarget["created"]>;
+export type { CreatedTarget };
 
 /** The own target's `created`; `undefined` for any other plan. */
 export function createdTarget(plan: Pick<DeployPlan, "target">): CreatedTarget | undefined {
@@ -62,7 +61,7 @@ export function createdHandOffPending(
   own: Pick<OwnServerConnection, "host" | "home"> | undefined,
 ): boolean {
   if (createdTarget(plan) === undefined) return false;
-  const all = { ...outputs };
+  const all = outputs ?? {};
   const address = stringOutput(all, "created_ipv4");
   if (stringOutput(all, "server_id") === undefined || address === undefined) return true;
   if (own?.host !== address) return true;
@@ -86,7 +85,7 @@ export async function withCurrentAddress(
   },
 ): Promise<Readonly<Record<string, unknown>>> {
   const created = createdTarget(input.plan);
-  const id = stringOutput({ ...input.outputs }, "server_id");
+  const id = stringOutput(input.outputs, "server_id");
   if (created === undefined || id === undefined) return input.outputs;
   if ((await readCreatedServer(deps.paths))?.address !== "dhcp") return input.outputs;
   const servers = input.servers ?? vpsConnector(created.provider, deps).servers;
@@ -218,7 +217,7 @@ export async function requireNoUnknownServer(
   if (created === undefined) return;
   const servers = input.servers ?? vpsConnector(created.provider, deps).servers;
   if (servers === undefined) throw credentialsMissing(created.provider);
-  const known = stringOutput({ ...input.outputs }, "server_id");
+  const known = stringOutput(input.outputs ?? {}, "server_id");
   const app = input.plan.app.name;
   const unknown = (await servers.findAppServers(app)).filter((server) => server.id !== known);
   if (unknown.length === 0) return;
@@ -245,10 +244,9 @@ function createdOutputs(
   command: string,
 ): { address: string; id: string; user: string } {
   const { noun, on } = words(created);
-  const all = { ...outputs };
-  const address = stringOutput(all, "created_ipv4");
-  const id = stringOutput(all, "server_id");
-  const user = stringOutput(all, "created_admin_user");
+  const address = stringOutput(outputs, "created_ipv4");
+  const id = stringOutput(outputs, "server_id");
+  const user = stringOutput(outputs, "created_admin_user");
   if (address === undefined) {
     throw new OpsCrewError(
       "ENGINE_FAILED",
@@ -386,7 +384,7 @@ export async function handOffCreated(
   // held before this run, for the server the state still holds. Unlike the same-address rule
   // above, only the host key goes along, and the VM must present it at its new address, so another
   // machine answering there stops as a changed key; what was read at home is read again.
-  const known = { ...input.known };
+  const known = input.known ?? {};
   const moved =
     !same &&
     earlier?.port === 22 &&
