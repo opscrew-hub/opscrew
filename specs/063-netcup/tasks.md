@@ -57,3 +57,38 @@
 - [ ] **T6312** Run live pass on a founder-approved netcup server verifying R3 items (OIDC `userId`
   claim, refresh token rotation behavior, Ubuntu 24.04 `imageFlavour`, `customScript`, firewall
   `:reapply`, and snapshot round-trip) and record in `docs/e2e-coverage.md`.
+
+## Wave 5: adoption wired into the flow (found 2026-12-10)
+
+The lead found on 2026-12-10 that nothing outside the netcup package calls the connector's
+`adoption` API (ADR 0029 D14), and nothing passes the module its `server_id`. So `opscrew
+provision` can't adopt the portal-ordered server the guide describes. T6304-T6311 built the parts;
+this task connects them.
+
+- [ ] **T6313** Adopt the portal-ordered server in the flow
+  - **Owns:**
+    - the interview's question for the server's numeric id (netcup only);
+    - where the plan records it (the lead approves a plan-schema field if one is needed: report
+      first);
+    - provision's call to `adoption` after the hash-bound approval, and the module's `server_id`
+      and address from its result;
+    - drift and destroy's release through `adoption`;
+    - `docs/guide/netcup.md`, so it says exactly what is built.
+  - **Reads:**
+    - ADR 0029 D14, `packages/contracts/src/connector.ts` (`ServerAdoptionApi`) and
+      `packages/providers/netcup/src`;
+    - `packages/agents/src/shared/connector-removal.ts`, which already reads
+      `connectorServerAdoption`;
+    - how a created server (074, `provision/created.ts`) records its id and address.
+  - **Accept:**
+    - **The approval:** a test with fakes shows provision lists the account's servers, refuses an id
+      that isn't there or is tagged for another app, and adopts the approved id only after the
+      approval. The plan's text names the server and says it is never wiped.
+    - **The module:** it gets `server_id`, and the firewall then applies (a test).
+    - **The address:** the host steps reach the server through the address the adoption reports
+      (a test).
+    - **The rest of the flow:** drift reads the server, and destroy releases it without deleting it
+      (tests).
+    - **The guide:** it matches the code, step by step.
+    - **No live call:** T6312 stays the live pass.
+  - **Effort:** xhigh.

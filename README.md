@@ -252,4 +252,5 @@ The specifications are in `specs/`, and the project constitution is in `.specify
 
 Apache-2.0 (see [`LICENSE`](LICENSE)). Anything mainly useful to an individual developer stays free.
 
-OpsCrew uses Claude by Anthropic. Powered by Claude.
+OpsCrew can be operated through Claude and Claude Code (Anthropic), Codex and ChatGPT (OpenAI),
+Gemini and Antigravity (Google), Grok Build, VS Code, or an open model on your own server.
