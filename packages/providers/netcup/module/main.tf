@@ -40,12 +40,13 @@ resource "terraform_data" "server" {
 
 # The netcup hypervisor firewall, applied through OpsCrew's SCP connector after every apply
 # (ADR 0029, D8): the module describes the exact rules here so the plan, its hash-bound approval
-# and SecOps checks cover them, and outputs them as wanted_firewall.
+# and SecOps checks cover them, and outputs them as wanted_firewall. It lists the server the
+# record above adopted, so a later server_id never moves it to another server.
 resource "terraform_data" "firewall" {
   input = {
     name        = "${var.name}-firewall"
     description = "OpsCrew's firewall of ${var.name}."
-    server_ids  = [var.server_id]
+    server_ids  = [terraform_data.server.input.server_id]
     rules = concat(
       # SSH from the allowed networks; no rule once public SSH is closed (an empty list).
       [

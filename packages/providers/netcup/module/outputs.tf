@@ -1,6 +1,6 @@
 output "server_id" {
-  description = "Numeric netcup SCP server id of the adopted server."
-  value       = var.server_id
+  description = "Numeric netcup SCP server id of the adopted server, as its record holds it."
+  value       = terraform_data.server.input.server_id
 }
 
 output "ipv4" {

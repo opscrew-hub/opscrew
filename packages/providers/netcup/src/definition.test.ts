@@ -1,5 +1,8 @@
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import type { PlannedResourceJson } from "@opscrew/contracts";
-import { Redactor } from "@opscrew/core";
+import { findExecutable, NodeCommandRunner, Redactor } from "@opscrew/core";
 import { describe, expect, it, vi } from "vitest";
 import { StaticNetcupCatalog } from "./catalog";
 import { NETCUP_API_URL, NETCUP_ENV, NETCUP_TOKEN_URL } from "./client";
@@ -201,4 +204,80 @@ describe("@opscrew/provider-netcup definition & connector (ADR 0029 D14)", () =>
       { direction: "in", protocol: "tcp", port: "443", source_ips: ["0.0.0.0/0", "::/0"] },
     ]);
   });
+});
+
+// Runs the module with OpenTofu and Terraform (builtin terraform_data only, so nothing is
+// downloaded); only with OPSCREW_IT=1. Binaries come from OPSCREW_TOFU_BIN / OPSCREW_TERRAFORM_BIN
+// or PATH.
+const runIt = process.env.OPSCREW_IT === "1";
+if (!runIt) {
+  console.warn("[provider-netcup] skipping the module's engine runs: set OPSCREW_IT=1.");
+}
+
+/** A root with the app's server, adopted by `var.server_id`, and what it outputs. */
+const ADOPTED_ROOT = [
+  'variable "server_id" {',
+  "  type = string",
+  "}",
+  "",
+  'module "server" {',
+  '  source         = "./modules/netcup"',
+  '  name           = "shop"',
+  '  location       = "NUE"',
+  '  server_type    = "vps-500-g12.5"',
+  '  image          = "ubuntu-24.04"',
+  '  ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey"',
+  '  app_tag        = "opscrew-app:shop"',
+  "  server_id      = var.server_id",
+  '  ipv4_address   = "203.0.113.10"',
+  "}",
+  "",
+  'output "server_id" {',
+  "  value = module.server.server_id",
+  "}",
+  "",
+  'output "firewall_server_ids" {',
+  "  value = module.server.wanted_firewall.server_ids",
+  "}",
+  "",
+].join("\n");
+
+describe.skipIf(!runIt)("netcup's module with the engines (integration)", () => {
+  for (const name of ["tofu", "terraform"] as const) {
+    const bin = process.env[`OPSCREW_${name.toUpperCase()}_BIN`] || findExecutable(name);
+    if (runIt && bin === undefined) {
+      console.warn(
+        `[provider-netcup] skipping ${name}: no ${name} binary (set OPSCREW_${name.toUpperCase()}_BIN or add it to PATH).`,
+      );
+    }
+    it.skipIf(bin === undefined)(
+      `keeps the firewall and the server_id output on the adopted server when the id changes, with ${name}`,
+      async () => {
+        const root = await mkdtemp(join(tmpdir(), `opscrew-netcup-${name}-`));
+        for (const [path, content] of Object.entries(definition.terraform.module.files)) {
+          const target = join(root, "modules/netcup", path);
+          await mkdir(dirname(target), { recursive: true });
+          await writeFile(target, content);
+        }
+        await writeFile(join(root, "main.tf"), ADOPTED_ROOT);
+        const runner = new NodeCommandRunner();
+        const run = async (args: string[]) => {
+          const result = await runner.run(bin as string, [...args, "-no-color"], { cwd: root });
+          expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+          return result.stdout;
+        };
+        const apply = ["apply", "-auto-approve", "-input=false"];
+        await run(["init", "-input=false"]);
+        await run([...apply, "-var=server_id=1001"]);
+        expect(await run([...apply, "-var=server_id=2002"])).toMatch(
+          /0 added, 0 changed, 0 destroyed/,
+        );
+        expect(JSON.parse(await run(["output", "-json"]))).toMatchObject({
+          server_id: { value: "1001" },
+          firewall_server_ids: { value: ["1001"] },
+        });
+      },
+      300_000,
+    );
+  }
 });

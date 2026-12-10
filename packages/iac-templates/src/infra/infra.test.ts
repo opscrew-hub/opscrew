@@ -11,6 +11,7 @@ import {
   collectServerModuleFiles,
   renderGeneratedModule,
 } from "../../scripts/gen-modules";
+import { adopterProvider, withCreated } from "../__fixtures__/created";
 import { DIRECTIONS, testTarget } from "../__fixtures__/layouts";
 import {
   homePlan,
@@ -315,6 +316,10 @@ const validatedPlans = {
     }),
   "own server (tunnel)": () =>
     testPlan({ provider: "own", access: "tunnel", domain: "shop.example.com" }),
+  "own server created at the adopter": () =>
+    withCreated(testPlan({ provider: "own", domain: "example.com", www: true }), {
+      provider: adopterProvider(),
+    }),
   "own server at home (proxied)": () => homePlan(),
   "own server at home (DNS only, www)": () => homePlan({ proxied: false, www: true }),
   "own server at home (DNS elsewhere)": () => homePlan({ dnsElsewhere: true }),
