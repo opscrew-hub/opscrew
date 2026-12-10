@@ -206,6 +206,19 @@ describe("recordedRenderContext", () => {
     ).rejects.toThrow();
     expect(existsSync(deps.paths.files.deployKeyPub)).toBe(false);
   });
+
+  it("renders with the build's ignore file, as provision does, so `workflows update` writes the same fingerprints", async () => {
+    const deps = await createTestPhaseDeps();
+    await writeRepo(deps, { ".dockerignore": "node_modules\n" });
+    const { context } = await recordedRenderContext(deps, builtBy("own-dockerfile"), {
+      github: { owner: "acme", repo: "shop" },
+    });
+    expect(context.buildIgnore).toEqual({
+      path: ".dockerignore",
+      sha256: sha256("node_modules\n"),
+      text: "node_modules\n",
+    });
+  });
 });
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
