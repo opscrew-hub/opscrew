@@ -54,4 +54,7 @@ the feature directory and the effort level. Follow these rules exactly.
    - Files created or changed.
    - The `Verify:` command and the tail of its output showing the pass.
    - Any deviation from the spec or plan, with the reason.
+   - Anything a reviewer would otherwise ask about (files outside Owns, a dependency, a migration,
+     a skipped test, behaviour that looks wrong but is meant), which the lead posts as the pull
+     request's notes for the reviewer. Leave this point out when there is nothing.
    - Anything you could not do and what the lead needs to decide or add.

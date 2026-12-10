@@ -163,7 +163,7 @@ import {
 } from "./components";
 import { convertMoney, EXCHANGE_RATE_NOTE, offerTerms, priceLabel } from "./cost";
 import {
-  type CreatedServer,
+  type CreatedTarget,
   createdHomeDesign,
   createdPlan,
   createdServerUnknown,
@@ -428,7 +428,7 @@ export interface DesignPreview {
   /** A hosting account: its target as design filled it, and what design says of it. */
   hosting?: HostingDesignChoice;
   /** A server OpsCrew creates and sets up as one the user owns: the plan's `target.created`. */
-  created?: CreatedServer;
+  created?: CreatedTarget;
   /** What runs next to the app, with the previous plan's edits kept. */
   components: Components;
   /** One plain sentence per component, licence, storage choice and kept edit. */

@@ -193,6 +193,14 @@ a temporary Git repository and a fake `.env`. The live pass (T7714).
   dispatches again without it. The approval text and the "next deploy" hint say what happens.
 - **FR-7715 (Guide, waves 2-3):** `when-deploys-run.md` explains the comparison, the cases that
   always deploy and the targets it covers. `environments.md` explains the values-only rollout.
+- **FR-7716 (`opscrew workflows update`):** writes again only the pipeline files the last
+  `opscrew provision` wrote into the repository for an environment, from the current plan, through
+  the same `repo-write` approval and pull request. It changes no infrastructure, no server, no DNS
+  and no GitHub secret, variable or environment. It refuses when the environment was never
+  provisioned, or when the plan changed since then in anything but `cicd.skipPaths` and
+  `app.sharedPaths`, and names `opscrew provision` instead. Provision records what it applied as
+  `deployment.provisionedPlanSha256` in the plan. In 0.2.15 it covers server targets (GitHub and
+  Forgejo or Gitea workflows); other targets refuse and name `opscrew provision`.
 
 ## Success Criteria
 

@@ -7,6 +7,7 @@ import {
   type ProxmoxClient,
   parseProxmoxVmId,
   VmConfigSchema,
+  vmPath,
 } from "./client";
 
 /** Prefix on every Proxmox VM firewall rule comment managed by OpsCrew. */
@@ -60,6 +61,27 @@ const ExistingProxmoxRuleSchema = z.object({
 });
 type ExistingProxmoxRule = z.infer<typeof ExistingProxmoxRuleSchema>;
 
+/** True for Proxmox's `enable` flag set (`1` or `true`). */
+function isOn(enable: number | boolean | undefined): boolean {
+  return enable === 1 || enable === true;
+}
+
+/** True when the VM firewall is on with OpsCrew's policies (`DROP` in, `ACCEPT` out). */
+function vmFirewallReady(options: z.output<typeof VmFirewallOptionsSchema>): boolean {
+  return isOn(options.enable) && options.policy_in === "DROP" && options.policy_out === "ACCEPT";
+}
+
+/** True for a rule OpsCrew manages (its comment starts with `opscrew:`). */
+function isManaged(rule: ExistingProxmoxRule): boolean {
+  return (rule.comment ?? "").startsWith(OPSCREW_FIREWALL_COMMENT_PREFIX);
+}
+
+/** `sources` trimmed, deduplicated and sorted, without blanks or the sentinel placeholders. */
+function realSources(sources: readonly string[]): string[] {
+  const kept = sources.map((s) => s.trim()).filter((s) => s !== "" && !SENTINEL_SOURCES.has(s));
+  return [...new Set(kept)].sort();
+}
+
 /**
  * Maps OpsCrew's {@link WantedFirewallRule} list to Proxmox VE VM inbound rules marked with
  * `comment = "opscrew:<firewallName>"`.
@@ -75,16 +97,8 @@ export function buildProxmoxFirewallRules(
   const out: ProxmoxFirewallRuleInput[] = [];
 
   for (const rule of wantedRules) {
-    const v4 = [
-      ...new Set(
-        rule.ipv4.map((s) => s.trim()).filter((s) => s !== "" && !SENTINEL_SOURCES.has(s)),
-      ),
-    ].sort();
-    const v6 = [
-      ...new Set(
-        rule.ipv6.map((s) => s.trim()).filter((s) => s !== "" && !SENTINEL_SOURCES.has(s)),
-      ),
-    ].sort();
+    const v4 = realSources(rule.ipv4);
+    const v6 = realSources(rule.ipv6);
 
     if (v4.length === 0 && v6.length === 0) continue;
 
@@ -144,6 +158,14 @@ function nicHasFirewall(value: string): boolean {
   return /(?:^|,)firewall=1(?:,|$)/.test(value);
 }
 
+/** The VM's NICs (`net0`, `net1`, ...) whose `firewall=1` is not set, with their values. */
+function nicsWithoutFirewall(config: Record<string, unknown>): [string, string][] {
+  return Object.entries(config).filter(
+    (entry): entry is [string, string] =>
+      /^net\d+$/.test(entry[0]) && typeof entry[1] === "string" && !nicHasFirewall(entry[1]),
+  );
+}
+
 /** Returns `value` with `firewall=1` added or flipped from `firewall=0`. */
 function withNicFirewallEnabled(value: string): string {
   if (/(?:^|,)firewall=0(?:,|$)/.test(value)) {
@@ -160,7 +182,7 @@ export async function isDatacenterFirewallEnabled(client: ProxmoxClient): Promis
     ClusterFirewallOptionsSchema,
     "read Proxmox VE datacenter firewall state",
   );
-  return options.enable === 1 || options.enable === true;
+  return isOn(options.enable);
 }
 
 /**
@@ -202,7 +224,7 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
       const changes: string[] = [];
 
       for (const { vmid, node } of targets) {
-        const base = `/nodes/${encodeURIComponent(node)}/qemu/${vmid}`;
+        const base = vmPath(node, vmid);
 
         // 1. VM firewall options: enable=1, policy_in=DROP, policy_out=ACCEPT.
         const currentOpts = await client.get(
@@ -210,11 +232,7 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
           VmFirewallOptionsSchema,
           `read firewall options of VM ${vmid}`,
         );
-        const optsMatch =
-          (currentOpts.enable === 1 || currentOpts.enable === true) &&
-          currentOpts.policy_in === "DROP" &&
-          currentOpts.policy_out === "ACCEPT";
-        if (!optsMatch) {
+        if (!vmFirewallReady(currentOpts)) {
           await client.put(
             `${base}/firewall/options`,
             z.unknown(),
@@ -232,13 +250,9 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
           VmConfigSchema,
           `read network devices of VM ${vmid}`,
         );
-        const nicUpdates: Record<string, string> = {};
-        for (const [key, val] of Object.entries(config)) {
-          if (!/^net\d+$/.test(key) || typeof val !== "string") continue;
-          if (!nicHasFirewall(val)) {
-            nicUpdates[key] = withNicFirewallEnabled(val);
-          }
-        }
+        const nicUpdates = Object.fromEntries(
+          nicsWithoutFirewall(config).map(([key, val]) => [key, withNicFirewallEnabled(val)]),
+        );
         if (Object.keys(nicUpdates).length > 0) {
           await client.put(
             `${base}/config`,
@@ -257,9 +271,7 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
           z.array(ExistingProxmoxRuleSchema),
           `list firewall rules of VM ${vmid}`,
         );
-        const managed = existing.filter((r) =>
-          (r.comment ?? "").startsWith(OPSCREW_FIREWALL_COMMENT_PREFIX),
-        );
+        const managed = existing.filter(isManaged);
 
         const keptSigs = new Set<string>();
         const toDelete: ExistingProxmoxRule[] = [];
@@ -313,7 +325,7 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
       const diffs: string[] = [];
 
       for (const { vmid, node } of targets) {
-        const base = `/nodes/${encodeURIComponent(node)}/qemu/${vmid}`;
+        const base = vmPath(node, vmid);
         const [opts, config, existing] = await Promise.all([
           client.get(
             `${base}/firewall/options`,
@@ -328,25 +340,17 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
           ),
         ]);
 
-        if (
-          !(opts.enable === 1 || opts.enable === true) ||
-          opts.policy_in !== "DROP" ||
-          opts.policy_out !== "ACCEPT"
-        ) {
+        if (!vmFirewallReady(opts)) {
           diffs.push(
             `VM ${vmid} Proxmox firewall options differ (expected enabled with policy_in DROP and policy_out ACCEPT).`,
           );
         }
 
-        for (const [key, val] of Object.entries(config)) {
-          if (/^net\d+$/.test(key) && typeof val === "string" && !nicHasFirewall(val)) {
-            diffs.push(`VM ${vmid} network device ${key} does not have firewall=1 enabled.`);
-          }
+        for (const [key] of nicsWithoutFirewall(config)) {
+          diffs.push(`VM ${vmid} network device ${key} does not have firewall=1 enabled.`);
         }
 
-        const managed = existing.filter((r) =>
-          (r.comment ?? "").startsWith(OPSCREW_FIREWALL_COMMENT_PREFIX),
-        );
+        const managed = existing.filter(isManaged);
         const managedSigs = new Set(managed.map((r) => ruleSignature(r)));
         const missingCount = [...desiredSigs].filter((s) => !managedSigs.has(s)).length;
         const extraCount = managed.filter((r) => !desiredSigs.has(ruleSignature(r))).length;
@@ -377,7 +381,7 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
       let removedAny = false;
       for (const vm of vms) {
         if (isTemplate(vm)) continue;
-        const base = `/nodes/${encodeURIComponent(vm.node)}/qemu/${vm.vmid}`;
+        const base = vmPath(vm.node, vm.vmid);
         const existing = await client.get(
           `${base}/firewall/rules`,
           z.array(ExistingProxmoxRuleSchema),

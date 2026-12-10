@@ -325,6 +325,43 @@ to the research.
   - **Verify:** `pnpm lint && pnpm --filter opscrew exec vitest run src/shared-prose.test.ts`.
   - **Effort:** medium.
 
+## Wave 3b: `workflows update` (stacked on wave 1, its own pull request, first after 078)
+
+- [ ] T7716 `opscrew workflows update`
+  - **Owns:** in `packages/cli/src/commands/workflows.ts`, the `update` subcommand, and
+    `workflows.test.ts`; a new `packages/agents/src/provision/workflows-update.ts` and its test;
+    in `packages/agents/src/index.ts`, its export; (shared, approved by the lead in design 7) in
+    `packages/plan-schema/src/plan.ts`, the optional `deployment.provisionedPlanSha256`, with
+    `plan.schema.json` regenerated and `json-schema.test.ts` passing; in provision, the lines that
+    write it on a successful run that isn't plan-only, beside `lastPlanHash`; in
+    `provision/render.ts`, an offline render-context helper that `deploymentPreviewContext` is
+    built on, and its test; `docs/guide/workflow-updates.md` (a new
+    section) and, in `docs/guide/when-deploys-run.md`, the two "Run `npx opscrew provision`"
+    lines, which name the new command.
+  - **Reads:** plan design 7; FR-7716; provision's `repo-write` step and the code that renders its
+    files; how `retarget` and `rollback/local.ts` render workflows without applying; what the
+    last provision records about the plan it applied.
+  - **Depends:** wave 1 (merged).
+  - **Accept:**
+    - **the record:** provision writes `provisionedPlanSha256` (a test), a plan-only run doesn't,
+      and the hash ignores the records, `cicd.skipPaths` and `app.sharedPaths` (a test each);
+    - **identical files:** for a server target with a GitHub workflow and with a Forgejo workflow,
+      the update writes the same bytes provision writes for one plan (a test each);
+    - **other targets:** Portainer, a hosting account, Workers and Pages refuse, naming
+      `npx opscrew provision`;
+    - **nothing else:** a test with every infrastructure, provider, SSH and GitHub-settings fake
+      set to throw shows none is called; only the `repo-write` approval and the pull request run;
+    - **the approval:** the same record, file states and `--yes` rules as provision's;
+    - **the refusals:** never provisioned (no record); a plan changed outside `cicd.skipPaths` and
+      `app.sharedPaths`; a managed cloud target. Each a plain message naming `npx opscrew
+      provision`, with the refused exit code;
+    - **nothing to do:** when every file is already current, it says so and opens no pull request;
+    - **the pull request body:** says that merging it deploys the same code once, and that
+      `[skip ci]` in the merge commit's message skips that run;
+    - **the guide:** the command, what it touches and what it refuses.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/plan-schema --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/plan-schema exec vitest run && pnpm --filter @opscrew/agents exec vitest run src/provision/workflows-update.test.ts src/provision/render.test.ts && pnpm --filter opscrew exec vitest run src/commands/workflows.test.ts src/shared-prose.test.ts && pnpm lint`.
+  - **Effort:** high.
+
 ## Wave 4: the gate and the live check
 
 - [ ] T7713 (lead) Review, `/simplify` and the gate

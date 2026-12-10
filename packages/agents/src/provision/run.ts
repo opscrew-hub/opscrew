@@ -202,6 +202,7 @@ import {
   createdTarget,
   handOffCreated,
   requireNoUnknownServer,
+  withCurrentAddress,
 } from "./created";
 import { checkProvider, type GitHubSetup, setupCloudflare, setupGitHub } from "./credentials";
 import { deploySetupDependabot } from "./dependabot";
@@ -812,11 +813,23 @@ async function provisionFlow(
           ...(options.engine !== undefined ? { preference: options.engine } : {}),
         })
       : undefined;
+  // A DHCP lease may have changed since: the address is the one the creator reports now, so a
+  // server at a new address is handed off there instead of connected to at the old one.
+  const createdNow =
+    createdState === undefined
+      ? undefined
+      : await withCurrentAddress(deps, {
+          plan,
+          outputs: createdState,
+          ...(services.provider?.servers !== undefined
+            ? { servers: services.provider.servers }
+            : {}),
+        });
   const creating =
     ownServer &&
     sharedHost === undefined &&
     createdTarget(plan) !== undefined &&
-    createdHandOffPending(plan, createdState, await readOwnServerRecord(deps.paths));
+    createdHandOffPending(plan, createdNow, await readOwnServerRecord(deps.paths));
   const early =
     ownServer && sharedHost === undefined && !creating
       ? await connectForProvision(deps, { plan, hostKey: options.hostKey, services, phase })
@@ -1863,6 +1876,7 @@ async function provisionFlow(
     const handed = await handOffCreated(deps, {
       plan,
       outputs: await currentOutputs(applied, engine, dir, engineEnv),
+      known: createdState,
       hostKey: options.hostKey,
       services,
       phase,

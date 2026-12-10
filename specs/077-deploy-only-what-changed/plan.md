@@ -311,6 +311,43 @@ deployment's commit. They go to the roadmap if the founder wants them.
     or `opscrew values set … --redeploy`", because a docs-only push no longer deploys.
   - The other platforms' copy (`:632`) gets the same hint text and keeps its full pipeline.
 
+### 7. `opscrew workflows update` (the lead, 2026-12-10)
+
+A user who changes `cicd.skipPaths` or `app.sharedPaths` today runs `opscrew provision`, which
+plans and may apply infrastructure. A production owner may not want that just to rewrite a path
+filter, so a second subcommand beside `workflows check` writes the pipeline files alone.
+
+- **Command:** `npx opscrew workflows update [--env <name>] [--yes]`, prod by default.
+- **What it writes:** the files provision's `repo-write` step writes for that environment (the
+  deploy workflow or pipeline file and the marked scripts it runs), rendered by the same code
+  provision calls, so both give identical files (a test). Nothing else: no plan or apply, no
+  provider, registrar or Cloudflare call, no SSH, no GitHub secret, variable or environment.
+- **Approval:** the same `repo-write` approval, file states and pull request as provision (the
+  markers' `edited`, `unknown` and `newer` rules unchanged).
+- **Refusals:** an environment never provisioned; a plan that changed since the last provision in
+  anything but `cicd.skipPaths` and `app.sharedPaths` (compared with what the last provision
+  recorded); a managed cloud target (its workflow has no path filter). Each names `npx opscrew
+  provision`.
+- **The record** (the lead, 2026-12-10, after T7716's agent found provision records nothing that
+  can be compared): on a successful run that isn't plan-only, provision writes
+  `deployment.provisionedPlanSha256` into the environment's plan, the SHA-256 of the plan with
+  its records removed (`publish.ts`'s `withoutRecords`) and without `cicd.skipPaths` and
+  `app.sharedPaths`. It's committed with the plan, so it travels with the repository. The update
+  hashes the current plan the same way. A plan provisioned before this has no record and refuses
+  until its next `opscrew provision`. A new optional field in `plan-schema`, approved here by the
+  lead; comparing with git history was rejected (an unmerged provision pull request or a hand
+  edit gives the wrong baseline).
+- **Offline render:** server workflows never read Cloudflare ids, so the update builds its render
+  context without `setupCloudflare` or GitHub calls: the zone from the plan, the server agent from
+  the committed files. One helper in `provision/render.ts`, which provision's own context is
+  built on, so the two can't drift.
+- **Targets in 0.2.15:** servers, with GitHub or Forgejo/Gitea workflows. Portainer, hosting
+  accounts, Workers and Pages build their contexts inline in their own flows; each would need its
+  own helper pulled out, so they refuse with "run `npx opscrew provision`" until a later task.
+- **After the merge:** the workflow file is in the push filter, so merging its pull request
+  starts one deploy of the same code. The pull request body says so, and that a `[skip ci]` in
+  the merge commit's message skips it.
+
 ## Delivery Waves
 
 - **Wave 1, the skip list (its own pull request, merged first):** T7701 (shared: plan-schema),
@@ -319,6 +356,8 @@ deployment's commit. They go to the roadmap if the founder wants them.
   parallel; T7706 only if T7715 falls back to (a); then T7707, then T7708, with T7709 beside them.
 - **Wave 3, the values-only rollout (stacked on wave 2, its own pull request, or with wave 2 if
   the lead prefers):** T7710, then T7711, with T7712 beside them.
+- **Wave 3b, `workflows update` (stacked on wave 1, its own pull request, first after 078):**
+  T7716.
 - **Wave 4:** T7713 (the lead: review, `/simplify`, gate) and T7714 (the live check).
 
 ## Questions
