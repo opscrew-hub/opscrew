@@ -1,12 +1,22 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ageRecipientOf, generateAgeIdentity, isAgeRecipient, sha256Hex } from "@opscrew/core";
+import {
+  ageKeyKind,
+  agePostQuantumAvailable,
+  ageRecipientOf,
+  generateAgeIdentity,
+  isAgeRecipient,
+  resolveProjectPaths,
+  sha256Hex,
+  shortAgeRecipient,
+} from "@opscrew/core";
 import type { RenderedFile } from "@opscrew/iac-templates";
 import { writeArtifact } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { appPaths } from "../apps/list";
+import { environmentPaths } from "../environments/paths";
 import { ScriptedApprovalHandler, testPlan } from "../testing";
 import { FAKE_SOPS, type FakeSops } from "./__fixtures__/fake-sops";
 import {
@@ -20,14 +30,27 @@ import {
   writeRepositoryFiles,
 } from "./__fixtures__/world";
 import {
+  legacyKeyWarning,
+  oldCommitsNote,
   type RefreshRecoveryResult,
   recoveryStatus,
+  recoveryStatusLines,
   refreshRecoveryCopy,
   rotateRecoveryKey,
 } from "./copy";
-import { isCopyPath, localPath, readLocalFiles } from "./files";
+import { copyPath, isCopyPath, localPath, readLocalFiles } from "./files";
 import { restoreRecoveryCopy } from "./restore";
 import { readRecord, SOPS_CONFIG_PATH, setRecoveryFolder, writeRecord } from "./store";
+
+/** Forces what core's post-quantum probe answers to the code under test; unset, its real answer. */
+const probe = vi.hoisted(() => ({ forced: undefined as boolean | undefined }));
+vi.mock("@opscrew/core", async (importOriginal) => {
+  const core = await importOriginal<typeof import("@opscrew/core")>();
+  return {
+    ...core,
+    agePostQuantumAvailable: () => probe.forced ?? core.agePostQuantumAvailable(),
+  };
+});
 
 const PLAN = { app: { name: "shop" } } as const;
 const POSIX = process.platform !== "win32";
@@ -490,6 +513,8 @@ describe("refreshRecoveryCopy", () => {
 
   it("a public repository, non-interactive: only the folder copy and how to commit it; without a folder, nothing", async () => {
     const { deps, keys, sops, root } = await recoveryWorld();
+    // A legacy key, so the copy's warning follows the folder's (078 FR-7808).
+    deps.agePostQuantum = false;
     await writeLocal(deps, provisionedFiles());
     const options = {
       repositoryPrivate: async () => false,
@@ -508,7 +533,7 @@ describe("refreshRecoveryCopy", () => {
     );
     expect(result.folderCopy).toBe(join(keys, "copies", "shop.sops.json"));
     expect(result.warning).toBe(
-      `The repository is public, so OpsCrew does not commit the encrypted recovery copy of this app's secrets without asking. Anyone can keep a copy of the encrypted file and try to open it later, and the names of the files it holds are readable, though not their contents. It wrote the copy only to ${result.folderCopy}. To commit it, run \`opscrew provision\` in a terminal, which asks first, or copy that file to opscrew/secrets.sops.json and commit it.`,
+      `The repository is public, so OpsCrew does not commit the encrypted recovery copy of this app's secrets without asking. Anyone can keep a copy of the encrypted file and try to open it later, and the names of the files it holds are readable, though not their contents. It wrote the copy only to ${result.folderCopy}. To commit it, run \`opscrew provision\` in a terminal, which asks first, or copy that file to opscrew/secrets.sops.json and commit it. ${legacyKeyWarning(deps.paths)}`,
     );
     await expect(stat(join(root, "opscrew/secrets.sops.json"))).rejects.toThrow();
     const record = JSON.parse(await readFile(join(deps.paths.stateDir, "recovery.json"), "utf8"));
@@ -771,6 +796,192 @@ describe("rotateRecoveryKey", () => {
   });
 });
 
+/** A legacy key, or a post-quantum one (which needs Node.js 24.15 or later). */
+const legacyKey = () => generateAgeIdentity(undefined, { postQuantum: false });
+const pqKey = () => generateAgeIdentity(undefined, { postQuantum: true });
+/** Post-quantum keys need Node.js 24.15 or later: on an older one, the tests that make one skip. */
+const NO_PQ = !agePostQuantumAvailable();
+
+/** Each recipient's kind in the creation rule of `.sops.yaml` among `files`. */
+function ruleKinds(files: readonly RenderedFile[]) {
+  const rule = files.find((file) => file.path === SOPS_CONFIG_PATH);
+  return (parse(rule?.content ?? "").creation_rules[0].age as string).split(",").map(ageKeyKind);
+}
+
+describe("one kind per copy (078 FR-7807)", () => {
+  /** A provisioned project with no copy yet, whose new keys are post-quantum when `pq`. */
+  async function firstCopyWorld(pq: boolean) {
+    const world = await recoveryWorld();
+    world.deps.agePostQuantum = pq;
+    await writeLocal(world.deps, provisionedFiles());
+    await writeArtifact("plan", world.deps.paths.files.plan, testPlan());
+    return { ...world, keyFile: join(world.keys, "age-key.txt") };
+  }
+
+  /** {@link firstCopyWorld} with its first copy made with `backup` and in the repository. */
+  async function withCopy(pq: boolean, backup: string) {
+    const world = await firstCopyWorld(pq);
+    const first = changed(
+      await refreshRecoveryCopy(world.deps, PLAN, {
+        repositoryPrivate: async () => true,
+        keyOut: async () => world.keyFile,
+        backup: async () => backup,
+      }),
+    );
+    await writeRepositoryFiles(world.root, first.repositoryFiles);
+    return world;
+  }
+
+  /** A whole post-quantum recipient: `age1pq1` and more than the 10 characters its short form keeps. */
+  const WHOLE_PQ = /age1pq1[a-z0-9]{11}/;
+
+  it.skipIf(NO_PQ)(
+    "the first copy: a backup of the other kind than the main key is refused before sops runs or a key file is written (needs Node.js 24.15 or later)",
+    async () => {
+      const [hybrid, old] = [pqKey(), legacyKey()];
+      const cases = [
+        // A new post-quantum key with a legacy backup, and the reverse.
+        { pq: true, backup: old.recipient, says: /new key .*post-quantum.*backup key .*legacy/ },
+        {
+          pq: false,
+          backup: hybrid.recipient,
+          says: /new key .*legacy.*backup key .*post-quantum/,
+        },
+        // The user's own key with a backup of the other kind, both ways.
+        {
+          pq: true,
+          own: hybrid.recipient,
+          backup: old.recipient,
+          says: /Your age key .*post-quantum.*backup key .*legacy/,
+        },
+        {
+          pq: true,
+          own: old.recipient,
+          backup: hybrid.recipient,
+          says: /Your age key .*legacy.*backup key .*post-quantum/,
+        },
+      ];
+      for (const { pq, own, backup, says } of cases) {
+        const { deps, sops, keyFile } = await firstCopyWorld(pq);
+        const error = await failure(
+          refreshRecoveryCopy(deps, PLAN, {
+            repositoryPrivate: async () => true,
+            ...(own !== undefined ? { recipient: async () => own } : {}),
+            keyOut: async () => keyFile,
+            backup: async () => backup,
+          }),
+        );
+        expect(error.code).toBe("INVALID_INPUT");
+        expect(error.message).toMatch(says);
+        expect(error.message).toContain("only as strong as the legacy key");
+        // Recipients only shortened, and never an identity.
+        const shown = `${error.message} ${error.hint}`;
+        expect(shown).not.toMatch(WHOLE_PQ);
+        if (own !== undefined || !pq) expect(shown).toContain(shortAgeRecipient(hybrid.recipient));
+        for (const identity of [hybrid.identity, old.identity]) {
+          expect(shown).not.toContain(identity);
+        }
+        expect(sops.calls).toEqual([]);
+        await expect(stat(keyFile)).rejects.toThrow();
+        await expect(stat(join(deps.paths.stateDir, "recovery.json"))).rejects.toThrow();
+      }
+    },
+  );
+
+  it.skipIf(NO_PQ)(
+    "the first copy: same-kind pairs, and single keys of either kind, pass (needs Node.js 24.15 or later)",
+    async () => {
+      const cases = [
+        { pq: true, backup: pqKey().recipient },
+        { pq: false, backup: legacyKey().recipient },
+        { pq: true, own: pqKey().recipient, backup: pqKey().recipient },
+        { pq: true, own: legacyKey().recipient, backup: legacyKey().recipient },
+        { pq: true },
+        { pq: false },
+        { pq: false, own: pqKey().recipient },
+        { pq: true, own: legacyKey().recipient },
+      ];
+      for (const { pq, own, backup } of cases) {
+        const { deps, keyFile } = await firstCopyWorld(pq);
+        const result = changed(
+          await refreshRecoveryCopy(deps, PLAN, {
+            repositoryPrivate: async () => true,
+            ...(own !== undefined ? { recipient: async () => own } : {}),
+            keyOut: async () => keyFile,
+            ...(backup !== undefined ? { backup: async () => backup } : {}),
+          }),
+        );
+        const kind = own !== undefined ? ageKeyKind(own) : pq ? "post-quantum" : "legacy";
+        expect(ruleKinds(result.repositoryFiles)).toEqual(
+          backup === undefined ? [kind] : [kind, kind],
+        );
+      }
+    },
+  );
+
+  it("rotateRecoveryKey: a kept legacy backup is refused for a post-quantum new key before the key file is written or sops runs", async () => {
+    const { deps, keys, sops } = await withCopy(false, legacyKey().recipient);
+    deps.agePostQuantum = true;
+    const keyOut = join(keys, "rotated.txt");
+    const calls = sops.calls.length;
+    const error = await failure(rotateRecoveryKey(deps, { keyOut }));
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toMatch(/new key .*post-quantum.*backup key .*legacy/);
+    expect(error.message).toContain("only as strong as the legacy key");
+    expect(error.hint).toContain("`--backup age1pq1…`");
+    expect(error.hint).toContain("`--no-backup`");
+    expect(sops.calls).toHaveLength(calls);
+    await expect(stat(keyOut)).rejects.toThrow();
+  });
+
+  it.skipIf(NO_PQ)(
+    "rotateRecoveryKey to a post-quantum key: --no-backup and a post-quantum --backup proceed with post-quantum keys only (needs Node.js 24.15 or later)",
+    async () => {
+      const { deps, keys, root } = await withCopy(false, legacyKey().recipient);
+      deps.agePostQuantum = true;
+      const dropped = await rotateRecoveryKey(deps, {
+        keyOut: join(keys, "dropped.txt"),
+        backup: null,
+      });
+      expect(ruleKinds(dropped.files)).toEqual(["post-quantum"]);
+      expect(dropped.message).toContain("Older commits of opscrew/secrets.sops.json");
+      await writeRepositoryFiles(root, dropped.files);
+      const given = await rotateRecoveryKey(deps, {
+        keyOut: join(keys, "given.txt"),
+        backup: pqKey().recipient,
+      });
+      expect(ruleKinds(given.files)).toEqual(["post-quantum", "post-quantum"]);
+      expect(given.message).toContain("Older commits of opscrew/secrets.sops.json");
+      const identity = (await readFile(join(keys, "given.txt"), "utf8")).split("\n")[2] as string;
+      expect(ageKeyKind(identity)).toBe("post-quantum");
+    },
+  );
+
+  it.skipIf(NO_PQ)(
+    "rotateRecoveryKey to a legacy key: the same rule the other way round (needs Node.js 24.15 or later)",
+    async () => {
+      const { deps, keys, sops } = await withCopy(true, pqKey().recipient);
+      deps.agePostQuantum = false;
+      const calls = sops.calls.length;
+      const keyOut = join(keys, "rotated.txt");
+      for (const backup of [undefined, pqKey().recipient]) {
+        const error = await failure(
+          rotateRecoveryKey(deps, { keyOut, ...(backup !== undefined ? { backup } : {}) }),
+        );
+        expect(error.code).toBe("INVALID_INPUT");
+        expect(error.message).toMatch(/new key .*legacy.*backup key .*post-quantum/);
+        expect(error.hint).toContain("`--backup age1…`");
+        expect(error.hint).toContain("`--no-backup`");
+        expect(`${error.message} ${error.hint}`).not.toMatch(WHOLE_PQ);
+        expect(sops.calls).toHaveLength(calls);
+        await expect(stat(keyOut)).rejects.toThrow();
+      }
+      const dropped = await rotateRecoveryKey(deps, { keyOut, backup: null });
+      expect(ruleKinds(dropped.files)).toEqual(["legacy"]);
+    },
+  );
+});
+
 describe("two apps' copies (T2839)", () => {
   it("each rotation changes only its own app's rule, and a refresh keeps each app's key", async () => {
     // 0.2.9's repository: both copies sealed to K0 and the backup under the one general rule.
@@ -943,6 +1154,8 @@ describe("recoveryStatus", () => {
       exists: true,
       lastModified: "2026-10-21T10:00:00Z",
       recipients: 2,
+      kind: "legacy",
+      warning: legacyKeyWarning(deps.paths),
       behind: false,
       folder: join(keys, "copies"),
     });
@@ -954,5 +1167,256 @@ describe("recoveryStatus", () => {
     await rm(join(root, "opscrew/secrets.sops.json"));
     await writeArtifact("plan", deps.paths.files.plan, testPlan());
     expect(await recoveryStatus(deps)).toMatchObject({ exists: true, recipients: 2 });
+  });
+});
+
+describe("the legacy warning and the copy's kind (078 FR-7808, FR-7809)", () => {
+  /** A provisioned project whose first copy is sealed to `main` (and `backup`) and committed. */
+  async function sealedWorld(main: "legacy" | "post-quantum", backup?: string) {
+    const world = await recoveryWorld();
+    world.deps.agePostQuantum = main === "post-quantum";
+    await writeLocal(world.deps, provisionedFiles());
+    await writeArtifact("plan", world.deps.paths.files.plan, testPlan());
+    const first = changed(
+      await refreshRecoveryCopy(world.deps, PLAN, {
+        repositoryPrivate: async () => true,
+        keyOut: async () => join(world.keys, "age-key.txt"),
+        ...(backup !== undefined ? { backup: async () => backup } : {}),
+      }),
+    );
+    await writeRepositoryFiles(world.root, first.repositoryFiles);
+    return { ...world, first };
+  }
+
+  it("names the risk in one sentence, the rotation with --app and --env when needed, and the older commits", () => {
+    const root = join(tmpdir(), "opscrew-warning");
+    const prod = resolveProjectPaths(root);
+    const text = legacyKeyWarning(prod);
+    expect(text).toMatch(
+      /^The recovery copy is sealed to a legacy age key, which age 1\.4 warns about: [^.]*quantum computers[^.]*X25519\. /,
+    );
+    expect(text).toContain(" `opscrew rotate recovery-key --key-out <path>` ");
+    expect(text.endsWith(oldCommitsNote("opscrew/secrets.sops.json"))).toBe(true);
+
+    const staging = resolveProjectPaths(root, { app: "blog", environment: "staging" });
+    expect(legacyKeyWarning(staging)).toContain(
+      "`opscrew rotate recovery-key --app blog --env staging --key-out <path>`",
+    );
+    expect(legacyKeyWarning(staging)).toContain(oldCommitsNote(copyPath(staging)));
+  });
+
+  it("with the probe forced false, says to update Node.js to 24.15 or later first", () => {
+    const paths = resolveProjectPaths(join(tmpdir(), "opscrew-warning"));
+    probe.forced = false;
+    try {
+      expect(legacyKeyWarning(paths)).toContain(
+        "Update Node.js to 24.15 or later, which makes post-quantum keys, then run `opscrew rotate recovery-key --key-out <path>`.",
+      );
+    } finally {
+      probe.forced = undefined;
+    }
+    probe.forced = true;
+    try {
+      expect(legacyKeyWarning(paths)).not.toContain("Node.js");
+    } finally {
+      probe.forced = undefined;
+    }
+  });
+
+  it("a legacy copy: its kind, and the warning once in the status lines", async () => {
+    const { deps } = await sealedWorld("legacy", legacyKey().recipient);
+    const status = await recoveryStatus(deps);
+    expect(status).toMatchObject({ kind: "legacy", warning: legacyKeyWarning(deps.paths) });
+    const lines = recoveryStatusLines(status);
+    expect(lines[0]).toBe(
+      "Recovery copy (opscrew/secrets.sops.json), last updated 2026-10-21 10:00 UTC: 2 keys can open it (legacy).",
+    );
+    expect(lines.filter((line) => line.includes("legacy age key"))).toEqual([
+      `Warning: ${legacyKeyWarning(deps.paths)}`,
+    ]);
+  });
+
+  it.skipIf(NO_PQ)(
+    "a post-quantum copy: its kind, no warning, and no whole recipient (needs Node.js 24.15 or later)",
+    async () => {
+      const { deps } = await sealedWorld("post-quantum", pqKey().recipient);
+      const status = await recoveryStatus(deps);
+      expect(status.kind).toBe("post-quantum");
+      expect(status).not.toHaveProperty("warning");
+      const lines = recoveryStatusLines(status);
+      expect(lines[0]).toBe(
+        "Recovery copy (opscrew/secrets.sops.json), last updated 2026-10-21 10:00 UTC: 2 keys can open it (post-quantum).",
+      );
+      expect(lines.join("\n")).not.toMatch(/legacy|age1pq1|AGE-SECRET-KEY/);
+    },
+  );
+
+  it("no copy: no kind and no warning", async () => {
+    const world = await recoveryWorld();
+    await writeLocal(world.deps, provisionedFiles());
+    const status = await recoveryStatus(world.deps);
+    expect(status).not.toHaveProperty("kind");
+    expect(status).not.toHaveProperty("warning");
+    expect(recoveryStatusLines(status).join("\n")).not.toContain("Warning");
+  });
+
+  it("refreshRecoveryCopy warns when it writes a copy sealed to a legacy key: the first, the user's own, a later update", async () => {
+    const first = await sealedWorld("legacy");
+    expect(first.first.warning).toBe(legacyKeyWarning(first.deps.paths));
+    expect(first.first.warning).not.toMatch(/AGE-SECRET-KEY|age1/);
+
+    await writeLocal(first.deps, { "state/server.json": '{"ipv4":"203.0.113.11"}\n' });
+    const later = changed(await refreshRecoveryCopy(first.deps, PLAN));
+    expect(later.warning).toBe(legacyKeyWarning(first.deps.paths));
+    await writeRepositoryFiles(first.root, later.repositoryFiles);
+    // Nothing written: no warning.
+    expect(await refreshRecoveryCopy(first.deps, PLAN)).toEqual({ changed: false });
+
+    const own = await recoveryWorld();
+    own.deps.agePostQuantum = true;
+    await writeLocal(own.deps, provisionedFiles());
+    const result = changed(
+      await refreshRecoveryCopy(own.deps, PLAN, {
+        repositoryPrivate: async () => true,
+        recipient: async () => legacyKey().recipient,
+      }),
+    );
+    expect(result.warning).toBe(legacyKeyWarning(own.deps.paths));
+  });
+
+  it.skipIf(NO_PQ)(
+    "refreshRecoveryCopy gives no warning for a copy sealed to post-quantum keys (needs Node.js 24.15 or later)",
+    async () => {
+      const { first } = await sealedWorld("post-quantum", pqKey().recipient);
+      expect(first).not.toHaveProperty("warning");
+    },
+  );
+});
+
+describe("each environment's copy follows its app's rule (078 FR-7811)", () => {
+  /** Prod's first copy, made with a legacy key, and staging's, both in the repository. */
+  async function twoEnvironments(options: { backup?: string; folder?: boolean } = {}) {
+    const world = await recoveryWorld();
+    world.deps.agePostQuantum = false;
+    await writeLocal(world.deps, provisionedFiles());
+    await writeArtifact("plan", world.deps.paths.files.plan, testPlan());
+    const keyFile = join(world.keys, "age-key.txt");
+    const prod = changed(
+      await refreshRecoveryCopy(world.deps, PLAN, {
+        repositoryPrivate: async () => true,
+        keyOut: async () => keyFile,
+        ...(options.backup !== undefined ? { backup: async () => options.backup } : {}),
+      }),
+    );
+    await writeRepositoryFiles(world.root, prod.repositoryFiles);
+    const staging = { ...world.deps, paths: environmentPaths(world.deps.paths, "staging") };
+    await writeLocal(staging, provisionedFiles());
+    if (options.folder === true) await setFolder(staging, join(world.keys, "copies"));
+    const first = changed(
+      await refreshRecoveryCopy(staging, PLAN, { repositoryPrivate: async () => true }),
+    );
+    await writeRepositoryFiles(world.root, first.repositoryFiles);
+    const identity = (await readFile(keyFile, "utf8")).split("\n")[2] as string;
+    return { ...world, identity, staging, stagingPath: copyPath(staging.paths) };
+  }
+  type World = Awaited<ReturnType<typeof twoEnvironments>>;
+
+  /** Whether `key` opens the copy at `path` in the repository. */
+  async function opens(world: World, path: string, key: string) {
+    const result = await world.sops
+      .runner({ run: async () => ({ exitCode: 1, stdout: "", stderr: "" }) })
+      .run(FAKE_SOPS, ["decrypt"], {
+        input: await readFile(join(world.root, path), "utf8"),
+        env: { SOPS_AGE_KEY: key },
+      });
+    return result.exitCode === 0;
+  }
+
+  /** Rotates prod's key, puts its files in the repository and returns the new identity. */
+  async function rotateProd(world: World, file: string) {
+    const rotated = await rotateRecoveryKey(world.deps, { keyOut: join(world.keys, file) });
+    await writeRepositoryFiles(world.root, rotated.files);
+    return (await readFile(join(world.keys, file), "utf8")).split("\n")[2] as string;
+  }
+
+  it("unchanged files sealed to other keys than the rule: encrypted again to the rule, with the folder copy, the record and the files for the pull request", async () => {
+    const world = await twoEnvironments({ folder: true });
+    const newKey = await rotateProd(world, "rotated.txt");
+    const before = await readRecord(world.staging.paths);
+    const encrypts = world.sops.calls.filter((call) => call.args[0] === "encrypt").length;
+
+    const result = changed(await refreshRecoveryCopy(world.staging, PLAN));
+    expect(result.recipients).toEqual([ageRecipientOf(newKey)]);
+    expect(result.repositoryFiles.map((file) => file.path)).toEqual([world.stagingPath]);
+    expect(encrypted(world.sops, encrypts)).toEqual(
+      await readLocalFiles(world.staging.paths, world.staging.redactor),
+    );
+    const copy = result.repositoryFiles[0]?.content as string;
+    expect(await readFile(result.folderCopy as string, "utf8")).toBe(copy);
+    expect(await readRecord(world.staging.paths)).toMatchObject({
+      recipients: [ageRecipientOf(newKey)],
+      copySha256: sha256Hex(copy),
+      hashes: before.hashes,
+    });
+    await writeRepositoryFiles(world.root, result.repositoryFiles);
+    expect(await opens(world, world.stagingPath, newKey)).toBe(true);
+    expect(await opens(world, world.stagingPath, world.identity)).toBe(false);
+    // It follows the rule now: nothing to do.
+    expect(await refreshRecoveryCopy(world.staging, PLAN)).toEqual({ changed: false });
+  });
+
+  it.skipIf(NO_PQ)(
+    "US3 5: after prod's rotation to a post-quantum key, refreshing staging re-encrypts its copy to the new key (needs Node.js 24.15 or later)",
+    async () => {
+      const world = await twoEnvironments();
+      world.deps.agePostQuantum = true;
+      const newKey = await rotateProd(world, "pq.txt");
+      expect(ageKeyKind(ageRecipientOf(newKey))).toBe("post-quantum");
+
+      const result = changed(await refreshRecoveryCopy(world.staging, PLAN));
+      expect(result.recipients).toEqual([ageRecipientOf(newKey)]);
+      expect(result).not.toHaveProperty("warning");
+      await writeRepositoryFiles(world.root, result.repositoryFiles);
+      expect(await opens(world, world.stagingPath, newKey)).toBe(true);
+      expect(await opens(world, world.stagingPath, world.identity)).toBe(false);
+      expect((await recoveryStatus(world.staging)).kind).toBe("post-quantum");
+    },
+  );
+
+  it("the rule's recipients in another order: the copy stays as it is", async () => {
+    const backup = legacyKey();
+    const world = await twoEnvironments({ backup: backup.recipient });
+    const config = join(world.root, SOPS_CONFIG_PATH);
+    const main = ageRecipientOf(world.identity);
+    const text = await readFile(config, "utf8");
+    const swapped = text.replace(`${main},${backup.recipient}`, `${backup.recipient},${main}`);
+    expect(swapped).not.toBe(text);
+    await writeFile(config, swapped);
+    const runs = world.sops.calls.length;
+    expect(await refreshRecoveryCopy(world.staging, PLAN)).toEqual({ changed: false });
+    expect(world.sops.calls).toHaveLength(runs);
+  });
+
+  it("a copy with no rule of its own (an older repository): unchanged files stay as they are after the first app's rotation", async () => {
+    const { deps: first, keys, root, sops } = await withFirstCopy();
+    const pay = { ...first, paths: appPaths(first.paths, "pay") };
+    await writeLocal(pay, provisionedFiles());
+    const payFirst = changed(
+      await refreshRecoveryCopy(
+        pay,
+        { app: { name: "pay" } },
+        { repositoryPrivate: async () => true },
+      ),
+    );
+    // 0.2.9 wrote no rule of pay's own.
+    await writeRepositoryFiles(
+      root,
+      payFirst.repositoryFiles.filter((file) => file.path !== SOPS_CONFIG_PATH),
+    );
+    const rotated = await rotateRecoveryKey(first, { keyOut: join(keys, "first-2.txt") });
+    await writeRepositoryFiles(root, rotated.files);
+    const runs = sops.calls.length;
+    expect(await refreshRecoveryCopy(pay, { app: { name: "pay" } })).toEqual({ changed: false });
+    expect(sops.calls).toHaveLength(runs);
   });
 });

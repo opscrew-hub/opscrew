@@ -67,6 +67,8 @@ async function withCopy() {
     env: project.env,
     runner: sops.runner(new ScriptedRunner()),
   });
+  // A legacy key, as on Node.js 22 (078).
+  deps.agePostQuantum = false;
   const first = await refreshRecoveryCopy(
     deps,
     { app: { name: "shop" } },
@@ -104,8 +106,14 @@ describe.skipIf(GIT === undefined)("opscrew secrets", () => {
     const { ctx } = context(project, sops);
     expect(await run(ctx, "secrets", "status")).toBe(0);
     expect(ctx.output).toContain(
-      "Recovery copy (opscrew/secrets.sops.json), last updated 2026-10-21 10:00 UTC: 1 key can open it.",
+      "Recovery copy (opscrew/secrets.sops.json), last updated 2026-10-21 10:00 UTC: 1 key can open it (legacy).",
     );
+    // The legacy warning, once (078 FR-7808).
+    expect(ctx.output.split("sealed to a legacy age key")).toHaveLength(2);
+    expect(ctx.output).toContain(
+      "\nWarning: The recovery copy is sealed to a legacy age key, which age 1.4 warns about",
+    );
+    expect(ctx.output).toContain("`opscrew rotate recovery-key --key-out <path>`");
     expect(ctx.output).toContain("Up to date with the files on this computer.");
     expect(ctx.output).toContain("Folder copy: none.");
 

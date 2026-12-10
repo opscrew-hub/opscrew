@@ -2,11 +2,13 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { SharedRecord } from "@opscrew/connector-cloudflare";
 import type { RemoteExec } from "@opscrew/contracts";
+import { agePostQuantumAvailable, generateAgeIdentity } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { writeCloudflareRecord } from "../provision/shared-cloudflare";
 import { COPY_PATH } from "../secrets";
+import { legacyKeyWarning } from "../secrets/copy";
 import { recordServerAddress } from "../shared";
 import { createTestPhaseDeps, portainerPlan, type TestPhaseDeps } from "../testing";
 import { SERVER, testPlan } from "../verify/__fixtures__/plan";
@@ -101,6 +103,55 @@ describe("tlsStatusReport (FR-1462)", () => {
       "Secrets copy: none yet (`opscrew provision` makes it).",
     ]);
   });
+
+  /** The status lines of a Cloudflare-proxied app whose copy is sealed to `recipients`. */
+  async function copyStatus(recipients: string[]) {
+    const plan = testPlan();
+    const deps = await setup(plan);
+    await writeCloudflareRecord(deps.paths, record());
+    const copy = join(deps.paths.root, COPY_PATH);
+    await mkdir(dirname(copy), { recursive: true });
+    await writeFile(
+      copy,
+      JSON.stringify({
+        files: {},
+        sops: {
+          lastmodified: "2026-10-20T14:03:00Z",
+          age: recipients.map((recipient) => ({ recipient, enc: "sealed" })),
+        },
+      }),
+    );
+    const { lines } = await tlsStatusReport(deps, plan, {
+      tlsConnect: async () => {
+        throw new Error("no handshake behind Cloudflare's proxy");
+      },
+    });
+    return { deps, lines };
+  }
+
+  it("a copy sealed to legacy keys: its kind, and the legacy warning once under it (078 FR-7808)", async () => {
+    const legacy = () => generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+    const { deps, lines } = await copyStatus([legacy(), legacy()]);
+    expect(lines).toContain(
+      "Secrets copy: last updated 2026-10-20 14:03 UTC, 2 keys can open it (legacy).",
+    );
+    expect(lines.filter((line) => line.includes("legacy age key"))).toEqual([
+      `  Warning: ${legacyKeyWarning(deps.paths)}`,
+    ]);
+  });
+
+  it.skipIf(!agePostQuantumAvailable())(
+    "a copy sealed to post-quantum keys: its kind, no warning, no whole recipient (needs Node.js 24.15 or later)",
+    async () => {
+      const { lines } = await copyStatus([
+        generateAgeIdentity(undefined, { postQuantum: true }).recipient,
+      ]);
+      expect(lines).toContain(
+        "Secrets copy: last updated 2026-10-20 14:03 UTC, 1 key can open it (post-quantum).",
+      );
+      expect(lines.join(" ")).not.toMatch(/legacy|age1pq1/);
+    },
+  );
 
   it("reads DNS-only certificates, warns below 30 days with certbot's reason, and shows the copy", async () => {
     const plan = nginxPlan();
