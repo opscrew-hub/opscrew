@@ -56,7 +56,7 @@ const adopter = (() => {
 const ADOPTER = adopter.id as CloudProvider;
 /** The server's id in the provider's panel, as the interview recorded it. */
 const ID = adopter.samples.server.id;
-const COMMAND = "opscrew provision";
+const COMMAND = "opscrew provision --env staging";
 const ADDRESS = `module.server.${adopter.terraform.serverResourceType}`;
 const IPV6 = "2001:db8::20";
 
@@ -257,6 +257,7 @@ describe("requireAdoptableServer: the read before the plan", () => {
       message: expect.stringContaining(
         "changed since the plan was saved, so OpsCrew applied nothing; plan again",
       ),
+      hint: `Run \`${COMMAND}\` to plan again, then approve the new plan.`,
     });
     expect(await readAdoptedServer(w.deps.paths)).toMatchObject({ ipv4: OWN_IPV4, ipv6: IPV6 });
   });
@@ -264,13 +265,13 @@ describe("requireAdoptableServer: the read before the plan", () => {
 
 describe("the approval and the adoption after it", () => {
   it("names the server in the approval and says it is never wiped", () => {
-    const notes = adoptionNotes(adoptedPlan(), savedPlan());
+    const notes = adoptionNotes(adoptedPlan(), savedPlan(), COMMAND);
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain(`${adopter.displayName} ${adopter.serverNoun} ${ID} you ordered`);
     expect(notes[0]).toContain("It never wipes or reinstalls");
     // Once the state holds the record, or for a plan that adopts nothing: no note.
-    expect(adoptionNotes(adoptedPlan(), savedPlan(INPUT, "no-op"))).toEqual([]);
-    expect(adoptionNotes(ownPlan(), savedPlan())).toEqual([]);
+    expect(adoptionNotes(adoptedPlan(), savedPlan(INPUT, "no-op"), COMMAND)).toEqual([]);
+    expect(adoptionNotes(ownPlan(), savedPlan(), COMMAND)).toEqual([]);
   });
 
   it("adopts by the id the approved plan holds, never reinstalling, audited", async () => {
@@ -342,8 +343,9 @@ describe("the approval and the adoption after it", () => {
       ).rejects.toMatchObject({
         code: "PHASE_PRECONDITION",
         message: expect.stringContaining("doesn't say which one"),
+        hint: `Run \`${COMMAND}\` to plan again, then approve the new plan.`,
       });
-      expect(() => adoptionNotes(w.plan, saved)).toThrow(/doesn't say which one/);
+      expect(() => adoptionNotes(w.plan, saved, COMMAND)).toThrow(/doesn't say which one/);
     }
     expect(adopt).not.toHaveBeenCalled();
   });
@@ -368,7 +370,7 @@ describe("the approval and the adoption after it", () => {
       command: COMMAND,
     });
     expect(adopt).not.toHaveBeenCalled();
-    expect(adoptionNotes(plan, savedPlan())).toEqual([]);
+    expect(adoptionNotes(plan, savedPlan(), COMMAND)).toEqual([]);
   });
 });
 

@@ -1170,7 +1170,7 @@ async function provisionFlow(
         outputs: createdState,
         adoption: services.provider?.adoption,
         approving: approveHash !== undefined,
-        command,
+        command: rerun,
       });
     }
     await ownEngineEnv(deps, { target: ownTarget(plan) }, engineEnv);
@@ -1648,7 +1648,7 @@ async function provisionFlow(
           cancelledByPlan(plan, saved).map((s) => s.server),
         ),
         ...cancelApprovalNotes(plan, saved),
-        ...adoptionNotes(plan, saved),
+        ...adoptionNotes(plan, saved, rerun),
         ...(approveHash === undefined ? lost.notes : takeoverNotes(plan, saved)),
       ],
       // The marker of an apply under way, with the servers it creates: one that stops leaves it,
@@ -1663,7 +1663,7 @@ async function provisionFlow(
           adoption: services.provider?.adoption,
           deployPublicKey: deployKey.publicKeyOpenSsh,
           phase,
-          command,
+          command: rerun,
         });
         await markApplyStarted(deps, plan, saved);
       },

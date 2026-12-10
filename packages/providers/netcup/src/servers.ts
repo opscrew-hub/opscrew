@@ -24,10 +24,11 @@ export function parseAppTagFromNickname(nickname: string | null | undefined): st
 
 /**
  * OpsCrew's name for a server its nickname tags (`opscrew-app:<app>[ <label>]`): the label after
- * the app's tag, else the app's name; `undefined` for an untagged server.
+ * the app's tag, else the app's name; `undefined` for an untagged server. A note in brackets after
+ * the tag (`opscrew-app:<app> (<note>)`) is not a label.
  */
 function opscrewServerName(nickname: string | null | undefined): string | undefined {
-  const match = /(?:^|\s)opscrew-app:([a-z0-9][a-z0-9-]*)(?:\s+(\S+)|$)/i.exec(
+  const match = /(?:^|\s)opscrew-app:([a-z0-9][a-z0-9-]*)(?:\s+([^\s(]\S*)|\s|$)/i.exec(
     nickname?.trim() ?? "",
   );
   return match === null ? undefined : (match[2] ?? match[1]);

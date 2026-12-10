@@ -356,12 +356,15 @@ describe("netcup servers by OpsCrew's names", () => {
         server(301, "opscrew-app:shop db"),
         server(302, "opscrew-app:blog"),
         server(303, null),
+        // A note in brackets after the tag is not a label: the server keeps the app's name.
+        server(304, "opscrew-app:shop (ordered in the portal)"),
       ]),
     );
     expect(await api.findAppServers("shop", ["shop", "v303"])).toEqual([
       { id: "300", name: "shop", status: "running" },
       { id: "301", name: "db", status: "running" },
       { id: "303", name: "v303", status: "running", nameOnly: true },
+      { id: "304", name: "shop", status: "running" },
     ]);
   });
 

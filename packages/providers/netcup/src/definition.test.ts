@@ -124,6 +124,38 @@ describe("@opscrew/provider-netcup definition & connector (ADR 0029 D14)", () =>
     ]);
   });
 
+  it("refuses, through the connector, to release a server tagged for another app, changing nothing", async () => {
+    const changes: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target === NETCUP_TOKEN_URL) {
+        return jsonResponse({ access_token: "test-access-token", expires_in: 300 });
+      }
+      const method = init?.method ?? "GET";
+      if (method !== "GET") changes.push(`${method} ${target}`);
+      if (target === `${NETCUP_API_URL}/api/v1/servers/400?loadServerLiveInfo=true`) {
+        return jsonResponse({
+          id: 400,
+          name: "v220261400",
+          nickname: "opscrew-app:blog",
+          disabled: false,
+          serverLiveInfo: { state: "RUNNING" },
+        });
+      }
+      return jsonResponse({ message: `unexpected ${method} ${target}` }, 404);
+    });
+    const connector = netcupConnector({
+      env: { [NETCUP_ENV.refreshToken]: "fake-refresh-token-value", [NETCUP_ENV.userId]: "4242" },
+      fetch: fetchMock as unknown as typeof fetch,
+      redactor: new Redactor(),
+    });
+    await expect(connector.adoption?.release("400", "shop")).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("tagged for another OpsCrew app (blog)"),
+    });
+    expect(changes).toEqual([]);
+  });
+
   it("warns in verifyCredentials when Keycloak rotates the refresh token without printing any token value", async () => {
     const initialRefresh = "initial-refresh-token-secret-value";
     const rotatedRefresh = "rotated-refresh-token-secret-value";

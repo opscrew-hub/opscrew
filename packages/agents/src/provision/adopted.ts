@@ -114,7 +114,7 @@ export async function requireAdoptableServer(
       "PHASE_PRECONDITION",
       `The address of ${displayName}'s ${named} changed since the plan was saved, so OpsCrew applied nothing; plan again. Nothing was changed.`,
       {
-        hint: "Run `opscrew provision` without `--approve` to plan again, then approve the new plan.",
+        hint: `Run \`${input.command}\` to plan again, then approve the new plan.`,
       },
     );
   }
@@ -160,6 +160,7 @@ interface PlannedAdoption {
 function plannedAdoption(
   plan: Pick<DeployPlan, "target">,
   saved: Pick<SavedPlan, "changes" | "planJson">,
+  command: string,
 ): PlannedAdoption | undefined {
   const created = adoptedTarget(plan);
   if (created === undefined) return undefined;
@@ -177,7 +178,7 @@ function plannedAdoption(
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       `The plan records the ${cloudProvider(created.provider).serverNoun} you ordered, but its JSON doesn't say which one, so OpsCrew adopts and applies nothing. Nothing was changed.`,
-      { hint: "Run `opscrew provision` again without `--approve` to plan again." },
+      { hint: `Run \`${command}\` to plan again, then approve the new plan.` },
     );
   }
   return { created, id: after.data.input.server_id };
@@ -191,8 +192,9 @@ function plannedAdoption(
 export function adoptionNotes(
   plan: Pick<DeployPlan, "target" | "app">,
   saved: Pick<SavedPlan, "changes" | "planJson">,
+  command: string,
 ): string[] {
-  const planned = plannedAdoption(plan, saved);
+  const planned = plannedAdoption(plan, saved, command);
   if (planned === undefined) return [];
   const { displayName, serverNoun, texts } = cloudProvider(planned.created.provider);
   return [
@@ -222,7 +224,7 @@ export async function adoptApproved(
     command: string;
   },
 ): Promise<void> {
-  const planned = plannedAdoption(input.plan, input.saved);
+  const planned = plannedAdoption(input.plan, input.saved, input.command);
   if (planned === undefined) return;
   const { provider } = planned.created;
   const { displayName, serverNoun, texts } = cloudProvider(provider);
