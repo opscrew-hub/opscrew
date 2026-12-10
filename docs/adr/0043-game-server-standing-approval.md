@@ -188,3 +188,27 @@ design summary and the guide say this plainly.
 **Rejected.** Docker exec through the scoped proxy: the proxy can't check an exec's request body
 (`Cmd`, `User`, `Privileged`), and `POST /exec/<id>/start` isn't tied to a container. So a
 tampered agent could run anything as root, which can reach the host.
+
+### How the command reaches tmux (the lead, 2026-12-10)
+
+The agent's container (`node:24-alpine`, non-root, read-only root) has no tmux client. Adding one
+would need an image OpsCrew publishes, or a build on the server. And a tmux client only talks to a
+server of the same uid and a matching tmux version. So the socket goes to a **console relay**
+instead of the agent:
+
+- **The relay:** a small service in the app's Compose project for `console: linuxgsm` only. It
+  starts from the game's own pinned image, runs as the game's user, and gets no network. It mounts
+  only the shared tmux folder and a folder shared with the agent.
+  - It reads one command per line from a named pipe in that folder.
+  - It runs `tmux send-keys -t <session> -l "$line"`, then `send-keys Enter`, with the line passed
+    as a single argument, never evaluated.
+  - It writes `<request id> <exit code>` to a reply file.
+  - Its tmux is the game's own binary, so the versions always match.
+- **The agent:** keeps its deploy uid, its mounts and the scoped proxy as they are.
+  - It refuses a command that holds a newline or a control character.
+  - It writes the request id and the command to the pipe and waits for the relay's reply.
+  - `ok` means exit 0. No reply within the timeout is an error.
+- **The reach:** the relay, not the agent, holds the tmux socket. A tampered agent can only type
+  one line into the game's console. A tampered relay has the same reach the amendment above
+  discloses: commands as the game's user, inside the game container. The relay's script is
+  rendered by OpsCrew and mounted read-only, like the agent's.
