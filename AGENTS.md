@@ -189,18 +189,16 @@ reviews and merges every pull request; nothing reaches `main` any other way.
   - Never one pull request per task.
   - **Description:** what it does, which issues it resolves (a `Fixes #n` line for each), how you
     tested it (commands and results), and every open question.
-  - **Notes for the reviewer** (Mihailo, 2026-12-10): before you mark it ready (or open it
-    ready), the description gets this section, so the reviewer doesn't have to ask:
-    - every departure from the task's Accept, the spec or the plan, and why;
+  - **Notes for the reviewer** (Mihailo, 2026-12-10): right before you mark it ready for review
+    (or right after you open it ready), post one signed comment on it, but only when the reviewer
+    would otherwise have to ask:
+    - departures from the task's Accept, the spec or the plan, and why;
     - files changed outside the task's Owns, and who approved them;
-    - choices a reviewer would otherwise ask about: a dependency, a migration, a skipped test,
-      behaviour that looks wrong but is meant;
-    - "None" when there is nothing.
+    - a dependency, a migration, a skipped test, or behaviour that looks wrong but is meant.
 
-    It lives in the description, never in a comment, so it stays current: edit it when a fix round
-    changes any of it. With nothing to note, post no comment about it. When the lead opens the
-    pull request for an implementer agent's branch, the lead writes the section from the agent's
-    final report.
+    With nothing to note, post no comment at all: no "nothing to note", no "ready for review", and
+    no empty section in the description. When the lead opens the pull request for an implementer
+    agent's branch, the lead posts this comment from the agent's report, under the same rule.
   - **Provider changes:** when adding a provider or changing its capabilities, check the matching
     release in `opscrew-control-plane`. Verify the provider appears where users select or view it,
     its credentials can be configured, and the dashboard offers the actions it supports. Record
