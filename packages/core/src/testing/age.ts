@@ -1,9 +1,10 @@
 /**
  * age encryption for tests: what the servers' pinned age writes for a snapshot's off-server copy
  * (age-encryption.org/v1), so `ageDecryptStream` is tested against age's format with keys a test
- * generates, of both kinds. Production never encrypts on this computer. The post-quantum half is
- * written apart from `crypto/xwing.ts` (its HKDF is Node.js's `hkdfSync`), so the two check each
- * other in the round trips.
+ * generates, of both kinds. Production never encrypts on this computer. Only its HKDF differs from
+ * `crypto/xwing.ts` (Node.js's `hkdfSync` here, HMAC there); the rest follows the same reading of
+ * the specs, so a round trip doesn't check that reading. age's published test vectors (run in the
+ * lead's review) and the live check with age 1.4 (T7811) do.
  */
 import * as nodeCrypto from "node:crypto";
 import {
