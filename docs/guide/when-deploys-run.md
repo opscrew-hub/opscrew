@@ -138,13 +138,16 @@ starting with `This run deploys:`:
 - Git can't fetch the running commit: the repository no longer has it (after a force-push), or Git
   can't reach the repository.
 - The ignore file or `railpack.json` differs from the one `opscrew provision` read when it wrote
-  the workflow, or was added or removed since: also a `<Dockerfile>.dockerignore` added beside a
-  build context's `.dockerignore`, which the build then reads instead. The run's summary then says
-  to run `opscrew provision`, which writes the workflow again with the new rules.
+  the workflow, or was added or removed since: also a `<Dockerfile>.dockerignore` added beside the
+  Dockerfile when the build read the context's `.dockerignore` or none, since the build then reads
+  it instead. The run's summary then says to run `opscrew provision`, which writes the workflow
+  again with the new rules.
 - A changed path holds a character Git quotes in its file lists, such as a double quote, a
   backslash or a control character.
 - A changed path holds a character outside ASCII, the ignore file has a `?` or a `[^...]` class,
   and the runner's `awk` can't read UTF-8 (mawk and busybox's `awk` can't; gawk can).
+- A changed path's name isn't valid UTF-8, the ignore file has a `?` or a `[^...]` class, and the
+  runner's `awk` reads UTF-8: it then matches no rule to that path.
 - `awk` gives no answer OpsCrew knows, as an `awk` that failed does.
 
 When the check job fails, the run builds and deploys as it did before the check. A run started by

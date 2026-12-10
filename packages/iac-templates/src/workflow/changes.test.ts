@@ -658,6 +658,48 @@ describe.skipIf(!shWorks())(
       });
     });
 
+    it.each([
+      ["this runner's awk", false],
+      ["an awk with no UTF-8 locale", true],
+    ])("deploys a changed path that is not valid UTF-8, with %s", (_what, bytes) => {
+      if (bytes) byteAwk();
+      const running = repository(app("docs\ntemp?\n"));
+      // The head commit adds a\351 through the index: no file system has to hold that name.
+      const source = `${work}/source`;
+      const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], {
+        cwd: source,
+        input: "x\n",
+        encoding: "utf8",
+      }).stdout.trim();
+      const entry = Buffer.concat([
+        Buffer.from(`100644 ${blob}\ta`),
+        Buffer.from([0xe9]),
+        Buffer.from("\n"),
+      ]);
+      const index = spawnSync("git", ["update-index", "--index-info"], {
+        cwd: source,
+        input: entry,
+      });
+      expect(index.status, String(index.stderr)).toBe(0);
+      git(source, "commit", "-q", "-m", "odd path");
+      git(source, "push", "-q", pathToFileURL(`${work}/origin.git`).href, "HEAD:refs/heads/main");
+      // The checkout's branch moves to it; its files stay those of the running commit.
+      const checkout = `${work}/checkout`;
+      git(checkout, "fetch", "-q", "--depth=1", "origin", "main");
+      git(checkout, "reset", "-q", "--soft", "FETCH_HEAD");
+      const result = check(running, ignoreFile("docs\ntemp?\n"));
+      // gawk under C.UTF-8 matches no rule on that line, not even ^.*$; mawk and busybox count bytes.
+      const utf8 =
+        !bytes &&
+        spawnSync("sh", ["-c", `printf '\\303\\251\\n' | ${UTF8_PROBE}`], { encoding: "utf8" })
+          .status === 0;
+      expect(result.outputs, result.output).toEqual({
+        decision: "deploy",
+        reason: utf8 ? "unreadable-path" : "non-ascii",
+      });
+      expect(result.summary).toBe("");
+    });
+
     describe("after the running commit's read", () => {
       /** Runs the running step with docker answering `out` and `status`, then the check. */
       function job(out: string, status = 0) {

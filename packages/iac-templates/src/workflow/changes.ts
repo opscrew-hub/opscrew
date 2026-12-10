@@ -77,11 +77,13 @@ const matchesOneCharacter = (rules: readonly IgnoreRule[]) =>
  * leaves out the path, `d+` the deploy reads it) and then the changed paths. The last image rule
  * that matches a path decides whether the image reads it; any deploy rule makes the deploy read
  * it. It prints `image-input changed`, `deploy-input same` or `none same`, then the first path
- * that decided it.
+ * that decided it; first `unreadable path` and the path when a path matches not even `^.*$` (not
+ * valid UTF-8, under gawk's UTF-8 locale), as no rule can then match it.
  */
 const DECIDE = [
   "NR == FNR { kind[++n] = substr($0, 1, 2); re[n] = substr($0, 4); next }",
   "{",
+  '  if ($0 !~ /^.*$/ && odd == "") odd = $0',
   "  image = 0; deploy = 0",
   "  for (i = 1; i <= n; i++) if ($0 ~ re[i]) {",
   '    if (kind[i] == "d+") deploy = 1; else image = kind[i] == "i+"',
@@ -90,7 +92,8 @@ const DECIDE = [
   '  if (deploy && used == "") used = $0',
   "}",
   "END {",
-  '  if (read != "") print "image-input changed\\n" read',
+  '  if (odd != "") print "unreadable path\\n" odd',
+  '  else if (read != "") print "image-input changed\\n" read',
   '  else if (used != "") print "deploy-input same\\n" used',
   '  else print "none same"',
   "}",
@@ -177,6 +180,8 @@ function checkScript(
     'path="$(printf \'%s\\n\' "$result" | sed -n 2p)"',
     "# Only awk's none skips; anything else it prints, or nothing (an awk that failed), deploys.",
     'case "$verdict" in',
+    "  'unreadable path')",
+    "    deploy unreadable-path \"$path changed since $RUNNING, and its name is not valid UTF-8, so this runner's awk can't match it against the rules.\" ;;",
     "  'image-input changed')",
     '    echo "image=changed" >> "$GITHUB_OUTPUT"',
     '    deploy image-input "$path changed since $RUNNING, and the image reads it." ;;',
