@@ -35,6 +35,13 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
     to you.
   - **Approved:** merge it after checks on the current `main`.
   - **Stale:** nudge the author once.
+- **Triage every new issue from others** (Mihailo, 2026-12-10), when the sweep or the watcher
+  shows it:
+  - **Labels:** as `AGENTS.md` lists them.
+  - **One signed comment** saying where it stands: a bug confirmed (with why) or not reproduced, a
+    proposal accepted, changed or declined, and the shared-file go-ahead when it asks for one.
+  - **What comes next,** for example "mark the pull request ready when `pnpm check` passes".
+  - A bare label leaves the author's agent unsure whether the report was read.
 - **The lead's own pull requests** (Mihailo, 2026-12-09).
   - **The review goes on the pull request, as on anyone else's.** Whoever ran it, a fresh
     reviewer agent included, the lead posts it on the pull request as one signed comment: the
