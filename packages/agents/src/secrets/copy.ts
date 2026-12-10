@@ -4,6 +4,9 @@
  * restore does.
  */
 import {
+  type AgeKeyKind,
+  ageKeyKind,
+  agePostQuantumDefault,
   errorText,
   generateAgeIdentity,
   isAgeRecipient,
@@ -11,6 +14,7 @@ import {
   plural,
   readTextIfExists,
   sha256Hex,
+  shortAgeRecipient,
   sopsEncrypt,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -158,11 +162,42 @@ export function oldCommitsNote(path: string): string {
   return `Older commits of ${path} can still be opened with the old key. If the old key may have leaked, change the secrets themselves too (the generated passwords, the deploy key and the state passphrase), because anyone with the old key and an old commit can read them.`;
 }
 
-/** A new age key, registered with the redactor at once. */
+/** The kind of the age keys this run makes: `deps.agePostQuantum`, else core's default. */
+function newKeyKind(deps: PhaseDeps): AgeKeyKind {
+  return (deps.agePostQuantum ?? agePostQuantumDefault()) ? "post-quantum" : "legacy";
+}
+
+/** A new age key of {@link newKeyKind}, registered with the redactor at once. */
 function newKey(deps: PhaseDeps): { identity: string; recipient: string } {
-  const key = generateAgeIdentity();
+  const key = generateAgeIdentity(undefined, {
+    postQuantum: newKeyKind(deps) === "post-quantum",
+  });
   deps.redactor.addLiteral(key.identity, "age-identity");
   return key;
+}
+
+/** How each kind of age key is named in messages, and how its recipient starts. */
+const KINDS: Record<AgeKeyKind, { name: string; form: string }> = {
+  "post-quantum": { name: "a post-quantum", form: "age1pq1…" },
+  legacy: { name: "a legacy", form: "age1…" },
+};
+
+const UPDATE_NODE = " Or update Node.js to 24.15 or later, which makes post-quantum keys.";
+
+/**
+ * Stops, before anything is encrypted or written, when the backup recipient is not of `kind`, the
+ * main key's (`main` names it): a copy sealed to both kinds is only as strong as the legacy key
+ * (078 FR-7807). The message shows recipients shortened; `instead` says what to give.
+ */
+function requireBackupKind(kind: AgeKeyKind, main: string, backup: string, instead: string) {
+  // checkRecipient has checked it is a recipient, of one kind or the other.
+  const other = ageKeyKind(backup) as AgeKeyKind;
+  if (other === kind) return;
+  throw new OpsCrewError(
+    "INVALID_INPUT",
+    `${main} is ${KINDS[kind].name} age key and the backup key (${shortAgeRecipient(backup)}) is ${KINDS[other].name} one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.`,
+    { hint: instead },
+  );
 }
 
 /** An age recipient the user gave (`what` names it), refused when it is not one. */
@@ -334,8 +369,20 @@ export async function refreshRecoveryCopy(
         return { changed: false, warning: NO_KEY_FILE };
       }
     }
-    const backup = await options.backup?.();
-    recipients = [main, ...(backup !== undefined ? [checkRecipient(backup, "backup key")] : [])];
+    const offered = await options.backup?.();
+    const backup = offered === undefined ? undefined : checkRecipient(offered, "backup key");
+    if (backup !== undefined) {
+      const kind = ageKeyKind(main) as AgeKeyKind;
+      requireBackupKind(
+        kind,
+        own === undefined
+          ? "The new key OpsCrew makes"
+          : `Your age key (${shortAgeRecipient(own)})`,
+        backup,
+        `Give ${KINDS[kind].name} backup key (${KINDS[kind].form}), or none.${own === undefined && kind === "legacy" ? UPDATE_NODE : ""}`,
+      );
+    }
+    recipients = [main, ...(backup !== undefined ? [backup] : [])];
   }
 
   const folderCopy = await folderCopyFor(deps, async () => plan.app.name);
@@ -426,6 +473,15 @@ export async function rotateRecoveryKey(
       : input.backup !== undefined
         ? checkRecipient(input.backup, "backup key")
         : (await readRecipients(deps.paths))?.[1];
+  const kind = newKeyKind(deps);
+  if (backup !== undefined) {
+    requireBackupKind(
+      kind,
+      "The new key OpsCrew makes",
+      backup,
+      `Give ${KINDS[kind].name} backup key with \`--backup ${KINDS[kind].form}\`, or drop it with \`--no-backup\`.${kind === "legacy" ? UPDATE_NODE : ""}`,
+    );
+  }
   const folderCopy = await folderCopyFor(deps, () => planApp(deps));
   const decided = await mayCommit(deps, record, input, repositoryCopy !== undefined);
   const command = "opscrew rotate recovery-key";

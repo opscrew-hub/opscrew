@@ -1,7 +1,15 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ageRecipientOf, generateAgeIdentity, isAgeRecipient, sha256Hex } from "@opscrew/core";
+import {
+  ageKeyKind,
+  agePostQuantumAvailable,
+  ageRecipientOf,
+  generateAgeIdentity,
+  isAgeRecipient,
+  sha256Hex,
+  shortAgeRecipient,
+} from "@opscrew/core";
 import type { RenderedFile } from "@opscrew/iac-templates";
 import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -769,6 +777,192 @@ describe("rotateRecoveryKey", () => {
     ).toBe("SECRETS_COPY_CHANGED_ELSEWHERE");
     await expect(stat(join(keys, "rotated.txt"))).rejects.toThrow();
   });
+});
+
+/** A legacy key, or a post-quantum one (which needs Node.js 24.15 or later). */
+const legacyKey = () => generateAgeIdentity(undefined, { postQuantum: false });
+const pqKey = () => generateAgeIdentity(undefined, { postQuantum: true });
+/** Post-quantum keys need Node.js 24.15 or later: on an older one, the tests that make one skip. */
+const NO_PQ = !agePostQuantumAvailable();
+
+/** Each recipient's kind in the creation rule of `.sops.yaml` among `files`. */
+function ruleKinds(files: readonly RenderedFile[]) {
+  const rule = files.find((file) => file.path === SOPS_CONFIG_PATH);
+  return (parse(rule?.content ?? "").creation_rules[0].age as string).split(",").map(ageKeyKind);
+}
+
+describe("one kind per copy (078 FR-7807)", () => {
+  /** A provisioned project with no copy yet, whose new keys are post-quantum when `pq`. */
+  async function firstCopyWorld(pq: boolean) {
+    const world = await recoveryWorld();
+    world.deps.agePostQuantum = pq;
+    await writeLocal(world.deps, provisionedFiles());
+    await writeArtifact("plan", world.deps.paths.files.plan, testPlan());
+    return { ...world, keyFile: join(world.keys, "age-key.txt") };
+  }
+
+  /** {@link firstCopyWorld} with its first copy made with `backup` and in the repository. */
+  async function withCopy(pq: boolean, backup: string) {
+    const world = await firstCopyWorld(pq);
+    const first = changed(
+      await refreshRecoveryCopy(world.deps, PLAN, {
+        repositoryPrivate: async () => true,
+        keyOut: async () => world.keyFile,
+        backup: async () => backup,
+      }),
+    );
+    await writeRepositoryFiles(world.root, first.repositoryFiles);
+    return world;
+  }
+
+  /** A whole post-quantum recipient: `age1pq1` and more than the 10 characters its short form keeps. */
+  const WHOLE_PQ = /age1pq1[a-z0-9]{11}/;
+
+  it.skipIf(NO_PQ)(
+    "the first copy: a backup of the other kind than the main key is refused before sops runs or a key file is written (needs Node.js 24.15 or later)",
+    async () => {
+      const [hybrid, old] = [pqKey(), legacyKey()];
+      const cases = [
+        // A new post-quantum key with a legacy backup, and the reverse.
+        { pq: true, backup: old.recipient, says: /new key .*post-quantum.*backup key .*legacy/ },
+        {
+          pq: false,
+          backup: hybrid.recipient,
+          says: /new key .*legacy.*backup key .*post-quantum/,
+        },
+        // The user's own key with a backup of the other kind, both ways.
+        {
+          pq: true,
+          own: hybrid.recipient,
+          backup: old.recipient,
+          says: /Your age key .*post-quantum.*backup key .*legacy/,
+        },
+        {
+          pq: true,
+          own: old.recipient,
+          backup: hybrid.recipient,
+          says: /Your age key .*legacy.*backup key .*post-quantum/,
+        },
+      ];
+      for (const { pq, own, backup, says } of cases) {
+        const { deps, sops, keyFile } = await firstCopyWorld(pq);
+        const error = await failure(
+          refreshRecoveryCopy(deps, PLAN, {
+            repositoryPrivate: async () => true,
+            ...(own !== undefined ? { recipient: async () => own } : {}),
+            keyOut: async () => keyFile,
+            backup: async () => backup,
+          }),
+        );
+        expect(error.code).toBe("INVALID_INPUT");
+        expect(error.message).toMatch(says);
+        expect(error.message).toContain("only as strong as the legacy key");
+        // Recipients only shortened, and never an identity.
+        const shown = `${error.message} ${error.hint}`;
+        expect(shown).not.toMatch(WHOLE_PQ);
+        if (own !== undefined || !pq) expect(shown).toContain(shortAgeRecipient(hybrid.recipient));
+        for (const identity of [hybrid.identity, old.identity]) {
+          expect(shown).not.toContain(identity);
+        }
+        expect(sops.calls).toEqual([]);
+        await expect(stat(keyFile)).rejects.toThrow();
+        await expect(stat(join(deps.paths.stateDir, "recovery.json"))).rejects.toThrow();
+      }
+    },
+  );
+
+  it.skipIf(NO_PQ)(
+    "the first copy: same-kind pairs, and single keys of either kind, pass (needs Node.js 24.15 or later)",
+    async () => {
+      const cases = [
+        { pq: true, backup: pqKey().recipient },
+        { pq: false, backup: legacyKey().recipient },
+        { pq: true, own: pqKey().recipient, backup: pqKey().recipient },
+        { pq: true, own: legacyKey().recipient, backup: legacyKey().recipient },
+        { pq: true },
+        { pq: false },
+        { pq: false, own: pqKey().recipient },
+        { pq: true, own: legacyKey().recipient },
+      ];
+      for (const { pq, own, backup } of cases) {
+        const { deps, keyFile } = await firstCopyWorld(pq);
+        const result = changed(
+          await refreshRecoveryCopy(deps, PLAN, {
+            repositoryPrivate: async () => true,
+            ...(own !== undefined ? { recipient: async () => own } : {}),
+            keyOut: async () => keyFile,
+            ...(backup !== undefined ? { backup: async () => backup } : {}),
+          }),
+        );
+        const kind = own !== undefined ? ageKeyKind(own) : pq ? "post-quantum" : "legacy";
+        expect(ruleKinds(result.repositoryFiles)).toEqual(
+          backup === undefined ? [kind] : [kind, kind],
+        );
+      }
+    },
+  );
+
+  it("rotateRecoveryKey: a kept legacy backup is refused for a post-quantum new key before the key file is written or sops runs", async () => {
+    const { deps, keys, sops } = await withCopy(false, legacyKey().recipient);
+    deps.agePostQuantum = true;
+    const keyOut = join(keys, "rotated.txt");
+    const calls = sops.calls.length;
+    const error = await failure(rotateRecoveryKey(deps, { keyOut }));
+    expect(error.code).toBe("INVALID_INPUT");
+    expect(error.message).toMatch(/new key .*post-quantum.*backup key .*legacy/);
+    expect(error.message).toContain("only as strong as the legacy key");
+    expect(error.hint).toContain("`--backup age1pq1…`");
+    expect(error.hint).toContain("`--no-backup`");
+    expect(sops.calls).toHaveLength(calls);
+    await expect(stat(keyOut)).rejects.toThrow();
+  });
+
+  it.skipIf(NO_PQ)(
+    "rotateRecoveryKey to a post-quantum key: --no-backup and a post-quantum --backup proceed with post-quantum keys only (needs Node.js 24.15 or later)",
+    async () => {
+      const { deps, keys, root } = await withCopy(false, legacyKey().recipient);
+      deps.agePostQuantum = true;
+      const dropped = await rotateRecoveryKey(deps, {
+        keyOut: join(keys, "dropped.txt"),
+        backup: null,
+      });
+      expect(ruleKinds(dropped.files)).toEqual(["post-quantum"]);
+      expect(dropped.message).toContain("Older commits of opscrew/secrets.sops.json");
+      await writeRepositoryFiles(root, dropped.files);
+      const given = await rotateRecoveryKey(deps, {
+        keyOut: join(keys, "given.txt"),
+        backup: pqKey().recipient,
+      });
+      expect(ruleKinds(given.files)).toEqual(["post-quantum", "post-quantum"]);
+      expect(given.message).toContain("Older commits of opscrew/secrets.sops.json");
+      const identity = (await readFile(join(keys, "given.txt"), "utf8")).split("\n")[2] as string;
+      expect(ageKeyKind(identity)).toBe("post-quantum");
+    },
+  );
+
+  it.skipIf(NO_PQ)(
+    "rotateRecoveryKey to a legacy key: the same rule the other way round (needs Node.js 24.15 or later)",
+    async () => {
+      const { deps, keys, sops } = await withCopy(true, pqKey().recipient);
+      deps.agePostQuantum = false;
+      const calls = sops.calls.length;
+      const keyOut = join(keys, "rotated.txt");
+      for (const backup of [undefined, pqKey().recipient]) {
+        const error = await failure(
+          rotateRecoveryKey(deps, { keyOut, ...(backup !== undefined ? { backup } : {}) }),
+        );
+        expect(error.code).toBe("INVALID_INPUT");
+        expect(error.message).toMatch(/new key .*legacy.*backup key .*post-quantum/);
+        expect(error.hint).toContain("`--backup age1…`");
+        expect(error.hint).toContain("`--no-backup`");
+        expect(`${error.message} ${error.hint}`).not.toMatch(WHOLE_PQ);
+        expect(sops.calls).toHaveLength(calls);
+        await expect(stat(keyOut)).rejects.toThrow();
+      }
+      const dropped = await rotateRecoveryKey(deps, { keyOut, backup: null });
+      expect(ruleKinds(dropped.files)).toEqual(["legacy"]);
+    },
+  );
 });
 
 describe("two apps' copies (T2839)", () => {
