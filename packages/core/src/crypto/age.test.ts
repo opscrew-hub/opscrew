@@ -7,6 +7,7 @@ import { ageEncrypt } from "../testing/age";
 import { fakeSecret } from "../testing/fake-secrets";
 import {
   AGE_IDENTITY_LINE,
+  type AgeKeyKind,
   ageDecryptStream,
   ageIdentities,
   ageKeyKind,
@@ -344,21 +345,29 @@ describe("age key forms", () => {
   });
 });
 
-/** `encrypted` through {@link ageDecryptStream}, written in `piece`-byte writes. */
-async function decrypt(encrypted: Buffer, identity: string, piece = 1000): Promise<Buffer> {
+/** `encrypted` through {@link ageDecryptStream} (or `open`), written in `piece`-byte writes. */
+async function decrypt(
+  encrypted: Buffer,
+  identity: string,
+  piece = 1000,
+  open = ageDecryptStream,
+): Promise<Buffer> {
   const pieces = function* () {
     for (let at = 0; at < encrypted.length; at += piece) yield encrypted.subarray(at, at + piece);
   };
-  const out = ageDecryptStream(identity);
+  const out = open(identity);
   const [read] = await Promise.all([buffer(out), pipeline(Readable.from(pieces()), out)]);
   return read;
 }
 
 /** The error {@link decrypt} fails with. */
-async function refusal(encrypted: Buffer, identity: string): Promise<{ code?: string }> {
+async function refusal(
+  encrypted: Buffer,
+  identity: string,
+): Promise<{ code?: string; message?: string }> {
   return decrypt(encrypted, identity).then(
     () => ({ code: "none" }),
-    (error: { code?: string }) => error,
+    (error: { code?: string; message?: string }) => error,
   );
 }
 
@@ -371,12 +380,50 @@ describe("AGE_IDENTITY_LINE", () => {
   });
 });
 
+/** A new key of `kind`. */
+const keyOf = (kind: AgeKeyKind) =>
+  generateAgeIdentity(undefined, { postQuantum: kind === "post-quantum" });
+/** `it` for a key of `kind`, and its name's ending: a post-quantum test needs Node.js 24.15. */
+const forKind = {
+  legacy: { test: it, name: "(legacy key)" },
+  "post-quantum": { test: hybrid, name: `(post-quantum key) ${needs}` },
+};
+/** Where an age file's header ends: after the footer line's newline. */
+const headerEnd = (encrypted: Buffer) =>
+  encrypted.indexOf("\n", encrypted.indexOf("\n--- ") + 1) + 1;
+/** The type of each stanza in an age file's header. */
+const stanzaTypes = (encrypted: Buffer) =>
+  encrypted
+    .subarray(0, headerEnd(encrypted))
+    .toString()
+    .split("\n")
+    .filter((line) => line.startsWith("-> "))
+    .map((line) => line.split(" ")[1]);
+/** Unpadded standard base64, as age writes it. */
+const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64").replace(/=+$/, "");
+
+/**
+ * A post-quantum file's only stanza: its `enc` argument, its body line, and the file with the
+ * stanza's argument and body lines replaced (the header's MAC left as it was).
+ */
+function onlyStanza(encrypted: Buffer) {
+  const end = headerEnd(encrypted);
+  const header = encrypted.subarray(0, end).toString();
+  const [stanza = "", enc = "", body = ""] = /-> mlkem768x25519 (\S+)\n(\S+)\n/.exec(header) ?? [];
+  const replaced = (args: string, bodyLine: string) =>
+    Buffer.concat([
+      Buffer.from(header.replace(stanza, `-> ${args}\n${bodyLine}\n`)),
+      encrypted.subarray(end),
+    ]);
+  return { enc, body, replaced };
+}
+
 describe("age decryption", () => {
   const sizes = [0, 1, 65_535, 65_536, 65_537, 3 * 65_536, 3 * 65_536 + 100];
 
-  it("opens what age's format encrypts to a key generated here, streaming every size whole", async () => {
-    const { identity, recipient } = generateAgeIdentity();
-    const other = generateAgeIdentity().recipient;
+  it("opens what age's format encrypts to a legacy key, streaming every size whole", async () => {
+    const { identity, recipient } = keyOf("legacy");
+    const other = keyOf("legacy").recipient;
     for (const size of sizes) {
       const plain = randomBytes(size);
       const encrypted = ageEncrypt(plain, [other, recipient]);
@@ -389,76 +436,240 @@ describe("age decryption", () => {
     expect((await decrypt(ageEncrypt(plain, [recipient]), keyFile)).equals(plain)).toBe(true);
   });
 
-  it("refuses a file not encrypted to the key, without its identity in the message", async () => {
-    const { identity } = generateAgeIdentity();
-    const encrypted = ageEncrypt(randomBytes(100), [generateAgeIdentity().recipient]);
-    const error = (await refusal(encrypted, identity)) as { code?: string; message?: string };
-    expect(error.code).toBe("SECRETS_KEY_REJECTED");
-    expect(error.message).not.toContain(identity.slice(16));
-  });
+  hybrid(
+    `opens a post-quantum file, a mixed one and one for two post-quantum keys ${needs}`,
+    async () => {
+      const pq = keyOf("post-quantum");
+      const otherPq = keyOf("post-quantum");
+      const legacy = keyOf("legacy");
+      const files = [
+        { name: "post-quantum", recipients: [pq.recipient], keys: [pq] },
+        { name: "mixed", recipients: [legacy.recipient, pq.recipient], keys: [pq, legacy] },
+        {
+          name: "two post-quantum",
+          recipients: [otherPq.recipient, pq.recipient],
+          keys: [pq, otherPq],
+        },
+      ];
+      for (const { name, recipients, keys } of files) {
+        for (const size of sizes) {
+          const plain = randomBytes(size);
+          const encrypted = ageEncrypt(plain, recipients);
+          for (const { identity } of keys) {
+            expect((await decrypt(encrypted, identity)).equals(plain), `${name}, ${size}`).toBe(
+              true,
+            );
+            expect((await decrypt(encrypted, `${identity}\n`, 70_000)).equals(plain)).toBe(true);
+          }
+        }
+        // An age key file's text, as age-keygen writes it.
+        const keyFile = `# created: 2026-12-10T00:00:00Z\r\n# public key: ${pq.recipient}\r\n${pq.identity}\r\n`;
+        const plain = randomBytes(10);
+        expect((await decrypt(ageEncrypt(plain, recipients), keyFile)).equals(plain), name).toBe(
+          true,
+        );
+      }
+    },
+  );
 
-  it("refuses a changed chunk, a changed header, a truncated file and added bytes", async () => {
-    const { identity, recipient } = generateAgeIdentity();
-    const plain = randomBytes(3 * 65_536 + 100);
-    const encrypted = ageEncrypt(plain, [recipient]);
-    const headerEnd = encrypted.indexOf("\n", encrypted.indexOf("\n--- ") + 1) + 1;
-    const flip = (at: number) => {
-      const copy = Buffer.from(encrypted);
-      copy[at] = (copy[at] as number) ^ 1;
-      return copy;
-    };
-    const firstChunk = headerEnd + 16;
-    for (const bad of [
-      flip(firstChunk + 10),
-      flip(encrypted.length - 1),
-      // Another version, and a stanza added: the header's MAC covers every stanza.
-      Buffer.concat([
-        Buffer.from(
-          encrypted
-            .subarray(0, headerEnd)
-            .toString()
-            .replace("age-encryption.org/v1", "age-encryption.org/v2"),
-        ),
-        encrypted.subarray(headerEnd),
-      ]),
-      Buffer.concat([
-        Buffer.from(encrypted.subarray(0, headerEnd).toString().replace("\n---", "\n-> x\n\n---")),
-        encrypted.subarray(headerEnd),
-      ]),
-      encrypted.subarray(0, firstChunk + 2 * 65_552),
-      encrypted.subarray(0, encrypted.length - 5),
-      encrypted.subarray(0, headerEnd - 3),
-      Buffer.concat([encrypted, Buffer.from("more")]),
-    ]) {
-      const error = await refusal(bad, identity);
-      expect(error.code).toBe("ARTIFACT_INVALID");
-    }
-    // A changed MAC itself.
-    const macAt = encrypted.indexOf("\n--- ") + 6;
-    const changedMac = Buffer.from(encrypted);
-    changedMac[macAt] = changedMac[macAt] === 65 ? 66 : 65;
-    expect((await refusal(changedMac, identity)).code).toBe("ARTIFACT_INVALID");
-  });
+  hybrid(
+    `opens a legacy file and a post-quantum one with a key text of both kinds ${needs}`,
+    async () => {
+      const legacy = keyOf("legacy");
+      const pq = keyOf("post-quantum");
+      const legacyLines = [`# public key: ${legacy.recipient}`, legacy.identity];
+      const pqLines = [`# public key: ${pq.recipient}`, pq.identity];
+      for (const lines of [
+        ["# created: 2026-12-10T00:00:00Z", ...legacyLines, "", ...pqLines, ""],
+        ["# created: 2026-12-10T00:00:00Z", ...pqLines, "", ...legacyLines, ""],
+      ]) {
+        for (const recipient of [legacy.recipient, pq.recipient]) {
+          const plain = randomBytes(70_000);
+          const encrypted = ageEncrypt(plain, [recipient]);
+          expect((await decrypt(encrypted, lines.join("\r\n"))).equals(plain)).toBe(true);
+          expect((await decrypt(encrypted, lines.join("\n"), 70_000)).equals(plain)).toBe(true);
+        }
+      }
+    },
+  );
 
-  it("writes nothing of a chunk whose tag doesn't check", async () => {
-    const { identity, recipient } = generateAgeIdentity();
-    const encrypted = ageEncrypt(randomBytes(2 * 65_536 + 7), [recipient]);
-    const headerEnd = encrypted.indexOf("\n", encrypted.indexOf("\n--- ") + 1) + 1;
-    const bad = Buffer.from(encrypted);
-    const second = headerEnd + 16 + 65_552 + 3;
-    bad[second] = (bad[second] as number) ^ 1;
-    const out = ageDecryptStream(identity);
-    const written: Buffer[] = [];
-    out.on("data", (data: Buffer) => written.push(data));
-    await expect(pipeline(Readable.from([bad]), out)).rejects.toMatchObject({
-      code: "ARTIFACT_INVALID",
+  hybrid(
+    `writes mlkem768x25519 stanzas for post-quantum recipients, X25519 for legacy ${needs}`,
+    () => {
+      const legacy = keyOf("legacy").recipient;
+      const pq = keyOf("post-quantum").recipient;
+      const x = Buffer.from("x");
+      expect(stanzaTypes(ageEncrypt(x, [legacy, pq, legacy]))).toEqual([
+        "X25519",
+        "mlkem768x25519",
+        "X25519",
+      ]);
+      expect(stanzaTypes(ageEncrypt(x, [pq, pq]))).toEqual(["mlkem768x25519", "mlkem768x25519"]);
+      expect(stanzaTypes(ageEncrypt(x, [legacy]))).toEqual(["X25519"]);
+      const { enc, body } = onlyStanza(ageEncrypt(x, [pq]));
+      expect(Buffer.from(enc, "base64").length).toBe(1120);
+      expect(Buffer.from(body, "base64").length).toBe(32);
+    },
+  );
+
+  for (const kind of ["legacy", "post-quantum"] as const) {
+    const { test, name } = forKind[kind];
+
+    test(`refuses a file not encrypted to the key, without its identity in the message ${name}`, async () => {
+      const { identity } = keyOf(kind);
+      const encrypted = ageEncrypt(randomBytes(100), [keyOf(kind).recipient]);
+      const error = await refusal(encrypted, identity);
+      expect(error.code).toBe("SECRETS_KEY_REJECTED");
+      expect(error.message).not.toContain(identity.slice(-58));
     });
-    expect(Buffer.concat(written).length).toBe(65_536);
+
+    test(`refuses a changed chunk, a changed header, a truncated file and added bytes ${name}`, async () => {
+      const { identity, recipient } = keyOf(kind);
+      const plain = randomBytes(3 * 65_536 + 100);
+      const encrypted = ageEncrypt(plain, [recipient]);
+      const end = headerEnd(encrypted);
+      const flip = (at: number) => {
+        const copy = Buffer.from(encrypted);
+        copy[at] = (copy[at] as number) ^ 1;
+        return copy;
+      };
+      const firstChunk = end + 16;
+      for (const bad of [
+        flip(firstChunk + 10),
+        flip(encrypted.length - 1),
+        // Another version, and a stanza added: the header's MAC covers every stanza.
+        Buffer.concat([
+          Buffer.from(
+            encrypted
+              .subarray(0, end)
+              .toString()
+              .replace("age-encryption.org/v1", "age-encryption.org/v2"),
+          ),
+          encrypted.subarray(end),
+        ]),
+        Buffer.concat([
+          Buffer.from(encrypted.subarray(0, end).toString().replace("\n---", "\n-> x\n\n---")),
+          encrypted.subarray(end),
+        ]),
+        encrypted.subarray(0, firstChunk + 2 * 65_552),
+        encrypted.subarray(0, encrypted.length - 5),
+        encrypted.subarray(0, end - 3),
+        Buffer.concat([encrypted, Buffer.from("more")]),
+      ]) {
+        const error = await refusal(bad, identity);
+        expect(error.code).toBe("ARTIFACT_INVALID");
+      }
+      // A changed MAC itself.
+      const macAt = encrypted.indexOf("\n--- ") + 6;
+      const changedMac = Buffer.from(encrypted);
+      changedMac[macAt] = changedMac[macAt] === 65 ? 66 : 65;
+      expect((await refusal(changedMac, identity)).code).toBe("ARTIFACT_INVALID");
+    });
+
+    test(`writes nothing of a chunk whose tag doesn't check ${name}`, async () => {
+      const { identity, recipient } = keyOf(kind);
+      const encrypted = ageEncrypt(randomBytes(2 * 65_536 + 7), [recipient]);
+      const bad = Buffer.from(encrypted);
+      const second = headerEnd(encrypted) + 16 + 65_552 + 3;
+      bad[second] = (bad[second] as number) ^ 1;
+      const out = ageDecryptStream(identity);
+      const written: Buffer[] = [];
+      out.on("data", (data: Buffer) => written.push(data));
+      await expect(pipeline(Readable.from([bad]), out)).rejects.toMatchObject({
+        code: "ARTIFACT_INVALID",
+      });
+      expect(Buffer.concat(written).length).toBe(65_536);
+    });
+  }
+
+  hybrid(`refuses a file made for a key of the other kind ${needs}`, async () => {
+    const legacy = keyOf("legacy");
+    const pq = keyOf("post-quantum");
+    const forLegacy = ageEncrypt(randomBytes(100), [legacy.recipient]);
+    const forPq = ageEncrypt(randomBytes(100), [pq.recipient]);
+    expect((await refusal(forLegacy, pq.identity)).code).toBe("SECRETS_KEY_REJECTED");
+    expect((await refusal(forPq, legacy.identity)).code).toBe("SECRETS_KEY_REJECTED");
+  });
+
+  hybrid(`refuses a post-quantum stanza with wrong arguments, enc or body ${needs}`, async () => {
+    const key = keyOf("post-quantum");
+    const { enc, body, replaced } = onlyStanza(ageEncrypt(randomBytes(100), [key.recipient]));
+    expect(enc).toHaveLength(1494);
+    const decoded = Buffer.from(enc, "base64");
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    // 1,120 bytes end in a character whose last 4 bits are padding: setting one keeps the bytes.
+    const padded = `${enc.slice(0, -1)}${alphabet[alphabet.indexOf(enc.slice(-1)) | 1]}`;
+    expect(Buffer.from(padded, "base64").equals(decoded)).toBe(true);
+    const cases: [string, Buffer][] = [
+      ["an extra argument", replaced(`mlkem768x25519 ${enc} ${enc.slice(0, 4)}`, body)],
+      ["no enc", replaced("mlkem768x25519", body)],
+      ["an enc with padding bits set", replaced(`mlkem768x25519 ${padded}`, body)],
+      ["an enc with = padding", replaced(`mlkem768x25519 ${enc}==`, body)],
+      ["an enc of 1,119 bytes", replaced(`mlkem768x25519 ${base64(decoded.subarray(1))}`, body)],
+      [
+        "an enc of 1,121 bytes",
+        replaced(`mlkem768x25519 ${base64(Buffer.concat([decoded, Buffer.alloc(1)]))}`, body),
+      ],
+      ["a body of 31 bytes", replaced(`mlkem768x25519 ${enc}`, base64(randomBytes(31)))],
+      ["a body of 33 bytes", replaced(`mlkem768x25519 ${enc}`, base64(randomBytes(33)))],
+    ];
+    const other = keyOf("post-quantum");
+    const legacy = keyOf("legacy");
+    for (const [name, bad] of cases) {
+      // Refused before any key is tried, so a key the file isn't for gets the same answer.
+      expect((await refusal(bad, key.identity)).code, name).toBe("ARTIFACT_INVALID");
+      expect((await refusal(bad, other.identity)).code, name).toBe("ARTIFACT_INVALID");
+      // A legacy key reads no mlkem768x25519 stanza (c2sp.org/age): the file is not for it.
+      expect((await refusal(bad, legacy.identity)).code, name).toBe("SECRETS_KEY_REJECTED");
+    }
+  });
+
+  hybrid(
+    `counts a low-order X25519 share in a post-quantum stanza as not the key's ${needs}`,
+    async () => {
+      const key = keyOf("post-quantum");
+      const { enc, body, replaced } = onlyStanza(ageEncrypt(randomBytes(100), [key.recipient]));
+      const ciphertext = Buffer.from(enc, "base64").subarray(0, 1088);
+      for (const share of [Buffer.alloc(32), Buffer.from([1, ...new Array(31).fill(0)])]) {
+        const lowOrder = base64(Buffer.concat([ciphertext, share]));
+        const bad = replaced(`mlkem768x25519 ${lowOrder}`, body);
+        expect((await refusal(bad, key.identity)).code).toBe("SECRETS_KEY_REJECTED");
+      }
+    },
+  );
+
+  it("without post-quantum support, stops at once for post-quantum keys alone, and opens a legacy file with a legacy key beside them", async () => {
+    const { age } = await withoutPostQuantum();
+    const pqIdentity = shaped("age-secret-key-pq-", 32).toUpperCase();
+    const pqRecipient = shaped("age1pq", 1216);
+    const otherPq = shaped("age-secret-key-pq-", 32).toUpperCase();
+    for (const keyText of [
+      pqIdentity,
+      `# public key: ${pqRecipient}\r\n${pqIdentity}\r\n${otherPq}\r\n`,
+    ]) {
+      const stop = failure(() => age.ageDecryptStream(keyText));
+      expect(stop.code).toBe("PHASE_PRECONDITION");
+      expect(stop.text).toMatch(/Node\.js 24\.15/);
+      expect(stop.text).not.toContain(pqIdentity.slice(-58));
+    }
+    const legacy = keyOf("legacy");
+    const plain = randomBytes(70_000);
+    const keyText = `# public key: ${pqRecipient}\n${pqIdentity}\n# public key: ${legacy.recipient}\n${legacy.identity}\n`;
+    const encrypted = ageEncrypt(plain, [legacy.recipient]);
+    expect((await decrypt(encrypted, keyText, 1000, age.ageDecryptStream)).equals(plain)).toBe(
+      true,
+    );
   });
 
   it("refuses an identity that is not one at once", () => {
-    expect(() => ageDecryptStream(generateAgeIdentity().recipient)).toThrow(/not an age identity/);
-    expect(() => ageEncrypt(Buffer.from("x"), [generateAgeIdentity().identity])).toThrow(
+    for (const bad of [
+      keyOf("legacy").recipient,
+      shaped("age1pq", 1216),
+      badChecksum(shaped("age-secret-key-pq-", 32).toUpperCase()),
+    ]) {
+      expect(() => ageDecryptStream(bad)).toThrow(/not an age identity/);
+    }
+    expect(() => ageEncrypt(Buffer.from("x"), [keyOf("legacy").identity])).toThrow(
       /not an age recipient/,
     );
   });
