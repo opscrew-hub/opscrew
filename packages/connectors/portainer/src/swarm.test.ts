@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { OpsCrewError } from "@opscrew/core";
+import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { type FakePortainerOptions, fakeClock } from "./__fixtures__/fake-portainer";
 import {
@@ -16,6 +16,7 @@ import { type DesiredStacks, planStacks, planStackTeardown, stackPlanHash } from
 
 const KEY = randomBytes(32);
 const SWARM_ID = "jpofkc0i9uo9wtx1zesuk649w";
+const NODE_ID = "x7g2m9k4p1q8r5t3v6w0y2z4a";
 
 function swarmWorld(options: FakePortainerOptions = {}) {
   return baseWorld(
@@ -28,6 +29,7 @@ function swarmWorld(options: FakePortainerOptions = {}) {
           Status: 1,
           swarm: true,
           swarmId: SWARM_ID,
+          swarmNodeId: NODE_ID,
           swarmManager: true,
           swarmNodes: 3,
           swarmManagers: 1,
@@ -62,8 +64,9 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
   });
 
   it("inspects an active Swarm manager cleanly when allowSwarm is true", async () => {
+    // Swarm publishes a service's ports through its routing mesh: no container shows them.
     const w = swarmWorld({
-      containers: [{ EndpointId: 3, project: "traefik", running: true, ports: [80, 443] }],
+      swarmServices: [{ EndpointId: 3, name: "traefik_proxy", stack: "traefik", ports: [80, 443] }],
     });
     const facts = await inspectPortainer(w.client("admin"), {
       environmentId: 3,
@@ -77,15 +80,38 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
       name: "swarm-prod",
       arch: "amd64",
       dockerVersion: "29.0.0",
-      swarm: { id: SWARM_ID, nodes: 3, managers: 1 },
+      swarm: { id: SWARM_ID, nodeId: NODE_ID, nodes: 3, managers: 1 },
     });
     expect(facts.swarmServices).toHaveLength(1);
     expect(facts.publishedPorts).toContainEqual({ port: 80, project: "traefik" });
     expect(facts.publishedPorts).toContainEqual({ port: 443, project: "traefik" });
 
-    // Port conflict detection automatically catches ports held by another Swarm service.
+    // Ports only a Swarm service holds block the app stack's.
     const plan = planStacks(facts, bound(secrets(), { ports: [80, 443] }));
-    expect(plan.findings.some((f) => f.code === "ports-taken")).toBe(true);
+    expect(plan.findings.map((f) => f.code)).toEqual(["ports-taken"]);
+    expect(plan.findings[0]?.message).toContain("by traefik");
+  });
+
+  it("refuses a stack name a `docker stack deploy` outside Portainer already uses", async () => {
+    const w = swarmWorld({
+      swarmServices: [
+        { EndpointId: 3, name: "opscrew-shop_app", stack: "opscrew-shop", ports: [] },
+        { EndpointId: 3, name: "opscrew-shop_db", stack: "opscrew-shop", ports: [] },
+      ],
+    });
+    const facts = await inspectPortainer(w.client("admin"), {
+      environmentId: 3,
+      names: opscrewStackNames("shop"),
+      allowSwarm: true,
+    });
+    expect(facts.stacks).toEqual([]);
+
+    const plan = planStacks(facts, bound(secrets()));
+    expect(plan.findings.map((f) => f.code)).toEqual(["swarm-stack-name-taken"]);
+    expect(plan.findings[0]?.message).toContain(
+      '2 Swarm services on the environment belong to a stack named "opscrew-shop"',
+    );
+    expect(plan.changes.find((change) => change.id === "app-stack")?.state).toBe("blocked");
   });
 
   it("refuses a Swarm worker node with swarm-worker-node finding", async () => {
@@ -235,5 +261,81 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
     expect(torn.record.stacks).toEqual([]);
     // Only the untouched decoy stack remains.
     expect(w.fake.state.stacks.map((st) => st.Id)).toEqual([w.decoy.Id]);
+  });
+
+  it("creates the app stack's external configs before the stack, bound to their SHA-256, and never changes another's", async () => {
+    const caddyfile = ":80 {\n  reverse_proxy app:3000\n}\n";
+    const crontab = "0 3 * * * bin/nightly\n";
+    const config = (key: string, content: string) => ({
+      name: `opscrew-shop-${key}-${sha256Hex(content).slice(0, 12)}`,
+      sha256: sha256Hex(content),
+    });
+    const [caddy, cron] = [config("caddyfile", caddyfile), config("crontab", crontab)];
+    // The crontab's config is there already, with the same content.
+    const w = swarmWorld({ swarmConfigs: [{ EndpointId: 3, name: cron.name, content: crontab }] });
+    const admin = w.client("admin");
+    const s = secrets();
+    const clock = fakeClock();
+    const inspect = (client = admin) =>
+      inspectPortainer(client, {
+        environmentId: 3,
+        names: opscrewStackNames("shop"),
+        allowSwarm: true,
+      });
+
+    const facts = await inspect();
+    expect(facts.swarmConfigs).toEqual([cron]);
+    const plan = planStacks(facts, bound(s, { swarmConfigs: [caddy, cron] }));
+    expect(plan.findings).toEqual([]);
+    expect(plan.changes.map((change) => change.id)).toEqual([
+      "registry",
+      "swarm-configs",
+      "app-stack",
+      "updater-stack",
+    ]);
+    expect(plan.changes[1]?.params).toEqual({
+      action: "create",
+      configs: [`${caddy.name}=${caddy.sha256}`],
+    });
+    const hash = stackPlanHash(plan);
+    const apply = (swarmConfigs: Record<string, string>) =>
+      applyStackPlan(admin, plan, {
+        approvedHash: hash,
+        secrets: s,
+        valueKey: KEY,
+        swarmConfigs,
+        wait: { now: clock.now, sleep: clock.sleep },
+      });
+
+    // Content other than the plan's, or none, changes nothing.
+    const before = w.fake.calls.length;
+    await expect(apply({ [caddy.name]: `${caddyfile}# changed\n` })).rejects.toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+    });
+    await expect(apply({})).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(w.fake.calls.slice(before).filter((call) => call.method !== "GET")).toEqual([]);
+
+    const applied = await apply({ [caddy.name]: caddyfile });
+    expect(applied.applied).toEqual(["registry", "swarm-configs", "app-stack", "updater-stack"]);
+    const posts = w.fake.calls.filter((call) => call.method === "POST").map((call) => call.path);
+    expect(posts.indexOf("/api/endpoints/3/docker/configs/create")).toBeGreaterThanOrEqual(0);
+    expect(posts.indexOf("/api/endpoints/3/docker/configs/create")).toBeLessThan(
+      posts.indexOf("/api/stacks/create/swarm/repository"),
+    );
+    expect(w.fake.state.swarmConfigs).toContainEqual({
+      EndpointId: 3,
+      name: caddy.name,
+      content: caddyfile,
+    });
+
+    // A config with one of the app's names and other content blocks the plan.
+    const taken = swarmWorld({
+      swarmConfigs: [{ EndpointId: 3, name: caddy.name, content: "other" }],
+    });
+    const takenPlan = planStacks(
+      await inspect(taken.client("admin")),
+      bound(s, { swarmConfigs: [caddy] }),
+    );
+    expect(takenPlan.findings.map((finding) => finding.code)).toEqual(["swarm-config-taken"]);
   });
 });

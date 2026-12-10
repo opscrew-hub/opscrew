@@ -3,6 +3,7 @@ import type {
   RegistryEntry,
   RegistrySummary,
   StackDetails,
+  SwarmConfigSummary,
   SwarmServiceSummary,
   VolumeSummary,
 } from "./client";
@@ -25,6 +26,8 @@ export type PortainerFindingCode =
   | "architecture"
   | "stack-name-taken"
   | "project-name-taken"
+  | "swarm-stack-name-taken"
+  | "swarm-config-taken"
   | "registry-name-taken"
   | "registry-missing"
   | "ports-taken"
@@ -82,14 +85,24 @@ export interface PortainerFacts {
     /** Present when the environment is an active Docker Swarm manager inspected with `allowSwarm`. */
     swarm?: {
       id: string;
+      /**
+       * The Swarm node Portainer reached (`Swarm.NodeID`): the stack pins the services that keep
+       * data to it by this id.
+       */
+      nodeId?: string;
       nodes?: number;
       managers?: number;
     };
   };
   /** Stacks with OpsCrew's names on the chosen environment. */
   stacks: PortainerStackFacts[];
-  /** Swarm services on the chosen Swarm environment, when readable. */
+  /**
+   * Administrators only: the Swarm services on the chosen Swarm environment, those of stacks
+   * deployed outside Portainer (`docker stack deploy`) included.
+   */
   swarmServices?: SwarmServiceSummary[];
+  /** The Swarm configs named `opscrew-…` on the chosen Swarm environment, when readable. */
+  swarmConfigs?: SwarmConfigSummary[];
   /** Registry entries the token's user may use on the environment (absent when unreadable). */
   registries?: RegistrySummary[];
   /** Administrators only: every registry entry, with the environments it is granted on. */

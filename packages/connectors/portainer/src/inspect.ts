@@ -142,6 +142,7 @@ export async function inspectPortainer(
         }
         out.environment.swarm = {
           id: swarmId,
+          ...(info.swarmNodeId !== undefined && { nodeId: info.swarmNodeId }),
           ...(info.swarmNodes !== undefined && { nodes: info.swarmNodes }),
           ...(info.swarmManagers !== undefined && { managers: info.swarmManagers }),
         };
@@ -170,6 +171,10 @@ export async function inspectPortainer(
       out.stacks.push(item);
     }
 
+    if (out.environment.swarm !== undefined) {
+      const configs = await read(() => client.listSwarmConfigs(env.id));
+      if (configs !== undefined) out.swarmConfigs = configs;
+    }
     const registries = await read(() => client.listEnvironmentRegistries(env.id));
     if (registries !== undefined) out.registries = registries;
     const volumes = await read(() => client.listVolumes(env.id));

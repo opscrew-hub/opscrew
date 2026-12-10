@@ -1,5 +1,5 @@
 import type { DockerTransport } from "@opscrew/contracts";
-import { OpsCrewError, parseAnswer, Redactor, realSleep } from "@opscrew/core";
+import { OpsCrewError, parseAnswer, Redactor, realSleep, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
 import {
   type ContainerFigures,
@@ -80,6 +80,8 @@ export interface DockerInfo {
   swarmId?: string;
   /** True when the local node is a Swarm manager (`Swarm.ControlAvailable`). */
   swarmControlAvailable?: boolean;
+  /** The id of the Swarm node that answered (`Swarm.NodeID`). */
+  swarmNodeId?: string;
   /** Total nodes in the Swarm (`Swarm.Nodes`), when reported by a manager. */
   swarmNodes?: number;
   /** Total managers in the Swarm (`Swarm.Managers`), when reported by a manager. */
@@ -100,6 +102,12 @@ export interface SwarmServiceSummary {
   publishedPorts: number[];
   /** `UpdateStatus.State`, when a rolling update or rollback is recorded. */
   updateState?: string;
+}
+
+/** A Docker Swarm config, reduced to its name and the SHA-256 (hex) of its data. */
+export interface SwarmConfigSummary {
+  name: string;
+  sha256: string;
 }
 
 /** A container, reduced to its id, Compose project and service and the host ports it publishes. */
@@ -242,6 +250,10 @@ export interface PortainerClient {
   swarmInfo(environmentId: number): Promise<{ id: string }>;
   /** `GET /api/endpoints/{id}/docker/services` (Swarm manager only). */
   listSwarmServices(environmentId: number): Promise<SwarmServiceSummary[]>;
+  /** `GET /api/endpoints/{id}/docker/configs` (Swarm manager only): those named `opscrew-…`. */
+  listSwarmConfigs(environmentId: number): Promise<SwarmConfigSummary[]>;
+  /** `POST /api/endpoints/{id}/docker/configs/create` (Swarm manager only). */
+  createSwarmConfig(environmentId: number, input: { name: string; content: string }): Promise<void>;
   /** `GET /api/endpoints/{id}/docker/containers/json?all=1` (an administrator sees all). */
   listContainers(environmentId: number): Promise<ContainerSummary[]>;
   /**
@@ -522,6 +534,7 @@ export function portainerClient(
       ...(swarm?.ControlAvailable !== undefined && {
         swarmControlAvailable: swarm.ControlAvailable,
       }),
+      ...(swarm?.NodeID !== undefined && swarm.NodeID !== "" && { swarmNodeId: swarm.NodeID }),
       ...(swarm?.Nodes !== undefined && { swarmNodes: swarm.Nodes }),
       ...(swarm?.Managers !== undefined && { swarmManagers: swarm.Managers }),
       ...(info.NCPU !== undefined && { cpus: info.NCPU }),
@@ -636,6 +649,29 @@ export function portainerClient(
           publishedPorts: [...ports].sort((a, b) => a - b),
           ...(updateState !== undefined && updateState !== "" && { updateState }),
         };
+      });
+    },
+    async listSwarmConfigs(environmentId) {
+      const list = await get(
+        `/api/endpoints/${id(environmentId)}/docker/configs`,
+        z.array(swarmConfigSchema),
+        "list the environment's Swarm configs",
+        "list the environment's Swarm configs",
+      );
+      return list
+        .filter((config) => config.Spec.Name.startsWith("opscrew-"))
+        .map((config) => ({
+          name: config.Spec.Name,
+          sha256: sha256Hex(Buffer.from(config.Spec.Data ?? "", "base64")),
+        }));
+    },
+    async createSwarmConfig(environmentId, input) {
+      await call({
+        method: "POST",
+        path: `/api/endpoints/${id(environmentId)}/docker/configs/create`,
+        body: { Name: input.name, Data: Buffer.from(input.content, "utf8").toString("base64") },
+        action: `create the Swarm config ${input.name}`,
+        access: "create Swarm configs on the environment",
       });
     },
     async listContainers(environmentId) {
@@ -1261,6 +1297,7 @@ const dockerInfoSchema = z.object({
     .object({
       LocalNodeState: z.string().optional(),
       ControlAvailable: z.boolean().optional(),
+      NodeID: z.string().optional(),
       Nodes: z.int().nonnegative().optional(),
       Managers: z.int().nonnegative().optional(),
       Cluster: z.object({ ID: z.string().optional() }).nullable().optional(),
@@ -1271,6 +1308,9 @@ const dockerInfoSchema = z.object({
   MemTotal: z.int().positive().optional(),
 });
 const swarmSchema = z.object({ ID: z.string().min(1) });
+const swarmConfigSchema = z.object({
+  Spec: z.object({ Name: z.string().min(1), Data: z.string().optional() }),
+});
 const labelsSchema = z.record(z.string(), z.string()).nullable().optional();
 const swarmServiceSchema = z.object({
   ID: z.string().min(1),

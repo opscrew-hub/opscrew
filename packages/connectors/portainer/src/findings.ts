@@ -67,6 +67,16 @@ export const findings = {
     message: `${plural(containers, "container")} on the environment belong${containers === 1 ? "s" : ""} to a Compose project named "${name}" that was started outside Portainer; a new stack with that name would take ${containers === 1 ? "it" : "them"} over.`,
     hint: `Choose another app name in \`opscrew interview\`, or stop that project yourself (docker compose -p ${name} down), then run the command again.`,
   }),
+  swarmStackNameTaken: (name: string, services: number): PortainerFinding => ({
+    code: "swarm-stack-name-taken",
+    message: `${plural(services, "Swarm service")} on the environment belong${services === 1 ? "s" : ""} to a stack named "${name}" that was deployed outside Portainer (docker stack deploy); a new stack with that name would take ${services === 1 ? "it" : "them"} over.`,
+    hint: `Choose another app name in \`opscrew interview\`, or remove that stack yourself (docker stack rm ${name}), then run the command again.`,
+  }),
+  swarmConfigTaken: (name: string): PortainerFinding => ({
+    code: "swarm-config-taken",
+    message: `The Swarm already has a config named "${name}" with other content than the app stack's; OpsCrew never changes a config it did not create.`,
+    hint: `Remove or rename that config yourself (docker config rm ${name}), then run the command again.`,
+  }),
   registryNameTaken: (name: string, id: number): PortainerFinding => ({
     code: "registry-name-taken",
     message: `Portainer already has a registry entry named "${name}" (id ${id}) that OpsCrew did not add.`,

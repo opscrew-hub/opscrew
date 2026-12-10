@@ -31,6 +31,7 @@ export const STACK_PLAN_SCHEMA_VERSION = 1;
  */
 export const STACK_CHANGE_IDS = [
   "registry",
+  "swarm-configs",
   "app-stack",
   "updater-stack",
   "tunnel-connector-stack",
@@ -87,6 +88,13 @@ const RepositoryUrlSchema = z
   );
 
 const PortSchema = z.int().min(1).max(65535);
+
+/** A Docker Swarm config's name: up to 64 letters, digits, `-`, `_` and `.`. */
+const SwarmConfigNameSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}[a-zA-Z0-9]$/, {
+  message: "must be a Swarm config name",
+});
+
+const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, { message: "must be a SHA-256 (hex)" });
 
 /**
  * What OpsCrew created in Portainer (`.opscrew/server.json` → `portainer.created`), with the
@@ -243,6 +251,15 @@ const DesiredStacksSchema = z
     tunnelConnector: z.strictObject({ compose: TunnelComposeSchema }).optional(),
     /** Host ports the app stack publishes (80 and 443 for Caddy, or the proxy port); checked free. */
     ports: z.array(PortSchema).max(16).optional(),
+    /**
+     * Swarm only: the external configs the app stack names (iac-templates' `renderSwarmStack` with
+     * `configs: "external"`), each `opscrew-<app>-…` and named after its content; the plan creates
+     * those the Swarm does not have before the app stack, bound to their SHA-256.
+     */
+    swarmConfigs: z
+      .array(z.strictObject({ name: SwarmConfigNameSchema, sha256: Sha256Schema }))
+      .max(32)
+      .optional(),
     /** Docker names of the app stack's named volumes (`opscrew-<app>_<volume>`), recorded at apply. */
     volumes: z.array(VolumeNameSchema).max(64).optional(),
     /**
@@ -276,6 +293,19 @@ const DesiredStacksSchema = z
     {
       message: "each volume must be one of the app stack's (opscrew-<app>_<name>)",
       path: ["volumes"],
+    },
+  )
+  .refine(
+    (desired) => {
+      const names = (desired.swarmConfigs ?? []).map((config) => config.name);
+      return (
+        new Set(names).size === names.length &&
+        names.every((name) => name.startsWith(`opscrew-${desired.app}-`))
+      );
+    },
+    {
+      message: "each must be one of the app stack's configs (opscrew-<app>-…), named once",
+      path: ["swarmConfigs"],
     },
   )
   .refine(
@@ -590,6 +620,9 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
     }
   }
 
+  const configs = swarmConfigsChange(facts, d, found);
+  if (configs !== undefined) changes.push(configs);
+
   const fingerprints = d.valueFingerprints;
   const app = appChange(facts, d, names, record, found, notes);
   changes.push(app);
@@ -657,6 +690,43 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
     findings: unique(found),
     record,
     ...(valuesDigest !== undefined && { valuesDigest }),
+  };
+}
+
+/**
+ * The Swarm configs the app stack names that the Swarm does not have yet, created before the
+ * stack and bound to their SHA-256 (`<name>=<sha256>`). One that exists with other content blocks:
+ * OpsCrew never changes a config it did not create, and Swarm never changes a config's data.
+ */
+function swarmConfigsChange(
+  facts: PortainerFacts,
+  d: DesiredStacks,
+  found: PortainerFinding[],
+): StackChange | undefined {
+  const wanted = d.swarmConfigs ?? [];
+  if (wanted.length === 0) return undefined;
+  if (facts.environment?.swarm === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Swarm configs are only for a Docker Swarm environment; inspect it with allowSwarm first.",
+    );
+  }
+  const missing = [];
+  for (const config of wanted) {
+    const seen = facts.swarmConfigs?.find((item) => item.name === config.name);
+    if (seen === undefined) missing.push(config);
+    else if (seen.sha256 !== config.sha256) found.push(finding.swarmConfigTaken(config.name));
+  }
+  if (missing.length === 0) return undefined;
+  const sorted = [...missing].sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    id: "swarm-configs",
+    title: `Create the Swarm config${sorted.length === 1 ? "" : "s"} ${sorted.map((config) => config.name).join(", ")} (the app stack's settings files)`,
+    state: "change",
+    params: {
+      action: "create",
+      configs: sorted.map((config) => `${config.name}=${config.sha256}`),
+    },
   };
 }
 
@@ -758,23 +828,31 @@ function locate(facts: PortainerFacts, record: CreatedRecord, role: Role, name: 
   return recorded === undefined ? { kind: "absent" } : { kind: "absent", recordedId: recorded.id };
 }
 
-/** Blocks a stack name that is not OpsCrew's (a Portainer stack, or a Compose project for admins). */
+/**
+ * Blocks a stack name that is not OpsCrew's (a Portainer stack, or for admins a Compose project or
+ * a Swarm stack deployed outside Portainer).
+ */
 function conflict(
   facts: PortainerFacts,
   located: Located,
   name: string,
   found: PortainerFinding[],
 ): string | undefined {
-  const project =
-    located.kind === "absent"
-      ? facts.projects?.find((item) => item.name === name && item.containers > 0)
-      : undefined;
+  const absent = located.kind === "absent";
+  const project = absent
+    ? facts.projects?.find((item) => item.name === name && item.containers > 0)
+    : undefined;
+  const swarmServices = absent
+    ? (facts.swarmServices ?? []).filter((service) => service.stack?.toLowerCase() === name).length
+    : 0;
   const blocker =
     located.kind === "taken"
       ? finding.stackNameTaken(name, located.stack.id)
       : project !== undefined
         ? finding.projectNameTaken(name, project.containers)
-        : undefined;
+        : swarmServices > 0
+          ? finding.swarmStackNameTaken(name, swarmServices)
+          : undefined;
   if (blocker !== undefined) found.push(blocker);
   return blocker?.message;
 }
