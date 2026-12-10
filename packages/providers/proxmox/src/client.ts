@@ -256,6 +256,11 @@ export interface ProxmoxRequestOptions<S extends z.ZodType> {
   schema: S;
   /** Short verb phrase describing what the call is doing, used in plain-English errors. */
   action: string;
+  /**
+   * `false`: a read's 5xx or lost connection is not repeated, for a read whose error is itself the
+   * answer (a guest agent that doesn't run). Other reads are repeated.
+   */
+  retryServerErrors?: false;
 }
 
 /** Extracts Proxmox's human-readable error message from a JSON or plain-text error response. */
@@ -499,7 +504,11 @@ export class ProxmoxClient {
     const path = options.path.startsWith("/") ? options.path : `/${options.path}`;
     // An empty body (Proxmox always sends an envelope) reads as `{ data: null }`.
     const envelope = z.preprocess((v) => v ?? { data: null }, z.object({ data: options.schema }));
-    const answer = await requestJson(this.http, {
+    const http =
+      options.retryServerErrors === false
+        ? { ...this.http, retry: { ...this.http.retry, serverErrors: 0 } }
+        : this.http;
+    const answer = await requestJson(http, {
       url: `${this.endpoint}/api2/json${path}`,
       query,
       method,

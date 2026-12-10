@@ -390,10 +390,12 @@ describe("074 T7417 (L-new-3): the VM's current address from its guest agent", (
     await expect(api.serverAddress?.("102")).resolves.toBeUndefined();
   });
 
-  it("is undefined, without throwing, when the guest agent doesn't answer", async () => {
-    const { api } = makeFakeServerHarness();
+  it("is undefined, without throwing, when the guest agent doesn't answer, after one request", async () => {
+    const { api, calls } = makeFakeServerHarness();
 
     await expect(api.serverAddress?.("101")).resolves.toBeUndefined();
+    // A silent agent costs one round trip: its 500 is not retried as other reads are.
+    expect(calls.filter((c) => c.path.endsWith("/agent/network-get-interfaces"))).toHaveLength(1);
   });
 
   it("still stops when Proxmox VE refuses the token on the agent's read", async () => {

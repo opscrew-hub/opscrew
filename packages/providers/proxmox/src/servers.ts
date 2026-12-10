@@ -194,11 +194,13 @@ export function createProxmoxServerApi(
       const vmid = parseProxmoxVmId(serverId);
       const node = await resolveVmNode(client, vmid);
       try {
-        const interfaces = await client.get(
-          `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/agent/network-get-interfaces`,
-          AgentInterfacesSchema,
-          `read VM ${vmid}'s addresses from its guest agent`,
-        );
+        // Not repeated on a 5xx: that is how Proxmox VE says the agent doesn't run.
+        const interfaces = await client.request({
+          path: `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/agent/network-get-interfaces`,
+          schema: AgentInterfacesSchema,
+          action: `read VM ${vmid}'s addresses from its guest agent`,
+          retryServerErrors: false,
+        });
         return firstUsableIpv4(interfaces);
       } catch (error) {
         // Proxmox VE answers with an error while the guest agent doesn't run, and an answer that
