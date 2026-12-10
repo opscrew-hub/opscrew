@@ -207,8 +207,9 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     no empty section in the description. When the lead opens the pull request for an implementer
     agent's branch, the lead posts this comment from the agent's report, under the same rule.
   - **Provider changes:** a pull request that adds a provider or changes its capabilities says
-    so in its description. The lead checks the hosted dashboard for the same release (contributors
-    have no access to it) and records the result on the pull request before merging.
+    so in its description. That's all the author does about the hosted dashboard: whoever built
+    the provider, the lead checks the dashboard for the same release after approving the pull
+    request (contributors have no access to it) and records the result on the pull request.
   - **While it waits:** keep working on the next piece (a branch stacked on this one) or another
     issue; an open pull request doesn't hold you to one task. Don't poll: run the watcher (below).
   - **When a review arrives:** answer its change requests first. Push the fix commits, then post
