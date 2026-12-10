@@ -1131,6 +1131,66 @@ describe("runDesign", () => {
         expect(await readFile(deps.paths.files.plan, "utf8")).toBe(before);
       });
     });
+
+    describe("with a game image's console declared in opscrew/declared.yaml", () => {
+      const AGENT = {
+        enabled: true,
+        dataDir: "data",
+        appDataPath: "/data",
+        allowedActions: ["status", "console-command"] as const,
+      };
+
+      /** A plan with `gameServer` (or none), and the declared app saying `game.console: linuxgsm`. */
+      async function withDeclaredConsole(
+        gameServer: DeployPlan["gameServer"],
+      ): Promise<TestPhaseDeps> {
+        const deps = await existingPlan("hetzner-single-cx13-fsn1", (plan) => ({
+          ...plan,
+          deploy: { ...plan.deploy, strategy: "recreate" },
+          ...(gameServer === undefined ? {} : { gameServer }),
+        }));
+        await writeArtifact("declared", deps.paths.files.declared, {
+          schemaVersion: 1,
+          game: { console: "linuxgsm" },
+        });
+        return deps;
+      }
+
+      it("copies it into gameServer.agent.console when plan.yaml leaves it out", async () => {
+        const deps = await withDeclaredConsole({
+          agent: { ...AGENT, allowedActions: [...AGENT.allowedActions] },
+        });
+        const result = await runDesign(deps, {
+          catalog: euCatalog(),
+          optionId: "hetzner-single-cx13-fsn1",
+        });
+        expect(result.plan.gameServer?.agent?.console).toBe("linuxgsm");
+        const plan = await readArtifact("plan", deps.paths.files.plan);
+        expect(plan.gameServer?.agent).toMatchObject({ ...AGENT, console: "linuxgsm" });
+      });
+
+      it("keeps plan.yaml's own console over the declared one", async () => {
+        const deps = await withDeclaredConsole({
+          agent: { ...AGENT, allowedActions: [...AGENT.allowedActions], console: "attach" },
+        });
+        const result = await runDesign(deps, {
+          catalog: euCatalog(),
+          optionId: "hetzner-single-cx13-fsn1",
+        });
+        expect(result.plan.gameServer?.agent?.console).toBe("attach");
+      });
+
+      it("adds nothing to a plan without gameServer.agent", async () => {
+        for (const gameServer of [undefined, {}]) {
+          const deps = await withDeclaredConsole(gameServer);
+          const result = await runDesign(deps, {
+            catalog: euCatalog(),
+            optionId: "hetzner-single-cx13-fsn1",
+          });
+          expect(result.plan.gameServer).toEqual(gameServer);
+        }
+      });
+    });
   });
 
   describe("on DigitalOcean", () => {

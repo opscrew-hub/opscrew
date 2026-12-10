@@ -210,6 +210,19 @@ To run additional digest-pinned container images beside your app (sharing these 
 their own ports), declare `companions` in `opscrew/declared.yaml` — see
 [Companion services (multi-container apps)](companions.md).
 
+### `game`
+
+| Field | What it declares |
+|---|---|
+| `game.console` | How the game image takes console commands: `attach` (its stdin) or `linuxgsm` (a LinuxGSM image's tmux session, through OpsCrew's console relay). |
+
+It is used only by a plan whose `opscrew/plan.yaml` has `gameServer.agent` without `console`:
+design copies it into `gameServer.agent.console` there. A `console` already in `plan.yaml` always
+wins, so once copied, a later change to `game.console` takes effect only after you remove
+`console` from `plan.yaml`. Without `gameServer.agent` (and on targets where the
+[game-server action agent](game-server-agent.md) cannot run) design adds nothing. See
+[How a console command reaches the game](game-server-agent.md#how-a-console-command-reaches-the-game).
+
 ## Precedence and how the phases use it
 
 Precedence is **declared, then detected, then default**, field by field:

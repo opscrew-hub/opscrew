@@ -80,6 +80,8 @@ storage:
     dir: data
   files:
     dir: uploads
+game:
+  console: linuxgsm
 `;
 
 function issuesOf(text: string) {
@@ -154,7 +156,19 @@ describe("DeclaredAppSchema", () => {
         { kind: "meilisearch", enabled: false },
       ],
       storage: { sqlite: { dir: "data" }, files: { dir: "uploads" } },
+      game: { console: "linuxgsm" },
     });
+  });
+
+  it("takes the game's console delivery, attach or linuxgsm, and nothing else in game", () => {
+    expect(parseArtifact("declared", "schemaVersion: 1\ngame:\n  console: attach\n", FILE)).toEqual(
+      { schemaVersion: 1, game: { console: "attach" } },
+    );
+    expect(issuesOf("schemaVersion: 1\ngame:\n  console: linuxgsm\n  rcon: true\n")).toEqual([
+      { path: "game.rcon", message: "is not a known field (check the spelling or remove it)" },
+    ]);
+    expect(issuesOf("schemaVersion: 1\ngame:\n  console: rcon\n")[0]?.path).toBe("game.console");
+    expect(issuesOf("schemaVersion: 1\ngame: {}\n")[0]?.path).toBe("game.console");
   });
 
   it("needs only schemaVersion", () => {
@@ -341,7 +355,8 @@ processes:
     const app = declared.app.unwrap().shape;
     const keys = (shape: object) => Object.keys(shape).sort();
     const plan = DeployPlanSchema.in.shape;
-    expect(keys(declared)).toEqual(keys(plan));
+    // `game` alone is the fragment's own: design copies it into gameServer.agent.console.
+    expect(keys(declared)).toEqual([...keys(plan), "game"].sort());
     expect(keys(app)).toEqual(keys(plan.app.shape));
     expect(keys(app.env.unwrap().element.shape)).toEqual(keys(AppVariableSchema.shape));
     expect(keys(app.build.unwrap().shape)).toEqual(keys(AppBuildSchema.shape));

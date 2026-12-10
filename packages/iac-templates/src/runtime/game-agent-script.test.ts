@@ -14,8 +14,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 import {
   GAME_AGENT_CONTAINER_BACKUP_DIR,
+  GAME_AGENT_CONTAINER_CONSOLE_DIR,
   GAME_AGENT_CONTAINER_CONTROL_DIR,
   GAME_AGENT_CONTAINER_DATA_DIR,
   GAME_AGENT_UPDATE_REQUEST_FILE,
@@ -51,8 +53,8 @@ let server: Server | undefined;
 let docker: string[] = [];
 /** What the game's entrypoint found when the agent started it. */
 let atStart: { request?: string; backups: string[] }[] = [];
-/** The game container's environment, as its inspect shows it. */
-let env: string[] = [];
+/** The HTTP status the fake Docker API answers an attach with: 101 takes the stdin. */
+let attachStatus = 101;
 /** What the agent wrote to the game container's stdin, one entry per attach. */
 let stdin: string[] = [];
 
@@ -84,7 +86,7 @@ async function fakeDocker(socket: string): Promise<void> {
         JSON.stringify({
           Image: "sha256:game",
           State: { Running: running, Status: running ? "running" : "exited", StartedAt: "t" },
-          Config: { Env: env },
+          Config: { Env: [] },
         }),
       );
       return;
@@ -113,6 +115,10 @@ async function fakeDocker(socket: string): Promise<void> {
   });
   server.on("upgrade", (req, upgraded) => {
     docker.push(`${req.method} ${req.url ?? ""}`);
+    if (attachStatus !== 101) {
+      upgraded.end(`HTTP/1.1 ${attachStatus} Refused\r\nContent-Length: 0\r\n\r\n`);
+      return;
+    }
     upgraded.write("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
     let written = "";
     upgraded.on("data", (chunk: Buffer) => {
@@ -127,8 +133,9 @@ async function fakeDocker(socket: string): Promise<void> {
 }
 
 /**
- * The generated script as a module: its container folders moved under the test's folder, and
- * `handleAction` exported in place of the outbound connection `main()` would open.
+ * The generated script as a module: its container folders moved under the test's folder, the
+ * relay's reply awaited for 300 ms, and `handleAction` exported in place of the outbound
+ * connection `main()` would open.
  */
 async function loadAgent(): Promise<Agent> {
   let script = renderGameAgentScript();
@@ -136,12 +143,16 @@ async function loadAgent(): Promise<Agent> {
     ["DATA_ROOT", GAME_AGENT_CONTAINER_DATA_DIR, "game-data"],
     ["BACKUP_ROOT", GAME_AGENT_CONTAINER_BACKUP_DIR, "game-backups"],
     ["CONTROL_ROOT", GAME_AGENT_CONTAINER_CONTROL_DIR, "game-control"],
+    ["CONSOLE_ROOT", GAME_AGENT_CONTAINER_CONSOLE_DIR, "game-console"],
   ] as const;
   for (const [name, mount, folder] of folders) {
     const line = `const ${name} = ${JSON.stringify(mount)};`;
     expect(script).toContain(line);
     script = script.replace(line, `const ${name} = ${JSON.stringify(at(folder))};`);
   }
+  const timeout = "const RELAY_REPLY_TIMEOUT_MS = 5_000;";
+  expect(script).toContain(timeout);
+  script = script.replace(timeout, "const RELAY_REPLY_TIMEOUT_MS = 300;");
   const main = script.indexOf("main().catch(");
   expect(main).toBeGreaterThan(-1);
   const file = at(`agent-${randomBytes(4).toString("hex")}.mjs`);
@@ -151,14 +162,14 @@ async function loadAgent(): Promise<Agent> {
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "opscrew-game-agent-")).replaceAll("\\", "/");
-  for (const folder of ["game-data/world", "game-backups", "game-control"]) {
+  for (const folder of ["game-data/world", "game-backups", "game-control", "game-console"]) {
     mkdirSync(at(folder), { recursive: true });
   }
   writeFileSync(at("game-data/world/level.dat"), "the world");
   writeFileSync(at("game-data/version.txt"), "build-1\n");
   docker = [];
   atStart = [];
-  env = [];
+  attachStatus = 101;
   stdin = [];
   const socket =
     process.platform === "win32"
@@ -177,11 +188,38 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+/**
+ * A fake console relay on the agent's console folder: a plain file stands in for the named pipe,
+ * which Windows has none of. It takes each line the agent writes and, unless `silent`, answers
+ * `<id> <exit>` in the reply file as the relay does.
+ */
+function fakeRelay(o: { exit?: number; silent?: boolean } = {}) {
+  const pipe = at(`game-console/${CONSOLE_RELAY_PIPE}`);
+  writeFileSync(pipe, "");
+  const lines: string[] = [];
+  const timer = setInterval(() => {
+    const text = existsSync(pipe) ? readFileSync(pipe, "utf8") : "";
+    if (text === "") return;
+    writeFileSync(pipe, "");
+    for (const line of text.split("\n").filter(Boolean)) {
+      lines.push(line);
+      const id = line.slice(0, line.indexOf(" "));
+      if (!o.silent)
+        writeFileSync(at(`game-console/${CONSOLE_RELAY_REPLY}`), `${id} ${o.exit ?? 0}\n`);
+    }
+  }, 10);
+  return { lines, stop: () => clearInterval(timer) };
+}
+
 describe("the game-server agent's console-command", () => {
   const CONSOLE = { ...BOUNDS, allowedActions: ["console-command"] };
+  const command = (requestId: string, line: string) => ({
+    requestId,
+    action: "console-command",
+    command: line,
+  });
 
-  it("writes the line to a native image's stdin and replies that its delivery is unconfirmed", async () => {
-    env = ["PATH=/usr/local/bin:/usr/bin", "EULA=TRUE"];
+  it("writes the line to the game container's stdin with attach, and replies that its delivery is unconfirmed", async () => {
     const agent = await loadAgent();
     const reply = await agent.handleAction(CONSOLE, {
       requestId: "cmd-1",
@@ -200,25 +238,71 @@ describe("the game-server agent's console-command", () => {
     });
   });
 
-  it("says when the game's container is a LinuxGSM image, whose game never reads that stdin", async () => {
-    // Either sign is enough: the per-game images' GAMESERVER, or any of LinuxGSM's own variables.
-    for (const signs of [["GAMESERVER=mcserver"], ["LGSM_LOGDIR=/data/log"]]) {
-      env = ["PATH=/usr/bin", ...signs];
+  it("replies not ok when Docker refuses the attach", async () => {
+    attachStatus = 403;
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONSOLE, command("cmd-2", "say hello"));
+    expect(reply).toEqual({ ok: false, requestId: "cmd-2", status: 403, delivery: "unconfirmed" });
+    expect(audit().at(-1)).toMatchObject({ delivery: "unconfirmed", outcome: "failed" });
+  });
+
+  describe("with console: linuxgsm", () => {
+    beforeEach(() => {
+      vi.stubEnv("OPSCREW_GAME_CONSOLE", "linuxgsm");
+    });
+
+    it("writes the line to the console relay's pipe and replies ok on its exit 0, never attaching", async () => {
+      const relay = fakeRelay();
       const agent = await loadAgent();
-      const reply = await agent.handleAction(CONSOLE, {
-        requestId: "cmd-2",
+      const reply = await agent.handleAction(CONSOLE, command("cmd-3", "say $(id); rm -rf /"));
+      relay.stop();
+      expect(reply).toEqual({ ok: true, requestId: "cmd-3", delivery: "console" });
+      expect(relay.lines).toHaveLength(1);
+      expect(relay.lines[0]).toMatch(/^[0-9a-f]{16} say \$\(id\); rm -rf \/$/);
+      expect(docker.some((call) => call.includes("/attach"))).toBe(false);
+      expect(audit().at(-1)).toMatchObject({
+        requestId: "cmd-3",
         action: "console-command",
-        command: "save-all flush",
+        command: "say $(id); rm -rf /",
+        delivery: "console",
+        outcome: "ok",
       });
-      expect(reply, signs[0]).toEqual({
-        ok: true,
-        requestId: "cmd-2",
-        status: 101,
-        delivery: "unconfirmed",
-        linuxgsm: true,
-      });
-      expect(audit().at(-1)).toMatchObject({ delivery: "unconfirmed", outcome: "ok" });
-    }
+    });
+
+    it("replies an error when tmux did not take the command, naming the relay's exit", async () => {
+      const relay = fakeRelay({ exit: 3 });
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(CONSOLE, command("cmd-4", "say hello"));
+      relay.stop();
+      expect(reply).toMatchObject({ ok: false, requestId: "cmd-4", delivery: "console" });
+      expect(reply.error).toContain("exit 3");
+      expect(audit().at(-1)).toMatchObject({ delivery: "console", exit: 3, outcome: "failed" });
+    });
+
+    it("replies an error, never ok, when the relay is not running or gives no reply", async () => {
+      const agent = await loadAgent();
+      const missing = await agent.handleAction(CONSOLE, command("cmd-5", "say hello"));
+      expect(missing).toMatchObject({ ok: false, requestId: "cmd-5" });
+      expect(missing.error).toContain("console relay is not running");
+
+      const relay = fakeRelay({ silent: true });
+      const silent = await agent.handleAction(CONSOLE, command("cmd-6", "say hello"));
+      relay.stop();
+      expect(silent).toMatchObject({ ok: false, requestId: "cmd-6" });
+      expect(silent.error).toContain("no reply");
+      expect(relay.lines).toHaveLength(1);
+    });
+
+    it("refuses a newline or a control character before writing to the pipe", async () => {
+      const relay = fakeRelay();
+      const agent = await loadAgent();
+      for (const line of ["say hi\nstop", "say\thi", "say \u001b[2J"]) {
+        const reply = await agent.handleAction(CONSOLE, command("cmd-7", line));
+        expect(reply.ok, JSON.stringify(line)).toBe(false);
+      }
+      relay.stop();
+      expect(relay.lines).toEqual([]);
+    });
   });
 });
 

@@ -25,6 +25,7 @@ import {
   RepoPathSchema,
   UrlPathSchema,
 } from "./enums";
+import { GameServerConsoleSchema } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
@@ -325,6 +326,16 @@ export const DeclaredAppSchema = z
     companions: CompanionsSchema.optional().describe(
       "Additional digest-pinned container services running beside the app (1–24 entries).",
     ),
+    game: z
+      .strictObject({
+        console: GameServerConsoleSchema.describe(
+          "How console-command reaches the game: attach (the container's stdin) or linuxgsm (a LinuxGSM image's tmux session, through OpsCrew's console relay).",
+        ),
+      })
+      .optional()
+      .describe(
+        "The game image's settings, used when opscrew/plan.yaml has gameServer.agent and leaves them out.",
+      ),
     ...byDesign(
       "createdAt",
       "updatedAt",

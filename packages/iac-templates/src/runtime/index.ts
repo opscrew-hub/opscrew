@@ -78,6 +78,7 @@ import {
   gameAgentBoundsHash,
   gameAgentServices,
   gameAgentWorkerVolumes,
+  gameConsoleOf,
   renderGameAgentFiles,
 } from "./game-agent";
 import { appHealthcheck } from "./healthcheck";
@@ -285,9 +286,7 @@ export function renderCompose(
           ),
         }
       : {}),
-    ...(gameServerAgentOf(plan)?.allowedActions.includes("console-command") === true
-      ? { stdin_open: true }
-      : {}),
+    ...(gameConsoleOf(plan) === "attach" ? { stdin_open: true } : {}),
     ...environment(),
     ...appVolumes(plan, gameAgentAppVolumes(plan)),
     ...(healthcheck === undefined ? {} : { healthcheck }),
@@ -383,7 +382,7 @@ export function renderCompose(
     Object.assign(volumes, agent.volumes);
   }
   if (gameServerAgentOf(plan) !== undefined) {
-    const gameAgent = gameAgentServices(plan, o.opscrewVersion);
+    const gameAgent = gameAgentServices(plan, o.opscrewVersion, image);
     Object.assign(services, gameAgent.services);
     Object.assign(networks, gameAgent.networks);
     Object.assign(volumes, gameAgent.volumes);

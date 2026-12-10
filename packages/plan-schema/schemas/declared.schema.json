@@ -1568,6 +1568,19 @@
         "additionalProperties": false
       }
     },
+    "game": {
+      "description": "The game image's settings, used when opscrew/plan.yaml has gameServer.agent and leaves them out.",
+      "type": "object",
+      "properties": {
+        "console": {
+          "type": "string",
+          "enum": ["attach", "linuxgsm"],
+          "description": "How console-command reaches the game: attach (the container's stdin) or linuxgsm (a LinuxGSM image's tmux session, through OpsCrew's console relay)."
+        }
+      },
+      "required": ["console"],
+      "additionalProperties": false
+    },
     "createdAt": {
       "description": "Set by design, not declared.",
       "not": {}

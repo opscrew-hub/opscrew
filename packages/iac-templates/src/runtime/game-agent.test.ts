@@ -4,6 +4,7 @@ import {
   DEFAULT_GAME_DATA_DIR,
   type DeployPlan,
   DeployPlanSchema,
+  GAME_APP_TMUX_PATH,
   GAME_SERVER_ACTIONS,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -25,6 +26,7 @@ import {
   GAME_AGENT_URL_VARIABLE,
   gameAgentRemoval,
 } from "../workflow/game-agent";
+import { renderConsoleRelayScript } from "./console-relay-script";
 import {
   buildGameAgentBounds,
   GAME_AGENT_APP_CONTROL_DIR,
@@ -41,6 +43,9 @@ import {
   GAME_AGENT_NETWORK,
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  GAME_CONSOLE_RELAY_SERVICE,
+  GAME_CONSOLE_VOLUME,
+  GAME_TMUX_VOLUME,
   type GameAgentBoundsManifest,
   gameAgentApprovalNote,
   gameAgentAppVolumes,
@@ -48,6 +53,7 @@ import {
   gameAgentBoundsHash,
   gameAgentHostBoundsPath,
   gameServerBoundsDisclosure,
+  LINUXGSM_USER,
   renderGameAgentBounds,
   renderGameAgentFiles,
 } from "./game-agent";
@@ -57,6 +63,7 @@ const VERSION = "0.2.14";
 
 interface Service {
   image?: string;
+  entrypoint?: string[];
   command?: string[];
   stdin_open?: boolean;
   user?: string;
@@ -73,6 +80,7 @@ interface Service {
   mem_limit?: string;
   memswap_limit?: string;
   security_opt?: string[];
+  healthcheck?: unknown;
 }
 
 interface Compose {
@@ -601,6 +609,162 @@ describe("when gameServer.agent is enabled", () => {
       ),
     );
     expect(() => renderCompose(badWorker)).toThrow(OpsCrewError);
+  });
+});
+
+describe("console: linuxgsm, the console relay", () => {
+  const LINUXGSM_AGENT = {
+    enabled: true,
+    dataDir: "mc-data",
+    appDataPath: "/data",
+    console: "linuxgsm",
+    allowedActions: ["status", "console-command"],
+  };
+  const relayVolumes = [
+    "./game-agent/console-relay.sh:/opscrew-console-relay.sh:ro",
+    `${GAME_TMUX_VOLUME}:${GAME_APP_TMUX_PATH}`,
+    `${GAME_CONSOLE_VOLUME}:/opscrew-console`,
+  ];
+
+  it("runs on the game's image as LinuxGSM's user with no network, sharing the tmux folder with app alone and the pipe with the agent alone", () => {
+    const base = recreateBase();
+    const plan = gamePlan(LINUXGSM_AGENT, base);
+    const file = renderCompose(plan, { opscrewVersion: VERSION });
+    const doc = parse(file.content) as Compose;
+    const before = parse(renderCompose(base, { opscrewVersion: VERSION }).content) as Compose;
+
+    expect(Object.keys(doc.services)).toEqual([
+      ...Object.keys(before.services),
+      GAME_AGENT_SERVICE,
+      GAME_AGENT_PROXY_SERVICE,
+      GAME_CONSOLE_RELAY_SERVICE,
+    ]);
+    const app = doc.services.app as Service;
+    const agent = doc.services[GAME_AGENT_SERVICE] as Service;
+    const relay = doc.services[GAME_CONSOLE_RELAY_SERVICE] as Service;
+
+    // The game's own image and digest, so its tmux client matches the game's tmux server.
+    expect(relay.image).toBe(app.image);
+    expect(relay.entrypoint).toEqual(["/bin/sh", "/opscrew-console-relay.sh"]);
+    expect(relay.command).toBeUndefined();
+    expect(relay.user).toBe(LINUXGSM_USER);
+    expect(relay.network_mode).toBe("none");
+    expect(relay.networks).toBeUndefined();
+    expect(relay.ports).toBeUndefined();
+    expect(relay.read_only).toBe(true);
+    expect(relay.cap_drop).toEqual(["ALL"]);
+    expect(relay.cap_add).toBeUndefined();
+    expect(relay.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(relay.healthcheck).toEqual({ disable: true });
+    // None of the app's secrets.
+    expect(relay.env_file).toBeUndefined();
+    expect(relay.environment).toBeUndefined();
+    expect(relay.volumes).toEqual(relayVolumes);
+
+    // The game types nothing from stdin and gets its tmux folder on the shared volume.
+    expect(app.stdin_open).toBeUndefined();
+    expect(app.volumes).toEqual([
+      "./game-data/mc-data:/data",
+      `${GAME_TMUX_VOLUME}:${GAME_APP_TMUX_PATH}`,
+    ]);
+    // The agent keeps its deploy uid and reaches only the relay's pipe and reply.
+    expect(agent.user).toBe(
+      "${OPSCREW_DEPLOY_UID:?OPSCREW_DEPLOY_UID is not set; deploy with the OpsCrew workflow}:${OPSCREW_DEPLOY_GID:?OPSCREW_DEPLOY_GID is not set; deploy with the OpsCrew workflow}",
+    );
+    expect(agent.volumes).toContain(`${GAME_CONSOLE_VOLUME}:/game-console`);
+    expect(agent.environment?.OPSCREW_GAME_CONSOLE).toBe("linuxgsm");
+
+    const mounting = (volume: string) =>
+      Object.entries(doc.services)
+        .filter(([, svc]) =>
+          (svc.volumes ?? []).some((v) => typeof v === "string" && v.startsWith(`${volume}:`)),
+        )
+        .map(([name]) => name);
+    expect(mounting(GAME_TMUX_VOLUME)).toEqual(["app", GAME_CONSOLE_RELAY_SERVICE]);
+    expect(mounting(GAME_CONSOLE_VOLUME)).toEqual([GAME_AGENT_SERVICE, GAME_CONSOLE_RELAY_SERVICE]);
+
+    // Both in memory and owned by LinuxGSM's user; tmux wants its folder private.
+    expect(doc.volumes).toEqual({
+      ...before.volumes,
+      [GAME_AGENT_PROXY_VOLUME]: {},
+      [GAME_TMUX_VOLUME]: {
+        driver_opts: { type: "tmpfs", device: "tmpfs", o: "size=1m,uid=1000,gid=1000,mode=0700" },
+      },
+      [GAME_CONSOLE_VOLUME]: {
+        driver_opts: { type: "tmpfs", device: "tmpfs", o: "size=1m,uid=1000,gid=1000,mode=0755" },
+      },
+    });
+
+    expect(file.content).toMatchSnapshot();
+  });
+
+  it("sends console-command through the relay: no attach in the proxy, the relay's script uploaded, the relay recreated on deploy", () => {
+    const plan = gamePlan(LINUXGSM_AGENT);
+    const files = renderGameAgentFiles(plan);
+    expect(files.map((f) => f.path)).toEqual([
+      "opscrew/runtime/game-agent/Caddyfile",
+      "opscrew/runtime/game-agent/game-agent.mjs",
+      "opscrew/runtime/game-agent/console-relay.sh",
+    ]);
+    expect(files[0]?.content).not.toContain("attach");
+    expect(files[2]?.content).toBe(renderConsoleRelayScript());
+    expect(
+      gameAgentPostPathPattern({
+        project: "shop",
+        service: "app",
+        allowedActions: ["console-command", "restart"],
+        console: "linuxgsm",
+      }),
+    ).toBe("^(/v1\\.[0-9]+)?/containers/shop-app-1/(restart)$");
+
+    const wf = workflowWithScripts(plan, testContext()).content;
+    expect(wf).toContain(
+      `docker compose up -d --no-deps --force-recreate ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE} ${GAME_CONSOLE_RELAY_SERVICE}; then`,
+    );
+  });
+
+  it("names the relay's reach in the approved disclosure, so the bounds hash changes with it", () => {
+    const linuxGsm = gamePlan(LINUXGSM_AGENT);
+    const attach = gamePlan({ ...LINUXGSM_AGENT, console: "attach" });
+    expect(gameServerBoundsDisclosure(linuxGsm)).toContain(
+      "a tampered relay (its script `game-agent/console-relay.sh` ships with each deploy) can run commands as the game's own user inside the game's container",
+    );
+    expect(gameServerBoundsDisclosure(attach)).not.toContain("console relay");
+    expect(buildGameAgentBounds(linuxGsm)?.disclosure).toBe(gameServerBoundsDisclosure(linuxGsm));
+    expect(gameAgentBoundsHash(linuxGsm)).not.toBe(gameAgentBoundsHash(attach));
+  });
+
+  it("adds nothing for attach, explicit or absent, nor without console-command", () => {
+    const { console: _, ...absent } = LINUXGSM_AGENT;
+    const attach = gamePlan({ ...LINUXGSM_AGENT, console: "attach" });
+    expect(renderCompose(attach).content).toBe(renderCompose(gamePlan(absent)).content);
+    expect(renderGameAgentFiles(attach)).toEqual(renderGameAgentFiles(gamePlan(absent)));
+    const doc = parse(renderCompose(attach).content) as Compose;
+    expect(doc.services[GAME_CONSOLE_RELAY_SERVICE]).toBeUndefined();
+    expect(doc.services.app?.stdin_open).toBe(true);
+    expect(renderCompose(attach).content).not.toContain(GAME_TMUX_VOLUME);
+    expect(renderCompose(attach).content).not.toContain(GAME_CONSOLE_VOLUME);
+
+    const noCommand = { ...LINUXGSM_AGENT, allowedActions: ["status"] };
+    const { console: __, ...noCommandAbsent } = noCommand;
+    expect(renderCompose(gamePlan(noCommand)).content).toBe(
+      renderCompose(gamePlan(noCommandAbsent)).content,
+    );
+    expect(renderCompose(gamePlan(noCommand)).content).not.toContain(GAME_CONSOLE_RELAY_SERVICE);
+  });
+
+  it("keeps the tmux folder from the workers and the relay's name from the plan's own services", () => {
+    const plan = withProcesses(gamePlan(LINUXGSM_AGENT), {
+      workers: [{ name: "reader", command: "node reader.js" }],
+    });
+    const doc = parse(renderCompose(plan).content) as Compose;
+    expect(doc.services.reader?.volumes).toEqual(["./game-data/mc-data:/data:ro"]);
+
+    const taken = gamePlan(
+      LINUXGSM_AGENT,
+      recreateBase(withServices([{ kind: "valkey", name: GAME_CONSOLE_RELAY_SERVICE }])),
+    );
+    expect(() => renderCompose(taken)).toThrow(OpsCrewError);
   });
 });
 

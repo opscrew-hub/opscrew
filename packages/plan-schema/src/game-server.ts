@@ -41,6 +41,23 @@ export const DEFAULT_GAME_APP_DATA_PATH = "/game-data";
  */
 export const GAME_APP_CONTROL_PATH = "/opscrew-control";
 
+/**
+ * How `console-command` reaches the game (ADR 0043, 2026-12-10 amendment): `attach` writes the
+ * line to the game container's stdin; `linuxgsm` types it into a LinuxGSM image's tmux session
+ * through OpsCrew's console relay.
+ */
+export const GAME_SERVER_CONSOLES = ["attach", "linuxgsm"] as const;
+
+export const GameServerConsoleSchema = z.enum(GAME_SERVER_CONSOLES);
+export type GameServerConsole = z.output<typeof GameServerConsoleSchema>;
+
+/**
+ * The game's tmux folder in a LinuxGSM image (`/tmp/tmux-<uid>` for its `linuxgsm` user, uid
+ * 1000), which `console: linuxgsm` shares with the console relay alone; `appDataPath` must stay
+ * apart from it.
+ */
+export const GAME_APP_TMUX_PATH = "/tmp/tmux-1000";
+
 /** True when two normalized absolute container paths are equal or one is inside the other. */
 export function containerPathsOverlap(a: string, b: string): boolean {
   const na = normalizeContainerPath(a);
@@ -411,6 +428,12 @@ export const GameServerAgentSchema = z
      */
     appDataPath: AbsContainerPathSchema.default(DEFAULT_GAME_APP_DATA_PATH),
     /**
+     * How `console-command` reaches the game: `attach` (when absent) writes to the game
+     * container's stdin; `linuxgsm` types into a LinuxGSM image's tmux session through OpsCrew's
+     * console relay. Set it explicitly; a declared app's `game.console` fills it when absent.
+     */
+    console: GameServerConsoleSchema.optional(),
+    /**
      * Relative path of the live world folder inside `/game-data` (for example `"world"`). Required
      * when `"world-backup"` or `"game-update"` is in `allowedActions`; must never overlap
      * `backupLimits.dir`.
@@ -437,6 +460,16 @@ export const GameServerAgentSchema = z
         code: "custom",
         path: ["appDataPath"],
         message: `must be apart from ${GAME_APP_CONTROL_PATH}, where the game's container reads the agent's update requests; choose a folder such as /data`,
+      });
+    }
+    if (
+      agent.console === "linuxgsm" &&
+      containerPathsOverlap(agent.appDataPath, GAME_APP_TMUX_PATH)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["appDataPath"],
+        message: `must be apart from ${GAME_APP_TMUX_PATH}, the game's tmux folder the console relay shares with console: linuxgsm; choose a folder such as /data`,
       });
     }
     if (actions.has("config-edit")) {

@@ -9,6 +9,8 @@ import {
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  GAME_CONSOLE_RELAY_SERVICE,
+  gameConsoleOf,
 } from "../runtime/game-agent";
 import { printfFormat, secret } from "./shared";
 
@@ -72,12 +74,15 @@ export function gameAgentUploadLines(
   ];
 }
 
-const GAME_AGENT_RECREATE = `docker compose up -d --no-deps --force-recreate ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE}`;
-
-/** Recreates the game-server action agent and its scoped proxy after a deploy switch. */
-export function gameAgentRestart(folder: string): string[] {
+/**
+ * Recreates the game-server action agent and its scoped proxy after a deploy switch, and the
+ * console relay with `console: linuxgsm`.
+ */
+export function gameAgentRestart(plan: DeployPlan, folder: string): string[] {
+  const relay = gameConsoleOf(plan) === "linuxgsm" ? [GAME_CONSOLE_RELAY_SERVICE] : [];
+  const services = [GAME_AGENT_PROXY_SERVICE, GAME_AGENT_SERVICE, ...relay].join(" ");
   return [
-    `if ! ${GAME_AGENT_RECREATE}; then`,
+    `if ! docker compose up -d --no-deps --force-recreate ${services}; then`,
     `  printf ${printfFormat(`::warning::The new version serves, but the game-server action agent did not start again (the reason is above). Check docker compose logs ${GAME_AGENT_SERVICE} in %s on the server.`)} ${folder}`,
     "fi",
   ];
