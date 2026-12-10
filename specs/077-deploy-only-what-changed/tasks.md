@@ -318,6 +318,10 @@ to the research.
       the "older workflow, run `opscrew provision`" line;
     - **the texts:** the approval text, and the "next deploy" hint in both copies, as design 6
       gives them;
+    - **the hint no longer promises that a push deploys** (#290's review, N5): once wave 2
+      ships, a push that changes nothing the app uses skips. "At its next deploy: a push to
+      <branch>" becomes a push that changes the app, or `--redeploy` (one test per copy). Wave 3
+      ships in the same release as wave 2;
     - **unchanged:** the other platforms' pipeline trigger and the promoted-environment refusal.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/values`.
   - **Effort:** medium.
