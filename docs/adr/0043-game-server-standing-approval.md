@@ -172,8 +172,11 @@ copies an unsaved world. Sources: GameServerManagers' `docker-linuxgsm` Dockerfi
 - **LinuxGSM: the game's tmux socket, shared.** For `linuxgsm`, the Compose file mounts tmux's
   default socket folder (`/tmp/tmux-1000`) in the game container from a small volume shared only
   with the console relay below. `TMUX_TMPDIR` isn't used, because LinuxGSM's update job runs
-  without the container's environment and would miss a moved socket. The agent runs as the game's uid and types the command into the game's tmux session
-  (`send-keys -l <command>`, then Enter), the same way LinuxGSM's own `send` does.
+  without the container's environment and would miss a moved socket. The console relay (below)
+  runs as the game's uid and types the command into the game's tmux session (`send-keys -l
+  <command>`, then Enter), the same way LinuxGSM's own `send` does. The agent keeps its deploy uid.
+- **A declared console wins.** When the declared settings set `game.console`, it replaces
+  `gameServer.agent.console` in `opscrew/plan.yaml`.
 - **What is unchanged:**
   - the scoped proxy: no exec, no new Docker API path;
   - the bounds manifest, which still lists `console-command` as an allowed action;
@@ -215,3 +218,8 @@ instead of the agent:
   one line into the game's console. A tampered relay has the same reach the amendment above
   discloses: commands as the game's user, inside the game container. The relay's script is
   rendered by OpsCrew and mounted read-only, like the agent's.
+- **The game is not trusted either.** The game owns the tmux folder, so it can put its own server
+  there, and a tmux client runs what its server tells it to. The relay's folder shared with the
+  agent is therefore untrusted: the agent opens the reply file without following links and
+  without blocking, and reads it only when it is a plain file. A tampered game can spoof or stall
+  its own console replies and nothing more.
