@@ -57,7 +57,7 @@ names the spec's user story it serves.
 
 ## Wave 1: the volume capability and the plan field (shared, its own pull request, merged first)
 
-- [ ] T7601 (lead) ADR 0029 addendum D16: the `volume` capability
+- [x] T7601 (lead) ADR 0029 addendum D16: the `volume` capability
   - **Accept:** the declaration's `volume` (`minGb`, `maxGb`, `resize`), the definition's
     `offering.volume` and `terraform.volumeModule`, `ModuleCall.volumeIds`, `device_path`'s rule (a
     stable path, confirmed live where undocumented), and the volume as its own module so a server
