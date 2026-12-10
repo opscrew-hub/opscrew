@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { writeCloudflareRecord } from "../provision/shared-cloudflare";
 import { COPY_PATH } from "../secrets";
 import { legacyKeyWarning } from "../secrets/copy";
+import { sopsConfigFile } from "../secrets/store";
 import { recordServerAddress } from "../shared";
 import { createTestPhaseDeps, portainerPlan, type TestPhaseDeps } from "../testing";
 import { SERVER, testPlan } from "../verify/__fixtures__/plan";
@@ -104,13 +105,20 @@ describe("tlsStatusReport (FR-1462)", () => {
     ]);
   });
 
-  /** The status lines of a Cloudflare-proxied app whose copy is sealed to `recipients`. */
-  async function copyStatus(recipients: string[]) {
+  /**
+   * The status lines of a Cloudflare-proxied app whose copy is sealed to `recipients`, and whose
+   * rule in `opscrew/.sops.yaml` names `rule` when given.
+   */
+  async function copyStatus(recipients: string[], rule?: string[]) {
     const plan = testPlan();
     const deps = await setup(plan);
     await writeCloudflareRecord(deps.paths, record());
     const copy = join(deps.paths.root, COPY_PATH);
     await mkdir(dirname(copy), { recursive: true });
+    if (rule !== undefined) {
+      const config = sopsConfigFile(rule);
+      await writeFile(join(deps.paths.root, config.path), config.content);
+    }
     await writeFile(
       copy,
       JSON.stringify({
@@ -140,6 +148,14 @@ describe("tlsStatusReport (FR-1462)", () => {
     ]);
   });
 
+  it("a copy sealed to other keys than its rule: behind, with the command that encrypts it again (078 FR-7811)", async () => {
+    const legacy = () => generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+    const { lines } = await copyStatus([legacy()], [legacy()]);
+    expect(lines).toContain(
+      "  Warning: the copy is sealed to other keys than opscrew/.sops.yaml names; the next `opscrew provision` encrypts it again.",
+    );
+  });
+
   it.skipIf(!agePostQuantumAvailable())(
     "a copy sealed to post-quantum keys: its kind, no warning, no whole recipient (needs Node.js 24.15 or later)",
     async () => {
@@ -163,7 +179,12 @@ describe("tlsStatusReport (FR-1462)", () => {
       copy,
       JSON.stringify({
         files: { "state/server.json": `ENC[AES256_GCM,data:${encrypted}]` },
-        sops: { lastmodified: "2026-10-20T14:03:00Z", age: [{}, {}] },
+        sops: {
+          lastmodified: "2026-10-20T14:03:00Z",
+          age: [0, 1].map(() => ({
+            recipient: generateAgeIdentity(undefined, { postQuantum: false }).recipient,
+          })),
+        },
       }),
     );
     const log = certbotLog(
@@ -184,7 +205,9 @@ describe("tlsStatusReport (FR-1462)", () => {
     expect(lines).toContain(
       "  Warning: certbot renews certificates 45 days before they expire, so its renewal is failing: certbot's last renewal said: Some challenges have failed. Check that the hostname's DNS record points to the server and that port 80 reaches it; certbot tries again every 12 hours.",
     );
-    expect(lines).toContain("Secrets copy: last updated 2026-10-20 14:03 UTC, 2 keys can open it.");
+    expect(lines).toContain(
+      "Secrets copy: last updated 2026-10-20 14:03 UTC, 2 keys can open it (legacy).",
+    );
     expect(log.commands).toHaveLength(1);
     expect(log.commands[0]).toContain("label=com.docker.compose.service=certbot");
     expect(lines.join("\n")).not.toContain(encrypted);

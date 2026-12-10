@@ -1419,6 +1419,44 @@ describe("each environment's copy follows its app's rule (078 FR-7811)", () => {
     },
   );
 
+  const OTHER_KEYS =
+    "sealed to other keys than opscrew/.sops.yaml names; the next `opscrew provision --env staging` encrypts it again.";
+
+  it("status after prod's rotation: staging's copy is behind its rule, with the command that encrypts it again, until the refresh", async () => {
+    const world = await twoEnvironments();
+    expect(await recoveryStatus(world.staging)).not.toHaveProperty("otherKeys");
+    await rotateProd(world, "rotated.txt");
+
+    const status = await recoveryStatus(world.staging);
+    expect(status).toMatchObject({
+      kind: "legacy",
+      otherKeys: OTHER_KEYS,
+      behind: false,
+      // The rule is legacy too: rotating is still the advice.
+      warning: legacyKeyWarning(world.staging.paths),
+    });
+    const lines = recoveryStatusLines(status);
+    expect(lines).toContain(`Behind: ${OTHER_KEYS}`);
+    expect(lines).not.toContain("Up to date with the files on this computer.");
+
+    const result = changed(await refreshRecoveryCopy(world.staging, PLAN));
+    await writeRepositoryFiles(world.root, result.repositoryFiles);
+    expect(await recoveryStatus(world.staging)).not.toHaveProperty("otherKeys");
+  });
+
+  it.skipIf(NO_PQ)(
+    "status after prod's rotation to a post-quantum key: staging's legacy copy is behind, with no advice to rotate again (needs Node.js 24.15 or later)",
+    async () => {
+      const world = await twoEnvironments();
+      world.deps.agePostQuantum = true;
+      await rotateProd(world, "pq.txt");
+      const status = await recoveryStatus(world.staging);
+      expect(status).toMatchObject({ kind: "legacy", otherKeys: OTHER_KEYS });
+      expect(status).not.toHaveProperty("warning");
+      expect(recoveryStatusLines(status).join("\n")).not.toContain("rotate recovery-key");
+    },
+  );
+
   it("the rule's recipients in another order: the copy stays as it is", async () => {
     const backup = legacyKey();
     const world = await twoEnvironments({ backup: backup.recipient });

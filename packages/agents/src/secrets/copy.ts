@@ -171,6 +171,11 @@ export function oldCommitsNote(path: string): string {
   return `Older commits of ${path} can still be opened with the old key. If the old key may have leaked, change the secrets themselves too (the generated passwords, the deploy key and the state passphrase), because anyone with the old key and an old commit can read them.`;
 }
 
+/** `--app` for a further app's copy and `--env` for another environment's than prod. */
+function copyFlags(paths: Pick<ProjectPaths, "app" | "environment">): string {
+  return `${paths.app === undefined ? "" : ` --app ${paths.app}`}${paths.environment === "prod" ? "" : ` --env ${paths.environment}`}`;
+}
+
 /**
  * 078 FR-7808: the warning for a copy sealed to a legacy age key, with the command that moves it to
  * a post-quantum one (`--app`/`--env` when `paths` need them), or on a Node.js that cannot make one,
@@ -179,8 +184,7 @@ export function oldCommitsNote(path: string): string {
 export function legacyKeyWarning(
   paths: Pick<ProjectPaths, "root" | "artefactsDir" | "app" | "environment">,
 ): string {
-  const flags = `${paths.app === undefined ? "" : ` --app ${paths.app}`}${paths.environment === "prod" ? "" : ` --env ${paths.environment}`}`;
-  const rotate = `\`opscrew rotate recovery-key${flags} --key-out <path>\``;
+  const rotate = `\`opscrew rotate recovery-key${copyFlags(paths)} --key-out <path>\``;
   const fix = agePostQuantumAvailable()
     ? `Run ${rotate} to move it to a post-quantum key.`
     : `Update Node.js to 24.15 or later, which makes post-quantum keys, then run ${rotate}.`;
@@ -595,21 +599,33 @@ export interface RecoveryStatus {
   recipients: number;
   /** The kind of the keys it is sealed to; `legacy` when any of them is. */
   kind?: AgeKeyKind;
-  /** {@link legacyKeyWarning}, for a copy sealed to a legacy key. */
+  /** {@link legacyKeyWarning}, while the app's rule names a legacy key. */
   warning?: string;
   /** A file on this computer changed since the repository's copy was made. */
   behind: boolean;
+  /**
+   * Why the copy is behind its app's rule, with the command that encrypts it again: it is sealed to
+   * other keys than `opscrew/.sops.yaml` names (another environment's rotation, 078 FR-7811).
+   */
+  otherKeys?: string;
   /** The folder the copy is also written to. */
   folder?: string;
   /** The environment's copy in the repository (`copyPath`); absent for prod's, {@link COPY_PATH}. */
   path?: string;
 }
 
+/** The kind of `recipients` together: `legacy` when any of them is. */
+function kindOf(recipients: readonly string[]): AgeKeyKind | undefined {
+  const kinds = new Set(recipients.map(ageKeyKind));
+  return kinds.has("legacy") ? "legacy" : kinds.has("post-quantum") ? "post-quantum" : undefined;
+}
+
 /**
  * The copy's last update, recipient count and their kind (from its sops metadata: the repository's
- * copy, or else the folder's) with {@link legacyKeyWarning} for a legacy one, whether this
- * computer's files changed since the repository's copy was made, the folder, and for an
- * environment other than prod its copy's path.
+ * copy, or else the folder's), whether this computer's files changed since the repository's copy
+ * was made, whether it is sealed to other keys than its app's rule ({@link readCopyRule}) names,
+ * {@link legacyKeyWarning} while that rule (else the copy) names a legacy key, the folder, and for
+ * an environment other than prod its copy's path.
  */
 export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const folder = await readFolder(deps.paths);
@@ -640,26 +656,30 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
       { hint: `Put back the copy OpsCrew wrote (git restore ${path}).` },
     );
   }
-  const kinds = new Set((sealedTo(copy) ?? []).map(ageKeyKind));
-  const kind = kinds.has("legacy")
-    ? "legacy"
-    : kinds.has("post-quantum")
-      ? "post-quantum"
-      : undefined;
+  const sealed = sealedTo(copy) ?? [];
+  const kind = kindOf(sealed);
+  const rule = (await readCopyRule(deps.paths))?.recipients;
+  const otherKeys = rule !== undefined && !sameRecipients(sealed, rule);
   return {
     exists: true,
     ...(metadata.lastmodified !== undefined ? { lastModified: metadata.lastmodified } : {}),
     recipients: metadata.age?.length ?? 0,
     ...(kind !== undefined ? { kind } : {}),
-    ...(kind === "legacy" ? { warning: legacyKeyWarning(deps.paths) } : {}),
+    // Rotating again helps only while the rule itself names a legacy key.
+    ...(kindOf(rule ?? sealed) === "legacy" ? { warning: legacyKeyWarning(deps.paths) } : {}),
     ...status,
+    ...(otherKeys
+      ? {
+          otherKeys: `sealed to other keys than ${SOPS_CONFIG_PATH} names; the next \`opscrew provision${copyFlags(deps.paths)}\` encrypts it again.`,
+        }
+      : {}),
   };
 }
 
 /**
  * What `opscrew secrets status` and `opscrew_secrets_status` show of the environment's recovery
- * copy: its path, its last update and how many keys of which kind open it, whether it is behind,
- * the legacy-key warning, and the folder copy.
+ * copy: its path, its last update and how many keys of which kind open it, whether it is behind
+ * (its files, or the keys it is sealed to), the legacy-key warning, and the folder copy.
  */
 export function recoveryStatusLines(copy: RecoveryStatus): string[] {
   const folder =
@@ -676,9 +696,15 @@ export function recoveryStatusLines(copy: RecoveryStatus): string[] {
     copy.lastModified === undefined ? "" : `, last updated ${formatUtc(copy.lastModified)}`;
   return [
     `Recovery copy (${copy.path ?? COPY_PATH})${updated}: ${plural(copy.recipients, "key")} can open it${copy.kind === undefined ? "" : ` (${copy.kind})`}.`,
-    copy.behind
-      ? "Behind: files on this computer changed since the copy in the repository was made; the next `opscrew provision` updates it."
-      : "Up to date with the files on this computer.",
+    ...(copy.behind
+      ? [
+          "Behind: files on this computer changed since the copy in the repository was made; the next `opscrew provision` updates it.",
+        ]
+      : []),
+    ...(copy.otherKeys !== undefined ? [`Behind: ${copy.otherKeys}`] : []),
+    ...(!copy.behind && copy.otherKeys === undefined
+      ? ["Up to date with the files on this computer."]
+      : []),
     ...(copy.warning !== undefined ? [`Warning: ${copy.warning}`] : []),
     folder,
   ];

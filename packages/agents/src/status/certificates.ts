@@ -255,7 +255,7 @@ function proxyLine(plan: DeployPlan): string {
 
 /**
  * The secrets copy: when it was last updated, how many keys of which kind open it, whether it is
- * behind, and the legacy-key warning.
+ * behind (its files, or the keys it is sealed to), and the legacy-key warning.
  */
 async function copyLines(deps: PhaseDeps): Promise<string[]> {
   try {
@@ -272,6 +272,7 @@ async function copyLines(deps: PhaseDeps): Promise<string[]> {
             "  Warning: files on this computer changed since the copy in the repository was made; the next `opscrew provision` updates it.",
           ]
         : []),
+      ...(copy.otherKeys !== undefined ? [`  Warning: the copy is ${copy.otherKeys}`] : []),
       ...(copy.warning !== undefined ? [`  Warning: ${copy.warning}`] : []),
     ];
   } catch (error) {
