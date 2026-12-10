@@ -1,5 +1,5 @@
 import path from "node:path";
-import { checkWorkflows, updateWorkflows } from "@opscrew/agents";
+import { checkWorkflows, FIRST_APP, updateWorkflows } from "@opscrew/agents";
 import { exists } from "@opscrew/core";
 import { environmentsOf } from "@opscrew/plan-schema";
 import type { Command } from "commander";
@@ -111,7 +111,12 @@ async function runUpdate(ctx: CliContext, flags: WorkflowsUpdateFlags): Promise<
       const env =
         (flags.env?.trim() || undefined) ??
         ((await environmentsOf(ctx.cwd, app)).includes("prod") ? "prod" : undefined);
-      const chosen = await chooseEnvironment(ctx, { ...flags, env }, "workflows update");
+      // The app already chosen, so a terminal isn't asked twice.
+      const chosen = await chooseEnvironment(
+        ctx,
+        { ...flags, app: app ?? FIRST_APP, env },
+        "workflows update",
+      );
       const deps = createPhaseDeps(ctx, {
         ai: false,
         app: chosen.app,
