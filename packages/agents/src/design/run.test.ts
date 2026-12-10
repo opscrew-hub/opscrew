@@ -1678,6 +1678,21 @@ describe("runDesign: the image builder and the deploy strategy", () => {
     expect(again.plan.cicd.skipPaths).toEqual(["specs/**"]);
   });
 
+  it("leaves an environment without cicd.skipPaths when prod adds a list later", async () => {
+    const deps = await setup();
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    const staging = () =>
+      createTestPhaseDeps({ root: deps.paths.root, env: deps.env, environment: "staging" });
+    const added = await runDesign(await staging(), { catalog: euCatalog() });
+    expect(added.plan.cicd).not.toHaveProperty("skipPaths");
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...first.plan,
+      cicd: { ...first.plan.cicd, skipPaths: ["docs/**"] },
+    });
+    const again = await runDesign(await staging(), { catalog: euCatalog() });
+    expect(again.plan.cicd).not.toHaveProperty("skipPaths");
+  });
+
   it("keeps the folders the user added to app.sharedPaths, with the ones detection finds", async () => {
     const deps = await setup(
       nextPostgresFacts({ monorepo: true, appDir: "apps/web", workspacePackages: ["packages/ui"] }),

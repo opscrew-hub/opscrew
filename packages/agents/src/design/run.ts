@@ -2460,8 +2460,8 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
  * added that the new plan does not have and nothing fills now stays as it was, and `added` names
  * them (a `generated` or `derived` one goes); the user's own Dockerfile they chose
  * (`app.build.chosen: user`) keeps its path; and `app.sharedPaths` keeps the folders plan.yaml
- * names, followed by any new ones detection found. `cicd.skipPaths` is the user's and is kept as
- * written. The components (workers, cron, services,
+ * names, followed by any new ones detection found. `cicd.skipPaths` is the environment's own, kept as
+ * written, and missing stays missing (prod's list never comes in). The components (workers, cron, services,
  * storage, the web process's memory) are already the user's: `fresh` was made from
  * `designComponents` with this previous plan.
  */
@@ -2488,6 +2488,8 @@ function keepPlanSettings(
     (fresh.dns.domain === zone || (fresh.dns.domain ?? "").endsWith(`.${zone}`));
   // The interview's answers on signing and deploy tags replace plan.yaml's only when newer.
   const answeredLater = Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt);
+  // The skip list is the environment's own: prod's copy goes only into a new environment's plan.
+  const { skipPaths: _prodSkipPaths, ...freshCicd } = fresh.cicd;
   const filledBefore = serviceFilledNames(previous);
   const filledNow = serviceFilledNames(fresh);
   // A variable the user added by hand stays as it was, secret included: detection misses it (a
@@ -2578,7 +2580,7 @@ function keepPlanSettings(
           }
         : keptDeploy(fresh, previous),
     cicd: {
-      ...fresh.cicd,
+      ...freshCicd,
       ...gitPlatformOf(previous),
       workflowPath: previous.cicd.workflowPath,
       // The branch it follows, set by `opscrew env add|set --branch` or by an earlier design.
