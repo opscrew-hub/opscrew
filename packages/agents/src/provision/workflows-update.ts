@@ -126,8 +126,8 @@ function proposal(plan: DeployPlan, version: string, changes: readonly PathChang
  * `deployment.provisionedPlanSha256` (never provisioned, or provisioned by an older OpsCrew), and a
  * plan that changed since in anything but `cicd.skipPaths` and `app.sharedPaths` or that another
  * OpsCrew version provisioned (naming `npx opscrew@<that version> workflows update` when
- * `deployment.generatedBy` tells it). When every file is already current it says so and opens no
- * pull request.
+ * `deployment.provisionedBy`, or for an older record `deployment.generatedBy`, tells it). When
+ * every file is already current it says so and opens no pull request.
  */
 export async function updateWorkflows(
   deps: PhaseDeps,
@@ -150,12 +150,19 @@ export async function updateWorkflows(
     );
   }
   if (recorded !== provisionedPlanSha256(plan, deps.version)) {
-    // The version that last wrote the generated files, when the plan matches the record with it.
-    const by = plan.deployment.generatedBy;
+    // The version that provisioned the plan as provision recorded it, else (a plan provisioned
+    // before it did) the one that last wrote the generated files.
+    const { provisionedBy, generatedBy } = plan.deployment;
+    const by = provisionedBy ?? generatedBy;
     if (by !== undefined && by !== deps.version && recorded === provisionedPlanSha256(plan, by)) {
       throw refuse(
         `OpsCrew ${by} provisioned ${plan.app.name} from this plan, and this is OpsCrew ${deps.version}, whose pipeline files can expect server changes only its \`opscrew provision\` makes.`,
         ` To keep that provision, run \`npx opscrew@${by} workflows update${flags}\` instead.`,
+      );
+    }
+    if (provisionedBy !== undefined) {
+      throw refuse(
+        `${file} changed since the last \`opscrew provision\` (OpsCrew ${provisionedBy}) in more than cicd.skipPaths and app.sharedPaths (a move or replica change that provision recorded counts too), so the pipeline files alone can't follow it.`,
       );
     }
     throw refuse(

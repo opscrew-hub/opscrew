@@ -1046,7 +1046,7 @@ async function changesOf(
 /**
  * A plan file without what OpsCrew records as it deploys and verifies (`updatedAt`,
  * `deployment.firstDeployAt`, `lastApplyAt`, `lastPlanHash`, `provisionedPlanSha256`,
- * `generatedBy`), which alone is no change to propose.
+ * `provisionedBy`, `generatedBy`), which alone is no change to propose.
  */
 function withoutRecords(text: string): Record<string, unknown> {
   const { updatedAt: _updated, deployment, ...rest } = parse(text) ?? {};
@@ -1055,6 +1055,7 @@ function withoutRecords(text: string): Record<string, unknown> {
     lastApplyAt: _apply,
     lastPlanHash: _hash,
     provisionedPlanSha256: _provisioned,
+    provisionedBy: _provisionedBy,
     generatedBy: _generatedBy,
     ...kept
   } = deployment ?? {};

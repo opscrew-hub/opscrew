@@ -3124,6 +3124,8 @@ const DeployPlanFieldsSchema = z.strictObject({
        * it.
        */
       provisionedPlanSha256: PlanHashSchema.optional(),
+      /** The OpsCrew version of that provision, which `provisionedPlanSha256` includes. */
+      provisionedBy: z.string().min(1).optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /** When the first deploy `opscrew verify` saw succeed started; set once, never updated. */
       firstDeployAt: IsoDateTimeSchema.optional(),

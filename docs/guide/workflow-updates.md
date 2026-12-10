@@ -120,9 +120,9 @@ It refuses, changes nothing, and tells you to run `npx opscrew provision` instea
   (a move or a replica change that provision recorded counts as a change too);
 - you run another OpsCrew version than the one that provisioned the environment. A newer
   version's files can expect changes on the server that only its provision makes, so provision
-  records its version with the plan. Run `npx opscrew provision` with the new version, or keep the
-  provision and run the version that made it: `npx opscrew@<that version> workflows update`. The
-  refusal names that version when the plan tells it (`deployment.generatedBy`);
+  records its version with the plan (`deployment.provisionedBy`). Run `npx opscrew provision`
+  with the new version, or keep the provision and run the version that made it:
+  `npx opscrew@<that version> workflows update`. The refusal names that version;
 - the app isn't on a server with a GitHub, Forgejo or Gitea Actions workflow: Portainer, a hosting
   account, Cloudflare's hosting, GitHub Pages, this computer and a managed cloud are refused, and
   so are GitLab CI, Azure Pipelines and Bitbucket Pipelines, which have no path filter.

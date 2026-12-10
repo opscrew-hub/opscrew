@@ -155,6 +155,7 @@ describe("provisionedPlanSha256", () => {
         firstDeployAt: "2026-12-01T00:00:00.000Z",
         generatedBy: "0.2.15",
         provisionedPlanSha256: "b".repeat(64),
+        provisionedBy: "0.2.15",
       },
     });
     expect(provisionedPlanSha256(recorded, version)).toBe(hash);
@@ -224,6 +225,7 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     expect(provisioned.deployment.provisionedPlanSha256).toBe(
       provisionedPlanSha256(provisioned, first.deps.version),
     );
+    expect(provisioned.deployment.provisionedBy).toBe(first.deps.version);
     await merge(project, "opscrew/deploy-setup");
 
     // An approval, a cost change and the address verify records since, as other commands make
@@ -302,6 +304,7 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     await runProvision(deps, { services, planOnly: true });
     const plan = await readArtifact("plan", deps.paths.files.plan);
     expect(plan.deployment.provisionedPlanSha256).toBeUndefined();
+    expect(plan.deployment.provisionedBy).toBeUndefined();
   });
 
   it("asks for a hand-edited workflow on its own, with its path to type, and keeps it when refused", async () => {
@@ -477,6 +480,37 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
     expect(error.message).toContain("this is OpsCrew 0.2.16");
     expect(error.hint).toContain("`npx opscrew provision`");
     expect(error.hint).toContain("`npx opscrew@0.2.15 workflows update`");
+  });
+
+  it("names the version provision recorded (provisionedBy) over generatedBy", async () => {
+    const plan = testPlan({ deployed: true });
+    const deps = await createTestPhaseDeps({ version: "0.2.17" });
+    const record = {
+      generatedBy: "0.2.16",
+      provisionedBy: "0.2.15",
+      provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.15"),
+    };
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      deployment: { ...plan.deployment, ...record },
+    });
+    const error = (await updateWorkflows(deps).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error.message).toContain("OpsCrew 0.2.15 provisioned shop from this plan");
+    expect(error.hint).toContain("`npx opscrew@0.2.15 workflows update`");
+
+    // The plan changed as well: only provision helps, and the message says which OpsCrew ran it.
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      app: { ...plan.app, port: 8080 },
+      deployment: { ...plan.deployment, ...record },
+    });
+    const changed = (await updateWorkflows(deps).catch((e: unknown) => e)) as OpsCrewError;
+    expect(changed.message).toBe(
+      "opscrew/plan.yaml changed since the last `opscrew provision` (OpsCrew 0.2.15) in more than cicd.skipPaths and app.sharedPaths (a move or replica change that provision recorded counts too), so the pipeline files alone can't follow it. Nothing was changed.",
+    );
+    expect(changed.hint).toBe(
+      "Run `npx opscrew provision`: it writes the pipeline files with the rest of the deployment.",
+    );
   });
 
   it("a managed cloud target", async () => {
