@@ -513,10 +513,14 @@ describe("provision of a created own server (074 design 8, steps 1–6)", () => 
     });
 
     /** The hand-off with the state at `OLD_LEASE` before and after, nobody to confirm a key. */
-    const handOffLeased = (w: World, servers: ReturnType<typeof reporting>) =>
+    const handOffLeased = (
+      w: World,
+      servers: ReturnType<typeof reporting>,
+      known: Record<string, unknown> = createdOutputs(OLD_LEASE),
+    ) =>
       handOff(w, createdOutputs(OLD_LEASE), {
         hostKey: undefined,
-        known: createdOutputs(OLD_LEASE),
+        known,
         services: {
           sleep: async () => undefined,
           own: { host: w.host, homeDir: w.home },
@@ -551,6 +555,25 @@ describe("provision of a created own server (074 design 8, steps 1–6)", () => 
         `changed since you confirmed it (confirmed: ${ED25519_FINGERPRINT}`,
       );
       expect(w.host.inspections).toBe(0);
+    });
+
+    it("keeps the pin after a refusal at the new address, so one bad read can't drop it", async () => {
+      const other = [{ type: "ssh-ed25519", key: hostKeyBlob("ssh-ed25519", "another-machine") }];
+      const w = await leased({ runner: ownRunner(other) });
+      await expect(handOffLeased(w, reporting(NEW_LEASE))).rejects.toMatchObject({
+        message: expect.stringContaining("changed since you confirmed it"),
+      });
+      expect(await readOwnServer(w.deps.paths)).toMatchObject({
+        host: OLD_LEASE,
+        hostKey: ED25519_FINGERPRINT,
+      });
+
+      // The next run, the agent reporting the old address again: the pinned key is still required.
+      const error = await handOffLeased(w, reporting(OLD_LEASE)).catch((e) => e);
+      expect(error.message).toContain(`at ${OLD_LEASE} (SSH port 22)`);
+      expect(error.message).toContain(
+        `changed since you confirmed it (confirmed: ${ED25519_FINGERPRINT}`,
+      );
     });
 
     it("keeps the state's address while the guest agent doesn't answer", async () => {

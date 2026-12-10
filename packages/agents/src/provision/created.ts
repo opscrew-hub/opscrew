@@ -400,6 +400,11 @@ export async function handOffCreated(
       hostKey: input.hostKey,
       services: { ...own, host: boundHostAdapter(own.host) },
       phase: input.phase,
+    }).catch(async (error: unknown) => {
+      // Refused or not reached at the new address: the login to the old one comes back, its key
+      // still pinned, so one wrong read of the address can't drop the pin.
+      if (moved) await recordOwnServer(deps.paths, earlier);
+      throw error;
     });
     const home = await checkCreatedHome(deps, {
       plan,
