@@ -70,6 +70,30 @@ export function createdHandOffPending(
   return home && own.home?.sshFrom === undefined;
 }
 
+/**
+ * `outputs` (the infrastructure state's) with `created_ipv4` the address the creator reports for
+ * the state's server now (`serverAddress`): a DHCP lease can change after OpsCrew created the
+ * server, and the state keeps the address it had then. Only for a server on `dhcp` that the state
+ * holds (`server_id`), and only when the creator's servers (default: its connector's) read
+ * addresses. `outputs` itself otherwise, and while the creator can't tell.
+ */
+export async function withCurrentAddress(
+  deps: Pick<PhaseDeps, "paths" | "env" | "fetch" | "redactor" | "version">,
+  input: {
+    plan: Pick<DeployPlan, "target">;
+    outputs: Readonly<Record<string, unknown>>;
+    servers?: Pick<ServerSnapshotApi, "serverAddress">;
+  },
+): Promise<Readonly<Record<string, unknown>>> {
+  const created = createdTarget(input.plan);
+  const id = stringOutput({ ...input.outputs }, "server_id");
+  if (created === undefined || id === undefined) return input.outputs;
+  if ((await readCreatedServer(deps.paths))?.address !== "dhcp") return input.outputs;
+  const servers = input.servers ?? vpsConnector(created.provider, deps).servers;
+  const address = await servers?.serverAddress?.(id);
+  return address === undefined ? input.outputs : { ...input.outputs, created_ipv4: address };
+}
+
 /** The created server's words: `the new VM on <its provider>` and where the user manages it. */
 function words(created: CreatedTarget): { noun: string; on: string; console: string } {
   const provider = cloudProvider(created.provider);
@@ -310,11 +334,13 @@ function afterCreation(error: unknown, noun: string): unknown {
 
 /**
  * After the approved apply created the server (074 design 8, steps 3 and 4): reads its address
- * (as given, or DHCP's), id and admin login from the root's outputs by name, waits for SSH from
+ * (as given, or DHCP's, as the creator reports it now: {@link withCurrentAddress}), id and admin
+ * login from the root's outputs by name, waits for SSH from
  * this computer within a bound, records `.opscrew/server.json` → `own` from `created` (the address,
  * port 22, the admin login, the key or the agent, how it is reached), then connects as on a first
  * contact (its host key confirmed, or named with `--host-key`, and pinned; a run going on at the
- * same address keeps the key it pinned) and inspects it read-only. A server at home
+ * same address, or with the same server at a new address (`known`, the state's outputs before
+ * this run's apply), keeps the key it pinned) and inspects it read-only. A server at home
  * ({@link checkCreatedHome}) then has its network read and checked.
  * The own-server flow goes on from the result (`prepareOwnServer`'s `inspected`).
  * @throws OpsCrewError when the outputs lack the server, it is not reachable from here, the
@@ -325,8 +351,10 @@ export async function handOffCreated(
   input: {
     plan: DeployPlan;
     outputs: Readonly<Record<string, unknown>>;
+    /** The infrastructure state's outputs before this run's apply; none without a state. */
+    known?: Readonly<Record<string, unknown>> | undefined;
     hostKey: string | undefined;
-    services: Pick<ProvisionServices, "sleep" | "now"> & { own?: OwnServerServices };
+    services: Pick<ProvisionServices, "sleep" | "now" | "provider"> & { own?: OwnServerServices };
     phase: PhaseName;
     command: string;
   },
@@ -335,7 +363,13 @@ export async function handOffCreated(
   const created = createdTarget(plan);
   if (created === undefined) throw new Error("Only a server OpsCrew creates is handed off.");
   const { noun } = words(created);
-  const { address, user } = createdOutputs(created, input.outputs, command);
+  const servers = input.services.provider?.servers;
+  const outputs = await withCurrentAddress(deps, {
+    plan,
+    outputs: input.outputs,
+    ...(servers !== undefined ? { servers } : {}),
+  });
+  const { address, id, user } = createdOutputs(created, outputs, command);
   const record = await readCreatedServer(deps.paths);
   if (record === undefined) throw createdServerUnknown(created.provider);
   await waitForSsh(deps, created, { address, command, services: input.services });
@@ -343,12 +377,22 @@ export async function handOffCreated(
   // pinned and what it read at home; at another address they are gone.
   const earlier = await readOwnServer(deps.paths);
   const same = earlier?.host === address && earlier.port === 22;
+  // The same VM at a new address (its DHCP lease changed): the login was to the address the state
+  // held before this run, for the server the state still holds. Unlike the same-address rule
+  // above, only the host key goes along, and the VM must present it at its new address, so another
+  // machine answering there stops as a changed key; what was read at home is read again.
+  const known = { ...input.known };
+  const moved =
+    !same &&
+    earlier?.port === 22 &&
+    earlier.host === stringOutput(known, "created_ipv4") &&
+    stringOutput(known, "server_id") === id;
   await recordOwnServer(deps.paths, {
     host: address,
     port: 22,
     user,
     ...createdAnswers(record, same ? earlier.home : undefined),
-    ...(same && earlier.hostKey !== undefined ? { hostKey: earlier.hostKey } : {}),
+    ...((same || moved) && earlier.hostKey !== undefined ? { hostKey: earlier.hostKey } : {}),
   });
   const own = input.services.own ?? {};
   try {
