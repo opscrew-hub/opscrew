@@ -956,6 +956,7 @@ describe("one kind per copy (078 FR-7807)", () => {
       });
       expect(ruleKinds(given.files)).toEqual(["post-quantum", "post-quantum"]);
       expect(given.message).toContain("Older commits of opscrew/secrets.sops.json");
+      expect(given.message).not.toContain("legacy");
       const identity = (await readFile(join(keys, "given.txt"), "utf8")).split("\n")[2] as string;
       expect(ageKeyKind(identity)).toBe("post-quantum");
     },
@@ -984,6 +985,37 @@ describe("one kind per copy (078 FR-7807)", () => {
       expect(ruleKinds(dropped.files)).toEqual(["legacy"]);
     },
   );
+
+  /** How often `part` occurs in `text`. */
+  const count = (text: string, part: string) => text.split(part).length - 1;
+  const MOVES_TO_LEGACY = "moves from a post-quantum key to a legacy one";
+
+  it.skipIf(NO_PQ)(
+    "rotateRecoveryKey from a post-quantum rule to a legacy key: says the copy moves to a legacy key, and warns, but rotates (needs Node.js 24.15 or later)",
+    async () => {
+      const { deps, keys } = await withCopy(true, pqKey().recipient);
+      deps.agePostQuantum = false;
+      const rotated = await rotateRecoveryKey(deps, {
+        keyOut: join(keys, "rotated.txt"),
+        backup: null,
+      });
+      expect(ruleKinds(rotated.files)).toEqual(["legacy"]);
+      expect(rotated.message).toContain(
+        `The copy ${MOVES_TO_LEGACY}, because this Node.js can't make post-quantum keys.`,
+      );
+      expect(rotated.message.endsWith(legacyKeyWarning(deps.paths))).toBe(true);
+      expect(count(rotated.message, oldCommitsNote(copyPath(deps.paths)))).toBe(1);
+    },
+  );
+
+  it("rotateRecoveryKey from a legacy rule to a legacy key: only the legacy warning", async () => {
+    const { deps, keys } = await withCopy(false, legacyKey().recipient);
+    const rotated = await rotateRecoveryKey(deps, { keyOut: join(keys, "rotated.txt") });
+    expect(ruleKinds(rotated.files)).toEqual(["legacy", "legacy"]);
+    expect(rotated.message).not.toContain(MOVES_TO_LEGACY);
+    expect(rotated.message.endsWith(legacyKeyWarning(deps.paths))).toBe(true);
+    expect(count(rotated.message, oldCommitsNote(copyPath(deps.paths)))).toBe(1);
+  });
 });
 
 describe("two apps' copies (T2839)", () => {

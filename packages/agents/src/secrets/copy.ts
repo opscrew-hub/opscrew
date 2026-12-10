@@ -479,7 +479,9 @@ export async function refreshRecoveryCopy(
  * encrypted again to the new recipients, the folder copy is rewritten, and the copy and
  * `opscrew/.sops.yaml` are returned for a pull request. A public repository follows the first
  * copy's rule (`repositoryPrivate`): until the user agreed, only the folder copy is written and the
- * message says why. The message says that older commits stay readable with the old key.
+ * message says why. The message says that older commits stay readable with the old key; for a
+ * legacy new key it ends with {@link legacyKeyWarning} instead, after saying that the copy moves
+ * from a post-quantum key to a legacy one when the app's rule was post-quantum (078 FR-7808).
  */
 export async function rotateRecoveryKey(
   deps: PhaseDeps,
@@ -519,6 +521,7 @@ export async function rotateRecoveryKey(
       `Give ${AGE_KEY_KINDS[kind].name} backup key with \`--backup ${AGE_KEY_KINDS[kind].form}\`, or drop it with \`--no-backup\`.${kind === "legacy" ? ` ${UPDATE_NODE}` : ""}`,
     );
   }
+  const wasPostQuantum = kind === "legacy" && (await rulePostQuantum(deps));
   const folderCopy = await folderCopyFor(deps, () => planApp(deps));
   const decided = await mayCommit(deps, record, input, repositoryCopy !== undefined);
   const command = "opscrew rotate recovery-key";
@@ -541,6 +544,18 @@ export async function rotateRecoveryKey(
   const copy = await encryptCopy(deps, await sopsBinary(deps), copyPlan);
   const handover = await writeKeyFile(deps, key.file, key);
   const placed = await placeCopy(deps, copyPlan, copy, true);
+  // A legacy key is warned about, not refused: a rotation after a leak must not be blocked.
+  const legacy =
+    kind === "post-quantum"
+      ? [oldCommitsNote(copyPath(deps.paths))]
+      : [
+          ...(wasPostQuantum
+            ? [
+                "The copy moves from a post-quantum key to a legacy one, because this Node.js can't make post-quantum keys.",
+              ]
+            : []),
+          legacyKeyWarning(deps.paths),
+        ];
   return {
     handover,
     files: placed.repositoryFiles,
@@ -551,9 +566,23 @@ export async function rotateRecoveryKey(
         ? `Merge the pull request with ${copyPath(deps.paths)} and ${SOPS_CONFIG_PATH} to put it in the repository.`
         : `Merge the pull request with ${SOPS_CONFIG_PATH}, which names the new key.`,
       ...placed.warnings,
-      oldCommitsNote(copyPath(deps.paths)),
+      ...legacy,
     ].join(" "),
   };
+}
+
+/**
+ * Whether the app's rule ({@link readCopyRule}) names only post-quantum keys. A rule that names no
+ * age keys, or both kinds, is not, and the rotation replaces it.
+ */
+async function rulePostQuantum(deps: PhaseDeps): Promise<boolean> {
+  try {
+    const rule = await readCopyRule(deps.paths);
+    return rule?.recipients.every((r) => ageKeyKind(r) === "post-quantum") === true;
+  } catch (error) {
+    if (error instanceof OpsCrewError && error.code === "ARTIFACT_INVALID") return false;
+    throw error;
+  }
 }
 
 /** What `opscrew status` and `opscrew secrets status` show of the recovery copy. */
