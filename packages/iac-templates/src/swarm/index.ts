@@ -1,8 +1,9 @@
 export {
-  DEFAULT_STATEFUL_CONSTRAINT,
+  type RenderedSwarmStack,
   renderSwarmDeployCommand,
   renderSwarmStack,
   SWARM_STACK_FILE,
+  type SwarmConfig,
   type SwarmStackOptions,
   swarmStackEnvKeys,
   validateSwarmStack,
