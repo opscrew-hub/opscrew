@@ -124,13 +124,13 @@ export interface RenderContext {
   /**
    * The build's ignore file as the render read it from the repository (FR-7710, FR-7711):
    * `<Dockerfile>.dockerignore`, else `<context>/.dockerignore` (Railpack: only the latter), with
-   * its SHA-256 and text, or `absent` at the path the build would read. Only its rules and SHA-256
-   * reach the workflow. Absent for Buildpacks and for a target with no server workflow.
+   * its SHA-256 (of its bytes without carriage returns) and text, or `absent` at the path the build
+   * would read. Only its rules and SHA-256 reach the workflow. Absent for Buildpacks and for a target with no server workflow.
    */
   buildIgnore?: { path: string; sha256: string; text: string } | { path: string; absent: true };
   /**
-   * `<context>/railpack.json` of a Railpack build as the render read it: its SHA-256, or `absent`
-   * (FR-7711). Absent for another builder.
+   * `<context>/railpack.json` of a Railpack build as the render read it: its SHA-256 (of its bytes
+   * without carriage returns), or `absent` (FR-7711). Absent for another builder.
    */
   railpackConfig?: { sha256: string } | { absent: true };
   /**
