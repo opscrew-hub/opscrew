@@ -7,7 +7,8 @@ folder or OpsCrew's reports deploys nothing.
 A push doesn't deploy either while the environment's deploys are paused: after
 [a rollback](rollback.md#deploys-pause-after-a-rollback), until `npx opscrew rollback --resume`,
 and while a service [moves between your servers](split-placement.md). The run still builds the
-image, skips its deploy job, and says why in its summary.
+image, skips its deploy job, and says why in its summary, unless the push changes nothing your app
+uses ([below](#pushes-that-change-nothing-your-app-uses)).
 
 ## The paths a deploy reads
 
