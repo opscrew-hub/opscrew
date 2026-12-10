@@ -124,7 +124,7 @@ to the research.
 
 ## Wave 2: changed since the running version, server targets (one pull request)
 
-- [ ] T7715 The running commit from the label's provenance (decides (b) or (a))
+- [x] T7715 The running commit from the label's provenance (decides (b) or (a))
   - **Owns:** a new `packages/iac-templates/src/workflow/running-commit.ts` and
     `running-commit.test.ts`, a recorded fixture under
     `packages/iac-templates/src/workflow/__fixtures__/provenance/`. It writes the text of a new
@@ -152,7 +152,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/running-commit.test.ts`.
   - **Effort:** high.
 
-- [ ] T7705 The `.dockerignore` matcher
+- [x] T7705 The `.dockerignore` matcher
   - **Owns:** a new `packages/iac-templates/src/workflow/ignore.ts` and `ignore.test.ts`.
   - **Reads:** design 3; FR-7710; research R2, R3.
   - **Depends:** wave 1 merged.
@@ -173,7 +173,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/ignore.test.ts`.
   - **Effort:** high.
 
-- [ ] T7706 (only if T7715 decides (a)) The record: `APP_COMMIT` in `.env`
+- [ ] ~~T7706~~ Dropped: T7715 decided (b) (research R5, 2026-12-10). (only if T7715 decides (a)) The record: `APP_COMMIT` in `.env`
   - **Owns:**
     - in `packages/iac-templates/src/workflow/agent.ts`, `WRITE_ENV_WITH_IDS`;
     - in `packages/iac-templates/src/workflow/switch.ts`, `writeEnvKeepingExisting`,
@@ -229,6 +229,9 @@ to the research.
     running version.
   - **Depends:** T7715, T7707, and T7706 only under (a).
   - **Accept:**
+    - **From T7715's report:** `readRunningCommit` has no registry login, so the `changes` job puts
+      the same `GHCR_LOGIN` step before it that `labelJob` uses (Forgejo and Gitea through their
+      existing `ghcr.io` substitution);
     - **From T7705's report (the lead, 2026-12-10):** the check step gives awk the image rules as
       data (a file or stdin), never through `awk -v` or the program text, because a `^` in a path
       is written `\^`; and it runs awk under a UTF-8 locale (`LC_ALL=C.UTF-8`, falling back to C
