@@ -1,7 +1,8 @@
+import { CADDY_RELOAD as SSH_HOST_CADDY_RELOAD } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { loginsLoad, shellQuote } from "@opscrew/iac-templates";
+import { CADDY_RELOAD, loginsLoad, shellQuote } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, type HealthCheck } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { sshArgs } from "../shared";
@@ -924,5 +925,11 @@ describe("waitAppReady and isAppReady (FR-6812)", () => {
     );
     expect(error.code).toBe("COMMAND_FAILED");
     expect(error.message).toContain("unhealthy");
+  });
+});
+
+describe("the edge's Caddy reload", () => {
+  it("is the same command in ssh-host's host plans as in the deploy scripts", () => {
+    expect(SSH_HOST_CADDY_RELOAD).toBe(CADDY_RELOAD);
   });
 });

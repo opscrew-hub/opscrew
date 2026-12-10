@@ -263,9 +263,9 @@ export async function startService(
  * again (D3).
  */
 const RELOAD: Record<EdgeProxy, string> = {
-  // `must-revalidate` (`caddy reload --force`) provisions the sites again even when the
-  // configuration is the same, so Caddy tries the certificates of hostnames whose DNS just switched
-  // to this server right away.
+  // `Cache-Control: must-revalidate` (what `caddy reload --force` sends) makes Caddy load the
+  // configuration again even when it is unchanged, so it tries the certificates of hostnames whose
+  // DNS just switched to this server right away.
   caddy: `${CADDY_RELOAD} -H Cache-Control:must-revalidate`,
   nginx: "sh -c 'nginx -t -q && nginx -s reload'",
   openlitespeed: OPENLITESPEED_COMMAND.reload,
