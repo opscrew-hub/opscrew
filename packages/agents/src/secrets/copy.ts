@@ -642,7 +642,8 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const record = await readRecord(deps.paths);
   const files = await readLocalFiles(deps.paths, deps.redactor);
   const behind = Object.keys(files).length > 0 && !sameHashes(hashesOf(files), record.hashes);
-  let copy = await readRepositoryCopy(deps.paths);
+  const repositoryCopy = await readRepositoryCopy(deps.paths);
+  let copy = repositoryCopy;
   if (copy === undefined && folder !== undefined) {
     copy = await readTextIfExists(folderCopyPath(folder, await planApp(deps)));
   }
@@ -669,7 +670,9 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const sealed = sealedTo(copy) ?? [];
   const kind = kindOf(sealed);
   const rule = (await readCopyRule(deps.paths))?.recipients;
-  const otherKeys = rule !== undefined && !sameRecipients(sealed, rule);
+  // Only the repository copy: provision never encrypts the folder copy again for a changed rule.
+  const otherKeys =
+    repositoryCopy !== undefined && rule !== undefined && !sameRecipients(sealed, rule);
   return {
     exists: true,
     ...(metadata.lastmodified !== undefined ? { lastModified: metadata.lastmodified } : {}),

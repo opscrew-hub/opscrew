@@ -382,6 +382,20 @@ describe.skipIf(!SH_AVAILABLE)("the off-server bucket from this computer", () =>
     expect(world.handler.requests[0]?.details).not.toContain("off the server");
   });
 
+  it("a key file with no age key stops the list before the bucket is read, without repeating the file", async () => {
+    const world = await snapshotWorld(plan());
+    const { bucket } = await bucketWorld(world);
+    const keyFile = "# a comment only, no-key-here\n";
+    const error = await listSnapshots(world.deps, { services: world.services, identity: keyFile }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toMatchObject({ code: "INVALID_INPUT" });
+    expect(String((error as Error).message)).not.toContain("no-key-here");
+    expect(bucket.calls).toEqual([]);
+    expect(everythingShown(world)).not.toContain("no-key-here");
+  });
+
   it.skipIf(!agePostQuantumAvailable())(
     "without post-quantum support, a key file holding only post-quantum keys stops the list and the restore before the bucket or a server is read (078 US2 4; the key is made on Node.js 24.15 or later)",
     async () => {

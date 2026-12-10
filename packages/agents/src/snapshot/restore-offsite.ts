@@ -366,7 +366,6 @@ export function bucketDecrypted(
   path: string,
 ): Readable {
   // Made first: a key it refuses at once leaves no rclone running.
-  // Made first: a key it refuses at once leaves no rclone running.
   const decrypt = ageDecryptStream(identity);
   // The error reaches the reader through the decrypted stream, which the pipeline destroys.
   return pipeline(bucketRead(run, bucket, path), decrypt, () => {});

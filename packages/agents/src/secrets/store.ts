@@ -254,7 +254,7 @@ export function checkedRecipients(
     "ARTIFACT_INVALID",
     `${where} does not name one or two age keys (age1…), so OpsCrew cannot tell whom to encrypt the recovery copy to.`,
     {
-      hint: `Put back the file OpsCrew wrote (git restore), or make a new key with \`${rotate}\`.`,
+      hint: `Put back what OpsCrew wrote there, or make a new key with \`${rotate}\`.`,
     },
   );
 }

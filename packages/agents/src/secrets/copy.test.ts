@@ -1468,6 +1468,17 @@ describe("each environment's copy follows its app's rule (078 FR-7811)", () => {
     expect(await recoveryStatus(world.staging)).not.toHaveProperty("otherKeys");
   });
 
+  it("status from the folder copy alone: no promise that provision encrypts it again", async () => {
+    const world = await twoEnvironments({ folder: true });
+    await rotateProd(world, "rotated.txt");
+    // A public repository whose user didn't commit the copy: only the folder copy is read.
+    await rm(join(world.root, world.stagingPath));
+    await writeArtifact("plan", world.staging.paths.files.plan, testPlan());
+    const status = await recoveryStatus(world.staging);
+    expect(status).toMatchObject({ exists: true });
+    expect(status).not.toHaveProperty("otherKeys");
+  });
+
   it.skipIf(NO_PQ)(
     "status after prod's rotation to a post-quantum key: staging's legacy copy is behind, with no advice to rotate again (needs Node.js 24.15 or later)",
     async () => {
