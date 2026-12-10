@@ -93,6 +93,81 @@ target (AWS, Azure or Google Cloud) doesn't take it either: its services' deploy
 path filter, and OpsCrew keeps one rule for every managed cloud, an ec2-compose host included;
 remove the list there.
 
+## Pushes that change nothing your app uses
+
+The skip list keeps GitHub from starting a run. A run that does start still builds and deploys
+only when the push changes a file your app's image or its deploy reads.
+
+1. After each healthy deploy, the workflow labels the image the environment runs `opscrew-<env>` in
+   the registry (prod's is `opscrew-prod`). The image's build record, its provenance, names the
+   commit it was built from.
+2. A push's run starts with the job **Check what changed since the running version**. It reads
+   that commit from the label, fetches it with the run's own token, and lists the files changed
+   between it and the push.
+3. When neither the image nor the deploy reads any of them, the run ends there: nothing is built,
+   scanned, pushed, deployed or labelled. The next push compares with the same running commit, so
+   it also sees the files this push changed.
+
+What the image reads:
+
+- **A Dockerfile build, or Railpack without a `railpack.json`:** the build context
+  (`app.buildContext`) except what its ignore file leaves out, by Docker's rules. A Dockerfile
+  build reads `<Dockerfile>.dockerignore` when there is one, else the build context's
+  `.dockerignore`; Railpack reads only the latter. The Dockerfile and the ignore file always
+  count, even when the ignore file lists them.
+- **Buildpacks, or Railpack with a `railpack.json`:** every file in the build context, so a push
+  that starts the workflow always deploys.
+- **An ignore file OpsCrew can't translate exactly:** every file in the build context too. That's
+  a file with a `\` escape, a `]` or `^` outside a character class, or a class with more than
+  letters, digits, `_`, `.` and ranges, or one with more rules than a GitHub step holds (21,000
+  characters).
+
+What the deploy reads: the paths under [The paths a deploy reads](#the-paths-a-deploy-reads) other
+than the app's folder (the Dockerfile, `app.sharedPaths`, the files OpsCrew wrote that the run
+reads, the workflow file) and the encrypted [recovery copy](secrets-recovery.md) of your secrets.
+
+A run deploys in full in each of these cases, and the check job's log says which in a line
+starting with `This run deploys:`:
+
+- A changed file is one the image reads, or one the deploy reads.
+- The registry has no `opscrew-<env>` label yet, the label's provenance names no single commit, or
+  the job can't read the registry.
+- Git can't fetch the running commit: the repository no longer has it (after a force-push), or Git
+  can't reach the repository.
+- The ignore file or `railpack.json` differs from the one `opscrew provision` read when it wrote
+  the workflow, or was added or removed since. The run's summary then says to run
+  `opscrew provision`, which writes the workflow again with the new rules.
+- A changed path holds a character Git quotes in its file lists, such as a double quote, a
+  backslash or a control character.
+
+When the check job fails, the run builds and deploys as it did before the check. A run started by
+hand, a rollback, a move's run and a promotion don't compare at all.
+
+Line endings don't matter: the ignore file and `railpack.json` give the same result with Windows
+(CRLF) or Unix (LF) line endings, on your computer and on the runner.
+
+While the environment's deploys are paused, a push that changes nothing your app uses ends after
+the check, without the pause's notice: it built nothing that waits for a deploy.
+
+A skipped push doesn't rebuild the image. When your Dockerfile starts from a floating tag, the
+newer base image arrives with the next deploy.
+
+**Where to read why a run skipped:** the run's summary on GitHub, under **Nothing to deploy**,
+names the commit the environment runs, counts the files changed since then and lists up to 20 of
+them. The run also shows the notice `Nothing to deploy`.
+
+**To deploy anyway**, run the deploy workflow by hand: **Run workflow** on its page in the
+repository's **Actions** tab, on the branch the environment follows, or
+`gh workflow run opscrew-deploy.yml --ref main` for prod on `main`. A run started by hand builds
+and deploys without the check.
+
+The check covers apps on a server (one OpsCrew created, your own, a computer at home, the computer
+you work on, or several servers) and on Portainer, with GitHub Actions or Forgejo or Gitea
+Actions. These always deploy in full on each push that starts their workflow: a hosting account
+(a control panel or SFTP), a site on Cloudflare Workers or GitHub Pages, and GitLab CI, Azure
+Pipelines and Bitbucket Pipelines. A promoted environment has no push trigger, and a preview
+environment builds each pull request.
+
 ## Pushes with many files
 
 [GitHub](https://github.com/) looks at only the first 3,000 changed files of a push when it checks a workflow's paths. A
