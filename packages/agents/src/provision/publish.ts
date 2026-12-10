@@ -8,6 +8,7 @@ import {
   isUserFacingError,
   OpsCrewError,
   officialPluginSpec,
+  sha256Hex,
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -32,6 +33,7 @@ import {
   isManagedCloudTarget,
   isServerlessProvider,
   type ManagedCloudProvider,
+  serializeArtifact,
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { parse } from "yaml";
@@ -1034,19 +1036,32 @@ async function changesOf(
 
 /**
  * A plan file without what OpsCrew records as it deploys and verifies (`updatedAt`,
- * `deployment.firstDeployAt`, `lastApplyAt`, `lastPlanHash`, `generatedBy`), which alone is no
- * change to propose.
+ * `deployment.firstDeployAt`, `lastApplyAt`, `lastPlanHash`, `provisionedPlanSha256`,
+ * `generatedBy`), which alone is no change to propose.
  */
-function withoutRecords(text: string): unknown {
+function withoutRecords(text: string): Record<string, unknown> {
   const { updatedAt: _updated, deployment, ...rest } = parse(text) ?? {};
   const {
     firstDeployAt: _first,
     lastApplyAt: _apply,
     lastPlanHash: _hash,
+    provisionedPlanSha256: _provisioned,
     generatedBy: _generatedBy,
     ...kept
   } = deployment ?? {};
   return { ...rest, deployment: kept };
+}
+
+/**
+ * What `deployment.provisionedPlanSha256` records for `plan`: the SHA-256 of the plan without its
+ * records ({@link withoutRecords}), `cicd.skipPaths` and `app.sharedPaths`, the two settings
+ * `opscrew workflows update` writes into the pipeline files without a provision.
+ */
+export function provisionedPlanSha256(plan: DeployPlan): string {
+  const { app, cicd, ...rest } = withoutRecords(serializeArtifact("plan", plan));
+  const { sharedPaths: _shared, ...ownApp } = app as Record<string, unknown>;
+  const { skipPaths: _skip, ...pipeline } = cicd as Record<string, unknown>;
+  return sha256Hex(JSON.stringify({ ...rest, app: ownApp, cicd: pipeline }));
 }
 
 /**

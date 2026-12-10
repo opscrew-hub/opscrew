@@ -1,7 +1,8 @@
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type HostPlan, hostPlanHash } from "@opscrew/connector-ssh-host";
-import { workflowStepPaths } from "@opscrew/iac-templates";
+import { AGENT_SERVICE, runtimeDir, workflowStepPaths } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -11,7 +12,7 @@ import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
 import { hostPlanFile, keepServerSetup } from "../shared/host-plan";
 import { updateServerAddresses } from "../shared/server-record";
 import { createTestPhaseDeps, testKeyMaker, testPlan } from "../testing";
-import { deploymentFiles, deploymentRenderContext } from "./render";
+import { deploymentFiles, deploymentRenderContext, recordedRenderContext } from "./render";
 
 /** The render input of a server app with no Cloudflare and no known server. */
 const inputFor = (plan: DeployPlan) => ({
@@ -131,5 +132,52 @@ describe("deploymentRenderContext and the repository's other apps", () => {
     // The further app's render names neither its own folder nor the root, which holds it.
     const docs = await createTestPhaseDeps({ root: deps.paths.root, env: deps.env, app: "docs" });
     expect((await deploymentRenderContext(docs, inputFor(plan))).otherAppDirs).toBeUndefined();
+  });
+});
+
+describe("recordedRenderContext", () => {
+  it("renders from this computer's records and the committed files, with no Cloudflare or GitHub call", async () => {
+    // The test deps' fetch throws, so any Cloudflare or GitHub call fails the test.
+    const deps = await createTestPhaseDeps();
+    const plan = testPlan({ domain: "shop.example.com" });
+    // The committed Compose file runs OpsCrew's agent: the render keeps it.
+    await mkdir(join(deps.paths.root, runtimeDir(plan)), { recursive: true });
+    await writeFile(
+      join(deps.paths.root, runtimeDir(plan), "compose.yaml"),
+      `services:\n  ${AGENT_SERVICE}:\n    image: agent\n`,
+    );
+    const { context, serverAgent } = await recordedRenderContext(deps, plan, {
+      github: { owner: "acme", repo: "shop" },
+    });
+    expect(serverAgent).toBe("on");
+    expect(context.serverAgent).toBe("on");
+    expect(context.cloudflare).toBeUndefined();
+    expect(context.github).toEqual({ owner: "acme", repo: "shop" });
+    expect(context.deploySshPublicKey).toMatch(/^ssh-ed25519 /);
+  });
+
+  it("asks GitHub about the agent only through agentGitHub", async () => {
+    const deps = await createTestPhaseDeps();
+    let asked = 0;
+    const { serverAgent } = await recordedRenderContext(deps, testPlan(), {
+      github: { owner: "acme", repo: "shop" },
+      agentGitHub: async () => {
+        asked += 1;
+        return undefined;
+      },
+    });
+    expect(asked).toBe(1);
+    expect(serverAgent).toBeUndefined();
+  });
+
+  it("makes no deploy key with createDeployKey false", async () => {
+    const deps = await createTestPhaseDeps();
+    await expect(
+      recordedRenderContext(deps, testPlan(), {
+        github: { owner: "acme", repo: "shop" },
+        createDeployKey: false,
+      }),
+    ).rejects.toThrow();
+    expect(existsSync(deps.paths.files.deployKeyPub)).toBe(false);
   });
 });

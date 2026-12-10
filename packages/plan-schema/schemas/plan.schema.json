@@ -5089,6 +5089,10 @@
           "type": "string",
           "pattern": "^[0-9a-fA-F]{64}$"
         },
+        "provisionedPlanSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
         "lastApplyAt": {
           "type": "string",
           "format": "date-time",

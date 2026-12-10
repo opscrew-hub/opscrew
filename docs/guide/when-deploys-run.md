@@ -43,8 +43,9 @@ app:
 
 Each entry is a path from the repository root: a folder (with everything in it) or a single file.
 `.` stands for the whole repository, so every push deploys. A later `opscrew design` keeps your
-entries. Run `npx opscrew provision` to write the workflow again with the new paths, and merge its
-pull request.
+entries. On a server, run `npx opscrew workflows update` to write the workflow again with the new
+paths and nothing else ([how it works](workflow-updates.md#writing-the-workflow-again)), or
+`npx opscrew provision`, and merge its pull request.
 
 ## Skip paths that don't change your app
 
@@ -74,8 +75,8 @@ it, so nothing builds or deploys.
 - A later `opscrew design` keeps the list.
 - Each environment's plan has its own list. `opscrew env add` starts a new environment with prod's;
   after that, a change to one doesn't change the other.
-- Run `npx opscrew provision` to write the workflow again with the list, and merge its pull
-  request.
+- On a server, run `npx opscrew workflows update` to write the workflow again with the list and
+  nothing else, or `npx opscrew provision`, and merge its pull request.
 
 > **Warning:** never list a path the app's image reads. A push that changes only such a path
 > deploys nothing, so the change waits for the next deploy. Markdown can be the app's public

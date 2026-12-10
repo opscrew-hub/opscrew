@@ -234,3 +234,31 @@ describe("opscrew workflows check (T6108 / FR-6106)", () => {
     expect(ctx.output).toContain("opscrew/plan.yaml");
   });
 });
+
+describe("opscrew workflows update (T7716 / FR-7716)", () => {
+  /** A fetch that throws, so a refusal is shown to come before any call. */
+  const throwing = async (): Promise<Response> => {
+    throw new Error("workflows update must refuse before reaching anything");
+  };
+
+  it("refuses prod (the default) when it was never provisioned, naming npx opscrew provision (exit 1)", async () => {
+    const { cwd } = await createFixtureRepo();
+    const ctx = withServices(createTestContext({ cwd, version: "0.2.15" }), { fetch: throwing });
+    expect(await main(["node", "opscrew", "workflows", "update"], ctx)).toBe(1);
+    expect(ctx.errors).toContain("opscrew/plan.yaml has no record of an `opscrew provision`");
+    expect(ctx.errors).toContain("Run `npx opscrew provision --env prod`");
+  });
+
+  it("refuses another environment's changed plan with --env, naming its provision (exit 1)", async () => {
+    const { cwd, staging } = await createFixtureRepo();
+    const file = join(cwd, "opscrew", "environments", "staging", "plan.yaml");
+    await writeArtifact("plan", file, {
+      ...staging,
+      deployment: { ...staging.deployment, provisionedPlanSha256: "0".repeat(64) },
+    });
+    const ctx = withServices(createTestContext({ cwd, version: "0.2.15" }), { fetch: throwing });
+    expect(await main(["node", "opscrew", "workflows", "update", "--env", "staging"], ctx)).toBe(1);
+    expect(ctx.errors).toContain("changed since the last `opscrew provision`");
+    expect(ctx.errors).toContain("Run `npx opscrew provision --env staging`");
+  });
+});

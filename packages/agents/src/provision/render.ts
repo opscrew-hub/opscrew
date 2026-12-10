@@ -51,7 +51,7 @@ import {
 } from "../shared";
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
-import { previewServerAgent } from "./agent";
+import { type AgentGitHub, previewServerAgent } from "./agent";
 import { type CloudflareSetup, setupCloudflare } from "./credentials";
 import { committedHasGameAgent } from "./game-agent";
 import {
@@ -401,24 +401,32 @@ export function withCloudflareZone(
   return cloudflare ? { ...plan, dns: { ...plan.dns, zone: cloudflare.zoneName } } : plan;
 }
 
-/** Render inputs from the environment's saved configuration for a read-only release preview. */
-export async function deploymentPreviewContext(
+/**
+ * The render context of `plan`'s files from this computer's records and the committed files
+ * alone, with no Cloudflare, GitHub or server call: the plan's own zone unless the caller asked
+ * Cloudflare (`cloudflare`), and OpsCrew's agent as the committed files have it unless
+ * `agentGitHub` lets GitHub say. The deploy key is read, or with `createDeployKey` (default true)
+ * created once. {@link deploymentPreviewContext} builds on it; `opscrew workflows update` uses it
+ * as it is.
+ */
+export async function recordedRenderContext(
   deps: PhaseDeps,
   plan: DeployPlan,
-  options: {
-    services?: ProvisionServices;
-    foreignRecords?: "stop" | "report";
+  input: {
+    github: { owner: string; repo: string };
+    cloudflare?: CloudflareSetup | undefined;
+    agentGitHub?: () => Promise<AgentGitHub | undefined>;
     createDeployKey?: boolean;
-  } = {},
-) {
+  },
+): Promise<{
+  context: RuntimeContext;
+  values: OriginTlsValues;
+  serverAgent: RuntimeContext["serverAgent"];
+}> {
+  const { github, cloudflare } = input;
+  const create = input.createDeployKey !== false;
   const requirements = await readRequirements(deps);
-  const git = await requireGitRepo(deps);
-  const github = await githubCoordinates(git);
-  const cloudflare = await setupCloudflare(deps, plan, options.services ?? {}, {
-    foreignRecords: options.foreignRecords ?? "stop",
-  });
-  plan = withCloudflareZone(plan, cloudflare);
-  const deployPublicKey = await deployPublicKeyFor(deps, options.createDeployKey !== false);
+  const deployPublicKey = await deployPublicKeyFor(deps, create);
   // The local record only (a preview runs no engine), and never a reason for it to fail.
   const server = hidesServerAddress(plan)
     ? undefined
@@ -432,15 +440,14 @@ export async function deploymentPreviewContext(
     deps,
     plan,
     `${github.owner}/${github.repo}`,
-    options.createDeployKey !== false,
+    create,
   );
-  // OpsCrew's agent as provision decides it, asking GitHub when this computer reaches it.
-  const serverAgent = await previewServerAgent(deps, plan, async () => {
-    const api = options.services?.github;
-    if (api === null) return undefined;
-    const client = api ?? (await githubClientFromToken(deps));
-    return client === undefined ? undefined : { api: client, ...github };
-  });
+  // OpsCrew's agent as provision decides it: GitHub's answer when asked, else the committed files.
+  const serverAgent = await previewServerAgent(
+    deps,
+    plan,
+    input.agentGitHub ?? (async () => undefined),
+  );
   const context = await deploymentRenderContext(deps, {
     plan,
     builderBranch: await builderBranch(deps.paths, plan),
@@ -453,6 +460,36 @@ export async function deploymentPreviewContext(
     edge,
     ...(checkKeyLine !== undefined ? { checkKeyLine } : {}),
     ...(serverAgent !== undefined ? { serverAgent } : {}),
+  });
+  return { context, values, serverAgent };
+}
+
+/** Render inputs from the environment's saved configuration for a read-only release preview. */
+export async function deploymentPreviewContext(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  options: {
+    services?: ProvisionServices;
+    foreignRecords?: "stop" | "report";
+    createDeployKey?: boolean;
+  } = {},
+) {
+  const git = await requireGitRepo(deps);
+  const github = await githubCoordinates(git);
+  const cloudflare = await setupCloudflare(deps, plan, options.services ?? {}, {
+    foreignRecords: options.foreignRecords ?? "stop",
+  });
+  plan = withCloudflareZone(plan, cloudflare);
+  const { context, values, serverAgent } = await recordedRenderContext(deps, plan, {
+    github,
+    cloudflare,
+    ...(options.createDeployKey !== undefined ? { createDeployKey: options.createDeployKey } : {}),
+    agentGitHub: async () => {
+      const api = options.services?.github;
+      if (api === null) return undefined;
+      const client = api ?? (await githubClientFromToken(deps));
+      return client === undefined ? undefined : { api: client, ...github };
+    },
   });
   return { plan, context, values, serverAgent, cloudflare };
 }

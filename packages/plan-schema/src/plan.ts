@@ -3117,6 +3117,12 @@ const DeployPlanFieldsSchema = z.strictObject({
       /** The app's public URL on its domain; absent without a domain. */
       url: DomainUrlSchema.optional(),
       lastPlanHash: PlanHashSchema.optional(),
+      /**
+       * The SHA-256 of this plan as the last successful `opscrew provision` applied it, without
+       * its records, `cicd.skipPaths` and `app.sharedPaths`. `opscrew workflows update` compares
+       * the plan with it.
+       */
+      provisionedPlanSha256: PlanHashSchema.optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
       /** When the first deploy `opscrew verify` saw succeed started; set once, never updated. */
       firstDeployAt: IsoDateTimeSchema.optional(),
