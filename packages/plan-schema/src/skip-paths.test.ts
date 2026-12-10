@@ -147,6 +147,58 @@ describe("cicd.skipPaths (077)", () => {
     }
   });
 
+  it("refuses a non-empty list on a managed cloud target, accepting none or an empty one", () => {
+    const compute = (service: string, config: Record<string, unknown>) => ({
+      compute: { service, why: "fixture", alternatives: [], monthlyCostUsd: 7, config },
+    });
+    const targets = {
+      "aws lightsail": {
+        provider: "aws",
+        mode: "aws-managed",
+        region: "us-east-1",
+        preset: "lean",
+        compute: "lightsail-containers",
+        components: compute("lightsail-containers", { power: "nano", scale: 1 }),
+      },
+      "aws ec2-compose": {
+        provider: "aws",
+        mode: "aws-managed",
+        region: "us-east-1",
+        preset: "lean",
+        compute: "ec2-compose",
+        components: compute("ec2-compose", {}),
+      },
+      azure: {
+        provider: "azure",
+        mode: "azure-managed",
+        region: "westeurope",
+        preset: "lean",
+        compute: "container-apps",
+        components: compute("container-apps", { minReplicas: 0, maxReplicas: 3 }),
+      },
+      gcp: {
+        provider: "gcp",
+        mode: "gcp-managed",
+        region: "us-central1",
+        preset: "lean",
+        compute: "cloud-run",
+        components: compute("cloud-run", { minInstances: 0, maxInstances: 4 }),
+      },
+    };
+    for (const [name, target] of Object.entries(targets)) {
+      expect(skipIssues({ skipPaths: ["docs/**"] }, target), name).toEqual([
+        {
+          path: "cicd.skipPaths",
+          message:
+            "can't be used on a managed cloud target: its deploy workflow has no path filter, so it can't skip these paths. cicd.skipPaths works only where OpsCrew's GitHub Actions deploy workflow runs; remove it",
+        },
+      ]);
+      for (const cicd of [{}, { skipPaths: [] }]) {
+        expect(DeployPlanSchema.safeParse(basePlan(cicd, target)).error, name).toBeUndefined();
+      }
+    }
+  });
+
   it("accepts an empty list everywhere", () => {
     const providers = {
       "github-actions": {},

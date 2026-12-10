@@ -3511,7 +3511,8 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
  * CI/CD provider rules: `cicd.registry` matches `cicd.provider` (Azure Pipelines pushes to the
  * user's registry, `checkAzurePipelines`), `cicd.pool` is Azure Pipelines' alone, and non-GitHub
  * CI/CD providers target only cloud VPS and own-server deployments until other targets have
- * matching pipelines.
+ * matching pipelines. `cicd.skipPaths` needs a push path filter: none on GitLab, Azure or
+ * Bitbucket pipelines, or on a managed cloud target.
  */
 function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
@@ -3566,6 +3567,14 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
         message: `can't be used with cicd.provider "${provider}": OpsCrew's ${name} pipeline doesn't filter pushes by path, so it can't skip these paths there. cicd.skipPaths works only on GitHub Actions and Forgejo or Gitea Actions; remove it`,
       });
     }
+  }
+  if (isManagedCloudTarget(plan.target) && (plan.cicd.skipPaths?.length ?? 0) > 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["cicd", "skipPaths"],
+      message:
+        "can't be used on a managed cloud target: its deploy workflow has no path filter, so it can't skip these paths. cicd.skipPaths works only where OpsCrew's GitHub Actions deploy workflow runs; remove it",
+    });
   }
 }
 
