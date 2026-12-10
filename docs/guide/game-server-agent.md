@@ -93,7 +93,8 @@ unchanged:
   container at which `./game-data/<dataDir>` is mounted. The agent still sees the same folder at
   `/game-data`, so `worldDir`, `writableConfigs` and `buildMarkerPath` stay relative to it. It
   must be an absolute path without `..`, not `/` or a system path (`/etc`, `/proc`, `/sys`,
-  `/dev`, `/var/run`), and apart from `/opscrew-control`. A plan is refused when one of the app's
+  `/dev`, `/var/run`), apart from `/opscrew-control` and, with `console: linuxgsm`, apart from
+  `/tmp/tmux-1000`. A plan is refused when one of the app's
   storage folders (`storage.sqlite`, `storage.files` or `storage.volumes`) is that same folder,
   inside it or around it: the shared game-data folder already keeps the game's data there.
 - **`app.capAdd`**: Linux capabilities added back to the app's container. The app still drops
@@ -165,15 +166,24 @@ writes it into `gameServer.agent.console` there. Without a declared one, `plan.y
   included, still find the game's session.
 - **The pipe:** the relay and the agent share a second volume in memory, mounted at
   `/game-console` in the agent, which keeps the deploy user's UID. It holds the relay's named pipe
-  `console.pipe`, which the agent may write, and its answer `reply`, which the agent may read.
+  `console.pipe`, which the agent may write, and its answer `reply`, which the agent may read. On
+  a server OpsCrew creates, the deploy user is most likely UID 1000 too, the relay's, so the agent
+  may own this folder as well. That widens nothing: the relay writes only `<hex id> <digits>`
+  there, and its only other writable mount is the game's tmux folder, which the agent never
+  mounts. Both volumes are mounted `noexec,nosuid,nodev`.
 - **A command:** the agent refuses a line with a control character (a newline included) and writes
   `<id> <line>` to the pipe, one command at a time. The relay types the line into the session
   `$GAMESERVER` (LinuxGSM's name for it, on the socket `/tmp/tmux-1000/$GAMESERVER-*`) as one
   literal argument of `tmux send-keys -l`, never through a shell, presses Enter, and writes
-  `<id> <exit status>` to `reply`.
+  `<id> <exit status>` to `reply`. A trailing `;`, which tmux would read as the end of its
+  command, goes as `\;`, which tmux types as `;`.
 - **The answer:** exit 0 is `ok: true`. Any other is `ok: false` with the relay's exit status
   (`exit` in the audit entry; 3 means the game's tmux session is not running). A relay that is not
   running, or gives no answer within 5 seconds, is an error that says so.
+- **Untrusted answers:** the agent treats the pipe folder as untrusted, because the game controls
+  the tmux server the relay connects to. It reads `reply` only when it is a regular file, never
+  waiting on a pipe or a device in its place, so a tampered game can only spoof or stall its own
+  console replies.
 - **No attach:** the agent's proxy gets no attach route, and `app` no `stdin_open`.
 
 The relay works only while the game runs as UID 1000; an image told to use another UID (LinuxGSM's

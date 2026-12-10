@@ -334,7 +334,7 @@ export const DeclaredAppSchema = z
       })
       .optional()
       .describe(
-        "The game image's settings, used when opscrew/plan.yaml has gameServer.agent and leaves them out.",
+        "The game image's settings: game.console replaces gameServer.agent.console in opscrew/plan.yaml when it has gameServer.agent.",
       ),
     ...byDesign(
       "createdAt",

@@ -430,7 +430,8 @@ export const GameServerAgentSchema = z
     /**
      * How `console-command` reaches the game: `attach` (when absent) writes to the game
      * container's stdin; `linuxgsm` types into a LinuxGSM image's tmux session through OpsCrew's
-     * console relay. Set it explicitly; a declared app's `game.console` fills it when absent.
+     * console relay. Set it explicitly; a declared app's `game.console` replaces it in
+     * `opscrew/plan.yaml` when it has `gameServer.agent`.
      */
     console: GameServerConsoleSchema.optional(),
     /**
