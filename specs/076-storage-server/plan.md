@@ -703,3 +703,21 @@ Research R9 Q3 as written, with these choices:
 - **Q6:** research's open point 7 now says `timingSafeEqual` was re-read and matches R2, and the
   SigV4 page is comparison only.
 
+
+## Wave 2: the lead's decisions on the implementation (2026-12-10)
+
+T7604, the verifier (fc47e7c88):
+- **Where the keys are:**
+  - The keys file is at `/etc/opscrew/keys/links.keys` in the container (`VERIFIER_KEYS_DIR`).
+  - Compose mounts the server's `keys/` folder there read-only, not the single file. The writer swaps the file in with `mv -f`, and a single-file bind mount would keep showing the old one.
+  - The file is re-read when its mtime, size or inode changes, checked at most once a second.
+- **The keys file's form:** one trailing LF is accepted. CRLF, tabs, double spaces, a repeated `kid` or an extra line refuse every link.
+- **Refusal reasons:** `method`, `length`, `path`, `query`, `exp`, `expired`, `too-far`, `kid`, `unknown-key`, `key-expired`, `sig`, `mac` and `no-keys`.
+  - The log line gives counts only, once a minute.
+  - `length` checks the path, at most 2,048 characters.
+- **Endpoints:** `/verify` and `/healthz` answer GET only. A query Caddy leaves on `/verify` is ignored. A missing or repeated forwarded header is refused.
+- **The signed path is the raw path as sent.** Escapes other than those FR-7619 refuses are allowed, so `/%41` and `/A` name one file but need their own signatures. The guide (T7628) says so.
+- **`signLink`** is exported from `@opscrew/server-agent`, so T7605's Docker test and the guide's test vector make real links.
+- **The guide's test vector (T7628):**
+  - key: 64 `0`s; `kid`: `k1`; path: `/invoices/2026/a.pdf`; `exp`: `1767225600`;
+  - `sig`: `2f4687965d7df233133c5af3faf5c7a1bb6bb54eae395c945b265afcbd11ebc6`, the same from Node and from `openssl dgst -sha256 -mac HMAC`.
