@@ -165,7 +165,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
 
 ## Wave 3: registration
 
-- [ ] T7409 The definition, the declaration and the generated lists
+- [x] T7409 The definition, the declaration and the generated lists
   - **Owns:** `packages/providers/proxmox/{declaration.json,src/definition.ts,src/definition.test.ts,src/generated/**}`;
     the generated outputs the provider guide lists; in the shared test fakes
     (`packages/agents/src/testing/{deploy,move,destroy}.ts`,
@@ -222,7 +222,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
 
 ## Wave 4: the own-server flow for a created server (shared wiring, gated on `target.created`)
 
-- [ ] T7410 The own root renders the creator's module
+- [x] T7410 The own root renders the creator's module
   - **Owns:** `packages/iac-templates/src/infra/{own,servers,modules}.ts` and their tests, a new
     `packages/iac-templates/src/infra/created.test.ts` and `src/__fixtures__/created.ts`.
   - **Reads:** design 5, 8; `own.ts`'s extra-server path; `extraServerModules`, `providerBlock`.
@@ -237,7 +237,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/iac-templates`.
   - **Effort:** high.
 
-- [ ] T7411 The interview and the server record
+- [x] T7411 The interview and the server record
   - **Owns:** `packages/agents/src/interview/{questions,own-server,answers}.ts` and their tests,
     `packages/agents/src/shared/server-record.ts` and its test.
   - **Reads:** spec US1 2; design 5, 8; FR-7408; the own-server questions as they are.
@@ -253,7 +253,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/interview src/shared/server-record`.
   - **Effort:** high.
 
-- [ ] T7412 Design
+- [x] T7412 Design
   - **Owns:** `packages/agents/src/design/own.ts` and its test, a new
     `packages/agents/src/design/created.ts` and `created.test.ts`, and in
     `packages/agents/src/design/run.ts` only the line that routes `requirements.provider`.
@@ -267,7 +267,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/design`.
   - **Effort:** high.
 
-- [ ] T7413 Provision
+- [x] T7413 Provision
   - **Owns:** `packages/agents/src/provision/own.ts` and its test, a new
     `packages/agents/src/provision/created.ts` and `created.test.ts`,
     `packages/agents/src/shared/{root-variables,firewalls,engine}.ts` and their tests.
@@ -309,7 +309,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/provision src/shared`.
   - **Effort:** xhigh.
 
-- [ ] T7414 Destroy
+- [x] T7414 Destroy
   - **Owns:** `packages/agents/src/destroy/{own,deletion}.ts` and their tests, a new
     `packages/agents/src/destroy/created.test.ts`.
   - **Reads:** design 8 (destroy); FR-7412; US4.
@@ -321,7 +321,7 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/destroy`.
   - **Effort:** high.
 
-- [ ] T7415 Snapshots, rollback and drift
+- [x] T7415 Snapshots, rollback and drift
   - **Owns:** `packages/agents/src/snapshot/server.ts` and its test, a new
     `packages/agents/src/snapshot/created.test.ts`, `packages/agents/src/drift/firewalls.ts` and
     its test; added by the lead (2026-12-09, the first agent's report):
