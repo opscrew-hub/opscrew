@@ -31,7 +31,7 @@ to the research.
 
 ## Wave 1: the plan's skip list (shared, its own pull request, merged first)
 
-- [ ] T7701 (shared: plan-schema) `cicd.skipPaths`
+- [x] T7701 (shared: plan-schema) `cicd.skipPaths`
   - **Owns:**
     - in `packages/plan-schema/src/plan.ts`, only the `cicd` block and `checkCicd`;
     - a new `packages/plan-schema/src/skip-paths.test.ts`;
@@ -57,7 +57,7 @@ to the research.
   - **Verify:** `pnpm --filter @opscrew/plan-schema gen:schemas && pnpm turbo run typecheck --filter=@opscrew/plan-schema && pnpm --filter @opscrew/plan-schema exec vitest run src/skip-paths.test.ts src/json-schema.test.ts src/cicd.test.ts src/schemas.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7702 The skip entries in every push filter
+- [x] T7702 The skip entries in every push filter
   - **Owns:** `packages/iac-templates/src/workflow/paths.ts` and `paths.test.ts`.
   - **Reads:** design 1; FR-7703, FR-7704, FR-7705; plan "What the code does today" (the callers);
     research R1.
@@ -77,7 +77,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/paths.test.ts src/markers/revisions.test.ts src/workflow/preview.test.ts src/workflow/environments.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7703 Design keeps the skip list, and a new environment starts with prod's
+- [x] T7703 Design keeps the skip list, and a new environment starts with prod's
   - **Owns:** in `packages/agents/src/design/run.ts`, only the `cicd` object of
     `keepPlanSettings` and the `cicd` line of `environmentNames`; two tests in
     `packages/agents/src/design/run.test.ts`.
@@ -94,7 +94,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/design/run.test.ts`.
   - **Effort:** medium.
 
-- [ ] T7704 The guide's skip-list section
+- [x] T7704 The guide's skip-list section
   - **Owns:** `docs/guide/when-deploys-run.md`.
   - **Reads:** FR-7707; research R1; the page as it is.
   - **Depends:** T7701 (beside T7702 and T7703).
