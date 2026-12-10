@@ -267,9 +267,15 @@ lockfile it asks you to refresh), and the Alloy and add-on snapshots in
 A dependency to add goes through the feature's issue too. If no one answers within a day and the change is
 small and additive (a new optional field, a new enum value), make it and link the issue.
 
-**To be woken by an answer**, run `node scripts/watch-github.mjs --wake-on softzer0 --title "NNN"`
-as a background task. It ends within seconds of the lead's comment, issue, review or pull request
-activity, which wakes your session; start it again after each wake.
+**To be woken by any activity on your work**, run
+`node scripts/watch-github.mjs --except <your login> --title "NNN"` as a background task, for every
+issue you opened or claimed and every pull request you opened or took over. It ends within seconds
+of anyone else's comment, review, new commit or state change on them (the lead's, another
+contributor's, a user's or a bot's), which wakes your session; start it again after each wake.
+- **Not only the lead:** never narrow it to `--wake-on softzer0`; a question from someone else on
+  your issue is yours to answer too.
+- **An issue without a feature number** (a `[core] …` issue): use a distinctive part of its title
+  and of its pull request's, or one watcher for each.
 - Use the number alone (`--title "044"`, not `"[044]"`): it matches both your `[044] …` issue and
   your pull request, whose title should name it too, as the scope of any type (`feat(044): …`,
   `fix(044): …`, `docs(044): …`). With the brackets, a review on your pull request never wakes you.
