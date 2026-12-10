@@ -300,7 +300,8 @@ OpsCrew today (read in the repository):
     Decision: DNS-only in 076; proxied is a later extension.
   - **Checks:** placement, destroy and design guards must accept a server with storage and no
     services (today such a server may look unused).
-- **The volume** (Question 1): OpsCrew creates no provider volumes. Decision for 076, unless the
+- **The volume: replaced by R9** (the founder chose attached volumes, 2026-12-10). The text below
+  was the own-disk proposal, which now stands only for a server the user owns. OpsCrew creates no provider volumes. Decision for 076, unless the
   founder says otherwise: the data is a directory, `/srv/storage`, on the server's own disk
   (design picks the type for the disk size and shows it), or on a user-owned server any
   directory or mount the user names, checked for existence, free space and, when they say it is
@@ -384,6 +385,260 @@ OpsCrew today (read in the repository):
 - **Sources:** the repository (`catalog/entries.ts`, `provision/storage.ts`,
   `edge/origin-token.ts`, `docs/guide/object-storage.md`).
 
+## R9. Attached volumes at created storage servers
+
+Read 2026-12-10 from official sources only: each provider's Terraform provider docs at the pinned
+version's tag (the same files registry.terraform.io shows, read from the provider's own repository
+at tags `v1.70.0`, `v2.106.0`, `v4.10.0`, `v2.33.2`, `v2.49.0`, `v5.49.0`, `v6.7.42`, `v2.25.0`,
+`v0.9.4`, `v0.1.44`), and the provider's own API and docs pages named below. Nothing was run. A
+cell that says "not read" means the page was blocked (403), had no figure, or needs a login; it is
+listed again in the points not settled at the end.
+
+### What 076's providers are
+
+Extra servers (`servers[]`) exist only at the 12 registry providers (`CLOUD_PROVIDER_IDS`).
+`aws`, `azure` and `gcp` have no `declaration.json`, are not in that list and can't hold an extra
+server, so a storage server can't be created there; they stay out of this table.
+
+### The provider table
+
+`vol` is the pinned provider's volume resource. "Attach" is where the attachment is written.
+GB/GiB are as the provider writes them.
+
+| Provider | Volume resource and attach | Size (min, max, step) | Same location | Online resize | Price per GB-month | Token beyond today's | Device on the server |
+|---|---|---|---|---|---|---|---|
+| hetzner | `hcloud_volume`; attach by `hcloud_volume_attachment` (or `server_id` on the volume) | 10 GB to 10 TB (10240 GB), 1 GB steps; 16 per server | yes (API: attach "works only if the Resource is in the same Location") | grow only, in use, no downtime; file system grown by hand | not read; live: `GET /pricing` has `volume.price_per_gb_month`; billed hourly with a monthly cap | none (Read & Write project token) | `linux_device`, e.g. `/dev/disk/by-id/scsi-0HC_Volume_<id>` |
+| digitalocean | `digitalocean_volume`; attach by `digitalocean_volume_attachment` | 1 GiB to 16384 GiB (high performance at least 128 GiB); 15 per Droplet; step not stated | not stated (`region` is required on the volume) | grow only; docs say unmount first; file system by hand | $0.10 per GiB (standard), page verified 11 Nov 2026 | add `block_storage:create`, `:read`, `:update`, `:delete` and `block_storage_action:create` (attach, detach) | by-id `scsi-0DO_<name>`; prefix not confirmed in the page read |
+| linode | `linode_volume`; attach by `linode_id` on the volume | 10 GB to 16384 GB (API max 10240); step not stated | yes ("same data center") | no: power the Linode off first; grow only | $0.10 per GB; page undated (hourly 0.00015) | add `volumes:read_write` (today: Linodes, Firewalls, Images) | `filesystem_path`: `/dev/disk/by-id/scsi-0Linode_Volume_<label>` |
+| vultr | `vultr_block_storage`; attach by `attached_to_instance` (`live = true` skips a restart) | NVMe from 1 GB, HDD from 40 GB; max 10 TB; step not read | yes | not stated; no in-place shrink | not read | not read (no scopes in OpsCrew's guide) | not read |
+| scaleway | `scaleway_block_volume`; attach by `additional_volume_ids` on `scaleway_instance_server` | 5 GB to 15 TB; 15 per instance; step not stated | yes (same availability zone) | console path detaches the volume first; API page not read | not read; billed by the hour on the volume's size | not read (today `InstancesFullAccess`) | not read; docs mount `/dev/sdX` and write the fstab line by `UUID=` |
+| upcloud | `upcloud_storage`; attach by `storage_devices` on `upcloud_server` | 1 GiB to 4 TiB, 1 GiB steps; 16 per server | yes (location) | not read | not read; billed per GiB per hour | none (sub-account already has servers and storage) | not read |
+| ionos | `ionoscloud_volume`; attach by `server_id` on the volume | not read | not stated (an `availability_zone` is fixed at creation) | not read; attach needs `disc_virtio_hot_plug` on the server | not read | none (the token acts as its user) | not read; `expose_serial` exposes the disk's serial |
+| ovhcloud | `ovh_cloud_storage_block_volume`; attach by `volume_ids` on `ovh_cloud_instance` (adding or removing an id attaches or detaches) | 10 GB to 12 TB; step not stated | `region` is fixed on the volume; rule not read | not read; type changes online | not read | none (the policy is `publicCloudProject:apiovh:*` on the project; whether it covers the new volume API is not read) | not read |
+| kamatera | no volume resource: `disk_sizes_gb` on `kamatera_server` makes extra disks of that server | not read | n/a | n/a | not read | none | not read |
+| proxmox | no volume resource: another `disk` block on `proxmox_virtual_environment_vm`, on a datastore the user names | the datastore's | n/a (the node's) | not read | the user's own hardware | the role has `Datastore.AllocateSpace` | `serial` on the disk (up to 20 characters) |
+| contabo | none: the pinned provider has object storage and `add_ons` (a product id), no volume | n/a | n/a | n/a | n/a | n/a | n/a |
+| netcup | none: no Terraform provider at all (`terraform_data`) | n/a | n/a | n/a | n/a | n/a | n/a |
+
+Headline: **8 of the 12 have an attachable volume in the pinned provider** (hetzner, digitalocean,
+linode, vultr, scaleway, upcloud, ionos, ovhcloud). **4 have none** (contabo, netcup: no resource;
+kamatera, proxmox: only an extra disk inside the server resource). Three attach from the volume's
+side (`linode`, `vultr`, `ionos`), three from the server's (`scaleway`, `upcloud`, `ovhcloud`), two
+with a resource of their own (`hetzner`, `digitalocean`): a provider's module owns which, so no
+shared code knows.
+
+### Q1. What 076 does where there is no volume
+
+- **Decision:** refuse. Design and `opscrew provision` refuse a created storage server at a provider
+  whose declaration has no `volume`, in plain words: it names the providers that have one, and
+  offers a server the user owns at that provider (`target: { provider: own }`, a folder or mount
+  they name), which is unchanged.
+- **Reason:** the founder chose attached volumes; a fallback to the server's own disk is the R6
+  design kept alive for four providers: a second disk guard, a second size rule, a second cost
+  line, and a storage server whose capacity can't grow, the one thing the decision is for. One
+  rule is smaller and clearer. Kamatera and Proxmox could add an inline disk later (a second
+  `volume.kind`), but their disks live inside the server resource, so they can't be kept when the
+  server is replaced (Q4).
+- **Rejected:** falling back to the server's own disk with a message; building an inline-disk kind
+  now.
+
+### Q2. The registry model
+
+- **Decision:** an optional `volume` capability, shaped as `loadBalancer` is (ADR 0041, feature
+  058): declared in `declaration.json`, its price in the definition, its module beside the server
+  module. Absent means no attachable volume (contabo, netcup, kamatera, proxmox).
+  - **`declaration.json`:**
+    ```json
+    "volume": { "minGb": 10, "maxGb": 10240, "sameLocation": true, "resize": "online" }
+    ```
+    `minGb`, `maxGb` whole numbers; `sameLocation` true when the volume is bound to the server's
+    location (all of the 8 per their docs, except where not stated); `resize` is `online` (grow with
+    the server running), `stopped` (power the server off; linode) or `unknown` (not documented;
+    design says so and the grow plan states it stops the server). No size step field: every size is
+    a whole number of GB. Shared code reads these through `cloudProvider(id).volume`, never by id.
+  - **The definition:** `offering.volume = { perGbMonth, pricesAsOf, pricingSource }` (the same
+    three fields as `loadBalancer`; `pricesAsOf` and an https `pricingSource` are validated), and
+    `terraform.volumeModule = { name, files, arguments(call) }` (as `loadBalancerModule`). The
+    registry's conformance check (`validate.ts`, the declared-versus-defined parity it runs for
+    `loadBalancer`) requires all three together.
+  - **Generated lists:** `pnpm gen:providers` copies the declaration into
+    `CLOUD_PROVIDER_DECLARATIONS` and the JSON; no id list changes. Nothing else is generated for
+    this; the guide's "Block storage" line per provider is its own page (`docs/guide/<id>.md`).
+- **The module (inside the provider's package, no id branching):** the package's own `volume/`
+  folder, vendored like `load-balancer/`, one `volume` module per storage server:
+  - **Inputs:** `name` (`<app>-<server>`), `location`, `size_gb`, `labels`, and `server_id`
+    (null until the server exists; used only where the attachment is written on the volume or in
+    its own resource: hetzner, digitalocean, linode, vultr, ionos).
+  - **Outputs:** `volume_id` and `device_path`, the by-id path the provider documents (Hetzner's
+    `linux_device`, Linode's `filesystem_path`), or null where the provider documents none.
+  - **The server module** gains one optional input, `volume_ids` (list, default empty), used where
+    the attachment is written on the server (scaleway, upcloud, ovhcloud). The root wiring passes
+    the volume's `volume_id` there; a provider whose module doesn't use it ignores the input.
+    `volumeModule.arguments(call)` returns the HCL arguments, exactly as `moduleArguments` does.
+- **Rejected:** a `kind` per provider (attach-on-volume or on-server) in the declaration: shared
+  code would learn how providers attach; the module hides it. A volume resource inside the server
+  module: the server and the volume then share one module address and one plan line, which hides
+  the volume's removal (Q4).
+
+### Q3. Mounting
+
+- **Decision:** a new host-plan step `data-volume` (one new id in `HOST_STEP_IDS`, ssh-host),
+  not the first-boot script. It is approved by hash like every host step, runs after the
+  volume is attached, and is the same step for an own server (where the user names a folder or a
+  mount, and the step only checks it). The first boot can't do it: the volume is attached after the
+  server exists, so cloud-init may run first, and user data carries no approval.
+- **What the step does, in order, stopping on any failure:**
+  1. **Find the disk:** the module's `device_path` (by-id) must exist, resolve to a whole block
+     device (`lsblk` type `disk`, no partitions, nothing mounted from it) and match the planned
+     size (within 1 GiB, because providers write GB or GiB). Otherwise stop: it never guesses a
+     disk, and never takes the root disk's.
+  2. **Never reformat:** `blkid -p -o value -s TYPE <device>`. Exit 2 (nothing found) means
+     empty; only then `mkfs.ext4 -L opscrew-data <device>`, without `-F`. Any other answer (a
+     filesystem type, or a partition table tag, since `-p` also returns those) means the disk holds
+     data: the step mounts it only when its type is ext4 and its label is `opscrew-data`, else
+     stops and tells the user what it found. A second mkfs flag is never added.
+  3. **Mount:** the mount point `/srv/storage` is made, `chattr +i` on the empty directory so
+     nothing can be written there when the volume is missing, then one fstab line:
+     `UUID=<uuid> /srv/storage ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2`, with the
+     UUID read by `blkid` after the format, and `mount -a`. A marker file `.opscrew-volume` is
+     written on the volume; every storage deploy and the verifier's health check test
+     `mountpoint -q /srv/storage` and the marker before they serve or write.
+  4. **Grow later:** a grow plan raises `size_gb`, then the step runs `resize2fs` on the device
+     (ext4 grows while mounted; xfs would need `xfs_growfs`).
+- **Why these choices:**
+  - **ext4:** the providers' own resize guides use `resize2fs` for ext4 (DigitalOcean, Linode,
+    Hetzner); one type means one grow path.
+  - **UUID in fstab, by-id for finding:** `fstab(5)` accepts `UUID=` in place of a device name
+    and `fsck` order is the sixth field; the by-id path is only for finding the disk once.
+  - **`nofail`:** systemd.mount(5): the mount is "only wanted, not required" and "the boot will
+    continue without waiting for the mount unit"; `x-systemd.device-timeout=` bounds the wait for
+    the device. The cost is a server that boots without its volume, which the immutable mount
+    point, the marker and the health check turn into a stop instead of silent writes to the
+    root disk.
+  - **`-F` never:** mke2fs(8) documents `-F` as what makes it create a filesystem when it
+    normally would refuse; OpsCrew never passes it.
+- **Rejected:** formatting at the provider (`format` on Hetzner, `initial_filesystem_type` on
+  DigitalOcean): two providers only, and a different path from the other six; cloud-init
+  `fs_setup`/`mounts`: no approval, a race with the attach; `/dev/sdb` names in fstab (not stable).
+
+### Q4. Lifecycle and safety (constitution I)
+
+- **The volume is its own resource in the plan:** its creation, resize and removal are lines of the
+  plan the user approves by hash, apart from the server's.
+- **Removal:** a plan that deletes or replaces any resource of a `volume` module is data loss. It
+  needs `allowDestroy` and the typed name `<app>-<server>-volume`, asked in addition to the
+  server's own typed name. A resize that the provider would do as a replacement (any size
+  decrease; the providers allow grow only) is refused at design. The destroy plan lists the volume
+  as its own line.
+- **Replacing the server keeps the volume.** The volume is a separate module with its own
+  address, so a rebuilt or moved server changes only the attachment (a resource, or the
+  `volume_ids` or `server_id` argument). Two providers' docs say it plainly: Hetzner "deleting a
+  Volume Attachment will detach the Volume", IONOS "changing it attaches the volume to the new
+  server, detaching it from the previous one first". Linode's and Vultr's re-attach rules are not
+  read; the module's tests must prove them.
+- **Protection:** Hetzner's `hcloud_volume` has `delete_protection`, set from the same
+  variable the server's uses and lifted by `opscrew destroy` as the server's is. No other
+  provider's volume resource read has such a flag. `prevent_destroy` can't serve: it is a literal
+  inside the vendored module, so it would also block the approved destroy. The guard is the plan
+  policy above, as for every other resource.
+- **Drift** reads the volume's `size_gb`, its attachment and its name; a size changed in the
+  provider's console shows as drift on `size_gb`, a detached volume as drift on the attachment. The
+  file system is not in the state: a host-plan drift check (read-only, as the others) reads the
+  mount and the marker.
+- **A scheduled `opscrew destroy` of the app:** the provider keeps a detached volume and keeps
+  billing it (Akamai: detached volumes are still billed; Scaleway: an API terminate deletes
+  attached volumes, so the module detaches first). Whether `opscrew destroy` keeps the volume
+  by default, as it keeps a bucket until `--delete-data`, is not settled (below).
+
+### Q5. Backups
+
+- **Decision:** no provider volume snapshots in 076. 024's snapshots and off-site copies stay the
+  backup, as R7 has them; the whole-server snapshot excludes the volume (R7).
+- **Reason:** the providers differ: Hetzner "do[es] not provide Backups or Snapshots for Volumes",
+  Vultr says snapshots aren't supported and that server backups exclude attached volumes (it names
+  Rclone), DigitalOcean and Scaleway have volume snapshots with their own scopes and prices. A
+  backup that exists at only some providers can't be what a storage server's guide promises, and
+  024's archive is already uniform and tested by the drill.
+- **A consequence for R7:** `.snapshots` lives on the server, and a volume's archive is as big as
+  the data. It goes on the volume (`/srv/storage/.snapshots`, outside the served `files` folder),
+  so the grow plan and `disk-guard.ts` count the volume's free space: at least the data plus one
+  archive. The off-site copy is still the one that survives the volume.
+- **Rejected:** per-provider volume snapshots now; a second snapshot of the volume at the provider
+  as a "fast restore" (a second mechanism, uneven coverage).
+
+### Q6. Cost in design
+
+- **Decision:** design adds one line per storage server, `size_gb x offering.volume.perGbMonth`,
+  to the server's price, shown separately ("storage volume, 200 GB"), and counted in the budget and
+  the total. The price is the definition's dated static figure (`pricesAsOf`, `pricingSource`),
+  and a live catalogue's figure wins where the provider's API has one (Hetzner's `GET /pricing`
+  has `volume.price_per_gb_month`), as `ProviderExtras` already does for snapshots.
+  - **Shown with it:** hourly or monthly billing where the provider says so, and that the volume is
+    billed while detached, so `opscrew destroy` without `--delete-data` shows its monthly cost.
+  - **The off-site copy line from open point 3** stays: the volume's size times the copies kept.
+- **Rejected:** folding the volume into the server's price (it changes on its own when it grows).
+
+### Not settled in R9
+
+- **Prices not read** (pages blocked, JS-only or without a figure): Hetzner, Vultr, Scaleway, UpCloud,
+  IONOS, OVHcloud, Kamatera. Hetzner's live price is the API's; the others need a read of the
+  page by hand or a token's `GET` before the static values are written (task work, with the date).
+- **Size steps and limits** for Vultr (max by type), IONOS and OVHcloud (step), and **online
+  resize** for Vultr, UpCloud, IONOS, OVHcloud and Scaleway's API (its console path detaches);
+  hence `resize: "unknown"` as a value.
+- **Device paths** for Vultr, Scaleway, UpCloud, IONOS and OVHcloud; DigitalOcean's `scsi-0DO_`
+  prefix. Where the module can't output `device_path`, the step must find the disk by its serial
+  (UpCloud, IONOS `expose_serial`) or the provider needs a live test first.
+- **Token scopes** for Vultr, Scaleway (the permission set that covers block volumes; its IAM
+  page was blocked) and OVHcloud's wildcard policy against the new volume API.
+- **Keeping the volume at `opscrew destroy`: decided (a)** (lead, 2026-12-10). Destroy removes
+  the volume with the server, asking both typed names, and the plan shows the volume and the
+  off-site copy's date before them. (b) can't work for the three providers whose attachment is
+  written on the volume.
+- **Where an extra server's volume attaches during a server replacement** at linode, vultr, ionos:
+  needs a module test with the engine, not read from the docs.
+
+- **Sources:**
+  - Hetzner: `https://docs.hetzner.com/cloud/volumes/overview/`, `.../faq/`,
+    `https://docs.hetzner.cloud/cloud.spec.json` (volumes create, attach, resize, `linux_device`,
+    `/pricing` volume), `https://www.hetzner.com/cloud/block-storage/`; the Terraform docs
+    `https://registry.terraform.io/providers/hetznercloud/hcloud/1.70.0/docs/resources/volume` and
+    `.../volume_attachment` (read from `github.com/hetznercloud/terraform-provider-hcloud` at
+    `v1.70.0`, `docs/resources/`).
+  - DigitalOcean: `https://docs.digitalocean.com/products/volumes/details/limits/`,
+    `.../details/pricing/`, `.../how-to/increase-size/`,
+    `https://docs.digitalocean.com/reference/api/scopes/`; Terraform `digitalocean_volume` and
+    `digitalocean_volume_attachment` at `v2.106.0`.
+  - Linode (Akamai): `https://techdocs.akamai.com/cloud-computing/docs/block-storage`,
+    `.../docs/resize-a-volume`, `https://techdocs.akamai.com/linode-api/reference/get-started`
+    (scopes), `.../reference/post-resize-volume`, `https://www.akamai.com/cloud/pricing/block-storage`;
+    Terraform `linode_volume` at `v4.10.0`.
+  - Vultr: `https://docs.vultr.com/products/cloud-storage/block-storage`, `.../block-storage/faq`,
+    `.../block-storage/provisioning`; Terraform `vultr_block_storage` at `v2.33.2`
+    (`website/docs/r/block_storage.html.markdown`).
+  - Scaleway: `github.com/scaleway/docs-content` `pages/block-storage/faq.mdx`,
+    `volumes/create-a-volume.mdx`, `volumes/increase-block-volume.mdx`,
+    `instance-attachment/mount-a-volume.mdx`; Terraform `scaleway_block_volume` and
+    `scaleway_instance_server` at `v2.49.0`.
+  - UpCloud: `https://upcloud.com/docs/products/block-storage/`, `.../block-storage/tiers/`,
+    `.../block-storage/billing/`, `.../cloud-servers/storage/`; Terraform `upcloud_storage` and
+    `upcloud_server` at `v5.49.0`.
+  - IONOS: `https://docs.ionos.com/cloud/backup-and-storage/block-storage/overview.md`;
+    Terraform `ionoscloud_volume` at `v6.7.42`.
+  - OVHcloud: `https://www.ovhcloud.com/en/public-cloud/block-storage/`; Terraform
+    `ovh_cloud_storage_block_volume` and `ovh_cloud_instance` at `v2.25.0`.
+  - Kamatera `kamatera_server` at `v0.9.4`; Proxmox `proxmox_virtual_environment_vm` (bpg, `main`);
+    Contabo's provider tree at `v0.1.44` (no volume resource).
+  - Linux: `https://www.freedesktop.org/software/systemd/man/latest/systemd.mount.html`,
+    `https://man7.org/linux/man-pages/man5/fstab.5.html`,
+    `https://man7.org/linux/man-pages/man8/blkid.8.html`,
+    `https://man7.org/linux/man-pages/man8/mke2fs.8.html`.
+  - The repository: `packages/providers/*/declaration.json` and `module/`, `registry/src/validate.ts`
+    (the `loadBalancer` parity), `contracts/src/provider.ts`, ADR 0029 and ADR 0041,
+    `docs/guide/provider-packages.md`, `connectors/ssh-host/src/types.ts` (`HOST_STEP_IDS`),
+    `iac-templates/src/infra/storage.ts` (the bucket's `prevent_destroy` and `--delete-data`),
+    constitution Principle I.
+
 ---
 
 ## Open points and the lead's decisions (2026-12-10)
@@ -392,7 +647,7 @@ OpsCrew today (read in the repository):
    (attached block storage) for each storage server it creates, so the storage can grow without
    changing the server. This replaces R6's own-disk proposal for created servers. On a server the
    user owns, the data stays in any folder or mount the user names. Each provider's volume
-   resource, attachment, token scope, sizes and prices are R9 (to be written).
+   resource, attachment, token scope, sizes and prices are in R9.
 2. **One kind per storage server** (lead). Both kinds want the root of `storage.<domain>`, and
    one kind per server keeps the edge, the snapshot and the drill to one shape each. The plan
    chooses the kind. An app that wants both gets two storage servers in a later feature, if asked.
