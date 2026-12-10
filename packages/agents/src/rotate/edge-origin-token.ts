@@ -26,6 +26,7 @@ import type { FetchLike } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
 import { edgeProvider } from "@opscrew/edge-providers";
 import {
+  CADDY_RELOAD,
   DEPLOY_SECRETS,
   EDGE_DIR,
   EDGE_PROJECT,
@@ -89,7 +90,7 @@ export function nextEdgeOriginTokenFile(deps: Pick<PhaseDeps, "paths">): string 
 }
 
 const RELOAD_COMMAND: Record<EdgeProxy, string> = {
-  caddy: `docker compose -p ${EDGE_PROJECT} -f ${EDGE_DIR}/compose.yaml exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null`,
+  caddy: `docker compose -p ${EDGE_PROJECT} -f ${EDGE_DIR}/compose.yaml exec -T caddy ${CADDY_RELOAD} < /dev/null`,
   nginx: `docker compose -p ${EDGE_PROJECT} -f ${EDGE_DIR}/compose.yaml exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null`,
   openlitespeed: `docker compose -p ${EDGE_PROJECT} -f ${EDGE_DIR}/compose.yaml exec -T openlitespeed ${OPENLITESPEED_COMMAND.reload} < /dev/null`,
 };

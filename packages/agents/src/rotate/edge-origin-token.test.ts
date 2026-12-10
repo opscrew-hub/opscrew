@@ -335,7 +335,7 @@ describe("third-party edge setup and zero-downtime edge-origin-token rotation (0
     [
       "caddy",
       "/srv/edge/tls/shop/origin-token.caddy",
-      "docker compose -p opscrew-edge -f /srv/edge/compose.yaml exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null",
+      "docker compose -p opscrew-edge -f /srv/edge/compose.yaml exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null",
     ],
     [
       "nginx",
