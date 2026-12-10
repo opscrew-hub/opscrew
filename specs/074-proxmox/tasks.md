@@ -408,3 +408,34 @@ Before T7403 starts, the lead commits the package skeleton (`package.json`, `tsc
        (listed to prove it).
     8. Optional: the same with DHCP and the guest agent (R9.8).
   - **Accept:** each step's result in `docs/e2e-coverage.md` ("N of M steps"), fixes as new tasks.
+
+## Wave 6: runs on the user's own runner (the lead, 2026-12-10)
+
+The dashboard runs drift, `provision --plan-only` and apply for a Proxmox VE target on the user's
+own runner. That runner has no `.opscrew/` folder.
+
+- **Already there:** `opscrew secrets restore --from-env`, with `OPSCREW_RECOVERY_KEY` as a runner
+  secret, rebuilds the folder from the recovery copy committed in the repository:
+  `.opscrew/server.json` (the created record), the deploy key and the infrastructure state.
+- **What's left:** the admin login's public key, which `adminPublicKey` reads from an ssh-agent or
+  from a key path that only exists on the provisioning computer.
+
+- [ ] T7419 The admin public key from the environment
+  - **Owns:** in `packages/agents/src/provision/created.ts`, `adminPublicKey` and its test;
+    `docs/guide/proxmox.md` (a new section, "Runs on your own runner").
+  - **Accept:**
+    - **The variable:** when `OPSCREW_ADMIN_SSH_PUBLIC_KEY` is set, `adminPublicKey` returns it, and
+      neither the ssh-agent nor the key path is read.
+      - It must be exactly one OpenSSH public key line, of a type OpsCrew accepts.
+      - Anything else stops with a plain message that never repeats the value.
+      - The key is public, so it isn't redacted, but it's never logged in full either.
+    - **Tests:** set; unset (today's behaviour); malformed; two keys.
+    - **The guide:** what a runner run needs, and in what order:
+      1. the runner secrets `OPSCREW_RECOVERY_KEY` and `PROXMOX_VE_*`, and the variable
+         `OPSCREW_ADMIN_SSH_PUBLIC_KEY`;
+      2. `npx opscrew secrets restore --from-env`;
+      3. the command.
+
+      It also says that a public repository without a committed recovery copy can't do this.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/provision/created.test.ts && pnpm lint`.
+  - **Effort:** medium.
