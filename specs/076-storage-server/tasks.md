@@ -252,6 +252,8 @@ names the spec's user story it serves.
   - **Depends:** T7605, T7606 (the same ssh-host files).
   - **Also owns:** the `"storage"` line in `packages/agents/src/drift/host.ts`'s `AREA_TITLES`, so
     agents still typechecks once the new step id exists (as T7606 adds `"data-volume"`).
+  - **Also owns:** `packages/connectors/ssh-host/src/scripts.test.ts`'s every-step list and its
+    `sh -n` sweep, for both `data-volume` (T7606, 2cbd22111) and `storage`.
   - **Accept:**
     - **the plan names everything:** the group and its gid (the existing one from inspection, else
       a free system gid inspection found), the user, the folders with owners and modes, the drop-in's
