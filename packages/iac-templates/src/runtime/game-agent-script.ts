@@ -20,7 +20,11 @@
  *   entrypoint runs the game's own update once per new id, and audits `backupId`, `updateRequestId`, `buildBefore`, and
  *   `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`); the reply carries the builds only
  *   from `buildMarkerPath`;
- * - implements bounded redacted `console-stream` and single-line `console-command`;
+ * - implements bounded redacted `console-stream` and single-line `console-command`, which writes
+ *   the line to the game container's stdin through Docker's attach API: its reply's `ok` means only
+ *   that the attach call succeeded, so the reply and the audit entry say `delivery: "unconfirmed"`,
+ *   and the reply adds `linuxgsm: true` when the container's environment names a LinuxGSM image
+ *   (`GAMESERVER` or any `LGSM_` variable), whose game never reads that stdin;
  * - recursively redacts secrets (including JSON-escaped forms) before serializing replies or
  *   appending JSONL audit entries via `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`.
  */
@@ -245,6 +249,15 @@ async function refreshSecretsFromContainer() {
   }
 }
 
+// True when the inspected game container is a LinuxGSM image (GAMESERVER or an LGSM_ variable):
+// its game reads its console from tmux, never from the container's stdin.
+function isLinuxGsm(info) {
+  const envs = Array.isArray(info?.Config?.Env) ? info.Config.Env : [];
+  return envs.some(
+    (pair) => typeof pair === "string" && (pair.startsWith("GAMESERVER=") || pair.startsWith("LGSM_")),
+  );
+}
+
 function resolveInsideDataRoot(relPath) {
   const rootReal = fs.realpathSync(DATA_ROOT);
   const full = path.resolve(rootReal, relPath);
@@ -456,9 +469,11 @@ async function handleAction(bounds, request) {
         );
       }
       const res = await dockerAttachCommand(rawCmd);
+      // ok: Docker took the line on the container's stdin. Nothing tells whether the game read it.
       const ok = res.status === 101 || (res.status >= 200 && res.status < 300);
-      appendAudit({ requestId, action, command: redactString(rawCmd), outcome: ok ? "ok" : "failed" });
-      return { ok, requestId, status: res.status };
+      const delivery = "unconfirmed";
+      appendAudit({ requestId, action, command: redactString(rawCmd), delivery, outcome: ok ? "ok" : "failed" });
+      return { ok, requestId, status: res.status, delivery, ...(isLinuxGsm(info) ? { linuxgsm: true } : {}) };
     }
     if (action === "config-edit") {
       applyConfigEdit(bounds, request.path, request.updates);

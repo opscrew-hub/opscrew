@@ -51,6 +51,10 @@ let server: Server | undefined;
 let docker: string[] = [];
 /** What the game's entrypoint found when the agent started it. */
 let atStart: { request?: string; backups: string[] }[] = [];
+/** The game container's environment, as its inspect shows it. */
+let env: string[] = [];
+/** What the agent wrote to the game container's stdin, one entry per attach. */
+let stdin: string[] = [];
 
 const at = (path: string) => `${root}/${path}`;
 /** A file's text, or undefined when no file is there (a folder in its place counts as none). */
@@ -65,9 +69,9 @@ const audit = () =>
 
 /**
  * A fake Docker API on `socket` for the one game container, running at first: `stop` and `start`
- * it, and its inspect. On each start it plays a game image's entrypoint as the guide describes it:
- * it reads `update-request` and, for an id it has not applied yet, runs its own update (the build
- * in `version.txt` goes up) and keeps the id in its own data.
+ * it, its inspect, and `attach` to its stdin. On each start it plays a game image's entrypoint as
+ * the guide describes it: it reads `update-request` and, for an id it has not applied yet, runs its
+ * own update (the build in `version.txt` goes up) and keeps the id in its own data.
  */
 async function fakeDocker(socket: string): Promise<void> {
   let running = true;
@@ -80,7 +84,7 @@ async function fakeDocker(socket: string): Promise<void> {
         JSON.stringify({
           Image: "sha256:game",
           State: { Running: running, Status: running ? "running" : "exited", StartedAt: "t" },
-          Config: { Env: [] },
+          Config: { Env: env },
         }),
       );
       return;
@@ -106,6 +110,18 @@ async function fakeDocker(socket: string): Promise<void> {
       return;
     }
     res.writeHead(404).end();
+  });
+  server.on("upgrade", (req, upgraded) => {
+    docker.push(`${req.method} ${req.url ?? ""}`);
+    upgraded.write("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
+    let written = "";
+    upgraded.on("data", (chunk: Buffer) => {
+      written += chunk.toString("utf8");
+    });
+    upgraded.on("end", () => {
+      stdin.push(written);
+      upgraded.end();
+    });
   });
   await new Promise<void>((resolve) => server?.listen(socket, resolve));
 }
@@ -133,33 +149,80 @@ async function loadAgent(): Promise<Agent> {
   return (await import(pathToFileURL(file).href)) as Agent;
 }
 
-describe("the game-server agent's game-update", () => {
-  beforeEach(async () => {
-    root = mkdtempSync(join(tmpdir(), "opscrew-game-agent-")).replaceAll("\\", "/");
-    for (const folder of ["game-data/world", "game-backups", "game-control"]) {
-      mkdirSync(at(folder), { recursive: true });
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "opscrew-game-agent-")).replaceAll("\\", "/");
+  for (const folder of ["game-data/world", "game-backups", "game-control"]) {
+    mkdirSync(at(folder), { recursive: true });
+  }
+  writeFileSync(at("game-data/world/level.dat"), "the world");
+  writeFileSync(at("game-data/version.txt"), "build-1\n");
+  docker = [];
+  atStart = [];
+  env = [];
+  stdin = [];
+  const socket =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\opscrew-game-agent-${randomBytes(6).toString("hex")}`
+      : at("docker.sock");
+  await fakeDocker(socket);
+  vi.stubEnv("DOCKER_HOST", socket);
+  vi.stubEnv("OPSCREW_PROJECT", "mc");
+  vi.stubEnv("OPSCREW_GAME_AUDIT_LOG", at("audit.jsonl"));
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await new Promise((resolve) => server?.close(resolve));
+  server = undefined;
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("the game-server agent's console-command", () => {
+  const CONSOLE = { ...BOUNDS, allowedActions: ["console-command"] };
+
+  it("writes the line to a native image's stdin and replies that its delivery is unconfirmed", async () => {
+    env = ["PATH=/usr/local/bin:/usr/bin", "EULA=TRUE"];
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(CONSOLE, {
+      requestId: "cmd-1",
+      action: "console-command",
+      command: "say hello",
+    });
+    expect(reply).toEqual({ ok: true, requestId: "cmd-1", status: 101, delivery: "unconfirmed" });
+    await vi.waitFor(() => expect(stdin).toEqual(["say hello\n"]));
+    expect(docker).toContain("POST /containers/mc-app-1/attach?stream=1&stdin=1");
+    expect(audit().at(-1)).toMatchObject({
+      requestId: "cmd-1",
+      action: "console-command",
+      command: "say hello",
+      delivery: "unconfirmed",
+      outcome: "ok",
+    });
+  });
+
+  it("says when the game's container is a LinuxGSM image, whose game never reads that stdin", async () => {
+    // Either sign is enough: the per-game images' GAMESERVER, or any of LinuxGSM's own variables.
+    for (const signs of [["GAMESERVER=mcserver"], ["LGSM_LOGDIR=/data/log"]]) {
+      env = ["PATH=/usr/bin", ...signs];
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(CONSOLE, {
+        requestId: "cmd-2",
+        action: "console-command",
+        command: "save-all flush",
+      });
+      expect(reply, signs[0]).toEqual({
+        ok: true,
+        requestId: "cmd-2",
+        status: 101,
+        delivery: "unconfirmed",
+        linuxgsm: true,
+      });
+      expect(audit().at(-1)).toMatchObject({ delivery: "unconfirmed", outcome: "ok" });
     }
-    writeFileSync(at("game-data/world/level.dat"), "the world");
-    writeFileSync(at("game-data/version.txt"), "build-1\n");
-    docker = [];
-    atStart = [];
-    const socket =
-      process.platform === "win32"
-        ? `\\\\.\\pipe\\opscrew-game-agent-${randomBytes(6).toString("hex")}`
-        : at("docker.sock");
-    await fakeDocker(socket);
-    vi.stubEnv("DOCKER_HOST", socket);
-    vi.stubEnv("OPSCREW_PROJECT", "mc");
-    vi.stubEnv("OPSCREW_GAME_AUDIT_LOG", at("audit.jsonl"));
   });
+});
 
-  afterEach(async () => {
-    vi.unstubAllEnvs();
-    await new Promise((resolve) => server?.close(resolve));
-    server = undefined;
-    rmSync(root, { recursive: true, force: true });
-  });
-
+describe("the game-server agent's game-update", () => {
   it("asks the game for its own update with the request's id, after the backup and before the start", async () => {
     writeFileSync(at(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}`), "an-earlier-id\n");
     writeFileSync(at("game-data/.last-update"), "an-earlier-id");

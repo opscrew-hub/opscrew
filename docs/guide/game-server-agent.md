@@ -39,7 +39,11 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
   - `start`, `stop`, `restart`, `status`
   - `console-stream` (bounded redacted tail of container stdout/stderr logs, 1–500 lines)
   - `console-command` (single printable non-empty line up to 256 characters written to the game
-    container's attached stdin, audited with redaction)
+    container's attached stdin, audited with redaction). Its reply's `ok` means only that Docker's
+    attach call succeeded: nothing tells whether the game read the line, so the reply and the
+    audit entry say `delivery: "unconfirmed"`. The reply adds `linuxgsm: true` when the game's
+    container is a LinuxGSM image (see
+    [Images that keep their data elsewhere or start as root](#images-that-keep-their-data-elsewhere-or-start-as-root))
   - `config-edit` (requires non-empty `writableConfigs`)
   - `world-backup` (requires `worldDir` and `backupLimits`)
   - `game-update` (requires `worldDir`, `updateLimits` with `requireBackupFirst: true`, and
@@ -116,6 +120,12 @@ gameServer:
     backupLimits:
       dir: worlds
 ```
+
+Console commands don't reach a LinuxGSM game yet. Its image runs the game in a tmux session and
+nothing reads the container's stdin, so a `console-command` is lost even though its reply says
+`ok`. The agent tells such an image by its environment (`GAMESERVER` or any `LGSM_` variable) and
+adds `linuxgsm: true` to the reply. A dashboard must not count on a save command before a world
+backup there: the backup would copy a world the game never saved.
 
 The app's workers run the same image and entrypoint with their own command, but get no `capAdd`
 (they keep `cap_drop: [ALL]`) and the game's folders read-only. So the entrypoint must hand a
