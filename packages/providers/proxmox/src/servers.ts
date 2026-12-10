@@ -1,3 +1,4 @@
+import { isIPv4 } from "node:net";
 import type {
   AppServer,
   ServerSnapshot,
@@ -40,6 +41,31 @@ const ProxmoxSnapshotEntrySchema = z.object({
 });
 
 const UpidSchema = z.string().min(1);
+
+/** The guest agent's `network-get-interfaces` answer: each interface with its addresses. */
+const AgentInterfacesSchema = z.object({
+  result: z.array(
+    z.object({
+      name: z.string(),
+      "ip-addresses": z
+        .array(z.object({ "ip-address-type": z.string(), "ip-address": z.string() }))
+        .optional(),
+    }),
+  ),
+});
+
+/** The first IPv4 in `interfaces` other than loopback, link-local (169.254/16) or 0.0.0.0. */
+function firstUsableIpv4(interfaces: z.output<typeof AgentInterfacesSchema>): string | undefined {
+  for (const { "ip-addresses": addresses = [] } of interfaces.result) {
+    for (const address of addresses) {
+      const ip = address["ip-address"];
+      if (address["ip-address-type"] !== "ipv4" || !isIPv4(ip)) continue;
+      if (ip === "0.0.0.0" || ip.startsWith("127.") || ip.startsWith("169.254.")) continue;
+      return ip;
+    }
+  }
+  return undefined;
+}
 
 /** Parses an OpsCrew Proxmox snapshot ID in the form `<vmid>:<snapname>`. */
 export function parseProxmoxSnapshotId(snapshotId: string): { vmid: number; snapname: string } {
@@ -162,6 +188,24 @@ export function createProxmoxServerApi(
           name: r.name ?? `vm-${r.vmid}`,
           status: r.status ?? "unknown",
         }));
+    },
+
+    async serverAddress(serverId: string): Promise<string | undefined> {
+      const vmid = parseProxmoxVmId(serverId);
+      const node = await resolveVmNode(client, vmid);
+      try {
+        const interfaces = await client.get(
+          `/nodes/${encodeURIComponent(node)}/qemu/${vmid}/agent/network-get-interfaces`,
+          AgentInterfacesSchema,
+          `read VM ${vmid}'s addresses from its guest agent`,
+        );
+        return firstUsableIpv4(interfaces);
+      } catch (error) {
+        // Proxmox VE answers with an error while the guest agent doesn't run, and an answer that
+        // isn't the documented shape tells nothing either. A refused token still stops.
+        if (error instanceof OpsCrewError && error.code === "PROVIDER_ERROR") return undefined;
+        throw error;
+      }
     },
 
     async snapshotServer(
