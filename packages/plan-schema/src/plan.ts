@@ -189,7 +189,7 @@ const EdgeSchema = z.enum(["caddy", "nginx", "openlitespeed"]).default("caddy");
 /** The smallest and largest memory limit of Caddy that `target.caddyMemoryMb` accepts, in MB. */
 export const CADDY_MEMORY_MB_RANGE = { min: 64, max: 4096 } as const;
 
-const CADDY_MEMORY_MB_MESSAGE = `must be a whole number of MB from ${CADDY_MEMORY_MB_RANGE.min} to ${CADDY_MEMORY_MB_RANGE.max}, such as 128: below ${CADDY_MEMORY_MB_RANGE.min} MB a \`caddy reload\` can run out of memory`;
+const CADDY_MEMORY_MB_MESSAGE = `must be a whole number of MB from ${CADDY_MEMORY_MB_RANGE.min} (the default) to ${CADDY_MEMORY_MB_RANGE.max}, such as 128`;
 
 /**
  * The memory limit of Caddy in front of the app (`target.caddyMemoryMb`), in MB; absent: 64 MB.

@@ -42,7 +42,7 @@ while the new proxy gets its certificates). Switching several apps at once is no
 
 ## Caddy's memory
 
-Caddy gets 64 MB of memory by default, with no swap beyond it. It needs more with more traffic and open connections, and more for a moment while it reloads its configuration, which every deploy does. When it runs out, the system stops it, and every site on the server goes down until it restarts. To give it more, set `target.caddyMemoryMb` in `opscrew/plan.yaml`, then run `npx opscrew provision`; the next deploy puts it live:
+Caddy gets 64 MB of memory by default, with no swap beyond it. It needs more with more traffic and more open connections. When it runs out, the system stops it, and every site on the server goes down until it restarts. To give it more, set `target.caddyMemoryMb` in `opscrew/plan.yaml`, then run `npx opscrew provision`; the next deploy puts it live:
 
 ```yaml
 target:

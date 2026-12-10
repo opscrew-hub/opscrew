@@ -76,8 +76,7 @@ describe("target.caddyMemoryMb", () => {
   });
 
   it("refuses a value that is not a whole number of MB from 64 to 4096", () => {
-    const message =
-      "must be a whole number of MB from 64 to 4096, such as 128: below 64 MB a `caddy reload` can run out of memory";
+    const message = "must be a whole number of MB from 64 (the default) to 4096, such as 128";
     for (const value of [63, 0, -128, 4097, 128.5, "128", "128m", null]) {
       expect(refusals(plan({ ...HETZNER, caddyMemoryMb: value })), String(value)).toEqual([
         message,
