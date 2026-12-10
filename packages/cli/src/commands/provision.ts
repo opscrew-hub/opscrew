@@ -1,4 +1,5 @@
 import {
+  AGE_KEY_KINDS,
   applyCommand,
   approveLaterHint,
   changesNothing,
@@ -22,6 +23,7 @@ import {
   savedLocalPlanChanges,
   stackFollowsReason,
   stringOutput,
+  UPDATE_NODE,
 } from "@opscrew/agents";
 import type { ApprovalHandler, Clock } from "@opscrew/contracts";
 import {
@@ -199,22 +201,19 @@ function checkRecipients(flags: Pick<InfraFlags, "recipient" | "keyOut">): strin
       "INVALID_INPUT",
       "The two --recipient keys are a post-quantum age key and a legacy one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.",
       {
-        hint: "Give two keys of one kind, both post-quantum (age1pq1…) or both legacy (age1…), or one --recipient.",
+        hint: `Give two keys of one kind, both post-quantum (${AGE_KEY_KINDS["post-quantum"].form}) or both legacy (${AGE_KEY_KINDS.legacy.form}), or one --recipient.`,
       },
     );
   }
   const newKind = agePostQuantumAvailable() ? "post-quantum" : "legacy";
   const [backupKind] = kinds;
   if (flags.keyOut !== undefined && backupKind !== undefined && backupKind !== newKind) {
-    const form = newKind === "legacy" ? "age1…" : "age1pq1…";
-    const update =
-      newKind === "legacy"
-        ? " Or update Node.js to 24.15 or later, which makes post-quantum keys."
-        : "";
+    const { name, form } = AGE_KEY_KINDS[newKind];
+    const update = newKind === "legacy" ? ` ${UPDATE_NODE}` : "";
     throw new OpsCrewError(
       "INVALID_INPUT",
-      `--key-out makes a ${newKind} age key and the --recipient backup key is a ${backupKind} one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.`,
-      { hint: `Give a ${newKind} backup key (${form}) with --recipient, or none.${update}` },
+      `--key-out makes ${name} age key and the --recipient backup key is ${AGE_KEY_KINDS[backupKind].name} one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.`,
+      { hint: `Give ${name} backup key (${form}) with --recipient, or none.${update}` },
     );
   }
   return recipients;

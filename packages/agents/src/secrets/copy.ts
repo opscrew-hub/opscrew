@@ -202,12 +202,13 @@ function newKey(deps: PhaseDeps): { identity: string; recipient: string } {
 }
 
 /** How each kind of age key is named in messages, and how its recipient starts. */
-const KINDS: Record<AgeKeyKind, { name: string; form: string }> = {
+export const AGE_KEY_KINDS: Record<AgeKeyKind, { name: string; form: string }> = {
   "post-quantum": { name: "a post-quantum", form: "age1pq1…" },
   legacy: { name: "a legacy", form: "age1…" },
 };
 
-const UPDATE_NODE = " Or update Node.js to 24.15 or later, which makes post-quantum keys.";
+/** What a run that makes a legacy key adds when it refuses a backup of the other kind. */
+export const UPDATE_NODE = "Or update Node.js to 24.15 or later, which makes post-quantum keys.";
 
 /**
  * Stops, before anything is encrypted or written, when the backup recipient is not of `kind`, the
@@ -220,7 +221,7 @@ function requireBackupKind(kind: AgeKeyKind, main: string, backup: string, inste
   if (other === kind) return;
   throw new OpsCrewError(
     "INVALID_INPUT",
-    `${main} is ${KINDS[kind].name} age key and the backup key (${shortAgeRecipient(backup)}) is ${KINDS[other].name} one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.`,
+    `${main} is ${AGE_KEY_KINDS[kind].name} age key and the backup key (${shortAgeRecipient(backup)}) is ${AGE_KEY_KINDS[other].name} one. A copy sealed to both is only as strong as the legacy key, so OpsCrew changed nothing.`,
     { hint: instead },
   );
 }
@@ -412,7 +413,7 @@ export async function refreshRecoveryCopy(
           ? "The new key OpsCrew makes"
           : `Your age key (${shortAgeRecipient(own)})`,
         backup,
-        `Give ${KINDS[kind].name} backup key (${KINDS[kind].form}), or none.${own === undefined && kind === "legacy" ? UPDATE_NODE : ""}`,
+        `Give ${AGE_KEY_KINDS[kind].name} backup key (${AGE_KEY_KINDS[kind].form}), or none.${own === undefined && kind === "legacy" ? ` ${UPDATE_NODE}` : ""}`,
       );
     }
     recipients = [main, ...(backup !== undefined ? [backup] : [])];
@@ -515,7 +516,7 @@ export async function rotateRecoveryKey(
       kind,
       "The new key OpsCrew makes",
       backup,
-      `Give ${KINDS[kind].name} backup key with \`--backup ${KINDS[kind].form}\`, or drop it with \`--no-backup\`.${kind === "legacy" ? UPDATE_NODE : ""}`,
+      `Give ${AGE_KEY_KINDS[kind].name} backup key with \`--backup ${AGE_KEY_KINDS[kind].form}\`, or drop it with \`--no-backup\`.${kind === "legacy" ? ` ${UPDATE_NODE}` : ""}`,
     );
   }
   const folderCopy = await folderCopyFor(deps, () => planApp(deps));

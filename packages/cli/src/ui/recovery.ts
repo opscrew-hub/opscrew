@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import path from "node:path";
-import type { ProvisionOptions } from "@opscrew/agents";
+import { AGE_KEY_KINDS, type ProvisionOptions, UPDATE_NODE } from "@opscrew/agents";
 import {
   type AgeKeyKind,
   ageKeyKind,
@@ -39,22 +39,13 @@ interface MainKey {
   kind: AgeKeyKind;
 }
 
-/** How each kind is named and written in a prompt's line. */
-const KINDS = {
-  "post-quantum": { name: "a post-quantum", form: "age1pq1…" },
-  legacy: { name: "a legacy", form: "age1…" },
-} as const;
-
 /**
  * The line that refuses a backup of the other kind than `main`, saying which kind to paste; it
  * never repeats what was pasted.
  */
 function otherKindLine(main: MainKey): string {
-  const { name, form } = KINDS[main.kind];
-  const update =
-    main.owner === "new" && main.kind === "legacy"
-      ? " Or update Node.js to 24.15 or later, which makes post-quantum keys."
-      : "";
+  const { name, form } = AGE_KEY_KINDS[main.kind];
+  const update = main.owner === "new" && main.kind === "legacy" ? ` ${UPDATE_NODE}` : "";
   return `Your ${main.owner} key is ${name} age key: paste ${name} backup key (${form}), or leave this empty.${update}`;
 }
 
