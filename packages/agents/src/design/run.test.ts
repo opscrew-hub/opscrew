@@ -1140,9 +1140,10 @@ describe("runDesign", () => {
         allowedActions: ["status", "console-command"] as const,
       };
 
-      /** A plan with `gameServer` (or none), and the declared app saying `game.console: linuxgsm`. */
+      /** A plan with `gameServer` (or none), and a declared app with `game.console: declared`. */
       async function withDeclaredConsole(
         gameServer: DeployPlan["gameServer"],
+        declared: "attach" | "linuxgsm" | undefined = "linuxgsm",
       ): Promise<TestPhaseDeps> {
         const deps = await existingPlan("hetzner-single-cx13-fsn1", (plan) => ({
           ...plan,
@@ -1151,7 +1152,7 @@ describe("runDesign", () => {
         }));
         await writeArtifact("declared", deps.paths.files.declared, {
           schemaVersion: 1,
-          game: { console: "linuxgsm" },
+          ...(declared === undefined ? {} : { game: { console: declared } }),
         });
         return deps;
       }
@@ -1169,7 +1170,7 @@ describe("runDesign", () => {
         expect(plan.gameServer?.agent).toMatchObject({ ...AGENT, console: "linuxgsm" });
       });
 
-      it("keeps plan.yaml's own console over the declared one", async () => {
+      it("replaces plan.yaml's own console, so a change in the declared app reaches the plan", async () => {
         const deps = await withDeclaredConsole({
           agent: { ...AGENT, allowedActions: [...AGENT.allowedActions], console: "attach" },
         });
@@ -1177,7 +1178,19 @@ describe("runDesign", () => {
           catalog: euCatalog(),
           optionId: "hetzner-single-cx13-fsn1",
         });
-        expect(result.plan.gameServer?.agent?.console).toBe("attach");
+        expect(result.plan.gameServer?.agent?.console).toBe("linuxgsm");
+      });
+
+      it("keeps plan.yaml's own console when the declared app sets none", async () => {
+        const deps = await withDeclaredConsole(
+          { agent: { ...AGENT, allowedActions: [...AGENT.allowedActions], console: "linuxgsm" } },
+          undefined,
+        );
+        const result = await runDesign(deps, {
+          catalog: euCatalog(),
+          optionId: "hetzner-single-cx13-fsn1",
+        });
+        expect(result.plan.gameServer?.agent?.console).toBe("linuxgsm");
       });
 
       it("adds nothing to a plan without gameServer.agent", async () => {

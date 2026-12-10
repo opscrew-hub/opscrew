@@ -196,6 +196,19 @@ describe("declaredForTarget (066 T6604)", () => {
       ]);
     }
   });
+
+  it("strips the game's console where the game-server agent cannot run, with a clear note (162)", () => {
+    const withGame: DeclaredApp = { schemaVersion: 1, game: { console: "linuxgsm" } };
+    for (const [kind, label] of [
+      ["hosting", "a hosting account"],
+      ["serverless", "Cloudflare hosting"],
+      ["managed-cloud", "AWS"],
+    ] as const) {
+      const result = declaredForTarget(withGame, kind, label, "opscrew/declared.yaml");
+      expect(result.declared).toBeUndefined();
+      expect(result.notUsed).toEqual([`game from opscrew/declared.yaml is not used on ${label}.`]);
+    }
+  });
 });
 
 describe("applyDeclared app.migrations following declared releaseCommand (066 T6604)", () => {

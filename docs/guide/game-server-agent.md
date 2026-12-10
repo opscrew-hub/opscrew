@@ -149,9 +149,9 @@ never over the live one, and removes the copy as root when it ends.
   `delivery: "console"`.
 
 OpsCrew never guesses it from the image. Set it in `opscrew/plan.yaml`, or declare it in
-`opscrew/declared.yaml` as `game.console` (see [Declaring your app](declared-app.md#game)): when
-`plan.yaml` has `gameServer.agent` without `console`, design copies the declared one into it, and
-a `console` in `plan.yaml` always wins.
+`opscrew/declared.yaml` as `game.console` (see [Declaring your app](declared-app.md#game)). A
+declared one wins, like every declared field: when `plan.yaml` has `gameServer.agent`, design
+writes it into `gameServer.agent.console` there. Without a declared one, `plan.yaml`'s own stays.
 
 ### The console relay (`console: linuxgsm`)
 

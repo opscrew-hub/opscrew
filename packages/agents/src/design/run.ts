@@ -2535,7 +2535,7 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
  * written, and missing stays missing (prod's list never comes in). The components (workers, cron, services,
  * storage, the web process's memory) are already the user's: `fresh` was made from
  * `designComponents` with this previous plan. `gameServer` is kept too (not on a server-less
- * target), its agent taking `declared`'s `game.console` when plan.yaml gives it none.
+ * target), its agent taking `declared`'s `game.console` when it is set.
  */
 function keepPlanSettings(
   fresh: DeployPlan,
@@ -2584,11 +2584,11 @@ function keepPlanSettings(
   const proxied = userProxy ? previous.dns.proxied : fresh.dns.proxied;
   const keptSecurity = previous.dns.proxied === proxied ? previous.security : security;
   const { registration } = previous.dns;
-  // The game image's console the app declares (the dashboard's catalog sets it), unless plan.yaml
-  // has its own.
+  // The game image's console the app declares (the dashboard's catalog sets it) wins, like every
+  // declared field; without one, plan.yaml's own stays.
   const gameAgent = previous.gameServer?.agent;
   const gameServer =
-    gameAgent === undefined || gameAgent.console !== undefined || declared?.game === undefined
+    gameAgent === undefined || declared?.game === undefined
       ? previous.gameServer
       : { ...previous.gameServer, agent: { ...gameAgent, console: declared.game.console } };
   requireMovingZoneKept(fresh, previous);
