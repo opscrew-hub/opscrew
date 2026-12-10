@@ -212,10 +212,16 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     request (contributors have no access to it) and records the result on the pull request.
   - **While it waits:** keep working on the next piece (a branch stacked on this one) or another
     issue; an open pull request doesn't hold you to one task. Don't poll: run the watcher (below).
-  - **When a review arrives:** answer its change requests first. Push the fix commits, then post
-    one signed comment on the pull request: the commits, which finding each fixes, and anything
-    you pushed back on or left open. Do this in every review cycle, also on a pull request you
-    took over. The lead merges once nothing is open; don't merge it yourself.
+  - **When a review arrives:** answer its change requests first. Push the fix commits, then, right
+    before you re-request the review, post one signed comment on the pull request that answers
+    every finding of the last review, in its order:
+    - **fixed:** what changed and how, briefly, and the commit;
+    - **pushed back or left open:** why.
+
+    The reviewer should be able to judge each fix from this comment, without reading the code to
+    find out what was done. Post it in every review cycle, also on a pull request you took over;
+    it is always due, unlike the notes above. The lead merges once nothing is open; don't merge it
+    yourself.
   - **The pull request holds its own story** (Mihailo, 2026-12-09). What it does, its checks and
     every review round go in the pull request: its description and its comments. Don't post them
     on the feature's issue. "Fixes #n" links the pull request, and the reviewer
