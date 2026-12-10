@@ -78,7 +78,9 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
   the backup fails), asks the game for its own update through the agent's control folder (see
   [The game's own update](#the-games-own-update-for-game-image-authors)), starts the container so
   its entrypoint runs the update, and records `backupId`, `updateRequestId`, `buildBefore`, and
-  `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log.
+  `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log. The reply to
+  `game-update` carries `buildBefore` and `buildAfter` only when a build marker path is configured
+  (each one only when the marker's file could be read then).
 
 ## Images that keep their data elsewhere or start as root
 
@@ -181,11 +183,11 @@ Run steps 1 to 4 only in the container that starts the game itself. The app's wo
 entrypoint with their own command and see `/opscrew-control` and `appDataPath` read-only: skip the
 update there and run the worker's command.
 
-To make the audit's `buildBefore` and `buildAfter` show the installed build, write it to the file
+To make `buildBefore` and `buildAfter` show the installed build, write it to the file
 `updateLimits.buildMarkerPath` names, inside `dataDir`. The agent reads `buildAfter` as soon as the
 container has started; an update still running then shows its new build at the next update's
-`buildBefore`. Without a marker, the agent records `<image>@<startedAt>`, which changes at every
-start.
+`buildBefore`. Without a marker, the audit records `<image>@<startedAt>`, which changes at every
+start, and the reply to `game-update` leaves `buildBefore` and `buildAfter` out.
 
 At startup, `opscrew-game-agent` fails closed if `OPSCREW_GAME_BOUNDS_SHA256` is missing,
 malformed, or does not match the SHA-256 digest of `/etc/opscrew/game-agent.bounds.json`.

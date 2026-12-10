@@ -17,8 +17,9 @@
  * - serializes `game-update` with an in-flight lock, stops the container before backing up for a
  *   consistent world snapshot, then writes the request id atomically to
  *   `/game-control/update-request` (never on a failed backup) and starts the container, whose
- *   entrypoint runs the game's own update once per new id, and records `backupId`, `updateRequestId`, `buildBefore`, and
- *   `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`);
+ *   entrypoint runs the game's own update once per new id, and audits `backupId`, `updateRequestId`, `buildBefore`, and
+ *   `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`); the reply carries the builds only
+ *   from `buildMarkerPath`;
  * - implements bounded redacted `console-stream` and single-line `console-command`;
  * - recursively redacts secrets (including JSON-escaped forms) before serializing replies or
  *   appending JSONL audit entries via `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`.
@@ -301,23 +302,30 @@ function freeDiskMb(targetDir) {
   return Math.floor((Number(stats.bavail) * Number(stats.bsize)) / (1024 * 1024));
 }
 
-function readBuildId(bounds, info) {
+// The game's build from the first line of updateLimits.buildMarkerPath, or undefined when no
+// marker is set or its file can't be read.
+function readBuildMarker(bounds) {
   const marker = bounds.updateLimits && bounds.updateLimits.buildMarkerPath;
-  if (typeof marker === "string" && marker.length > 0) {
+  if (typeof marker !== "string" || marker.length === 0) return undefined;
+  try {
+    const target = resolveInsideDataRoot(marker);
+    const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
     try {
-      const target = resolveInsideDataRoot(marker);
-      const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
-      try {
-        const raw = fs.readFileSync(fd, "utf8");
-        const firstLine = raw.split(/\\r?\\n/).map((line) => line.trim()).find((line) => line.length > 0);
-        if (firstLine) return redactString(firstLine, 128);
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch {
-      // Fall back to container image + start timestamp when the optional marker is absent.
+      const raw = fs.readFileSync(fd, "utf8");
+      const firstLine = raw.split(/\\r?\\n/).map((line) => line.trim()).find((line) => line.length > 0);
+      return firstLine ? redactString(firstLine, 128) : undefined;
+    } finally {
+      fs.closeSync(fd);
     }
+  } catch {
+    return undefined;
   }
+}
+
+// The build the audit records: the marker's, else the container's image and start time, which
+// changes at every start and so names no build for the reply.
+function auditBuildId(marker, info) {
+  if (marker !== undefined) return marker;
   const image = info?.Image || "unknown";
   const startedAt = info?.State?.StartedAt || "unknown";
   return redactString(\`\${image}@\${startedAt}\`, 128);
@@ -494,7 +502,7 @@ async function handleAction(bounds, request) {
       updateInFlight = true;
       lastUpdateAt = now;
       try {
-        const buildBefore = readBuildId(bounds, info);
+        const markerBefore = readBuildMarker(bounds);
         const wasRunning = info?.State?.Running === true;
         const stopRes = await dockerRequest(
           "POST",
@@ -524,17 +532,24 @@ async function handleAction(bounds, request) {
           throw new Error(\`game-update start failed with status \${startRes.status}.\`);
         }
         const afterInfo = await refreshSecretsFromContainer();
-        const buildAfter = readBuildId(bounds, afterInfo);
+        const markerAfter = readBuildMarker(bounds);
         appendAudit({
           requestId,
           action,
           backupId,
           updateRequestId: requestId,
-          buildBefore,
-          buildAfter,
+          buildBefore: auditBuildId(markerBefore, info),
+          buildAfter: auditBuildId(markerAfter, afterInfo),
           outcome: "ok",
         });
-        return { ok: true, requestId, backupId, buildBefore, buildAfter };
+        // The reply names a build only from the marker.
+        return {
+          ok: true,
+          requestId,
+          backupId,
+          ...(markerBefore !== undefined ? { buildBefore: markerBefore } : {}),
+          ...(markerAfter !== undefined ? { buildAfter: markerAfter } : {}),
+        };
       } finally {
         updateInFlight = false;
       }

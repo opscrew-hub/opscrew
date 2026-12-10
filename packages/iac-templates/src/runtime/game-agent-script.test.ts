@@ -197,6 +197,41 @@ describe("the game-server agent's game-update", () => {
     });
   });
 
+  it("replies with the build before and after, read from the build marker its bounds name", async () => {
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(BOUNDS, {
+      requestId: "req-0005",
+      action: "game-update",
+    });
+    expect(reply.ok).toBe(true);
+    expect(reply.buildBefore).toBe("build-1");
+    expect(reply.buildAfter).toBe("build-2");
+  });
+
+  it("leaves the builds out of its reply without a build marker, and the audit records the image and start", async () => {
+    const { buildMarkerPath: _, ...updateLimits } = BOUNDS.updateLimits;
+    const unmarked = { ...BOUNDS, updateLimits };
+    // No marker path, then a marker path whose file is not there: neither names a build. The same
+    // id both times, so the fake game updates once and writes no marker file the second time.
+    for (const bounds of [unmarked, BOUNDS]) {
+      rmSync(at("game-data/version.txt"), { force: true });
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(bounds, {
+        requestId: "req-0006",
+        action: "game-update",
+      });
+      expect(reply.ok).toBe(true);
+      expect(reply).not.toHaveProperty("buildBefore");
+      expect(reply).not.toHaveProperty("buildAfter");
+      expect(audit().at(-1)).toMatchObject({
+        action: "game-update",
+        buildBefore: "sha256:game@t",
+        buildAfter: "sha256:game@t",
+        outcome: "ok",
+      });
+    }
+  });
+
   it("asks for no update when the backup fails, and starts the game again", async () => {
     writeFileSync(at(`game-control/${GAME_AGENT_UPDATE_REQUEST_FILE}`), "an-earlier-id\n");
     writeFileSync(at("game-data/.last-update"), "an-earlier-id");
