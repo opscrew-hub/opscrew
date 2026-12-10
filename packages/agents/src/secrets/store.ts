@@ -210,7 +210,7 @@ const SealedToSchema = z.object({
 });
 
 /** The recipients (`age1…`) a sops copy is sealed to, from its metadata (`sops.age[].recipient`). */
-function sealedTo(copy: string): string[] | undefined {
+export function sealedTo(copy: string): string[] | undefined {
   try {
     return SealedToSchema.safeParse(JSON.parse(copy)).data?.sops.age.map((a) => a.recipient);
   } catch {

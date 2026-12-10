@@ -23,7 +23,7 @@ import {
 import type { RenderedFile } from "@opscrew/iac-templates";
 import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
-import { z } from "zod";
+import type { z } from "zod";
 import type { PhaseDeps } from "../context";
 import { COPY_PATH, copyPath, readLocalFiles } from "./files";
 import {
@@ -43,6 +43,7 @@ import {
   readSopsConfig,
   requireOwnCopy,
   SOPS_CONFIG_PATH,
+  sealedTo,
   sopsBinary,
   sopsConfigFile,
   writeKeyFile,
@@ -560,9 +561,6 @@ export interface RecoveryStatus {
   path?: string;
 }
 
-/** An entry of a sops copy's `sops.age`, for its recipient's kind. */
-const SealedEntrySchema = z.looseObject({ recipient: z.string() });
-
 /**
  * The copy's last update, recipient count and their kind (from its sops metadata: the repository's
  * copy, or else the folder's) with {@link legacyKeyWarning} for a legacy one, whether this
@@ -598,11 +596,7 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
       { hint: `Put back the copy OpsCrew wrote (git restore ${path}).` },
     );
   }
-  const kinds = new Set(
-    (metadata.age ?? []).map((entry) =>
-      ageKeyKind(SealedEntrySchema.safeParse(entry).data?.recipient ?? ""),
-    ),
-  );
+  const kinds = new Set((sealedTo(copy) ?? []).map(ageKeyKind));
   const kind = kinds.has("legacy")
     ? "legacy"
     : kinds.has("post-quantum")
