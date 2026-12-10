@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import type { ProvisionOptions } from "@opscrew/agents";
-import { isAgeRecipient } from "@opscrew/core";
+import { type AgeKeyKind, ageKeyKind, agePostQuantumDefault, isAgeRecipient } from "@opscrew/core";
 import type { CliContext } from "../context";
 import { promptsOf } from "../deps";
 
@@ -28,17 +28,57 @@ export async function askKeyOut(ctx: CliContext): Promise<string | undefined> {
   return prompts.isCancel(answer) ? undefined : answer.trim();
 }
 
-/** Asks for an optional age recipient (`age1…`); `undefined` when left empty or cancelled. */
-async function askRecipient(ctx: CliContext, message: string): Promise<string | undefined> {
+/** The main key the backup must match (078 FR-7807): the user's own key, or the new key. */
+interface MainKey {
+  owner: "main" | "new";
+  kind: AgeKeyKind;
+}
+
+/** How each kind is named and written in a prompt's line. */
+const KINDS = {
+  "post-quantum": { name: "a post-quantum", form: "age1pq1…" },
+  legacy: { name: "a legacy", form: "age1…" },
+} as const;
+
+/**
+ * The line that refuses a backup of the other kind than `main`, saying which kind to paste; it
+ * never repeats what was pasted.
+ */
+function otherKindLine(main: MainKey): string {
+  const { name, form } = KINDS[main.kind];
+  const update =
+    main.owner === "new" && main.kind === "legacy"
+      ? " Or update Node.js to 24.15 or later, which makes post-quantum keys."
+      : "";
+  return `Your ${main.owner} key is ${name} age key: paste ${name} backup key (${form}), or leave this empty.${update}`;
+}
+
+/** The key OpsCrew makes for the first copy, of core's default kind. */
+function newKey(): MainKey {
+  return { owner: "new", kind: agePostQuantumDefault() ? "post-quantum" : "legacy" };
+}
+
+/**
+ * Asks for an optional age recipient (`age1…` or `age1pq1…`); `undefined` when left empty or
+ * cancelled. A recipient of the other kind than `main`'s key, once known, is refused.
+ */
+async function askRecipient(
+  ctx: CliContext,
+  message: string,
+  main: () => MainKey | undefined = () => undefined,
+): Promise<string | undefined> {
   const prompts = promptsOf(ctx);
   const answer = await prompts.text({
     message,
     placeholder: "age1…",
     validate: (value) => {
       const text = (value ?? "").trim();
-      return text === "" || isAgeRecipient(text)
-        ? undefined
-        : "Paste the public key, one line starting with age1 (`age-keygen -y <key file>` prints it), or leave it empty.";
+      if (text === "") return undefined;
+      if (!isAgeRecipient(text)) {
+        return "Paste the public key, one line starting with age1 (`age-keygen -y <key file>` prints it), or leave it empty.";
+      }
+      const key = main();
+      return key === undefined || ageKeyKind(text) === key.kind ? undefined : otherKindLine(key);
     },
   });
   if (prompts.isCancel(answer)) return undefined;
@@ -50,17 +90,24 @@ async function askRecipient(ctx: CliContext, message: string): Promise<string | 
  * What the recovery copy's first key needs, for `opscrew provision`: with `--key-out`, the new key
  * goes to that file; in a terminal, OpsCrew asks for the user's own age key, else where to write a
  * new one, and offers a backup key. A script without `--key-out` makes no copy yet, and says so.
+ * `recipient` is a `--recipient` main key, whose kind the backup prompt checks against.
  */
 export function recoveryOptions(
   ctx: CliContext,
   keyOut: string | undefined,
+  recipient?: string,
 ): Pick<ProvisionOptions, "recovery"> {
+  // The main key once the flags, a prompt or the key file name it.
+  const given = recipient === undefined ? undefined : ageKeyKind(recipient);
+  let main: MainKey | undefined = given === undefined ? undefined : { owner: "main", kind: given };
   const backup = () =>
     askRecipient(
       ctx,
       "Add a second, offline backup key for the recovery copy? Paste its public key (age1…), or leave this empty for none.",
+      () => main,
     );
   if (keyOut !== undefined) {
+    main = newKey();
     return {
       recovery: {
         keyOut: async () => userPath(ctx, keyOut),
@@ -83,12 +130,20 @@ export function recoveryOptions(
   }
   return {
     recovery: {
-      recipient: () =>
-        askRecipient(
+      recipient: async () => {
+        const own = await askRecipient(
           ctx,
           "OpsCrew keeps an encrypted recovery copy of this app's secrets in the repository. Do you already have an age key for it? Paste its public key (age1…), or leave this empty and OpsCrew makes a new key.",
-        ),
-      keyOut: () => askKeyOut(ctx),
+        );
+        const kind = own === undefined ? undefined : ageKeyKind(own);
+        if (kind !== undefined) main = { owner: "main", kind };
+        return own;
+      },
+      keyOut: async () => {
+        const file = await askKeyOut(ctx);
+        if (file !== undefined) main = newKey();
+        return file;
+      },
       backup,
     },
   };

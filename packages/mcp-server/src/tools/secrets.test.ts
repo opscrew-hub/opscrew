@@ -232,4 +232,13 @@ describe.skipIf(!findExecutable("git"))("the recovery copy's tools", () => {
     expect(textOf(result)).toContain(`npx opscrew rotate recovery-key --key-out ${keyOut}`);
     await expect(readFile(keyOut, "utf8")).rejects.toThrow();
   });
+
+  it("rotate's backup names both forms of an age public key (078 FR-7812)", async () => {
+    const h = await connect();
+    const { tools } = await h.client.listTools();
+    const rotate = tools.find((tool) => tool.name === "opscrew_secrets_rotate");
+    expect(JSON.stringify(rotate?.inputSchema.properties?.backup)).toContain(
+      "Backup public key (age1… or age1pq1…)",
+    );
+  });
 });
