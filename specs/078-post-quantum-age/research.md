@@ -70,8 +70,8 @@ copy). The repository's `engines` says `node >=22.9`.
   `5c2e2f2f5e5c` (X-Wing draft). The age stanza then wraps the file key with HPKE SealBase (RFC 9180
   6.1), HKDF-SHA256, ChaCha20-Poly1305, `info = "age-encryption.org/mlkem768x25519"`, empty AAD; the
   stanza is `-> mlkem768x25519 <base64 enc, 1120 bytes>` with a 32-byte body (c2sp.org/age).
-- **Ran locally (Node v24.22.1), against the spec's own example:** the identity
-  `AGE-SECRET-KEY-PQ-1XX76JRALNLXDMEW0CRK45QMCCH4X06SE84UN3VPM33W6HWDX0H3SK3ZQFR` decodes to 32 bytes;
+- **Ran locally (Node v24.22.1), against the spec's own example:**
+  the spec's example hybrid identity (`AGE-SECRET-KEY-PQ-1…`, 77 characters; read it at c2sp.org/age, never copied into the repo) decodes to 32 bytes;
   SHAKE256 to 96 bytes; ML-KEM-768 public key from `expanded[0:64]`; X25519 public key from
   `expanded[64:96]`; Bech32 under `age1pq` of the 1216 bytes equals the spec's example recipient
   exactly (1959 characters).
@@ -222,10 +222,9 @@ copy). The repository's `engines` says `node >=22.9`.
   values). Whether the repository's `fakeSecret` / `materializeFixture` helpers need a new kind for
   `AGE-SECRET-KEY-PQ-` is unverified; the lead decides.
 - **Derivation vector (c2sp.org/age):**
-  identity `AGE-SECRET-KEY-PQ-1XX76JRALNLXDMEW0CRK45QMCCH4X06SE84UN3VPM33W6HWDX0H3SK3ZQFR` and the
-  recipient `age1pq1x34nzsvr0rxjsgdn8zgyhfe8j7ceq5r9rdelkjuh3y235jzxshfg87pzf5zrqtzdxz95paef6caq5aapd…`
-  (1959 characters, in the spec section "mlkem768x25519 recipient stanza"'s preceding text; copy from
-  the spec file rather than retyping). It is the vector the local run matched. The spec also has an
+  the spec's example hybrid identity (`AGE-SECRET-KEY-PQ-1…`, 77 characters) and its recipient
+  (`age1pq1…`, 1959 characters, in the spec section "mlkem768x25519 recipient stanza"'s preceding text;
+  read at the source). It is the vector the local run matched. The spec also has an
   example stanza and does not label it a vector.
 - **age's published test vectors:** `https://age-encryption.org/testkit` redirects to
   `https://github.com/C2SP/CCTV/tree/main/age` (its README describes the format: a header of
@@ -242,7 +241,7 @@ copy). The repository's `engines` says `node >=22.9`.
   (R1).
   These test decryption (what `ageDecryptStream` would need), not key generation. An OpsCrew test
   of the derivation uses the spec pair above.
-- **sops's own test identity:** `AGE-SECRET-KEY-PQ-1JPDDEMSK6G9MG0VNJRSA0QKZ05CF4H6TK50YZGDKZKTRGC5Z7KEQUDUPG6`
+- **sops's own test identity:** a hybrid identity (`AGE-SECRET-KEY-PQ-1…`, 77 characters)
   in `age/keysource_test.go` (a mock; its recipient is not given there).
 - **Sources:** c2sp.org/age; `https://github.com/C2SP/CCTV/tree/main/age` and its `README.md` and
   `testdata/*`; sops `keysource_test.go`.
