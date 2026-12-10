@@ -1,7 +1,8 @@
 // Embeds each cloud server provider's vendored HCL module (packages/providers/<id>/module/**) into
-// that package's src/generated/module.ts (and its load-balancer/ and volume/ modules beside it), so the bundled CLI can write it into a user's repository
-// (ADR 0029). OpsCrew adds the shared cloud-init.yaml.tftpl to every server module itself, so a
-// provider's module folder never holds a copy.
+// that package's src/generated/module.ts (and its load-balancer/ and volume/ modules beside it),
+// so the bundled CLI can write it into a user's repository (ADR 0029). OpsCrew adds the shared
+// cloud-init.yaml.tftpl to every server module itself, so a provider's module folder never holds
+// a copy.
 // Run `pnpm gen:provider-modules` after changing a provider's module.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";

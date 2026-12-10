@@ -10,12 +10,17 @@ import type { PlanService } from "./components";
 import { cleanStorageDir, FqdnSchema } from "./enums";
 import { monitoringOf } from "./monitoring";
 import type { MonitoringSettings } from "./plan";
+import { storageDirsOverlap } from "./storage-volumes";
 
-/** Folders of the server a storage folder must not be in or under: OpsCrew's own and the system's. */
+/**
+ * Folders of the server, OpsCrew's own and the system's, a storage folder must be neither in nor a
+ * parent of: the off-site copy archives the storage folder, and the destroy undo keeps it.
+ */
 const REFUSED_DIRS = [
   "/srv/apps",
   "/srv/edge",
   "/srv/data",
+  "/srv/storage-edge",
   "/proc",
   "/sys",
   "/dev",
@@ -41,10 +46,10 @@ const StorageServerDirSchema = z
       return problem("must not be `/`: name a folder of its own, such as `/mnt/files`");
     }
     if (clean !== dir) return problem(`must be written clean: use ${clean}`);
-    const refused = REFUSED_DIRS.find((root) => dir === root || dir.startsWith(`${root}/`));
+    const refused = REFUSED_DIRS.find((root) => storageDirsOverlap(dir, root));
     if (refused !== undefined) {
       problem(
-        `must not be in ${refused}, which belongs to OpsCrew or the system; choose another folder, such as /mnt/files`,
+        `must be neither in nor a parent of ${refused}, which belongs to OpsCrew or the system; choose another folder, such as /mnt/files`,
       );
     }
   });
@@ -86,7 +91,11 @@ export interface StorageServerFields {
     | undefined;
   services: readonly PlanService[];
   processes?:
-    | { workers?: readonly { servers?: readonly string[] | undefined }[] | undefined }
+    | {
+        workers?:
+          | readonly { enabled?: boolean; servers?: readonly string[] | undefined }[]
+          | undefined;
+      }
     | undefined;
   storage?: { objectStorage?: { provider: string } | undefined } | undefined;
   observability?:
@@ -198,6 +207,8 @@ function checkRole(
     }
   }
   for (const [wi, worker] of (plan.processes?.workers ?? []).entries()) {
+    // A disabled worker runs no copy, as a disabled service doesn't run (appCopyServers).
+    if (worker.enabled === false) continue;
     for (const [si, server] of (worker.servers ?? []).entries()) {
       if (server === name) {
         issue(

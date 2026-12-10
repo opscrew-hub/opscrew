@@ -80,16 +80,19 @@ function issues(plan: unknown): string[] {
     : result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`);
 }
 
-/** The provider declarations with Hetzner's (and DigitalOcean's, with `both`) volume declared. */
+/**
+ * The provider declarations with a volume declared for `ids` and for no other provider, whatever
+ * the real declarations say.
+ */
 function declaring(ids: string[]) {
-  return CLOUD_PROVIDER_DECLARATIONS.map((declared) =>
+  return CLOUD_PROVIDER_DECLARATIONS.map(({ volume: _, ...declared }) =>
     ids.includes(declared.id)
       ? { ...declared, volume: { minGb: 10, maxGb: 10240, resize: "online" as const } }
       : declared,
   );
 }
 
-/** The storage check's issues for a plan, read against `declarations` (no real one has a volume). */
+/** The storage check's issues for a plan, read against `declarations` (Hetzner's volume only). */
 function checked(plan: unknown, declarations = declaring(["hetzner"])): string[] {
   const result = z
     .any()
@@ -173,8 +176,12 @@ describe("servers[].storage", () => {
         "digitalocean or vultr",
         "target: { provider: own }",
       );
-      // No built-in provider declares a volume yet, so the plan schema refuses every one.
-      expectIssue(issues(plan), "servers.0.target.provider", "target: { provider: own }");
+      expectIssue(
+        checked(plan, declaring([])),
+        "servers.0.target.provider",
+        "no provider in OpsCrew has one yet",
+        "target: { provider: own }",
+      );
     });
   });
 
@@ -211,12 +218,17 @@ describe("servers[].storage", () => {
       ["/run", "/run/files", "/run"],
       ["/boot", "/boot/files", "/boot"],
       ["/etc", "/etc/files", "/etc"],
+      ["/srv/storage-edge", "/srv/storage-edge", "/srv/storage-edge"],
+      ["a folder in /srv/storage-edge", "/srv/storage-edge/x", "/srv/storage-edge"],
+      // A parent of OpsCrew's folders: the off-site copy would archive them with the files.
+      ["/srv, the parent of OpsCrew's folders", "/srv", "/srv/apps"],
     ])("refuses a dir with %s", async (_what, dir, part) => {
       expectIssue(issues(await owned({ ...SFTP_OWN, dir })), "servers.0.storage.dir", part);
     });
 
     it("accepts a folder whose name only starts like a refused one", async () => {
       expect(issues(await owned({ ...SFTP_OWN, dir: "/srv/data-files" }))).toEqual([]);
+      expect(issues(await owned({ ...SFTP_OWN, dir: "/srv/storage" }))).toEqual([]);
       expect(issues(await owned({ ...SFTP_OWN, dir: "/etcetera" }))).toEqual([]);
     });
   });
@@ -249,6 +261,25 @@ describe("servers[].storage", () => {
         },
       }));
       expectIssue(issues(plan), "processes.workers.0.servers.0", "storage server");
+    });
+
+    it("accepts it in a disabled worker's servers, which runs no copy", async () => {
+      const plan = await storagePlan(undefined, (p) => ({
+        ...p,
+        processes: {
+          ...p.processes,
+          workers: [
+            {
+              name: "jobs",
+              command: "node worker.js",
+              source: "user",
+              enabled: false,
+              servers: ["files"],
+            },
+          ],
+        },
+      }));
+      expect(checked(plan)).toEqual([]);
     });
 
     it("refuses a replica on it", async () => {
@@ -293,6 +324,24 @@ describe("servers[].storage", () => {
         ),
       }));
       expectIssue(issues(plan), "services.0.server", "storage server", "runs no service");
+    });
+
+    it("accepts a disabled service placed on it, which doesn't run", async () => {
+      const plan = await storagePlan(undefined, (p) => ({
+        ...p,
+        services: p.services.map((service, i) =>
+          i === 0 ? { ...service, server: "files", enabled: false } : service,
+        ),
+      }));
+      expect(checked(plan)).toEqual([]);
+    });
+
+    it("refuses s3 without a Garage service", async () => {
+      const plan = await storagePlan(
+        [{ name: "files", target: OWN, storage: { ...SFTP_OWN, kind: "s3" } }],
+        (p) => ({ ...p, storage: { ...p.storage, objectStorage } }),
+      );
+      expectIssue(checked(plan), "servers.0.storage.kind", "add the Garage service", '"files"');
     });
 
     it("accepts s3 with Garage on it and storage.objectStorage on Garage", async () => {
@@ -380,6 +429,14 @@ describe("servers[].storage", () => {
         portainer: { enabled: true, access: "subdomain", hostname: "portainer.example.com" },
       }));
       expectIssue(checked(plan), at, "portainer.hostname");
+    });
+
+    it("refuses Beszel's hostname", async () => {
+      const plan = await named("stats.example.com", (p) => ({
+        ...p,
+        observability: { beszel: { access: "subdomain", hostname: "stats.example.com" } },
+      }));
+      expectIssue(checked(plan), at, "observability.beszel.hostname");
     });
 
     it("refuses a plan without dns.domain", async () => {
