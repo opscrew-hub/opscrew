@@ -13,8 +13,9 @@ export interface SopsCall {
 
 /**
  * sops for tests: `encrypt` seals stdin's JSON for the `--age` recipients and prints a sops-shaped
- * file whose values hide the plaintext; `decrypt` opens such a file only with an identity of a
- * recipient (`SOPS_AGE_KEY`), else exits 128 as sops does. Every run is recorded.
+ * file whose values hide the plaintext; `decrypt` opens such a file only when a line of
+ * `SOPS_AGE_KEY` is an identity of one of its recipients, else exits 128 as sops does. Every run is
+ * recorded.
  */
 export class FakeSops {
   readonly calls: SopsCall[] = [];
@@ -53,8 +54,9 @@ export class FakeSops {
     }
     const { sops } = JSON.parse(input) as { sops: { mac: string } };
     const entry = this.sealed.get(sops.mac);
-    const key = options.env?.SOPS_AGE_KEY;
-    if (entry === undefined || key === undefined || !entry.recipients.includes(ageRecipientOf(key))) {
+    const lines = (options.env?.SOPS_AGE_KEY ?? "").split("\n").filter((line) => line !== "");
+    const opens = lines.some((line) => entry?.recipients.includes(ageRecipientOf(line)));
+    if (entry === undefined || !opens) {
       return {
         exitCode: 128,
         stdout: "",

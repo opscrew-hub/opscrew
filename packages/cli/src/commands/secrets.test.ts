@@ -10,7 +10,7 @@ import {
   testPlan,
 } from "@opscrew/agents/testing";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
-import { generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
+import { AGE_IDENTITY_LINE, generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
@@ -47,7 +47,7 @@ async function writeHomeFiles(p: DeployProject, values = { dbPassword: DB_PASSWO
 async function identityIn(file: string): Promise<string> {
   const line = (await readFile(file, "utf8"))
     .split("\n")
-    .find((text) => text.startsWith("AGE-SECRET-KEY-1"));
+    .find((text) => AGE_IDENTITY_LINE.test(text));
   if (line === undefined) throw new Error(`no age key in ${file}`);
   return line;
 }
@@ -67,6 +67,8 @@ async function withCopy() {
     env: project.env,
     runner: sops.runner(new ScriptedRunner()),
   });
+  // A legacy key, as on Node.js 22 (078).
+  deps.agePostQuantum = false;
   const first = await refreshRecoveryCopy(
     deps,
     { app: { name: "shop" } },
@@ -104,8 +106,14 @@ describe.skipIf(GIT === undefined)("opscrew secrets", () => {
     const { ctx } = context(project, sops);
     expect(await run(ctx, "secrets", "status")).toBe(0);
     expect(ctx.output).toContain(
-      "Recovery copy (opscrew/secrets.sops.json), last updated 2026-10-21 10:00 UTC: 1 key can open it.",
+      "Recovery copy (opscrew/secrets.sops.json), last updated 2026-10-21 10:00 UTC: 1 key can open it (legacy).",
     );
+    // The legacy warning, once (078 FR-7808).
+    expect(ctx.output.split("sealed to a legacy age key")).toHaveLength(2);
+    expect(ctx.output).toContain(
+      "\nWarning: The recovery copy is sealed to a legacy age key, which age 1.4 warns about",
+    );
+    expect(ctx.output).toContain("`opscrew rotate recovery-key --key-out <path>`");
     expect(ctx.output).toContain("Up to date with the files on this computer.");
     expect(ctx.output).toContain("Folder copy: none.");
 
@@ -155,7 +163,13 @@ describe.skipIf(GIT === undefined)("opscrew secrets", () => {
     const prompts = new ScriptedPrompts([identity]);
     const asked = context(project, sops, { interactive: true, prompts }).ctx;
     expect(await run(asked, "secrets", "restore"), asked.errors).toBe(0);
-    expect(prompts.calls).toEqual([expect.objectContaining({ kind: "password" })]);
+    expect(prompts.calls).toEqual([
+      {
+        kind: "password",
+        message:
+          "Paste your age key (AGE-SECRET-KEY-PQ-1… or AGE-SECRET-KEY-1…). It is not shown, and OpsCrew does not keep it.",
+      },
+    ]);
     expect(asked.output).toContain("nothing was written");
     expect(`${asked.output}${asked.errors}`).not.toContain(identity);
 

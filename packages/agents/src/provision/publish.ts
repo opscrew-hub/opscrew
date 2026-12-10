@@ -8,6 +8,7 @@ import {
   isUserFacingError,
   OpsCrewError,
   officialPluginSpec,
+  shortAgeRecipient,
   upperFirst,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -969,7 +970,7 @@ export async function recoveryCopyFiles(
   }
   if (result.changed && result.recipient !== undefined) {
     deps.reporter.info(
-      `The recovery copy of this app's secrets is encrypted to your own age key ${result.recipient}; only that key (or your backup key) opens it.`,
+      `The recovery copy of this app's secrets is encrypted to your own age key ${shortAgeRecipient(result.recipient)}; only that key (or your backup key) opens it.`,
     );
   }
   if (result.changed && result.folderCopy !== undefined) {

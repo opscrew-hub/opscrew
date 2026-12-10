@@ -2,12 +2,16 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
+import { agePostQuantumAvailable, generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readRecipients, SOPS_CONFIG_PATH, sopsConfigFile } from "./store";
 
 const key = () => generateAgeIdentity().recipient;
+const legacy = () => generateAgeIdentity(undefined, { postQuantum: false }).recipient;
+const pq = () => generateAgeIdentity(undefined, { postQuantum: true }).recipient;
+/** Post-quantum keys need Node.js 24.15 or later: on an older one, the tests that make one skip. */
+const NO_PQ = !agePostQuantumAvailable();
 
 /** The rule sops picks for `file`: the first whose `path_regex` matches (RE2 and JS agree here). */
 function ruleFor(content: string, file: string): string | undefined {
@@ -140,4 +144,47 @@ describe("readRecipients", () => {
       hint: expect.stringContaining("opscrew rotate recovery-key"),
     });
   });
+
+  // 078 FR-7807: a copy sealed to both kinds is only as strong as the legacy key.
+  it.skipIf(NO_PQ)(
+    "refuses a rule or a copy naming a post-quantum key and a legacy one (needs Node.js 24.15 or later)",
+    async () => {
+      const [hybrid, old] = [pq(), legacy()];
+      const mixed = await repository(sopsConfigFile([hybrid, old]).content);
+      const refused = await readRecipients(at(mixed)).catch((e: unknown) => e);
+      expect(refused).toMatchObject({
+        code: "ARTIFACT_INVALID",
+        message: expect.stringContaining("a post-quantum age key and a legacy one"),
+        hint: expect.stringContaining("opscrew rotate recovery-key"),
+      });
+      expect(JSON.stringify(refused)).not.toContain(hybrid.slice(0, 18));
+      const further = await repository(sopsConfigFile([old, hybrid], "pay").content);
+      await expect(readRecipients(at(further, "pay"))).rejects.toMatchObject({
+        code: "ARTIFACT_INVALID",
+        hint: expect.stringContaining("opscrew rotate recovery-key --app pay"),
+      });
+      // A copy's metadata, read when the app has no rule of its own.
+      const sealed = await repository(sopsConfigFile([old]).content);
+      await copyOf(sealed, "pay", [hybrid, old]);
+      await expect(readRecipients(at(sealed, "pay"))).rejects.toMatchObject({
+        code: "ARTIFACT_INVALID",
+        message: expect.stringContaining("a post-quantum age key and a legacy one"),
+      });
+    },
+  );
+
+  it.skipIf(NO_PQ)(
+    "accepts one or two post-quantum keys of 1,959 characters (needs Node.js 24.15 or later)",
+    async () => {
+      const [main, backup] = [pq(), pq()];
+      expect(main).toHaveLength(1959);
+      const one = await repository(sopsConfigFile([main]).content);
+      expect(await readRecipients(at(one))).toEqual([main]);
+      const both = await repository(sopsConfigFile([main, backup]).content);
+      expect(await readRecipients(at(both))).toEqual([main, backup]);
+      const sealed = await repository(sopsConfigFile([legacy()]).content);
+      await copyOf(sealed, "pay", [main, backup]);
+      expect(await readRecipients(at(sealed, "pay"))).toEqual([main, backup]);
+    },
+  );
 });

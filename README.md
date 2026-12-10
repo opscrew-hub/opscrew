@@ -106,7 +106,7 @@ https://github.com/user-attachments/assets/fdc8e119-b5ca-4db2-8d8d-fbdfdefa5ec2
 
 ## Quickstart: deploy from Git to production
 
-You need Node.js 22.9 or later, `git`, OpenTofu or Terraform, a Git repository on one of the platforms above, and your cloud provider's API token. For a custom domain's DNS add `CLOUDFLARE_API_TOKEN`, plus a Git token (`GITHUB_TOKEN` or `gh`, or `GITLAB_TOKEN` or `glab`). An AI model key is optional: [`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or an open model on your own server](https://docs.opscrew.dev/ai-models/). Without one, pass `--no-ai` to `analyze` and `adapt`, and everything runs free.
+You need Node.js 22.9 or later (24.15 or later for post-quantum recovery keys), `git`, OpenTofu or Terraform, a Git repository on one of the platforms above, and your cloud provider's API token. For a custom domain's DNS add `CLOUDFLARE_API_TOKEN`, plus a Git token (`GITHUB_TOKEN` or `gh`, or `GITLAB_TOKEN` or `glab`). An AI model key is optional: [`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`, or an open model on your own server](https://docs.opscrew.dev/ai-models/). Without one, pass `--no-ai` to `analyze` and `adapt`, and everything runs free.
 
 Run these in your app's repository, in order:
 
