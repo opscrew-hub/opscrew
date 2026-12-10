@@ -191,9 +191,11 @@ reviews and merges every pull request; nothing reaches `main` any other way.
     tested it (commands and results), and every open question.
   - **Draft, then ready** (Mihailo, 2026-12-10): open it as a draft while you build. Once its
     tasks are done and `pnpm check` is green, mark it ready yourself (`gh pr ready <n>`); that is
-    what asks the lead for a review. It stays ready while you fix a review's findings; only the
-    lead's own pull requests go back to draft then, because the lead can't request changes on a
-    pull request from its own account (`CLAUDE.md`).
+    what asks the lead for a review. When the lead's review requests changes, the pull request
+    keeps that "changes requested" state (not draft) while you fix them; once the fixes and their
+    comment are posted, re-request the lead's review. Only the lead's own pull requests go back to
+    draft instead, because the lead can't request changes on a pull request from its own account
+    (`CLAUDE.md`).
   - **Notes for the reviewer** (Mihailo, 2026-12-10): right before you mark it ready for review
     (or right after you open it ready), post one signed comment on it, but only when the reviewer
     would otherwise have to ask:
