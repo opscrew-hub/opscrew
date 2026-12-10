@@ -20,6 +20,12 @@ import { OpsCrewError } from "../errors";
 
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const GENERATOR = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+/**
+ * The start of an age identity's line, the legacy X25519 one (`AGE-SECRET-KEY-1…`) or the
+ * post-quantum hybrid one (`AGE-SECRET-KEY-PQ-1…`), for registering a key with the redactor.
+ */
+export const AGE_IDENTITY_LINE = /^AGE-SECRET-KEY-(?:PQ-)?1/;
+
 const IDENTITY_HRP = "age-secret-key-";
 const RECIPIENT_HRP = "age";
 /** PKCS#8 DER of an X25519 private key, up to its 32 raw bytes (RFC 8410). */

@@ -46,8 +46,11 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
     `backupLimits`)
 - **`dataDir`** (default `data`): a relative folder under the fixed prefix `./game-data/`,
   mounted at `appDataPath` in the game service (`app`) and at `/game-data` in
-  `opscrew-game-agent` (`:ro` there when `config-edit` is not allowed). Reserved runtime
-  folder names (`game-agent`, `agent`, `edge`, `services`, `tls`, `opscrew`, `game-backups`,
+  `opscrew-game-agent` (`:ro` there when `config-edit` is not allowed). The app's workers on its
+  own server mount it read-only at `appDataPath` too, and with `game-update` the agent's control
+  folder read-only at `/opscrew-control`, so a reader of the game's files (lock files, the console
+  log) can run as a worker of the app's image; workers placed on other servers get neither.
+  Reserved runtime folder names (`game-agent`, `agent`, `edge`, `services`, `tls`, `opscrew`, `game-backups`,
   `game-control`, `backups`, `crontab`, `compose.yaml`) are blocked. All file reads and edits stay
   confined inside `/game-data` using `O_NOFOLLOW`, `realpath` containment checks, preserved
   POSIX file modes, and atomic temp-file renames.
@@ -112,6 +115,11 @@ gameServer:
       dir: worlds
 ```
 
+The app's workers run the same image and entrypoint with their own command, but get no `capAdd`
+(they keep `cap_drop: [ALL]`) and the game's folders read-only. So the entrypoint must hand a
+worker's command straight to `exec "$@"`, with no `chown` or `gosu`; a reader in a worker can read
+only the files the game leaves readable to its user or to others.
+
 [Snapshots](snapshots.md) hold the shared data folder, the game's world, as `game-data.tar`
 whenever the agent runs. A container copies it and puts it back as root, so the files the game
 wrote as its own user keep their owners. A restore drill puts it into the drill's own folder,
@@ -129,8 +137,9 @@ it. A game image supports `game-update` by following this contract.
 |---|---|---|
 | `opscrew-game-agent` | `/game-control` | read-write (the only folder `game-update` writes) |
 | the game's `app` container | `/opscrew-control` | read-only |
+| the app's workers on its own server | `/opscrew-control` | read-only |
 
-Without `game-update`, neither mount exists. The agent's `/game-data` mount stays read-only unless
+Without `game-update`, none of these mounts exist. The agent's `/game-data` mount stays read-only unless
 `config-edit` is allowed: asking for an update gives it no write access to world data.
 
 **The request file.** `/opscrew-control/update-request` holds one line: the request id, then a
@@ -167,6 +176,10 @@ up the world itself.
    `game-update`, with a new id, tries again.
 4. When there is no file, or the id was already applied, update nothing.
 5. Start the game.
+
+Run steps 1 to 4 only in the container that starts the game itself. The app's workers run the same
+entrypoint with their own command and see `/opscrew-control` and `appDataPath` read-only: skip the
+update there and run the worker's command.
 
 To make the audit's `buildBefore` and `buildAfter` show the installed build, write it to the file
 `updateLimits.buildMarkerPath` names, inside `dataDir`. The agent reads `buildAfter` as soon as the

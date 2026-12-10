@@ -4,7 +4,9 @@ import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
 import { describe, expect, it } from "vitest";
 import { ageEncrypt } from "../testing/age";
+import { fakeSecret } from "../testing/fake-secrets";
 import {
+  AGE_IDENTITY_LINE,
   ageDecryptStream,
   ageRecipientOf,
   bech32Decode,
@@ -123,6 +125,15 @@ async function refusal(encrypted: Buffer, identity: string): Promise<{ code?: st
     (error: { code?: string }) => error,
   );
 }
+
+describe("AGE_IDENTITY_LINE", () => {
+  it("knows a legacy and a post-quantum identity, and nothing else that starts alike", () => {
+    expect(AGE_IDENTITY_LINE.test(fakeSecret("age"))).toBe(true);
+    expect(AGE_IDENTITY_LINE.test(fakeSecret("age-pq"))).toBe(true);
+    expect(AGE_IDENTITY_LINE.test("AGE-SECRET-KEY-OTHER")).toBe(false);
+    expect(AGE_IDENTITY_LINE.test(`# public key: ${VECTOR.recipient}`)).toBe(false);
+  });
+});
 
 describe("age decryption", () => {
   const sizes = [0, 1, 65_535, 65_536, 65_537, 3 * 65_536, 3 * 65_536 + 100];

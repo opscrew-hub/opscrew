@@ -10,12 +10,14 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { CF_RANGES, testCloudflareAccount, testContext } from "../__fixtures__/plans";
+import { CF_RANGES, testCloudflareAccount, testContext, testPlan } from "../__fixtures__/plans";
 import { additionsPath } from "../edge";
 import { localhostPlan } from "../edge/__fixtures__/localhost";
 import { portainerTestPlan } from "../portainer-target/__fixtures__/plans";
+import { previewPlan } from "../previews/__fixtures__/plans";
 import { renderDeployment } from "../render";
 import { type RuntimeContext, renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
+import { recoveryCopyPath } from "../runtime-dir";
 import {
   cloudflarePlan,
   FROM_STAGING,
@@ -34,6 +36,7 @@ import {
   withProcesses,
 } from "./__fixtures__/plans";
 import { renderWorkflowFiles } from "./index";
+import { renderPreviewWorkflow } from "./preview";
 
 type Step = {
   name?: string;
@@ -548,5 +551,161 @@ describe("GitHub's path matching in these tests", () => {
       ),
     ).toBe(true);
     expect(included(["**.js?"], "a/b.j")).toBe(true);
+  });
+});
+
+describe("the plan's skip list (cicd.skipPaths)", () => {
+  /** `plan` with `cicd.skipPaths` set to `skipPaths`, or without the field for `undefined`. */
+  function skipping(plan: DeployPlan, skipPaths: readonly string[] | undefined): DeployPlan {
+    const { skipPaths: _, ...cicd } = plan.cicd;
+    return DeployPlanSchema.parse({
+      ...plan,
+      cicd: skipPaths === undefined ? cicd : { ...cicd, skipPaths },
+    });
+  }
+
+  /** A PHP app on a hosting account: a cPanel account, or an SFTP-only host, as staging's plan. */
+  function hostingPlan(panel: "cpanel" | "sftp"): DeployPlan {
+    const base = serverPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      target: {
+        provider: "hosting",
+        panel,
+        webRoot: "public",
+        app: "php",
+        php: { version: "8.3", via: panel === "sftp" ? "account" : "multiphp" },
+      },
+      services: [],
+      externalServices: [],
+      dns: { provider: "none", domain: "shop.example.com", proxied: false, www: false },
+      security: { ...base.security, httpAllowedFrom: "any" },
+    });
+    return inEnvironment(plan, { name: "staging", secrets: "environment" });
+  }
+
+  /** A server app deployed by Forgejo Actions. */
+  function forgejoPlan(): DeployPlan {
+    const base = testPlan({ domain: "shop.example.com" });
+    return DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        provider: "forgejo-actions",
+        registry: "forgejo-registry",
+        workflowPath: undefined,
+      },
+    });
+  }
+
+  it("puts a root app's entries after the other apps' folders and before what the run reads", () => {
+    const plan = skipping(inFolder(serverPlan(), ".", ["sites/docs/brand"]), ["docs/**", "*.md"]);
+    const { flow } = deployment(plan, { otherAppDirs: ["sites/docs"] });
+    expect(filterOf(flow)).toEqual([
+      "**",
+      "!opscrew/**",
+      "!.github/workflows/opscrew-deploy*.yml",
+      "!.github/workflows/opscrew-preview*.yml",
+      "!sites/docs/**",
+      "!docs/**",
+      "!*.md",
+      "sites/docs/brand",
+      "sites/docs/brand/**",
+      "Dockerfile",
+      "opscrew/runtime/compose.yaml",
+      "opscrew/runtime/edge/**",
+      "opscrew/deploy-steps/**",
+      ".github/workflows/opscrew-deploy.yml",
+      "opscrew/secrets.sops.json",
+    ]);
+    expect(runs(flow, ["docs/setup.md", "README.md"])).toBe(false);
+    expect(runs(flow, ["src/server.ts"])).toBe(true);
+  });
+
+  it("puts a folder app's entries after its folder and before what the run reads", () => {
+    const plan = skipping(inFolder(serverPlan(), "services/api"), ["services/api/docs/**"]);
+    const filter = filterOf(deployment(plan).flow);
+    expect(filter.slice(0, 2)).toEqual(["services/api/**", "!services/api/docs/**"]);
+    expect(filter.slice(2).every((entry) => !entry.startsWith("!"))).toBe(true);
+    expect(filter.at(-1)).toBe("opscrew/secrets.sops.json");
+    expect(included(filter, "services/api/docs/a.md")).toBe(false);
+    expect(included(filter, "services/api/src/main.ts")).toBe(true);
+  });
+
+  it("skips a dot-folder and a dotfile, each entry quoted", () => {
+    const plan = skipping(serverPlan(), [".github/ISSUE_TEMPLATE/**", ".dockerignore", "*.md"]);
+    const { flow } = deployment(plan);
+    expect(runs(flow, [".github/ISSUE_TEMPLATE/bug.md", ".dockerignore", "README.md"])).toBe(false);
+    expect(runs(flow, [flow.path])).toBe(true);
+    expect(runs(flow, ["Dockerfile"])).toBe(true);
+    for (const entry of ['"!.github/ISSUE_TEMPLATE/**"', '"!.dockerignore"', '"!*.md"']) {
+      expect(flow.content).toContain(`      - ${entry}\n`);
+    }
+  });
+
+  it("keeps a skip entry that equals one of the run's own patterns, in both places", () => {
+    // A Node.js site in a folder reads the root's files but Markdown (`*`, `!*.md`).
+    const site = skipping(PLANS["a site on GitHub Pages in a folder"] as DeployPlan, ["*.md"]);
+    const filter = filterOf(deployment(site).flow);
+    expect(filter.slice(0, 2)).toEqual(["sites/docs/**", "!*.md"]);
+    expect(filter.slice(filter.indexOf("*"))).toContain("!*.md");
+    expect(included(filter, "README.md")).toBe(false);
+    expect(included(filter, "package.json")).toBe(true);
+    // A root app that shares the whole repository reads every path, listed or not.
+    const whole = skipping(inFolder(serverPlan(), ".", ["."]), ["docs/**"]);
+    const { flow } = deployment(whole);
+    expect(filterOf(flow).indexOf("**", 1)).toBeGreaterThan(filterOf(flow).indexOf("!docs/**"));
+    expect(runs(flow, ["docs/setup.md"])).toBe(true);
+  });
+
+  /** The deploy workflow of `plan`; a hosting account's has no deployment to render around it. */
+  const workflowOf = (plan: DeployPlan) =>
+    plan.target.provider === "hosting"
+      ? renderWorkflowFiles(plan, testContext())[0]
+      : deployment(plan).flow;
+  const pushFilter = (plan: DeployPlan) => filterOf(workflowOf(plan));
+
+  /** Every caller of the filter, with the paths of its workflow's push (or pull request). */
+  const CALLERS: Record<string, { plan: DeployPlan; paths: (plan: DeployPlan) => string[] }> = {
+    ...Object.fromEntries(
+      Object.entries(PLANS).map(([name, plan]) => [name, { plan, paths: pushFilter }]),
+    ),
+    "a non-prod environment": {
+      plan: inEnvironment(serverPlan(), { name: "staging", secrets: "environment" }),
+      paths: pushFilter,
+    },
+    "a hosting panel": { plan: hostingPlan("cpanel"), paths: pushFilter },
+    "an SFTP-only host": { plan: hostingPlan("sftp"), paths: pushFilter },
+    "a Forgejo workflow": { plan: forgejoPlan(), paths: pushFilter },
+    "a preview's pull request": {
+      plan: previewPlan({ secrets: "environment" }),
+      paths: (plan) => {
+        const flow = parse(renderPreviewWorkflow(plan, testContext()).content) as {
+          on: { pull_request: { paths: string[] } };
+        };
+        return flow.on.pull_request.paths;
+      },
+    },
+  };
+
+  it.each(Object.entries(CALLERS))(
+    "keeps every path the run reads after the last skip entry: %s",
+    (name, { plan, paths }) => {
+      const before = paths(plan);
+      const after = paths(skipping(plan, ["**"]));
+      // A root app's filter starts from every path and its leave-outs; a folder app's from its folder.
+      const start = before[0] === "**" ? before.findLastIndex((p) => p.startsWith("!")) + 1 : 1;
+      expect(after).toEqual([...before.slice(0, start), "!**", ...before.slice(start)]);
+      const rest = after.slice(start + 1);
+      expect(rest.length).toBeGreaterThan(0);
+      if (name !== "a preview's pull request") expect(rest.at(-1)).toBe(recoveryCopyPath(plan));
+    },
+  );
+
+  it("renders the same workflow without the field and with an empty list", () => {
+    for (const { plan } of Object.values(CALLERS)) {
+      const flow = (skipPaths?: readonly string[]) => workflowOf(skipping(plan, skipPaths)).content;
+      expect(flow([])).toBe(flow(undefined));
+    }
   });
 });

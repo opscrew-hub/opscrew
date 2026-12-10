@@ -368,8 +368,8 @@ dependencies or the lockfile. No real secret in any test: `fakeSecret(kind)` and
 - [x] T3514 (lead) A fresh review of the whole branch, `pnpm check`, research R1 updated with the
   implementers' findings, then the pull request (OVHcloud's)
 - [ ] T3515 The live pass, on the contributor's own OVHcloud account, just before the release that
-  ships OVHcloud, when the founder is asked ([#3](https://github.com/opscrew-hub/opscrew/issues/3),
-  [#14](https://github.com/opscrew-hub/opscrew/issues/14)). It costs money. After the destroy, the
+  ships OVHcloud, when the founder is asked ([#8](https://github.com/opscrew-hub/opscrew/issues/8),
+  formerly #3 and #14). It costs money. After the destroy, the
   test proves nothing of the app is left (servers, snapshots, SSH keys, security groups), and its
   findings tighten `offering.unavailable` to OVHcloud's real wording.
 
@@ -607,7 +607,7 @@ dependencies or the lockfile. No real secret in any test: `fakeSecret(kind)` and
 - [x] T3532 (lead) A fresh review of Kamatera's branch, `pnpm check`, research R4 updated with the
   implementers' findings, then its pull request, stacked on OVHcloud's
 - [ ] T3533 (lead) The live pass, only with the founder's go-ahead (it costs money;
-  [issue #14](https://github.com/opscrew-hub/opscrew/issues/14))
+  [issue #8](https://github.com/opscrew-hub/opscrew/issues/8))
 
 ### The core lead's review of Kamatera's pull request ([#55](https://github.com/opscrew-hub/opscrew/pull/55))
 
@@ -806,7 +806,7 @@ No contract change; the id joins the shared lists through [#63](https://github.c
   - Verify: `pnpm turbo run typecheck --filter=opscrew && pnpm lint`
   - Effort: medium
 
-- [ ] T3546 (lead) A fresh review of IONOS's branch, `pnpm check`, research R5 updated with the
+- [x] T3546 (lead) A fresh review of IONOS's branch, `pnpm check`, research R5 updated with the
   implementers' findings, then its pull request into `main` (the lead on #63, 2026-12-03, after
   Kamatera's merge and #118: IONOS ported to the provider-package shape on `035-ionos-pkg`, with the
   live test, its steps and a "Not tested live yet" row in `docs/e2e-coverage.md`)
@@ -954,7 +954,7 @@ iac-templates and agents, two shared tests, Alloy's snapshots and the provider s
   - Verify: `pnpm turbo run typecheck --filter=opscrew && pnpm lint`
   - Effort: medium
 
-- [ ] T3556 (lead) A fresh review of UpCloud's branch, `pnpm check`, research R6 updated with the
+- [x] T3556 (lead) A fresh review of UpCloud's branch, `pnpm check`, research R6 updated with the
   implementers' findings (updated 2026-12-03 with the port), then its merge into `main`
 
 - [ ] T3557 (lead) The live pass, only with the founder's go-ahead (it costs money)

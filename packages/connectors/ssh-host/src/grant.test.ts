@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -325,6 +325,58 @@ exit 0`;
       h.dispose();
     }
   });
+
+  // Permissions are the test: as root, or on Windows, the folder below stays open.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reads the logins as deploy from a root login's shell, which starts in a folder deploy cannot enter",
+    () => {
+      const h = harness("monitor");
+      // Docker Compose 5.8 stats its working folder first, and stops when it cannot.
+      h.stub(
+        "docker",
+        `if ! ls . >/dev/null 2>&1; then
+  touch "$S/denied"
+  echo 'stat .: permission denied' >&2
+  exit 1
+fi
+${DOCKER}`,
+      );
+      // runuser and sudo keep the folder they were started in.
+      h.stub("runuser", 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"');
+      h.stub("sudo", '[ "$1" = -n ] && shift\nexec "$@"');
+      // A root login's shell starts in /root (mode 700), an admin's in a home deploy cannot enter.
+      const home = h.native("/login-home");
+      mkdirSync(home);
+      const fromLoginHome = (command: string) =>
+        [
+          `PATH='${h.root}/bin':/usr/bin:/bin`,
+          "export PATH",
+          `chmod 755 '${h.posix("/login-home")}'`,
+          `cd '${h.posix("/login-home")}' || exit 9`,
+          "chmod 000 .",
+          command,
+        ].join("\n");
+      try {
+        const scripts = scriptsOf(MONITOR_GRANT);
+        const pw = password("monitor");
+        const check = h.run(fromLoginHome(asRoot("root", asDeployUser(scripts.check))));
+        expect(h.exists("/state/denied")).toBe(false);
+        expect(check.stdout).toContain("state=in-place");
+        const apply = h.run(fromLoginHome(asRoot("sudo", asDeployUser(scripts.apply))), `${pw}\n`);
+        expect(apply.stderr).not.toContain("could not read the logins");
+        expect(apply.status).toBe(0);
+        expect(sent(h).at(-1)).toContain(`PASSWORD '${pw}'`);
+        // Through Docker, the password still reaches the script in the piped group.
+        const piped = h.run(fromLoginHome(pipedScript(asDeployUser(scripts.apply), `${pw}\n`)));
+        expect(piped.status).toBe(0);
+        expect(sent(h).at(-1)).toContain(`PASSWORD '${pw}'`);
+        expect(h.exists("/state/denied")).toBe(false);
+      } finally {
+        chmodSync(home, 0o755);
+        h.dispose();
+      }
+    },
+  );
 });
 
 describe("planning and applying a grant", () => {

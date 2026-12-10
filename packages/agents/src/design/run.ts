@@ -2042,8 +2042,8 @@ function prodEnvironmentSettings(
  * further app's key), and its `environment` block (with the deploy source and runner
  * `opscrew env add` chose, defaulting to `{ from: "main" }`) and branch (`--branch`). On
  * Cloudflare's hosting its Worker is named like its app. Its git platform is `platform`'s (prod's
- * plan, {@link gitPlatformOf}), whose workflow path it takes. An earlier plan's root, block, branch
- * and platform are kept over these (`keepPlanSettings`).
+ * plan, {@link gitPlatformOf}), whose workflow path it takes. It starts with prod's `cicd.skipPaths`.
+ * An earlier plan's root, block, branch and platform are kept over these (`keepPlanSettings`).
  */
 function environmentNames(
   plan: DeployPlan,
@@ -2053,7 +2053,11 @@ function environmentNames(
   platform: DeployPlan | undefined,
 ): DeployPlan {
   const app = `${baseApp ?? plan.app.name}-${name}`;
-  const cicd = { ...plan.cicd, ...(platform === undefined ? {} : gitPlatformOf(platform)) };
+  const cicd = {
+    ...plan.cicd,
+    ...(platform === undefined ? {} : gitPlatformOf(platform)),
+    ...(platform?.cicd.skipPaths === undefined ? {} : { skipPaths: platform.cicd.skipPaths }),
+  };
   return {
     ...plan,
     environment: EnvironmentSchema.parse({
@@ -2527,7 +2531,8 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
  * added that the new plan does not have and nothing fills now stays as it was, and `added` names
  * them (a `generated` or `derived` one goes); the user's own Dockerfile they chose
  * (`app.build.chosen: user`) keeps its path; and `app.sharedPaths` keeps the folders plan.yaml
- * names, followed by any new ones detection found. The components (workers, cron, services,
+ * names, followed by any new ones detection found. `cicd.skipPaths` is the environment's own, kept as
+ * written, and missing stays missing (prod's list never comes in). The components (workers, cron, services,
  * storage, the web process's memory) are already the user's: `fresh` was made from
  * `designComponents` with this previous plan.
  */
@@ -2554,6 +2559,8 @@ function keepPlanSettings(
     (fresh.dns.domain === zone || (fresh.dns.domain ?? "").endsWith(`.${zone}`));
   // The interview's answers on signing and deploy tags replace plan.yaml's only when newer.
   const answeredLater = Date.parse(requirements.answeredAt) > Date.parse(previous.updatedAt);
+  // The skip list is the environment's own: prod's copy goes only into a new environment's plan.
+  const { skipPaths: _prodSkipPaths, ...freshCicd } = fresh.cicd;
   const filledBefore = serviceFilledNames(previous);
   const filledNow = serviceFilledNames(fresh);
   // A variable the user added by hand stays as it was, secret included: detection misses it (a
@@ -2644,13 +2651,14 @@ function keepPlanSettings(
           }
         : keptDeploy(fresh, previous),
     cicd: {
-      ...fresh.cicd,
+      ...freshCicd,
       ...gitPlatformOf(previous),
       workflowPath: previous.cicd.workflowPath,
       // The branch it follows, set by `opscrew env add|set --branch` or by an earlier design.
       branch: previous.cicd.branch,
       imageRetention: previous.cicd.imageRetention,
       ...(answeredLater ? {} : { deployTags: previous.cicd.deployTags }),
+      ...(previous.cicd.skipPaths === undefined ? {} : { skipPaths: previous.cicd.skipPaths }),
     },
     supplyChain: answeredLater || serverless ? fresh.supplyChain : previous.supplyChain,
   });

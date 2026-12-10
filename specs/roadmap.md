@@ -10,6 +10,14 @@ arguments from the plan as 0.2.9 on 2026-11-15, [028 moving an app to another Cl
 account](028-cloudflare-account-move/) as 0.2.10. [029 hosting at home](029-home-hosting/), [030
 several apps on a server OpsCrew created](030-shared-created-server/) and [031 a move's maintenance
 window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 2026-11-21.
+[032 a Codex plugin](032-codex-plugin/) and 035's OVHcloud shipped as 0.2.12; [040 OpsCrew's
+agent on the server](040-server-agent/) and 035's Kamatera as 0.2.13 (2026-11-28); 035's IONOS
+Cloud and UpCloud, [052 Gemini and open models](052-gemini/), [066 a declared app as
+input](066-declared-app/) and [068 apps without a web process](068-apps-without-web/) as 0.2.14
+(2026-12-05). What these features still list in their `tasks.md` is only live passes waiting on
+the founder (they cost money or need his accounts), 032's website mention and 040's ADR status.
+[074 Proxmox VE](074-proxmox/) is being built for 0.2.15, followed by 077's wave 1, 078, the rest of 077, 076 and, last, 075
+Docker Swarm in Portainer.
 **Next:**
 
 - **Completed release blocker (2026-11-29).** The fix for [#96](https://github.com/opscrew-hub/opscrew/issues/96) landed
@@ -126,6 +134,64 @@ window of about a minute](031-short-move-window/) shipped together as 0.2.11 on 
   to app-specific environment variable names (such as `WORDPRESS_DB_HOST`, `DB_POSTGRESDB_HOST`,
   `KC_DB_URL_HOST`, `MB_DB_PASS`, `QUEUE_BULL_REDIS_HOST`), with full `logins: separate`, PgBouncer,
   Portainer, rotation, and multi-server support. [specs/071-service-variable-names/](071-service-variable-names/)
+- **`077` Deploy only what changed** (the founder, 2026-12-09; after 074 and 078, before 076, for
+  the upcoming release). Today an app whose folder is the repository root deploys on every push
+  that isn't under `opscrew/` (its push filter starts from `**`), docs-only commits included, and
+  `values set --redeploy` runs the full pipeline (build, seal, scan, push, deploy) for a change of
+  values alone. Needed:
+  - **One rule, "changed since the running version":** the deploy reads the source commit of the
+    image running on the target and compares it with the branch head over the files the image is
+    built from. Nothing the image reads changed: no new image. Otherwise a full deploy, so code
+    never deployed (after a skip, a cancelled or a failed run) goes out with the next value,
+    infrastructure or app change.
+  - **Pushes that don't change the app don't deploy:** a push is skipped only for files the image
+    provably doesn't contain: what `.dockerignore` leaves out of a Dockerfile build (research
+    checks Railpack and buildpacks), and repository-only files the build doesn't copy in. Markdown
+    is not skipped by default (the founder, 2026-12-09: it can be the app's public docs or
+    content); the user can list more paths to skip in the plan. A run that skips says why in its
+    summary.
+  - **A values-only rollout:** with no image input changed, `values set --redeploy` reuses the
+    running image's digest: no build, seal, scan or push. It uploads the new environment and rolls
+    out beside the old containers, with the same health check and rollback.
+  - **Infrastructure changes** (edge, server, Cloudflare) keep `provision`'s own path; a redeploy
+    it starts follows the same rule.
+- **`078` Post-quantum age keys by default** (the founder, 2026-12-09; next after 074, before 077,
+  for the upcoming release 0.2.15). age 1.4.0 (2026-12-01) made hybrid post-quantum keys its
+  default (`age1pq1…`, X-Wing: ML-KEM-768 with X25519) and warns on legacy X25519 keys, whose
+  files "could become retroactively decryptable". OpsCrew makes the recovery copy's key itself
+  (`@opscrew/core`'s age.ts) and makes legacy keys today; sops 3.13.3, already pinned, reads both.
+  Research: [specs/078-post-quantum-age/research.md](078-post-quantum-age/research.md). Needed:
+  - **New keys are hybrid** on Node 24.15+ (Node's own ML-KEM, SHAKE256 and X25519, no new
+    dependency); on Node 22 OpsCrew keeps making legacy keys and says to update Node for a
+    post-quantum one (the founder, 2026-12-09).
+  - **Both kinds accepted** wherever a key or recipient is read, checked, redacted or restored;
+    the 1,959-character hybrid recipient is shown shortened in messages.
+  - **No copy mixes the kinds** (age's spec: mixing defeats the post-quantum protection): a copy
+    sealed to a legacy key gets a warning and the way to re-encrypt it under a new hybrid key
+    (the key change OpsCrew already has, which keeps saying that older commits stay readable with
+    the old key).
+- **`076` A storage server of its own for an app's private files** (the founder, 2026-12-08; after
+  074, 078 and 077, for the upcoming release). An alternative to a provider's bucket (R2 and the like) for
+  private files. Today Garage runs only as a component on the app's own server, an extra server
+  ([split placement](../docs/guide/split-placement.md)) serves no web traffic and holds only
+  `services`, and a restore drill covers only the app's server. Needed:
+  - **A storage-only server:** a small server (2–4 GB of memory) with a storage volume, created or
+    the user's own, never the app's production server, joined like split placement's servers.
+  - **Two kinds of storage on it,** chosen in the plan:
+    - **(a) SFTP and signed links:** a key-only SFTP user chrooted to the app's storage folder, and a
+      web server with TLS on a storage subdomain (for example `storage.<domain>`) that serves files
+      only through signed links that expire in minutes. The app signs them with a shared secret that
+      OpsCrew generates and gives the app as one of its values. The web server is OpsCrew's Caddy
+      edge, the only option (the founder, 2026-12-08: no nginx; nginx's `secure_link` has only MD5,
+      so either needs a small verifier). Caddy serves only valid, unexpired links; research picks
+      how it checks them (for example a small verifier it asks before serving). The signing scheme is HMAC-SHA256
+      (not `secure_link`'s MD5) and is documented exactly in the guide: the signed string, the
+      parameter names, the expiry and the allowed clock skew, so an app can generate matching links.
+      The secret can be rotated without breaking links still within their few minutes (the old
+      secret stays valid for one link lifetime).
+    - **(b) S3-compatible:** Garage (or MinIO) on that server, behind the same TLS subdomain.
+  - **Backups:** snapshots of the storage volume (on the server and off it, as 024 and its off-site
+    copies do), and a restore drill for that server's volume.
 
 
 ## 019 Rollback
@@ -1352,8 +1418,15 @@ for a model too weak for the Code-change agent.
   2026-10-21). Swarm gives true zero-downtime redeploys (`deploy.update_config.order:
   start-first`). It needs a Swarm variant of the stack: Portainer's swarm-stack API,
   `deploy.resources` for memory limits, overlay networks, no `depends_on` conditions, and no
-  `env_file: stack.env`. Do it when users with Swarm ask. 018's research chose WireGuard plus
-  Compose over Swarm for OpsCrew's own servers.
+  `env_file: stack.env`. 018's research chose WireGuard plus Compose over Swarm for OpsCrew's own
+  servers.
+  - **`075`, in 0.2.15, the release's last feature** (the founder, 2026-12-09; after 074, 077, 078
+    and 076): [specs/075-docker-swarm/](075-docker-swarm/) on
+    [#257](https://github.com/opscrew-hub/opscrew/pull/257), taken over by the core's lead.
+    0.2.15 ships Swarm environments in Portainer with a single manager, refusing every plan
+    feature not yet supported; the user's own Swarm over SSH (T7507, a second host-plan type and
+    its ADR) follows in the next release. Its live pass runs on a local Swarm and Portainer in
+    Docker, at no cost.
 - **074 Proxmox VE as a provider** (started 2026-12-07:
   [specs/074-proxmox/](074-proxmox/); founder, 2026-10-15): OpsCrew creates the VM through the
   Proxmox API from a cloud-init template, then 009's host setup and tunnel path (Terraform

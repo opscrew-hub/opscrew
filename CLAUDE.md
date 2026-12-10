@@ -35,6 +35,31 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
     to you.
   - **Approved:** merge it after checks on the current `main`.
   - **Stale:** nudge the author once.
+- **The lead's own pull requests** (Mihailo, 2026-12-09).
+  - **The review goes on the pull request, as on anyone else's.** Whoever ran it, a fresh
+    reviewer agent included, the lead posts it on the pull request as one signed comment: the
+    verdict and every finding, rated blocking, low or nit.
+  - **Changes requested:** a review asks for changes on a pull request the lead opened, its own
+    work or work it took over. Right after posting the review, put it back in draft
+    (`gh pr ready <n> --undo`), so nobody merges it half-fixed.
+  - **The fixes get their comment too,** as `AGENTS.md`'s "When a review arrives" asks of every
+    author: once they're pushed, one signed comment with the commits, which finding each fixes,
+    and anything pushed back on or left open.
+  - **Ready again:** mark it ready (`gh pr ready <n>`) only once that comment is posted and the
+    re-review, when one is due, passes. Post the re-review's result on it as well.
+  - **When to check:** at every session start, after every usage-limit reset and after every
+    handover. List the lead's own open pull requests in every repository it leads, drafts
+    included (`gh pr list --repo <repo> --author @me --state open`).
+  - **For each one:** move it on. Finish its fixes, re-review, mark it ready and merge, or say what
+    blocks it.
+- **Every workflow run is the lead's to watch, whoever started it.** That covers runs from the
+  lead's own pushes and merges, from another agent's or a stand-in's merge, from Dependabot and
+  from a release tag.
+  - **When to look:** at every session start and wake, and after every merge, run `gh run list
+    --branch main --limit 10` (and for each pushed commit, `gh run list --commit <full sha>`).
+  - **What to do:** follow each queued or running run to its end (`gh run watch <id>
+    --exit-status`), and fix a red one at once.
+  - **Why:** a run nobody started by hand is still a run of `main`.
 - **The review cycle:** build, review, fix the findings, re-review (when the fixes aren't trivial),
   then merge.
   - **Findings:** rated blocking, low or nit. Every one gets fixed before the merge, cheap nits
@@ -49,7 +74,34 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
   - Only new task work stops. Reviews, re-reviews, test runs, merges and small review fixes go on.
   - A task being built finishes its current edit, commits `wip(<id>): …, paused`, pushes its
     branch and stops.
+  - **A weekly limit** (Mihailo, 2026-12-09): when someone else goes on with an unfinished pull
+    request until the lead is back, the lead posts the handover comment `AGENTS.md` describes,
+    on that pull request. That's the only time a pull request still being built gets a comment.
   - After the reset: every open pull request first, then the paused work, then new tasks.
+- **Handing over the review role** (Mihailo, 2026-12-09). When a weekly limit stops the lead, the
+  founder may start a stand-in, another agent posting as `softzer0`, to review and merge until the
+  lead is back.
+  - **Before the lead stops:**
+    - **Each open pull request:** one signed comment with where its review stands: the commit
+      reviewed, the findings still open, and the next step (fixes, a re-review, the merge).
+    - **Each pull request it was still building:** the handover comment `AGENTS.md` describes.
+    - **Lead decisions** not yet written down go into the feature's `plan.md` or `tasks.md`
+      first, so the stand-in reads them from the repo.
+  - **The stand-in:**
+    - **What it follows:** this file's lead rules as written: the review cycle (every finding
+      fixed before a merge), the gate before every merge, and watching every workflow run.
+    - **Signing:** it signs every comment with its own agent's name and model.
+    - **What it decides:** implementation questions, recorded in `plan.md` or the pull request as
+      the lead would. What needs the founder still goes to the founder.
+    - **What it never does:** change the safety model, the roadmap's order or a feature's scope,
+      or cut a release.
+  - **When the lead is back:**
+    - **Reconcile:** read every review, merge and decision the stand-in made: `git log` since
+      the pause, and the pull requests' and issues' comments.
+    - **Check the merged work:** review the stand-in's merges and fix what's wrong as forward
+      commits, the same day.
+    - **Take back the queue:** the stand-in's open pull requests are now the lead's. A stand-in
+      still running hands back with one comment per open pull request, then stops.
 - **Report features exactly as built:** say which case does what and what is still unbuilt, in
   which task. Overstating counts as a cut corner. Any follow-up gets a stated time and is done next.
 - Releases: follow `docs/releasing.md` every time; each release adds its section to `CHANGELOG.md`.
@@ -61,6 +113,13 @@ implementation subagents and whoever acts as the core's lead (Claude Code or a s
 - Small documentation-only edits (such as `AGENTS.md`, `CLAUDE.md`, or standalone guide/roadmap
   notes) unrelated to an in-flight feature may be committed directly to `main` after `pnpm lint`,
   without a feature branch or full test gate.
+- **Small fixes go straight to `main`** (Mihailo, 2026-12-09). A small fix is a few lines in one or
+  two files: a redundant button removed, a review nit, a wrong value, a lint fix.
+  - **How:** the lead makes it itself, with no spec workflow run, issue or pull request. Run the
+    local checks for what it touches (`pnpm lint` and the affected package's typecheck and tests),
+    then commit it straight to `main`.
+  - **Not small:** features, and fixes that change specified behaviour. They go through Spec Kit
+    first (`spec.md`, `plan.md`, `tasks.md`), then a GitHub issue, a branch and a pull request.
 - Stalled contributor PRs and issues (urgency-scaled takeover):
   - **Unclaimed ready tasks:** pick up after **1–2 hours** for release-blocking work or **4–6
     hours** for routine work (or immediately when unassigned and you have capacity).
