@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -282,21 +283,53 @@ describe("the game-server agent's console-command", () => {
     it("replies an error, never ok, when the relay is not running or gives no reply", async () => {
       const agent = await loadAgent();
       const missing = await agent.handleAction(CONSOLE, command("cmd-5", "say hello"));
-      expect(missing).toMatchObject({ ok: false, requestId: "cmd-5" });
+      expect(missing).toMatchObject({ ok: false, requestId: "cmd-5", delivery: "console" });
       expect(missing.error).toContain("console relay is not running");
+      expect(audit().at(-1)).toMatchObject({
+        requestId: "cmd-5",
+        action: "console-command",
+        command: "say hello",
+        delivery: "console",
+        outcome: "failed",
+        reason: missing.error,
+      });
 
       const relay = fakeRelay({ silent: true });
       const silent = await agent.handleAction(CONSOLE, command("cmd-6", "say hello"));
       relay.stop();
-      expect(silent).toMatchObject({ ok: false, requestId: "cmd-6" });
+      expect(silent).toMatchObject({ ok: false, requestId: "cmd-6", delivery: "console" });
       expect(silent.error).toContain("no reply");
+      expect(audit().at(-1)).toMatchObject({
+        requestId: "cmd-6",
+        delivery: "console",
+        outcome: "failed",
+        reason: silent.error,
+      });
       expect(relay.lines).toHaveLength(1);
+    });
+
+    it("sends one line at a time, so two commands at once both reach the game in order", async () => {
+      const relay = fakeRelay();
+      const agent = await loadAgent();
+      const replies = await Promise.all([
+        agent.handleAction(CONSOLE, command("cmd-8", "say one")),
+        agent.handleAction(CONSOLE, command("cmd-9", "say two")),
+      ]);
+      relay.stop();
+      expect(replies).toEqual([
+        { ok: true, requestId: "cmd-8", delivery: "console" },
+        { ok: true, requestId: "cmd-9", delivery: "console" },
+      ]);
+      expect(relay.lines.map((line) => line.slice(line.indexOf(" ") + 1))).toEqual([
+        "say one",
+        "say two",
+      ]);
     });
 
     it("refuses a newline or a control character before writing to the pipe", async () => {
       const relay = fakeRelay();
       const agent = await loadAgent();
-      for (const line of ["say hi\nstop", "say\thi", "say \u001b[2J"]) {
+      for (const line of ["say hi\nstop", "say\thi", "say \u001b[2J", "say \u0085hi", "\u009b2J"]) {
         const reply = await agent.handleAction(CONSOLE, command("cmd-7", line));
         expect(reply.ok, JSON.stringify(line)).toBe(false);
       }
@@ -305,6 +338,48 @@ describe("the game-server agent's console-command", () => {
     });
   });
 });
+
+/** Makes a named pipe at `path` under the test's folder. */
+function mkfifo(path: string): void {
+  expect(spawnSync("mkfifo", [at(path)]).status).toBe(0);
+}
+
+// The game controls the tmux server the relay talks to, so the agent treats the files it reads
+// there, and the game's data, as untrusted: a named pipe in a file's place never blocks it.
+// Windows has no named pipes Node can open.
+describe.skipIf(process.platform === "win32")(
+  "the game-server agent's reads of untrusted files",
+  () => {
+    it("reads no reply from a named pipe in the reply's place, and replies that none came", async () => {
+      vi.stubEnv("OPSCREW_GAME_CONSOLE", "linuxgsm");
+      const relay = fakeRelay({ silent: true });
+      mkfifo(`game-console/${CONSOLE_RELAY_REPLY}`);
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(
+        { ...BOUNDS, allowedActions: ["console-command"] },
+        { requestId: "cmd-10", action: "console-command", command: "say hello" },
+      );
+      relay.stop();
+      expect(reply).toMatchObject({ ok: false, requestId: "cmd-10", delivery: "console" });
+      expect(reply.error).toContain("no reply");
+    });
+
+    it("reads no build from a named pipe in the build marker's place", async () => {
+      rmSync(at("game-data/version.txt"));
+      mkfifo("game-data/version.txt");
+      // The game has applied this id already, so its fake entrypoint writes no build.
+      writeFileSync(at("game-data/.last-update"), "req-0009");
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(BOUNDS, {
+        requestId: "req-0009",
+        action: "game-update",
+      });
+      expect(reply.ok).toBe(true);
+      expect(reply).not.toHaveProperty("buildBefore");
+      expect(reply).not.toHaveProperty("buildAfter");
+    });
+  },
+);
 
 describe("the game-server agent's game-update", () => {
   it("asks the game for its own update with the request's id, after the backup and before the start", async () => {

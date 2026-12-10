@@ -301,16 +301,22 @@ async function sendThroughRelay(command) {
 }
 
 function readRelayReply() {
+  const raw = readUntrustedFile(path.join(CONSOLE_ROOT, RELAY_REPLY));
+  const match = raw === undefined ? null : /^([0-9a-f]{16}) ([0-9]{1,3})\\n$/.exec(raw);
+  return match ? { id: match[1], exit: Number(match[2]) } : undefined;
+}
+
+// A regular file's text, else undefined. The game controls what the agent reads from the relay's
+// folder and the game's data, so a named pipe or a device there must neither block nor be read.
+function readUntrustedFile(file) {
+  let fd;
   try {
-    const fd = fs.openSync(path.join(CONSOLE_ROOT, RELAY_REPLY), fs.constants.O_RDONLY | O_NOFOLLOW);
-    try {
-      const match = /^([0-9a-f]{16}) ([0-9]{1,3})\\n$/.exec(fs.readFileSync(fd, "utf8"));
-      return match ? { id: match[1], exit: Number(match[2]) } : undefined;
-    } finally {
-      fs.closeSync(fd);
-    }
+    fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd, "utf8") : undefined;
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -376,19 +382,14 @@ function freeDiskMb(targetDir) {
 function readBuildMarker(bounds) {
   const marker = bounds.updateLimits && bounds.updateLimits.buildMarkerPath;
   if (typeof marker !== "string" || marker.length === 0) return undefined;
+  let raw;
   try {
-    const target = resolveInsideDataRoot(marker);
-    const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
-    try {
-      const raw = fs.readFileSync(fd, "utf8");
-      const firstLine = raw.split(/\\r?\\n/).map((line) => line.trim()).find((line) => line.length > 0);
-      return firstLine ? redactString(firstLine, 128) : undefined;
-    } finally {
-      fs.closeSync(fd);
-    }
+    raw = readUntrustedFile(resolveInsideDataRoot(marker));
   } catch {
     return undefined;
   }
+  const firstLine = raw?.split(/\\r?\\n/).map((line) => line.trim()).find((line) => line.length > 0);
+  return firstLine ? redactString(firstLine, 128) : undefined;
 }
 
 // The build the audit records: the marker's, else the container's image and start time, which
@@ -518,7 +519,7 @@ async function handleAction(bounds, request) {
       if (
         rawCmd.trim().length === 0 ||
         rawCmd.length > MAX_CONSOLE_CMD_CHARS ||
-        /[\\r\\n\\0\\x01-\\x1f\\x7f]/.test(rawCmd)
+        /[\\r\\n\\0\\x01-\\x1f\\x7f\\x80-\\x9f]/.test(rawCmd)
       ) {
         throw new Error(
           \`console-command must be a single printable non-empty line up to \${MAX_CONSOLE_CMD_CHARS} characters.\`,
@@ -526,7 +527,21 @@ async function handleAction(bounds, request) {
       }
       if (CONSOLE === "linuxgsm") {
         // ok: the relay typed the line into the game's tmux session (its exit 0).
-        const exit = await relayCommand(rawCmd);
+        let exit;
+        try {
+          exit = await relayCommand(rawCmd);
+        } catch (err) {
+          const reason = redactString(err instanceof Error ? err.message : String(err));
+          appendAudit({
+            requestId,
+            action,
+            command: redactString(rawCmd),
+            delivery: "console",
+            outcome: "failed",
+            reason,
+          });
+          return { ok: false, requestId, delivery: "console", error: reason };
+        }
         const ok = exit === 0;
         appendAudit({
           requestId,
