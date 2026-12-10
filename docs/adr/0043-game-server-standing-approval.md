@@ -166,7 +166,9 @@ copies an unsaved world. Sources: GameServerManagers' `docker-linuxgsm` Dockerfi
 
 **Decision (the founder, 2026-12-10).**
 - **The plan says which delivery a game uses.** The game settings get `console: "attach" |
-  "linuxgsm"`, `attach` by default. Design sets `linuxgsm` for a GameServerManagers image.
+  "linuxgsm"` (`gameServer.agent.console`), `attach` by default. It is set explicitly (by the
+  dashboard's catalog template or the user): the game's image is built from the repository's
+  Dockerfile, and the plan doesn't record its base image.
 - **LinuxGSM: the game's tmux socket, shared.** For `linuxgsm`, the Compose file sets
   `TMUX_TMPDIR` in the game container to a folder on a volume shared only with the game agent's
   container. The agent runs as the game's uid and types the command into the game's tmux session
