@@ -1,9 +1,11 @@
 /**
- * age X25519 keys in age's Bech32 forms: the identity `AGE-SECRET-KEY-1…` (upper case) and the
- * recipient `age1…` (lower case). sops embeds age, so these are all OpsCrew needs to make a key.
- * {@link ageDecryptStream} opens an age file encrypted to such a key, such as a snapshot's
- * off-server copy (024 plan.md 6.).
+ * age keys in age's Bech32 forms, of two kinds: legacy X25519 keys (the identity
+ * `AGE-SECRET-KEY-1…`, upper case, and the recipient `age1…`, lower case) and post-quantum hybrid
+ * ML-KEM-768 with X25519 ones (`AGE-SECRET-KEY-PQ-1…` and `age1pq1…`, 1,959 characters). sops
+ * embeds age, so these are all OpsCrew needs to make a key. {@link ageDecryptStream} opens an age
+ * file encrypted to such a key, such as a snapshot's off-server copy (024 plan.md 6.).
  */
+import * as nodeCrypto from "node:crypto";
 import {
   createDecipheriv,
   createHmac,
@@ -17,6 +19,7 @@ import {
 } from "node:crypto";
 import { Transform, type TransformCallback } from "node:stream";
 import { OpsCrewError } from "../errors";
+import { xwingPublicKey } from "./xwing";
 
 const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 const GENERATOR = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
@@ -28,6 +31,23 @@ export const AGE_IDENTITY_LINE = /^AGE-SECRET-KEY-(?:PQ-)?1/;
 
 const IDENTITY_HRP = "age-secret-key-";
 const RECIPIENT_HRP = "age";
+const PQ_IDENTITY_HRP = "age-secret-key-pq-";
+const PQ_RECIPIENT_HRP = "age1pq";
+/** The kind of an age key: post-quantum hybrid (ML-KEM-768 with X25519) or legacy X25519. */
+export type AgeKeyKind = "post-quantum" | "legacy";
+/** Every form an age key takes: its HRP, its role, its kind and its payload's length. */
+const KEY_FORMS: readonly {
+  hrp: string;
+  role: "identity" | "recipient";
+  kind: AgeKeyKind;
+  bytes: number;
+}[] = [
+  { hrp: IDENTITY_HRP, role: "identity", kind: "legacy", bytes: 32 },
+  { hrp: PQ_IDENTITY_HRP, role: "identity", kind: "post-quantum", bytes: 32 },
+  { hrp: RECIPIENT_HRP, role: "recipient", kind: "legacy", bytes: 32 },
+  // The ML-KEM-768 encapsulation key (1,184 bytes), then the X25519 public key.
+  { hrp: PQ_RECIPIENT_HRP, role: "recipient", kind: "post-quantum", bytes: 1216 },
+];
 /** PKCS#8 DER of an X25519 private key, up to its 32 raw bytes (RFC 8410). */
 const X25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b656e04220420", "hex");
 
@@ -103,53 +123,150 @@ function recipientOfScalar(scalar: Uint8Array): string {
   return bech32Encode(RECIPIENT_HRP, new Uint8Array(spki.subarray(spki.length - 32)));
 }
 
+let postQuantumAvailable: boolean | undefined;
+
 /**
- * A new age X25519 key: the identity (`AGE-SECRET-KEY-1…`, the private key) and its recipient
- * (`age1…`). `random` supplies the 32 secret bytes (tests pass known ones).
+ * Whether this Node.js can make and open post-quantum age keys (Node.js 24.15 or later): it derives
+ * a key from a zero seed and looks for `crypto.decapsulate`, once per process.
  */
-export function generateAgeIdentity(random: (size: number) => Uint8Array = randomBytes): {
-  identity: string;
-  recipient: string;
-} {
+export function agePostQuantumAvailable(): boolean {
+  if (postQuantumAvailable === undefined) {
+    try {
+      xwingPublicKey(new Uint8Array(32));
+      postQuantumAvailable = typeof Reflect.get(nodeCrypto, "decapsulate") === "function";
+    } catch {
+      postQuantumAvailable = false;
+    }
+  }
+  return postQuantumAvailable;
+}
+
+/**
+ * Whether {@link generateAgeIdentity} makes a post-quantum key when the caller doesn't say: not
+ * yet, until every reader of a key accepts both kinds (078 design 1).
+ */
+export function agePostQuantumDefault(): boolean {
+  return false;
+}
+
+/** Stops when this Node.js can't make or derive a post-quantum key. */
+function requirePostQuantum(): void {
+  if (!agePostQuantumAvailable()) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "A post-quantum age key needs Node.js 24.15 or later, and this Node.js is older.",
+      { hint: "Update Node.js to 24.15 or later, then run the command again." },
+    );
+  }
+}
+
+/**
+ * A new age key: the identity (the private key) and its recipient. `random` supplies the 32 secret
+ * bytes (tests pass known ones). `postQuantum` asks for a hybrid key (`AGE-SECRET-KEY-PQ-1…`,
+ * `age1pq1…`) or a legacy X25519 one (`AGE-SECRET-KEY-1…`, `age1…`); unset, it is
+ * {@link agePostQuantumDefault}.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a post-quantum key on Node.js older than 24.15.
+ */
+export function generateAgeIdentity(
+  random: (size: number) => Uint8Array = randomBytes,
+  options: { postQuantum?: boolean } = {},
+): { identity: string; recipient: string } {
+  const postQuantum = options.postQuantum ?? agePostQuantumDefault();
+  if (postQuantum) requirePostQuantum();
   const scalar = random(32);
   if (scalar.length !== 32) throw new Error("An age identity needs exactly 32 random bytes.");
+  if (!postQuantum) {
+    return {
+      identity: bech32Encode(IDENTITY_HRP, scalar).toUpperCase(),
+      recipient: recipientOfScalar(scalar),
+    };
+  }
   return {
-    identity: bech32Encode(IDENTITY_HRP, scalar).toUpperCase(),
-    recipient: recipientOfScalar(scalar),
+    identity: bech32Encode(PQ_IDENTITY_HRP, scalar).toUpperCase(),
+    recipient: bech32Encode(PQ_RECIPIENT_HRP, xwingPublicKey(scalar)),
   };
 }
 
-/** The 32 secret bytes of an age identity; surrounding whitespace is ignored. */
+/** The age key whose form `text` has (no surrounding whitespace), or `undefined`. */
+function keyForm(text: string): { role: "identity" | "recipient"; kind: AgeKeyKind } | undefined {
+  const decoded = bech32Decode(text);
+  if (decoded === undefined) return undefined;
+  const form = KEY_FORMS.find((f) => f.hrp === decoded.hrp && f.bytes === decoded.bytes.length);
+  if (form === undefined) return undefined;
+  const cased = form.role === "identity" ? text.toUpperCase() : text.toLowerCase();
+  return text === cased ? form : undefined;
+}
+
+/**
+ * The kind of an age identity or recipient, by its form alone (HRP, case, checksum, length), or
+ * `undefined` when `text` is neither. It runs on every supported Node.js.
+ */
+export function ageKeyKind(text: string): AgeKeyKind | undefined {
+  return keyForm(text)?.kind;
+}
+
+/** True for an age identity of either kind, by its form alone: upper case, valid checksum. */
+export function isAgeIdentity(text: string): boolean {
+  return keyForm(text)?.role === "identity";
+}
+
+/** True for an age recipient of either kind, by its form alone: lower case, valid checksum. */
+export function isAgeRecipient(text: string): boolean {
+  return keyForm(text)?.role === "recipient";
+}
+
+/** The refusal of a text that is not an age identity; it never repeats the text. */
+function notAnIdentity(): OpsCrewError {
+  return new OpsCrewError("INVALID_INPUT", "That is not an age identity.", {
+    hint: "An age identity is one line that starts with AGE-SECRET-KEY-PQ-1 or AGE-SECRET-KEY-1.",
+  });
+}
+
+/** The 32 secret bytes of an age identity of either kind; surrounding whitespace is ignored. */
 function identityScalar(identity: string): Uint8Array {
   const text = identity.trim();
   const decoded = bech32Decode(text);
-  if (
-    decoded === undefined ||
-    decoded.hrp !== IDENTITY_HRP ||
-    decoded.bytes.length !== 32 ||
-    text !== text.toUpperCase()
-  ) {
-    throw new OpsCrewError("INVALID_INPUT", "That is not an age identity.", {
-      hint: "An age identity is one line that starts with AGE-SECRET-KEY-1.",
-    });
-  }
+  if (decoded === undefined || !isAgeIdentity(text)) throw notAnIdentity();
   return decoded.bytes;
 }
 
-/** The recipient (`age1…`) of an age identity; surrounding whitespace is ignored. */
+/**
+ * The recipient (`age1…` or `age1pq1…`) of an age identity of either kind; surrounding whitespace
+ * is ignored.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for a post-quantum identity on Node.js older than 24.15.
+ */
 export function ageRecipientOf(identity: string): string {
-  return recipientOfScalar(identityScalar(identity));
+  const scalar = identityScalar(identity);
+  if (ageKeyKind(identity.trim()) === "legacy") return recipientOfScalar(scalar);
+  requirePostQuantum();
+  return bech32Encode(PQ_RECIPIENT_HRP, xwingPublicKey(scalar));
 }
 
-/** True for an age X25519 recipient: `age1…`, lower case, with a valid checksum and 32 bytes. */
-export function isAgeRecipient(text: string): boolean {
-  const decoded = bech32Decode(text);
-  return (
-    decoded !== undefined &&
-    text === text.toLowerCase() &&
-    decoded.hrp === RECIPIENT_HRP &&
-    decoded.bytes.length === 32
-  );
+/**
+ * Every identity of an age key text (one, or a key file with age-keygen's comment lines; blank
+ * lines skipped, CRLF accepted), each trimmed and checked by form. A text with no identity line is
+ * checked whole.
+ * @throws OpsCrewError `INVALID_INPUT` when an identity line, or the whole text, is not an identity.
+ */
+export function ageIdentities(text: string): string[] {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => AGE_IDENTITY_LINE.test(line));
+  const identities = lines.length > 0 ? lines : [text.trim()];
+  if (!identities.every(isAgeIdentity)) throw notAnIdentity();
+  return identities;
+}
+
+/**
+ * A recipient short enough for a message: a post-quantum one (1,959 characters) as its first 17
+ * characters, `…` and its last 8 (the end of its checksum, to compare with a key file's
+ * `# public key:` line); anything else whole.
+ */
+export function shortAgeRecipient(recipient: string): string {
+  return recipient.startsWith(`${PQ_RECIPIENT_HRP}1`)
+    ? `${recipient.slice(0, 17)}…${recipient.slice(-8)}`
+    : recipient;
 }
 
 /** The first line of every age file (age-encryption.org/v1). */
