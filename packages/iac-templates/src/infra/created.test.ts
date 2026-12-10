@@ -154,6 +154,23 @@ describe("an own root with target.created (public)", () => {
     expect(tfvars(plan, context())).toMatchObject({ image: creator.offering.defaultImage });
   });
 
+  it("stops plainly when the plan gives the server a location, which only an ordered one has", () => {
+    const placed = DeployPlanSchema.parse({
+      ...plan,
+      target: {
+        ...plan.target,
+        created: {
+          provider: creator.id,
+          serverType: creator.samples.serverType,
+          location: adopterProvider().samples.location,
+        },
+      },
+    });
+    expect(() => renderInfra(placed, context())).toThrow(
+      /target\.created\.location .* only a server you ordered in its provider's portal has one: run `opscrew design` again/,
+    );
+  });
+
   it("lets the web in from the edge's ranges, as on a cloud server", () => {
     const edge = DeployPlanSchema.parse({
       ...plan,

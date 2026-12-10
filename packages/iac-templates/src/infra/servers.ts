@@ -82,7 +82,8 @@ export interface CreatedServerCall {
 /**
  * The own target's created server; none for any other target, or an own server OpsCrew didn't
  * create.
- * @throws Error when a server ordered in its provider's portal has no `target.created.location`.
+ * @throws Error when a server ordered in its provider's portal has no `target.created.location`,
+ * or any other created server has one.
  */
 export function createdServerCall(plan: DeployPlan): CreatedServerCall | undefined {
   const { target } = plan;
@@ -94,7 +95,12 @@ export function createdServerCall(plan: DeployPlan): CreatedServerCall | undefin
     serverType: created.serverType,
     image: created.image ?? provider.offering.defaultImage,
   };
-  if (provider.terraform.connectorServerAdoption !== true) return call;
+  if (provider.terraform.connectorServerAdoption !== true) {
+    if (created.location === undefined) return call;
+    throw new Error(
+      `opscrew/plan.yaml has a target.created.location for the ${provider.displayName} ${provider.serverNoun} OpsCrew creates, but only a server you ordered in its provider's portal has one: run \`opscrew design\` again.`,
+    );
+  }
   if (created.location === undefined) {
     throw new Error(
       `opscrew/plan.yaml has no target.created.location for the ${provider.displayName} ${provider.serverNoun} you ordered: run \`opscrew design\` again, which records it.`,

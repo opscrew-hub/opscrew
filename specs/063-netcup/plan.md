@@ -113,6 +113,13 @@ Before registering `@opscrew/provider-netcup` in `packages/providers/registry`:
   3. Minimal wiring in `packages/iac-templates` and `packages/agents` gated solely on
      `definition.terraform.connectorServerAdoption === true` (zero provider-id branching).
 
+**Deviation (T6313, lead decision on PR #292):** plan-schema doesn't limit the requirements'
+`region` and `target.created.location` to providers that adopt servers ordered in their portal,
+because the generated declarations it reads don't carry `connectorServerAdoption`. Design reads
+the region only for such a provider (`orderedLocation`), and `createdServerCall` in
+`packages/iac-templates` enforces the location: a created server at any other provider that has
+one stops the render with an error that says to run `opscrew design` again.
+
 ## Delivery Waves
 
 - **Wave 1 (PR 1 — this branch):** `specs/063-netcup/{research,spec,plan,tasks}.md` + shared
