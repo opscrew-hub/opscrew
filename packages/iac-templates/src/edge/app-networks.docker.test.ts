@@ -32,7 +32,13 @@ import { parse, stringify } from "yaml";
 import { testPlan } from "../__fixtures__/plans";
 import { IMAGES } from "../pins";
 import { renderCompose } from "../runtime";
-import { APP_KAMAL_PROXY_SERVICE, appProxyAlias, appProxyUpstream, EDGE_PROJECT } from "./index";
+import {
+  APP_KAMAL_PROXY_SERVICE,
+  appProxyAlias,
+  appProxyUpstream,
+  CADDY_RELOAD,
+  EDGE_PROJECT,
+} from "./index";
 import { NGINX_CONF } from "./nginx";
 import {
   OPENLITESPEED_CAPABILITIES,
@@ -417,21 +423,12 @@ describe.skipIf(SKIP !== undefined)("049 Option B: per-app kamal-proxy isolation
         const appANew = startApp(netA, "app", "app-a-new");
         // 2. Deploy route on per-app kamal-proxy.
         deployRoute(proxyA, "app-a", `${appANew}:3000`, "a.test");
-        // 3. Swap site file to <app-a>-kamal-proxy:80 and reload Caddy.
+        // 3. Swap site file to <app-a>-kamal-proxy:80 and reload Caddy as the deploy does.
         await writeFile(
           path.join(sitesDir, "app-a.caddy"),
           `http://a.test {\n  reverse_proxy ${appProxyUpstream("app-a")}\n}\n`,
         );
-        docker([
-          "exec",
-          caddy,
-          "caddy",
-          "reload",
-          "--config",
-          "/etc/caddy/Caddyfile",
-          "--adapter",
-          "caddyfile",
-        ]);
+        docker(["exec", caddy, ...CADDY_RELOAD.split(" ")]);
         // 4. Only now remove app-a from shared kamal-proxy and stop old app-a.
         docker(["exec", sharedProxy, "kamal-proxy", "remove", "app-a"]);
         docker(["rm", "-f", appAOld]);

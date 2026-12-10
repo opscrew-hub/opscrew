@@ -103,7 +103,10 @@ describe("the deploy with origin TLS", () => {
     expect(script).toContain(
       `      if [ -f ${tls}/$f.previous ]; then mv -f ${tls}/$f.previous ${tls}/$f; else rm -f ${tls}/$f; fi\n`,
     );
-    expect(script.indexOf(`  rm -rf ${tls}\n`)).toBeGreaterThan(script.indexOf("caddy reload"));
+    expect(script).toContain("edge exec -T caddy curl");
+    expect(script.indexOf(`  rm -rf ${tls}\n`)).toBeGreaterThan(
+      script.indexOf("edge exec -T caddy curl"),
+    );
     expect(start(plan, origin)).not.toContain(`rm -rf ${tls}`);
   });
 
@@ -115,7 +118,8 @@ describe("the deploy with origin TLS", () => {
       `      if [ -f ${tls}/$f.previous ]; then mv -f ${tls}/$f.previous ${tls}/$f; else rm -f ${tls}/$f; fi`,
       "    done",
     ].join("\n");
-    const failed = script.indexOf("caddy reload");
+    const failed = script.indexOf("edge exec -T caddy curl");
+    expect(failed).toBeGreaterThan(-1);
     expect(script.indexOf(back)).toBeGreaterThan(failed);
     expect(script.indexOf(back)).toBeLessThan(script.indexOf("    exit 1", failed));
     const done = `  rm -f ${tls}/origin.pem.previous ${tls}/origin.key.previous ${tls}/pull.pem.previous\n) 9> "$EDGE_DIR"/.lock`;
@@ -164,7 +168,7 @@ describe("the deploy with the user's additions", () => {
     expect(at('cp edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy')).toBeLessThan(
       at('cp additions.caddy "$EDGE_DIR"/sites/shop.additions'),
     );
-    expect(at("cp additions.caddy")).toBeLessThan(at("caddy reload"));
+    expect(at("cp additions.caddy")).toBeLessThan(at("edge exec -T caddy curl"));
     expect(script).toContain(
       'if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi',
     );
@@ -180,7 +184,9 @@ describe("the deploy with the user's additions", () => {
     expect(at('  rm -f "$EDGE_DIR"/sites/shop.additions\n')).toBeGreaterThan(
       at('cp "$EDGE_DIR"/sites/shop.additions .additions.previous'),
     );
-    expect(at('  rm -f "$EDGE_DIR"/sites/shop.additions\n')).toBeLessThan(at("caddy reload"));
+    expect(at('  rm -f "$EDGE_DIR"/sites/shop.additions\n')).toBeLessThan(
+      at("edge exec -T caddy curl"),
+    );
     expect(script).toContain(
       'if [ -f .additions.previous ]; then cp .additions.previous "$EDGE_DIR"/sites/shop.additions; else rm -f "$EDGE_DIR"/sites/shop.additions; fi',
     );

@@ -111,7 +111,8 @@ describe("planHeadscale and headscaleStepScripts", () => {
     expect(scripts.apply).toContain("restarted the previous version and aborted");
     expect(scripts.apply).toContain('if [ ! -f "$DIR/config/policy.hujson" ]; then');
     expect(scripts.apply).toContain(`docker compose -p ${HEADSCALE_HOST_PROJECT}`);
-    expect(scripts.apply).toContain("caddy reload");
+    expect(scripts.apply).toContain("exec -T caddy curl");
+    expect(scripts.apply).toContain("http://127.0.0.1:2019/load");
     expect(scripts.verify).toContain("headscale health");
     expect(scripts.verify).toContain(".version");
   });

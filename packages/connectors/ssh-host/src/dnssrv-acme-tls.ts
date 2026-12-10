@@ -16,7 +16,7 @@
  */
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { z } from "zod";
-import { EDGE_DIR } from "./constants";
+import { CADDY_RELOAD, EDGE_DIR } from "./constants";
 import { APT_FUNCTIONS, buildScript } from "./shell";
 import type { StepScripts } from "./steps";
 import {
@@ -192,7 +192,7 @@ mv -f "$TMP_KEY" "$TLS_DIR/origin.key"
 if command -v docker >/dev/null 2>&1; then
   CADDY_CID=$(docker ps --filter "label=com.docker.compose.project=opscrew-edge" --filter "label=com.docker.compose.service=caddy" -q 2>/dev/null | head -n 1 || true)
   if [ -n "$CADDY_CID" ]; then
-    docker exec "$CADDY_CID" caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+    docker exec "$CADDY_CID" ${CADDY_RELOAD} >/dev/null 2>&1 || true
   fi
 fi
 `;
