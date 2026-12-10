@@ -826,7 +826,8 @@ function gitHubFailed(
 }
 
 /**
- * 8. OpsCrew's record of a finished teardown: `opscrew/plan.yaml` without the app's URL, with
+ * 8. OpsCrew's record of a finished teardown: `opscrew/plan.yaml` without the app's URL and
+ * `provisionedPlanSha256`, with
  * `destroyedAt`, the plans this run's `approvals` approved and its billed cost items ended then;
  * the record of the stored deploy secrets goes (with `forgetAddress`, the server's address in
  * `.opscrew/server.json` too), and so does the marker of a provision that stopped mid-apply (its
@@ -840,7 +841,8 @@ export async function recordTeardown(
   opts: { summary: string; forgetAddress: boolean },
 ): Promise<DeployPlan> {
   const at = deps.clock.now().toISOString();
-  const { url, ...kept } = plan.deployment;
+  // The provisioned plan's record goes too: `opscrew workflows update` has nothing left to follow.
+  const { url, provisionedPlanSha256: _provisioned, ...kept } = plan.deployment;
   const recorded = approvals.flatMap((record) =>
     record?.planHash === undefined ? [] : [approvalEntry(record)],
   );

@@ -112,6 +112,7 @@ function deployedPlan(options: Parameters<typeof testPlan>[0] = {}): DeployPlan 
       ...(options.domain ? { url: `https://${options.domain}` } : {}),
       lastPlanHash: "a".repeat(64),
       lastApplyAt: "2026-10-10T09:00:00.000Z",
+      provisionedPlanSha256: "b".repeat(64),
     },
   };
 }
@@ -582,7 +583,8 @@ describe.skipIf(!findExecutable("git"))("runDestroy", () => {
     expect(await readFile(deps.paths.files.knownHosts, "utf8")).toBe(`${OTHER_HOST}\n`);
     expect(existsSync(s.secretsRecord)).toBe(false);
 
-    // Plan: no addresses, destroyedAt, approvals recorded; phase state
+    // Plan: no addresses, destroyedAt, approvals recorded, the provisioned plan's record gone
+    // (`opscrew workflows update` then refuses); phase state
     const plan = await readArtifact("plan", deps.paths.files.plan);
     expect(plan.deployment).toEqual({
       lastPlanHash: "a".repeat(64),
