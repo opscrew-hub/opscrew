@@ -34,7 +34,7 @@ import { applied } from "./server-changes";
 import { type Sizing, sizeFor, usableOffer } from "./sizing";
 
 /** The plan's `target.created`: the server OpsCrew creates for an own target (ADR 0029, D15). */
-export type CreatedServer = NonNullable<OwnDeployTarget["created"]>;
+export type CreatedTarget = NonNullable<OwnDeployTarget["created"]>;
 
 export interface CreatedServerOptionInput
   extends Omit<OwnServerOptionInput, "catalog" | "shares" | "previewCap" | "previewHost"> {
@@ -48,7 +48,7 @@ export interface CreatedServerOptionInput
 
 export interface CreatedServerDesign extends OwnServerDesign {
   /** The plan's `target.created`. */
-  created: CreatedServer;
+  created: CreatedTarget;
 }
 
 function meets(offer: ComputeOffer, sizing: Sizing): boolean {
@@ -182,7 +182,7 @@ export async function buildCreatedServerOption(
  * `plan` (an own target, as `optionToPlan` makes it) with the server OpsCrew creates for it:
  * `target.created`, and `amd64`, the only architecture OpsCrew creates.
  */
-export function createdPlan(plan: DeployPlan, created: CreatedServer): DeployPlan {
+export function createdPlan(plan: DeployPlan, created: CreatedTarget): DeployPlan {
   if (plan.target.provider !== "own") {
     throw new Error("A server OpsCrew creates and sets up as the user's own is an own target.");
   }

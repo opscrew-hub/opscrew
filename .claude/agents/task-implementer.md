@@ -32,6 +32,8 @@ the feature directory and the effort level. Follow these rules exactly.
   temp dir with `materializeFixture()` (both exported by `@opscrew/core/testing`).
 - When an SDK or library API matters, read its installed type definitions under `node_modules`
   instead of guessing.
+- To re-record snapshots, put `-u` after the test paths (`vitest run <file> -u`). Vitest 5's `-u`
+  takes an optional value, so `vitest run -u <file>` updates every snapshot in the package.
 - Keep public APIs minimal and documented with short TSDoc comments.
 - Build only what `Accept:` asks for. No unrequested features, options or configurability, no
   abstraction with a single caller, and no new helper when one already exists in the repository
@@ -54,4 +56,7 @@ the feature directory and the effort level. Follow these rules exactly.
    - Files created or changed.
    - The `Verify:` command and the tail of its output showing the pass.
    - Any deviation from the spec or plan, with the reason.
+   - Anything a reviewer would otherwise ask about (files outside Owns, a dependency, a migration,
+     a skipped test, behaviour that looks wrong but is meant), which the lead posts as the pull
+     request's notes for the reviewer. Leave this point out when there is nothing.
    - Anything you could not do and what the lead needs to decide or add.

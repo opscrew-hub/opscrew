@@ -4,7 +4,13 @@ import type {
   RunReportSecretPlace,
   SealedSecretSink,
 } from "@opscrew/contracts";
-import { ageRecipientOf, Redactor } from "@opscrew/core";
+import {
+  AGE_IDENTITY_LINE,
+  ageKeyKind,
+  agePostQuantumAvailable,
+  ageRecipientOf,
+  Redactor,
+} from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { describe, expect, it, vi } from "vitest";
 import { deleteSecretAt, setSecretAt } from "../provision/secrets";
@@ -94,7 +100,8 @@ describe("Feature 041: sealed secrets & first-run recovery key sealing", () => {
     });
 
     const identity = plainByName.get("OPSCREW_RECOVERY_KEY") ?? "";
-    expect(identity.startsWith("AGE-SECRET-KEY-1")).toBe(true);
+    expect(identity).toMatch(AGE_IDENTITY_LINE);
+    expect(ageKeyKind(identity)).toBe(agePostQuantumAvailable() ? "post-quantum" : "legacy");
     expect(ageRecipientOf(identity)).toBe(result.recipients[0]);
     expect(world.deps.redactor.redact(`leaked ${identity}`)).not.toContain(identity);
   });

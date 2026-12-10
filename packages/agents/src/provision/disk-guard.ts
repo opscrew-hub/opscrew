@@ -19,6 +19,7 @@ import {
 } from "../design/server-changes";
 import { providerProfile } from "../providers";
 import { planFile } from "../runners";
+import { createdTarget } from "./created";
 import { committedTfvars } from "./render";
 
 /** What {@link requireNoSmallerDisk} needs. */
@@ -109,7 +110,7 @@ async function createdDisk(
   plan: DeployPlan,
   catalogFor: DiskGuardInput["catalogFor"],
 ): Promise<{ refusal?: string; warning?: string }> {
-  const created = plan.target.provider === "own" ? plan.target.created : undefined;
+  const created = createdTarget(plan);
   if (created === undefined) return {};
   const before = (await committedTfvars(root, plan))?.[appServerVariables().serverType];
   if (typeof before !== "string" || before === created.serverType) return {};

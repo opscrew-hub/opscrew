@@ -168,6 +168,12 @@ export interface ServerSnapshotApi {
    * with labels or tags may ignore them.
    */
   findAppServers(app: string, names?: readonly string[]): Promise<AppServer[]>;
+  /**
+   * The server's current IPv4 as the provider reports it (a guest agent's DHCP lease), or
+   * `undefined` while the provider can't tell (its guest agent doesn't answer). Only for a
+   * provider whose servers' addresses can change.
+   */
+  serverAddress?(serverId: string): Promise<string | undefined>;
   /** Snapshots the server and resolves when the provider reports it complete. */
   snapshotServer(serverId: string, request: SnapshotRequest): Promise<{ snapshotId: string }>;
   /** The server's snapshots OpsCrew took, oldest first. */

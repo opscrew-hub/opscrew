@@ -124,7 +124,7 @@ to the research.
 
 ## Wave 2: changed since the running version, server targets (one pull request)
 
-- [ ] T7715 The running commit from the label's provenance (decides (b) or (a))
+- [x] T7715 The running commit from the label's provenance (decides (b) or (a))
   - **Owns:** a new `packages/iac-templates/src/workflow/running-commit.ts` and
     `running-commit.test.ts`, a recorded fixture under
     `packages/iac-templates/src/workflow/__fixtures__/provenance/`. It writes the text of a new
@@ -152,7 +152,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/running-commit.test.ts`.
   - **Effort:** high.
 
-- [ ] T7705 The `.dockerignore` matcher
+- [x] T7705 The `.dockerignore` matcher
   - **Owns:** a new `packages/iac-templates/src/workflow/ignore.ts` and `ignore.test.ts`.
   - **Reads:** design 3; FR-7710; research R2, R3.
   - **Depends:** wave 1 merged.
@@ -173,7 +173,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/ignore.test.ts`.
   - **Effort:** high.
 
-- [ ] T7706 (only if T7715 decides (a)) The record: `APP_COMMIT` in `.env`
+- [ ] ~~T7706~~ Dropped: T7715 decided (b) (research R5, 2026-12-10). (only if T7715 decides (a)) The record: `APP_COMMIT` in `.env`
   - **Owns:**
     - in `packages/iac-templates/src/workflow/agent.ts`, `WRITE_ENV_WITH_IDS`;
     - in `packages/iac-templates/src/workflow/switch.ts`, `writeEnvKeepingExisting`,
@@ -195,7 +195,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/switch.test.ts src/workflow/agent.test.ts src/workflow/rollback.test.ts src/workflow/servers.test.ts src/markers/revisions.test.ts`.
   - **Effort:** high.
 
-- [ ] T7707 The ignore file in the render context
+- [x] T7707 The ignore file in the render context
   - **Owns:**
     - in `packages/iac-templates/src/types.ts`, only the new `buildIgnore` and `railpackConfig`
       fields of `RenderContext`;
@@ -229,6 +229,13 @@ to the research.
     running version.
   - **Depends:** T7715, T7707, and T7706 only under (a).
   - **Accept:**
+    - **From T7715's report:** `readRunningCommit` has no registry login, so the `changes` job puts
+      the same `GHCR_LOGIN` step before it that `labelJob` uses (Forgejo and Gitea through their
+      existing `ghcr.io` substitution);
+    - **From T7705's report (the lead, 2026-12-10):** the check step gives awk the image rules as
+      data (a file or stdin), never through `awk -v` or the program text, because a `^` in a path
+      is written `\^`; and it runs awk under a UTF-8 locale (`LC_ALL=C.UTF-8`, falling back to C
+      with a note in the summary), so Docker's `?` matches one character, not one byte;
     - **The job:** on `push` only, after `branch`; checkout at depth 1; outputs `decision`,
       `image` and the running digest. With (b): the build job's runner, `contents: read` and
       `packages: read`, no `environment:`, the running commit from T7715's reader, and also in
@@ -311,6 +318,10 @@ to the research.
       the "older workflow, run `opscrew provision`" line;
     - **the texts:** the approval text, and the "next deploy" hint in both copies, as design 6
       gives them;
+    - **the hint no longer promises that a push deploys** (#290's review, N5): once wave 2
+      ships, a push that changes nothing the app uses skips. "At its next deploy: a push to
+      <branch>" becomes a push that changes the app, or `--redeploy` (one test per copy). Wave 3
+      ships in the same release as wave 2;
     - **unchanged:** the other platforms' pipeline trigger and the promoted-environment refusal.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/values`.
   - **Effort:** medium.
@@ -327,10 +338,15 @@ to the research.
 
 ## Wave 3b: `workflows update` (stacked on wave 1, its own pull request, first after 078)
 
-- [ ] T7716 `opscrew workflows update`
+- [x] T7716 `opscrew workflows update`
   - **Owns:** in `packages/cli/src/commands/workflows.ts`, the `update` subcommand, and
     `workflows.test.ts`; a new `packages/agents/src/provision/workflows-update.ts` and its test;
-    in `packages/agents/src/index.ts`, its export; `docs/guide/workflow-updates.md` (a new
+    in `packages/agents/src/index.ts`, its export; (shared, approved by the lead in design 7) in
+    `packages/plan-schema/src/plan.ts`, the optional `deployment.provisionedPlanSha256`, with
+    `plan.schema.json` regenerated and `json-schema.test.ts` passing; in provision, the lines that
+    write it on a successful run that isn't plan-only, beside `lastPlanHash`; in
+    `provision/render.ts`, an offline render-context helper that `deploymentPreviewContext` is
+    built on, and its test; `docs/guide/workflow-updates.md` (a new
     section) and, in `docs/guide/when-deploys-run.md`, the two "Run `npx opscrew provision`"
     lines, which name the new command.
   - **Reads:** plan design 7; FR-7716; provision's `repo-write` step and the code that renders its
@@ -338,22 +354,23 @@ to the research.
     last provision records about the plan it applied.
   - **Depends:** wave 1 (merged).
   - **Accept:**
-    - **identical files:** for servers, Portainer, a hosting panel, an SFTP-only host, Workers,
-      Pages and a Forgejo workflow, the update writes the same bytes provision writes for one plan
-      (a test per target);
+    - **the record:** provision writes `provisionedPlanSha256` (a test), a plan-only run doesn't,
+      and the hash ignores the records, `cicd.skipPaths` and `app.sharedPaths` (a test each);
+    - **identical files:** for a server target with a GitHub workflow and with a Forgejo workflow,
+      the update writes the same bytes provision writes for one plan (a test each);
+    - **other targets:** Portainer, a hosting account, Workers and Pages refuse, naming
+      `npx opscrew provision`;
     - **nothing else:** a test with every infrastructure, provider, SSH and GitHub-settings fake
       set to throw shows none is called; only the `repo-write` approval and the pull request run;
     - **the approval:** the same record, file states and `--yes` rules as provision's;
-    - **the refusals:** never provisioned; a plan changed outside `cicd.skipPaths` and
+    - **the refusals:** never provisioned (no record); a plan changed outside `cicd.skipPaths` and
       `app.sharedPaths`; a managed cloud target. Each a plain message naming `npx opscrew
       provision`, with the refused exit code;
     - **nothing to do:** when every file is already current, it says so and opens no pull request;
     - **the pull request body:** says that merging it deploys the same code once, and that
       `[skip ci]` in the merge commit's message skips that run;
     - **the guide:** the command, what it touches and what it refuses.
-    - If the last provision records nothing to compare the plan with, stop and report to the lead
-      before adding a record.
-  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/agents exec vitest run src/provision/workflows-update.test.ts && pnpm --filter opscrew exec vitest run src/commands/workflows.test.ts src/shared-prose.test.ts && pnpm lint`.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/plan-schema --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/plan-schema exec vitest run && pnpm --filter @opscrew/agents exec vitest run src/provision/workflows-update.test.ts src/provision/render.test.ts && pnpm --filter opscrew exec vitest run src/commands/workflows.test.ts src/shared-prose.test.ts && pnpm lint`.
   - **Effort:** high.
 
 ## Wave 4: the gate and the live check

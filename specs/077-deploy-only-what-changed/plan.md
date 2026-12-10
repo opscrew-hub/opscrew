@@ -328,6 +328,22 @@ filter, so a second subcommand beside `workflows check` writes the pipeline file
   anything but `cicd.skipPaths` and `app.sharedPaths` (compared with what the last provision
   recorded); a managed cloud target (its workflow has no path filter). Each names `npx opscrew
   provision`.
+- **The record** (the lead, 2026-12-10, after T7716's agent found provision records nothing that
+  can be compared): on a successful run that isn't plan-only, provision writes
+  `deployment.provisionedPlanSha256` into the environment's plan, the SHA-256 of the plan with
+  its records removed (`publish.ts`'s `withoutRecords`) and without `cicd.skipPaths` and
+  `app.sharedPaths`. It's committed with the plan, so it travels with the repository. The update
+  hashes the current plan the same way. A plan provisioned before this has no record and refuses
+  until its next `opscrew provision`. A new optional field in `plan-schema`, approved here by the
+  lead; comparing with git history was rejected (an unmerged provision pull request or a hand
+  edit gives the wrong baseline).
+- **Offline render:** server workflows never read Cloudflare ids, so the update builds its render
+  context without `setupCloudflare` or GitHub calls: the zone from the plan, the server agent from
+  the committed files. One helper in `provision/render.ts`, which provision's own context is
+  built on, so the two can't drift.
+- **Targets in 0.2.15:** servers, with GitHub or Forgejo/Gitea workflows. Portainer, hosting
+  accounts, Workers and Pages build their contexts inline in their own flows; each would need its
+  own helper pulled out, so they refuse with "run `npx opscrew provision`" until a later task.
 - **After the merge:** the workflow file is in the push filter, so merging its pull request
   starts one deploy of the same code. The pull request body says so, and that a `[skip ci]` in
   the merge commit's message skips it.
@@ -348,3 +364,21 @@ filter, so a second subcommand beside `workflows check` writes the pipeline file
 
 The draft's Q1-Q5 are decided (see "The lead's decisions on the draft's questions"). None is
 open; T7715 settles whether the record is (b) or (a).
+
+## Wave 3: the lead's decisions on the implementation (2026-12-10)
+
+- **Conditions:**
+  - `DEPLOYS_DIGEST` is unchanged, because it also lets a run deploy while the environment is paused, and a values-only rollout waits like a push.
+  - The build and verify conditions use new `GIVES_DIGEST` and `DIGEST_TO_VERIFY` (`workflow/shared.ts`).
+  - `verify` needs `changes`, has a `!cancelled()` check, and checks `inputs.digest || needs.changes.outputs.digest`.
+- **Where the input exists:** only a GitHub Actions server workflow that follows its branch, localhost included, has `values_only`.
+  - Portainer and Forgejo/Gitea share a server's build and verify conditions, with an empty values-only part.
+  - Their unused `changes.outputs.digest` is removed, which bumps their revisions.
+- **Outputs and reasons:**
+  - No `commit` output: under (b), verify works the commit out from the build run, and the label job re-tags the same digest.
+  - A values-only `changes` job outputs no `decision`, so it never skips.
+  - A digest that doesn't match `DIGEST_REF_PATTERN` deploys in full, with reason `no-digest`.
+- **`values set --redeploy`:**
+  - Only servers ask for `values_only`; sites (Workers, Pages) dispatch `{}`.
+  - The fallback matches the connector's "Unexpected inputs" message, re-throws any other refusal, and names `opscrew workflows update`.
+- **Rollback (before the review):** a failed values-only rollout restores the previous values, `.env.previous` and `app.env`'s previous copy, as SC-7706 requires. A full redeploy restores `app.env` too.
