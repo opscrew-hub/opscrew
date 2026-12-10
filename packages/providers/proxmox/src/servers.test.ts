@@ -34,6 +34,8 @@ interface FakeCluster {
   >;
   /** The guest agent's `network-get-interfaces` answer per VM; absent: the agent isn't running. */
   agent?: Record<number, unknown>;
+  /** An error status the agent's route answers with per VM, such as 403 for a refused token. */
+  agentStatus?: Record<number, number>;
 }
 
 /** One interface of the guest agent's answer, with its addresses. */
@@ -163,7 +165,19 @@ function makeFakeServerHarness(overrides: Partial<FakeCluster> = {}) {
 
     const agentMatch = /^\/nodes\/([^/]+)\/qemu\/(\d+)\/agent\/network-get-interfaces$/.exec(path);
     if (req.method === "GET" && agentMatch) {
-      const answer = cluster.agent?.[Number(agentMatch[2])];
+      const vmid = Number(agentMatch[2]);
+      const status = cluster.agentStatus?.[vmid];
+      if (status !== undefined) {
+        return {
+          status,
+          headers: {},
+          text: JSON.stringify({
+            data: null,
+            message: `Permission check failed (/vms/${vmid}, VM.GuestAgent.Audit)\n`,
+          }),
+        };
+      }
+      const answer = cluster.agent?.[vmid];
       if (answer === undefined) {
         // Proxmox VE's answer while the guest agent doesn't run.
         return {
@@ -380,6 +394,21 @@ describe("074 T7417 (L-new-3): the VM's current address from its guest agent", (
     const { api } = makeFakeServerHarness();
 
     await expect(api.serverAddress?.("101")).resolves.toBeUndefined();
+  });
+
+  it("still stops when Proxmox VE refuses the token on the agent's read", async () => {
+    for (const status of [401, 403]) {
+      const { api } = makeFakeServerHarness({ agentStatus: { 101: status } });
+      await expect(api.serverAddress?.("101")).rejects.toMatchObject({
+        code: "CREDENTIALS_INVALID",
+      });
+    }
+  });
+
+  it("still stops when the VM is not on any node", async () => {
+    const { api } = makeFakeServerHarness();
+
+    await expect(api.serverAddress?.("555")).rejects.toThrow("was not found on any node");
   });
 
   it("is undefined when the agent's answer isn't the shape Proxmox VE documents", async () => {
