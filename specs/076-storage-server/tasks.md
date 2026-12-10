@@ -268,6 +268,10 @@ names the spec's user story it serves.
       `docker compose up -d`, and a check that Caddy answers; for `s3`, no SFTP user, and
       `<root>/<app>/garage` made only after the marker check passes (a shell test: with the marker
       missing, the step stops and makes nothing);
+    - **the keys folder before the edge starts:** `/srv/storage-edge/keys/` is made, owned by the
+      deploy user, before `docker compose up`; T7605's compose mounts that folder (`./keys`), and
+      Docker would otherwise make it root-owned and the deploy couldn't write `links.keys` (T7605's
+      report, fcbc5a61e). The verifier's memory limit is T7605's `VERIFIER_MEMORY_MB` (64);
     - **the network filter** admits the SSH port from the app's servers to an `sftp-links` storage
       server only (a test), and nothing else changes for other servers (snapshots unchanged);
     - **Docker test, research open point 6:**
