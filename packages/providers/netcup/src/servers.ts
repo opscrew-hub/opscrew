@@ -22,6 +22,17 @@ export function parseAppTagFromNickname(nickname: string | null | undefined): st
   return match?.[1];
 }
 
+/**
+ * OpsCrew's name for a server its nickname tags (`opscrew-app:<app>[ <label>]`): the label after
+ * the app's tag, else the app's name; `undefined` for an untagged server.
+ */
+function opscrewServerName(nickname: string | null | undefined): string | undefined {
+  const match = /(?:^|\s)opscrew-app:([a-z0-9][a-z0-9-]*)(?:\s+(\S+)|$)/i.exec(
+    nickname?.trim() ?? "",
+  );
+  return match === null ? undefined : (match[2] ?? match[1]);
+}
+
 export function formatOpscrewNickname(app: string, serverLabel?: string): string {
   return serverLabel && serverLabel !== app
     ? `${OPSCREW_NICKNAME_PREFIX}${app} ${serverLabel}`
@@ -256,22 +267,33 @@ export async function adoptServer(
 /**
  * Releases an adopted netcup server during approved `opscrew destroy`:
  * clears the OpsCrew nickname marker and shuts the server down gracefully (ACPI `OFF`).
+ * With `options.app`, a server tagged for another app is refused before anything changes.
  * Because SCP has no contract-cancellation endpoint, callers must remind the user to cancel
  * the contract in CCP (`NETCUP_CCP_URL`).
  */
 export async function releaseServer(
   client: NetcupClient,
   serverIdRaw: string,
-  options?: { deleteDeployKeyName?: string },
+  options: { app?: string; deleteDeployKeyName?: string } = {},
 ): Promise<{ manualCancellationNote: string }> {
   const serverId = parseNetcupServerId(serverIdRaw);
   const server = await client.getServer(serverId, true);
+  const tagged = parseAppTagFromNickname(server.nickname);
+  if (options.app !== undefined && tagged !== undefined && tagged !== options.app) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `netcup server ${serverId} (${server.name}) is tagged for another OpsCrew app (${tagged}), so OpsCrew did not release it for ${options.app}. Nothing was changed.`,
+      {
+        hint: `Check the server's nickname in netcup's Server Control Panel; only ${options.app}'s own server is released.`,
+      },
+    );
+  }
 
-  if (parseAppTagFromNickname(server.nickname) !== undefined) {
+  if (tagged !== undefined) {
     await client.setServerNickname(serverId, null);
   }
 
-  if (options?.deleteDeployKeyName) {
+  if (options.deleteDeployKeyName) {
     const keys = await client.listSshKeys();
     const target = keys.find((k) => k.name === options.deleteDeployKeyName);
     if (target) {
@@ -309,10 +331,10 @@ export function netcupServerApi(client: NetcupClient): ServerSnapshotApi {
       const out: AppServer[] = [];
       for (const item of matched) {
         const detail = await client.getServer(item.id, true);
-        const tagged = parseAppTagFromNickname(detail.nickname);
+        const tagged = opscrewServerName(detail.nickname);
         out.push({
           id: String(detail.id),
-          name: detail.nickname ?? detail.name,
+          name: tagged ?? detail.nickname ?? detail.name,
           status: normalizeStatus(detail.serverLiveInfo?.state, detail.disabled),
           ...(tagged === undefined ? { nameOnly: true } : {}),
         });

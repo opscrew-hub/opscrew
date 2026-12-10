@@ -271,3 +271,68 @@ describe("a created VM's whole-server snapshot, deleted and rolled back destroy-
     expect(creatorApi.events).toEqual([]);
   });
 });
+
+describe("opscrew snapshot --server on a server the user ordered, which OpsCrew adopted", () => {
+  const adopter = (() => {
+    const found = CLOUD_PROVIDERS.find(({ terraform }) => terraform.connectorServerAdoption);
+    if (found === undefined) throw new Error("no provider adopts servers");
+    return found;
+  })();
+  const ADOPTER = adopter.id as CloudProvider;
+  const ID = adopter.samples.server.id;
+
+  it("finds it by the app's name at its provider and snapshots it there", async () => {
+    const world = await snapshotWorld(
+      stagingPlan([], {
+        base: createdPlan(
+          { ...ownPlan({ deployed: true, proxied: false }), services: [] },
+          {
+            provider: ADOPTER,
+            serverType: adopter.samples.serverType,
+            location: adopter.samples.location,
+          },
+        ),
+      }),
+    );
+    await recordOwnServer(world.deps.paths, {
+      host: OWN_IPV4,
+      port: 22,
+      user: "root",
+      agent: true,
+      reachable: true,
+    });
+    await firstAppLook(world.deps.paths);
+    const events: string[] = [];
+    // The provider reports the server its tag names by OpsCrew's name for it, the app's.
+    const api: ServerSnapshotApi = {
+      findAppServers: async (app) => [{ id: ID, name: app, status: "running" }],
+      snapshotServer: async (serverId) => {
+        events.push(`snapshot ${serverId}`);
+        return { snapshotId: adopter.samples.snapshotId };
+      },
+      listSnapshots: async () => [
+        { id: adopter.samples.snapshotId, createdAt: "2026-12-10T12:00:00Z" },
+      ],
+      deleteSnapshot: async () => {},
+      rebuild: async () => {},
+      powerOff: async () => {},
+      powerOn: async () => {},
+    };
+    const asked: string[] = [];
+    const taken = await takeServerSnapshot(world.deps, {
+      services: {
+        ...services(world, api, asked),
+        serverSnapshots: (provider) => {
+          asked.push(provider);
+          return provider === ADOPTER ? api : undefined;
+        },
+      },
+    });
+    expect(taken).toMatchObject({
+      id: adopter.samples.snapshotId,
+      server: { provider: ADOPTER, id: ID, name: "shop-staging" },
+    });
+    expect(new Set(asked)).toEqual(new Set([ADOPTER]));
+    expect(events).toEqual([`snapshot ${ID}`]);
+  });
+});
