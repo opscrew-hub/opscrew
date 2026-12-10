@@ -352,7 +352,8 @@ function parseHeader(text: string): Header {
 
 /**
  * The file key an `X25519` stanza (`share`, `body`) wraps for the legacy identity `scalar` (age's
- * X25519 recipient type), or `undefined` when the stanza is for another key.
+ * X25519 recipient type), or `undefined` when the stanza is for another key. A share of low order
+ * is a damaged header, as age's `x25519_low_order` vector has it.
  */
 function unwrapX25519(scalar: Uint8Array, share: Buffer, body: Buffer): Buffer | undefined {
   const privateKey = createPrivateKey({
@@ -370,10 +371,10 @@ function unwrapX25519(scalar: Uint8Array, share: Buffer, body: Buffer): Buffer |
     });
     shared = diffieHellman({ privateKey, publicKey });
   } catch {
-    // A share of low order: no key can open it.
-    return undefined;
+    // Node.js refuses the all-zero secret a share of low order gives.
+    throw damaged("has a damaged header");
   }
-  if (shared.every((byte) => byte === 0)) return undefined;
+  if (shared.every((byte) => byte === 0)) throw damaged("has a damaged header");
   const wrap = hkdf(shared, Buffer.concat([share, spki.subarray(spki.length - 32)]), X25519_INFO);
   return openChaCha20Poly1305(wrap, Buffer.alloc(12), body);
 }
@@ -381,13 +382,13 @@ function unwrapX25519(scalar: Uint8Array, share: Buffer, body: Buffer): Buffer |
 /**
  * The file key an `mlkem768x25519` stanza (`enc`, `body`) wraps for the post-quantum identity
  * `seed` (age's hybrid recipient type: X-Wing, then HPKE's base mode), or `undefined` when the
- * stanza is for another key.
+ * stanza is for another key. An X25519 share of low order in `enc` is a damaged header, as age's
+ * `hybrid_low_order` vector has it.
  */
 function unwrapHybrid(seed: Uint8Array, enc: Buffer, body: Buffer): Buffer | undefined {
   const sharedSecret = xwingDecapsulate(seed, enc);
-  return sharedSecret === undefined
-    ? undefined
-    : hpkeOpenBase(sharedSecret, MLKEM768X25519_INFO, body);
+  if (sharedSecret === undefined) throw damaged("has a damaged header");
+  return hpkeOpenBase(sharedSecret, MLKEM768X25519_INFO, body);
 }
 
 /** The stanza each kind of identity reads: its type, its argument's bytes, how it unwraps. */

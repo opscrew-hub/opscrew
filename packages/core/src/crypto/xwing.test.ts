@@ -84,7 +84,7 @@ describe("xwingDecapsulate", () => {
     }
   });
 
-  hybrid(`counts an X25519 share of low order as no stanza for this key ${needs}`, () => {
+  hybrid(`gives no secret for an X25519 share of low order ${needs}`, () => {
     const seed = crypto.randomBytes(32);
     const { enc } = xwingEncapsulate(xwingPublicKey(seed));
     for (const share of LOW_ORDER) {

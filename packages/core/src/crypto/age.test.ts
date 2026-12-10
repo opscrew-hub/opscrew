@@ -402,6 +402,12 @@ const stanzaTypes = (encrypted: Buffer) =>
     .split("\n")
     .filter((line) => line.startsWith("-> "))
     .map((line) => line.split(" ")[1]);
+/** X25519 points of low order (RFC 7748's u = 0, u = 1 and u = p - 1), little-endian. */
+const LOW_ORDER = [
+  Buffer.alloc(32),
+  Buffer.from([1, ...new Array(31).fill(0)]),
+  Buffer.from("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", "hex"),
+];
 /** Unpadded standard base64, as age writes it. */
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64").replace(/=+$/, "");
 
@@ -628,18 +634,38 @@ describe("age decryption", () => {
   });
 
   hybrid(
-    `counts a low-order X25519 share in a post-quantum stanza as not the key's ${needs}`,
+    `refuses a low-order X25519 share in a post-quantum stanza as a damaged header, as age's hybrid_low_order vector does ${needs}`,
     async () => {
       const key = keyOf("post-quantum");
       const { enc, body, replaced } = onlyStanza(ageEncrypt(randomBytes(100), [key.recipient]));
       const ciphertext = Buffer.from(enc, "base64").subarray(0, 1088);
-      for (const share of [Buffer.alloc(32), Buffer.from([1, ...new Array(31).fill(0)])]) {
+      for (const share of LOW_ORDER) {
         const lowOrder = base64(Buffer.concat([ciphertext, share]));
         const bad = replaced(`mlkem768x25519 ${lowOrder}`, body);
-        expect((await refusal(bad, key.identity)).code).toBe("SECRETS_KEY_REJECTED");
+        expect(await refusal(bad, key.identity)).toMatchObject({
+          code: "ARTIFACT_INVALID",
+          message: expect.stringContaining("has a damaged header"),
+        });
       }
     },
   );
+
+  it("refuses a low-order X25519 share in an X25519 stanza as a damaged header, as age's x25519_low_order vector does", async () => {
+    const key = keyOf("legacy");
+    const encrypted = ageEncrypt(randomBytes(100), [key.recipient]);
+    const header = encrypted.subarray(0, headerEnd(encrypted)).toString();
+    const [, share = ""] = /-> X25519 (\S+)\n/.exec(header) ?? [];
+    for (const low of LOW_ORDER) {
+      const bad = Buffer.concat([
+        Buffer.from(header.replace(share, base64(low))),
+        encrypted.subarray(headerEnd(encrypted)),
+      ]);
+      expect(await refusal(bad, key.identity)).toMatchObject({
+        code: "ARTIFACT_INVALID",
+        message: expect.stringContaining("has a damaged header"),
+      });
+    }
+  });
 
   it("without post-quantum support, stops at once for post-quantum keys alone, and opens a legacy file with a legacy key beside them", async () => {
     const { age } = await withoutPostQuantum();

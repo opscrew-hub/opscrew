@@ -77,7 +77,7 @@ const XWING_LABEL = Buffer.from("5c2e2f2f5e5c", "hex");
  * X-Wing's decapsulation of `enc` (1,120 bytes: ML-KEM-768's ciphertext, then the sender's X25519
  * share) with the key of `seed`: the 32-byte `SHA3-256(ss_M || ss_X || ct_X || pk_X || label)`.
  * `undefined` when the X25519 share is of low order (Node.js refuses the all-zero secret it gives),
- * which no stanza for this key has. A ciphertext for another key gives another secret (ML-KEM's
+ * which age counts as a damaged header. A ciphertext for another key gives another secret (ML-KEM's
  * implicit rejection), which the AEAD then refuses.
  * @throws when this Node.js lacks ML-KEM (older than 24.15).
  */
