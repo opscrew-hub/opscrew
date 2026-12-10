@@ -99,27 +99,36 @@ async function resizes(root: string, plan: DeployPlan): Promise<Resize[]> {
 }
 
 /**
- * Why the own server OpsCrew created for `plan` (`target.created`) can't take its planned size:
- * the size the own root last rendered (the committed `server_type`) has a larger disk in the
- * creator's catalogue. `undefined` without a created server, for the same size, and for a size
- * the catalogue doesn't list (a custom one).
+ * The disk check of the own server OpsCrew created for `plan` (`target.created`) against the size
+ * the own root last rendered (the committed `server_type`), by the creator's catalogue: a refusal
+ * when the planned size has a smaller disk, a warning when the catalogue doesn't list either size
+ * (a custom one). Neither without a created server or for the same size.
  */
-async function createdShrink(
+async function createdDisk(
   root: string,
   plan: DeployPlan,
   catalogFor: DiskGuardInput["catalogFor"],
-): Promise<string | undefined> {
+): Promise<{ refusal?: string; warning?: string }> {
   const created = plan.target.provider === "own" ? plan.target.created : undefined;
-  if (created === undefined) return undefined;
+  if (created === undefined) return {};
   const before = (await committedTfvars(root, plan))?.[appServerVariables().serverType];
-  if (typeof before !== "string" || before === created.serverType) return undefined;
+  if (typeof before !== "string" || before === created.serverType) return {};
   const offers = await (await catalogFor(created.provider)).listOffers();
   const diskOf = (type: string) => offers.find((o) => o.id === type)?.diskGb;
   const from = diskOf(before);
   const to = diskOf(created.serverType);
-  if (from === undefined || to === undefined || to >= from) return undefined;
   const { displayName, serverNoun } = providerProfile(created.provider);
-  return `The ${serverNoun} OpsCrew created can't move from ${before} (${from} GB disk) to ${created.serverType} (${to} GB): ${displayName} can't make a ${serverNoun}'s disk smaller. Set target.created.serverType back to ${before}, or pick a size with at least ${from} GB of disk.`;
+  const shrinks = `${displayName} can't make a ${serverNoun}'s disk smaller`;
+  if (from === undefined || to === undefined) {
+    const missing = [before, created.serverType].filter((type) => diskOf(type) === undefined);
+    return {
+      warning: `${displayName}'s catalogue doesn't list ${missing.join(" or ")}, so OpsCrew couldn't check that the ${serverNoun} OpsCrew created keeps at least the disk of ${before}. ${shrinks}: check the size before you approve.`,
+    };
+  }
+  if (to >= from) return {};
+  return {
+    refusal: `The ${serverNoun} OpsCrew created can't move from ${before} (${from} GB disk) to ${created.serverType} (${to} GB): ${shrinks}. Set target.created.serverType back to ${before}, or pick a size with at least ${from} GB of disk.`,
+  };
 }
 
 /**
@@ -131,7 +140,8 @@ async function createdShrink(
  * provider's catalogue (a type's disk, wherever it is sold); a type it
  * doesn't list is a warning, returned. A new server, a replaced one (another location) and a
  * larger or equal disk pass. An own server OpsCrew created is refused the same way when its
- * `target.created.serverType` has a smaller disk than the size last rendered; a custom size passes.
+ * `target.created.serverType` has a smaller disk than the size last rendered; a custom size passes
+ * with a warning.
  * Known gaps: a first apply that failed after creating a server leaves
  * no `lastApplyAt`, so its servers aren't checked, and neither is a type a `--plan-only` run from
  * before this check already wrote into `terraform.tfvars.json`.
@@ -181,8 +191,9 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
       );
     }
   }
-  const created = await createdShrink(root, plan, catalogFor);
-  if (created !== undefined) refusals.push(created);
+  const created = await createdDisk(root, plan, catalogFor);
+  if (created.refusal !== undefined) refusals.push(created.refusal);
+  if (created.warning !== undefined) warnings.push(created.warning);
   if (refusals.length > 0) {
     throw new OpsCrewError("INVALID_INPUT", `${refusals.join(" ")} Nothing was changed.`, {
       hint: `Edit ${planFile(plan)}, then run \`${command}\` again.`,

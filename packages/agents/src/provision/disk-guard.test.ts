@@ -240,7 +240,7 @@ describe("requireNoSmallerDisk", () => {
     expect(asked).toEqual([]);
   });
 
-  it("refuses a created own server's smaller disk, and lets a larger or custom size through", async () => {
+  it("refuses a created own server's smaller disk, lets a larger size through, and warns of a custom one", async () => {
     const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
     if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
     const ladder = creator.connector({ env: {} }).catalog();
@@ -267,17 +267,19 @@ describe("requireNoSmallerDisk", () => {
     );
     expect(asked).toEqual([`${creator.id} -`]);
 
-    for (const serverType of [medium.id, "c6-m12-d100"]) {
-      const larger = await rootWith(plan, { app_name: "shop", server_type: small.id });
-      await expect(
-        requireNoSmallerDisk({
-          root: larger,
-          plan: created(serverType),
-          catalogFor,
-          command: "opscrew provision",
-        }),
-      ).resolves.toEqual([]);
-    }
+    const larger = await rootWith(plan, { app_name: "shop", server_type: small.id });
+    const guard = (serverType: string) =>
+      requireNoSmallerDisk({
+        root: larger,
+        plan: created(serverType),
+        catalogFor,
+        command: "opscrew provision",
+      });
+    await expect(guard(medium.id)).resolves.toEqual([]);
+    // A custom size isn't refused, but the check it couldn't make is said.
+    await expect(guard("c6-m12-d100")).resolves.toEqual([
+      `${displayName}'s catalogue doesn't list c6-m12-d100, so OpsCrew couldn't check that the ${serverNoun} OpsCrew created keeps at least the disk of ${small.id}. ${displayName} can't make a ${serverNoun}'s disk smaller: check the size before you approve.`,
+    ]);
   });
 });
 
