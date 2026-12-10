@@ -18,7 +18,7 @@ import {
   PortainerWebSchema,
   ServerNameSchema,
 } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_PROVIDERS, CLOUD_TARGET_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { z } from "zod";
 
 /** A server's public addresses. */
@@ -257,6 +257,105 @@ export type OwnServerConnection = z.output<typeof OwnServerSchema>;
 /** {@link OwnServerConnection} as written by callers (`port` defaults to 22). */
 export type OwnServerConnectionInput = z.input<typeof OwnServerSchema>;
 
+/** The number of an IPv4 address (`192.168.1.1`), from 0 to 2³² − 1. */
+function ipv4Number(address: string): number {
+  return address.split(".").reduce((number, part) => number * 256 + Number(part), 0);
+}
+
+/**
+ * True when `gateway` is another address in the network of `address`, an IPv4 address with its
+ * prefix (`192.168.1.50/24`): the gateway a new server's static address needs.
+ */
+export function gatewayInNetwork(address: string, gateway: string): boolean {
+  const [ip = "", prefix = "32"] = address.split("/");
+  const size = 2 ** (32 - Number(prefix));
+  const network = (number: number) => Math.floor(number / size);
+  return (
+    ipv4Number(gateway) !== ipv4Number(ip) &&
+    network(ipv4Number(gateway)) === network(ipv4Number(ip))
+  );
+}
+
+/**
+ * A new server OpsCrew creates on the user's own hardware, through a provider whose servers are set
+ * up by host plans (ADR 0029, D15; the plan's `target.created`), as the interview answered it: its
+ * address and gateway, the key OpsCrew logs in with and how the internet reaches it. Local only:
+ * none of it reaches `opscrew/plan.yaml`, pull requests or commit messages. Provision writes the
+ * login of `own` from it once the new server answers (its address, the pinned host key).
+ */
+export const CreatedServerSchema = z
+  .strictObject({
+    /** The IPv4 address with its network's prefix (`192.168.1.50/24`), or `dhcp`. */
+    address: z.union([z.literal("dhcp"), z.cidrv4()]),
+    /** The gateway of a static address, in its network; absent with `dhcp`. */
+    gateway: z.ipv4().optional(),
+    /** Path to the private key OpsCrew logs in with; absent when the SSH agent holds it. */
+    keyPath: KeyPathSchema.optional(),
+    /** Use the SSH agent. */
+    agent: z.boolean(),
+    /** True when the internet reaches the server directly; false means a Cloudflare Tunnel. */
+    reachable: z.boolean().optional(),
+    /** How the site is served (as for a server the user owns). */
+    serve: z.enum(["tunnel", "proxy", "dns-only"]),
+    /** Present when the server's network is the user's home connection. */
+    home: OwnHomeSchema.optional(),
+  })
+  .refine((created) => created.agent || created.keyPath !== undefined, KEY_OR_AGENT)
+  .superRefine((created, ctx) => {
+    if (created.address === "dhcp") {
+      if (created.gateway !== undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["gateway"],
+          message: "is only for a static address: with dhcp the network gives the gateway",
+        });
+      }
+    } else if (created.gateway === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["gateway"],
+        message: "is required with a static address",
+      });
+    } else if (!gatewayInNetwork(created.address, created.gateway)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["gateway"],
+        message: "must be another address in the server's network",
+      });
+    }
+    // At home the router's forwards reach the server; elsewhere the answer says whether it is reached.
+    if ((created.home === undefined) === (created.reachable === undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["reachable"],
+        message: "is required for a server away from home, and never kept for one at home",
+      });
+    }
+  });
+
+/** A new server OpsCrew creates on the user's own hardware (`.opscrew/server.json` → `created`). */
+export type CreatedServer = z.output<typeof CreatedServerSchema>;
+/** {@link CreatedServer} as written by callers. */
+export type CreatedServerInput = z.input<typeof CreatedServerSchema>;
+
+/**
+ * The interview's answers about the server OpsCrew creates as `.opscrew/server.json` → `own` keeps
+ * them beside its login: the key OpsCrew logs in with, how the internet reaches it, how it serves
+ * the site and, at home, `home` over what design and provision read there (`recorded`).
+ */
+export function createdAnswers(
+  created: CreatedServer,
+  recorded?: OwnHome,
+): Pick<OwnServerConnectionInput, "agent" | "keyPath" | "reachable" | "serve" | "home"> {
+  return {
+    agent: created.agent,
+    ...(created.keyPath !== undefined ? { keyPath: created.keyPath } : {}),
+    ...(created.reachable !== undefined ? { reachable: created.reachable } : {}),
+    serve: created.serve,
+    ...(created.home !== undefined ? { home: { ...recorded, ...created.home } } : {}),
+  };
+}
+
 /** Host names Portainer may be reached on over plain HTTP: this computer only. */
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -417,6 +516,8 @@ const ServerAddressesSchema = z.strictObject({
   own: OwnServerSchema.optional(),
   /** A Portainer the user runs (`target.provider: portainer`): how OpsCrew reaches it. */
   portainer: PortainerConnectionSchema.optional(),
+  /** A new server OpsCrew creates on the user's own hardware (`target.created`), as answered. */
+  created: CreatedServerSchema.optional(),
   /**
    * The app's extra servers' public addresses by server name: from the root module's
    * `extra_servers` output after apply, or entered at design for a server the user owns.
@@ -457,19 +558,29 @@ export function damagedServerAddressesFile(paths: Pick<ProjectPaths, "stateDir">
   return join(paths.stateDir, "server.json.damaged");
 }
 
+/** The display names of the providers whose servers are set up by host plans (ADR 0029, D15). */
+const HOST_PLAN_NAMES = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id)).map(
+  ({ displayName }) => displayName,
+);
+
 /**
  * `.opscrew/server.json` exists but cannot be used: OpsCrew never guesses past it. A damaged file
- * cannot tell which target it held, so the hint covers all three: a server the user owns (whose
- * connection and pinned host key must not simply be deleted), the user's Portainer (whose record
- * of the stacks OpsCrew created must not be deleted either) and a cloud server (whose addresses
- * come back from the infrastructure state).
+ * cannot tell which target it held, so the hint covers them all: a server the user owns (whose
+ * connection and pinned host key must not simply be deleted), one OpsCrew created on the user's own
+ * hardware (whose address and login are only there), the user's Portainer (whose record of the
+ * stacks OpsCrew created must not be deleted either) and a cloud server (whose addresses come back
+ * from the infrastructure state, the only case offered to start over).
  */
 function damaged(reason: string): OpsCrewError {
+  const created =
+    HOST_PLAN_NAMES.length === 0
+      ? ""
+      : ` If this project deploys to a new server OpsCrew created on ${orText(HOST_PLAN_NAMES)}, do not delete the file either: it holds the server's address and the login OpsCrew uses, so run \`opscrew interview\` again instead.`;
   return new OpsCrewError(
     "ARTIFACT_INVALID",
     `OpsCrew's record of the servers on this computer (.opscrew/server.json) is damaged (${reason}), so OpsCrew stopped instead of guessing the servers' addresses.`,
     {
-      hint: `Fix the JSON in .opscrew/server.json and run the command again. If this project deploys to your own server, do not delete the file: run \`opscrew interview\` again instead, which keeps the damaged file as .opscrew/server.json.damaged, and confirm the server's host key again when OpsCrew next connects. If this project deploys to your Portainer, do not delete the file: it lists the stacks OpsCrew created there, which only OpsCrew's record lets it update or remove. For ${orText(CLOUD_PROVIDERS.map((p) => p.displayName))} you can also start over. Delete .opscrew/server.json and run the command again: OpsCrew then reads the addresses from the infrastructure state in .opscrew/tfstate. If that state is not on this computer, run OpsCrew on the computer that provisioned the server.`,
+      hint: `Fix the JSON in .opscrew/server.json and run the command again. If this project deploys to your own server, do not delete the file: run \`opscrew interview\` again instead, which keeps the damaged file as .opscrew/server.json.damaged, and confirm the server's host key again when OpsCrew next connects.${created} If this project deploys to your Portainer, do not delete the file: it lists the stacks OpsCrew created there, which only OpsCrew's record lets it update or remove. For ${orText(CLOUD_TARGET_PROVIDERS.map((p) => p.displayName))} you can also start over. Delete .opscrew/server.json and run the command again: OpsCrew then reads the addresses from the infrastructure state in .opscrew/tfstate. If that state is not on this computer, run OpsCrew on the computer that provisioned the server.`,
     },
   );
 }
@@ -562,6 +673,27 @@ export async function recordOwnServer(
 ): Promise<void> {
   await updateServerAddresses(paths, ({ own: _old, ...rest }) =>
     own === undefined ? rest : { ...rest, own },
+  );
+}
+
+/**
+ * The new server OpsCrew creates on the user's own hardware, as the interview answered it, from
+ * `.opscrew/server.json`; `undefined` when none is recorded. A damaged file stops with
+ * `ARTIFACT_INVALID` (see {@link readServerAddresses}).
+ */
+export async function readCreatedServer(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<CreatedServer | undefined> {
+  return (await readServerAddresses(paths)).created;
+}
+
+/** Records the new server OpsCrew creates on the user's own hardware; `undefined` forgets it. */
+export async function recordCreatedServer(
+  paths: ProjectPaths,
+  created: CreatedServerInput | undefined,
+): Promise<void> {
+  await updateServerAddresses(paths, ({ created: _old, ...rest }) =>
+    created === undefined ? rest : { ...rest, created },
   );
 }
 

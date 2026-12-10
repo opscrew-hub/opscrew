@@ -33,6 +33,7 @@ import {
   isServerlessProvider,
   type ManagedCloudProvider,
 } from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
 import { parse } from "yaml";
 import type { PhaseDeps } from "../context";
 import { OWN_SERVER_BACKUPS_NOTE } from "../design/own";
@@ -227,10 +228,17 @@ export function deploySetupPullRequestBody(
       : home
         ? `the site's CAA records${plan.dns.www ? " and its www record" : ""} at Cloudflare; the address updater on your server keeps its A/AAAA records at your home's address`
         : "the Cloudflare DNS records that point the domain at your server";
+  const created = plan.target.provider === "own" ? plan.target.created : undefined;
+  const creator = created === undefined ? undefined : cloudProvider(created.provider);
+  // A server OpsCrew creates is in the root too, and `opscrew destroy` deletes it (ADR 0029, D15).
+  const serverItself =
+    creator === undefined
+      ? "OpsCrew never creates, reinstalls or deletes your server itself."
+      : `It also creates the ${creator.serverNoun} the app runs on, on ${creator.displayName}, which \`opscrew destroy\` deletes with everything on it.`;
   const infra = own
     ? tunnel
-      ? "the Cloudflare Tunnel that serves the app, its DNS records and the Cloudflare Access application GitHub Actions deploys through (works with OpenTofu and Terraform). OpsCrew never creates, reinstalls or deletes your server itself."
-      : `${records} (works with OpenTofu and Terraform). OpsCrew never creates, reinstalls or deletes your server itself.`
+      ? `the Cloudflare Tunnel that serves the app, its DNS records and the Cloudflare Access application GitHub Actions deploys through (works with OpenTofu and Terraform). ${serverItself}`
+      : `${records} (works with OpenTofu and Terraform). ${serverItself}`
     : `infrastructure code for the ${profile.displayName} ${profile.serverNoun}${plan.dns.provider === "cloudflare" ? " and the Cloudflare DNS records" : ""} (works with OpenTofu and Terraform).`;
   return [
     `This pull request adds the deployment setup that OpsCrew generated from \`${file}\` for **${plan.app.name}**:`,

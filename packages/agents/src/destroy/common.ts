@@ -345,6 +345,26 @@ export interface CloudflareRemovalWords {
   tunnelAfter: string;
   /** What always stays, said with the approval. */
   stays: string;
+  /**
+   * The server the plan deletes as well (an own server OpsCrew created), in words; without it, the
+   * plan leaves the place where the app runs alone.
+   */
+  server?: RemovalServerWords;
+}
+
+/** How a removal plan that also deletes the server the app runs on is worded. */
+export interface RemovalServerWords {
+  /**
+   * Said in the approval instead of "<place> is not part of this plan", given whether the app is
+   * removed from the server first (the next approval).
+   */
+  deletes: (appChanges: boolean) => string;
+  /** Said when the plan has nothing left to delete. */
+  nothingLeft: string;
+  /** Said when the apply stops: what is still there. */
+  left: string;
+  /** The apply in the audit and its failure, e.g. `deleting the VM shop`. */
+  applying: string;
 }
 
 /** The Cloudflare part of the teardown, planned and approved but not applied yet. */
@@ -481,7 +501,7 @@ export async function approveCloudflareRemoval(
   const summary = await savePlan(session, "destroy", planOptions);
   try {
     if (summary.changes.length === 0) {
-      deps.reporter.info("Nothing is left to delete on Cloudflare.");
+      deps.reporter.info(words.server?.nothingLeft ?? "Nothing is left to delete on Cloudflare.");
       await discardPlan(summary);
       return undefined;
     }
@@ -506,13 +526,15 @@ export async function approveCloudflareRemoval(
       details: [
         planHeading(summary, "destroy plan"),
         ...describeChanges(summary.changes),
-        !tunnel
-          ? input.appChanges
-            ? `${place} is not part of this plan; the app is removed from it in the next step.`
-            : `${place} is not part of this plan.`
-          : input.appChanges
-            ? `${place} is not part of this plan. ${words.tunnelAfter} so OpsCrew removes the app from ${words.place} first (the next approval) and applies this plan after that.`
-            : `${place} is not part of this plan. ${words.tunnelAfter} so OpsCrew applies this plan once Cloudflare reports no active connections for the tunnel.`,
+        words.server !== undefined
+          ? words.server.deletes(input.appChanges)
+          : !tunnel
+            ? input.appChanges
+              ? `${place} is not part of this plan; the app is removed from it in the next step.`
+              : `${place} is not part of this plan.`
+            : input.appChanges
+              ? `${place} is not part of this plan. ${words.tunnelAfter} so OpsCrew removes the app from ${words.place} first (the next approval) and applies this plan after that.`
+              : `${place} is not part of this plan. ${words.tunnelAfter} so OpsCrew applies this plan once Cloudflare reports no active connections for the tunnel.`,
         ...(input.notes ?? []),
         ...(input.planNotes?.(summary.changes) ?? []),
         words.stays,
@@ -553,7 +575,9 @@ export async function applyCloudflareRemoval(
 ): Promise<ResourceChange[]> {
   const { deps } = session;
   const { summary, planOptions, words } = removal;
-  const left = `The app is removed from ${words.place}; its Cloudflare resources are still there.`;
+  const left =
+    words.server?.left ??
+    `The app is removed from ${words.place}; its Cloudflare resources are still there.`;
   try {
     const engine = tunnelSafeEngine(session.engine);
     if (removal.tunnel) {
@@ -568,18 +592,24 @@ export async function applyCloudflareRemoval(
       await applyApprovedPlan(removal.tunnel ? { ...session, engine } : session, summary, {
         allowDestroy: true,
         planOptions,
-        what: "deleting the Cloudflare resources",
+        what: words.server?.applying ?? "deleting the Cloudflare resources",
         hint:
           failedHint ??
-          (removal.tunnel
-            ? `${left} Fix the cause shown above, then run \`opscrew destroy\` again to finish; it continues with what is left.`
-            : CONTINUES_WITH_LEFT),
+          (words.server !== undefined
+            ? `${left} ${CONTINUES_WITH_LEFT}`
+            : removal.tunnel
+              ? `${left} Fix the cause shown above, then run \`opscrew destroy\` again to finish; it continues with what is left.`
+              : CONTINUES_WITH_LEFT),
       });
     } catch (error) {
       if (!engine.refusedBusyTunnel) throw error;
       throw tunnelBusyError({ command: COMMAND, reason: "refused", already: left, cause: error });
     }
-    deps.reporter.success(`Deleted ${plural(summary.changes.length, "Cloudflare resource")}.`);
+    deps.reporter.success(
+      words.server !== undefined
+        ? `Deleted the ${words.what} (${plural(summary.changes.length, "resource")}).`
+        : `Deleted ${plural(summary.changes.length, "Cloudflare resource")}.`,
+    );
     return summary.changes;
   } finally {
     await discardPlan(summary);

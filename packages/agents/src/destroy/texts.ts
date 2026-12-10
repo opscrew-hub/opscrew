@@ -84,11 +84,25 @@ export function goneAtTermEnd(provider: CloudProvider): string {
 
 /**
  * The question before a teardown, asking for the name to type. OpsCrew's servers are named after
- * the app; on a server the user owns the app's name is typed, and the server itself stays; on a
+ * the app; on a server the user owns the app's name is typed, and the server itself stays (unless
+ * OpsCrew created it: then its name is typed, and it is deleted with everything on it); on a
  * server-less target the app's name is typed too. Where the provider cancels the server instead
  * of deleting it, the question says it stays billed to the end of its term.
  */
-export function destroyConfirmPrompt(name: string, provider: DeletionProvider): string {
+export function destroyConfirmPrompt(
+  name: string,
+  provider: DeletionProvider,
+  /**
+   * An own server OpsCrew created, which the teardown deletes: what its provider calls it, and
+   * whether an earlier run deleted it already (`gone`).
+   */
+  created?: { noun: string; gone?: boolean },
+): string {
+  if (provider === "own" && created !== undefined) {
+    return created.gone === true
+      ? `Type ${name} (the app's name) to remove what is left of it as listed above; its ${created.noun} is deleted already (anything else cancels)`
+      : `Type ${name} (the ${created.noun}'s name) to delete the ${created.noun} with everything on it and the rest listed above (anything else cancels)`;
+  }
   if (provider === "portainer") {
     return `Type ${name} (the app's name) to remove the app as listed above; your Portainer and its other stacks stay (anything else cancels)`;
   }

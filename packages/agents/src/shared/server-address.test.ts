@@ -6,7 +6,7 @@ import type { IacEngine, IacInitOptions, IacRunOptions } from "@opscrew/contract
 import { orText } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import type { DeployPlan } from "@opscrew/plan-schema";
-import { CLOUD_PROVIDERS } from "@opscrew/providers";
+import { CLOUD_TARGET_PROVIDERS } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import { allocateNetwork } from "../network";
 import { splitPlan, withNetwork } from "../network/__fixtures__/plans";
@@ -189,7 +189,7 @@ describe("the server's address in OpsCrew's local state", () => {
           /If this project deploys to your own server, do not delete the file: run `opscrew interview` again instead.*confirm the server's host key again/,
         );
         expect(hint).toContain(
-          `For ${orText(CLOUD_PROVIDERS.map(({ displayName }) => displayName))} you can also start over. Delete .opscrew/server.json and run the command again`,
+          `For ${orText(CLOUD_TARGET_PROVIDERS.map(({ displayName }) => displayName))} you can also start over. Delete .opscrew/server.json and run the command again`,
         );
         expect(hint).toContain("on the computer that provisioned the server");
       }

@@ -21,6 +21,12 @@ output "node" {
   value       = proxmox_virtual_environment_vm.this.node_name
 }
 
+# Research R9.8: the live pass confirms the clone reads its cloud-init user back into the state.
+output "admin_user" {
+  description = "The admin login the cloud-init drive gave the VM (passwordless sudo), which OpsCrew's own-server host plans log in as."
+  value       = proxmox_virtual_environment_vm.this.initialization[0].user_account[0].username
+}
+
 output "wanted_firewall" {
   description = "The Proxmox VE VM firewall OpsCrew's connector applies after every apply (only when the datacenter firewall is already on): its name, description, server ids, and rules."
   value       = terraform_data.firewall.input

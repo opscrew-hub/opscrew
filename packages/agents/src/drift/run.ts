@@ -186,10 +186,11 @@ export async function runDrift(deps: PhaseDeps, options: DriftOptions = {}): Pro
         : {}),
     });
     // The firewalls the providers' connectors apply (ADR 0029, D8), against the state's outputs,
-    // and what OpsCrew knows of the automated backups they turn on, as notes.
+    // with what the connectors note of them, and what OpsCrew knows of the automated backups they
+    // turn on, as notes.
     drift = [
       ...compared.drift,
-      ...(await firewallDrift(deps, plan, compared.outputs, services.firewalls)),
+      ...(await firewallDrift(deps, plan, compared.outputs, services.firewalls, notes)),
     ];
     notes.push(...(await providerBackupsNotes(deps, plan, compared.outputs)));
     pending = compared.pending;

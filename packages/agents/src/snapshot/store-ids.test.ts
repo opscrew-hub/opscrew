@@ -8,6 +8,26 @@ describe("a whole-server snapshot's id", () => {
     }
   });
 
+  it("takes Proxmox VE's <vmid>:opscrew-<name>, and refuses any other name or an unsafe one", () => {
+    for (const id of ["100:opscrew-20261207-1200", "100:opscrew-shop-20261208T120000Z"]) {
+      expect(() => requireSnapshotId(id, { server: true })).not.toThrow();
+      expect(() => requireSnapshotId(id)).toThrow(/only letters and digits/);
+    }
+    for (const id of [
+      "100:opscrew-",
+      "100:opscrew-../x",
+      "100:opscrew-a/b",
+      "100:opscrew-a;b",
+      "100:opscrew-a b",
+      "100:other-20261207-1200",
+      "0:opscrew-20261207-1200",
+      "x100:opscrew-20261207-1200",
+      `100:opscrew-${"a".repeat(33)}`,
+    ]) {
+      expect(() => requireSnapshotId(id, { server: true })).toThrow(/is no snapshot's id/);
+    }
+  });
+
   it("keeps slash-qualified provider IDs out of data snapshots", () => {
     for (const id of ["private/42", "fr-par-1/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"]) {
       expect(() => requireSnapshotId(id)).toThrow(/only letters and digits/);

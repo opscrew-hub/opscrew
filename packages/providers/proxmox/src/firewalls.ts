@@ -18,6 +18,12 @@ export const PROXMOX_DATACENTER_FIREWALL_COMMAND = "pvesh set /cluster/firewall/
 /** Plain-English note returned when Proxmox VE's datacenter firewall is disabled. */
 export const PROXMOX_DATACENTER_FIREWALL_OFF_MESSAGE = `Proxmox VE's datacenter firewall is off, so OpsCrew left the VM's Proxmox firewall untouched; the VM's in-OS firewall from OpsCrew's host plan is active. To enable the hypervisor firewall yourself, run \`${PROXMOX_DATACENTER_FIREWALL_COMMAND}\`.`;
 
+/**
+ * The note on a VM's firewall while Proxmox VE's datacenter firewall is off, for `opscrew drift`:
+ * a fact, not a difference from the wanted firewall.
+ */
+export const PROXMOX_FIREWALL_OFF_NOTE = `Proxmox VE's own firewall is off (its datacenter firewall), so the VM's Proxmox firewall rules from OpsCrew don't apply; the firewall OpsCrew's host plan set up on the VM still protects it. To turn Proxmox VE's on, run \`${PROXMOX_DATACENTER_FIREWALL_COMMAND}\`.`;
+
 /** Sentinel non-routable placeholders used in HCL so lists stay non-empty. Never emitted to Proxmox. */
 const SENTINEL_SOURCES = new Set(["127.0.0.1/32", "::1/128"]);
 
@@ -161,7 +167,8 @@ export async function isDatacenterFirewallEnabled(client: ProxmoxClient): Promis
  * Implements OpsCrew's {@link FirewallApi} for Proxmox VE VM firewalls (074 design 6, Decision 6).
  *
  * - Never writes under `/cluster/firewall` or `/nodes/{node}/firewall`.
- * - When the datacenter firewall is off, makes zero writes and returns a plain note + command.
+ * - When the datacenter firewall is off, makes zero writes and returns a plain note + command,
+ *   and `notes` says so (no difference).
  * - When on, enables the VM firewall (`DROP` in / `ACCEPT` out), enables `firewall=1` on the
  *   VM's NICs, and reconciles only `opscrew:`-commented rules, preserving all user rules.
  */
@@ -353,6 +360,10 @@ export function createProxmoxFirewallApi(client: ProxmoxClient): FirewallApi {
       }
 
       return diffs;
+    },
+
+    async notes(): Promise<string[]> {
+      return (await isDatacenterFirewallEnabled(client)) ? [] : [PROXMOX_FIREWALL_OFF_NOTE];
     },
 
     async remove(name: string): Promise<boolean> {

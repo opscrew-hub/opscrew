@@ -1,6 +1,7 @@
 import { type DeployPlan, isCloudProvider } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import type { PhaseDeps } from "../context";
+import { createdTarget } from "../provision/created";
 import { type FirewallApis, firewallApi, wantedFirewalls } from "../shared/firewalls";
 import type { DriftedResource } from "./types";
 
@@ -11,24 +12,33 @@ const BUILTIN_PROVIDER = "terraform.io/builtin/terraform";
  * How the firewalls the providers' connectors apply (ADR 0029, D8) differ from the ones the state's
  * outputs want (`outputs`): each that differs is drift of the resource describing it
  * (`firewallResourceType`, `module.<server>.terraform_data.firewall`), with the differences in
- * plain English. None, without reading the outputs, when no server of `plan` is at such a
- * provider.
+ * plain English. What a connector notes of a firewall (`FirewallApi.notes`, such as the provider's
+ * own firewall being off) goes into `notes`, never into the drift. None, without reading the
+ * outputs, when no server of `plan` is at such a provider or was created by one.
  */
 export async function firewallDrift(
   deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version">,
   plan: Pick<DeployPlan, "target" | "servers">,
   outputs: () => Promise<Record<string, unknown> | undefined>,
   firewalls: FirewallApis | undefined,
+  notes: string[],
 ): Promise<DriftedResource[]> {
-  const targets = [plan.target, ...(plan.servers ?? []).map((server) => server.target)];
-  const applied = targets.some(
-    ({ provider }) =>
-      isCloudProvider(provider) && cloudProvider(provider).terraform.connectorFirewall,
+  // An own server OpsCrew created counts by the provider that created it (ADR 0029, D15).
+  const created = createdTarget(plan);
+  const providers = [
+    plan.target.provider,
+    ...(created === undefined ? [] : [created.provider]),
+    ...(plan.servers ?? []).map((server) => server.target.provider),
+  ];
+  const applied = providers.some(
+    (provider) => isCloudProvider(provider) && cloudProvider(provider).terraform.connectorFirewall,
   );
   if (!applied) return [];
   const drift: DriftedResource[] = [];
   for (const { module, provider, wanted } of wantedFirewalls((await outputs()) ?? {})) {
-    const differences = await firewallApi({ deps, firewalls }, provider).differences(wanted);
+    const api = firewallApi({ deps, firewalls }, provider);
+    const differences = await api.differences(wanted);
+    for (const note of (await api.notes?.(wanted)) ?? []) notes.push(deps.redactor.redact(note));
     if (differences.length === 0) continue;
     // `<type>.<name>` for a provider whose connector applies its firewalls (ADR 0029, D8).
     const resource = cloudProvider(provider).terraform.firewallResourceType;

@@ -3,21 +3,29 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { materializeFixture } from "@opscrew/core/testing";
+import { fakeSecret, materializeFixture } from "@opscrew/core/testing";
 import { QuestionSchema, readArtifact } from "@opscrew/plan-schema";
+import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
 import {
   damagedServerAddressesFile,
+  readCreatedServer,
   readOwnServer,
+  recordCreatedServer,
   recordOwnServer,
   serverAddressesFile,
 } from "../shared";
+import { designInspectsServer } from "../shared/own-server-design";
 import { createTestPhaseDeps } from "../testing";
 import { answersToRequirements } from "./answers";
 import { splitFollowUps } from "./follow-ups";
 import {
+  answersToCreatedServer,
   answersToOwnServer,
+  askCreatedServerQuestions,
+  buildCreatedServerQuestions,
   buildServerQuestions,
+  CREATED_SERVER_FIELDS,
   SERVER_FIELDS,
   type ServerQuestion,
   suggestReachable,
@@ -951,5 +959,461 @@ describe("a server at home", () => {
       { noWeb: true },
     );
     expect(answered).toMatchObject({ host: IPV4, reachable: true, serve: "dns-only" });
+  });
+});
+
+describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15)", () => {
+  const [HOST_PLAN] = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+  if (HOST_PLAN === undefined) throw new Error("no provider sets its servers up by host plans");
+  const provider = HOST_PLAN.id;
+  const noun = `new ${HOST_PLAN.serverNoun}`;
+  const created = (server: Record<string, unknown>) =>
+    splitFollowUps({ server }, "server", CREATED_SERVER_FIELDS);
+  const STATIC = { address: "192.168.1.50/24", gateway: "192.168.1.1", key: "agent" };
+  const invalid = (message: string) =>
+    expect.objectContaining({ code: "INVALID_INPUT", message: expect.stringContaining(message) });
+
+  it("asks the address with its prefix, the gateway, home, the key and the access, never a host, port or user", () => {
+    const questions = buildCreatedServerQuestions({ provider });
+    expect(questions.map((q) => q.id)).toEqual([
+      "server.address",
+      "server.gateway",
+      "server.home",
+      "server.key",
+      "server.reachable",
+      "server.serve",
+    ]);
+    for (const q of questions)
+      expect(QuestionSchema.safeParse({ ...q, id: "notes" }).success).toBe(true);
+    const address = questions.find((q) => q.id === "server.address");
+    expect(address?.prompt).toBe(
+      `What address should the ${noun} on ${HOST_PLAN.displayName} have?`,
+    );
+    expect(address?.help).toMatch(/192\.168\.1\.50\/24.*dhcp.*on this computer only/);
+    // Served directly, a private address is refused: the help never offers port forwards.
+    const reachable = questions.find((q) => q.id === "server.reachable");
+    expect(reachable?.help).toMatch(/^Yes when its address is a static public one\./);
+    expect(reachable?.help).not.toContain("forwards the web ports");
+    expect(questions.find((q) => q.id === "server.key")).toMatchObject({ default: "agent" });
+    // With dhcp the network gives the gateway too.
+    expect(
+      buildCreatedServerQuestions({ provider, address: "dhcp" }).map((q) => q.id),
+    ).not.toContain("server.gateway");
+    // An app without a web process is served with DNS only: no serving question.
+    expect(buildCreatedServerQuestions({ provider, noWeb: true }).map((q) => q.id)).not.toContain(
+      "server.serve",
+    );
+  });
+
+  it("takes a static address and its gateway, or dhcp, with the own server's access answers", () => {
+    // A private address is at home by default, served behind Cloudflare's proxy there.
+    expect(answersToCreatedServer(created(STATIC), { provider })).toEqual({
+      address: "192.168.1.50/24",
+      gateway: "192.168.1.1",
+      agent: true,
+      home: {},
+      serve: "proxy",
+    });
+    expect(answersToCreatedServer(created({ ...STATIC, home: "no" }), { provider })).toMatchObject({
+      reachable: false,
+      serve: "tunnel",
+    });
+    expect(
+      answersToCreatedServer(
+        created({
+          address: " DHCP ",
+          key: "~/.ssh/id_ed25519",
+          home: "no",
+          reachable: "no",
+        }),
+        { provider },
+      ),
+    ).toEqual({
+      address: "dhcp",
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      reachable: false,
+      serve: "tunnel",
+    });
+    // Served directly, a public static address, which DNS points at before the server exists.
+    expect(
+      answersToCreatedServer(
+        created({
+          address: "203.0.113.10/24",
+          gateway: "203.0.113.1",
+          key: "agent",
+          home: "no",
+          reachable: "yes",
+          serve: "dns-only",
+        }),
+        { provider },
+      ),
+    ).toMatchObject({ address: "203.0.113.10/24", reachable: true, serve: "dns-only" });
+    expect(
+      answersToCreatedServer(created({ ...STATIC, home: "yes", sshFrom: "192.168.1.0/24" }), {
+        provider,
+        cloudflareDomain: false,
+      }),
+    ).toMatchObject({ home: { sshFrom: ["192.168.1.0/24"] }, serve: "dns-only" });
+  });
+
+  it("refuses a server served directly without a static public address, offering home or the tunnel", () => {
+    const direct = { home: "no", reachable: "yes", serve: "dns-only", key: "agent" };
+    for (const address of [
+      { address: "dhcp" },
+      { address: STATIC.address, gateway: STATIC.gateway },
+    ]) {
+      expect(() =>
+        answersToCreatedServer(created({ ...direct, ...address }), { provider }),
+      ).toThrow(
+        invalid(
+          "server.address: serving the site directly needs a static public address (such as 203.0.113.10/24)",
+        ),
+      );
+    }
+    const error = (() => {
+      try {
+        answersToCreatedServer(created({ ...direct, address: "dhcp" }), { provider });
+      } catch (thrown) {
+        return thrown as Error;
+      }
+      return undefined;
+    })();
+    expect(error?.message).toContain("server.home yes");
+    expect(error?.message).toContain("server.reachable no");
+    // At home and through the tunnel, dhcp and a private address stay allowed.
+    expect(
+      answersToCreatedServer(created({ address: "dhcp", key: "agent", home: "yes" }), { provider }),
+    ).toMatchObject({ address: "dhcp", home: {} });
+    expect(
+      answersToCreatedServer(created({ ...direct, ...STATIC, serve: "tunnel" }), { provider }),
+    ).toMatchObject({ reachable: true, serve: "tunnel" });
+  });
+
+  it("refuses missing and invalid answers in plain English", () => {
+    expect(() => answersToCreatedServer(created({ key: "agent" }), { provider })).toThrow(
+      invalid(`server.address (the ${noun}'s address) is missing`),
+    );
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, address: "192.168.1.50" }), { provider }),
+    ).toThrow(invalid("server.address: add the network's prefix, such as 192.168.1.50/24"));
+    for (const address of ["2001:db8::10/64", "192.168.1.50/33", "next to the router"]) {
+      expect(() => answersToCreatedServer(created({ ...STATIC, address }), { provider })).toThrow(
+        invalid(
+          "server.address: write an IPv4 address with its network's prefix, such as 192.168.1.50/24, or dhcp",
+        ),
+      );
+    }
+    expect(() =>
+      answersToCreatedServer(created({ address: STATIC.address, key: "agent" }), { provider }),
+    ).toThrow(invalid("server.gateway (the gateway of the network) is missing"));
+    for (const gateway of ["192.168.2.1", "192.168.1.50", "router"]) {
+      expect(() => answersToCreatedServer(created({ ...STATIC, gateway }), { provider })).toThrow(
+        invalid(
+          "server.gateway: write another address in the network of 192.168.1.50/24, such as your router's",
+        ),
+      );
+    }
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, address: "dhcp" }), { provider }),
+    ).toThrow(
+      invalid("server.gateway: with dhcp the network gives the gateway; remove server.gateway"),
+    );
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, host: "192.168.1.50", port: 22, user: "root" }), {
+        provider,
+      }),
+    ).toThrow(
+      invalid(
+        `server.host, server.port, server.user: not asked for a ${noun} (use server.address, server.gateway, server.home, server.key, server.reachable, server.serve, server.sshFrom)`,
+      ),
+    );
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, home: "yes", reachable: "yes" }), { provider }),
+    ).toThrow(
+      invalid("server.reachable: a server at home is reached through your router's forwards"),
+    );
+  });
+
+  it("refuses passwords and key material without echoing them", () => {
+    const secret = fakeSecret("generic-password", "created-server");
+    const refused = (server: Record<string, unknown>) => {
+      try {
+        answersToCreatedServer(created(server), { provider });
+      } catch (error) {
+        return error as Error;
+      }
+      throw new Error("not refused");
+    };
+    const password = refused({ ...STATIC, password: secret });
+    expect(password.message).toContain("never asks for or stores a password");
+    expect(password.message).not.toContain(secret);
+    const key = refused({ ...STATIC, key: `-----BEGIN OPENSSH PRIVATE KEY----- ${secret}` });
+    expect(key.message).toContain("never the key itself");
+    expect(key.message).not.toContain(secret);
+  });
+
+  it("keeps the earlier answers when none are given, and checks the domain as for an own server", () => {
+    const previous = {
+      address: "dhcp",
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      reachable: false,
+      serve: "tunnel" as const,
+    };
+    expect(answersToCreatedServer(created({}), { provider, previous })).toEqual(previous);
+    expect(
+      buildCreatedServerQuestions({ provider, previous }).find((q) => q.id === "server.key"),
+    ).toMatchObject({ default: "~/.ssh/id_ed25519" });
+    // A static address keeps the earlier gateway.
+    expect(
+      answersToCreatedServer(created({ address: "192.168.1.60/24" }), {
+        provider,
+        previous: { ...previous, address: "192.168.1.50/24", gateway: "192.168.1.1" },
+      }),
+    ).toMatchObject({ address: "192.168.1.60/24", gateway: "192.168.1.1" });
+    expect(() =>
+      answersToCreatedServer(created({ ...STATIC, home: "no", serve: "tunnel" }), {
+        provider,
+        cloudflareDomain: true,
+        domain: "api.shop.example.com",
+      }),
+    ).toThrow(invalid("api.shop.example.com would fail HTTPS at Cloudflare's edge"));
+  });
+
+  it("asks in a terminal the address, then the gateway and home, then the rest", async () => {
+    const rounds: string[][] = [];
+    const answer = (typed: Record<string, string>) => async (questions: ServerQuestion[]) => {
+      rounds.push(questions.map((q) => q.id));
+      return Object.fromEntries(questions.map((q) => [q.id, typed[q.id] ?? q.default]));
+    };
+    const answers = await askCreatedServerQuestions(
+      answer({ "server.address": "192.168.1.50/24", "server.gateway": "192.168.1.1" }),
+      { provider },
+    );
+    expect(rounds).toEqual([
+      ["server.address"],
+      ["server.gateway", "server.home"],
+      // At home server.reachable isn't asked.
+      ["server.key", "server.serve"],
+    ]);
+    expect(
+      answersToCreatedServer(splitFollowUps(answers, "server", CREATED_SERVER_FIELDS), {
+        provider,
+      }),
+    ).toMatchObject({ address: "192.168.1.50/24", home: {} });
+    rounds.length = 0;
+    await askCreatedServerQuestions(answer({ "server.address": "dhcp", "server.home": "no" }), {
+      provider,
+    });
+    expect(rounds).toEqual([
+      ["server.address"],
+      ["server.home"],
+      ["server.key", "server.reachable", "server.serve"],
+    ]);
+  });
+
+  it("records the answers in .opscrew/server.json only, never in a committed file", async () => {
+    const d = await deps();
+    const answers = answersToCreatedServer(created(STATIC), { provider });
+    await recordCreatedServer(d.paths, answers);
+    expect(await readCreatedServer(d.paths)).toEqual(answers);
+    expect(serverAddressesFile(d.paths).startsWith(d.paths.stateDir)).toBe(true);
+    expect(await readFile(join(d.paths.stateDir, ".gitignore"), "utf8")).toBe("*\n");
+    // The own login is not written until the new server answers.
+    expect(await readOwnServer(d.paths)).toBeUndefined();
+  });
+
+  it("runInterview records an answers file's new server in created, never in requirements.yaml", async () => {
+    const d = await deps();
+    const result = await runInterview(d, {
+      answers: {
+        ...BASE,
+        dataCriticality: "none",
+        provider,
+        region: "eu-central",
+        // Served directly: a static public address.
+        server: {
+          address: "203.0.113.50/24",
+          gateway: "203.0.113.1",
+          key: "~/.ssh/id_ed25519",
+          home: "no",
+          reachable: "yes",
+        },
+      },
+    });
+    const expected = {
+      address: "203.0.113.50/24",
+      gateway: "203.0.113.1",
+      agent: false,
+      keyPath: "~/.ssh/id_ed25519",
+      reachable: true,
+      // No domain on Cloudflare: served with DNS only, as for a server the user already has.
+      serve: "dns-only",
+    };
+    expect(result.created).toEqual(expected);
+    expect(result.ownServer).toBeUndefined();
+    expect(await readCreatedServer(d.paths)).toEqual(expected);
+    expect(await readOwnServer(d.paths)).toBeUndefined();
+    const text = await readFile(d.paths.files.requirements, "utf8");
+    expect(text).toContain(`provider: ${provider}`);
+    expect(text).not.toMatch(/203\.0\.113|id_ed25519|region|server/);
+    // Not ignored as the answers of a server the user already has.
+    expect(d.reporter.text()).not.toContain("were ignored");
+    expect(d.reporter.text()).toContain(".opscrew/server.json, on this computer only");
+    const summary = (await d.state.read()).phases.interview?.summary;
+    expect(summary).toContain(`a ${noun} on ${HOST_PLAN.displayName}`);
+    expect(summary).not.toContain("203.0.113");
+  });
+
+  it("runInterview forgets an earlier server's login when it first records a new one, so design never inspects it", async () => {
+    const d = await deps();
+    await recordOwnServer(d.paths, {
+      host: "198.51.100.40",
+      port: 22,
+      user: "old-admin",
+      agent: true,
+      reachable: true,
+    });
+    const interview = () =>
+      runInterview(d, {
+        answers: {
+          ...BASE,
+          dataCriticality: "none",
+          provider,
+          server: {
+            address: "203.0.113.50/24",
+            gateway: "203.0.113.1",
+            key: "agent",
+            home: "no",
+            reachable: "yes",
+          },
+        },
+      });
+    await interview();
+    expect(await readOwnServer(d.paths)).toBeUndefined();
+    expect(await designInspectsServer(d.paths, provider)).toBe(false);
+
+    // Once provision recorded the new server's login, a later interview keeps it.
+    const login = { host: "203.0.113.50", port: 22, user: "admin", agent: true, reachable: true };
+    await recordOwnServer(d.paths, login);
+    await interview();
+    expect(await readOwnServer(d.paths)).toMatchObject(login);
+    expect(await designInspectsServer(d.paths, provider)).toBe(true);
+  });
+
+  it("runInterview forgets your own server's login when a new server follows it, even after an earlier one", async () => {
+    const d = await deps();
+    const created = () =>
+      runInterview(d, {
+        answers: {
+          ...BASE,
+          dataCriticality: "none",
+          provider,
+          server: {
+            address: "203.0.113.50/24",
+            gateway: "203.0.113.1",
+            key: "agent",
+            home: "no",
+            reachable: "yes",
+          },
+        },
+      });
+    await created();
+    // Then your own server X, whose login the interview records beside the new server's answers.
+    await runInterview(d, {
+      answers: {
+        ...BASE,
+        dataCriticality: "none",
+        provider: "own",
+        "server.host": "198.51.100.40",
+        "server.port": 22,
+        "server.user": "admin",
+        "server.key": "agent",
+        "server.reachable": true,
+      },
+    });
+    expect((await readOwnServer(d.paths))?.host).toBe("198.51.100.40");
+    expect(await readCreatedServer(d.paths)).toBeDefined();
+    // A new server again: X's login is never read as the new server's.
+    await created();
+    expect(await readOwnServer(d.paths)).toBeUndefined();
+    expect(await designInspectsServer(d.paths, provider)).toBe(false);
+  });
+
+  it("runInterview drops the public address provision recorded once the new server is at home", async () => {
+    const d = await deps();
+    const interview = (server: Record<string, string>) =>
+      runInterview(d, {
+        answers: {
+          ...BASE,
+          dataCriticality: "none",
+          provider,
+          server: { address: "203.0.113.50/24", gateway: "203.0.113.1", key: "agent", ...server },
+        },
+      });
+    await interview({ home: "no", reachable: "yes" });
+    // Provision of the public server recorded its login with its public address.
+    const login = { host: "203.0.113.50", port: 22, user: "admin", agent: true, reachable: true };
+    await recordOwnServer(d.paths, { ...login, publicIpv4: "203.0.113.50" });
+    // Still not at home: the address stays.
+    await interview({ home: "no", reachable: "yes" });
+    expect((await readOwnServer(d.paths))?.publicIpv4).toBe("203.0.113.50");
+
+    await interview({ home: "yes" });
+    const own = await readOwnServer(d.paths);
+    expect(own).toMatchObject({ host: "203.0.113.50", user: "admin", home: {} });
+    expect(own?.publicIpv4).toBeUndefined();
+  });
+
+  it("runInterview refuses invalid answers before anything is written", async () => {
+    const d = await deps();
+    await expect(
+      runInterview(d, {
+        answers: {
+          ...BASE,
+          dataCriticality: "none",
+          provider,
+          server: { address: "192.168.1.50" },
+        },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(readFile(d.paths.files.requirements, "utf8")).rejects.toThrow();
+    expect(await readCreatedServer(d.paths)).toBeUndefined();
+  });
+
+  it("runInterview asks the new server's questions in a terminal, pre-filled from the last answers", async () => {
+    const d = await deps();
+    const rounds: string[][] = [];
+    const terminal = (typed: InterviewAnswers) =>
+      runInterview(d, {
+        ask: async () => ({ ...BASE, dataCriticality: "none", provider }),
+        askServer: async (questions) => {
+          rounds.push(questions.map((q) => q.id));
+          return Object.fromEntries(questions.map((q) => [q.id, typed[q.id] ?? q.default]));
+        },
+      });
+    // DHCP is for a server at home or behind the tunnel: served directly it needs a public address.
+    const result = await terminal({ "server.address": "dhcp", "server.home": true });
+    expect(rounds).toEqual([["server.address"], ["server.home"], ["server.key", "server.serve"]]);
+    expect(result.created).toEqual({
+      address: "dhcp",
+      agent: true,
+      home: {},
+      serve: "dns-only",
+    });
+    expect(await readCreatedServer(d.paths)).toEqual(result.created);
+    rounds.length = 0;
+    let address: unknown;
+    await runInterview(d, {
+      ask: async () => ({ ...BASE, dataCriticality: "none", provider }),
+      askServer: async (questions) => {
+        rounds.push(questions.map((q) => q.id));
+        address ??= questions.find((q) => q.id === "server.address")?.default;
+        return Object.fromEntries(questions.map((q) => [q.id, q.default]));
+      },
+    });
+    expect(address).toBe("dhcp");
+    expect(rounds[0]).toEqual(["server.address"]);
   });
 });

@@ -1,5 +1,6 @@
 import {
   commandFlags,
+  designInspectsServer,
   inspectOwnServerForDesign,
   type OwnServerDesignInput,
   readEnvironmentRequirements,
@@ -58,7 +59,7 @@ export function register(program: Command, ctx: CliContext): void {
     ).catch(() => undefined);
     const budget: Money | undefined = interactive ? requirements?.budgetMonthly : undefined;
     let ownServer: OwnServerDesignInput | undefined;
-    if (requirements?.provider === "own") {
+    if (await designInspectsServer(deps.paths, requirements?.provider)) {
       const hostKey = flags.hostKey?.trim();
       const own = servicesOf(ctx).provision?.own;
       ownServer = await inspectOwnServerForDesign(deps, {

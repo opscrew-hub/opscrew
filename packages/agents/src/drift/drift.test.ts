@@ -485,6 +485,26 @@ describe.skipIf(!findExecutable("git"))("runDrift", () => {
     expect((await runDrift(deps, { services })).drift).toEqual([record]);
   });
 
+  it("shows what a connector notes of its firewall as a note, never as drift provision undoes", async () => {
+    const wanted = fakeWantedFirewall("contabo", "202611001");
+    const engine = new DriftEngine({});
+    engine.output = async () => ({ wanted_firewalls: { server: wanted } });
+    const note = "The provider's own firewall is off, so its rules don't apply.";
+    const contabo = Object.assign(new FakeFirewalls(), { notes: async () => [note] });
+    contabo.seed(wanted);
+    const { deps, services } = await setup({
+      plan: testPlan({ provider: "contabo", deployed: true }),
+      engine,
+      services: { firewalls: { contabo } },
+    });
+    const report = await runDrift(deps, { services });
+    expect(report.drift).toEqual([]);
+    expect(report.notes).toContain(note);
+    const text = renderDriftReport(report);
+    expect(text).toContain(`Note: ${note}`);
+    expect(text).not.toContain("would undo");
+  });
+
   it("notes what OpsCrew's record says of Contabo's automated backups, never as drift provision undoes", async () => {
     const engine = new DriftEngine({});
     const backup = (on: boolean) => ({

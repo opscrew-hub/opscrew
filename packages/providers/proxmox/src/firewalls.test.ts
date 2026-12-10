@@ -6,6 +6,7 @@ import {
   buildProxmoxFirewallRules,
   createProxmoxFirewallApi,
   PROXMOX_DATACENTER_FIREWALL_COMMAND,
+  PROXMOX_FIREWALL_OFF_NOTE,
 } from "./firewalls";
 import type { ProxmoxTransport, ProxmoxTransportRequest, ProxmoxTransportResponse } from "./tls";
 
@@ -209,8 +210,9 @@ describe("074 T7406: Proxmox VE VM firewall API", () => {
     const opscrewRules = h.vmState.rules.filter((r) => r.comment?.startsWith("opscrew:"));
     expect(opscrewRules).toHaveLength(6); // 22/v4 + 80/v4 + 80/v6 + 443/v4 + 443/v6 + icmp/v4
 
-    // Second sync and differences are now completely in-place.
+    // Second sync and differences are now completely in-place, and there is nothing to note.
     expect(await h.api.differences(SAMPLE_WANTED)).toEqual([]);
+    expect(await h.api.notes?.(SAMPLE_WANTED)).toEqual([]);
     expect(await h.api.sync(SAMPLE_WANTED)).toEqual([]);
 
     // Updating wanted rules removes stale opscrew: rules and adds new ones without touching user rules.
@@ -241,6 +243,10 @@ describe("074 T7406: Proxmox VE VM firewall API", () => {
     expect(syncResult[0]).toContain(PROXMOX_DATACENTER_FIREWALL_COMMAND);
 
     expect(await h.api.differences(SAMPLE_WANTED)).toEqual([]);
+    // Said as a note, never as a difference.
+    expect(await h.api.notes?.(SAMPLE_WANTED)).toEqual([PROXMOX_FIREWALL_OFF_NOTE]);
+    expect(PROXMOX_FIREWALL_OFF_NOTE).toContain("Proxmox VE's own firewall is off");
+    expect(PROXMOX_FIREWALL_OFF_NOTE).toContain(PROXMOX_DATACENTER_FIREWALL_COMMAND);
     expect(await h.api.remove("opscrew-shop")).toBe(false);
 
     // ZERO non-GET requests anywhere!
