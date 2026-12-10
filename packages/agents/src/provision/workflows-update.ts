@@ -123,11 +123,11 @@ function proposal(plan: DeployPlan, version: string, changes: readonly PathChang
  *
  * Refuses (`PHASE_PRECONDITION`, naming `npx opscrew provision`) a target other than a server, a
  * pipeline other than GitHub, Forgejo or Gitea Actions, a plan with no
- * `deployment.provisionedPlanSha256` (never provisioned, or provisioned by an older OpsCrew), and a
- * plan that changed since in anything but `cicd.skipPaths` and `app.sharedPaths` or that another
- * OpsCrew version provisioned (naming `npx opscrew@<that version> workflows update` when
- * `deployment.provisionedBy`, or for an older record `deployment.generatedBy`, tells it). When
- * every file is already current it says so and opens no pull request.
+ * `deployment.provisionedPlanSha256` and `provisionedBy` (never provisioned, or provisioned by an
+ * older OpsCrew), and a plan that changed since in anything but `cicd.skipPaths` and
+ * `app.sharedPaths` or that another OpsCrew version provisioned (naming
+ * `npx opscrew@<that version> workflows update`). When every file is already current it says so
+ * and opens no pull request.
  */
 export async function updateWorkflows(
   deps: PhaseDeps,
@@ -144,30 +144,21 @@ export async function updateWorkflows(
   if (why !== undefined) throw refuse(why);
   const file = planFile(plan);
   const recorded = plan.deployment.provisionedPlanSha256?.toLowerCase();
-  if (recorded === undefined) {
+  const by = plan.deployment.provisionedBy;
+  if (recorded === undefined || by === undefined) {
     throw refuse(
-      `${file} has no record of an \`opscrew provision\` (deployment.provisionedPlanSha256), so OpsCrew can't tell that the deployment matches the plan.`,
+      `${file} has no record of an \`opscrew provision\` (deployment.provisionedPlanSha256 and deployment.provisionedBy), so OpsCrew can't tell that the deployment matches the plan.`,
     );
   }
   if (recorded !== provisionedPlanSha256(plan, deps.version)) {
-    // The version that provisioned the plan as provision recorded it, else (a plan provisioned
-    // before it did) the one that last wrote the generated files.
-    const { provisionedBy, generatedBy } = plan.deployment;
-    const by = provisionedBy ?? generatedBy;
-    if (by !== undefined && by !== deps.version && recorded === provisionedPlanSha256(plan, by)) {
+    if (by !== deps.version && recorded === provisionedPlanSha256(plan, by)) {
       throw refuse(
         `OpsCrew ${by} provisioned ${plan.app.name} from this plan, and this is OpsCrew ${deps.version}, whose pipeline files can expect server changes only its \`opscrew provision\` makes.`,
         ` To keep that provision, run \`npx opscrew@${by} workflows update${flags}\` instead.`,
       );
     }
-    if (provisionedBy !== undefined) {
-      throw refuse(
-        `${file} changed since the last \`opscrew provision\` (OpsCrew ${provisionedBy}) in more than cicd.skipPaths and app.sharedPaths (a move or replica change that provision recorded counts too), so the pipeline files alone can't follow it.`,
-      );
-    }
     throw refuse(
-      `${file} or OpsCrew's version changed since the last \`opscrew provision\`, so the pipeline files alone can't follow it: the plan changed in more than cicd.skipPaths and app.sharedPaths (a move or replica change that provision recorded counts too), or this OpsCrew (${deps.version}) is not the version that provisioned it.`,
-      ` If only OpsCrew's version changed, \`npx opscrew@<the version that provisioned it> workflows update${flags}\` works too.`,
+      `${file} changed since the last \`opscrew provision\` (OpsCrew ${by}) in more than cicd.skipPaths and app.sharedPaths (a move or replica change that provision recorded counts too), so the pipeline files alone can't follow it.`,
     );
   }
 

@@ -274,7 +274,11 @@ describe("opscrew workflows update (T7716 / FR-7716)", () => {
     const file = join(cwd, "opscrew", "environments", "staging", "plan.yaml");
     await writeArtifact("plan", file, {
       ...staging,
-      deployment: { ...staging.deployment, provisionedPlanSha256: "0".repeat(64) },
+      deployment: {
+        ...staging.deployment,
+        provisionedPlanSha256: "0".repeat(64),
+        provisionedBy: "0.2.15",
+      },
     });
     const ctx = withServices(createTestContext({ cwd, version: "0.2.15" }), { fetch: throwing });
     expect(await main(["node", "opscrew", "workflows", "update", "--env", "staging"], ctx)).toBe(1);

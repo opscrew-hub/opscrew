@@ -115,7 +115,8 @@ npx opscrew workflows update --env staging
 It refuses, changes nothing, and tells you to run `npx opscrew provision` instead, when:
 
 - the environment was never provisioned, or was last provisioned by an OpsCrew that didn't record
-  it: provision records what it applied as `deployment.provisionedPlanSha256` in the plan;
+  it: provision records what it applied as `deployment.provisionedPlanSha256`, with its version
+  as `deployment.provisionedBy`, in the plan;
 - the plan changed since that provision in anything but `cicd.skipPaths` and `app.sharedPaths`
   (a move or a replica change that provision recorded counts as a change too);
 - you run another OpsCrew version than the one that provisioned the environment. A newer

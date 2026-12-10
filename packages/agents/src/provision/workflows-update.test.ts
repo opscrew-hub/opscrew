@@ -370,6 +370,31 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     expect(elsewhere.handler.requests).toEqual([]);
     expect(keyless.handler.requests).toEqual([]);
   });
+
+  it("stops on main while provision's pull request is still open, naming itself", async () => {
+    const project = await serverProject();
+    const first = await project.provisionDeps();
+    await runProvision(first.deps, { services: first.services });
+    const url = "https://github.com/acme/shop/pull/7";
+    project.github.openPulls.set("opscrew/deploy-setup", { number: 7, url });
+    // Back on main, with the deployment files the open pull request carries.
+    await project.git(project.root, "switch", "main");
+    await project.git(project.root, "checkout", "opscrew/deploy-setup", "--", "opscrew");
+
+    const { deps, handler } = await project.updateDeps(() => true);
+    const services = throwingServices(
+      only(project.github, ["getRepo", "findOpenPullRequest"], "GitHub"),
+    );
+    const error = (await updateWorkflows(deps, { services }).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain(`pull request ${url} from an earlier OpsCrew run`);
+    expect(error.hint).toBe(
+      `Run \`git checkout opscrew/deploy-setup\`, then run \`opscrew workflows update\` again. To start a new pull request instead, merge or close ${url} first.`,
+    );
+    expect(handler.requests).toEqual([]);
+  });
 });
 
 describe.skipIf(!findExecutable("git"))("updateWorkflows on a preview environment", () => {
@@ -390,6 +415,7 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a preview environmen
       deployment: {
         ...plan.deployment,
         provisionedPlanSha256: provisionedPlanSha256(plan, deps.version),
+        provisionedBy: deps.version,
       },
     });
     await project.git(project.root, "add", "opscrew");
@@ -421,6 +447,7 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
           deployment: {
             ...plan.deployment,
             provisionedPlanSha256: provisionedPlanSha256(plan, deps.version),
+            provisionedBy: deps.version,
           },
         }
       : plan;
@@ -440,6 +467,23 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
     );
   });
 
+  it("a record without the version that provisioned it, which is no record", async () => {
+    const plan = testPlan({ deployed: true });
+    const deps = await createTestPhaseDeps();
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        generatedBy: deps.version,
+        provisionedPlanSha256: provisionedPlanSha256(plan, deps.version),
+      },
+    });
+    const error = (await updateWorkflows(deps).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error.message).toBe(
+      "opscrew/plan.yaml has no record of an `opscrew provision` (deployment.provisionedPlanSha256 and deployment.provisionedBy), so OpsCrew can't tell that the deployment matches the plan. Nothing was changed.",
+    );
+  });
+
   it("a plan changed since in more than cicd.skipPaths and app.sharedPaths", async () => {
     const plan = testPlan({ deployed: true });
     const deps = await createTestPhaseDeps();
@@ -449,44 +493,23 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
       deployment: {
         ...plan.deployment,
         provisionedPlanSha256: provisionedPlanSha256(plan, deps.version),
+        provisionedBy: deps.version,
       },
     });
     const error = (await updateWorkflows(deps).catch((e: unknown) => e)) as OpsCrewError;
     expect(error.code).toBe("PHASE_PRECONDITION");
-    expect(error.message).toContain(
-      "opscrew/plan.yaml or OpsCrew's version changed since the last `opscrew provision`",
+    expect(error.message).toBe(
+      "opscrew/plan.yaml changed since the last `opscrew provision` (OpsCrew 0.0.0-test) in more than cicd.skipPaths and app.sharedPaths (a move or replica change that provision recorded counts too), so the pipeline files alone can't follow it. Nothing was changed.",
     );
-    expect(error.message).toContain("a move or replica change that provision recorded");
-    expect(error.hint).toContain("`npx opscrew provision`");
-    expect(error.hint).toContain(
-      "`npx opscrew@<the version that provisioned it> workflows update`",
+    expect(error.hint).toBe(
+      "Run `npx opscrew provision`: it writes the pipeline files with the rest of the deployment.",
     );
   });
 
   it("another OpsCrew version than the one that provisioned the plan, naming that version", async () => {
     const plan = testPlan({ deployed: true });
     const deps = await createTestPhaseDeps({ version: "0.2.16" });
-    await writeArtifact("plan", deps.paths.files.plan, {
-      ...plan,
-      deployment: {
-        ...plan.deployment,
-        generatedBy: "0.2.15",
-        provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.15"),
-      },
-    });
-    const error = (await updateWorkflows(deps).catch((e: unknown) => e)) as OpsCrewError;
-    expect(error.code).toBe("PHASE_PRECONDITION");
-    expect(error.message).toContain("OpsCrew 0.2.15 provisioned shop from this plan");
-    expect(error.message).toContain("this is OpsCrew 0.2.16");
-    expect(error.hint).toContain("`npx opscrew provision`");
-    expect(error.hint).toContain("`npx opscrew@0.2.15 workflows update`");
-  });
-
-  it("names the version provision recorded (provisionedBy) over generatedBy", async () => {
-    const plan = testPlan({ deployed: true });
-    const deps = await createTestPhaseDeps({ version: "0.2.17" });
     const record = {
-      generatedBy: "0.2.16",
       provisionedBy: "0.2.15",
       provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.15"),
     };
@@ -495,8 +518,13 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
       deployment: { ...plan.deployment, ...record },
     });
     const error = (await updateWorkflows(deps).catch((e: unknown) => e)) as OpsCrewError;
-    expect(error.message).toContain("OpsCrew 0.2.15 provisioned shop from this plan");
-    expect(error.hint).toContain("`npx opscrew@0.2.15 workflows update`");
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toBe(
+      "OpsCrew 0.2.15 provisioned shop from this plan, and this is OpsCrew 0.2.16, whose pipeline files can expect server changes only its `opscrew provision` makes. Nothing was changed.",
+    );
+    expect(error.hint).toBe(
+      "Run `npx opscrew provision`: it writes the pipeline files with the rest of the deployment. To keep that provision, run `npx opscrew@0.2.15 workflows update` instead.",
+    );
 
     // The plan changed as well: only provision helps, and the message says which OpsCrew ran it.
     await writeArtifact("plan", deps.paths.files.plan, {
@@ -505,12 +533,10 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
       deployment: { ...plan.deployment, ...record },
     });
     const changed = (await updateWorkflows(deps).catch((e: unknown) => e)) as OpsCrewError;
-    expect(changed.message).toBe(
-      "opscrew/plan.yaml changed since the last `opscrew provision` (OpsCrew 0.2.15) in more than cicd.skipPaths and app.sharedPaths (a move or replica change that provision recorded counts too), so the pipeline files alone can't follow it. Nothing was changed.",
+    expect(changed.message).toContain(
+      "changed since the last `opscrew provision` (OpsCrew 0.2.15)",
     );
-    expect(changed.hint).toBe(
-      "Run `npx opscrew provision`: it writes the pipeline files with the rest of the deployment.",
-    );
+    expect(changed.hint).not.toContain("npx opscrew@");
   });
 
   it("a managed cloud target", async () => {
@@ -534,7 +560,9 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
         },
       }),
     });
-    expect(await refusal(aws)).toContain("managed cloud");
+    expect(await refusal(aws)).toBe(
+      "`opscrew workflows update` writes the pipeline files of an app on a server; this app runs on a managed cloud (AWS, Azure or Google Cloud), whose pipeline files only `opscrew provision` writes. Nothing was changed.",
+    );
   });
 
   it.each([
