@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FAKE_ACCOUNT_ID } from "@opscrew/connector-cloudflare/testing";
-import { generateAgeIdentity, OpsCrewError } from "@opscrew/core";
+import { agePostQuantumAvailable, generateAgeIdentity, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { IMAGES } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -18,7 +18,7 @@ import {
 } from "./__fixtures__/world";
 import { deleteSnapshot } from "./delete";
 import { listSnapshots } from "./list";
-import { offsiteBucket } from "./restore-offsite";
+import { bucketDecrypted, offsiteBucket } from "./restore-offsite";
 import { snapshotRun } from "./run";
 
 const ON_SERVER = "20261106T190000Z";
@@ -196,6 +196,33 @@ describe.skipIf(!SH_AVAILABLE)("the off-server bucket from this computer", () =>
     }
     expect(shown).not.toContain(SERVER_IPV4);
   });
+
+  it.skipIf(!agePostQuantumAvailable())(
+    "opens a copy made for a post-quantum key with a key file holding both kinds (078, needs Node.js 24.15 or later)",
+    async () => {
+      const world = await snapshotWorld(plan());
+      const legacy = generateAgeIdentity(undefined, { postQuantum: false });
+      const hybrid = generateAgeIdentity(undefined, { postQuantum: true });
+      const bucket = new FakeBucket("shop-backups");
+      const path = `${ONLY_IN_BUCKET}/about.json.age`;
+      bucket.put(path, JSON.stringify(about(ONLY_IN_BUCKET)), hybrid.recipient);
+      world.deps.env = { ...world.deps.env, ...OFFSITE_ENV };
+      world.deps.runner = bucket.runner(world.deps.runner);
+      world.deps.streams = bucket.streams();
+      const run = await snapshotRun(world.deps);
+      const offsite = await offsiteBucket(run, {}, "opscrew snapshot list");
+      if (offsite === undefined) throw new Error("no off-server bucket");
+      const keyFile = [legacy, hybrid]
+        .flatMap((key) => [`# public key: ${key.recipient}`, key.identity])
+        .join("\r\n");
+
+      const chunks: Buffer[] = [];
+      for await (const chunk of bucketDecrypted(run, offsite, keyFile, path)) {
+        chunks.push(chunk as Buffer);
+      }
+      expect(JSON.parse(Buffer.concat(chunks).toString("utf8"))).toEqual(about(ONLY_IN_BUCKET));
+    },
+  );
 
   it("lists the copies only the user's own bucket or SFTP folder holds, reached as the servers reach them (T2756)", async () => {
     const own = (offsite: object) =>
