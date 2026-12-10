@@ -60,6 +60,9 @@ cicd:
     - .github/ISSUE_TEMPLATE/**
 ```
 
+A push that changes only listed paths starts no run of the deploy workflow: GitHub doesn't start
+it, so nothing builds or deploys.
+
 - Each entry is a GitHub path pattern from the repository root, also for an app in a folder
   (`apps/web/docs/**`, not `docs/**`, for docs inside `apps/web`).
 - `*` stays inside one folder and `**` crosses folders: `*.md` matches `README.md` at the root
@@ -84,7 +87,9 @@ starts from a floating tag (such as `node:22` without a digest), the newer base 
 the next code push, or when you run the deploy workflow by hand (see below).
 
 The list works on GitHub Actions and on Forgejo or Gitea Actions. GitLab CI, Azure Pipelines and
-Bitbucket Pipelines don't take it: OpsCrew refuses a plan that sets it for them.
+Bitbucket Pipelines don't take it: OpsCrew refuses a plan that sets it for them. A managed cloud
+target doesn't take it either, because its deploy workflow has no path filter; remove the list
+there.
 
 ## Pushes with many files
 
