@@ -334,7 +334,7 @@ to the research.
 
 ## Wave 3b: `workflows update` (stacked on wave 1, its own pull request, first after 078)
 
-- [ ] T7716 `opscrew workflows update`
+- [x] T7716 `opscrew workflows update`
   - **Owns:** in `packages/cli/src/commands/workflows.ts`, the `update` subcommand, and
     `workflows.test.ts`; a new `packages/agents/src/provision/workflows-update.ts` and its test;
     in `packages/agents/src/index.ts`, its export; (shared, approved by the lead in design 7) in
