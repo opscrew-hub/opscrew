@@ -1169,6 +1169,7 @@ async function provisionFlow(
         plan,
         outputs: createdState,
         adoption: services.provider?.adoption,
+        approving: approveHash !== undefined,
         command,
       });
     }

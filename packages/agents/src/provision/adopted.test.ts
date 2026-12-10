@@ -77,19 +77,31 @@ const LISTED: AdoptableServer = {
   ipv6: IPV6,
 };
 
-/** The plan's JSON with the record of the adopted server the plan creates. */
-function planJson(id = ID, ipv4 = OWN_IPV4, actions = ["create"]) {
+/** The record's input in the plan: the adopted server's provider, id and address. */
+const INPUT = { provider: ADOPTER, server_id: ID, ipv4_address: OWN_IPV4 };
+
+/** The plan's JSON with the record of the adopted server the plan creates, its input `input`. */
+function planJson(input: Record<string, unknown> = INPUT, actions = ["create"]) {
   return {
     format_version: "1.2",
-    resource_changes: [
+    resource_changes: [{ address: ADDRESS, change: { actions, after: { input } } }],
+  };
+}
+
+/** A saved plan that creates the record (or, with `no-op`, finds it in the state). */
+function savedPlan(input: Record<string, unknown> = INPUT, action: "create" | "no-op" = "create") {
+  return {
+    planHash: "a".repeat(64),
+    changes: [
       {
         address: ADDRESS,
-        change: {
-          actions,
-          after: { input: { provider: ADOPTER, server_id: id, ipv4_address: ipv4 } },
-        },
+        type: "terraform_data",
+        name: "server",
+        provider: "terraform.io/builtin/terraform",
+        action,
       },
     ],
+    planJson: planJson(input, [action]),
   };
 }
 
@@ -171,6 +183,7 @@ describe("requireAdoptableServer: the read before the plan", () => {
       plan: w.plan,
       outputs: undefined,
       adoption: api,
+      approving: false,
       command: COMMAND,
     });
     expect(server).toEqual(LISTED);
@@ -202,6 +215,7 @@ describe("requireAdoptableServer: the read before the plan", () => {
           plan: w.plan,
           outputs: undefined,
           adoption: api,
+          approving: false,
           command: COMMAND,
         }),
       ).rejects.toMatchObject({
@@ -218,7 +232,7 @@ describe("requireAdoptableServer: the read before the plan", () => {
     const w = await world();
     const events: string[] = [];
     const { api } = fakeAdoption(events, [{ ...LISTED, claimedByApp: "shop" }]);
-    const input = { plan: w.plan, adoption: api, command: COMMAND };
+    const input = { plan: w.plan, adoption: api, approving: false, command: COMMAND };
     await requireAdoptableServer(w.deps, { ...input, outputs: { server_id: ID } });
     await expect(
       requireAdoptableServer(w.deps, { ...input, outputs: { server_id: "2002" } }),
@@ -228,28 +242,45 @@ describe("requireAdoptableServer: the read before the plan", () => {
     });
     expect(events).toEqual(["list servers"]);
   });
+
+  it("with --approve, records nothing and stops when the address changed since the plan", async () => {
+    const w = await world({ record: { ipv4: OWN_IPV4, ipv6: IPV6 } });
+    const input = { plan: w.plan, outputs: undefined, approving: true, command: COMMAND };
+    // The same address: it goes on.
+    await requireAdoptableServer(w.deps, { ...input, adoption: fakeAdoption([]).api });
+    // Another address: it stops, and the recorded one stays.
+    const moved = fakeAdoption([], [{ ...LISTED, ipv4: "203.0.113.99", ipv6: "2001:db8::99" }]);
+    await expect(
+      requireAdoptableServer(w.deps, { ...input, adoption: moved.api }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        "changed since the plan was saved, so OpsCrew applied nothing; plan again",
+      ),
+    });
+    expect(await readAdoptedServer(w.deps.paths)).toMatchObject({ ipv4: OWN_IPV4, ipv6: IPV6 });
+  });
 });
 
 describe("the approval and the adoption after it", () => {
   it("names the server in the approval and says it is never wiped", () => {
-    const notes = adoptionNotes(adoptedPlan(), { planJson: planJson() });
+    const notes = adoptionNotes(adoptedPlan(), savedPlan());
     expect(notes).toHaveLength(1);
     expect(notes[0]).toContain(`${adopter.displayName} ${adopter.serverNoun} ${ID} you ordered`);
     expect(notes[0]).toContain("It never wipes or reinstalls");
     // Once the state holds the record, or for a plan that adopts nothing: no note.
-    expect(adoptionNotes(adoptedPlan(), { planJson: planJson(ID, OWN_IPV4, ["no-op"]) })).toEqual(
-      [],
-    );
-    expect(adoptionNotes(ownPlan(), { planJson: planJson() })).toEqual([]);
+    expect(adoptionNotes(adoptedPlan(), savedPlan(INPUT, "no-op"))).toEqual([]);
+    expect(adoptionNotes(ownPlan(), savedPlan())).toEqual([]);
   });
 
   it("adopts by the id the approved plan holds, never reinstalling, audited", async () => {
-    const w = await world({ record: { serverId: "2002" } });
+    const w = await world({ record: { serverId: "2002", ipv4: OWN_IPV4 } });
     const events: string[] = [];
     const { api, requests } = fakeAdoption(events);
     await adoptApproved(w.deps, {
       plan: w.plan,
-      saved: { planHash: "a".repeat(64), planJson: planJson() },
+      // A saved plan's JSON holds the address redacted: the recorded one is compared.
+      saved: savedPlan({ ...INPUT, ipv4_address: "[REDACTED:server-address]" }),
       adoption: api,
       deployPublicKey: "ssh-ed25519 AAAAdeploy",
       phase: "provision",
@@ -269,10 +300,11 @@ describe("the approval and the adoption after it", () => {
     expect(actions).toEqual(["adopt server", "adopted server"]);
   });
 
-  it("stops when the adoption fails or the provider reports another address", async () => {
-    const w = await world();
+  it("stops when the adoption fails or the provider reports another address than recorded", async () => {
+    const w = await world({ record: { ipv4: "203.0.113.99" } });
     const input = {
       plan: w.plan,
+      saved: savedPlan(),
       deployPublicKey: "ssh-ed25519 AAAAdeploy",
       phase: "provision" as const,
       command: COMMAND,
@@ -282,24 +314,38 @@ describe("the approval and the adoption after it", () => {
         throw new Error("SCP said no");
       },
     };
-    await expect(
-      adoptApproved(w.deps, {
-        ...input,
-        saved: { planHash: "a".repeat(64), planJson: planJson() },
-        adoption: failing,
-      }),
-    ).rejects.toMatchObject({
+    await expect(adoptApproved(w.deps, { ...input, adoption: failing })).rejects.toMatchObject({
       code: "PROVIDER_ERROR",
       message: expect.stringContaining("Nothing was applied"),
     });
     const { api } = fakeAdoption([]);
-    await expect(
-      adoptApproved(w.deps, {
-        ...input,
-        saved: { planHash: "a".repeat(64), planJson: planJson(ID, "203.0.113.99") },
-        adoption: api,
-      }),
-    ).rejects.toMatchObject({ code: "PHASE_PRECONDITION" });
+    await expect(adoptApproved(w.deps, { ...input, adoption: api })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("than the approved plan was made with"),
+    });
+  });
+
+  it("stops, adopting nothing, when the plan creates the record without saying which server", async () => {
+    const w = await world({ record: { ipv4: OWN_IPV4 } });
+    const adopt = vi.fn();
+    for (const input of [{ provider: ADOPTER }, { ...INPUT, server_id: "[REDACTED]" }]) {
+      const saved = savedPlan(input);
+      await expect(
+        adoptApproved(w.deps, {
+          plan: w.plan,
+          saved,
+          adoption: { adopt },
+          deployPublicKey: "ssh-ed25519 AAAAdeploy",
+          phase: "provision",
+          command: COMMAND,
+        }),
+      ).rejects.toMatchObject({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("doesn't say which one"),
+      });
+      expect(() => adoptionNotes(w.plan, saved)).toThrow(/doesn't say which one/);
+    }
+    expect(adopt).not.toHaveBeenCalled();
   });
 
   it("adopts nothing for a plan whose server OpsCrew creates", async () => {
@@ -315,14 +361,14 @@ describe("the approval and the adoption after it", () => {
     const deps = await createTestPhaseDeps();
     await adoptApproved(deps, {
       plan,
-      saved: { planHash: "a".repeat(64), planJson: planJson() },
+      saved: savedPlan(),
       adoption: { adopt },
       deployPublicKey: "ssh-ed25519 AAAAdeploy",
       phase: "provision",
       command: COMMAND,
     });
     expect(adopt).not.toHaveBeenCalled();
-    expect(adoptionNotes(plan, { planJson: planJson() })).toEqual([]);
+    expect(adoptionNotes(plan, savedPlan())).toEqual([]);
   });
 });
 
@@ -373,9 +419,10 @@ describe.skipIf(!findExecutable("git"))("runProvision for a server the user orde
     const engine = new AdoptingEngine(events);
     const adoption = fakeAdoption(events, servers);
     const tagged: AppServer[] = [];
+    const github = new FakeGitHub();
     const services: ProvisionServices = {
       engine: async () => engine,
-      github: new FakeGitHub(),
+      github,
       cloudflare: ownCloudflare(),
       tcpConnect: async () => true,
       sleep: async () => undefined,
@@ -390,7 +437,7 @@ describe.skipIf(!findExecutable("git"))("runProvision for a server the user orde
       },
       firewalls: { [ADOPTER]: new FakeFirewalls((entry) => events.push(entry)) },
     };
-    return { ...w, events, requests, engine, services, adoption };
+    return { ...w, events, requests, engine, services, adoption, github };
   }
 
   it("lists, then adopts after approval 1, applies the firewall and sets it up as root after approval 2", async () => {
@@ -440,6 +487,17 @@ describe.skipIf(!findExecutable("git"))("runProvision for a server the user orde
     expect(p.deps.reporter.text()).not.toContain("cloud-init");
   });
 
+  it("says in the pull request that OpsCrew adopted the server you ordered and destroy only releases it", async () => {
+    const p = await provisionWorld();
+    await runProvision(p.deps, { services: p.services, hostKey: ED25519_FINGERPRINT });
+    const body = p.github.pulls[0]?.body ?? "";
+    expect(body).toContain(
+      `It also records the ${adopter.serverNoun} you ordered at ${adopter.displayName}, which OpsCrew adopted for the app: \`opscrew destroy\` releases it and never deletes it.`,
+    );
+    expect(body).not.toContain("It also creates the");
+    expect(body).not.toContain("never creates, reinstalls or deletes your server");
+  });
+
   it("stops before any plan when the server is tagged for another app", async () => {
     const p = await provisionWorld([{ ...LISTED, claimedByApp: "blog" }]);
     await expect(
@@ -466,5 +524,58 @@ describe.skipIf(!findExecutable("git"))("runProvision for a server the user orde
     expect(p.events).not.toContain("engine apply");
     expect(p.events.some((event) => event.startsWith("ssh "))).toBe(false);
     expect(await readOwnServer(p.deps.paths)).toBeUndefined();
+  });
+
+  /** `--plan-only`, then the hashes it printed to `--approve`. */
+  async function planOnly(p: Awaited<ReturnType<typeof provisionWorld>>) {
+    const planned = await runProvision(p.deps, {
+      services: p.services,
+      hostKey: ED25519_FINGERPRINT,
+      planOnly: true,
+    });
+    expect(p.events).not.toContain("adopt");
+    expect(p.engine.applies).toEqual([]);
+    return {
+      planned,
+      hashes: [planned.cloudflarePlanHash, planned.planHash].filter(
+        (hash): hash is string => hash !== undefined,
+      ),
+    };
+  }
+
+  it("adopts on a scripted --approve of the plan --plan-only saved, its address redacted there", async () => {
+    const p = await provisionWorld();
+    const { planned, hashes } = await planOnly(p);
+    const result = await runProvision(p.deps, {
+      services: p.services,
+      hostKey: ED25519_FINGERPRINT,
+      approveHashes: hashes,
+    });
+    expect(p.adoption.requests).toMatchObject([{ serverId: ID, app: "shop", reinstall: false }]);
+    expect(result).toMatchObject({ applied: true, planHash: planned.planHash });
+    // The saved plan was applied, not made again, and the server set up after it.
+    expect(p.engine.plans).toHaveLength(1);
+    expect(p.host.applies).toHaveLength(1);
+    expect(await readOwnServer(p.deps.paths)).toMatchObject({ host: OWN_IPV4, user: "root" });
+  });
+
+  it("stops a scripted --approve when the address changed since --plan-only, adopting nothing", async () => {
+    const listed = [LISTED];
+    const p = await provisionWorld(listed);
+    const { hashes } = await planOnly(p);
+    listed[0] = { ...LISTED, ipv4: "203.0.113.99" };
+    await expect(
+      runProvision(p.deps, {
+        services: p.services,
+        hostKey: ED25519_FINGERPRINT,
+        approveHashes: hashes,
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("changed since the plan was saved"),
+    });
+    expect(p.events).not.toContain("adopt");
+    expect(p.engine.applies).toEqual([]);
+    expect((await readAdoptedServer(p.deps.paths))?.ipv4).toBe(OWN_IPV4);
   });
 });

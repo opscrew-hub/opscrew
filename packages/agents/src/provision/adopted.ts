@@ -37,7 +37,9 @@ export function adoptedTarget(plan: Pick<DeployPlan, "target">): CreatedTarget |
  * account's servers, and the one the interview named (`.opscrew/server.json` → `adopted`) must be
  * there, enabled, with a public IPv4 address, and not tagged for another app; once the
  * infrastructure state holds a server (`outputs`' `server_id`), it must be that one. Its addresses
- * are recorded for the root's variables and registered with the redactor. Returns it as listed.
+ * are recorded for the root's variables and registered with the redactor. With `approving` (a
+ * saved plan's `--approve`), nothing is recorded: the IPv4 address must still be the one recorded
+ * when the plan was made. Returns it as listed.
  * @throws OpsCrewError `PHASE_PRECONDITION` saying what is wrong, before anything changes;
  * `CREDENTIALS_MISSING` when the provider can't be reached.
  */
@@ -49,6 +51,8 @@ export async function requireAdoptableServer(
     outputs: Readonly<Record<string, unknown>> | undefined;
     /** The provider's adoption API (default: its connector's). */
     adoption?: Pick<ServerAdoptionApi, "listAdoptable"> | undefined;
+    /** True when a saved plan is applied (`--approve`): its addresses are the recorded ones. */
+    approving: boolean;
     command: string;
   },
 ): Promise<AdoptableServer> {
@@ -104,6 +108,16 @@ export async function requireAdoptableServer(
   for (const address of [ipv4, ipv6]) {
     if (address !== undefined) deps.redactor.addName(address, "server-address");
   }
+  if (input.approving) {
+    if (record.ipv4 === ipv4) return server;
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The address of ${displayName}'s ${named} changed since the plan was saved, so OpsCrew applied nothing; plan again. Nothing was changed.`,
+      {
+        hint: "Run `opscrew provision` without `--approve` to plan again, then approve the new plan.",
+      },
+    );
+  }
   const { ipv4: _ipv4, ipv6: _ipv6, ...answers } = record;
   await recordAdoptedServer(deps.paths, {
     ...answers,
@@ -127,37 +141,46 @@ const AdoptedInputSchema = z.looseObject({
   input: z.looseObject({
     provider: z.string(),
     server_id: z.string().regex(/^[1-9][0-9]*$/),
-    ipv4_address: z.string(),
   }),
 });
 
-/** What `saved` adopts: the id and address of the server its plan creates the record of. */
+/** What `saved` adopts: the id of the server its plan creates the record of. */
 interface PlannedAdoption {
   created: CreatedTarget;
   id: string;
-  ipv4: string;
 }
 
 /**
  * The server `saved` adopts for `plan`: the app's server record (`module.server.<serverResourceType>`)
  * the plan creates at a provider whose servers OpsCrew adopts, read from the plan's JSON; none for
  * any other plan, and once the state holds the record.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the plan creates the record but its JSON doesn't
+ * say which server, so nothing is adopted or applied.
  */
 function plannedAdoption(
   plan: Pick<DeployPlan, "target">,
-  saved: Pick<SavedPlan, "planJson">,
+  saved: Pick<SavedPlan, "changes" | "planJson">,
 ): PlannedAdoption | undefined {
   const created = adoptedTarget(plan);
   if (created === undefined) return undefined;
   const address = `module.server.${cloudProvider(created.provider).terraform.serverResourceType}`;
+  const creates = saved.changes.some(
+    (change) => change.address === address && change.action === "create",
+  );
+  if (!creates) return undefined;
   const json = PlanJsonSchema.safeParse(saved.planJson);
   const change = (json.success ? (json.data.resource_changes ?? []) : []).find(
     (resource) => resource.address === address,
   );
-  if (change?.change.actions.join() !== "create") return undefined;
-  const after = AdoptedInputSchema.safeParse(change.change.after);
-  if (!after.success || after.data.input.provider !== created.provider) return undefined;
-  return { created, id: after.data.input.server_id, ipv4: after.data.input.ipv4_address };
+  const after = AdoptedInputSchema.safeParse(change?.change.after);
+  if (!after.success || after.data.input.provider !== created.provider) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The plan records the ${cloudProvider(created.provider).serverNoun} you ordered, but its JSON doesn't say which one, so OpsCrew adopts and applies nothing. Nothing was changed.`,
+      { hint: "Run `opscrew provision` again without `--approve` to plan again." },
+    );
+  }
+  return { created, id: after.data.input.server_id };
 }
 
 /**
@@ -167,7 +190,7 @@ function plannedAdoption(
  */
 export function adoptionNotes(
   plan: Pick<DeployPlan, "target" | "app">,
-  saved: Pick<SavedPlan, "planJson">,
+  saved: Pick<SavedPlan, "changes" | "planJson">,
 ): string[] {
   const planned = plannedAdoption(plan, saved);
   if (planned === undefined) return [];
@@ -180,16 +203,17 @@ export function adoptionNotes(
 /**
  * After the approval of `saved` and before its apply: adopts the server the approved plan records,
  * by the id in the plan (never by a name), through the provider's connector, audited, never with a
- * reinstall; then checks that the provider reports the address the plan holds. Nothing for a plan
- * that adopts no server.
+ * reinstall; then checks that the provider reports the address the plan was made with, the one
+ * recorded in `.opscrew/server.json` (`adopted.ipv4`, the plan's `TF_VAR_adopted_ipv4`). Nothing for
+ * a plan that adopts no server.
  * @throws OpsCrewError `PROVIDER_ERROR` when the adoption fails, and `PHASE_PRECONDITION` when the
  * address differs; nothing is applied then.
  */
 export async function adoptApproved(
-  deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version" | "reporter" | "audit">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "fetch" | "redactor" | "version" | "reporter" | "audit">,
   input: {
     plan: DeployPlan;
-    saved: Pick<SavedPlan, "planHash" | "planJson">;
+    saved: Pick<SavedPlan, "planHash" | "changes" | "planJson">;
     /** The provider's adoption API (default: its connector's). */
     adoption?: Pick<ServerAdoptionApi, "adopt"> | undefined;
     /** The project's deploy key, which the provider keeps for the server. */
@@ -203,6 +227,7 @@ export async function adoptApproved(
   const { provider } = planned.created;
   const { displayName, serverNoun, texts } = cloudProvider(provider);
   const app = input.plan.app.name;
+  const expected = (await readAdoptedServer(deps.paths))?.ipv4;
   const audit = (action: string, detail: string) =>
     deps.audit.append({
       kind: "provider-call",
@@ -236,16 +261,18 @@ export async function adoptApproved(
         `OpsCrew could not adopt the ${displayName} ${serverNoun} ${planned.id}: ${reasonOf(error)}. Nothing was applied.`,
       ),
       {
-        hint: `${hintOf(error)}Check it in ${texts.runbook.console}, then run \`${input.command}\` again.`,
+        hint: deps.redactor.redact(
+          `${hintOf(error)}Check it in ${texts.runbook.console}, then run \`${input.command}\` again.`,
+        ),
         cause: error,
       },
     );
   }
   await audit("adopted server", `tagged for ${app}`);
-  if (adopted.ipv4 !== planned.ipv4) {
+  if (expected === undefined || adopted.ipv4 !== expected) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `${displayName} reports another address for ${serverNoun} ${planned.id} than the approved plan holds, so OpsCrew applied nothing. The ${serverNoun} is tagged for ${app}; nothing on it changed.`,
+      `${displayName} reports another address for ${serverNoun} ${planned.id} than the approved plan was made with, so OpsCrew applied nothing. The ${serverNoun} is tagged for ${app}; nothing on it changed.`,
       { hint: `Run \`${input.command}\` again: it reads the address again and plans with it.` },
     );
   }
