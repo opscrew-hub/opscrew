@@ -576,6 +576,16 @@ describe("provision of a created own server (074 design 8, steps 1–6)", () => 
       );
     });
 
+    it("trusts nothing pinned for another server the state held before", async () => {
+      const w = await leased();
+      const error = await handOffLeased(w, reporting(NEW_LEASE), {
+        ...createdOutputs(OLD_LEASE),
+        server_id: "100",
+      }).catch((e) => e);
+      expect(error.message).toContain("This is OpsCrew's first connection");
+      expect(error.message).not.toContain("changed since you confirmed it");
+    });
+
     it("keeps the state's address while the guest agent doesn't answer", async () => {
       const w = await leased();
       const handed = await handOffLeased(w, reporting(undefined));
