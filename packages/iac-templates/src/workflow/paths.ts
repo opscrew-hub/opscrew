@@ -50,6 +50,11 @@ const PREVIEW_WORKFLOWS = previewWorkflowPathFor().replace(/\.yml$/, "*.yml");
  * infrastructure, the reports, the other environments' and apps' files), every other deploy
  * workflow, every preview workflow, and the folders of the repository's other apps (`ctx.otherAppDirs`) that are not
  * within one of its shared folders. Its shared folders and `reads` then come back.
+ *
+ * The plan's `cicd.skipPaths` come as `!` patterns right before what the run reads (after the
+ * app's folder, or after a root app's leave-outs), so they never leave out a path the run reads.
+ * What the run reads then comes in full, also a pattern equal to one before it; without skip
+ * entries the filter is the same list with its repeats dropped.
  */
 export function pushPaths(
   plan: DeployPlan,
@@ -59,21 +64,26 @@ export function pushPaths(
   const own = cleanRepoPath(plan.app.buildContext);
   const shared = (plan.app.sharedPaths ?? []).map(cleanRepoPath);
   const always = [...shared.flatMap(sharedPatterns), ...reads, plan.cicd.workflowPath];
-  if (own !== ".") return [...new Set([inFolder(own), ...always])];
-  const apart = (ctx.otherAppDirs ?? [])
-    .map(cleanRepoPath)
-    .filter((dir) => dir !== "." && !shared.some((folder) => within(folder, dir)));
-  return [
-    ...new Set([
-      "**",
-      "!opscrew/**",
-      `!${deployWorkflows(plan)}`,
-      `!${PREVIEW_WORKFLOWS}`,
-      ...apart.map((dir) => `!${inFolder(dir)}`),
-      ...always,
-    ]),
-  ];
+  const skip = (plan.cicd.skipPaths ?? []).map((path) => `!${path}`);
+  const head =
+    own === "."
+      ? [
+          "**",
+          "!opscrew/**",
+          `!${deployWorkflows(plan)}`,
+          `!${PREVIEW_WORKFLOWS}`,
+          ...(ctx.otherAppDirs ?? [])
+            .map(cleanRepoPath)
+            .filter((dir) => dir !== "." && !shared.some((folder) => within(folder, dir)))
+            .map((dir) => `!${inFolder(dir)}`),
+        ]
+      : [inFolder(own)];
+  if (skip.length === 0) return unique([...head, ...always]);
+  return [...unique([...head, ...skip]), ...unique(always)];
 }
+
+/** `patterns` without repeats, each kept where it first comes. */
+const unique = (patterns: readonly string[]) => [...new Set(patterns)];
 
 /**
  * Every file directly at the repository root but Markdown (GitHub's `*` stays out of folders): a
