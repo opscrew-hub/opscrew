@@ -681,7 +681,8 @@ export async function runInterview(
       await recordCreatedServer(paths, created);
       // A first new server: an earlier server's login is forgotten, so design never inspects it
       // and provision records the new server's own once it answers. The same server again: the
-      // login provision recorded (address, user, port, host key) takes the new answers.
+      // login provision recorded (address, user, port, host key) takes the new answers; its
+      // public addresses only while the server isn't at home, where they're detected on each run.
       const login = createdBefore ? await readOwnServer(paths) : undefined;
       if (login === undefined) await recordOwnServer(paths, undefined);
       else {
@@ -691,9 +692,16 @@ export async function runInterview(
           reachable: _reach,
           serve: _serve,
           home,
+          publicIpv4,
+          publicIpv6,
           ...kept
         } = login;
-        await recordOwnServer(paths, { ...kept, ...createdAnswers(created, home) });
+        await recordOwnServer(paths, {
+          ...kept,
+          ...(created.home === undefined && publicIpv4 !== undefined ? { publicIpv4 } : {}),
+          ...(created.home === undefined && publicIpv6 !== undefined ? { publicIpv6 } : {}),
+          ...createdAnswers(created, home),
+        });
       }
       reporter.info(
         "Saved the new server's address and how OpsCrew logs in to it in .opscrew/server.json, on this computer only.",

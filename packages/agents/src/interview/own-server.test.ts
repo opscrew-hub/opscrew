@@ -1341,6 +1341,31 @@ describe("a new server OpsCrew creates on the user's own hardware (ADR 0029, D15
     expect(await designInspectsServer(d.paths, provider)).toBe(false);
   });
 
+  it("runInterview drops the public address provision recorded once the new server is at home", async () => {
+    const d = await deps();
+    const interview = (server: Record<string, string>) =>
+      runInterview(d, {
+        answers: {
+          ...BASE,
+          dataCriticality: "none",
+          provider,
+          server: { address: "203.0.113.50/24", gateway: "203.0.113.1", key: "agent", ...server },
+        },
+      });
+    await interview({ home: "no", reachable: "yes" });
+    // Provision of the public server recorded its login with its public address.
+    const login = { host: "203.0.113.50", port: 22, user: "admin", agent: true, reachable: true };
+    await recordOwnServer(d.paths, { ...login, publicIpv4: "203.0.113.50" });
+    // Still not at home: the address stays.
+    await interview({ home: "no", reachable: "yes" });
+    expect((await readOwnServer(d.paths))?.publicIpv4).toBe("203.0.113.50");
+
+    await interview({ home: "yes" });
+    const own = await readOwnServer(d.paths);
+    expect(own).toMatchObject({ host: "203.0.113.50", user: "admin", home: {} });
+    expect(own?.publicIpv4).toBeUndefined();
+  });
+
   it("runInterview refuses invalid answers before anything is written", async () => {
     const d = await deps();
     await expect(
