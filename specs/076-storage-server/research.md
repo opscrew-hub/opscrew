@@ -666,6 +666,5 @@ shared code knows.
    - the sftp-server `-P` list that stops symlinks;
    - the verifier's real memory;
    - an S3 client's reads through the Caddy path.
-7. **Two citations need a re-read** when the spec is written: the AWS SigV4 page, which fetched
-   as a stub, and Node's `timingSafeEqual` entry. Both are for comparison and behaviour already
-   relied on elsewhere, and neither changes a decision.
+7. **Citations:** Node's `timingSafeEqual` entry was re-read on 2026-12-10 and matches R2. The
+   AWS SigV4 page still fetches as a stub. It is cited for comparison only and changes no decision.
