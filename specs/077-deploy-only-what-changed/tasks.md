@@ -195,7 +195,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/switch.test.ts src/workflow/agent.test.ts src/workflow/rollback.test.ts src/workflow/servers.test.ts src/markers/revisions.test.ts`.
   - **Effort:** high.
 
-- [ ] T7707 The ignore file in the render context
+- [x] T7707 The ignore file in the render context
   - **Owns:**
     - in `packages/iac-templates/src/types.ts`, only the new `buildIgnore` and `railpackConfig`
       fields of `RenderContext`;
