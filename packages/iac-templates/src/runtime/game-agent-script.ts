@@ -306,13 +306,17 @@ function readRelayReply() {
   return match ? { id: match[1], exit: Number(match[2]) } : undefined;
 }
 
-// A regular file's text, else undefined. The game controls what the agent reads from the relay's
-// folder and the game's data, so a named pipe or a device there must neither block nor be read.
+// The first 4 KiB of a regular file, else undefined. The game controls what the agent reads from
+// the relay's folder and the game's data, so a named pipe or a device there must neither block nor
+// be read, and a huge file must not exhaust the agent's memory.
+const UNTRUSTED_READ_BYTES = 4096;
 function readUntrustedFile(file) {
   let fd;
   try {
     fd = fs.openSync(file, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd, "utf8") : undefined;
+    if (!fs.fstatSync(fd).isFile()) return undefined;
+    const buf = Buffer.alloc(UNTRUSTED_READ_BYTES);
+    return buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, 0));
   } catch {
     return undefined;
   } finally {
@@ -416,9 +420,12 @@ function applyConfigEdit(bounds, relPath, updates) {
   let current = "";
   let fileMode = 0o644;
   try {
-    const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
+    // Non-blocking and regular files only: the game owns its data, and a named pipe in a config's
+    // place must not stall the agent.
+    const fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     try {
       const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw new Error(\`Config file is not a regular file: \${relPath}\`);
       if (st.mode) fileMode = st.mode & 0o777;
       current = fs.readFileSync(fd, "utf8");
     } finally {

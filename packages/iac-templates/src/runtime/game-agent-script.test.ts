@@ -378,8 +378,43 @@ describe.skipIf(process.platform === "win32")(
       expect(reply).not.toHaveProperty("buildBefore");
       expect(reply).not.toHaveProperty("buildAfter");
     });
+
+    it("refuses a config edit when a named pipe is in the config's place, without blocking", async () => {
+      mkfifo("game-data/server.properties");
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(
+        {
+          ...BOUNDS,
+          allowedActions: ["config-edit"],
+          writableConfigs: [{ path: "server.properties", allowedKeys: ["motd"] }],
+        },
+        {
+          requestId: "cfg-1",
+          action: "config-edit",
+          path: "server.properties",
+          updates: { motd: "hello" },
+        },
+      );
+      expect(reply).toMatchObject({ ok: false, requestId: "cfg-1" });
+      expect(reply.error).toContain("not a regular file");
+    });
   },
 );
+
+describe("the game-server agent's reads of the build marker", () => {
+  it("reads only the start of a huge marker, its first line cut to 128 characters and marked", async () => {
+    writeFileSync(at("game-data/version.txt"), "y".repeat(1024 * 1024));
+    writeFileSync(at("game-data/.last-update"), "req-0010");
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(BOUNDS, {
+      requestId: "req-0010",
+      action: "game-update",
+    });
+    expect(reply.ok).toBe(true);
+    expect(reply.buildBefore).toBe(`${"y".repeat(128)}...[truncated]`);
+    expect(reply.buildAfter).toBe(`${"y".repeat(128)}...[truncated]`);
+  });
+});
 
 describe("the game-server agent's game-update", () => {
   it("asks the game for its own update with the request's id, after the backup and before the start", async () => {
