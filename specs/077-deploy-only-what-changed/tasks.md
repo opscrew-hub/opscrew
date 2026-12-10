@@ -229,6 +229,10 @@ to the research.
     running version.
   - **Depends:** T7715, T7707, and T7706 only under (a).
   - **Accept:**
+    - **From T7705's report (the lead, 2026-12-10):** the check step gives awk the image rules as
+      data (a file or stdin), never through `awk -v` or the program text, because a `^` in a path
+      is written `\^`; and it runs awk under a UTF-8 locale (`LC_ALL=C.UTF-8`, falling back to C
+      with a note in the summary), so Docker's `?` matches one character, not one byte;
     - **The job:** on `push` only, after `branch`; checkout at depth 1; outputs `decision`,
       `image` and the running digest. With (b): the build job's runner, `contents: read` and
       `packages: read`, no `environment:`, the running commit from T7715's reader, and also in
