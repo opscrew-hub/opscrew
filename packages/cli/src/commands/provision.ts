@@ -231,9 +231,9 @@ function provisionRecovery(
   keyOut: string | undefined,
   recipients: readonly string[],
 ): Pick<ProvisionOptions, "recovery"> {
-  const base = recoveryOptions(ctx, keyOut);
-  if (recipients.length === 0) return base;
   const [main, backup] = keyOut === undefined ? recipients : [undefined, recipients[0]];
+  const base = recoveryOptions(ctx, keyOut, main);
+  if (recipients.length === 0) return base;
   return {
     recovery: {
       ...base.recovery,

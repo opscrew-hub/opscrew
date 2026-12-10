@@ -10,10 +10,10 @@ const legacy = () => generateAgeIdentity(undefined, { postQuantum: false }).reci
 const hybrid = () => generateAgeIdentity(undefined, { postQuantum: true }).recipient;
 
 /** `recoveryOptions` in a terminal whose prompts answer `answers` in turn. */
-function terminal(answers: string[], keyOut?: string) {
+function terminal(answers: string[], keyOut?: string, main?: string) {
   const prompts = new ScriptedPrompts(answers);
   const ctx = withServices(createTestContext({ isInteractive: true }), { prompts });
-  const recovery = recoveryOptions(ctx, keyOut).recovery;
+  const recovery = recoveryOptions(ctx, keyOut, main).recovery;
   if (recovery === undefined) throw new Error("expected the first copy's prompts");
   return { prompts, recovery };
 }
@@ -94,6 +94,18 @@ describe("recoveryOptions' first-copy prompts", () => {
       expect(await refusal(() => asked.recovery.backup?.() ?? Promise.resolve(), backup)).toBe(
         expected,
       );
+    },
+  );
+
+  it.skipIf(!agePostQuantumAvailable())(
+    `with a --recipient main key, refuse a backup of its other kind ${NEEDS_PQ}`,
+    async () => {
+      const [backup, same] = [legacy(), hybrid()];
+      const { recovery } = terminal([backup, same], undefined, hybrid());
+      expect(await refusal(() => recovery.backup?.() ?? Promise.resolve(), backup)).toBe(
+        "Your main key is a post-quantum age key: paste a post-quantum backup key (age1pq1…), or leave this empty.",
+      );
+      expect(await recovery.backup?.()).toBe(same);
     },
   );
 });

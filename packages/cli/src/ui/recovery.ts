@@ -90,14 +90,16 @@ async function askRecipient(
  * What the recovery copy's first key needs, for `opscrew provision`: with `--key-out`, the new key
  * goes to that file; in a terminal, OpsCrew asks for the user's own age key, else where to write a
  * new one, and offers a backup key. A script without `--key-out` makes no copy yet, and says so.
+ * `recipient` is a `--recipient` main key, whose kind the backup prompt checks against.
  */
 export function recoveryOptions(
   ctx: CliContext,
   keyOut: string | undefined,
+  recipient?: string,
 ): Pick<ProvisionOptions, "recovery"> {
-  // The main key once a prompt or the key file names it. A --recipient main key leaves it unset:
-  // the copy itself refuses a backup of the other kind then.
-  let main: MainKey | undefined;
+  // The main key once the flags, a prompt or the key file name it.
+  const given = recipient === undefined ? undefined : ageKeyKind(recipient);
+  let main: MainKey | undefined = given === undefined ? undefined : { owner: "main", kind: given };
   const backup = () =>
     askRecipient(
       ctx,
