@@ -140,11 +140,11 @@ export function agePostQuantumAvailable(): boolean {
 }
 
 /**
- * Whether {@link generateAgeIdentity} makes a post-quantum key when the caller doesn't say: not
- * yet, until every reader of a key accepts both kinds (078 design 1).
+ * Whether {@link generateAgeIdentity} makes a post-quantum key when the caller doesn't say: yes
+ * whenever this Node.js can make one (078 design 1).
  */
 export function agePostQuantumDefault(): boolean {
-  return false;
+  return agePostQuantumAvailable();
 }
 
 /** Stops when this Node.js can't make or derive a post-quantum key. */

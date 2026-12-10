@@ -22,7 +22,13 @@ import type {
   IacRunOptions,
   RemoteExec,
 } from "@opscrew/contracts";
-import { resolveProjectPaths, tfstateFile } from "@opscrew/core";
+import {
+  AGE_IDENTITY_LINE,
+  ageKeyKind,
+  agePostQuantumAvailable,
+  resolveProjectPaths,
+  tfstateFile,
+} from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { serviceSpec } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -119,8 +125,9 @@ function context(
 async function identityIn(file: string): Promise<string> {
   const line = (await readFile(file, "utf8"))
     .split("\n")
-    .find((text) => text.startsWith("AGE-SECRET-KEY-1"));
+    .find((text) => AGE_IDENTITY_LINE.test(text));
   if (line === undefined) throw new Error(`no age key in ${file}`);
+  expect(ageKeyKind(line)).toBe(agePostQuantumAvailable() ? "post-quantum" : "legacy");
   return line;
 }
 

@@ -20,6 +20,8 @@ import {
 } from "@opscrew/connector-cloudflare/testing";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
 import {
+  AGE_IDENTITY_LINE,
+  ageKeyKind,
   agePostQuantumAvailable,
   agePostQuantumDefault,
   ageRecipientOf,
@@ -504,8 +506,9 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
     async function identityIn(file: string): Promise<string> {
       const line = (await readFile(file, "utf8"))
         .split("\n")
-        .find((text) => text.startsWith("AGE-SECRET-KEY-1"));
+        .find((text) => AGE_IDENTITY_LINE.test(text));
       if (line === undefined) throw new Error(`no age key in ${file}`);
+      expect(ageKeyKind(line)).toBe(agePostQuantumAvailable() ? "post-quantum" : "legacy");
       return line;
     }
 
@@ -575,7 +578,8 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
         const file = path.join(entry.parentPath, entry.name);
         if (!entry.isFile() || file.split(path.sep).some((part) => part.endsWith(".git"))) continue;
-        if ((await readFile(file, "utf8")).includes("AGE-SECRET-KEY-1")) found.push(file);
+        const lines = (await readFile(file, "utf8")).split("\n");
+        if (lines.some((line) => AGE_IDENTITY_LINE.test(line))) found.push(file);
       }
       return found;
     }
@@ -599,7 +603,7 @@ describe.skipIf(GIT === undefined)("opscrew provision", () => {
       const { printed, said } = await planThenApply(project, new FakeSops(), ["--recipient", own]);
       // The approving command repeats it.
       expect(printed).toMatch(new RegExp(` --recipient ${own}$`));
-      expect(said).toContain(`encrypted to your own age key ${own}`);
+      expect(said).toContain(`encrypted to your own age key ${shortAgeRecipient(own)}`);
       expect(said).not.toContain("wrote your new age key");
       expect(await copyRecipients(project)).toEqual([own]);
       expect(

@@ -15,7 +15,13 @@ import {
   projectRunner,
   ScriptedRunner,
 } from "@opscrew/agents/testing";
-import { findExecutable, resolveProjectPaths } from "@opscrew/core";
+import {
+  AGE_IDENTITY_LINE,
+  ageKeyKind,
+  agePostQuantumAvailable,
+  findExecutable,
+  resolveProjectPaths,
+} from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveMcpDeps } from "../deps";
@@ -44,7 +50,7 @@ const dataOf = (result: CallToolResult) => result.structuredContent as Record<st
 async function identityIn(file: string): Promise<string> {
   const line = (await readFile(file, "utf8"))
     .split("\n")
-    .find((text) => text.startsWith("AGE-SECRET-KEY-1"));
+    .find((text) => AGE_IDENTITY_LINE.test(text));
   if (line === undefined) throw new Error(`no age key in ${file}`);
   return line;
 }
@@ -214,6 +220,7 @@ describe.skipIf(!findExecutable("git"))("the recovery copy's tools", () => {
     expect(result.isError, textOf(result)).toBeFalsy();
     const fresh = await identityIn(keyOut);
     expect(fresh).not.toBe(h.identity);
+    expect(ageKeyKind(fresh)).toBe(agePostQuantumAvailable() ? "post-quantum" : "legacy");
     expect(dataOf(result)).toMatchObject({ keyFile: keyOut, branch: "opscrew/deploy-setup" });
     expect(textOf(result)).toContain(`OpsCrew wrote your new age key to ${keyOut}.`);
     expect(textOf(result)).toContain("Older commits");

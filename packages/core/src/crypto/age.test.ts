@@ -167,11 +167,13 @@ describe("age keys", () => {
     expect(second.identity).not.toBe(first.identity);
   });
 
-  it("makes legacy keys unless asked, until every reader takes post-quantum ones (design 1)", () => {
-    expect(agePostQuantumDefault()).toBe(false);
+  it("makes post-quantum keys unless asked, whenever this Node.js can (design 1)", () => {
+    const postQuantum = agePostQuantumAvailable();
+    expect(agePostQuantumDefault()).toBe(postQuantum);
+    const kind = postQuantum ? "post-quantum" : "legacy";
     const { identity, recipient } = generateAgeIdentity();
-    expect(ageKeyKind(identity)).toBe("legacy");
-    expect(ageKeyKind(recipient)).toBe("legacy");
+    expect(ageKeyKind(identity)).toBe(kind);
+    expect(ageKeyKind(recipient)).toBe(kind);
   });
 
   it.skipIf(major < 24 || (major === 24 && minor < 15))(

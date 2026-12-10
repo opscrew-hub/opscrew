@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import type { GitPlatformClient, SealedSecretSink } from "@opscrew/contracts";
 import {
+  AGE_IDENTITY_LINE,
+  ageKeyKind,
   agePostQuantumAvailable,
   ageRecipientOf,
   findExecutable,
@@ -1264,7 +1266,10 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
         environment_scope: "*",
       });
       const recoveryIdentity = String(recoveryVar?.value ?? "");
-      expect(recoveryIdentity.startsWith("AGE-SECRET-KEY-1")).toBe(true);
+      expect(recoveryIdentity).toMatch(AGE_IDENTITY_LINE);
+      expect(ageKeyKind(recoveryIdentity)).toBe(
+        agePostQuantumAvailable() ? "post-quantum" : "legacy",
+      );
 
       // Recovery copy files were encrypted to that age key's recipient and written to the repo.
       const sopsYaml = await readFile(join(project.root, "opscrew/.sops.yaml"), "utf8");
@@ -1405,7 +1410,10 @@ describe("Actions-style secret delivery on GitLab and Forgejo/Gitea (#126 C2)", 
       expect(storedSecrets.has("OPSCREW_SSH_PRIVATE_KEY")).toBe(true);
       expect(storedSecrets.has("OPSCREW_APP_ENV")).toBe(true);
       const recoveryIdentity = storedSecrets.get(RECOVERY_KEY_SECRET) ?? "";
-      expect(recoveryIdentity.startsWith("AGE-SECRET-KEY-1")).toBe(true);
+      expect(recoveryIdentity).toMatch(AGE_IDENTITY_LINE);
+      expect(ageKeyKind(recoveryIdentity)).toBe(
+        agePostQuantumAvailable() ? "post-quantum" : "legacy",
+      );
 
       const sopsYaml = await readFile(join(project.root, "opscrew/.sops.yaml"), "utf8");
       expect(sopsYaml).toContain(ageRecipientOf(recoveryIdentity));

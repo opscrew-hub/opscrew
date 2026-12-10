@@ -78,9 +78,13 @@ function encrypted(sops: FakeSops, n = 0): Record<string, string> {
   return (JSON.parse(call?.input ?? "{}") as { files: Record<string, string> }).files;
 }
 
-/** A provisioned project whose first copy is made (key written, files in the repository). */
+/**
+ * A provisioned project whose first copy is made (key written, files in the repository), with a
+ * legacy key on every Node.js: the kind tests below make their own copies.
+ */
 async function withFirstCopy(options: { backup?: string; folder?: boolean } = {}) {
   const world = await recoveryWorld();
+  world.deps.agePostQuantum = false;
   await writeLocal(world.deps, provisionedFiles());
   if (options.folder === true) await setFolder(world.deps, join(world.keys, "copies"));
   const keyFile = join(world.keys, "age-key.txt");
@@ -209,7 +213,7 @@ describe("the copy's files", () => {
 
 describe("refreshRecoveryCopy", () => {
   it("the first time writes the key once (0600) to the named file and returns the copy, .sops.yaml and .gitattributes", async () => {
-    const backup = generateAgeIdentity().recipient;
+    const backup = legacyKey().recipient;
     const { deps, sops, keyFile, identity, first, root } = await withFirstCopy({
       backup,
       folder: true,
@@ -600,7 +604,7 @@ describe("refreshRecoveryCopy", () => {
 
 describe("rotateRecoveryKey", () => {
   it("makes a new key, keeps, replaces or drops the backup, and the old key no longer opens the copy", async () => {
-    const backup = generateAgeIdentity();
+    const backup = legacyKey();
     const { deps, keys, sops, identity, root } = await withFirstCopy({
       backup: backup.recipient,
       folder: true,
@@ -639,7 +643,7 @@ describe("rotateRecoveryKey", () => {
     expect((await decrypt(backup.identity)).exitCode).toBe(0);
 
     await writeRepositoryFiles(root, kept.files);
-    const other = generateAgeIdentity().recipient;
+    const other = legacyKey().recipient;
     const replaced = await rotateRecoveryKey(deps, {
       keyOut: join(keys, "replaced.txt"),
       backup: other,
@@ -733,14 +737,14 @@ describe("rotateRecoveryKey", () => {
 
   it("refuses a .sops.yaml that does not parse before anything changes; a rule naming no age keys is replaced when the backup is dropped or given", async () => {
     const { deps, keys, root, sops } = await withFirstCopy({
-      backup: generateAgeIdentity().recipient,
+      backup: legacyKey().recipient,
     });
     const before = {
       copy: await readFile(join(root, "opscrew/secrets.sops.json"), "utf8"),
       record: await readFile(join(deps.paths.stateDir, "recovery.json"), "utf8"),
     };
     await writeFile(join(root, "opscrew/.sops.yaml"), "creation_rules: [broken\n");
-    for (const backup of [undefined, null, generateAgeIdentity().recipient]) {
+    for (const backup of [undefined, null, legacyKey().recipient]) {
       const refused = await failure(
         rotateRecoveryKey(deps, {
           keyOut: join(keys, "refused.txt"),
@@ -776,7 +780,7 @@ describe("rotateRecoveryKey", () => {
     expect(parse(dropped.files[1]?.content ?? "").creation_rules[0].age.split(",")).toHaveLength(1);
     await writeFile(join(root, "opscrew/.sops.yaml"), badRule);
     await writeRepositoryFiles(root, [dropped.files[0] as RenderedFile]);
-    const other = generateAgeIdentity().recipient;
+    const other = legacyKey().recipient;
     const given = await rotateRecoveryKey(deps, { keyOut: join(keys, "given.txt"), backup: other });
     expect(parse(given.files[1]?.content ?? "").creation_rules[0].age).toMatch(
       new RegExp(`,${other}$`),
@@ -985,7 +989,7 @@ describe("one kind per copy (078 FR-7807)", () => {
 describe("two apps' copies (T2839)", () => {
   it("each rotation changes only its own app's rule, and a refresh keeps each app's key", async () => {
     // 0.2.9's repository: both copies sealed to K0 and the backup under the one general rule.
-    const backup = generateAgeIdentity();
+    const backup = legacyKey();
     const {
       deps: first,
       keys,
@@ -1072,7 +1076,7 @@ describe("two apps' copies (T2839)", () => {
     expect(await readFile(join(root, SOPS_CONFIG_PATH), "utf8")).toBe(config);
   });
   it("one rule: after the first app's rotation, a refresh of a further app's copy keeps the keys it is sealed to", async () => {
-    const backup = generateAgeIdentity();
+    const backup = legacyKey();
     const {
       deps: first,
       keys,
@@ -1147,7 +1151,7 @@ describe("recoveryStatus", () => {
     });
 
     const { deps, keys, root } = await withFirstCopy({
-      backup: generateAgeIdentity().recipient,
+      backup: legacyKey().recipient,
       folder: true,
     });
     expect(await recoveryStatus(deps)).toEqual({

@@ -10,7 +10,7 @@ import {
   testPlan,
 } from "@opscrew/agents/testing";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest } from "@opscrew/contracts";
-import { generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
+import { AGE_IDENTITY_LINE, generateAgeIdentity, resolveProjectPaths } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { withServices } from "../deps";
@@ -47,7 +47,7 @@ async function writeHomeFiles(p: DeployProject, values = { dbPassword: DB_PASSWO
 async function identityIn(file: string): Promise<string> {
   const line = (await readFile(file, "utf8"))
     .split("\n")
-    .find((text) => text.startsWith("AGE-SECRET-KEY-1"));
+    .find((text) => AGE_IDENTITY_LINE.test(text));
   if (line === undefined) throw new Error(`no age key in ${file}`);
   return line;
 }
