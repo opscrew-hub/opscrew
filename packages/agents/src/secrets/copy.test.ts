@@ -16,6 +16,7 @@ import { writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { appPaths } from "../apps/list";
+import { environmentPaths } from "../environments/paths";
 import { ScriptedApprovalHandler, testPlan } from "../testing";
 import { FAKE_SOPS, type FakeSops } from "./__fixtures__/fake-sops";
 import {
@@ -1290,4 +1291,132 @@ describe("the legacy warning and the copy's kind (078 FR-7808, FR-7809)", () => 
       expect(first).not.toHaveProperty("warning");
     },
   );
+});
+
+describe("each environment's copy follows its app's rule (078 FR-7811)", () => {
+  /** Prod's first copy, made with a legacy key, and staging's, both in the repository. */
+  async function twoEnvironments(options: { backup?: string; folder?: boolean } = {}) {
+    const world = await recoveryWorld();
+    world.deps.agePostQuantum = false;
+    await writeLocal(world.deps, provisionedFiles());
+    await writeArtifact("plan", world.deps.paths.files.plan, testPlan());
+    const keyFile = join(world.keys, "age-key.txt");
+    const prod = changed(
+      await refreshRecoveryCopy(world.deps, PLAN, {
+        repositoryPrivate: async () => true,
+        keyOut: async () => keyFile,
+        ...(options.backup !== undefined ? { backup: async () => options.backup } : {}),
+      }),
+    );
+    await writeRepositoryFiles(world.root, prod.repositoryFiles);
+    const staging = { ...world.deps, paths: environmentPaths(world.deps.paths, "staging") };
+    await writeLocal(staging, provisionedFiles());
+    if (options.folder === true) await setFolder(staging, join(world.keys, "copies"));
+    const first = changed(
+      await refreshRecoveryCopy(staging, PLAN, { repositoryPrivate: async () => true }),
+    );
+    await writeRepositoryFiles(world.root, first.repositoryFiles);
+    const identity = (await readFile(keyFile, "utf8")).split("\n")[2] as string;
+    return { ...world, identity, staging, stagingPath: copyPath(staging.paths) };
+  }
+  type World = Awaited<ReturnType<typeof twoEnvironments>>;
+
+  /** Whether `key` opens the copy at `path` in the repository. */
+  async function opens(world: World, path: string, key: string) {
+    const result = await world.sops
+      .runner({ run: async () => ({ exitCode: 1, stdout: "", stderr: "" }) })
+      .run(FAKE_SOPS, ["decrypt"], {
+        input: await readFile(join(world.root, path), "utf8"),
+        env: { SOPS_AGE_KEY: key },
+      });
+    return result.exitCode === 0;
+  }
+
+  /** Rotates prod's key, puts its files in the repository and returns the new identity. */
+  async function rotateProd(world: World, file: string) {
+    const rotated = await rotateRecoveryKey(world.deps, { keyOut: join(world.keys, file) });
+    await writeRepositoryFiles(world.root, rotated.files);
+    return (await readFile(join(world.keys, file), "utf8")).split("\n")[2] as string;
+  }
+
+  it("unchanged files sealed to other keys than the rule: encrypted again to the rule, with the folder copy, the record and the files for the pull request", async () => {
+    const world = await twoEnvironments({ folder: true });
+    const newKey = await rotateProd(world, "rotated.txt");
+    const before = await readRecord(world.staging.paths);
+    const encrypts = world.sops.calls.filter((call) => call.args[0] === "encrypt").length;
+
+    const result = changed(await refreshRecoveryCopy(world.staging, PLAN));
+    expect(result.recipients).toEqual([ageRecipientOf(newKey)]);
+    expect(result.repositoryFiles.map((file) => file.path)).toEqual([world.stagingPath]);
+    expect(encrypted(world.sops, encrypts)).toEqual(
+      await readLocalFiles(world.staging.paths, world.staging.redactor),
+    );
+    const copy = result.repositoryFiles[0]?.content as string;
+    expect(await readFile(result.folderCopy as string, "utf8")).toBe(copy);
+    expect(await readRecord(world.staging.paths)).toMatchObject({
+      recipients: [ageRecipientOf(newKey)],
+      copySha256: sha256Hex(copy),
+      hashes: before.hashes,
+    });
+    await writeRepositoryFiles(world.root, result.repositoryFiles);
+    expect(await opens(world, world.stagingPath, newKey)).toBe(true);
+    expect(await opens(world, world.stagingPath, world.identity)).toBe(false);
+    // It follows the rule now: nothing to do.
+    expect(await refreshRecoveryCopy(world.staging, PLAN)).toEqual({ changed: false });
+  });
+
+  it.skipIf(NO_PQ)(
+    "US3 5: after prod's rotation to a post-quantum key, refreshing staging re-encrypts its copy to the new key (needs Node.js 24.15 or later)",
+    async () => {
+      const world = await twoEnvironments();
+      world.deps.agePostQuantum = true;
+      const newKey = await rotateProd(world, "pq.txt");
+      expect(ageKeyKind(ageRecipientOf(newKey))).toBe("post-quantum");
+
+      const result = changed(await refreshRecoveryCopy(world.staging, PLAN));
+      expect(result.recipients).toEqual([ageRecipientOf(newKey)]);
+      expect(result).not.toHaveProperty("warning");
+      await writeRepositoryFiles(world.root, result.repositoryFiles);
+      expect(await opens(world, world.stagingPath, newKey)).toBe(true);
+      expect(await opens(world, world.stagingPath, world.identity)).toBe(false);
+      expect((await recoveryStatus(world.staging)).kind).toBe("post-quantum");
+    },
+  );
+
+  it("the rule's recipients in another order: the copy stays as it is", async () => {
+    const backup = legacyKey();
+    const world = await twoEnvironments({ backup: backup.recipient });
+    const config = join(world.root, SOPS_CONFIG_PATH);
+    const main = ageRecipientOf(world.identity);
+    const text = await readFile(config, "utf8");
+    const swapped = text.replace(`${main},${backup.recipient}`, `${backup.recipient},${main}`);
+    expect(swapped).not.toBe(text);
+    await writeFile(config, swapped);
+    const runs = world.sops.calls.length;
+    expect(await refreshRecoveryCopy(world.staging, PLAN)).toEqual({ changed: false });
+    expect(world.sops.calls).toHaveLength(runs);
+  });
+
+  it("a copy with no rule of its own (an older repository): unchanged files stay as they are after the first app's rotation", async () => {
+    const { deps: first, keys, root, sops } = await withFirstCopy();
+    const pay = { ...first, paths: appPaths(first.paths, "pay") };
+    await writeLocal(pay, provisionedFiles());
+    const payFirst = changed(
+      await refreshRecoveryCopy(
+        pay,
+        { app: { name: "pay" } },
+        { repositoryPrivate: async () => true },
+      ),
+    );
+    // 0.2.9 wrote no rule of pay's own.
+    await writeRepositoryFiles(
+      root,
+      payFirst.repositoryFiles.filter((file) => file.path !== SOPS_CONFIG_PATH),
+    );
+    const rotated = await rotateRecoveryKey(first, { keyOut: join(keys, "first-2.txt") });
+    await writeRepositoryFiles(root, rotated.files);
+    const runs = sops.calls.length;
+    expect(await refreshRecoveryCopy(pay, { app: { name: "pay" } })).toEqual({ changed: false });
+    expect(sops.calls).toHaveLength(runs);
+  });
 });

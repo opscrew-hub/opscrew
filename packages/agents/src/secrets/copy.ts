@@ -100,6 +100,13 @@ function sameHashes(a: Record<string, string>, b: Record<string, string> | undef
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }
 
+/** The same age recipients, in any order. */
+function sameRecipients(a: readonly string[] | undefined, b: readonly string[] | undefined) {
+  if (a === undefined || b === undefined) return false;
+  const set = new Set(a);
+  return set.size === new Set(b).size && b.every((recipient) => set.has(recipient));
+}
+
 function hashesOf(files: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(files).map(([path, text]) => [path, sha256Hex(text)]));
 }
@@ -328,7 +335,8 @@ async function planApp(deps: PhaseDeps): Promise<string> {
 
 /**
  * Brings the recovery copy up to date with this computer's files, comparing their SHA-256 hashes
- * with `.opscrew/recovery.json`. On a change it encrypts them with sops to the app's recipients
+ * with `.opscrew/recovery.json`. On a change, or when the copy is sealed to other keys than the
+ * app's rule (another environment's rotation, 078 FR-7811), it encrypts them with sops to the app's recipients
  * (`readCopyRule`: its rule in `opscrew/.sops.yaml`, else the keys its copy is sealed to; no
  * private key needed, and a missing rule of its own is added), or, while neither is here, to
  * those the record kept (D16: a first provision that stopped before its pull request), writes the
@@ -353,10 +361,17 @@ export async function refreshRecoveryCopy(
   const files = await readLocalFiles(deps.paths, deps.redactor);
   if (Object.keys(files).length === 0) return { changed: false };
   const hashes = hashesOf(files);
-  // The repository's copy is up to date when it is in this checkout and holds these files.
-  if (repositoryCopy !== undefined && sameHashes(hashes, record.hashes)) return { changed: false };
-
   const inCheckout = await readCopyRule(deps.paths);
+  // The repository's copy is up to date when it is in this checkout, holds these files and is
+  // sealed to the app's rule: another environment's rotation changes the rule (078 FR-7811).
+  if (
+    repositoryCopy !== undefined &&
+    sameHashes(hashes, record.hashes) &&
+    sameRecipients(sealedTo(repositoryCopy), inCheckout?.recipients)
+  ) {
+    return { changed: false };
+  }
+
   // A first provision that stopped before its pull request kept them in the record (D16).
   let recipients = inCheckout?.recipients ?? record.recipients;
   if (recipients === undefined && record.copySha256 !== undefined) {
