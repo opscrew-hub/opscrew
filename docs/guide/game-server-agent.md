@@ -124,11 +124,12 @@ gameServer:
 Its console commands go through the console relay (`console: linuxgsm`, see
 [How a console command reaches the game](#how-a-console-command-reaches-the-game)).
 
-`console: linuxgsm` also sets LinuxGSM's `UID` and `GID` variables in `app` to the deploy user's
-UID and GID, whatever the actions. At each start the image's entrypoint hands `/data` to them and
-runs the game as them, so the game's files belong to the deploy user. The agent runs as the deploy
-user, so `config-edit` edits a config file as its owner: the file keeps its owner, group and mode.
-The image's own default user (UID 1000) is usually not the deploy user, so without this the agent
+`console: linuxgsm` also sets LinuxGSM's `UID` and `GID` variables in the app's containers to the
+deploy user's UID and GID, whatever the actions. At each start the image's entrypoint hands `/data`
+to them and runs the game as them, so the game's files belong to the deploy user. The agent runs as
+the deploy user, so `config-edit` edits a config file as its owner: the file keeps its owner, group
+and mode. The image's own default user (UID 1000) is the deploy user only when that user has UID
+1000 (likely on a server OpsCrew created, rarely on your own); otherwise, without this, the agent
 could not write the game's folders.
 
 `config-edit` never changes a file's owner or group. When the agent's new copy of a file would
