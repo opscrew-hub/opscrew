@@ -3,6 +3,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { ACTIONS, TOOLS } from "../pins";
 import type { RenderContext } from "../types";
 import { buildJob } from "./build";
+import { changesJob } from "./changes";
 import { pausedJob, unpaused } from "./pause";
 import { retentionScript } from "./retention";
 import {
@@ -60,13 +61,16 @@ const GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 
 /**
  * `supplyChain.sign`: a keyless cosign signature of the image digest, from the only job that holds
- * `id-token: write` (with `packages: write` to push the signature next to the image).
+ * `id-token: write` (with `packages: write` to push the signature next to the image). After the
+ * build, which it checks itself: the build runs after `changes`, which a run started by hand skips
+ * and which may fail, and either would skip a job with the implicit `success()` (research R6, S3).
  */
 function signJob(): string[] {
   return job({
     id: "sign",
     name: "Sign the image",
     needs: "build",
+    if: "${{ !cancelled() && needs.build.result == 'success' }}",
     permissions: ["id-token: write", "packages: write"],
     steps: [
       ...INSTALL_COSIGN,
@@ -226,23 +230,30 @@ function givesImage(plan: DeployPlan): string {
 }
 
 /**
- * The jobs before a server's or Portainer's deploy ({@link deployJob}): `paused`
- * ({@link pausedJob}), which says why a run doesn't deploy while the environment is paused (a
- * dispatch with an image deploys: {@link givesImage}), then the jobs that give the deploy its image
- * ({@link imageJobs}): for an environment that follows a branch, the build, which a dispatch with a
- * digest skips, and the check of the digest it gives ({@link verifyJob}); for a promoted
- * environment, only that check.
+ * The jobs before a server's or Portainer's deploy ({@link deployJob}): for an environment that
+ * follows a branch, `changes` ({@link changesJob}), which on a push compares it with the running
+ * version over the image's and the deploy's `reads`; `paused` ({@link pausedJob}), which says why a
+ * run doesn't deploy while the environment is paused (a dispatch with an image deploys:
+ * {@link givesImage}), then the jobs that give the deploy its image ({@link imageJobs}): for an
+ * environment that follows a branch, the build, which a dispatch with a digest and a `skip` from
+ * `changes` skip (a failed or skipped `changes` builds), and the check of the digest it gives
+ * ({@link verifyJob}); for a promoted environment, only that check. Every job after the build and
+ * the deploy needs one of them to succeed, so a `skip` skips them all.
  */
 export function jobsBeforeDeploy(
   plan: DeployPlan,
-  ctx: Pick<RenderContext, "builderBranch">,
+  ctx: Pick<RenderContext, "builderBranch" | "buildIgnore" | "railpackConfig">,
+  reads: readonly string[],
 ): string[] {
+  if (promoted(plan)) return [...pausedJob(plan, givesImage(plan)), "", ...verifyJob(plan, ctx)];
+  const built = `!cancelled() && !(${DEPLOYS_DIGEST}) && needs.changes.outputs.decision != 'skip'`;
   return [
+    ...changesJob(plan, ctx, reads),
+    "",
     ...pausedJob(plan, givesImage(plan)),
     "",
-    ...(promoted(plan)
-      ? []
-      : [...buildJob(plan, deployBranchIf(plan, `!(${DEPLOYS_DIGEST})`)), ""]),
+    ...buildJob(plan, deployBranchIf(plan, built), "changes"),
+    "",
     ...verifyJob(plan, ctx),
   ];
 }

@@ -2447,6 +2447,13 @@ function renderVpsFiles(
       })
     : { steps: allDeploySteps, files: [] };
   const deploySteps = moved.steps;
+  // What the run reads besides the app's folder: the push filter's and the changes job's.
+  const reads = [
+    ...buildReads(plan, ctx),
+    ...uploadReads(plan, upload.files, ctx.serverAgent),
+    ...(plan.servers ?? []).map((server) => serverComposePath(plan, server.name)),
+    ...(moved.files.length > 0 ? [inFolder(stepsFolder)] : []),
+  ];
 
   const lines = [
     ...workflowStart(
@@ -2471,18 +2478,9 @@ function renderVpsFiles(
               "# Builds the app image, pushes it to GitHub Container Registry and deploys it to your server",
               "# over SSH. Secrets are set by `opscrew provision`; their values never appear in this file.",
             ],
-      pushPaths(
-        plan,
-        [
-          ...buildReads(plan),
-          ...uploadReads(plan, upload.files, ctx.serverAgent),
-          ...(plan.servers ?? []).map((server) => serverComposePath(plan, server.name)),
-          ...(moved.files.length > 0 ? [inFolder(stepsFolder)] : []),
-        ],
-        ctx,
-      ),
+      pushPaths(plan, reads, ctx),
     ),
-    ...jobsBeforeDeploy(plan, ctx),
+    ...jobsBeforeDeploy(plan, ctx, reads),
     "",
     ...deployJob(
       plan,

@@ -193,6 +193,8 @@ interface Run {
   fail?: readonly string[];
   /** The branch the run is on (`github.ref`, default `refs/heads/main`, also the default branch). */
   ref?: string;
+  /** The outputs of the jobs that give them here, in place of `<job>'s <output>`. */
+  outputs?: Record<string, Record<string, Value>>;
 }
 
 type Result = "success" | "failure" | "skipped";
@@ -232,6 +234,8 @@ function simulate(content: string, run: Run) {
     github: {
       run_attempt: run.attempt ?? "1",
       ref: run.ref ?? "refs/heads/main",
+      // A push has inputs {} (S3); a dispatch has its inputs.
+      event_name: Object.keys(run.inputs ?? {}).length === 0 ? "push" : "workflow_dispatch",
       event: { repository: { default_branch: "main" } },
     },
   };
@@ -256,9 +260,11 @@ function simulate(content: string, run: Run) {
     const runs = truthy(evaluate(status ? condition : `success() && (${condition})`, scopeOf(id)));
     results[id] = !runs ? "skipped" : run.fail?.includes(id) ? "failure" : "success";
     if (results[id] === "success") {
-      outputs[id] = Object.fromEntries(
-        Object.keys(jobs[id]?.outputs ?? {}).map((name) => [name, `${id}'s ${name}`]),
-      );
+      outputs[id] =
+        run.outputs?.[id] ??
+        Object.fromEntries(
+          Object.keys(jobs[id]?.outputs ?? {}).map((name) => [name, `${id}'s ${name}`]),
+        );
     }
   }
   return { results, value: (id: string, text: string) => evaluate(inner(text), scopeOf(id)) };
@@ -351,6 +357,7 @@ describe("a server environment that follows its branch (S3)", () => {
   it("has the needs and the conditions S3 ran", () => {
     expect(Object.keys(jobs)).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
@@ -367,14 +374,19 @@ describe("a server environment that follows its branch (S3)", () => {
       "${{ !cancelled() && needs.build.result == 'success' && needs.deploy.result == 'success' }}";
     expect(shape).toEqual({
       branch: { if: `\${{ !(${ON_MAIN}) }}` },
+      changes: { if: "${{ github.event_name == 'push' }}" },
       paused: { if: `\${{ !(inputs.rollback || inputs.digest) && ${PAUSED} }}` },
-      build: { if: `\${{ ${ON_MAIN} && (!(inputs.rollback || inputs.digest)) }}` },
+      // Its own status check: a skipped (a dispatch) or failed changes job still builds.
+      build: {
+        needs: "changes",
+        if: `\${{ ${ON_MAIN} && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}`,
+      },
       verify: { if: `\${{ ${ON_MAIN} && (inputs.rollback || inputs.digest) }}` },
       deploy: {
         needs: ["build", "verify"],
         if: `\${{ ${ON_MAIN} && (!cancelled() && (needs.build.result == 'success' || needs.verify.result == 'success') && (inputs.rollback || inputs.digest || !${PAUSED})) }}`,
       },
-      sign: { needs: "build" },
+      sign: { needs: "build", if: "${{ !cancelled() && needs.build.result == 'success' }}" },
       tag: { needs: ["build", "deploy"], if: afterBuild },
       prune: { needs: ["build", "deploy"], if: afterBuild },
       label: {
@@ -389,10 +401,49 @@ describe("a server environment that follows its branch (S3)", () => {
 
   it("builds and deploys on a push, and by hand without inputs", () => {
     const all = ["build", "deploy", "label", "prune", "sign", "tag"];
-    expect(ran(flow, PUSH)).toEqual(all);
+    // A push first compares itself with the running version; a run by hand doesn't.
+    expect(ran(flow, PUSH)).toEqual([...all, "changes"].sort());
     expect(ran(flow, BY_HAND)).toEqual(all);
     // Another environment's pause is not this one's.
-    expect(ran(flow, { inputs: {}, paused: pausedFor("shop/staging") })).toEqual(all);
+    expect(ran(flow, { inputs: {}, paused: pausedFor("shop/staging") })).toEqual(
+      [...all, "changes"].sort(),
+    );
+  });
+
+  it("SC-7704: runs no build, image check, deploy or job after them when nothing the app uses changed", () => {
+    const skip: Run = { ...PUSH, outputs: { changes: { decision: "skip", image: "same" } } };
+    expect(ran(flow, skip)).toEqual(["changes"]);
+    expect(simulate(flow, skip).results).toMatchObject({
+      build: "skipped",
+      verify: "skipped",
+      deploy: "skipped",
+      sign: "skipped",
+      tag: "skipped",
+      prune: "skipped",
+      label: "skipped",
+    });
+  });
+
+  it("SC-7704: deploys as today after deploy, and after a failed changes job", () => {
+    const all = ["build", "changes", "deploy", "label", "prune", "sign", "tag"];
+    const deploy: Run = { ...PUSH, outputs: { changes: { decision: "deploy", image: "changed" } } };
+    expect(ran(flow, deploy)).toEqual(all);
+    const failed = simulate(flow, { ...PUSH, fail: ["changes"] });
+    expect(failed.results).toMatchObject({
+      changes: "failure",
+      build: "success",
+      deploy: "success",
+    });
+    expect(ran(flow, { ...PUSH, fail: ["changes"] })).toEqual(all);
+    // The deploy takes the build's image, as it does today.
+    const env = jobs.deploy?.steps.find((s) => s.id === "start")?.env ?? {};
+    expect(failed.value("deploy", env.IMAGE ?? "")).toBe("build's image");
+  });
+
+  it("compares only a push: a run by hand, a rollback and a move have no changes job running", () => {
+    for (const run of [BY_HAND, ROLLBACK, MOVE]) {
+      expect(simulate(flow, run).results.changes).toBe("skipped");
+    }
   });
 
   it("would skip prune on every push without its condition, as S3 found on GitHub", () => {
@@ -404,9 +455,9 @@ describe("a server environment that follows its branch (S3)", () => {
   });
 
   it("builds and signs a push while paused, and only says why it does not deploy", () => {
-    expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "paused", "sign"]);
+    expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "changes", "paused", "sign"]);
     const move = JSON.stringify({ "shop/prod": { reason: "move", since: SINCE } });
-    expect(ran(flow, { inputs: {}, paused: move })).toEqual(["build", "paused", "sign"]);
+    expect(ran(flow, { inputs: {}, paused: move })).toEqual(["build", "changes", "paused", "sign"]);
   });
 
   it("only fails a run started by hand, a rollback or a move on another branch", () => {
@@ -598,6 +649,7 @@ describe("Portainer and the local runner, as a server", () => {
       expect(on(flow).workflow_dispatch).toEqual(server);
       expect(Object.keys(jobsOf(flow))).toEqual([
         "branch",
+        "changes",
         "paused",
         "build",
         "verify",
@@ -605,9 +657,11 @@ describe("Portainer and the local runner, as a server", () => {
         "prune",
         "label",
       ]);
-      expect(ran(flow, PUSH)).toEqual(["build", "deploy", "label", "prune"]);
+      expect(ran(flow, PUSH)).toEqual(["build", "changes", "deploy", "label", "prune"]);
       expect(ran(flow, BY_HAND)).toEqual(["build", "deploy", "label", "prune"]);
-      expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "paused"]);
+      expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "changes", "paused"]);
+      const skip: Run = { ...PUSH, outputs: { changes: { decision: "skip", image: "same" } } };
+      expect(ran(flow, skip)).toEqual(["changes"]);
       expect(ran(flow, ROLLBACK_PAUSED)).toEqual(["deploy", "label", "verify"]);
     }
     const promoted = content(

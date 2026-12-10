@@ -52,6 +52,7 @@ exports[`signing > signs the image digest with cosign keyless, in the only job t
 "  sign:
     name: Sign the image
     needs: build
+    if: \${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -139,6 +140,124 @@ jobs:
           echo "::error::This workflow deploys prod only from the branch $BRANCH, and this run is on $GITHUB_REF_NAME, so nothing was built or deployed. Start it on $BRANCH (Run workflow, then Use workflow from $BRANCH), or push to $BRANCH."
           exit 1
 
+  changes:
+    name: Check what changed since the running version
+    if: \${{ github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      decision: \${{ steps.check.outputs.decision }}
+      image: \${{ steps.check.outputs.image }}
+      digest: \${{ steps.running.outputs.digest }}
+    steps:
+      - uses: <pin:ACTIONS.checkout>
+        with:
+          persist-credentials: false
+      - name: Log in to GitHub Container Registry
+        uses: <pin:ACTIONS.login>
+        with:
+          registry: ghcr.io
+          username: \${{ github.actor }}
+          password: \${{ secrets.GITHUB_TOKEN }}
+      - id: running
+        name: Read the commit the running version was built from
+        run: |
+          name="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          # One read, so the digest and the provenance are the same image's even if the label moves.
+          if ! inspected="$(docker buildx imagetools inspect "$name:opscrew-prod" --format '{{.Manifest.Digest}}{{"\\n"}}{{json .Provenance}}' 2> /dev/null)"; then exit 0; fi
+          digest="$(printf '%s\\n' "$inspected" | sed -n 1p | grep -Ex 'sha256:[0-9a-f]{64}')" || exit 0
+          commit="$(printf '%s\\n' "$inspected" | sed 1d | tr -d '\\r\\n' | awk '
+            {
+              while (match($0, /"vcs": *[{][^{}]*[}]/)) {
+                vcs = substr($0, RSTART, RLENGTH); $0 = substr($0, RSTART + RLENGTH)
+                if (match(vcs, /"revision": *"[^"]*"/)) {
+                  r = substr(vcs, RSTART, RLENGTH); sub(/^"revision": *"/, "", r); sub(/"$/, "", r)
+                  if (!(r in seen)) { seen[r] = 1; n++ }
+                }
+              }
+            }
+            END { if (n == 1) for (r in seen) print r }
+          ' | grep -Ex '[0-9a-f]{40}')" || exit 0
+          { echo "commit=$commit"; echo "digest=$name@$digest"; } >> "$GITHUB_OUTPUT"
+          echo "The running image $name@$digest was built from $commit."
+      - id: check
+        name: Compare the push with the running version
+        env:
+          RUNNING: \${{ steps.running.outputs.commit }}
+          TOKEN: \${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Every case OpsCrew can't decide deploys: deploy <reason> <why> says so and ends the step.
+          deploy() {
+            printf 'decision=deploy\\nreason=%s\\n' "$1" >> "$GITHUB_OUTPUT"
+            echo "This run deploys: $2"
+            exit 0
+          }
+          if [ -z "$RUNNING" ]; then
+            deploy no-record "the registry has no record of the commit the running version was built from."
+          fi
+          # The job's token for this one fetch, never kept in the checkout's settings.
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\\n')"
+          echo "::add-mask::$auth"
+          if ! GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch -q --no-tags --depth=1 origin "$RUNNING"; then
+            deploy missing-commit "Git could not fetch $RUNNING, the commit the running version was built from: the repository no longer has it, or Git could not reach the repository."
+          fi
+          changed="$RUNNER_TEMP/opscrew-changed"
+          # Without rename detection, a moved file lists both its paths.
+          git -c core.quotePath=false diff --no-renames --name-only "$RUNNING" HEAD > "$changed"
+          if grep -q '^"' "$changed"; then
+            deploy unusual-path "a changed path has a character git quotes, which OpsCrew does not compare."
+          fi
+          cat > "$RUNNER_TEMP/opscrew-rules" << 'RULES'
+          i+ ^.*$
+          d+ ^(Dockerfile)(/.*)?$
+          d+ ^(opscrew/runtime/compose[.]yaml)(/.*)?$
+          d+ ^(opscrew/runtime/edge/.*)(/.*)?$
+          d+ ^(opscrew/deploy-steps/.*)(/.*)?$
+          d+ ^([.]github/workflows/opscrew-deploy[.]yml)(/.*)?$
+          d+ ^(opscrew/secrets[.]sops[.]json)(/.*)?$
+          RULES
+          locale=C
+          result="$(LC_ALL="$locale" awk '
+            NR == FNR { kind[++n] = substr($0, 1, 2); re[n] = substr($0, 4); next }
+            {
+              image = 0; deploy = 0
+              for (i = 1; i <= n; i++) if ($0 ~ re[i]) {
+                if (kind[i] == "d+") deploy = 1; else image = kind[i] == "i+"
+              }
+              if (image && read == "") read = $0
+              if (deploy && used == "") used = $0
+            }
+            END {
+              if (read != "") print "image-input changed\\n" read
+              else if (used != "") print "deploy-input same\\n" used
+              else print "none same"
+            }
+          ' "$RUNNER_TEMP/opscrew-rules" "$changed")"
+          verdict="$(printf '%s\\n' "$result" | sed -n 1p)"
+          path="$(printf '%s\\n' "$result" | sed -n 2p)"
+          echo "image=\${verdict#* }" >> "$GITHUB_OUTPUT"
+          case "$verdict" in
+            image-input*) deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
+            deploy-input*) deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+          esac
+          count="$(wc -l < "$changed" | tr -d ' ')"
+          echo "decision=skip" >> "$GITHUB_OUTPUT"
+          {
+            echo '### Nothing to deploy'
+            echo
+            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
+            if [ "$count" -gt 0 ]; then
+              echo
+              echo '\`\`\`'
+              head -n 20 "$changed"
+              echo '\`\`\`'
+            fi
+            if [ "$count" -gt 20 ]; then echo; echo "And $((count - 20)) more."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."
+
   paused:
     name: Report the deploy pause
     if: \${{ !(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"shop/prod"') }}
@@ -168,7 +287,8 @@ jobs:
 
   build:
     name: Build the image
-    if: \${{ github.ref == 'refs/heads/main' && (!(inputs.rollback || inputs.digest)) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
