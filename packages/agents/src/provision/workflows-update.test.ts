@@ -173,6 +173,22 @@ describe("provisionedPlanSha256", () => {
     expect(provisionedPlanSha256(sharing)).toBe(hash);
   });
 
+  it("ignores approvals and cost, which other commands change", () => {
+    const changed = DeployPlanSchema.parse({
+      ...plan,
+      approvals: [
+        {
+          planHash: "c".repeat(64),
+          approver: "you",
+          at: "2026-12-01T00:00:00.000Z",
+          kind: "dns-apply",
+        },
+      ],
+      cost: { ...plan.cost, asOf: "2026-12-01T00:00:00.000Z" },
+    });
+    expect(provisionedPlanSha256(changed)).toBe(hash);
+  });
+
   it("changes with anything else, such as the branch or the port", () => {
     const branch = DeployPlanSchema.parse({ ...plan, cicd: { ...plan.cicd, branch: "release" } });
     const port = DeployPlanSchema.parse({ ...plan, app: { ...plan.app, port: 8080 } });
@@ -193,6 +209,20 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     expect(provisioned.deployment.provisionedPlanSha256).toBe(provisionedPlanSha256(provisioned));
     await merge(project, "opscrew/deploy-setup");
 
+    // An approval and a cost change since, as other commands make them, don't stop the update.
+    await editPlan(planFile, (plan) => ({
+      ...plan,
+      approvals: [
+        ...plan.approvals,
+        {
+          planHash: "c".repeat(64),
+          approver: "you",
+          at: "2026-12-01T00:00:00.000Z",
+          kind: "dns-apply",
+        },
+      ],
+      cost: { ...plan.cost, asOf: "2026-12-01T00:00:00.000Z" },
+    }));
     // Nothing to do: the files are provision's bytes for the same plan.
     const idle = await project.updateDeps(() => true);
     const services = throwingServices(

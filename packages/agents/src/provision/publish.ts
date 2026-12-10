@@ -1054,11 +1054,18 @@ function withoutRecords(text: string): Record<string, unknown> {
 
 /**
  * What `deployment.provisionedPlanSha256` records for `plan`: the SHA-256 of the plan without its
- * records ({@link withoutRecords}), `cicd.skipPaths` and `app.sharedPaths`, the two settings
+ * records ({@link withoutRecords}), `approvals` and `cost` (no workflow reads them, and other
+ * commands change them), and `cicd.skipPaths` and `app.sharedPaths`, the two settings
  * `opscrew workflows update` writes into the pipeline files without a provision.
  */
 export function provisionedPlanSha256(plan: DeployPlan): string {
-  const { app, cicd, ...rest } = withoutRecords(serializeArtifact("plan", plan));
+  const {
+    app,
+    cicd,
+    approvals: _approvals,
+    cost: _cost,
+    ...rest
+  } = withoutRecords(serializeArtifact("plan", plan));
   const { sharedPaths: _shared, ...ownApp } = app as Record<string, unknown>;
   const { skipPaths: _skip, ...pipeline } = cicd as Record<string, unknown>;
   return sha256Hex(JSON.stringify({ ...rest, app: ownApp, cicd: pipeline }));
