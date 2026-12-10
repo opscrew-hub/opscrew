@@ -250,6 +250,8 @@ names the spec's user story it serves.
   - **Reads:** design 5, 7; spec FR-7614, User Story 1 scenario 5; research R4;
     `sshd-docker.test.ts` and the `sshd` step; how the `monitoring` step installs a stack's files.
   - **Depends:** T7605, T7606 (the same ssh-host files).
+  - **Also owns:** the `"storage"` line in `packages/agents/src/drift/host.ts`'s `AREA_TITLES`, so
+    agents still typechecks once the new step id exists (as T7606 adds `"data-volume"`).
   - **Accept:**
     - **the plan names everything:** the group and its gid (the existing one from inspection, else
       a free system gid inspection found), the user, the folders with owners and modes, the drop-in's
