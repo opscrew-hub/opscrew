@@ -186,12 +186,12 @@ volumes:
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=1m,uid=1000,gid=1000,mode=0700
+      o: size=1m,uid=1000,gid=1000,mode=0700,noexec,nosuid,nodev
   game-console:
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=1m,uid=1000,gid=1000,mode=0755
+      o: size=1m,uid=1000,gid=1000,mode=0755,noexec,nosuid,nodev
 "
 `;
 

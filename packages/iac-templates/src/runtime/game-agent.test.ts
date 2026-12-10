@@ -548,6 +548,10 @@ describe("when gameServer.agent is enabled", () => {
     for (const line of gameAgentRemoval("shop")) {
       expect(disabledWf).toContain(line);
     }
+    // The console relay goes too, whichever console the agent had.
+    expect(disabledWf).toContain(
+      `for service in ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE} ${GAME_CONSOLE_RELAY_SERVICE}; do`,
+    );
 
     // S7: removing the entire gameServer block with ctx.gameAgent === "removed" still cleans up.
     const removedWf = workflowWithScripts(testPlan(), {
@@ -688,10 +692,18 @@ describe("console: linuxgsm, the console relay", () => {
       ...before.volumes,
       [GAME_AGENT_PROXY_VOLUME]: {},
       [GAME_TMUX_VOLUME]: {
-        driver_opts: { type: "tmpfs", device: "tmpfs", o: "size=1m,uid=1000,gid=1000,mode=0700" },
+        driver_opts: {
+          type: "tmpfs",
+          device: "tmpfs",
+          o: "size=1m,uid=1000,gid=1000,mode=0700,noexec,nosuid,nodev",
+        },
       },
       [GAME_CONSOLE_VOLUME]: {
-        driver_opts: { type: "tmpfs", device: "tmpfs", o: "size=1m,uid=1000,gid=1000,mode=0755" },
+        driver_opts: {
+          type: "tmpfs",
+          device: "tmpfs",
+          o: "size=1m,uid=1000,gid=1000,mode=0755,noexec,nosuid,nodev",
+        },
       },
     });
 

@@ -10,10 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { GAME_APP_TMUX_PATH } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CONSOLE_RELAY_PIPE,
   CONSOLE_RELAY_REPLY,
+  GAME_RELAY_CONSOLE_DIR,
   renderConsoleRelayScript,
 } from "./console-relay-script";
 
@@ -35,12 +37,20 @@ let socket = "";
 let relay: ChildProcess | undefined;
 const at = (path: string) => `${root}/${path}`;
 
-/** The relay script, its folder moved under the test's, started with a fake tmux first on PATH. */
+/**
+ * The relay script, its folder and the game's tmux folder moved under the test's, started with a
+ * fake tmux first on PATH.
+ */
 function startRelay(env: Record<string, string> = {}): void {
-  const script = renderConsoleRelayScript();
-  const line = "CONSOLE_DIR=/opscrew-console";
-  expect(script).toContain(line);
-  writeFileSync(at("relay.sh"), script.replace(line, `CONSOLE_DIR=${at("console")}`));
+  let script = renderConsoleRelayScript();
+  for (const [line, moved] of [
+    [`CONSOLE_DIR=${GAME_RELAY_CONSOLE_DIR}\n`, `CONSOLE_DIR=${at("console")}\n`],
+    [`sockets=${GAME_APP_TMUX_PATH}\n`, `sockets=${at("tmux")}\n`],
+  ] as const) {
+    expect(script).toContain(line);
+    script = script.replace(line, moved);
+  }
+  writeFileSync(at("relay.sh"), script);
   const inherited = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"),
   );
@@ -49,7 +59,6 @@ function startRelay(env: Record<string, string> = {}): void {
       ...inherited,
       PATH: `${at("bin")}${delimiter}${process.env.PATH ?? process.env.Path ?? ""}`,
       GAMESERVER: "mcserver",
-      TMUX_TMPDIR: at("tmux"),
       FAKE_TMUX_LOG: at("tmux.log"),
       ...env,
     },
@@ -104,12 +113,9 @@ function tmuxCalls(): string[][] {
 describe.skipIf(SHELL === undefined)("the console relay (needs sh and mkfifo)", () => {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "opscrew-console-relay-")).replaceAll("\\", "/");
-    const uid = spawnSync(SHELL as string, ["-c", "id -u"], { encoding: "utf8" }).stdout.trim();
-    for (const folder of ["console", "bin", `tmux/tmux-${uid}`]) {
-      mkdirSync(at(folder), { recursive: true });
-    }
+    for (const folder of ["console", "bin", "tmux"]) mkdirSync(at(folder));
     // LinuxGSM's socket, `<session>-<id>`, in the game's tmux folder.
-    socket = at(`tmux/tmux-${uid}/mcserver-1a2b3c4d`);
+    socket = at("tmux/mcserver-1a2b3c4d");
     writeFileSync(socket, "");
     writeFileSync(at("bin/tmux"), FAKE_TMUX);
     chmodSync(at("bin/tmux"), 0o755);
@@ -135,6 +141,19 @@ describe.skipIf(SHELL === undefined)("the console relay (needs sh and mkfifo)", 
     send("a1b2c4 -t other");
     expect(await replyFor("a1b2c4")).toBe("a1b2c4 0\n");
     expect(tmuxCalls()[4]).toEqual([...typed, "-l", "--", "-t other"]);
+  });
+
+  it("escapes a trailing semicolon, which tmux would read as the end of its command", async () => {
+    startRelay();
+    send("e1 say hi;");
+    expect(await replyFor("e1")).toBe("e1 0\n");
+    send("e2 a\\;");
+    expect(await replyFor("e2")).toBe("e2 0\n");
+    send("e3 say a; b");
+    expect(await replyFor("e3")).toBe("e3 0\n");
+    const typed = tmuxCalls().filter((call) => call.includes("-l"));
+    // tmux turns a trailing `\;` back into `;`, so the game gets each line as sent.
+    expect(typed.map((call) => call.at(-1))).toEqual(["say hi\\;", "a\\\\;", "say a; b"]);
   });
 
   it("answers tmux's own failure to type the line, and sends no Enter", async () => {

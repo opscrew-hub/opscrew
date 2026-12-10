@@ -1,3 +1,8 @@
+import { GAME_APP_TMUX_PATH } from "@opscrew/plan-schema";
+
+/** The console relay's own mount of the folder it shares with the game-server agent. */
+export const GAME_RELAY_CONSOLE_DIR = "/opscrew-console";
+
 /** The named pipe in the relay's folder that the game-server agent writes `<id> <command>` to. */
 export const CONSOLE_RELAY_PIPE = "console.pipe";
 
@@ -12,9 +17,11 @@ export const CONSOLE_RELAY_REPLY = "reply";
  * - reads `<id> <command>` lines from {@link CONSOLE_RELAY_PIPE}, which it creates writable by the
  *   agent (whatever the agent's uid) and keeps open, so the agent's writes never end it;
  * - types the command into LinuxGSM's session, named after its script (`GAMESERVER`), through the
- *   one socket `<session>-<id>` in the game's tmux folder, with the game's own tmux client:
- *   `send-keys -t <session> -l -- "$command"`, then `send-keys -t <session> Enter`. The command is
- *   one argument, never evaluated, and `--` keeps a leading `-` from reading as an option;
+ *   one socket `<session>-<id>` in the game's tmux folder ({@link GAME_APP_TMUX_PATH}), with the
+ *   game's own tmux client: `send-keys -t <session> -l -- "$command"`, then
+ *   `send-keys -t <session> Enter`. The command is one argument, never evaluated; `--` keeps a
+ *   leading `-` from reading as an option, and a trailing `;`, which tmux reads as the end of its
+ *   command, goes as `\;`, which tmux types as `;`;
  * - answers `<id> <exit>` in {@link CONSOLE_RELAY_REPLY} (written whole, readable by the agent):
  *   tmux's exit status, `2` for a line with no command or with a control character, `3` when the
  *   game's tmux session is not running (no socket, or one a stopped game left behind). A line
@@ -27,12 +34,12 @@ export function renderConsoleRelayScript(): string {
 # lines from the pipe the game-server agent writes, and answers "<id> <exit>" in the reply file:
 # tmux's exit status, 2 for a refused line, 3 when the game's tmux session is not running.
 set -u
-CONSOLE_DIR=/opscrew-console
+CONSOLE_DIR=${GAME_RELAY_CONSOLE_DIR}
 pipe="$CONSOLE_DIR/${CONSOLE_RELAY_PIPE}"
 reply="$CONSOLE_DIR/${CONSOLE_RELAY_REPLY}"
 # LinuxGSM names its tmux session after its script, and its socket "<session>-<id>".
 session="\${GAMESERVER:?GAMESERVER is not set: the console relay runs on a LinuxGSM image}"
-sockets="\${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+sockets=${GAME_APP_TMUX_PATH}
 
 deliver() {
   set -- "$sockets/$session"-*
@@ -45,6 +52,8 @@ deliver() {
     echo "opscrew-console-relay: the game's tmux session $session is not running" >&2
     return 3
   fi
+  # tmux reads an argument ending in ";" as the end of its command, and types a trailing "\\;" as ";".
+  case $command in *";") command="\${command%;}\\;" ;; esac
   TERM=screen tmux -S "$1" send-keys -t "$session" -l -- "$command" &&
     TERM=screen tmux -S "$1" send-keys -t "$session" Enter
 }

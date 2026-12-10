@@ -89,14 +89,14 @@ export function gameAgentRestart(plan: DeployPlan, folder: string): string[] {
 }
 
 /**
- * Cleanly stops and removes the game-server action agent, its scoped proxy, `game-agent.env`,
- * any legacy `game-agent.bounds.json`, and `game-agent/` when `gameServer.agent` is disabled or
- * removed (ADR 0043 D1). Keeps `game-agent.audit.jsonl`, `game-data/`, and `game-backups/`
- * intact; safe no-op when absent.
+ * Cleanly stops and removes the game-server action agent, its scoped proxy, its console relay,
+ * `game-agent.env`, any legacy `game-agent.bounds.json`, and `game-agent/` when `gameServer.agent`
+ * is disabled or removed (ADR 0043 D1). Keeps `game-agent.audit.jsonl`, `game-data/`, and
+ * `game-backups/` intact; safe no-op when absent.
  */
 export function gameAgentRemoval(project: string): string[] {
   return [
-    `for service in ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE}; do`,
+    `for service in ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE} ${GAME_CONSOLE_RELAY_SERVICE}; do`,
     `  ids="$(docker ps -aq --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=$service)"`,
     '  if [ -n "$ids" ]; then docker rm -f $ids > /dev/null; fi',
     "done",

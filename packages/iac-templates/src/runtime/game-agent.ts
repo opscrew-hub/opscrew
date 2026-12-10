@@ -28,7 +28,7 @@ import { runtimeDir } from "../runtime-dir";
 import type { RenderedFile } from "../types";
 import { environmentName, planFilePath } from "../workflow/shared";
 import { memoryLimit } from "./components";
-import { renderConsoleRelayScript } from "./console-relay-script";
+import { GAME_RELAY_CONSOLE_DIR, renderConsoleRelayScript } from "./console-relay-script";
 import { renderGameAgentScript } from "./game-agent-script";
 import { hardened } from "./services";
 
@@ -85,11 +85,11 @@ export const LINUXGSM_USER = "1000:1000";
  */
 export const GAME_TMUX_VOLUME = "game-tmux";
 
-/** Named volume of the relay's pipe and reply, mounted in the console relay and the agent alone. */
+/**
+ * Named volume of the relay's pipe and reply, mounted in the console relay (at
+ * {@link GAME_RELAY_CONSOLE_DIR}) and the agent alone.
+ */
 export const GAME_CONSOLE_VOLUME = "game-console";
-
-/** The console relay's own mount of {@link GAME_CONSOLE_VOLUME}. */
-export const GAME_RELAY_CONSOLE_DIR = "/opscrew-console";
 
 /** The console relay's script, relative to the runtime folder; mounted read-only. */
 export const GAME_CONSOLE_RELAY_SCRIPT_FILE = "game-agent/console-relay.sh";
@@ -443,10 +443,17 @@ export function renderGameAgentFiles(plan: DeployPlan): RenderedFile[] {
   return [caddyfile, scriptFile, ...relayFile];
 }
 
-/** A named volume in memory, owned by LinuxGSM's user, holding one of the relay's folders. */
+/**
+ * A named volume in memory, owned by LinuxGSM's user, holding one of the relay's folders: nothing
+ * on it runs, and it holds no setuid file or device.
+ */
 function relayTmpfs(mode: string): object {
   return {
-    driver_opts: { type: "tmpfs", device: "tmpfs", o: `size=1m,uid=1000,gid=1000,mode=${mode}` },
+    driver_opts: {
+      type: "tmpfs",
+      device: "tmpfs",
+      o: `size=1m,uid=1000,gid=1000,mode=${mode},noexec,nosuid,nodev`,
+    },
   };
 }
 
