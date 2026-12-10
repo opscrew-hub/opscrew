@@ -89,8 +89,9 @@ the next code push, or when you run the deploy workflow by hand (see below).
 
 The list works on GitHub Actions and on Forgejo or Gitea Actions. GitLab CI, Azure Pipelines and
 Bitbucket Pipelines don't take it: OpsCrew refuses a plan that sets it for them. A managed cloud
-target doesn't take it either, because its deploy workflow has no path filter; remove the list
-there.
+target (AWS, Azure or Google Cloud) doesn't take it either: its services' deploy workflows have no
+path filter, and OpsCrew keeps one rule for every managed cloud, an ec2-compose host included;
+remove the list there.
 
 ## Pushes with many files
 

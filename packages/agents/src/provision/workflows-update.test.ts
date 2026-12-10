@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { FakeZone } from "@opscrew/connector-cloudflare/testing";
 import { findExecutable, NodeCommandRunner, OpsCrewError } from "@opscrew/core";
@@ -12,6 +12,7 @@ import {
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { ensureDeployKey } from "../shared";
 import {
   createProject,
   createTestPhaseDeps,
@@ -19,6 +20,7 @@ import {
   FakeGitHub,
   fakeSharedCloudflare,
   portainerPlan,
+  previewTestPlan,
   projectRunner,
   readyRemote,
   ScriptedApprovalHandler,
@@ -27,7 +29,7 @@ import {
   testPlan,
 } from "../testing";
 import { firstAppLook, noOtherApps } from "../testing/other-apps";
-import { provisionedPlanSha256 } from "./publish";
+import { previewsNext, provisionedPlanSha256 } from "./publish";
 import { runProvision } from "./run";
 import type { ProvisionServices } from "./types";
 import { updateWorkflows } from "./workflows-update";
@@ -139,7 +141,8 @@ const workflowPath = (plan: DeployPlan) => plan.cicd.workflowPath;
 
 describe("provisionedPlanSha256", () => {
   const plan = testPlan();
-  const hash = provisionedPlanSha256(plan);
+  const version = "0.2.15";
+  const hash = provisionedPlanSha256(plan, version);
 
   it("ignores the plan's records", () => {
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
@@ -154,7 +157,7 @@ describe("provisionedPlanSha256", () => {
         provisionedPlanSha256: "b".repeat(64),
       },
     });
-    expect(provisionedPlanSha256(recorded)).toBe(hash);
+    expect(provisionedPlanSha256(recorded, version)).toBe(hash);
   });
 
   it("ignores cicd.skipPaths", () => {
@@ -162,7 +165,7 @@ describe("provisionedPlanSha256", () => {
       ...plan,
       cicd: { ...plan.cicd, skipPaths: ["docs/**", "*.md"] },
     });
-    expect(provisionedPlanSha256(skipping)).toBe(hash);
+    expect(provisionedPlanSha256(skipping, version)).toBe(hash);
   });
 
   it("ignores app.sharedPaths", () => {
@@ -170,7 +173,7 @@ describe("provisionedPlanSha256", () => {
       ...plan,
       app: { ...plan.app, sharedPaths: ["packages/shared"] },
     });
-    expect(provisionedPlanSha256(sharing)).toBe(hash);
+    expect(provisionedPlanSha256(sharing, version)).toBe(hash);
   });
 
   it("ignores approvals and cost, which other commands change", () => {
@@ -186,14 +189,26 @@ describe("provisionedPlanSha256", () => {
       ],
       cost: { ...plan.cost, asOf: "2026-12-01T00:00:00.000Z" },
     });
-    expect(provisionedPlanSha256(changed)).toBe(hash);
+    expect(provisionedPlanSha256(changed, version)).toBe(hash);
+  });
+
+  it("ignores deployment.url, which `opscrew verify` writes and removes", () => {
+    const verified = DeployPlanSchema.parse({
+      ...plan,
+      deployment: { ...plan.deployment, url: "https://shop.example.com" },
+    });
+    expect(provisionedPlanSha256(verified, version)).toBe(hash);
   });
 
   it("changes with anything else, such as the branch or the port", () => {
     const branch = DeployPlanSchema.parse({ ...plan, cicd: { ...plan.cicd, branch: "release" } });
     const port = DeployPlanSchema.parse({ ...plan, app: { ...plan.app, port: 8080 } });
-    expect(provisionedPlanSha256(branch)).not.toBe(hash);
-    expect(provisionedPlanSha256(port)).not.toBe(hash);
+    expect(provisionedPlanSha256(branch, version)).not.toBe(hash);
+    expect(provisionedPlanSha256(port, version)).not.toBe(hash);
+  });
+
+  it("changes with the OpsCrew version", () => {
+    expect(provisionedPlanSha256(plan, "0.2.16")).not.toBe(hash);
   });
 });
 
@@ -206,12 +221,16 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     // The record: provision wrote it, and it is the hash of the committed plan.
     const planFile = first.deps.paths.files.plan;
     const provisioned = await readArtifact("plan", planFile);
-    expect(provisioned.deployment.provisionedPlanSha256).toBe(provisionedPlanSha256(provisioned));
+    expect(provisioned.deployment.provisionedPlanSha256).toBe(
+      provisionedPlanSha256(provisioned, first.deps.version),
+    );
     await merge(project, "opscrew/deploy-setup");
 
-    // An approval and a cost change since, as other commands make them, don't stop the update.
+    // An approval, a cost change and the address verify records since, as other commands make
+    // them, don't stop the update.
     await editPlan(planFile, (plan) => ({
       ...plan,
+      deployment: { ...plan.deployment, url: "https://shop.example.com" },
       approvals: [
         ...plan.approvals,
         {
@@ -266,6 +285,9 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
       { encoding: "utf8" },
     );
     expect(committed).toContain("opscrew/plan.yaml");
+    // Audited as provision, which wrote the files first.
+    const phases = new Set(run.deps.audit.entries.flatMap(({ phase }) => phase ?? []));
+    expect(phases).toEqual(new Set(["provision"]));
 
     // Identical files: provision with the same plan writes the same bytes.
     await merge(project, "opscrew/deploy-setup-2");
@@ -309,6 +331,81 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows on a server with GitHub
     // Provision's own pull request alone.
     expect(project.github.pulls).toHaveLength(1);
   });
+
+  it("stops on another branch naming itself, and without the deploy key in its own words", async () => {
+    const project = await serverProject();
+    const first = await project.provisionDeps();
+    await runProvision(first.deps, { services: first.services });
+    await merge(project, "opscrew/deploy-setup");
+    await editPlan(first.deps.paths.files.plan, (plan) => ({
+      ...plan,
+      cicd: { ...plan.cicd, skipPaths: ["docs/**"] },
+    }));
+    const services = throwingServices(only(project.github, [], "GitHub"));
+
+    await project.git(project.root, "switch", "-c", "feature");
+    const elsewhere = await project.updateDeps(() => true);
+    const branch = (await updateWorkflows(elsewhere.deps, { services }).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(branch.code).toBe("PHASE_PRECONDITION");
+    expect(branch.message).toContain("This clone is on feature");
+    expect(branch.hint).toBe(
+      "Run `git checkout main && git pull`, then run `opscrew workflows update` again.",
+    );
+
+    await project.git(project.root, "switch", "main");
+    await rm(first.deps.paths.files.deployKeyPub);
+    const keyless = await project.updateDeps(() => true);
+    const key = (await updateWorkflows(keyless.deps, { services }).catch(
+      (e: unknown) => e,
+    )) as OpsCrewError;
+    expect(key.code).toBe("PHASE_PRECONDITION");
+    expect(key.message).toContain(
+      "The project's deploy key is not on this computer, so OpsCrew cannot render the pipeline files.",
+    );
+    expect(elsewhere.handler.requests).toEqual([]);
+    expect(keyless.handler.requests).toEqual([]);
+  });
+});
+
+describe.skipIf(!findExecutable("git"))("updateWorkflows on a preview environment", () => {
+  it("writes the preview workflow and says what merging it does for pull requests", async () => {
+    const project = await createProject(testPlan());
+    const plan = previewTestPlan();
+    const github = new FakeGitHub();
+    const handler = new ScriptedApprovalHandler(() => true);
+    const deps = await createTestPhaseDeps({
+      root: project.root,
+      environment: "preview",
+      runner: gitOnlyRunner(),
+      approvalHandler: handler,
+    });
+    await ensureDeployKey(deps.paths, deps.redactor);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(plan, deps.version),
+      },
+    });
+    await project.git(project.root, "add", "opscrew");
+    await project.git(project.root, "commit", "-m", "the preview environment");
+    await project.git(project.root, "push", "origin", "main");
+
+    const result = await updateWorkflows(deps, {
+      services: throwingServices(
+        only(github, ["getRepo", "findOpenPullRequest", "createPullRequest"], "GitHub"),
+      ),
+    });
+    expect(result.written).toEqual([".github/workflows/opscrew-preview.yml"]);
+    const once = `Once ${result.prUrl} is merged, ${previewsNext(plan)}.`;
+    expect(deps.reporter.text()).toContain(once);
+    expect(deps.reporter.text()).not.toContain("deploys the same code once");
+    const [pull] = github.pulls;
+    expect(pull?.body).toContain(`Once it is merged, ${previewsNext(plan)}.`);
+    expect(pull?.body).not.toContain("[skip ci]");
+  });
 });
 
 describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
@@ -318,7 +415,10 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
     const written = recorded
       ? {
           ...plan,
-          deployment: { ...plan.deployment, provisionedPlanSha256: provisionedPlanSha256(plan) },
+          deployment: {
+            ...plan.deployment,
+            provisionedPlanSha256: provisionedPlanSha256(plan, deps.version),
+          },
         }
       : plan;
     await writeArtifact("plan", deps.paths.files.plan, written);
@@ -343,12 +443,40 @@ describe.skipIf(!findExecutable("git"))("updateWorkflows refuses", () => {
     await writeArtifact("plan", deps.paths.files.plan, {
       ...plan,
       app: { ...plan.app, port: 8080 },
-      deployment: { ...plan.deployment, provisionedPlanSha256: provisionedPlanSha256(plan) },
+      deployment: {
+        ...plan.deployment,
+        provisionedPlanSha256: provisionedPlanSha256(plan, deps.version),
+      },
     });
     const error = (await updateWorkflows(deps).catch((e: unknown) => e)) as OpsCrewError;
     expect(error.code).toBe("PHASE_PRECONDITION");
-    expect(error.message).toContain("changed since the last `opscrew provision`");
+    expect(error.message).toContain(
+      "opscrew/plan.yaml or OpsCrew's version changed since the last `opscrew provision`",
+    );
+    expect(error.message).toContain("a move or replica change that provision recorded");
     expect(error.hint).toContain("`npx opscrew provision`");
+    expect(error.hint).toContain(
+      "`npx opscrew@<the version that provisioned it> workflows update`",
+    );
+  });
+
+  it("another OpsCrew version than the one that provisioned the plan, naming that version", async () => {
+    const plan = testPlan({ deployed: true });
+    const deps = await createTestPhaseDeps({ version: "0.2.16" });
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      deployment: {
+        ...plan.deployment,
+        generatedBy: "0.2.15",
+        provisionedPlanSha256: provisionedPlanSha256(plan, "0.2.15"),
+      },
+    });
+    const error = (await updateWorkflows(deps).catch((e: unknown) => e)) as OpsCrewError;
+    expect(error.code).toBe("PHASE_PRECONDITION");
+    expect(error.message).toContain("OpsCrew 0.2.15 provisioned shop from this plan");
+    expect(error.message).toContain("this is OpsCrew 0.2.16");
+    expect(error.hint).toContain("`npx opscrew provision`");
+    expect(error.hint).toContain("`npx opscrew@0.2.15 workflows update`");
   });
 
   it("a managed cloud target", async () => {

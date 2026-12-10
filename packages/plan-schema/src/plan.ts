@@ -3118,9 +3118,10 @@ const DeployPlanFieldsSchema = z.strictObject({
       url: DomainUrlSchema.optional(),
       lastPlanHash: PlanHashSchema.optional(),
       /**
-       * The SHA-256 of this plan as the last successful `opscrew provision` applied it, without
-       * its records, `cicd.skipPaths` and `app.sharedPaths`. `opscrew workflows update` compares
-       * the plan with it.
+       * The SHA-256 of this plan as the last successful `opscrew provision` applied it, with that
+       * OpsCrew's version, and without its records, `deployment.url`, `approvals`, `cost`,
+       * `cicd.skipPaths` and `app.sharedPaths`. `opscrew workflows update` compares the plan with
+       * it.
        */
       provisionedPlanSha256: PlanHashSchema.optional(),
       lastApplyAt: IsoDateTimeSchema.optional(),
@@ -3518,7 +3519,8 @@ const AZURE_PIPELINES_REGISTRY_HOSTS = {
  * user's registry, `checkAzurePipelines`), `cicd.pool` is Azure Pipelines' alone, and non-GitHub
  * CI/CD providers target only cloud VPS and own-server deployments until other targets have
  * matching pipelines. `cicd.skipPaths` needs a push path filter: none on GitLab, Azure or
- * Bitbucket pipelines, or on a managed cloud target.
+ * Bitbucket pipelines, or in a managed cloud service's deploy workflow (one rule for every managed
+ * cloud target, an ec2-compose host included).
  */
 function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
   const { provider, registry } = plan.cicd;
@@ -3579,7 +3581,7 @@ function checkCicd(plan: DeployPlanFields, ctx: z.RefinementCtx): void {
       code: "custom",
       path: ["cicd", "skipPaths"],
       message:
-        "can't be used on a managed cloud target: its deploy workflow has no path filter, so it can't skip these paths. cicd.skipPaths works only where OpsCrew's GitHub Actions deploy workflow runs; remove it",
+        "can't be used on a managed cloud target (AWS, Azure or Google Cloud): its services' deploy workflows have no path filter, and OpsCrew keeps one rule for every managed cloud, an ec2-compose host's server workflow included. cicd.skipPaths works on the other targets' GitHub, Forgejo or Gitea Actions workflows; remove it",
     });
   }
 }

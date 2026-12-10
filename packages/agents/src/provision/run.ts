@@ -2553,7 +2553,7 @@ async function provisionFlow(
 
   // What this run provisioned, as it is committed, which `opscrew workflows update` compares the
   // plan with.
-  const provisioned = provisionedPlanSha256(persisted(plan));
+  const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
   plan = { ...plan, deployment: { ...plan.deployment, provisionedPlanSha256: provisioned } };
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy

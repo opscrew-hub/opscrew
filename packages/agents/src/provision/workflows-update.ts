@@ -30,10 +30,12 @@ import {
   type PathChange,
   type Proposal,
   type PullRequestGitHub,
+  previewsNext,
   provisionedPlanSha256,
   requireDeployCheckout,
 } from "./publish";
 import { recordedRenderContext } from "./render";
+import { previewsMergeNote } from "./steps";
 import type { ProvisionServices } from "./types";
 
 /** What `opscrew workflows update` did. */
@@ -48,7 +50,7 @@ export interface WorkflowsUpdateResult {
 function unsupported(plan: DeployPlan): string | undefined {
   const { target } = plan;
   if (isManagedCloudTarget(target)) {
-    return "An app on a managed cloud has a deploy workflow without a path filter, so `opscrew workflows update` has nothing to write for it.";
+    return "`opscrew workflows update` writes the pipeline files of an app on a server; this app runs on a managed cloud (AWS, Azure or Google Cloud), whose pipeline files only `opscrew provision` writes.";
   }
   if (!isCloudTarget(target) && target.provider !== "own") {
     const where =
@@ -86,8 +88,9 @@ function platformPullRequests(setup: GitPlatformSetup): PullRequestGitHub {
 }
 
 /**
- * The pull request of `opscrew workflows update`: the files it changes, and that merging it starts
- * one deploy of the same code, which `[skip ci]` in the merge commit's message skips.
+ * The pull request of `opscrew workflows update`: the files it changes, and what merging it does:
+ * one deploy of the same code, which `[skip ci]` in the merge commit's message skips; for a
+ * preview environment, previews for the next pull requests ({@link previewsNext}).
  */
 function proposal(plan: DeployPlan, version: string, changes: readonly PathChange[]): Proposal {
   const app = plan.app.name;
@@ -98,7 +101,9 @@ function proposal(plan: DeployPlan, version: string, changes: readonly PathChang
     "",
     ...changes.map(({ path }) => `- \`${path}\``),
     "",
-    "Merging it deploys the same code once, because the deploy workflow is in its own push filter. To skip that run, put `[skip ci]` in the merge commit's message.",
+    plan.environment?.previews !== undefined
+      ? `Once it is merged, ${previewsNext(plan)}.`
+      : "Merging it deploys the same code once, because the deploy workflow is in its own push filter. To skip that run, put `[skip ci]` in the merge commit's message.",
     "",
     `Opened by OpsCrew ${version}.`,
   ].join("\n");
@@ -119,36 +124,48 @@ function proposal(plan: DeployPlan, version: string, changes: readonly PathChang
  * Refuses (`PHASE_PRECONDITION`, naming `npx opscrew provision`) a target other than a server, a
  * pipeline other than GitHub, Forgejo or Gitea Actions, a plan with no
  * `deployment.provisionedPlanSha256` (never provisioned, or provisioned by an older OpsCrew), and a
- * plan that changed since in anything but `cicd.skipPaths` and `app.sharedPaths`. When every file is
- * already current it says so and opens no pull request.
+ * plan that changed since in anything but `cicd.skipPaths` and `app.sharedPaths` or that another
+ * OpsCrew version provisioned (naming `npx opscrew@<that version> workflows update` when
+ * `deployment.generatedBy` tells it). When every file is already current it says so and opens no
+ * pull request.
  */
 export async function updateWorkflows(
   deps: PhaseDeps,
   options: { services?: Pick<ProvisionServices, "github" | "gitPlatform"> } = {},
 ): Promise<WorkflowsUpdateResult> {
   const plan = await readArtifact("plan", deps.paths.files.plan);
-  const provision = `npx opscrew provision${await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app)}`;
-  const refuse = (reason: string) =>
+  const flags = await commandFlags(deps.paths.root, deps.paths.environment, deps.paths.app);
+  const provision = `npx opscrew provision${flags}`;
+  const refuse = (reason: string, hint = "") =>
     new OpsCrewError("PHASE_PRECONDITION", `${reason} Nothing was changed.`, {
-      hint: `Run \`${provision}\`: it writes the pipeline files with the rest of the deployment.`,
+      hint: `Run \`${provision}\`: it writes the pipeline files with the rest of the deployment.${hint}`,
     });
   const why = unsupported(plan);
   if (why !== undefined) throw refuse(why);
   const file = planFile(plan);
-  const recorded = plan.deployment.provisionedPlanSha256;
+  const recorded = plan.deployment.provisionedPlanSha256?.toLowerCase();
   if (recorded === undefined) {
     throw refuse(
       `${file} has no record of an \`opscrew provision\` (deployment.provisionedPlanSha256), so OpsCrew can't tell that the deployment matches the plan.`,
     );
   }
-  if (recorded.toLowerCase() !== provisionedPlanSha256(plan)) {
+  if (recorded !== provisionedPlanSha256(plan, deps.version)) {
+    // The version that last wrote the generated files, when the plan matches the record with it.
+    const by = plan.deployment.generatedBy;
+    if (by !== undefined && by !== deps.version && recorded === provisionedPlanSha256(plan, by)) {
+      throw refuse(
+        `OpsCrew ${by} provisioned ${plan.app.name} from this plan, and this is OpsCrew ${deps.version}, whose pipeline files can expect server changes only its \`opscrew provision\` makes.`,
+        ` To keep that provision, run \`npx opscrew@${by} workflows update${flags}\` instead.`,
+      );
+    }
     throw refuse(
-      `${file} changed since the last \`opscrew provision\` in more than cicd.skipPaths and app.sharedPaths, so the pipeline files alone can't follow it.`,
+      `${file} or OpsCrew's version changed since the last \`opscrew provision\`, so the pipeline files alone can't follow it: the plan changed in more than cicd.skipPaths and app.sharedPaths (a move or replica change that provision recorded counts too), or this OpsCrew (${deps.version}) is not the version that provisioned it.`,
+      ` If only OpsCrew's version changed, \`npx opscrew@<the version that provisioned it> workflows update${flags}\` works too.`,
     );
   }
 
   const git = await requireGitRepo(deps);
-  await requireDeployCheckout(git, plan, "provision");
+  await requireDeployCheckout(git, plan, "workflows");
   const forge = plan.cicd.provider !== "github-actions";
   const repository = forge
     ? (await requireGitPlatformRemote(deps)).remote
@@ -156,11 +173,12 @@ export async function updateWorkflows(
   const { context } = await recordedRenderContext(deps, plan, {
     github: { owner: repository.owner, repo: repository.repo },
     createDeployKey: false,
+    cannot: "cannot render the pipeline files",
   });
-  const files: RenderedFile[] =
-    plan.environment?.previews !== undefined
-      ? [renderPreviewWorkflow(plan, context)]
-      : renderWorkflowFiles(plan, context);
+  const previews = plan.environment?.previews !== undefined;
+  const files: RenderedFile[] = previews
+    ? [renderPreviewWorkflow(plan, context)]
+    : renderWorkflowFiles(plan, context);
   const root = deps.paths.root;
   const diff = await diffRenderedFiles(root, files, { version: deps.version });
   if (diff.created.length === 0 && diff.changed.length === 0) {
@@ -180,7 +198,7 @@ export async function updateWorkflows(
         ),
       )
     : await setupGitHub(deps, git, services);
-  const chosen = await chooseDeployBranch(deps, git, github, plan, "provision");
+  const chosen = await chooseDeployBranch(deps, git, github, plan, "workflows");
   const written = await approveAndWriteRenderedFiles(deps, root, files, {
     what: "the pipeline files",
   });
@@ -195,10 +213,12 @@ export async function updateWorkflows(
     paths: [...paths, toPosixRelative(root, deps.paths.files.plan)],
     what: "the pipeline files",
     push: true,
-    phase: "provision",
+    phase: "workflows",
     describe: (changes) => proposal(plan, deps.version, changes),
   });
-  if (published.prUrl !== undefined) {
+  if (previews) {
+    deps.reporter.info(previewsMergeNote(plan, published));
+  } else if (published.prUrl !== undefined) {
     deps.reporter.info(
       `Merging ${published.prUrl} deploys the same code once. To skip that run, put [skip ci] in the merge commit's message.`,
     );

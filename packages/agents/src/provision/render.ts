@@ -370,10 +370,17 @@ async function previewRender(deps: PhaseDeps, plan: DeployPlan): Promise<OwnRend
   return login?.port !== undefined ? { ...committed, sshPort: login.port } : committed;
 }
 
-/** The deploy key's public half: created once when allowed, otherwise read (never invented). */
-async function deployPublicKeyFor(deps: PhaseDeps, create: boolean): Promise<string> {
+/**
+ * The deploy key's public half: created once when allowed, otherwise read (never invented), saying
+ * what OpsCrew `cannot` do without it.
+ */
+async function deployPublicKeyFor(
+  deps: PhaseDeps,
+  create: boolean,
+  cannot = "cannot render the files it would compare",
+): Promise<string> {
   if (create) return (await ensureDeployKey(deps.paths, deps.redactor)).publicKeyOpenSsh;
-  return readDeployPublicKey(deps, "cannot render the files it would compare");
+  return readDeployPublicKey(deps, cannot);
 }
 
 export interface DeploymentPreview {
@@ -417,6 +424,8 @@ export async function recordedRenderContext(
     cloudflare?: CloudflareSetup | undefined;
     agentGitHub?: () => Promise<AgentGitHub | undefined>;
     createDeployKey?: boolean;
+    /** What OpsCrew can't do when the deploy key it only reads is missing (`cannot render …`). */
+    cannot?: string;
   },
 ): Promise<{
   context: RuntimeContext;
@@ -426,7 +435,7 @@ export async function recordedRenderContext(
   const { github, cloudflare } = input;
   const create = input.createDeployKey !== false;
   const requirements = await readRequirements(deps);
-  const deployPublicKey = await deployPublicKeyFor(deps, create);
+  const deployPublicKey = await deployPublicKeyFor(deps, create, input.cannot);
   // The local record only (a preview runs no engine), and never a reason for it to fail.
   const server = hidesServerAddress(plan)
     ? undefined

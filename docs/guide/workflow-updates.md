@@ -108,14 +108,21 @@ npx opscrew workflows update --env staging
 - **The pull request:** it commits the files with `opscrew/plan.yaml` on OpsCrew's deploy branch
   and opens a pull request, or adds to the one already open. The workflow file is in its own push
   filter, so merging it deploys the same code once. Put `[skip ci]` in the merge commit's message
-  to skip that run.
+  to skip that run. A preview environment's workflow deploys nothing when merged: the next pull
+  requests get their previews with it.
 - **Nothing to do:** when every file is already current, it says so and opens no pull request.
 
 It refuses, changes nothing, and tells you to run `npx opscrew provision` instead, when:
 
 - the environment was never provisioned, or was last provisioned by an OpsCrew that didn't record
   it: provision records what it applied as `deployment.provisionedPlanSha256` in the plan;
-- the plan changed since that provision in anything but `cicd.skipPaths` and `app.sharedPaths`;
+- the plan changed since that provision in anything but `cicd.skipPaths` and `app.sharedPaths`
+  (a move or a replica change that provision recorded counts as a change too);
+- you run another OpsCrew version than the one that provisioned the environment. A newer
+  version's files can expect changes on the server that only its provision makes, so provision
+  records its version with the plan. Run `npx opscrew provision` with the new version, or keep the
+  provision and run the version that made it: `npx opscrew@<that version> workflows update`. The
+  refusal names that version when the plan tells it (`deployment.generatedBy`);
 - the app isn't on a server with a GitHub, Forgejo or Gitea Actions workflow: Portainer, a hosting
   account, Cloudflare's hosting, GitHub Pages, this computer and a managed cloud are refused, and
   so are GitLab CI, Azure Pipelines and Bitbucket Pipelines, which have no path filter.
