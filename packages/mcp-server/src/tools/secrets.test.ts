@@ -73,12 +73,15 @@ async function connect(options: { dialogs?: boolean } = {}) {
     `${JSON.stringify({ dbPassword: DB_PASSWORD })}\n`,
   );
   const keyFile = path.join(keys, "age-key.txt");
+  // A legacy key, as on Node.js 22 (078).
+  const firstDeps = await createTestPhaseDeps({
+    root: project.root,
+    env,
+    runner: sops.runner(new ScriptedRunner()),
+  });
+  firstDeps.agePostQuantum = false;
   const first = await refreshRecoveryCopy(
-    await createTestPhaseDeps({
-      root: project.root,
-      env,
-      runner: sops.runner(new ScriptedRunner()),
-    }),
+    firstDeps,
     { app: { name: "shop" } },
     { repositoryPrivate: async () => true, keyOut: async () => keyFile },
   );
@@ -162,8 +165,16 @@ describe.skipIf(!findExecutable("git"))("the recovery copy's tools", () => {
     const h = await connect();
     const result = await h.call("opscrew_secrets_status");
     expect(result.isError, textOf(result)).toBeFalsy();
-    expect(textOf(result)).toContain("1 key can open it");
-    expect(dataOf(result)).toMatchObject({ exists: true, recipients: 1, behind: false });
+    expect(textOf(result)).toContain("1 key can open it (legacy).");
+    // The legacy warning, once (078 FR-7808).
+    expect(textOf(result).split("sealed to a legacy age key")).toHaveLength(2);
+    expect(textOf(result)).toContain("`opscrew rotate recovery-key --key-out <path>`");
+    expect(dataOf(result)).toMatchObject({
+      exists: true,
+      recipients: 1,
+      kind: "legacy",
+      behind: false,
+    });
 
     const folder = path.join(h.keys, "copies");
     expect((await h.call("opscrew_secrets_folder", { folder })).isError).toBeFalsy();
