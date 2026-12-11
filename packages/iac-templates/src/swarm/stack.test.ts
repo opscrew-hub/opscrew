@@ -440,6 +440,18 @@ describe("renderSwarmStack", () => {
     expect(doc.services.cloudflared).toBeUndefined();
   });
 
+  it("keeps the one capability Caddy's binary needs to start, in every mode", () => {
+    for (const web of [
+      { mode: "caddy" },
+      { mode: "tunnel" },
+      { mode: "proxy", port: 8080 },
+    ] as const) {
+      const { doc } = render(swarmPlan({ web }));
+      expect(doc.services.caddy?.cap_drop, web.mode).toEqual(["ALL"]);
+      expect(doc.services.caddy?.cap_add, web.mode).toEqual(["NET_BIND_SERVICE"]);
+    }
+  });
+
   it("names each settings file after its content, as a file next to the stack or a config created before it", () => {
     const plan = withProcesses(swarmPlan({ web: { mode: "caddy" } }), {
       cron: [{ name: "nightly", schedule: "0 3 * * *", command: "bin/nightly" }],

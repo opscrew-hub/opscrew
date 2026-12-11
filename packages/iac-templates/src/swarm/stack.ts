@@ -754,7 +754,8 @@ export function renderSwarmStack(
       ],
       ...(web.mode === "caddy" ? {} : { read_only: true, tmpfs: ["/data", "/config"] }),
       cap_drop: ["ALL"],
-      ...(web.mode === "caddy" ? { cap_add: ["NET_BIND_SERVICE"] } : {}),
+      // Caddy's binary carries this file capability, so without it the binary does not start.
+      cap_add: ["NET_BIND_SERVICE"],
       logging: serviceLogging(),
     };
     if (web.mode === "caddy") extraVolumes.push("caddy_data", "caddy_config");
