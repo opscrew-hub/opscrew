@@ -145,6 +145,23 @@ function homeNoMove(): OpsCrewError {
   );
 }
 
+/**
+ * A Docker Swarm in Portainer is no side of a move yet: a move deploys the standalone stack, with
+ * no node its data stays on (FR-7514). Said before any change.
+ */
+function swarmNoMove(plan: Pick<DeployPlan, "app">, side: "old" | "new"): OpsCrewError {
+  return new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${side === "old" ? `${plan.app.name} runs on a Docker Swarm in your Portainer` : "The Portainer environment you picked is a Docker Swarm"}, and OpsCrew doesn't move an app to or from a Swarm yet. Nothing was changed.`,
+    {
+      hint:
+        side === "old"
+          ? "Back the app's data up, remove the app with `opscrew destroy`, then set it up on the new target with `opscrew interview`, `opscrew design` and `opscrew provision`, and restore the data there."
+          : `Pick a single Docker host in your Portainer for the move, or move the app to a server (\`${RUN_COMMAND} --to <${SERVER_TARGETS.join("|")}>\`). To run it on the Swarm, remove it with \`opscrew destroy\` and set it up there with \`opscrew interview\`, \`opscrew design\` and \`opscrew provision\`.`,
+    },
+  );
+}
+
 /** Whether the new own server's answers say it is at the user's home (`server.home`). */
 function answersAtHome(answers: RetargetOptions["ownServer"]): boolean {
   return answers?.home !== undefined;
@@ -915,7 +932,8 @@ async function newTargetId(
 
 /**
  * Step 1 of a move (plan.md "2." started): every refusal of plan.md "4." and the spec's edge cases
- * before any change (this computer, a server at home, a site and a server, previews, a tunnel or Portainer behind the
+ * before any change (this computer, a server at home, a Docker Swarm in Portainer, a site and a
+ * server, previews, a tunnel or Portainer behind the
  * user's own proxy with Cloudflare DNS on either side, two Portainers, the same place, public SSH
  * closed, an app that cannot be built for the new side, Portainer for an
  * app with a private network or self-hosted monitoring); the new side
@@ -940,6 +958,7 @@ export async function startMove(
   if (from.provider === "localhost") throw thisComputerNoMove();
   if (isServerlessProvider(from.provider)) throw siteServerNoMove(plan);
   if (from.provider === "own" && from.home !== undefined) throw homeNoMove();
+  if (from.provider === "portainer" && from.swarm === true) throw swarmNoMove(plan, "old");
   // A side over SSH is reached at its public address before it joins the app's private network.
   if (plan.network?.publicSsh === false) {
     throw new OpsCrewError(
@@ -954,6 +973,7 @@ export async function startMove(
   const oldAddress = await liveOldSide(deps, plan, options);
   const to = await newTargetId(deps, plan, options);
   if (to === "own" && answersAtHome(options.ownServer)) throw homeNoMove();
+  if (to === "portainer" && options.portainer?.swarm === true) throw swarmNoMove(plan, "new");
   if (to === "portainer" && (plan.network !== undefined || monitoringOf(plan) !== undefined)) {
     throw portainerNoNetwork(plan);
   }
