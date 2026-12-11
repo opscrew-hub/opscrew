@@ -472,13 +472,18 @@ const PortainerConnectionSchema = z
     url: PortainerUrlSchema,
     /** Absent for plain HTTP to this computer, and until the user confirms the certificate. */
     certFingerprint: CertFingerprintSchema.optional(),
-    /** The environment (a single Docker host) the user picked. */
+    /** The environment (a single Docker host, or a Docker Swarm) the user picked. */
     environmentId: z.int().positive(),
     environmentName: z.string().regex(/^[^\0\r\n]*\S[^\0\r\n]*$/, {
       message: "must be the environment's name on one line",
     }),
     /** The environment's CPU architecture, read when the user picked it (design: target.arch). */
     arch: z.enum(["amd64", "arm64"]).optional(),
+    /**
+     * The environment is a Docker Swarm, as its Docker info said when the user picked it (design:
+     * target.swarm); `arch` is then its manager's. Absent for a single Docker host.
+     */
+    swarm: z.literal(true).optional(),
     /** How a new image reaches Portainer, as answered (design: target.redeploy). */
     redeploy: z.enum(["updater", "cloudflare"]).optional(),
     /** How visitors reach the app, as answered: tunnel, proxy with its port, or caddy (design: target.web). */
