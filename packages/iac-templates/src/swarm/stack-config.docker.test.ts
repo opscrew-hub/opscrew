@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { testContext, testPlan } from "../__fixtures__/plans";
+import { portainerImageVersion } from "../portainer-target";
 import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/plans";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
 import { type RenderedSwarmStack, renderSwarmStack, swarmStackEnvKeys } from "./index";
@@ -108,6 +109,10 @@ describe.skipIf(reason !== undefined)("docker stack config (OPSCREW_DOCKER_TESTS
         expect(result.stderr).toBe("");
         expect(result.status).toBe(0);
         expect(result.stdout).toContain(`node.id == ${NODE}`);
+        if (options.web?.mode === "none") return;
+        // The stamp's version, and Caddy reading it from the stamp's volume.
+        expect(result.stdout).toContain(`OPSCREW_APP_VERSION: ${portainerImageVersion(IMAGE)}`);
+        expect(result.stdout).toContain("target: /srv/opscrew-version");
       });
     }
   }

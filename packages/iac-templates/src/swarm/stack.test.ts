@@ -5,6 +5,13 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
+import { IMAGES } from "../pins";
+import {
+  fillPortainerStack,
+  PORTAINER_VERSION_PATH,
+  portainerImageVersion,
+  portainerVersionVolume,
+} from "../portainer-target";
 import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/plans";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
 import { renderSwarmStack, type SwarmStackOptions, swarmStackEnvKeys } from "./index";
@@ -93,7 +100,7 @@ describe("renderSwarmStack", () => {
       update_config: { order: "stop-first", failure_action: "pause" },
       placement: pinned,
     });
-    // Caddy keeps its certificates in a volume.
+    // Caddy keeps its certificates in a volume, and reads the version from the stamp's.
     expect(doc.services.caddy?.deploy).toMatchObject({ replicas: 1, placement: pinned });
     // The stateless app may run anywhere.
     expect(doc.services.app?.deploy).not.toHaveProperty("placement");
@@ -154,8 +161,91 @@ describe("renderSwarmStack", () => {
     expect(doc.services.clamd?.deploy).not.toHaveProperty("placement");
     // Each volume once, by the name the services mount.
     expect(Object.keys(doc.volumes ?? {}).sort()).toEqual(
-      ["caddy_config", "caddy_data", "sqlite", "vol_vmail"].sort(),
+      ["caddy_config", "caddy_data", "sqlite", "version", "vol_vmail"].sort(),
     );
+  });
+
+  it("serves the image's version at /.well-known/opscrew-version, as the standalone stack does", () => {
+    const plan = swarmPlan({ web: { mode: "caddy" } });
+    const { doc, configs } = render(plan, { image: IMAGE });
+    const pinned = { constraints: [`node.id == ${NODE}`] };
+
+    // The stamp writes the version into its volume and keeps running (Swarm has no one-off
+    // service a stack waits for); a restart writes it again.
+    const stamp = doc.services.stamp;
+    expect(stamp?.image).toBe(IMAGES.curl.ref);
+    expect(stamp?.environment).toEqual({ OPSCREW_APP_VERSION: portainerImageVersion(IMAGE) });
+    expect(stamp?.entrypoint).toEqual([
+      "/bin/sh",
+      "-c",
+      `printf '%s\\n' "$$OPSCREW_APP_VERSION" > /version/version && while true; do sleep 3600; done`,
+    ]);
+    expect(stamp?.volumes).toEqual(["version:/version"]);
+    expect(stamp).toMatchObject({ user: "0:0", init: true, read_only: true, cap_drop: ["ALL"] });
+    // No way out, and on the node whose volume Caddy reads.
+    expect(stamp?.networks).toEqual(["internal"]);
+    expect(stamp?.deploy).toMatchObject({
+      replicas: 1,
+      resources: { limits: { memory: "16M" } },
+      placement: pinned,
+    });
+    for (const key of ["restart", "network_mode", "depends_on", "security_opt", "mem_limit"]) {
+      expect(stamp, key).not.toHaveProperty(key);
+    }
+
+    // Caddy serves the file read-only at the version path.
+    expect(doc.services.caddy?.volumes).toContain("version:/srv/opscrew-version:ro");
+    const caddyfile = configs.find((config) => config.path === "configs/caddyfile")?.content;
+    expect(caddyfile).toContain(`handle ${PORTAINER_VERSION_PATH} {`);
+    expect(caddyfile).toContain("root * /srv/opscrew-version");
+    // The volume is the standalone stack's, which destroy knows holds no data.
+    expect(doc.volumes).toHaveProperty("version");
+    expect(`opscrew-${plan.app.name}_version`).toBe(portainerVersionVolume(plan));
+  });
+
+  it("leaves the version to the deploy workflow in the template, as the standalone stack does", () => {
+    const { stack, doc } = render(swarmPlan({ web: { mode: "tunnel" } }), {
+      configs: "external",
+    });
+    expect(doc.services.stamp?.environment).toEqual({
+      OPSCREW_APP_VERSION: "__OPSCREW_APP_VERSION__",
+    });
+    const filled = parse(fillPortainerStack(stack.content, IMAGE)) as SwarmDoc;
+    expect(filled.services.stamp?.environment).toEqual({
+      OPSCREW_APP_VERSION: portainerImageVersion(IMAGE),
+    });
+    expect(filled.services.app?.image).toBe(IMAGE);
+  });
+
+  it("changes only the stamp and the app's containers with a new image, so Caddy keeps running", () => {
+    const plan = withProcesses(swarmPlan({ web: { mode: "caddy" }, postgres: true }), {
+      workers: [{ name: "worker", command: "bin/jobs" }],
+      cron: [{ name: "nightly", schedule: "0 3 * * *", command: "bin/nightly" }],
+    });
+    const before = render(plan, { image: IMAGE });
+    const after = render(plan, { image: `ghcr.io/acme/shop@sha256:${"cd".repeat(32)}` });
+    const changed = Object.keys(before.doc.services).filter(
+      (name) =>
+        JSON.stringify(before.doc.services[name]) !== JSON.stringify(after.doc.services[name]),
+    );
+    expect(changed.sort()).toEqual(["app", "cron", "stamp", "worker"]);
+    expect(after.configs).toEqual(before.configs);
+  });
+
+  it("pins Caddy beside the stamp's volume in every web mode, and has no stamp without a web process", () => {
+    const pinned = { constraints: [`node.id == ${NODE}`] };
+    for (const web of [{ mode: "tunnel" }, { mode: "proxy", port: 8080 }] as const) {
+      const { doc } = render(swarmPlan({ web }));
+      // Nothing of Caddy's own to keep there, so it still starts its new task first.
+      expect(doc.services.caddy?.deploy, web.mode).toMatchObject({
+        update_config: { order: "start-first" },
+        placement: pinned,
+      });
+      expect(doc.services.stamp?.deploy, web.mode).toMatchObject({ placement: pinned });
+    }
+    const nonWeb = render(nonWebPlan(), { web: { mode: "none" } });
+    expect(nonWeb.doc.services.stamp).toBeUndefined();
+    expect(nonWeb.doc.volumes ?? {}).not.toHaveProperty("version");
   });
 
   it("refuses a data node that is not a Swarm node id", () => {
