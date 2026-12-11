@@ -20,7 +20,8 @@ export const HOST_PLAN_SCHEMA_VERSION = 1;
  * `planAddon` alone, `network` and `network-filter` by `planNetwork` (and removed by a teardown or
  * an undo), `public-ssh` by `planPublicSsh`, `grant` by `planGrant`, and `uptime-report` by
  * `planUptimeReport` (and removed by a teardown or an undo). `data-volume` is planned by
- * `planDataVolume` alone: a storage server's volume, or the user's folder for it (feature 076).
+ * `planDataVolume` alone: a storage server's volume, or the user's folder for it (feature 076);
+ * `storage` by `planStorage` alone: the storage server's SFTP login and storage edge, after it.
  */
 export const HOST_STEP_IDS = [
   "package-repair",
@@ -46,6 +47,7 @@ export const HOST_STEP_IDS = [
   "dns-updater",
   "drills",
   "data-volume",
+  "storage",
   "github-runner",
   "edge",
   "tunnel-connector",

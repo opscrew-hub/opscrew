@@ -188,6 +188,22 @@ import {
   stepScripts,
 } from "./steps";
 import {
+  STORAGE_DROP_IN,
+  STORAGE_EDGE_DIR,
+  STORAGE_EDGE_NETWORK,
+  STORAGE_GROUP,
+  STORAGE_KEYS_FILE,
+  STORAGE_KEYS_FOLDER,
+  STORAGE_OWNER_FILE,
+  STORAGE_SFTP_USER,
+  type StorageFacts,
+  StorageFactsSchema,
+  type StorageInput,
+  StorageInputSchema,
+  storageKeyLine,
+  storageSftpDropIn,
+} from "./storage";
+import {
   normalizeControlUrl,
   TAILSCALE_DEFAULT_CONTROL_URL,
   TAILSCALE_DOCKER_DROP_IN,
@@ -300,6 +316,7 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "autoscale",
   "drills",
   "data-volume",
+  "storage",
   "github-runner",
   "tunnel-connector",
   "network",
@@ -3816,6 +3833,118 @@ export function planDataVolume(facts: DataVolumeFacts, input: DataVolumeInput): 
     );
   }
   return networkPlan(p.app, [item], found);
+}
+
+/**
+ * A one-step host plan of the `storage` step (feature 076, plan designs 5 and 7), after the
+ * `data-volume` step: for `sftp-links` the app's SFTP login (the group {@link STORAGE_GROUP}, the
+ * user {@link STORAGE_SFTP_USER} chrooted to `<root>/<app>`, its key usable only from the private
+ * network, its sshd drop-in), for `s3` Garage's folder; then the storage edge, `input.files` as
+ * iac-templates' `renderStorageEdge` renders them with `facts.group.gid` and the deploy user's ids
+ * in `facts.deploy`. `facts` are {@link inspectStorageServer}'s. Blocked when the server is another
+ * app's storage server, when the SFTP user (`sftp-links`) or the edge's folder is there without a
+ * record naming this app, or (`sftp-links`) when sshd's AllowUsers or AllowGroups would keep the
+ * SFTP user out. Otherwise a change: the apply's check finds it in place.
+ */
+export function planStorage(facts: StorageFacts, input: StorageInput): HostPlan {
+  const f = parseInput(
+    StorageFactsSchema,
+    facts,
+    "The storage server's facts are not valid",
+    "Inspect the server again with OpsCrew before planning.",
+  );
+  const i = parseInput(
+    StorageInputSchema,
+    input,
+    "The storage server's settings are not valid",
+    "Check the storage server's settings in opscrew/plan.yaml, then run the command again.",
+  );
+  if (f.group === null) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The server has no group ${STORAGE_GROUP} and no free system group id for it, so OpsCrew cannot set up the storage server there.`,
+      {
+        hint: "Free a system group id (100 to 999, unless /etc/login.defs sets other bounds), then run the command again.",
+      },
+    );
+  }
+  const links = i.kind === "sftp-links";
+  const found: HostFinding[] = [];
+  if (f.owner !== null && f.owner !== i.app) {
+    found.push({
+      code: "storage-taken",
+      message: `This server is the storage server of the OpsCrew app "${f.owner}", and a storage server holds one app's files.`,
+      hint: "Give this app a storage server of its own.",
+    });
+  } else if (f.owner === null) {
+    const there = [
+      ...(links && f.user ? [`The user ${STORAGE_SFTP_USER}`] : []),
+      ...(f.edge ? [`The folder ${STORAGE_EDGE_DIR}`] : []),
+    ];
+    for (const what of there) {
+      found.push({
+        code: "storage-not-opscrew",
+        message: `${what} is already on this server, and OpsCrew's record ${STORAGE_OWNER_FILE} does not name "${i.app}", so it is not this app's.`,
+        hint: "Remove it, or use another server for the app's storage, then run the command again.",
+      });
+    }
+  }
+  if (links) {
+    const lines = [
+      ...(f.allowUsers.length > 0 && !allowedBy([STORAGE_SFTP_USER], f.allowUsers, true)
+        ? [`AllowUsers ${[...f.allowUsers, STORAGE_SFTP_USER].join(" ")}`]
+        : []),
+      ...(f.allowGroups.length > 0 && !allowedBy([STORAGE_GROUP], f.allowGroups, false)
+        ? [`AllowGroups ${[...f.allowGroups, STORAGE_GROUP].join(" ")}`]
+        : []),
+    ];
+    if (lines.length > 0) {
+      found.push({
+        code: "storage-sshd-allow",
+        message: `sshd's ${listText(lines.map((line) => line.split(" ")[0] ?? line))} on this server would keep the SFTP user ${STORAGE_SFTP_USER} out.`,
+        hint: `Let it in through sshd's settings (${lines.join("; ")}), then run the command again.`,
+      });
+    }
+  }
+  const { gid, exists } = f.group;
+  const appDir = `${i.root}/${i.app}`;
+  const site = `https://${i.hostname}`;
+  const record = `OpsCrew first checks that ${i.root} carries the marker ${DATA_VOLUME_MARKER_FILE} of this app and server, and makes nothing otherwise; then it records "${i.app}" as this storage server's app in ${STORAGE_OWNER_FILE}. ${exists ? `It keeps the group ${STORAGE_GROUP} (gid ${gid}, already there)` : `It makes the group ${STORAGE_GROUP} with gid ${gid}`}${links ? ", whose files Caddy reads" : ""}.`;
+  const edge = `Then the storage edge: its files in ${STORAGE_EDGE_DIR} (root:root, 0755), each 0644, ${links ? `its keys folder ${STORAGE_EDGE_DIR}/${STORAGE_KEYS_FOLDER} (the deploy user's, 0700: the link verifier reads links.keys there), made before Docker starts the edge` : `the Docker network ${STORAGE_EDGE_NETWORK}, on which Caddy reaches Garage`}, docker compose up, and a check that Caddy answers on port 80.`;
+  const params: HostStep["params"] = {
+    kind: i.kind,
+    app: i.app,
+    server: i.server,
+    root: i.root,
+    hostname: i.hostname,
+    gid,
+    ...(i.kind === "sftp-links"
+      ? {
+          dropIn: storageSftpDropIn(i.root, i.app),
+          keyLine: storageKeyLine(i.networkRange, i.publicKey),
+        }
+      : {}),
+    ...Object.fromEntries(i.files.map((file) => [`${ADDON_FILE_PARAM}${file.path}`, file.content])),
+  };
+  const item =
+    i.kind === "sftp-links"
+      ? networkStep(
+          "storage",
+          `Set up the storage server for ${i.app}: SFTP for the app from the private network, and the storage edge at ${site}`,
+          params,
+          found[0],
+          false,
+          `${record} It makes the SFTP user ${STORAGE_SFTP_USER} in that group, with no password, no shell (/usr/sbin/nologin) and home /; ${appDir} (root:root, 0755: the SFTP user's chroot) and ${appDir}/files (${STORAGE_SFTP_USER}:${STORAGE_GROUP}, 0750: the app's files, new files 0640 and folders 0750); and ${STORAGE_KEYS_FILE} (root:root, 0644, in a folder of root's) with the app's SFTP key, usable only for SFTP and only from the private network ${i.networkRange}. The login's settings go in ${STORAGE_DROP_IN}: chrooted to ${appDir} and starting in /files, no symbolic or hard links, the key only, no terminal and no forwarding. They are checked with sshd -t and applied under the automatic undo: when new SSH logins fail, the server puts the previous settings back on its own. ${edge}`,
+        )
+      : networkStep(
+          "storage",
+          `Set up the storage server for ${i.app}: the storage edge at ${site}, in front of Garage`,
+          params,
+          found[0],
+          false,
+          `${record} It makes ${appDir} (root:root, 0755) and ${appDir}/garage (root:root, 0700: Garage's data, on the storage folder). ${edge}`,
+        );
+  return networkPlan(i.app, [item], found);
 }
 
 /**

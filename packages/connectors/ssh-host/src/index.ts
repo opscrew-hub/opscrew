@@ -362,6 +362,7 @@ export {
   inspectDataVolume,
   inspectHost,
   inspectRunners,
+  inspectStorageServer,
   inspectUptimeReport,
   probePrivilege,
   readGrant,
@@ -397,6 +398,7 @@ export {
   planRunner,
   planRunnerHost,
   planServerFirewall,
+  planStorage,
   planTailscaleMesh,
   planTeardown,
   planTunnelToken,
@@ -432,6 +434,13 @@ export {
   serverFirewallNetworksJson,
   serverFirewallRulesFile,
 } from "./server-firewall";
+export {
+  STORAGE_EDGE_DIR,
+  STORAGE_KEYS_FOLDER,
+  STORAGE_SFTP_USER,
+  type StorageFacts,
+  type StorageInput,
+} from "./storage";
 export {
   DEFAULT_HEADSCALE_POLICY_PATH,
   MeshControlUrlSchema,

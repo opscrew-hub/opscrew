@@ -34,6 +34,7 @@ import {
 } from "./facts";
 import { canonicalIpv4Cidr, canonicalSshSource, ipv4Value, ipv6Value } from "./ip-parse";
 import type { NetworkFilterRule } from "./network-filter";
+import type { StorageFacts } from "./storage";
 
 export { canonicalIpv4Cidr, canonicalSshSource, ipv4Value, ipv6Value };
 
@@ -1263,5 +1264,39 @@ export function parseDataVolume(text: string): DataVolumeFacts {
     usedBytes: bytes("used"),
     diskBytes: bytes("disk"),
     filesystemBytes: bytes("filesystem"),
+  };
+}
+
+/**
+ * `storage.inspect`'s `key=value` lines: the record's app (null when empty), the SFTP user and the
+ * edge's folder, `group=<gid> existing|free`, `deploy=<uid>:<gid>`, and one `allowusers=` or
+ * `allowgroups=` line per sshd pattern. `planStorage` validates the ids.
+ */
+export function parseStorageServer(text: string): StorageFacts {
+  const values = new Map<string, string>();
+  const allowUsers: string[] = [];
+  const allowGroups: string[] = [];
+  for (const line of linesOf(text)) {
+    const at = line.indexOf("=");
+    if (at <= 0) continue;
+    const key = line.slice(0, at);
+    const words = line
+      .slice(at + 1)
+      .split(/\s+/)
+      .filter(Boolean);
+    if (key === "allowusers") allowUsers.push(...words);
+    else if (key === "allowgroups") allowGroups.push(...words);
+    else if (!values.has(key)) values.set(key, line.slice(at + 1));
+  }
+  const group = /^(\d{1,5}) (existing|free)$/.exec(values.get("group") ?? "");
+  const deploy = /^(\d{1,10}):(\d{1,10})$/.exec(values.get("deploy") ?? "");
+  return {
+    owner: values.get("owner") || null,
+    user: values.get("user") === "true",
+    edge: values.get("edge") === "true",
+    group: group === null ? null : { gid: Number(group[1]), exists: group[2] === "existing" },
+    deploy: deploy === null ? null : { uid: Number(deploy[1]), gid: Number(deploy[2]) },
+    allowUsers,
+    allowGroups,
   };
 }

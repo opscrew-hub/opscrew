@@ -110,6 +110,7 @@ import {
   DATA_VOLUME_MARKER_FILE,
   type DataVolumeParams,
   DataVolumeParamsSchema,
+  dataVolumeMarker,
   GIB,
 } from "./data-volume";
 import {
@@ -192,6 +193,19 @@ import {
   sshFirewallRules,
   sshSources,
 } from "./ssh-firewall";
+import {
+  STORAGE_DROP_IN,
+  STORAGE_EDGE_DIR,
+  STORAGE_EDGE_NETWORK,
+  STORAGE_EDGE_PROJECT,
+  STORAGE_GROUP,
+  STORAGE_KEYS_FILE,
+  STORAGE_KEYS_FOLDER,
+  STORAGE_OWNER_FILE,
+  STORAGE_SFTP_USER,
+  type StorageParams,
+  StorageParamsSchema,
+} from "./storage";
 import { tailscaleMeshStepScripts } from "./tailscale";
 import {
   type AccessMode,
@@ -2429,6 +2443,255 @@ mark "$DIR"`,
 function dataVolumeScripts(step: HostStep): StepScripts {
   const p = params(step, DataVolumeParamsSchema);
   return "dir" in p ? dirScripts(p) : volumeScripts(p);
+}
+
+// ---------------------------------------------------------------------------------------------
+// storage: a storage server's SFTP login for its app, and its storage edge (see storage.ts)
+
+/** The storage edge's files: at the top of its folder, never named as its keys folder. */
+const STORAGE_FILE_RULES: FileRules = {
+  name: AddonFileNameSchema,
+  text: ComposeTextSchema,
+  reserved: new Set([STORAGE_KEYS_FOLDER]),
+  required: "compose.yaml",
+};
+
+/**
+ * The dead-man capture of the SFTP login's drop-in, on the `sshd` step's switch: the undo puts the
+ * drop-in back as it is now (or removes it) and brings sshd back. The copy is the switch's
+ * `sshd.prev`, which the cancel removes.
+ */
+const STORAGE_SSHD_CAPTURE = `if [ -f ${STORAGE_DROP_IN} ]; then cp -p ${STORAGE_DROP_IN} ${DEAD_MAN_DIR}/sshd.prev; else rm -f ${DEAD_MAN_DIR}/sshd.prev; fi
+cat > ${DEAD_MAN_DIR}/sshd.undo.sh <<'OPSCREW_UNDO'
+${undoPreamble("sshd", "puts the previous SSH settings of the storage server's SFTP login back.")}
+if [ -f ${DEAD_MAN_DIR}/sshd.prev ]; then cp -p ${DEAD_MAN_DIR}/sshd.prev ${STORAGE_DROP_IN}; else rm -f ${STORAGE_DROP_IN}; fi
+systemctl reset-failed ssh.service sshd.service >/dev/null 2>&1 || true
+systemctl reload-or-restart ssh.service >/dev/null 2>&1 || systemctl reload-or-restart sshd.service >/dev/null 2>&1 || true
+OPSCREW_UNDO`;
+
+/** Shell functions of the `storage` step, for both kinds. */
+const STORAGE_HELPERS = `${COMPOSE_HELPERS}
+marker_ok() { [ "$(head -c 256 "$MARKER_FILE" 2>/dev/null | head -n 1)" = "$MARKER" ]; }
+owner_text() { head -c 256 "$OWNER_FILE" 2>/dev/null | head -n 1; }
+group_gid() { getent group "$GROUP" 2>/dev/null | cut -d: -f3; }
+# Whether $1 is a folder, not a link, whose owner, group and mode are $2.
+dir_as() { [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%U:%G:%a' "$1" 2>/dev/null)" = "$2" ]; }
+# Makes the folder $1, never through a link, with the owner $2 and the mode $3.
+make_dir() {
+  if [ -L "$1" ]; then fail "$1 is a symbolic link; OpsCrew does not follow it."; fi
+  install -d -m "$3" "$1"
+  chown "$2" "$1"
+  chmod "$3" "$1"
+}
+sums_ok() {
+  for entry in $MANIFEST; do [ "$(sum_of "$DIR/\${entry%%:*}")" = "\${entry#*:}" ] || return 1; done
+}
+caddy_answers() {
+  curl -s -o /dev/null -D - --max-time 5 -H "Host: $SITE" http://127.0.0.1/ 2>/dev/null | tr -d '\\r' | grep -qix 'server: caddy'
+}`;
+
+/** Shell functions of the `storage` step's SFTP login. */
+const SFTP_HELPERS = `# In the group, home /, no shell, and no usable password.
+user_ok() {
+  entry=$(getent passwd "$USER_NAME" 2>/dev/null) || return 1
+  [ "$(printf '%s\\n' "$entry" | cut -d: -f4,6,7)" = "$GID:/:$NOLOGIN" ] || return 1
+  passwd -S "$USER_NAME" 2>/dev/null | awk '{ exit !($2 == "L") }'
+}
+keys_ok() {
+  dir_as "$KEYS_DIR" root:root:755 && [ -f "$KEYS_FILE" ] && [ ! -L "$KEYS_FILE" ] || return 1
+  [ "$(stat -c '%U:%G:%a' "$KEYS_FILE" 2>/dev/null)" = root:root:644 ] && [ "$(cat "$KEYS_FILE")" = "$KEY_LINE" ]
+}
+dropin_ok() { [ -f "$DROPIN" ] && [ "$(sum_of "$DROPIN")" = "$DROPIN_SHA256" ]; }
+# sshd gives the SFTP user the drop-in's chroot, command and key file: no file read before it and
+# no Match block takes precedence.
+effective_ok() {
+  eff=$(sshd -T -C "user=$USER_NAME,host=localhost,addr=127.0.0.1" 2>/dev/null) || return 1
+  for key in chrootdirectory forcecommand authorizedkeysfile; do
+    want=$(printf '%s' "$DROPIN_B64" | base64 -d | awk -v k="$key" 'tolower($1) == k { $1 = ""; sub(/^ /, ""); print }')
+    printf '%s\\n' "$eff" | grep -qxF "$key $want" || return 1
+  done
+}`;
+
+/**
+ * The `storage` step's checks before it makes anything: the marked storage folder, and a server
+ * that is not another app's (its record, then for `links` the SFTP user and the deploy user, and
+ * the edge's folder) with the planned group id.
+ */
+function storagePrecheck(links: boolean): string {
+  return `marker_ok || fail "OpsCrew changed nothing: $MARKER_FILE does not say \\"$MARKER\\", so $ROOT is not the storage folder set up for this app and server (or its volume is not mounted). Run opscrew provision again: it sets the folder up first."
+owner=$(owner_text)
+if [ -n "$owner" ] && [ "$owner" != "$APP" ]; then
+  fail "OpsCrew changed nothing: this server is the storage server of the OpsCrew app \\"$owner\\" ($OWNER_FILE), and a storage server holds one app's files. Give this app a storage server of its own."
+fi
+taken() {
+  fail "OpsCrew changed nothing: $1 is already on this server, and OpsCrew's record $OWNER_FILE does not name \\"$APP\\", so it is not this app's. Remove it or use another server, then run the command again."
+}
+if [ "$owner" != "$APP" ]; then${
+    links
+      ? `
+  if getent passwd "$USER_NAME" >/dev/null 2>&1; then taken "the user $USER_NAME"; fi`
+      : ""
+  }
+  if [ -e "$DIR" ] || [ -L "$DIR" ]; then taken "$DIR"; fi
+fi
+gid=$(group_gid)
+if [ -n "$gid" ] && [ "$gid" != "$GID" ]; then
+  fail "OpsCrew changed nothing: the group $GROUP has gid $gid, not $GID as planned. Run opscrew provision again for a fresh plan."
+fi${
+    links
+      ? `
+id -u "$DEPLOY" >/dev/null 2>&1 || fail "OpsCrew changed nothing: the user $DEPLOY is not on this server, and the storage edge's link verifier runs as it. Run opscrew provision again: it sets the deploy user up first."`
+      : ""
+  }
+install -d -m 0700 ${OPSCREW_DIR}
+[ "$owner" = "$APP" ] || printf '%s\\n' "$APP" | write_file "$OWNER_FILE" 0600
+[ -n "$gid" ] || groupadd --system --gid "$GID" "$GROUP" || fail "groupadd could not make the group $GROUP with gid $GID; another group may have taken it since the plan. Run opscrew provision again for a fresh plan."`;
+}
+
+/** The storage edge: its folder and files, Docker Compose, then Caddy answering. */
+function storageEdge(links: boolean): string {
+  return `make_dir "$DIR" root:root 0755
+${
+  links
+    ? `# Before Compose starts: Docker would make the folder it mounts root's, and the deploy login writes there.
+make_dir "$DIR/${STORAGE_KEYS_FOLDER}" "$DEPLOY:$(id -gn "$DEPLOY")" 0700`
+    : `docker network inspect "$NETWORK" >/dev/null 2>&1 || docker network create "$NETWORK" >/dev/null`
+}
+for entry in $FILES; do
+  path=\${entry%%:*}
+  if [ -L "$DIR/$path" ]; then fail "$DIR/$path is a symbolic link; OpsCrew does not follow it."; fi
+  printf '%s' "\${entry#*:}" | base64 -d | write_file "$DIR/$path" 0644
+done
+sums_ok || fail "The storage edge's files on the server are not the planned ones, so OpsCrew stopped."
+compose up -d --wait --wait-timeout 300 --remove-orphans --quiet-pull >/dev/null 2>&1 || fail "The storage edge was not up within five minutes (docker compose up --wait failed). See docker compose -p $PROJECT ps and logs on the server."
+tries=0
+until caddy_answers; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 30 ] || fail "Caddy on the storage edge did not answer on port 80 within a minute. See docker compose -p $PROJECT logs caddy on the server."
+  sleep 2
+done`;
+}
+
+/**
+ * `storage` (feature 076, plan designs 5 and 7): nothing is made unless the storage folder carries
+ * the `data-volume` step's marker for this app and server, and the server is no other app's (see
+ * {@link storagePrecheck}). Then the record of the app ({@link STORAGE_OWNER_FILE}) and the group
+ * {@link STORAGE_GROUP} with the planned gid, and:
+ * - `sftp-links`: before the dead-man switch, the user {@link STORAGE_SFTP_USER}, its chroot
+ *   `<root>/<app>` and its `files` folder, and its key file; under the switch, its drop-in, checked
+ *   with `sshd -t` and against `sshd -T` for the user, then sshd reloaded; after the switch, the
+ *   edge with its keys folder;
+ * - `s3`: Garage's folder `<root>/<app>/garage`, then the edge with its external network.
+ *
+ * The edge's files are written from the script's `FILES` (`<path>:<base64>`; none holds a secret)
+ * and compared by their SHA-256 (`MANIFEST`). The check is all of it, the edge's services running
+ * and Caddy answering on port 80.
+ */
+function storageScripts(step: HostStep): StepScripts {
+  const p: StorageParams = params(step, StorageParamsSchema);
+  const files = addonFiles(step, STORAGE_FILE_RULES);
+  const appDir = `${p.root}/${p.app}`;
+  const base: ScriptParams = {
+    APP: p.app,
+    ROOT: p.root,
+    APP_DIR: appDir,
+    MARKER: dataVolumeMarker(p.app, p.server),
+    MARKER_FILE: `${p.root}/${DATA_VOLUME_MARKER_FILE}`,
+    OWNER_FILE: STORAGE_OWNER_FILE,
+    GROUP: STORAGE_GROUP,
+    GID: p.gid,
+    DIR: STORAGE_EDGE_DIR,
+    PROJECT: STORAGE_EDGE_PROJECT,
+    SITE: p.hostname,
+    MANIFEST: files.map(([path, content]) => `${path}:${sha256Hex(content)}`).join(" "),
+  };
+  const edgeParams = {
+    FILES: files.map(([path, content]) => `${path}:${base64(content)}`).join(" "),
+  };
+  const edgeOk = (check: string) => `  dir_as "$DIR" root:root:755 && ${check} || return 1
+  sums_ok && all_running && caddy_answers`;
+  const common = {
+    name: "storage",
+    failed: "The storage server's SFTP login and storage edge are not set up as planned.",
+    doing: "setting up the storage server",
+    timeoutMs: 15 * MINUTE,
+  };
+  if (p.kind === "s3") {
+    const s3 = { ...base, NETWORK: STORAGE_EDGE_NETWORK };
+    const apply = `${storagePrecheck(false)}
+make_dir "$APP_DIR" root:root 0755
+make_dir "$APP_DIR/garage" root:root 0700
+${storageEdge(false)}`;
+    return {
+      ...scripts({
+        ...common,
+        params: s3,
+        helpers: STORAGE_HELPERS,
+        verify: `  marker_ok && [ "$(owner_text)" = "$APP" ] && [ "$(group_gid)" = "$GID" ] || return 1
+  dir_as "$APP_DIR" root:root:755 && dir_as "$APP_DIR/garage" root:root:700 || return 1
+${edgeOk('docker network inspect "$NETWORK" >/dev/null 2>&1')}`,
+        apply,
+      }),
+      // Only the apply writes the files, so only it carries them.
+      apply: applyScript("storage", { ...s3, ...edgeParams }, STORAGE_HELPERS, apply),
+    };
+  }
+  const dropIn = p.dropIn;
+  const sftp = {
+    ...base,
+    USER_NAME: STORAGE_SFTP_USER,
+    NOLOGIN: "/usr/sbin/nologin",
+    DEPLOY: "deploy",
+    KEYS_DIR: STORAGE_KEYS_FILE.slice(0, STORAGE_KEYS_FILE.lastIndexOf("/")),
+    KEYS_FILE: STORAGE_KEYS_FILE,
+    KEY_LINE: p.keyLine,
+    DROPIN: STORAGE_DROP_IN,
+    DROPIN_B64: base64(dropIn),
+    DROPIN_SHA256: sha256Hex(dropIn),
+  };
+  const helpers = `${STORAGE_HELPERS}\n${SFTP_HELPERS}`;
+  return scripts({
+    ...common,
+    params: sftp,
+    helpers,
+    verify: `  marker_ok && [ "$(owner_text)" = "$APP" ] && [ "$(group_gid)" = "$GID" ] || return 1
+  user_ok && dir_as "$APP_DIR" root:root:755 && dir_as "$APP_DIR/files" "$USER_NAME:$GROUP:750" || return 1
+  keys_ok && dropin_ok && effective_ok || return 1
+  ${SSHD_UNDO_TIMER} || return 1
+${edgeOk(`dir_as "$DIR/${STORAGE_KEYS_FOLDER}" "$DEPLOY:$(id -gn "$DEPLOY" 2>/dev/null):700"`)}`,
+    preApply: applyScript(
+      "storage.setup",
+      sftp,
+      helpers,
+      `${storagePrecheck(true)}
+if ! getent passwd "$USER_NAME" >/dev/null 2>&1; then
+  useradd --system --gid "$GROUP" --no-create-home --home-dir / --shell "$NOLOGIN" --password '*' "$USER_NAME"
+fi
+# '*' is no usable password, and sshd does not count it as locked: the key works without PAM too.
+user_ok || usermod --gid "$GROUP" --home / --shell "$NOLOGIN" --password '*' "$USER_NAME"
+user_ok || fail "The user $USER_NAME is not in the group $GROUP with home / and no shell or password, after OpsCrew set it so."
+# The chroot is root's and nobody else may write to it (sshd's rule); the app's files are below it.
+make_dir "$APP_DIR" root:root 0755
+make_dir "$APP_DIR/files" "$USER_NAME:$GROUP" 0750
+# Outside the chroot, and readable by the user: sshd opens it as the user.
+make_dir "$KEYS_DIR" root:root 0755
+printf '%s\\n' "$KEY_LINE" | write_file "$KEYS_FILE" 0644`,
+    ),
+    apply: `install -d -m 0755 /etc/ssh/sshd_config.d
+printf '%s' "$DROPIN_B64" | base64 -d | write_file "$DROPIN" 0644
+[ -d /run/sshd ] || install -d -m 0755 /run/sshd
+if ! sshd -t >/dev/null 2>&1; then
+  sh ${DEAD_MAN_DIR}/sshd.undo.sh >/dev/null 2>&1 || true
+  fail 'The SSH settings of the SFTP login did not pass sshd -t, so OpsCrew put the previous ones back.' 4
+fi
+if ! effective_ok; then
+  sh ${DEAD_MAN_DIR}/sshd.undo.sh >/dev/null 2>&1 || true
+  fail "Another SSH setting takes precedence over $DROPIN for the user $USER_NAME (a file in /etc/ssh/sshd_config.d that is read first, or a Match block), so OpsCrew put the previous settings back." 4
+fi
+${SSHD_RELOAD}`,
+    deadMan: { step: "sshd", capture: STORAGE_SSHD_CAPTURE, params: {} },
+    postApply: applyScript("storage.edge", { ...sftp, ...edgeParams }, helpers, storageEdge(true)),
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5451,6 +5714,8 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
       return drillsScripts(plan, step);
     case "data-volume":
       return dataVolumeScripts(step);
+    case "storage":
+      return storageScripts(step);
     case "github-runner":
       return runnerScripts(plan, step);
     case "edge":
