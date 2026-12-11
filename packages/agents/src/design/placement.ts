@@ -247,7 +247,7 @@ export async function designPlacement(
     const storage =
       edited.storage === undefined
         ? undefined
-        : designedStorage(edited.name, edited.storage, base.dns);
+        : designedStorage(edited.name, edited.storage, base.dns, placed);
     let server: DesignedServer;
     if (edited.target?.provider === "own") {
       const own = await designOwnServer(

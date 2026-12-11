@@ -180,20 +180,48 @@ describe("the storage server's size", () => {
   });
 });
 
+describe("the storage server's Garage", () => {
+  const dns = { provider: "cloudflare", domain: "shop.example.com" } as const;
+  const s3: StorageServer = { ...SFTP, kind: "s3" };
+
+  it("is one Garage, beside services of other kinds", () => {
+    const placed = [
+      { name: "garage", kind: "garage" },
+      { name: "cache", kind: "valkey" },
+    ] as const;
+    expect(designedStorage("files", s3, dns, placed)).toEqual(s3);
+  });
+
+  it("refuses a second Garage on the storage server, naming both, before plan.yaml changes", () => {
+    const placed = [
+      { name: "garage", kind: "garage" },
+      { name: "media", kind: "garage" },
+    ] as const;
+    expect(() => designedStorage("files", s3, dns, placed)).toThrow(
+      expect.objectContaining({
+        code: "INVALID_INPUT",
+        message:
+          "Server files is the app's storage server, which runs one Garage, and plan.yaml places 2 there: garage and media. plan.yaml was not changed.",
+        hint: "Keep one Garage on a storage server: place the others on another server (services[].server) or remove them in opscrew/plan.yaml, then run `opscrew design` again.",
+      }),
+    );
+  });
+});
+
 describe("the storage server's hostname", () => {
   it("is storage.<dns.domain> unless the plan names one, and is otherwise kept as written", () => {
     const dns = { provider: "cloudflare", domain: "shop.example.com" } as const;
     const { hostname: _hostname, ...written } = SFTP;
-    expect(designedStorage("files", written, dns)).toEqual(SFTP);
+    expect(designedStorage("files", written, dns, [])).toEqual(SFTP);
     const named = { ...SFTP, hostname: "files.shop.example.com" };
-    expect(designedStorage("files", named, dns)).toEqual(named);
+    expect(designedStorage("files", named, dns, [])).toEqual(named);
     expect(
-      designedStorage("files", named, { provider: "none", domain: "shop.example.com" }),
+      designedStorage("files", named, { provider: "none", domain: "shop.example.com" }, []),
     ).toEqual(named);
   });
 
   it("is refused without a domain", () => {
-    expect(() => designedStorage("files", SFTP, { provider: "none" })).toThrow(
+    expect(() => designedStorage("files", SFTP, { provider: "none" }, [])).toThrow(
       /Server files is the app's storage server, which visitors reach at a name in the app's domain, and the plan has no domain/,
     );
   });
@@ -202,7 +230,7 @@ describe("the storage server's hostname", () => {
     expect(STORAGE_DNS_PROVIDERS).toEqual(["cloudflare", "none"]);
     for (const provider of ["bunny", "gcore", "dnssrv"] as const) {
       expect(() =>
-        designedStorage("files", SFTP, { provider, domain: "shop.example.com" }),
+        designedStorage("files", SFTP, { provider, domain: "shop.example.com" }, []),
       ).toThrow(
         expect.objectContaining({
           code: "INVALID_INPUT",

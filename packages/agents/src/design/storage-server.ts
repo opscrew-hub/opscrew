@@ -14,6 +14,7 @@ import {
 } from "@opscrew/contracts";
 import {
   formatMoney,
+  listText,
   OpsCrewError,
   orText,
   type ProjectPaths,
@@ -25,6 +26,7 @@ import {
   CostEstimateSchema,
   type DeployPlan,
   type ExtraServer,
+  type PlanService,
   type StorageServer,
   StorageServerSchema,
   snapshotOffsiteOf,
@@ -50,8 +52,8 @@ export const STORAGE_SERVER_MIN_MB = 2048;
 /**
  * The DNS providers whose records path takes the storage hostname as a second name (plan, "The
  * lead's answers", Q1): Cloudflare's records module, and `none`, where the user adds the records.
- * T7608 finds out whether Bunny.net's, Gcore's and OpsCrew Managed DNS's do; until then design
- * refuses a storage server with them.
+ * Design refuses a storage server with Bunny.net, Gcore or OpsCrew Managed DNS (the lead's
+ * decision for 0.2.15).
  */
 export const STORAGE_DNS_PROVIDERS: readonly DeployPlan["dns"]["provider"][] = [
   "cloudflare",
@@ -98,16 +100,29 @@ export function withStoragePlacement(edits: PlacementEdits): PlacementEdits {
 
 /**
  * The storage server `name`'s `storage` as design writes it (FR-7605): as written, with
- * `hostname` filled as `storage.<dns.domain>` when it is absent.
+ * `hostname` filled as `storage.<dns.domain>` when it is absent. `placed` are the services placed
+ * on it.
  * @throws OpsCrewError `INVALID_INPUT`, before plan.yaml changes, for a plan without a domain to
- * name it in or with a DNS provider whose records can't take its name (not one of
- * {@link STORAGE_DNS_PROVIDERS}).
+ * name it in, with a DNS provider whose records can't take its name (not one of
+ * {@link STORAGE_DNS_PROVIDERS}), or with more than one Garage placed there: they would share its
+ * one Garage folder on the volume.
  */
 export function designedStorage(
   name: string,
   storage: EditedStorageServer,
   dns: Pick<DeployPlan["dns"], "provider" | "domain">,
+  placed: readonly Pick<PlanService, "name" | "kind">[],
 ): StorageServer {
+  const garages = placed.filter((service) => service.kind === "garage").map((s) => s.name);
+  if (garages.length > 1) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${name} is the app's storage server, which runs one Garage, and plan.yaml places ${garages.length} there: ${listText(garages)}. plan.yaml was not changed.`,
+      {
+        hint: "Keep one Garage on a storage server: place the others on another server (services[].server) or remove them in opscrew/plan.yaml, then run `opscrew design` again.",
+      },
+    );
+  }
   if (dns.domain === undefined) {
     throw new OpsCrewError(
       "INVALID_INPUT",
