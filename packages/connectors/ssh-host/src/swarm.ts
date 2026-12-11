@@ -1,0 +1,795 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: shell scripts and Go templates for Docker CLI on remote host.
+/**
+ * Own Docker Swarm manager adapter over SSH (Feature 075, Wave 2C):
+ * - Read-only inspection (`inspectSwarmHost`) checks Docker Swarm state (`docker info`), manager
+ *   control (`ControlAvailable`), cluster and node IDs, existing stacks (`docker stack ls`), and
+ *   Swarm services (`docker service ls`), without ever running `docker swarm init`.
+ * - Hash-bound plans (`planSwarmDeploy`, `planSwarmRemove`, `swarmPlanHash`) bind the cluster ID,
+ *   the node the stack keeps its data on, stack name, the SHA-256 of the stack YAML and of each
+ *   settings file beside it, and the env key names the stack interpolates or names bare (never
+ *   secret values).
+ * - `applySwarmPlan` enforces the SHA-256 `approvedHash`, verifies the files' digests and exact
+ *   `env` keys, and stops before any change unless the server is still a manager of the plan's
+ *   Swarm. It streams secrets solely over stdin (base64-encoded per line, exported in memory —
+ *   never written to disk as `stack.env` and never in CLI arguments), and executes
+ *   `docker stack deploy -c <path> --with-registry-auth --prune --resolve-image always <stack>`.
+ * - Teardown (`action: "remove"`) requires `allowDestroy: true` and typed `confirmStackName`.
+ */
+import type { RemoteExec } from "@opscrew/contracts";
+import { canonicalJson, isPlanHash, OpsCrewError, sha256Hex, zodIssues } from "@opscrew/core";
+import { z } from "zod";
+import { APPS_DIR } from "./constants";
+import { buildScript, shellQuote } from "./shell";
+
+/** Schema version of {@link SwarmHostPlan}. */
+export const SWARM_HOST_PLAN_VERSION = 1;
+
+const SwarmAppNameSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,62}$/, { message: "must be a lowercase app name" });
+
+const SWARM_STACK_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MAX_STACK_BYTES = 64 * 1024;
+const MAX_ENV_VALUE_BYTES = 64 * 1024;
+const INSPECT_TIMEOUT_MS = 30_000;
+const DEPLOY_TIMEOUT_MS = 5 * 60_000;
+
+const SECTION_SWARM = "---OPSCREW_SWARM_INFO---";
+const SECTION_STACKS = "---OPSCREW_SWARM_STACKS---";
+const SECTION_SERVICES = "---OPSCREW_SWARM_SERVICES---";
+
+/** Where a stack's settings files lie, relative to the stack file's folder: `configs/<key>`. */
+const CONFIG_PATH_RE = /^configs\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** Exit status of a script whose server is no longer an active manager of the plan's Swarm. */
+const NOT_THE_PLANS_SWARM = 3;
+
+/**
+ * The first lines of every script that changes the Swarm: it goes on only while this server is an
+ * active manager of the Swarm the plan was approved for (`CLUSTER_ID`).
+ */
+const SWARM_GUARD = `
+_swarm="$(docker info --format '{{.Swarm.LocalNodeState}} {{.Swarm.ControlAvailable}} {{if .Swarm.Cluster}}{{.Swarm.Cluster.ID}}{{end}}')"
+if [ "$_swarm" != "active true $CLUSTER_ID" ]; then
+  echo "This server is no longer a manager of the Docker Swarm the plan was approved for." >&2
+  exit ${NOT_THE_PLANS_SWARM}
+fi
+`;
+
+/**
+ * Names a stack's value may not have over SSH, compared whatever their case: what the deploy's
+ * shell, the Docker CLI or its Go runtime read (another Docker daemon, other programs or libraries,
+ * another way to split the input, a proxy or certificate authorities for the registry), and the
+ * deploy script's own variables.
+ */
+const HIJACKING_NAMES = new Set([
+  "PATH",
+  "IFS",
+  "ENV",
+  "BASH_ENV",
+  "CDPATH",
+  "HOME",
+  "SHELL",
+  "PS4",
+  "TMPDIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "GODEBUG",
+  "STACK_NAME",
+  "STACK_FILE",
+  "CLUSTER_ID",
+  "_SWARM",
+  "_K",
+  "_B64",
+  "_V",
+]);
+const HIJACKING_PREFIXES = ["DOCKER_", "LD_"];
+
+/** Blocking finding from inspecting or planning a user's own Docker Swarm manager. */
+export const SwarmFindingCodeSchema = z.enum([
+  "swarm-inactive",
+  "swarm-worker-node",
+  "swarm-cluster-id-missing",
+  "swarm-node-id-missing",
+  "stack-name-taken",
+  "ports-taken",
+  "stack-not-found",
+]);
+export type SwarmFindingCode = z.infer<typeof SwarmFindingCodeSchema>;
+
+export const SwarmFindingSchema = z.strictObject({
+  code: SwarmFindingCodeSchema,
+  message: z.string().min(1),
+  hint: z.string().min(1),
+});
+export type SwarmFinding = z.infer<typeof SwarmFindingSchema>;
+
+export const SwarmStackEntrySchema = z.strictObject({
+  name: z.string().min(1),
+  services: z.number().int().nonnegative(),
+});
+export type SwarmStackEntry = z.infer<typeof SwarmStackEntrySchema>;
+
+export const SwarmServiceEntrySchema = z.strictObject({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  stack: z.string().optional(),
+  replicas: z.string(),
+  publishedPorts: z.array(z.number().int().positive()),
+});
+export type SwarmServiceEntry = z.infer<typeof SwarmServiceEntrySchema>;
+
+export const SwarmHostFactsSchema = z.strictObject({
+  active: z.boolean(),
+  controlAvailable: z.boolean(),
+  clusterId: z.string().min(1).optional(),
+  /** The inspected node's id (`Swarm.NodeID`): the stack keeps its data on this node. */
+  nodeId: z.string().min(1).optional(),
+  nodes: z.number().int().nonnegative().optional(),
+  managers: z.number().int().nonnegative().optional(),
+  stacks: z.array(SwarmStackEntrySchema),
+  services: z.array(SwarmServiceEntrySchema),
+  findings: z.array(SwarmFindingSchema),
+});
+export type SwarmHostFacts = z.infer<typeof SwarmHostFactsSchema>;
+
+const DockerSwarmInfoSchema = z.object({
+  NodeID: z.string().optional(),
+  LocalNodeState: z.string().optional(),
+  ControlAvailable: z.boolean().optional(),
+  Nodes: z.number().int().nonnegative().optional(),
+  Managers: z.number().int().nonnegative().optional(),
+  Cluster: z.object({ ID: z.string().optional() }).nullable().optional(),
+});
+
+const DockerStackRowSchema = z.object({
+  Name: z.string().min(1),
+  Services: z.union([z.number(), z.string()]),
+});
+
+const DockerServiceRowSchema = z.object({
+  ID: z.string().min(1),
+  Name: z.string().min(1),
+  Replicas: z.string().default("0/0"),
+  Ports: z.string().default(""),
+});
+
+/** Extracts published host/ingress TCP/UDP port numbers from Docker's `Ports` summary (`*:80->80/tcp, *:443->443/tcp`). */
+export function parseSwarmPublishedPorts(portsText: string): number[] {
+  const ports = new Set<number>();
+  for (const match of portsText.matchAll(/:(\d+)->/g)) {
+    const port = Number(match[1]);
+    if (Number.isInteger(port) && port >= 1 && port <= 65_535) ports.add(port);
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
+/** Read-only shell script that inspects Docker Swarm status, stacks, and services. */
+export const SWARM_INSPECT_SCRIPT = buildScript(
+  "swarm-inspect",
+  {},
+  `
+echo ${shellQuote(SECTION_SWARM)}
+docker info --format '{{json .Swarm}}'
+echo ${shellQuote(SECTION_STACKS)}
+docker stack ls --format '{{json .}}' 2>/dev/null || true
+echo ${shellQuote(SECTION_SERVICES)}
+docker service ls --format '{{json .}}' 2>/dev/null || true
+`,
+  { tolerant: true },
+);
+
+function parseJsonLines<T>(block: string, schema: z.ZodType<T>, label: string): T[] {
+  const out: T[] = [];
+  for (const line of block.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(trimmed);
+    } catch {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `OpsCrew could not parse JSON from ${label} on the Swarm manager.`,
+      );
+    }
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) {
+      throw new OpsCrewError(
+        "COMMAND_FAILED",
+        `Unexpected ${label} output: ${zodIssues(parsed.error, 2)}`,
+      );
+    }
+    out.push(parsed.data);
+  }
+  return out;
+}
+
+/** Parses the stdout of {@link SWARM_INSPECT_SCRIPT} into validated {@link SwarmHostFacts}. */
+export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
+  const swarmIdx = stdout.indexOf(SECTION_SWARM);
+  const stacksIdx = stdout.indexOf(SECTION_STACKS);
+  const servicesIdx = stdout.indexOf(SECTION_SERVICES);
+  if (swarmIdx === -1 || stacksIdx === -1 || servicesIdx === -1) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew received incomplete output while inspecting Docker Swarm over SSH.",
+      { hint: "Check that Docker is installed and the login can run `docker info`." },
+    );
+  }
+  const swarmBlock = stdout.slice(swarmIdx + SECTION_SWARM.length, stacksIdx).trim();
+  const stacksBlock = stdout.slice(stacksIdx + SECTION_STACKS.length, servicesIdx).trim();
+  const servicesBlock = stdout.slice(servicesIdx + SECTION_SERVICES.length).trim();
+
+  const swarmRows = parseJsonLines(swarmBlock, DockerSwarmInfoSchema, "docker info");
+  const info = swarmRows[0];
+  if (info === undefined) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      "OpsCrew received no Swarm information from `docker info` on the host.",
+      { hint: "Check that Docker is running and the login has Docker access." },
+    );
+  }
+
+  const active = info.LocalNodeState === "active";
+  const controlAvailable = info.ControlAvailable === true;
+  const clusterId = info.Cluster?.ID?.trim() || undefined;
+  const nodeId = info.NodeID?.trim() || undefined;
+  const findings: SwarmFinding[] = [];
+
+  if (!active) {
+    findings.push({
+      code: "swarm-inactive",
+      message: "Docker Swarm is not active on this server.",
+      hint: "Initialize or join your Docker Swarm cluster yourself (`docker swarm init`), or deploy in standalone Compose mode instead. OpsCrew never initializes Swarm clusters.",
+    });
+  } else if (!controlAvailable) {
+    findings.push({
+      code: "swarm-worker-node",
+      message: "This server is a Docker Swarm worker node, which cannot deploy Swarm stacks.",
+      hint: "Connect OpsCrew to a Swarm manager node instead, then run the command again.",
+    });
+  } else if (clusterId === undefined) {
+    findings.push({
+      code: "swarm-cluster-id-missing",
+      message: "Docker did not report a Swarm cluster ID on this manager node.",
+      hint: "Check `docker info` on the manager node and ensure Swarm is healthy.",
+    });
+  } else if (nodeId === undefined) {
+    findings.push({
+      code: "swarm-node-id-missing",
+      message:
+        "Docker did not report this manager's Swarm node id, so OpsCrew cannot keep the app's data on this node.",
+      hint: "Check `docker info` on the manager node and ensure Swarm is healthy.",
+    });
+  }
+
+  const stacks: SwarmStackEntry[] =
+    active && controlAvailable
+      ? parseJsonLines(stacksBlock, DockerStackRowSchema, "docker stack ls")
+          .map((row) => ({
+            name: row.Name,
+            services: Math.max(0, Number.parseInt(String(row.Services), 10) || 0),
+          }))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : [];
+
+  const stackNames = new Set(stacks.map((s) => s.name));
+  const services: SwarmServiceEntry[] =
+    active && controlAvailable
+      ? parseJsonLines(servicesBlock, DockerServiceRowSchema, "docker service ls")
+          .map((row) => {
+            const prefix = row.Name.includes("_") ? row.Name.split("_", 1)[0] : undefined;
+            const stack = prefix !== undefined && stackNames.has(prefix) ? prefix : undefined;
+            return {
+              id: row.ID,
+              name: row.Name,
+              ...(stack !== undefined && { stack }),
+              replicas: row.Replicas,
+              publishedPorts: parseSwarmPublishedPorts(row.Ports),
+            };
+          })
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : [];
+
+  return SwarmHostFactsSchema.parse({
+    active,
+    controlAvailable,
+    ...(clusterId !== undefined && { clusterId }),
+    ...(nodeId !== undefined && { nodeId }),
+    ...(info.Nodes !== undefined && { nodes: info.Nodes }),
+    ...(info.Managers !== undefined && { managers: info.Managers }),
+    stacks,
+    services,
+    findings,
+  });
+}
+
+/** Inspects a user's own Docker Swarm manager over SSH (strictly read-only). */
+export async function inspectSwarmHost(remote: RemoteExec): Promise<SwarmHostFacts> {
+  const result = await remote.run(`sh -c ${shellQuote(SWARM_INSPECT_SCRIPT)}`, {
+    timeoutMs: INSPECT_TIMEOUT_MS,
+  });
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Failed to inspect Docker Swarm on the host (${result.timedOut ? "timed out" : `exit code ${result.exitCode}`}).`,
+      { hint: "Check SSH connectivity and that the login can run `docker info`." },
+    );
+  }
+  return parseSwarmInspectOutput(result.stdout);
+}
+
+/** Canonical Swarm stack name for an OpsCrew app (`opscrew-<app>`). */
+export function swarmStackName(app: string): string {
+  const parsed = SwarmAppNameSchema.safeParse(app);
+  if (!parsed.success) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid app name "${app}" for a Swarm stack.`);
+  }
+  return `opscrew-${parsed.data}`;
+}
+
+/** Canonical stack YAML path on the Swarm manager (`/srv/apps/<app>/swarm-stack.yaml`). */
+export function swarmStackFilePath(app: string): string {
+  const parsed = SwarmAppNameSchema.safeParse(app);
+  if (!parsed.success) {
+    throw new OpsCrewError("INVALID_INPUT", `Invalid app name "${app}" for a Swarm stack.`);
+  }
+  return `${APPS_DIR}/${parsed.data}/swarm-stack.yaml`;
+}
+
+/** Hash-bound plan for deploying or removing a Swarm stack on the user's own Swarm manager. */
+export const SwarmHostPlanSchema = z.strictObject({
+  schemaVersion: z.literal(SWARM_HOST_PLAN_VERSION),
+  action: z.enum(["deploy", "remove"]),
+  app: SwarmAppNameSchema,
+  stackName: z.string().regex(SWARM_STACK_NAME_RE),
+  clusterId: z.string().min(1).max(128),
+  /**
+   * The node the stack pins the services that keep data to (`node.id == <nodeId>`); absent only
+   * when Docker did not report it, and then the plan has a finding and the stack no pin.
+   */
+  nodeId: z.string().min(1).max(128).optional(),
+  stackFilePath: z.string().min(1).max(256),
+  /** SHA-256 hex digest of the rendered Swarm YAML (`deploy` only). */
+  stackFileSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /** The settings files written beside the stack file (`configs/<key>`), by SHA-256. */
+  configFiles: z
+    .array(
+      z.strictObject({
+        path: z.string().regex(CONFIG_PATH_RE),
+        sha256: z.string().regex(/^[0-9a-f]{64}$/),
+      }),
+    )
+    .max(32),
+  /** Sorted names of every variable the stack interpolates (never values). */
+  envKeys: z.array(z.string().regex(ENV_KEY_RE)).max(256),
+  /**
+   * Sorted names the stack gives bare (`KEY: null`), which take their value from the deploy's
+   * environment when it has one: a rotation's previous values (`APP_PREVIOUS_KEYS`).
+   */
+  optionalEnvKeys: z.array(z.string().regex(ENV_KEY_RE)).max(16),
+  /** Whether the stack already existed on the Swarm at plan time. */
+  replacingExisting: z.boolean(),
+  findings: z.array(SwarmFindingSchema),
+});
+export type SwarmHostPlan = z.infer<typeof SwarmHostPlanSchema>;
+
+/** SHA-256 hash of a {@link SwarmHostPlan} (canonical JSON). */
+export function swarmPlanHash(plan: SwarmHostPlan): string {
+  return sha256Hex(canonicalJson(SwarmHostPlanSchema.parse(plan)));
+}
+
+/** A settings file of the stack, written beside the stack file at `path` (`configs/<key>`). */
+export interface SwarmConfigFile {
+  path: string;
+  content: string;
+}
+
+export interface PlanSwarmDeployInput {
+  app: string;
+  /** Rendered Swarm v3.8 YAML (contains no secrets); its `${VARS}` become the plan's env keys. */
+  stackContent: string;
+  /** The settings files the stack reads (`file: ./configs/<key>`). */
+  configFiles?: readonly SwarmConfigFile[];
+  /** Host/ingress ports this stack publishes (e.g. `[80, 443]`), checked for conflicts. */
+  ports?: readonly number[];
+  /** Whether OpsCrew already recorded owning this Swarm stack on this cluster. */
+  ownedByOpsCrew?: boolean;
+}
+
+/**
+ * Every variable `stack` interpolates (`${VAR}`, `${VAR:-…}`, `$VAR`; `$$` is an escape), sorted:
+ * what its deploy must be given, so none becomes an empty string.
+ */
+function stackVariables(stack: string): string[] {
+  const found = new Set<string>();
+  for (const match of stack
+    .replaceAll("$$", "")
+    .matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?+-][^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    const name = match[1] ?? match[2];
+    if (name !== undefined) found.add(name);
+  }
+  return [...found].sort();
+}
+
+/**
+ * The names `stack` gives bare (`KEY: null`, as OpsCrew renders a rotation's previous values) and
+ * does not interpolate, sorted: `docker stack deploy` takes their values from its environment when
+ * it has them, and leaves them unset otherwise.
+ */
+function bareVariables(stack: string, interpolated: readonly string[]): string[] {
+  const found = new Set<string>();
+  for (const match of stack.matchAll(/^\s+([A-Za-z_][A-Za-z0-9_]*): null$/gm)) {
+    const name = match[1];
+    if (name !== undefined && !interpolated.includes(name)) found.add(name);
+  }
+  return [...found].sort();
+}
+
+/**
+ * Refuses variable names that would change how the deploy runs rather than what the stack gets
+ * ({@link HIJACKING_NAMES}, `DOCKER_*`, `LD_*`).
+ */
+function checkEnvNames(keys: readonly string[]): void {
+  const refused = keys.filter((key) => {
+    const upper = key.toUpperCase();
+    return HIJACKING_NAMES.has(upper) || HIJACKING_PREFIXES.some((p) => upper.startsWith(p));
+  });
+  if (refused.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `The Swarm stack uses ${refused.length === 1 ? "the variable" : "the variables"} ${refused.join(", ")}, which the deploy's shell or the Docker CLI would read as ${refused.length === 1 ? "its" : "their"} own setting, so OpsCrew refuses to set ${refused.length === 1 ? "it" : "them"} on the Swarm manager.`,
+      {
+        hint: `Rename ${refused.join(", ")} in the app and in its plan, then run the command again.`,
+      },
+    );
+  }
+}
+
+/** Builds a hash-bound Swarm deploy plan from read-only {@link SwarmHostFacts}. */
+export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInput): SwarmHostPlan {
+  const stackName = swarmStackName(input.app);
+  const stackFilePath = swarmStackFilePath(input.app);
+  if (
+    input.stackContent.trim() === "" ||
+    input.stackContent.includes("\0") ||
+    Buffer.byteLength(input.stackContent, "utf8") > MAX_STACK_BYTES
+  ) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      "Swarm stack content must be non-empty UTF-8 text of at most 64 KiB without NUL bytes.",
+      { hint: "Render the stack again with OpsCrew, then plan again." },
+    );
+  }
+  const envKeys = stackVariables(input.stackContent);
+  const optionalEnvKeys = bareVariables(input.stackContent, envKeys);
+  checkEnvNames([...envKeys, ...optionalEnvKeys]);
+  const configFiles = (input.configFiles ?? []).map((file) => {
+    if (!CONFIG_PATH_RE.test(file.path)) {
+      throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm settings file path "${file.path}".`, {
+        hint: "Name each settings file configs/<name>, as OpsCrew renders the stack, then plan again.",
+      });
+    }
+    return { path: file.path, sha256: sha256Hex(file.content) };
+  });
+  // Every pin must be the inspected node's id; without one, no pin is.
+  const elsewhere = [...input.stackContent.matchAll(/node\.id\s*==\s*([A-Za-z0-9]+)/g)]
+    .map((match) => match[1])
+    .filter((id) => id !== facts.nodeId);
+  if (elsewhere.length > 0) {
+    const nodes = [...new Set(elsewhere)].join(", ");
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      facts.nodeId === undefined
+        ? `The Swarm stack keeps data on the node ${nodes}, and Docker did not report the node id of the manager OpsCrew inspected, so OpsCrew cannot check that it is this one.`
+        : `The Swarm stack keeps data on the node ${nodes}, not on the manager OpsCrew inspected (${facts.nodeId}).`,
+      { hint: "Render the stack with the inspected manager's node id, then plan again." },
+    );
+  }
+
+  const findings: SwarmFinding[] = [...facts.findings];
+  const existing = facts.stacks.find((s) => s.name === stackName);
+  if (existing !== undefined && input.ownedByOpsCrew !== true) {
+    findings.push({
+      code: "stack-name-taken",
+      message: `Docker Swarm already has a stack named "${stackName}" (${existing.services} services) that OpsCrew did not create.`,
+      hint: `OpsCrew never overwrites a Swarm stack it did not create. Choose another app name or remove "${stackName}" yourself.`,
+    });
+  }
+
+  if (input.ports !== undefined && input.ports.length > 0) {
+    const wanted = new Set(input.ports);
+    const taken = new Set<number>();
+    const owners = new Set<string>();
+    for (const svc of facts.services) {
+      if (svc.stack === stackName) continue;
+      for (const port of svc.publishedPorts) {
+        if (wanted.has(port)) {
+          taken.add(port);
+          owners.add(svc.stack ?? svc.name);
+        }
+      }
+    }
+    if (taken.size > 0) {
+      const sorted = [...taken].sort((a, b) => a - b);
+      findings.push({
+        code: "ports-taken",
+        message: `Swarm ingress port${sorted.length === 1 ? "" : "s"} ${sorted.join(", ")} ${sorted.length === 1 ? "is" : "are"} already published by ${[...owners].sort().join(", ")}.`,
+        hint: "Free the ports, use a reverse proxy port, or serve the app behind a Cloudflare Tunnel.",
+      });
+    }
+  }
+
+  return SwarmHostPlanSchema.parse({
+    schemaVersion: SWARM_HOST_PLAN_VERSION,
+    action: "deploy",
+    app: input.app,
+    stackName,
+    clusterId: facts.clusterId ?? "unavailable",
+    ...(facts.nodeId !== undefined && { nodeId: facts.nodeId }),
+    stackFilePath,
+    stackFileSha256: sha256Hex(input.stackContent),
+    configFiles: configFiles.sort((a, b) => a.path.localeCompare(b.path)),
+    envKeys,
+    optionalEnvKeys,
+    replacingExisting: existing !== undefined,
+    findings,
+  });
+}
+
+/** Builds a hash-bound Swarm stack removal plan (destroy-grade). */
+export function planSwarmRemove(
+  facts: SwarmHostFacts,
+  input: { app: string; ownedByOpsCrew: boolean },
+): SwarmHostPlan {
+  const stackName = swarmStackName(input.app);
+  const stackFilePath = swarmStackFilePath(input.app);
+  const findings: SwarmFinding[] = [...facts.findings];
+  const existing = facts.stacks.find((s) => s.name === stackName);
+  if (existing === undefined) {
+    findings.push({
+      code: "stack-not-found",
+      message: `Docker Swarm has no stack named "${stackName}" to remove.`,
+      hint: "Run `docker stack ls` on the Swarm manager to inspect running stacks.",
+    });
+  } else if (!input.ownedByOpsCrew) {
+    findings.push({
+      code: "stack-name-taken",
+      message: `Swarm stack "${stackName}" is not recorded as owned by OpsCrew, so OpsCrew refuses to remove it.`,
+      hint: `Remove "${stackName}" manually with \`docker stack rm ${stackName}\` if you created it yourself.`,
+    });
+  }
+
+  return SwarmHostPlanSchema.parse({
+    schemaVersion: SWARM_HOST_PLAN_VERSION,
+    action: "remove",
+    app: input.app,
+    stackName,
+    clusterId: facts.clusterId ?? "unavailable",
+    stackFilePath,
+    configFiles: [],
+    envKeys: [],
+    optionalEnvKeys: [],
+    replacingExisting: existing !== undefined,
+    findings,
+  });
+}
+
+export interface ApplySwarmDeployOptions {
+  approvedHash: string;
+  /** Must match `plan.stackFileSha256`. */
+  stackContent: string;
+  /** Exactly the files of `plan.configFiles`, each with its SHA-256. */
+  configFiles?: readonly SwarmConfigFile[];
+  /**
+   * A value for each of `plan.envKeys`, and for those of `plan.optionalEnvKeys` that have one
+   * (streamed over stdin only, never written to disk or argv); no other.
+   */
+  env: Readonly<Record<string, string>>;
+}
+
+export interface ApplySwarmRemoveOptions {
+  approvedHash: string;
+  allowDestroy: boolean;
+  /** Must equal `plan.stackName` exactly. */
+  confirmStackName: string;
+}
+
+/**
+ * Encodes `env` pairs as `KEY\tBASE64(VALUE)\n` lines for stdin-only secret injection into POSIX `sh`.
+ * Never writes secrets to disk or CLI arguments.
+ */
+function encodeEnvStdin(
+  env: Readonly<Record<string, string>>,
+  plan: Pick<SwarmHostPlan, "envKeys" | "optionalEnvKeys">,
+): string {
+  const missing = plan.envKeys.filter((k) => typeof env[k] !== "string");
+  if (missing.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Missing environment values required by the approved Swarm plan: ${missing.join(", ")}.`,
+      { hint: "Give every variable the plan names a value, then apply it again." },
+    );
+  }
+  const named = [...plan.envKeys, ...plan.optionalEnvKeys];
+  const extra = Object.keys(env).filter((k) => !named.includes(k));
+  if (extra.length > 0) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Environment keys not in the approved Swarm plan: ${extra.join(", ")}.`,
+      {
+        hint: "Leave out the variables the plan does not name, or make and approve a fresh plan for a stack that uses them.",
+      },
+    );
+  }
+  const lines: string[] = [];
+  for (const key of named.filter((k) => typeof env[k] === "string").sort()) {
+    const value = env[key] as string;
+    if (value.includes("\0") || Buffer.byteLength(value, "utf8") > MAX_ENV_VALUE_BYTES) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Value of ${key} must be at most 64 KiB without NUL bytes.`,
+        { hint: `Shorten the value of ${key} or remove its NUL bytes, then apply the plan again.` },
+      );
+    }
+    lines.push(`${key}\t${Buffer.from(value, "utf8").toString("base64")}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** Writes stdin to `FILE` atomically (mode 0640), once the guard passed. */
+const WRITE_FILE = `${SWARM_GUARD}
+mkdir -p "$(dirname "$FILE")"
+TMP_FILE="$FILE.tmp.$$"
+trap 'rm -f "$TMP_FILE"' EXIT
+cat > "$TMP_FILE"
+chmod 0640 "$TMP_FILE"
+mv "$TMP_FILE" "$FILE"
+trap - EXIT
+`;
+
+/** Runs one script that changes the Swarm; the guard's refusal and failures become errors. */
+async function runChange(
+  remote: RemoteExec,
+  plan: SwarmHostPlan,
+  script: string,
+  input: string,
+  what: string,
+): Promise<void> {
+  const result = await remote.run(`sh -c ${shellQuote(script)}`, {
+    input,
+    timeoutMs: DEPLOY_TIMEOUT_MS,
+  });
+  if (!result.timedOut && result.exitCode === NOT_THE_PLANS_SWARM) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This server is no longer an active manager of the Docker Swarm ${plan.clusterId} the plan was approved for, so OpsCrew did not ${what}.`,
+      {
+        hint: "Connect OpsCrew to a manager of that Swarm, or make and approve a fresh plan for this one.",
+      },
+    );
+  }
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new OpsCrewError(
+      "COMMAND_FAILED",
+      `Failed to ${what} (${result.timedOut ? "timed out" : `exit code ${result.exitCode}`}).`,
+      { hint: `Check \`docker stack ps ${plan.stackName}\` on the Swarm manager for task errors.` },
+    );
+  }
+}
+
+/**
+ * Applies an approved {@link SwarmHostPlan} on the Swarm manager over SSH.
+ * Enforces SHA-256 `approvedHash`, blocks on any finding, verifies the stack YAML's and settings
+ * files' digests and the exact env keys before any change, stops unless the server is still an
+ * active manager of the plan's Swarm, streams secrets exclusively over stdin, and requires
+ * `allowDestroy` + typed stack name for removals.
+ */
+export async function applySwarmPlan(
+  remote: RemoteExec,
+  plan: SwarmHostPlan,
+  options: ApplySwarmDeployOptions | ApplySwarmRemoveOptions,
+): Promise<{ action: "deploy" | "remove"; stackName: string }> {
+  const valid = SwarmHostPlanSchema.parse(plan);
+  if (
+    !isPlanHash(options.approvedHash) ||
+    options.approvedHash.toLowerCase() !== swarmPlanHash(valid)
+  ) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "This Swarm plan is not the one that was approved, so OpsCrew changes nothing on the Swarm.",
+      { hint: "Generate a fresh Swarm plan and approve it by its SHA-256 hash." },
+    );
+  }
+  if (valid.findings.length > 0) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew cannot change the Swarm yet: ${valid.findings.map((f) => f.message).join(" ")}`,
+      { hint: valid.findings.map((f) => f.hint).join(" ") },
+    );
+  }
+  const guard = { CLUSTER_ID: valid.clusterId };
+
+  if (valid.action === "remove") {
+    const removeOpts = options as ApplySwarmRemoveOptions;
+    if (removeOpts.allowDestroy !== true || removeOpts.confirmStackName !== valid.stackName) {
+      throw new OpsCrewError(
+        "DESTROY_NOT_APPROVED",
+        `Removing Swarm stack "${valid.stackName}" requires allowDestroy and typing "${valid.stackName}".`,
+        { hint: `Confirm by typing ${valid.stackName} explicitly.` },
+      );
+    }
+    const removeScript = buildScript(
+      "swarm-remove",
+      {
+        ...guard,
+        STACK_NAME: valid.stackName,
+        STACK_FILE: valid.stackFilePath,
+        CONFIGS_DIR: `${APPS_DIR}/${valid.app}/configs`,
+      },
+      `${SWARM_GUARD}
+docker stack rm "$STACK_NAME"
+rm -f "$STACK_FILE"
+rm -rf "$CONFIGS_DIR"
+`,
+    );
+    await runChange(remote, valid, removeScript, "", `remove Swarm stack "${valid.stackName}"`);
+    return { action: "remove", stackName: valid.stackName };
+  }
+
+  const deployOpts = options as ApplySwarmDeployOptions;
+  const files = new Map((deployOpts.configFiles ?? []).map((file) => [file.path, file.content]));
+  if (
+    valid.stackFileSha256 === undefined ||
+    sha256Hex(deployOpts.stackContent) !== valid.stackFileSha256 ||
+    files.size !== valid.configFiles.length ||
+    valid.configFiles.some((file) => {
+      const content = files.get(file.path);
+      return content === undefined || sha256Hex(content) !== file.sha256;
+    })
+  ) {
+    throw new OpsCrewError(
+      "PLAN_HASH_MISMATCH",
+      "The Swarm stack YAML or its settings files no longer match the SHA-256 digests in the approved plan.",
+      { hint: "Create and approve a fresh Swarm plan for the updated stack file." },
+    );
+  }
+  checkEnvNames([...valid.envKeys, ...valid.optionalEnvKeys]);
+  const envStdin = encodeEnvStdin(deployOpts.env, valid);
+
+  // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640).
+  const appDir = `${APPS_DIR}/${valid.app}`;
+  for (const [file, content] of [
+    [valid.stackFilePath, deployOpts.stackContent],
+    ...valid.configFiles.map((config) => [`${appDir}/${config.path}`, files.get(config.path)]),
+  ] as [string, string][]) {
+    const writeScript = buildScript("swarm-write-file", { ...guard, FILE: file }, WRITE_FILE);
+    await runChange(remote, valid, writeScript, content, `write ${file}`);
+  }
+
+  // 2. Stream secrets via stdin into memory and deploy the Swarm stack with --prune.
+  const deployScript = buildScript(
+    "swarm-deploy",
+    { ...guard, STACK_NAME: valid.stackName, STACK_FILE: valid.stackFilePath },
+    `${SWARM_GUARD}
+while IFS='	' read -r _k _b64; do
+  [ -n "$_k" ] || continue
+  _v="$(printf '%s' "$_b64" | base64 -d)"
+  export "$_k=$_v"
+done
+unset _k _b64 _v
+docker stack deploy -c "$STACK_FILE" --with-registry-auth --prune --resolve-image always "$STACK_NAME"
+`,
+  );
+  await runChange(remote, valid, deployScript, envStdin, `deploy Swarm stack "${valid.stackName}"`);
+  return { action: "deploy", stackName: valid.stackName };
+}

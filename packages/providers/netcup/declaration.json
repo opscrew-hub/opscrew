@@ -3,6 +3,7 @@
   "id": "netcup",
   "order": 110,
   "defaultImage": "Ubuntu 24.04",
+  "serverSetup": "host-plan",
   "credentials": {
     "envPrefixes": ["NETCUP"],
     "redaction": []

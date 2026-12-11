@@ -549,6 +549,10 @@
                 "image": {
                   "type": "string",
                   "minLength": 1
+                },
+                "location": {
+                  "type": "string",
+                  "minLength": 1
                 }
               },
               "required": ["provider", "serverType"],
@@ -631,6 +635,10 @@
                   "additionalProperties": false
                 }
               ]
+            },
+            "swarm": {
+              "type": "boolean",
+              "const": true
             }
           },
           "required": ["provider", "mode", "environmentId", "arch", "redeploy", "web"],
@@ -5371,6 +5379,10 @@
                         "image": {
                           "type": "string",
                           "minLength": 1
+                        },
+                        "location": {
+                          "type": "string",
+                          "minLength": 1
                         }
                       },
                       "required": ["provider", "serverType"],
@@ -5453,6 +5465,10 @@
                           "additionalProperties": false
                         }
                       ]
+                    },
+                    "swarm": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": ["provider", "mode", "environmentId", "arch", "redeploy", "web"],

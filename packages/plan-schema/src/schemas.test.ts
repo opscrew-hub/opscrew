@@ -619,7 +619,12 @@ describe("DeployPlan target on a server the user owns", () => {
       home?: { ipv4: boolean } | undefined;
       shares?: { app: string; provider: CloudProvider } | undefined;
       created?:
-        | { provider: CloudProvider; serverType: string; image?: string | undefined }
+        | {
+            provider: CloudProvider;
+            serverType: string;
+            image?: string | undefined;
+            location?: string | undefined;
+          }
         | undefined;
       edge: "caddy" | "nginx" | "openlitespeed";
     }>();
@@ -1083,6 +1088,7 @@ describe("DeployPlan target on an existing Portainer", () => {
         | { mode: "tunnel" }
         | { mode: "proxy"; port: number }
         | { mode: "caddy"; records?: boolean | undefined };
+      swarm?: true | undefined;
     }>();
     for (const variant of [
       target({ arch: "arm64", redeploy: "cloudflare" }),

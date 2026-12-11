@@ -8,6 +8,7 @@ import type {
   PhaseName,
   PlanSummary,
   ResourceChange,
+  ServerAdoptionApi,
   ServerSnapshotApi,
   SnapshotRequest,
   VpsProviderId,
@@ -87,6 +88,11 @@ export interface DeletionScope {
    * connectors'): an apply that removes such a server cancels it through this first.
    */
   servers?: ServerSnapshotApi | undefined;
+  /**
+   * The adoption API of the providers whose servers OpsCrew adopts (default: their connectors'): an
+   * apply that removes such a server releases it through this first, never deleting it.
+   */
+  adoption?: ServerAdoptionApi | undefined;
   /**
    * The object storage of the app's bucket at a provider that sells it through its API (default:
    * the connector's), which gives the bucket's key.
@@ -195,7 +201,17 @@ export async function applyApprovedPlan(
   try {
     const { phase, command, engine, dir, env } = session;
     result = await applyWithConnectorRemoval(
-      { deps, phase, command, engine, dir, env, servers: () => session.servers },
+      {
+        deps,
+        phase,
+        command,
+        engine,
+        dir,
+        env,
+        app: session.app,
+        servers: () => session.servers,
+        adoption: () => session.adoption,
+      },
       summary,
       {
         allowDestroy: options.allowDestroy,

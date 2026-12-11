@@ -81,14 +81,18 @@ const move = (from: unknown) => ({ from: { target: from } });
 const OLD_SIDE = `a move from a server OpsCrew created on "${HOST_PLAN}" isn't supported, and OpsCrew never starts such a move, so this plan was edited by hand; remove retarget from opscrew/plan.yaml (or restore the file with git) and run the command again`;
 
 describe("target.created", () => {
-  it("is a strict { provider, serverType, image? } on the own target, and optional", () => {
+  it("is a strict { provider, serverType, image?, location? } on the own target, and optional", () => {
     expect(OwnTargetSchema.parse(ownTarget()).created).toEqual(created());
     const imaged = created({ image: "my-template" });
     expect(OwnTargetSchema.parse(ownTarget({ created: imaged })).created).toEqual(imaged);
+    // A server ordered in the provider's portal records where it was ordered (ADR 0029, D14).
+    const placed = created({ location: "NUE" });
+    expect(OwnTargetSchema.parse(ownTarget({ created: placed })).created).toEqual(placed);
     const { created: _created, ...plain } = ownTarget();
     expect(OwnTargetSchema.parse(plain)).not.toHaveProperty("created");
     for (const bad of [
-      created({ location: "x" }),
+      created({ location: "" }),
+      created({ region: "eu-central" }),
       created({ serverType: "" }),
       created({ image: "" }),
       { provider: HOST_PLAN },
@@ -255,6 +259,10 @@ describe("requirements naming a provider whose servers are set up by host plans"
 
   it("need no region: design makes the server an own target's created one", () => {
     expect(requirementsIssues({ provider: HOST_PLAN, dnsProvider: "none" })).toEqual([]);
+    // One a server is ordered at in the provider's portal (ADR 0029, D14) gives its region.
+    expect(
+      requirementsIssues({ provider: HOST_PLAN, region: "eu-central", dnsProvider: "none" }),
+    ).toEqual([]);
     expect(requirementsIssues({ provider: FIRST_BOOT, dnsProvider: "none" })).toEqual([
       { path: "region", message: `is required when provider is "${FIRST_BOOT}"` },
     ]);

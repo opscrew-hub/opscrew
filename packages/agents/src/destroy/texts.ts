@@ -94,13 +94,18 @@ export function destroyConfirmPrompt(
   provider: DeletionProvider,
   /**
    * An own server OpsCrew created, which the teardown deletes: what its provider calls it, and
-   * whether an earlier run deleted it already (`gone`).
+   * whether an earlier run deleted it already (`gone`); `released` for one the user ordered that
+   * OpsCrew adopted, which the teardown releases and never deletes.
    */
-  created?: { noun: string; gone?: boolean },
+  created?: { noun: string; gone?: boolean; released?: boolean },
 ): string {
   if (provider === "own" && created !== undefined) {
-    return created.gone === true
-      ? `Type ${name} (the app's name) to remove what is left of it as listed above; its ${created.noun} is deleted already (anything else cancels)`
+    const done = created.released === true ? "released" : "deleted";
+    if (created.gone === true) {
+      return `Type ${name} (the app's name) to remove what is left of it as listed above; its ${created.noun} is ${done} already (anything else cancels)`;
+    }
+    return created.released === true
+      ? `Type ${name} (the app's name) to release the ${created.noun} you ordered, never deleting it, and delete the rest listed above (anything else cancels)`
       : `Type ${name} (the ${created.noun}'s name) to delete the ${created.noun} with everything on it and the rest listed above (anything else cancels)`;
   }
   if (provider === "portainer") {

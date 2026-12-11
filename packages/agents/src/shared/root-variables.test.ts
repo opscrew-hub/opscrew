@@ -39,7 +39,9 @@ describe("rootVariables", () => {
   });
 
   it("gives a created own server's root its variables from the record (074 design 5)", async () => {
-    const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+    const creator = CLOUD_PROVIDERS.find(
+      ({ id, terraform }) => setsUpByHostPlan(id) && !terraform.connectorServerAdoption,
+    );
     if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
     const home = await mkdtemp(join(tmpdir(), "opscrew-root-variables-"));
     const key = await placeholderKey(home);
