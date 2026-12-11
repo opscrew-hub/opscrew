@@ -177,16 +177,27 @@ function webhookEnv(plan: DeployPlan): string[] {
  * Waits until the site serves the new image's version at {@link PORTAINER_VERSION_PATH}
  * (`VERSION_URL`) and then answers its health route (`URL`): until the version is there the
  * previous version may still be serving, and the new app may still be starting after it. Bounded
- * by `attempts`.
+ * by `attempts`. On a Swarm the stack's stamp serves `failed <state> <version>` once Swarm paused
+ * the update to this version or rolled it back, and the wait fails at once, so the rollback step
+ * runs; a failure about another version is an earlier deploy's, and counts as the previous version.
  */
 function healthScript(plan: DeployPlan, attempts: number): string[] {
   const minutes = Math.round((attempts * HEALTH_INTERVAL) / 60);
-  const { web } = portainerTarget(plan.target);
+  const { web, swarm } = portainerTarget(plan.target);
   const route =
     web.mode === "proxy"
       ? ` Check also that your proxy forwards ${plan.dns.domain} to port ${web.port} of the Portainer host.`
       : "";
   const where = `Portainer shows why under Stacks → ${portainerStackName(plan)}.${route}`;
+  const failed =
+    swarm === true
+      ? [
+          '  elif [[ "$seen" == "failed "*" $want" ]]; then',
+          '    failure="${seen#failed }"',
+          `    echo "::error::The new version did not become healthy, so Docker Swarm stopped its update of the app (update state: \${failure% *}). ${where}"`,
+          "    exit 1",
+        ]
+      : [];
   return [
     "set -euo pipefail",
     'digest="${IMAGE##*@sha256:}"',
@@ -195,6 +206,7 @@ function healthScript(plan: DeployPlan, attempts: number): string[] {
     `for attempt in $(seq 1 ${attempts}); do`,
     '  if ! seen="$(curl -fsS --max-time 10 "$VERSION_URL")"; then',
     "    state=down",
+    ...failed,
     '  elif [[ "$seen" != "$want" ]]; then',
     "    state=previous",
     '  elif curl -fsS --max-time 10 -o /dev/null "$URL"; then',

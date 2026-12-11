@@ -22,7 +22,11 @@ export const TEMPLATE_REVISIONS = {
   "gha-preview": 1,
   "gha-check": 1,
   "gha-outside-check": 1,
+<<<<<<< HEAD
   "gha-portainer": 3,
+=======
+  "gha-portainer": 4,
+>>>>>>> claude/075-t7516
   "gha-cloudflare-workers": 1,
   "gha-pages": 1,
   "gha-hosting": 1,

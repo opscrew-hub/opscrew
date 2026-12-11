@@ -109,10 +109,17 @@ describe.skipIf(reason !== undefined)("docker stack config (OPSCREW_DOCKER_TESTS
         expect(result.stderr).toBe("");
         expect(result.status).toBe(0);
         expect(result.stdout).toContain(`node.id == ${NODE}`);
-        if (options.web?.mode === "none") return;
+        if (options.web?.mode === "none") {
+          expect(result.stdout).not.toContain("docker.sock");
+          return;
+        }
         // The stamp's version, and Caddy reading it from the stamp's volume.
         expect(result.stdout).toContain(`OPSCREW_APP_VERSION: ${portainerImageVersion(IMAGE)}`);
+        expect(result.stdout).toContain(`OPSCREW_APP_IMAGE: ${IMAGE}`);
         expect(result.stdout).toContain("target: /srv/opscrew-version");
+        // swarm-status, the one service with Docker's socket, on a manager.
+        expect(result.stdout.match(/source: \/var\/run\/docker\.sock/g)).toHaveLength(1);
+        expect(result.stdout).toContain("node.role == manager");
       });
     }
   }
