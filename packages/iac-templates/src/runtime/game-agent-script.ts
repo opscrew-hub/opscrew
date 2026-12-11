@@ -1,3 +1,4 @@
+import { GAME_RCON_PASSWORD_MIN_LENGTH } from "@opscrew/plan-schema";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 
 /**
@@ -24,8 +25,8 @@ import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script"
  *   `buildAfter` (from `buildMarkerPath` or `Image@StartedAt`); the reply carries the builds only
  *   from `buildMarkerPath`;
  * - implements bounded redacted `console-stream` and single-line `console-command`, refusing a
- *   newline or a control character. How the line reaches the game follows
- *   `gameServer.agent.console`, which Compose passes as `OPSCREW_GAME_CONSOLE`:
+ *   newline or a control character. How the line reaches the game follows the bounds' `console`
+ *   (`gameServer.agent.console`, absent for `attach`):
  *   - `attach` (the default) writes it to the game container's stdin through Docker's attach API.
  *     Its reply's `ok` means only that the attach call succeeded, so the reply and the audit entry
  *     say `delivery: "unconfirmed"`;
@@ -34,6 +35,15 @@ import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script"
  *     `<id> <exit>`. `ok` means exit 0: the relay typed the line into the game's tmux session.
  *     Another exit, a relay that isn't running, or no reply is an error, never `ok`. The reply and
  *     the audit entry say `delivery: "console"`;
+ *   - `rcon` opens one TCP connection to the game's RCON (`app:<rcon.port>`, on the private
+ *     network only the game and the agent join) per command: it logs in with the password in the
+ *     game container's `rcon.passwordVar` (read from its inspect and redacted; missing or shorter
+ *     than {@link GAME_RCON_PASSWORD_MIN_LENGTH} characters fails closed), sends the command and
+ *     reads the one packet that answers it (Valve's Source RCON framing, at most 4 KiB of text),
+ *     all within 5 seconds, then closes. `ok` means the game answered; a refused login, a timeout,
+ *     a malformed or oversized packet or a closed connection is an error, never `ok`. The reply
+ *     carries the game's answer, redacted, and says `delivery: "rcon"`; the audit entry records
+ *     the answer's length, never its text;
  * - recursively redacts secrets (including JSON-escaped forms) before serializing replies or
  *   appending JSONL audit entries via `O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW`.
  */
@@ -43,6 +53,7 @@ export function renderGameAgentScript(): string {
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 
 const BOUNDS_PATH = process.env.OPSCREW_GAME_BOUNDS_FILE || "/etc/opscrew/game-agent.bounds.json";
@@ -52,7 +63,6 @@ const DATA_ROOT = "/game-data";
 const BACKUP_ROOT = "/game-backups";
 const CONTROL_ROOT = "/game-control";
 const CONSOLE_ROOT = "/game-console";
-const CONSOLE = process.env.OPSCREW_GAME_CONSOLE === "linuxgsm" ? "linuxgsm" : "attach";
 const RELAY_PIPE = "${CONSOLE_RELAY_PIPE}";
 const RELAY_REPLY = "${CONSOLE_RELAY_REPLY}";
 const RELAY_REPLY_TIMEOUT_MS = 5_000;
@@ -61,6 +71,11 @@ const UPDATE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const PROJECT = process.env.OPSCREW_PROJECT || "";
 const SERVICE = process.env.OPSCREW_GAME_SERVICE || "app";
 const CONTAINER_NAME = \`\${PROJECT}-\${SERVICE}-1\`;
+// The game's RCON, by its Compose service's name on the private network only it and the agent join.
+const RCON_HOST = SERVICE;
+const RCON_TIMEOUT_MS = 5_000;
+const RCON_MAX_BODY_BYTES = 4096;
+const RCON_PASSWORD_MIN_LENGTH = ${GAME_RCON_PASSWORD_MIN_LENGTH};
 const DOCKER_SOCKET = (process.env.DOCKER_HOST || "unix:///run/opscrew-game-docker/docker.sock")
   .replace(/^unix:\\/\\//, "");
 const AGENT_URL = process.env.OPSCREW_GAME_AGENT_URL || "";
@@ -325,6 +340,98 @@ function readUntrustedFile(file) {
   }
 }
 
+// RCON's password: the game's own variable, from its container's inspect. A missing or short one
+// fails closed; the password joins the redacted values.
+function rconPassword(bounds, info) {
+  const name = bounds.rcon.passwordVar;
+  if (!info) {
+    throw new Error("The agent could not read the game's container, so it has no RCON password to log in with.");
+  }
+  const envs = Array.isArray(info.Config?.Env) ? info.Config.Env : [];
+  const pair = envs.find((entry) => typeof entry === "string" && entry.startsWith(\`\${name}=\`));
+  if (pair === undefined) {
+    throw new Error(
+      \`The game's container has no \${name} in its environment, so the agent can't log in to its RCON. Run opscrew provision so the deploy sets it, then try again.\`,
+    );
+  }
+  const password = pair.slice(name.length + 1);
+  if (password.length < RCON_PASSWORD_MIN_LENGTH) {
+    throw new Error(
+      \`RCON's password in \${name} has fewer than \${RCON_PASSWORD_MIN_LENGTH} characters, so the agent won't use it. Leave \${name} to OpsCrew, which generates it, and run opscrew provision again.\`,
+    );
+  }
+  secretValues.add(password);
+  return password;
+}
+
+// A Source RCON packet (Valve's framing): size, id, type, the body and two NULs, little-endian.
+function rconPacket(id, type, body) {
+  const text = Buffer.from(body, "utf8");
+  const packet = Buffer.alloc(14 + text.length);
+  packet.writeInt32LE(10 + text.length, 0);
+  packet.writeInt32LE(id, 4);
+  packet.writeInt32LE(type, 8);
+  text.copy(packet, 12);
+  return packet;
+}
+
+// One command on its own connection to the game's RCON: log in (type 3), send the command (type
+// 2), take the first packet that answers it (type 0, the command's id) and close. A refused login
+// (an answer with id -1), a malformed or oversized packet, a closed connection or no answer within
+// RCON_TIMEOUT_MS is an error.
+function rconCommand(port, password, command) {
+  const AUTH_ID = 1;
+  const EXEC_ID = 2;
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: RCON_HOST, port });
+    let settled = false;
+    let authed = false;
+    let buffer = Buffer.alloc(0);
+    const finish = (err, reply) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (err) reject(err);
+      else resolve(reply);
+    };
+    const timer = setTimeout(
+      () => finish(new Error(\`The game's RCON gave no answer within \${RCON_TIMEOUT_MS / 1000} seconds, so the command may not have reached the game.\`)),
+      RCON_TIMEOUT_MS,
+    );
+    socket.on("connect", () => socket.write(rconPacket(AUTH_ID, 3, password)));
+    socket.on("data", (chunk) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (!settled && buffer.length >= 4) {
+        const size = buffer.readInt32LE(0);
+        if (size < 10 || size > RCON_MAX_BODY_BYTES + 10) {
+          finish(new Error(\`The game's RCON sent a malformed or oversized packet (\${size} bytes, at most \${RCON_MAX_BODY_BYTES + 10}), so its answer was not read.\`));
+          return;
+        }
+        if (buffer.length < 4 + size) return;
+        const id = buffer.readInt32LE(4);
+        const type = buffer.readInt32LE(8);
+        const body = buffer.toString("utf8", 12, 4 + size - 2);
+        buffer = buffer.subarray(4 + size);
+        if (!authed) {
+          // Source games send an empty answer (type 0) before the login's (type 2).
+          if (type !== 2) continue;
+          if (id !== AUTH_ID) {
+            finish(new Error(\`The game's RCON refused the password in the game's environment. Check that the game reads RCON's password from the variable gameServer.agent.rcon.passwordVar names.\`));
+            return;
+          }
+          authed = true;
+          socket.write(rconPacket(EXEC_ID, 2, command));
+        } else if (type === 0 && id === EXEC_ID) {
+          finish(undefined, body);
+        }
+      }
+    });
+    socket.on("error", (err) => finish(new Error(\`The agent could not reach the game's RCON on port \${port} (\${err.code || err.message}). Check that the game is running and listens for RCON on that port.\`)));
+    socket.on("close", () => finish(new Error("The game's RCON closed the connection before it answered the command.")));
+  });
+}
+
 function resolveInsideDataRoot(relPath) {
   const rootReal = fs.realpathSync(DATA_ROOT);
   const full = path.resolve(rootReal, relPath);
@@ -543,7 +650,34 @@ async function handleAction(bounds, request) {
           \`console-command must be a single printable non-empty line up to \${MAX_CONSOLE_CMD_CHARS} characters.\`,
         );
       }
-      if (CONSOLE === "linuxgsm") {
+      if (bounds.console === "rcon") {
+        // ok: the game's RCON answered the command. The audit keeps the answer's length alone.
+        let answer;
+        try {
+          answer = await rconCommand(bounds.rcon.port, rconPassword(bounds, info), rawCmd);
+        } catch (err) {
+          const reason = redactString(err instanceof Error ? err.message : String(err));
+          appendAudit({
+            requestId,
+            action,
+            command: redactString(rawCmd),
+            delivery: "rcon",
+            outcome: "failed",
+            reason,
+          });
+          return { ok: false, requestId, delivery: "rcon", error: reason };
+        }
+        appendAudit({
+          requestId,
+          action,
+          command: redactString(rawCmd),
+          delivery: "rcon",
+          outcome: "ok",
+          replyLength: answer.length,
+        });
+        return { ok: true, requestId, delivery: "rcon", reply: redactString(answer) };
+      }
+      if (bounds.console === "linuxgsm") {
         // ok: the relay typed the line into the game's tmux session (its exit 0).
         let exit;
         try {

@@ -6,6 +6,7 @@ import {
   type GameServerAction,
   type GameServerBackupLimits,
   type GameServerConsole,
+  type GameServerRcon,
   type GameServerUpdateLimits,
   type GameServerWritableConfig,
   gameServerAgentOf,
@@ -40,6 +41,13 @@ export const GAME_AGENT_PROXY_SERVICE = "opscrew-game-agent-proxy";
 
 /** Isolated outbound-only bridge network for the game-server action agent. */
 export const GAME_AGENT_NETWORK = "game-agent";
+
+/**
+ * With `console: rcon`, the private network (`internal: true`, no way out) that only `app` and
+ * `opscrew-game-agent` join, on which the agent reaches the game's RCON port (ADR 0043,
+ * 2026-12-11 amendment).
+ */
+export const GAME_RCON_NETWORK = "game-rcon";
 
 /** Memory limit (MB) for the game-server action agent container. */
 export const GAME_AGENT_MEMORY_MB = 64;
@@ -148,6 +156,10 @@ export interface GameAgentBoundsManifest {
   writableConfigs: readonly GameServerWritableConfig[];
   updateLimits?: GameServerUpdateLimits;
   backupLimits?: GameServerBackupLimits;
+  /** How `console-command` reaches the game, when not the default `attach`. */
+  console?: Exclude<GameServerConsole, "attach">;
+  /** RCON's port and password variable, with `console: rcon`. */
+  rcon?: GameServerRcon;
   disclosure: string;
 }
 
@@ -173,8 +185,9 @@ export function gameConsoleOf(plan: Pick<DeployPlan, "gameServer">): GameServerC
 
 /**
  * Plain-English Constitution I / ADR 0043 D7 disclosure stating who on the server can exceed the
- * game-server action agent's standing-approval bounds, and with `console: linuxgsm` what the
- * console relay's tmux socket reaches (the 2026-12-10 amendment).
+ * game-server action agent's standing-approval bounds, with `console: linuxgsm` what the console
+ * relay's tmux socket reaches (the 2026-12-10 amendment), and with `console: rcon` what the private
+ * network and the game's inspect reach (the 2026-12-11 amendment).
  */
 export function gameServerBoundsDisclosure(
   plan?: Pick<DeployPlan, "app" | "environment" | "gameServer">,
@@ -201,6 +214,14 @@ export function gameServerBoundsDisclosure(
         `relay (its script \`${GAME_CONSOLE_RELAY_SCRIPT_FILE}\` ships with each deploy) can run ` +
         `commands as the game's own user inside the game's container, though not as root, on the ` +
         `host or in another container.`
+      : "") +
+    (plan !== undefined && gameConsoleOf(plan) === "rcon"
+      ? ` With \`console: rcon\`, the agent and the game share a private network that no other ` +
+        `container joins: a tampered agent can reach any port of the game's container on it, not ` +
+        `only RCON's (Docker can't limit a network to one port), and gets the game's full RCON ` +
+        `console, the reach console-command already gives. And through the game container's ` +
+        `inspect, the agent can read the game's environment, RCON's password included, as ` +
+        `redaction already requires; it still mounts none of the app's env files.`
       : "")
   );
 }
@@ -301,6 +322,15 @@ export function gameAgentAppVolumes(plan: DeployPlan): string[] {
   ];
 }
 
+/**
+ * The networks of the game's `app` service with `console: rcon` (and `console-command`): its
+ * project's `internal` and {@link GAME_RCON_NETWORK}, on which the agent reaches RCON. `{}`
+ * otherwise, keeping `app` as it was.
+ */
+export function gameAgentAppNetworks(plan: DeployPlan): { networks?: string[] } {
+  return gameConsoleOf(plan) === "rcon" ? { networks: ["internal", GAME_RCON_NETWORK] } : {};
+}
+
 /** The game's data folder and, with `game-update`, the agent's control folder read-only. */
 function gameDataVolumes(plan: DeployPlan): string[] {
   const agent = gameServerAgentOf(plan);
@@ -348,6 +378,11 @@ export function buildGameAgentBounds(plan: DeployPlan): GameAgentBoundsManifest 
     })),
     ...(agent.updateLimits !== undefined ? { updateLimits: { ...agent.updateLimits } } : {}),
     ...(agent.backupLimits !== undefined ? { backupLimits: { ...agent.backupLimits } } : {}),
+    // Only when set (attach is the default), so the bounds of earlier plans keep their hash.
+    ...(agent.console !== undefined && agent.console !== "attach"
+      ? { console: agent.console }
+      : {}),
+    ...(agent.rcon !== undefined ? { rcon: { ...agent.rcon } } : {}),
     disclosure: gameServerBoundsDisclosure(plan),
   };
 }
@@ -521,8 +556,11 @@ export function gameAgentAppEnvironment(plan: DeployPlan): Record<string, string
  *   actions on the single game service container `<project>-app-1` (never `containers/json`);
  * - with `console: linuxgsm`, `opscrew-console-relay` on the game's image `appImage`, and the two
  *   in-memory volumes it shares: the game's tmux folder with `app`, its pipe and reply with the
- *   agent (mounted at `/game-console`, which reads `OPSCREW_GAME_CONSOLE: linuxgsm`). The agent,
- *   the relay and the game all run as the deploy user.
+ *   agent (mounted at `/game-console`). The agent, the relay and the game all run as the deploy
+ *   user;
+ * - with `console: rcon`, the agent also joins {@link GAME_RCON_NETWORK} (`internal: true`), which
+ *   only `app` shares ({@link gameAgentAppNetworks}).
+ * The agent takes the console's delivery and RCON's settings from the approved bounds.
  */
 export function gameAgentServices(
   plan: DeployPlan,
@@ -582,6 +620,7 @@ export function gameAgentServices(
   }
   const relay = gameConsoleOf(plan) === "linuxgsm";
   if (relay) volumes.push(`${GAME_CONSOLE_VOLUME}:${GAME_AGENT_CONTAINER_CONSOLE_DIR}`);
+  const rcon = gameConsoleOf(plan) === "rcon";
 
   const service = {
     image: IMAGES.nodeAlpine.ref,
@@ -599,11 +638,10 @@ export function gameAgentServices(
       OPSCREW_GAME_AUDIT_LOG: GAME_AGENT_CONTAINER_AUDIT_LOG_PATH,
       OPSCREW_GAME_HOST_AUDIT_LOG: gameAgentAuditLogPath(plan),
       DOCKER_HOST: GAME_AGENT_PROXY_SOCKET,
-      ...(relay ? { OPSCREW_GAME_CONSOLE: "linuxgsm" } : {}),
       ...(opscrewVersion !== undefined ? { OPSCREW_VERSION: opscrewVersion } : {}),
     },
     volumes,
-    networks: [GAME_AGENT_NETWORK],
+    networks: [GAME_AGENT_NETWORK, ...(rcon ? [GAME_RCON_NETWORK] : [])],
     read_only: true,
     ...memoryLimit(GAME_AGENT_MEMORY_MB),
     ...hardened({ noCapabilities: true }),
@@ -618,7 +656,10 @@ export function gameAgentServices(
       ),
       ...(relay ? { [GAME_CONSOLE_RELAY_SERVICE]: consoleRelayService(appImage) } : {}),
     },
-    networks: { [GAME_AGENT_NETWORK]: {} },
+    networks: {
+      [GAME_AGENT_NETWORK]: {},
+      ...(rcon ? { [GAME_RCON_NETWORK]: { internal: true } } : {}),
+    },
     volumes: {
       [GAME_AGENT_PROXY_VOLUME]: {},
       ...(relay

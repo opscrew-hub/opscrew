@@ -12,9 +12,11 @@ import fs, {
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { fakeSecret } from "@opscrew/core/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script";
 import {
@@ -59,6 +61,8 @@ let atStart: { request?: string; backups: string[] }[] = [];
 let attachStatus = 101;
 /** What the agent wrote to the game container's stdin, one entry per attach. */
 let stdin: string[] = [];
+/** The game container's environment in its inspect (`NAME=value` each). */
+let gameEnv: string[] = [];
 
 const at = (path: string) => `${root}/${path}`;
 /** A file's text, or undefined when no file is there (a folder in its place counts as none). */
@@ -88,7 +92,7 @@ async function fakeDocker(socket: string): Promise<void> {
         JSON.stringify({
           Image: "sha256:game",
           State: { Running: running, Status: running ? "running" : "exited", StartedAt: "t" },
-          Config: { Env: [] },
+          Config: { Env: gameEnv },
         }),
       );
       return;
@@ -136,8 +140,8 @@ async function fakeDocker(socket: string): Promise<void> {
 
 /**
  * The generated script as a module: its container folders moved under the test's folder, the
- * relay's reply awaited for 300 ms, and `handleAction` exported in place of the outbound
- * connection `main()` would open.
+ * relay's reply and RCON's answer awaited for 300 ms, RCON reached on this computer, and
+ * `handleAction` exported in place of the outbound connection `main()` would open.
  */
 async function loadAgent(): Promise<Agent> {
   let script = renderGameAgentScript();
@@ -152,9 +156,14 @@ async function loadAgent(): Promise<Agent> {
     expect(script).toContain(line);
     script = script.replace(line, `const ${name} = ${JSON.stringify(at(folder))};`);
   }
-  const timeout = "const RELAY_REPLY_TIMEOUT_MS = 5_000;";
-  expect(script).toContain(timeout);
-  script = script.replace(timeout, "const RELAY_REPLY_TIMEOUT_MS = 300;");
+  for (const [line, local] of [
+    ["const RELAY_REPLY_TIMEOUT_MS = 5_000;", "const RELAY_REPLY_TIMEOUT_MS = 300;"],
+    ["const RCON_TIMEOUT_MS = 5_000;", "const RCON_TIMEOUT_MS = 300;"],
+    ["const RCON_HOST = SERVICE;", 'const RCON_HOST = "127.0.0.1";'],
+  ] as const) {
+    expect(script).toContain(line);
+    script = script.replace(line, local);
+  }
   const main = script.indexOf("main().catch(");
   expect(main).toBeGreaterThan(-1);
   const file = at(`agent-${randomBytes(4).toString("hex")}.mjs`);
@@ -173,6 +182,7 @@ beforeEach(async () => {
   atStart = [];
   attachStatus = 101;
   stdin = [];
+  gameEnv = [];
   const socket =
     process.platform === "win32"
       ? `\\\\.\\pipe\\opscrew-game-agent-${randomBytes(6).toString("hex")}`
@@ -249,14 +259,12 @@ describe("the game-server agent's console-command", () => {
   });
 
   describe("with console: linuxgsm", () => {
-    beforeEach(() => {
-      vi.stubEnv("OPSCREW_GAME_CONSOLE", "linuxgsm");
-    });
+    const LINUXGSM = { ...CONSOLE, console: "linuxgsm" };
 
     it("writes the line to the console relay's pipe and replies ok on its exit 0, never attaching", async () => {
       const relay = fakeRelay();
       const agent = await loadAgent();
-      const reply = await agent.handleAction(CONSOLE, command("cmd-3", "say $(id); rm -rf /"));
+      const reply = await agent.handleAction(LINUXGSM, command("cmd-3", "say $(id); rm -rf /"));
       relay.stop();
       expect(reply).toEqual({ ok: true, requestId: "cmd-3", delivery: "console" });
       expect(relay.lines).toHaveLength(1);
@@ -274,7 +282,7 @@ describe("the game-server agent's console-command", () => {
     it("replies an error when tmux did not take the command, naming the relay's exit", async () => {
       const relay = fakeRelay({ exit: 3 });
       const agent = await loadAgent();
-      const reply = await agent.handleAction(CONSOLE, command("cmd-4", "say hello"));
+      const reply = await agent.handleAction(LINUXGSM, command("cmd-4", "say hello"));
       relay.stop();
       expect(reply).toMatchObject({ ok: false, requestId: "cmd-4", delivery: "console" });
       expect(reply.error).toContain("exit 3");
@@ -283,7 +291,7 @@ describe("the game-server agent's console-command", () => {
 
     it("replies an error, never ok, when the relay is not running or gives no reply", async () => {
       const agent = await loadAgent();
-      const missing = await agent.handleAction(CONSOLE, command("cmd-5", "say hello"));
+      const missing = await agent.handleAction(LINUXGSM, command("cmd-5", "say hello"));
       expect(missing).toMatchObject({ ok: false, requestId: "cmd-5", delivery: "console" });
       expect(missing.error).toContain("console relay is not running");
       expect(audit().at(-1)).toMatchObject({
@@ -296,7 +304,7 @@ describe("the game-server agent's console-command", () => {
       });
 
       const relay = fakeRelay({ silent: true });
-      const silent = await agent.handleAction(CONSOLE, command("cmd-6", "say hello"));
+      const silent = await agent.handleAction(LINUXGSM, command("cmd-6", "say hello"));
       relay.stop();
       expect(silent).toMatchObject({ ok: false, requestId: "cmd-6", delivery: "console" });
       expect(silent.error).toContain("no reply");
@@ -313,8 +321,8 @@ describe("the game-server agent's console-command", () => {
       const relay = fakeRelay();
       const agent = await loadAgent();
       const replies = await Promise.all([
-        agent.handleAction(CONSOLE, command("cmd-8", "say one")),
-        agent.handleAction(CONSOLE, command("cmd-9", "say two")),
+        agent.handleAction(LINUXGSM, command("cmd-8", "say one")),
+        agent.handleAction(LINUXGSM, command("cmd-9", "say two")),
       ]);
       relay.stop();
       expect(replies).toEqual([
@@ -331,12 +339,215 @@ describe("the game-server agent's console-command", () => {
       const relay = fakeRelay();
       const agent = await loadAgent();
       for (const line of ["say hi\nstop", "say\thi", "say \u001b[2J", "say \u0085hi", "\u009b2J"]) {
-        const reply = await agent.handleAction(CONSOLE, command("cmd-7", line));
+        const reply = await agent.handleAction(LINUXGSM, command("cmd-7", line));
         expect(reply.ok, JSON.stringify(line)).toBe(false);
       }
       relay.stop();
       expect(relay.lines).toEqual([]);
     });
+  });
+});
+
+/** A Source RCON packet: size, id, type, the body and two NULs, little-endian. */
+function rconPacket(id: number, type: number, body: string): Buffer {
+  const text = Buffer.from(body, "utf8");
+  const packet = Buffer.alloc(14 + text.length);
+  packet.writeInt32LE(10 + text.length, 0);
+  packet.writeInt32LE(id, 4);
+  packet.writeInt32LE(type, 8);
+  text.copy(packet, 12);
+  return packet;
+}
+
+interface FakeRcon {
+  port: number;
+  /** Each connection's packets from the agent, as `<type> <body>`. */
+  connections: string[][];
+}
+
+/**
+ * A fake game's RCON on this computer, as Valve's spec describes it: a login (type 3) with
+ * `password` gets an empty answer (type 0) then the login's answer with its id (type 2), and with
+ * another password the answer id -1; a command (type 2) gets `answer` with its id (type 0), or the
+ * raw bytes `raw` in its place, nothing when `silent`, or the connection closed with `hangUp`.
+ */
+async function fakeRcon(o: {
+  password: string;
+  answer?: (command: string) => string;
+  raw?: Buffer;
+  silent?: boolean;
+  hangUp?: boolean;
+}): Promise<FakeRcon> {
+  const rcon: FakeRcon = { port: 0, connections: [] };
+  const sockets = new Set<Socket>();
+  const server = createTcpServer((socket) => {
+    sockets.add(socket);
+    const packets: string[] = [];
+    rcon.connections.push(packets);
+    let buffer = Buffer.alloc(0);
+    socket.on("data", (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 4 && buffer.length >= 4 + buffer.readInt32LE(0)) {
+        const size = buffer.readInt32LE(0);
+        const id = buffer.readInt32LE(4);
+        const type = buffer.readInt32LE(8);
+        const body = buffer.toString("utf8", 12, 4 + size - 2);
+        buffer = buffer.subarray(4 + size);
+        packets.push(`${type} ${body}`);
+        if (type === 3) {
+          socket.write(rconPacket(id, 0, ""));
+          socket.write(rconPacket(body === o.password ? id : -1, 2, ""));
+        } else if (type === 2 && o.hangUp) {
+          socket.end();
+        } else if (type === 2 && !o.silent) {
+          socket.write(o.raw ?? rconPacket(id, 0, o.answer?.(body) ?? ""));
+        }
+      }
+    });
+    socket.on("error", () => {});
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  rcon.port = typeof address === "object" && address !== null ? address.port : 0;
+  closers.push(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  return rcon;
+}
+
+/** What each test opened that its end closes. */
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of closers.splice(0)) await close();
+});
+
+describe("the game-server agent's console-command with console: rcon", () => {
+  const PASSWORD = fakeSecret("generic-password", "rcon");
+  const rconBounds = (port: number) => ({
+    ...BOUNDS,
+    allowedActions: ["console-command"],
+    console: "rcon",
+    rcon: { port, passwordVar: "RCON_PASSWORD" },
+  });
+  const command = (requestId: string, line: string) => ({
+    requestId,
+    action: "console-command",
+    command: line,
+  });
+
+  beforeEach(() => {
+    gameEnv = ["JAVA_OPTS=-Xmx2G", `RCON_PASSWORD=${PASSWORD}`];
+  });
+
+  it("logs in, sends the command and replies with the game's answer, one connection per command", async () => {
+    expect(PASSWORD.length).toBeGreaterThanOrEqual(24);
+    const answer = "There are 0 of a max of 20 players online:";
+    const rcon = await fakeRcon({ password: PASSWORD, answer: () => answer });
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(rconBounds(rcon.port), command("rc-1", "list"));
+    expect(reply).toEqual({ ok: true, requestId: "rc-1", delivery: "rcon", reply: answer });
+    expect(rcon.connections).toEqual([[`3 ${PASSWORD}`, "2 list"]]);
+    expect(docker.some((call) => call.includes("/attach"))).toBe(false);
+    // The audit keeps the answer's length, never its text.
+    expect(audit().at(-1)).toEqual({
+      ts: expect.any(String),
+      requestId: "rc-1",
+      action: "console-command",
+      command: "list",
+      delivery: "rcon",
+      outcome: "ok",
+      replyLength: answer.length,
+    });
+    expect(read("audit.jsonl")).not.toContain("players online");
+
+    await agent.handleAction(rconBounds(rcon.port), command("rc-2", "say hi"));
+    expect(rcon.connections).toHaveLength(2);
+    expect(rcon.connections[1]).toEqual([`3 ${PASSWORD}`, "2 say hi"]);
+  });
+
+  it("redacts the password from the reply and the audit, when the game echoes it or the command holds it", async () => {
+    const rcon = await fakeRcon({ password: PASSWORD, answer: (line) => `You said: ${line}` });
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(
+      rconBounds(rcon.port),
+      command("rc-3", `say ${PASSWORD}`),
+    );
+    expect(reply).toEqual({
+      ok: true,
+      requestId: "rc-3",
+      delivery: "rcon",
+      reply: "You said: say [REDACTED]",
+    });
+    expect(audit().at(-1)).toMatchObject({ command: "say [REDACTED]", outcome: "ok" });
+    expect(read("audit.jsonl")).not.toContain(PASSWORD);
+  });
+
+  it("replies an error, never ok, when the game refuses the password, sending no command", async () => {
+    const rcon = await fakeRcon({ password: `${PASSWORD}-other`, answer: () => "ran" });
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(rconBounds(rcon.port), command("rc-4", "stop"));
+    expect(reply).toMatchObject({ ok: false, requestId: "rc-4", delivery: "rcon" });
+    expect(reply.error).toContain("refused the password");
+    expect(rcon.connections).toEqual([[`3 ${PASSWORD}`]]);
+    expect(audit().at(-1)).toMatchObject({
+      requestId: "rc-4",
+      command: "stop",
+      delivery: "rcon",
+      outcome: "failed",
+      reason: reply.error,
+    });
+    expect(read("audit.jsonl")).not.toContain(PASSWORD);
+  });
+
+  it("replies an error when the game gives no answer in time, or closes the connection first", async () => {
+    const rcon = await fakeRcon({ password: PASSWORD, silent: true });
+    const agent = await loadAgent();
+    const silent = await agent.handleAction(rconBounds(rcon.port), command("rc-5", "list"));
+    expect(silent).toMatchObject({ ok: false, requestId: "rc-5", delivery: "rcon" });
+    expect(silent.error).toContain("no answer within");
+    expect(audit().at(-1)).toMatchObject({ requestId: "rc-5", outcome: "failed" });
+
+    const hangUp = await fakeRcon({ password: PASSWORD, hangUp: true });
+    const closed = await agent.handleAction(rconBounds(hangUp.port), command("rc-6", "list"));
+    expect(closed).toMatchObject({ ok: false, requestId: "rc-6", delivery: "rcon" });
+    expect(closed.error).toContain("closed the connection before it answered");
+  });
+
+  it("replies an error for an oversized or malformed packet, reading no answer from it", async () => {
+    for (const size of [4096 + 11, 9, -1]) {
+      const head = Buffer.alloc(12);
+      head.writeInt32LE(size, 0);
+      head.writeInt32LE(2, 4);
+      const rcon = await fakeRcon({ password: PASSWORD, raw: head });
+      const agent = await loadAgent();
+      const reply = await agent.handleAction(rconBounds(rcon.port), command("rc-7", "list"));
+      expect(reply, String(size)).toMatchObject({ ok: false, requestId: "rc-7", delivery: "rcon" });
+      expect(reply.error).toContain("malformed or oversized packet");
+    }
+    // A full answer of 4 KiB is taken.
+    const longest = "x".repeat(4096);
+    const rcon = await fakeRcon({ password: PASSWORD, answer: () => longest });
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(rconBounds(rcon.port), command("rc-8", "list"));
+    expect(reply).toMatchObject({ ok: true, reply: longest });
+  });
+
+  it("fails closed, connecting to nothing, when the game's environment lacks the password or holds a short one", async () => {
+    const rcon = await fakeRcon({ password: PASSWORD, answer: () => "ran" });
+    const agent = await loadAgent();
+    gameEnv = ["JAVA_OPTS=-Xmx2G"];
+    const missing = await agent.handleAction(rconBounds(rcon.port), command("rc-9", "list"));
+    expect(missing).toMatchObject({ ok: false, requestId: "rc-9", delivery: "rcon" });
+    expect(missing.error).toContain("has no RCON_PASSWORD in its environment");
+
+    gameEnv = [`RCON_PASSWORD=${PASSWORD.slice(0, 23)}`];
+    const short = await agent.handleAction(rconBounds(rcon.port), command("rc-10", "list"));
+    expect(short).toMatchObject({ ok: false, requestId: "rc-10", delivery: "rcon" });
+    expect(short.error).toContain("fewer than 24 characters");
+    expect(rcon.connections).toEqual([]);
+    expect(audit().at(-1)).toMatchObject({ requestId: "rc-10", outcome: "failed" });
   });
 });
 
@@ -352,12 +563,11 @@ describe.skipIf(process.platform === "win32")(
   "the game-server agent's reads of untrusted files",
   () => {
     it("reads no reply from a named pipe in the reply's place, and replies that none came", async () => {
-      vi.stubEnv("OPSCREW_GAME_CONSOLE", "linuxgsm");
       const relay = fakeRelay({ silent: true });
       mkfifo(`game-console/${CONSOLE_RELAY_REPLY}`);
       const agent = await loadAgent();
       const reply = await agent.handleAction(
-        { ...BOUNDS, allowedActions: ["console-command"] },
+        { ...BOUNDS, allowedActions: ["console-command"], console: "linuxgsm" },
         { requestId: "cmd-10", action: "console-command", command: "say hello" },
       );
       relay.stop();

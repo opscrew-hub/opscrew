@@ -44,6 +44,7 @@ import {
   GAME_AGENT_SERVICE,
   GAME_CONSOLE_RELAY_SERVICE,
   GAME_CONSOLE_VOLUME,
+  GAME_RCON_NETWORK,
   GAME_TMUX_VOLUME,
   type GameAgentBoundsManifest,
   gameAgentApprovalNote,
@@ -679,7 +680,9 @@ describe("console: linuxgsm, the console relay", () => {
     // The agent keeps its deploy uid and reaches only the relay's pipe and reply.
     expect(agent.user).toBe(`${DEPLOY_UID}:${DEPLOY_GID}`);
     expect(agent.volumes).toContain(`${GAME_CONSOLE_VOLUME}:/game-console`);
-    expect(agent.environment?.OPSCREW_GAME_CONSOLE).toBe("linuxgsm");
+    // The agent takes its delivery from the approved bounds, not from Compose.
+    expect(agent.environment).not.toHaveProperty("OPSCREW_GAME_CONSOLE");
+    expect(buildGameAgentBounds(plan)?.console).toBe("linuxgsm");
 
     const mounting = (volume: string) =>
       Object.entries(doc.services)
@@ -767,9 +770,17 @@ describe("console: linuxgsm, the console relay", () => {
     const withoutRelay = parse(renderCompose(gamePlan(noCommand)).content) as Compose;
     const app = withoutRelay.services.app as Service;
     expect(app.environment).toEqual({ PORT: "3000", UID: DEPLOY_UID, GID: DEPLOY_GID });
-    // Nothing else: no relay, no tmux folder, no pipe.
+    // Nothing else: no relay, no tmux folder, no pipe. The bounds name the console, so their
+    // hash differs.
+    const withoutConsole = parse(renderCompose(gamePlan(noCommandAbsent)).content) as Compose;
     app.environment = { PORT: "3000" };
-    expect(withoutRelay).toEqual(parse(renderCompose(gamePlan(noCommandAbsent)).content));
+    const agentEnvironment = (doc: Compose) => doc.services[GAME_AGENT_SERVICE]?.environment ?? {};
+    expect(agentEnvironment(withoutRelay).OPSCREW_GAME_BOUNDS_SHA256).toBe(
+      gameAgentBoundsHash(gamePlan(noCommand)),
+    );
+    agentEnvironment(withoutRelay).OPSCREW_GAME_BOUNDS_SHA256 =
+      agentEnvironment(withoutConsole).OPSCREW_GAME_BOUNDS_SHA256 ?? "";
+    expect(withoutRelay).toEqual(withoutConsole);
   });
 
   it("gives the game's files to the deploy user, which config-edit writes as, with or without the relay", () => {
@@ -807,6 +818,120 @@ describe("console: linuxgsm, the console relay", () => {
       recreateBase(withServices([{ kind: "valkey", name: GAME_CONSOLE_RELAY_SERVICE }])),
     );
     expect(() => renderCompose(taken)).toThrow(OpsCrewError);
+  });
+});
+
+describe("console: rcon, the game's RCON on a private network", () => {
+  const RCON = { port: 25575, passwordVar: "RCON_PASSWORD" };
+  const RCON_AGENT = {
+    enabled: true,
+    dataDir: "mc-data",
+    appDataPath: "/data",
+    console: "rcon",
+    rcon: RCON,
+    allowedActions: ["status", "console-command", "restart"],
+  };
+  const { console: _console, rcon: _rcon, ...ATTACH_AGENT } = RCON_AGENT;
+
+  it("puts the game and the agent alone on an internal network, with no stdin, no published port and no relay", () => {
+    const base = recreateBase();
+    const plan = gamePlan(RCON_AGENT, base);
+    const file = renderCompose(plan, { opscrewVersion: VERSION });
+    const doc = parse(file.content) as Compose;
+    const attach = parse(renderCompose(gamePlan(ATTACH_AGENT, base)).content) as Compose;
+
+    expect(doc.networks).toEqual({
+      ...attach.networks,
+      [GAME_RCON_NETWORK]: { internal: true },
+    });
+    const onRcon = Object.entries(doc.services)
+      .filter(([, svc]) => JSON.stringify(svc.networks ?? []).includes(GAME_RCON_NETWORK))
+      .map(([name]) => name);
+    expect(onRcon).toEqual(["app", GAME_AGENT_SERVICE]);
+
+    const app = doc.services.app as Service;
+    const agent = doc.services[GAME_AGENT_SERVICE] as Service;
+    expect(app.networks).toEqual(["internal", GAME_RCON_NETWORK]);
+    expect(agent.networks).toEqual([GAME_AGENT_NETWORK, GAME_RCON_NETWORK]);
+    // RCON's port is reached on the private network only: nothing is published, and the agent
+    // still listens on nothing.
+    expect(app.ports).toBeUndefined();
+    expect(agent.ports).toBeUndefined();
+    expect(agent.expose).toBeUndefined();
+    // The game reads no console from stdin, and no relay or LinuxGSM user comes with rcon.
+    expect(app.stdin_open).toBeUndefined();
+    expect(attach.services.app?.stdin_open).toBe(true);
+    expect(app.environment).toEqual({ PORT: "3000" });
+    expect(doc.services[GAME_CONSOLE_RELAY_SERVICE]).toBeUndefined();
+    expect(agent.environment).not.toHaveProperty("OPSCREW_GAME_CONSOLE");
+    // The agent reads the password from the game's inspect: it mounts no env file of the app.
+    expect(agent.env_file).toEqual([{ path: GAME_AGENT_ENV_FILE, required: false }]);
+    expect(agent.volumes).toEqual(attach.services[GAME_AGENT_SERVICE]?.volumes);
+
+    expect(file.content).toMatchSnapshot();
+  });
+
+  it("gives the scoped proxy no attach route, and uploads no relay script", () => {
+    const files = renderGameAgentFiles(gamePlan(RCON_AGENT));
+    expect(files.map((f) => f.path)).toEqual([
+      "opscrew/runtime/game-agent/Caddyfile",
+      "opscrew/runtime/game-agent/game-agent.mjs",
+    ]);
+    expect(files[0]?.content).not.toContain("attach");
+    expect(files[0]?.content).toContain("/(restart)$");
+    expect(
+      gameAgentPostPathPattern({
+        project: "shop",
+        service: "app",
+        allowedActions: ["console-command", "restart"],
+        console: "rcon",
+      }),
+    ).toBe("^(/v1\\.[0-9]+)?/containers/shop-app-1/(restart)$");
+  });
+
+  it("carries console and rcon in the bounds only when set, so the bounds of earlier plans keep their hash", () => {
+    const rcon = buildGameAgentBounds(gamePlan(RCON_AGENT));
+    expect(rcon).toMatchObject({ console: "rcon", rcon: RCON });
+    const linuxGsm = buildGameAgentBounds(gamePlan({ ...ATTACH_AGENT, console: "linuxgsm" }));
+    expect(linuxGsm?.console).toBe("linuxgsm");
+    expect(linuxGsm).not.toHaveProperty("rcon");
+    for (const agent of [ATTACH_AGENT, { ...ATTACH_AGENT, console: "attach" }, FULL_GAME_AGENT]) {
+      const bounds = buildGameAgentBounds(gamePlan(agent));
+      expect(bounds).not.toHaveProperty("console");
+      expect(bounds).not.toHaveProperty("rcon");
+    }
+    expect(gameAgentBoundsHash(gamePlan({ ...ATTACH_AGENT, console: "attach" }))).toBe(
+      gameAgentBoundsHash(gamePlan(ATTACH_AGENT)),
+    );
+    // A change of RCON's port or variable is a change of the bounds.
+    const otherPort = gamePlan({ ...RCON_AGENT, rcon: { ...RCON, port: 27015 } });
+    expect(gameAgentBoundsHash(otherPort)).not.toBe(gameAgentBoundsHash(gamePlan(RCON_AGENT)));
+  });
+
+  it("names what the private network and the game's inspect reach in the approved disclosure", () => {
+    const plan = gamePlan(RCON_AGENT);
+    const disclosure = gameServerBoundsDisclosure(plan);
+    expect(disclosure).toContain(
+      "a tampered agent can reach any port of the game's container on it, not only RCON's (Docker can't limit a network to one port)",
+    );
+    expect(disclosure).toContain("the game's full RCON console");
+    expect(disclosure).toContain(
+      "through the game container's inspect, the agent can read the game's environment, RCON's password included",
+    );
+    expect(buildGameAgentBounds(plan)?.disclosure).toBe(disclosure);
+    expect(gameAgentApprovalNote(plan)).toContain(disclosure);
+    expect(gameServerBoundsDisclosure(gamePlan(ATTACH_AGENT))).not.toContain("RCON");
+  });
+
+  it("adds no network and no reach without console-command", () => {
+    const noCommand = { ...RCON_AGENT, allowedActions: ["status", "restart"] };
+    const { console: _, rcon: __, ...noCommandAttach } = noCommand;
+    const doc = parse(renderCompose(gamePlan(noCommand)).content) as Compose;
+    const without = parse(renderCompose(gamePlan(noCommandAttach)).content) as Compose;
+    expect(doc.networks).toEqual(without.networks);
+    expect(doc.services.app).toEqual(without.services.app);
+    expect(doc.services[GAME_AGENT_SERVICE]?.networks).toEqual([GAME_AGENT_NETWORK]);
+    expect(gameServerBoundsDisclosure(gamePlan(noCommand))).not.toContain("RCON");
   });
 });
 
