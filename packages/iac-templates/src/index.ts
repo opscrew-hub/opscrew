@@ -148,6 +148,7 @@ export { renderGameAgentScript } from "./runtime/game-agent-script";
 export { runtimeDir } from "./runtime-dir";
 export * from "./serverless";
 export * from "./storage";
+export * from "./swarm";
 export * from "./tunnel";
 export * from "./types";
 export * from "./uptime";

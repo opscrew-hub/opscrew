@@ -13,6 +13,14 @@ export const EDGE_DIR = "/srv/edge";
 export const EDGE_PROJECT = "opscrew-edge";
 
 /**
+ * Reloads the edge's Caddy through its admin API, run in its container (`CADDY_RELOAD` in
+ * `@opscrew/iac-templates`, where the reason is): `caddy reload` started a second Caddy in the
+ * container's memory limit, and the kernel could kill the running one.
+ */
+export const CADDY_RELOAD =
+  "curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load";
+
+/**
  * The parent of each app's GitHub Actions runner, deploy's (0750): made at first boot on the
  * servers OpsCrew creates, and by the runner step's root part on a server the user owns.
  */
@@ -48,12 +56,13 @@ export const HASHED_RUNTIME_FILES = ["compose.yaml", "site"] as const;
 
 /**
  * Files the deploy workflow writes in every app's folder from secrets or from the deploy itself
- * (`app.env`: the app's secrets; `.env`: the running image; `agent.env`: the address and token of
- * OpsCrew's agent on the server, when it is on). Inspection reads only whether they exist, their
- * owner and their mode: never their content and never a checksum, since OpsCrew cannot render
- * the same bytes without the secrets.
+ * (`app.env`: the app's secrets; `app.env.previous`: the ones the last upload replaced, which a
+ * rollback puts back; `.env`: the running image; `agent.env`: the address and token of OpsCrew's
+ * agent on the server, when it is on). Inspection reads only whether they exist, their owner and
+ * their mode: never their content and never a checksum, since OpsCrew cannot render the same bytes
+ * without the secrets.
  */
-export const SECRET_RUNTIME_FILES = [".env", "app.env", "agent.env"] as const;
+export const SECRET_RUNTIME_FILES = [".env", "app.env", "app.env.previous", "agent.env"] as const;
 
 /** The runtime files inspection always reports for each app, `absent` when missing. */
 export const RUNTIME_FILE_NAMES = [...HASHED_RUNTIME_FILES, ...SECRET_RUNTIME_FILES] as const;

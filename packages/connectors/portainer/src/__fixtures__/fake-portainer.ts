@@ -27,6 +27,16 @@ export interface FakeEnvironment {
   Status: 1 | 2;
   /** The snapshot's Swarm flag. */
   swarm: boolean;
+  /** Swarm cluster ID (default `"swarm-cluster-1"` when `swarm` is true). */
+  swarmId?: string;
+  /** Whether the Swarm endpoint is a manager node (default `true` when `swarm` is true). */
+  swarmManager?: boolean;
+  /** The Swarm node Portainer reaches (`Swarm.NodeID`; `""` when Docker reports none). */
+  swarmNodeId?: string;
+  /** Total Swarm nodes (default 3 when `swarm` is true). */
+  swarmNodes?: number;
+  /** Total Swarm managers (default 1 when `swarm` is true). */
+  swarmManagers?: number;
   /** Docker's `Architecture` (`x86_64`, `aarch64`). */
   arch: string;
   dockerVersion: string;
@@ -69,6 +79,10 @@ export interface FakeStack {
   deployedCommit?: string;
   /** Deploys started, for assertions (R5: an unchanged branch does not redeploy). */
   deploys: number;
+  /** Swarm ID the stack was created with (`Type: 1` only). */
+  swarmId?: string;
+  /** Last `Prune` value sent to update/redeploy (for Swarm prune assertions). */
+  lastPrune?: boolean;
   pending?: {
     polls: number;
     outcome: DeployOutcome;
@@ -114,6 +128,22 @@ export interface FakeContainer {
   inspect?: unknown;
   /** What a command run in it through Docker's exec does: its exit code and output (default 0). */
   exec?: (command: readonly string[], env: Record<string, string>) => FakeExecResult;
+}
+
+/** A Swarm service Portainer did not create. */
+export interface FakeSwarmService {
+  EndpointId: number;
+  name: string;
+  /** Its stack (`com.docker.stack.namespace`), for a `docker stack deploy` stack's service. */
+  stack?: string;
+  ports: number[];
+}
+
+/** A Swarm config, its data as given. */
+export interface FakeSwarmConfig {
+  EndpointId: number;
+  name: string;
+  content: string;
 }
 
 /** How a command run in a container ended. */
@@ -175,6 +205,14 @@ export interface FakeState {
   stacks: FakeStack[];
   registries: FakeRegistry[];
   containers: FakeContainer[];
+  /**
+   * Swarm services Portainer did not create (`docker stack deploy` by hand, or a service on its
+   * own): `/docker/services` lists them beside the Portainer Swarm stacks' services. Their tasks'
+   * containers publish no host port (the routing mesh does), so `containers` never shows them.
+   */
+  swarmServices?: FakeSwarmService[];
+  /** Swarm configs on the environments. */
+  swarmConfigs?: FakeSwarmConfig[];
   volumes: FakeVolume[];
   /** `<repository URL>#<reference>` → branch. */
   git: Record<string, FakeBranch>;
@@ -258,6 +296,8 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     stacks: options.stacks ?? [],
     registries: options.registries ?? [],
     containers: options.containers ?? [],
+    ...(options.swarmServices !== undefined && { swarmServices: options.swarmServices }),
+    ...(options.swarmConfigs !== undefined && { swarmConfigs: options.swarmConfigs }),
     volumes: options.volumes ?? [],
     git: options.git ?? {},
     outcomes: options.outcomes ?? [],
@@ -520,15 +560,102 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
   route("GET", /^\/api\/endpoints\/(\d+)\/docker\/info$/, ({ match, user }) => {
     const env = envFor(user, match[1]);
     if (isReply(env)) return env;
+    const isManager = env.swarm && env.swarmManager !== false;
     return reply(200, {
       Architecture: env.arch,
       OSType: "linux",
       ServerVersion: env.dockerVersion,
-      Swarm: { LocalNodeState: env.swarm ? "active" : "inactive" },
+      Swarm: env.swarm
+        ? {
+            LocalNodeState: "active",
+            ControlAvailable: isManager,
+            NodeID: env.swarmNodeId ?? "fakenode00000000000000001",
+            ...(isManager && {
+              Nodes: env.swarmNodes ?? 3,
+              Managers: env.swarmManagers ?? 1,
+              Cluster: { ID: env.swarmId ?? "swarm-cluster-1" },
+            }),
+          }
+        : { LocalNodeState: "inactive" },
       Name: "nas-host",
       NCPU: env.cpus ?? 4,
       MemTotal: env.memoryBytes ?? 8 * 1024 ** 3,
     });
+  });
+  route("GET", /^\/api\/endpoints\/(\d+)\/docker\/swarm$/, ({ match, user }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    if (!env.swarm || env.swarmManager === false) {
+      return reply(503, { message: "This node is not a swarm manager" });
+    }
+    return reply(200, { ID: env.swarmId ?? "swarm-cluster-1" });
+  });
+  route("GET", /^\/api\/endpoints\/(\d+)\/docker\/services$/, ({ match, user }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    if (!env.swarm || env.swarmManager === false) {
+      return reply(503, { message: "This node is not a swarm manager" });
+    }
+    const fromStacks = state.stacks
+      .filter((stack) => stack.EndpointId === env.Id && stack.Type === 1 && stack.containers === "running")
+      .map((stack, i) => ({
+        ID: `svc-${stack.Id}-${i}`,
+        Spec: {
+          Name: `${stack.Name}_app`,
+          Labels: { "com.docker.stack.namespace": stack.Name },
+          Mode: { Replicated: { Replicas: 1 } },
+        },
+        Endpoint: {
+          Ports: stack.ports.map((port) => ({ PublishedPort: port, TargetPort: port })),
+        },
+        UpdateStatus: { State: "completed" },
+      }));
+    const outside = (state.swarmServices ?? [])
+      .filter((service) => service.EndpointId === env.Id)
+      .map((service, i) => ({
+        ID: `svc-ext-${i}`,
+        Spec: {
+          Name: service.name,
+          Labels:
+            service.stack === undefined ? {} : { "com.docker.stack.namespace": service.stack },
+          Mode: { Replicated: { Replicas: 1 } },
+        },
+        Endpoint: {
+          Ports: service.ports.map((port) => ({ PublishedPort: port, TargetPort: port })),
+        },
+      }));
+    return reply(200, [...fromStacks, ...outside]);
+  });
+  route("GET", /^\/api\/endpoints\/(\d+)\/docker\/configs$/, ({ match, user }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    if (!env.swarm || env.swarmManager === false) {
+      return reply(503, { message: "This node is not a swarm manager" });
+    }
+    return reply(
+      200,
+      (state.swarmConfigs ?? [])
+        .filter((config) => config.EndpointId === env.Id)
+        .map((config, i) => ({
+          ID: `cfg-${i}`,
+          Spec: { Name: config.name, Data: Buffer.from(config.content).toString("base64") },
+        })),
+    );
+  });
+  route("POST", /^\/api\/endpoints\/(\d+)\/docker\/configs\/create$/, ({ match, user, body }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    if (!env.swarm || env.swarmManager === false) {
+      return reply(503, { message: "This node is not a swarm manager" });
+    }
+    const name = String(body.Name ?? "");
+    state.swarmConfigs ??= [];
+    if (state.swarmConfigs.some((config) => config.EndpointId === env.Id && config.name === name)) {
+      return reply(409, { message: `config ${name} already exists` });
+    }
+    const content = Buffer.from(String(body.Data ?? ""), "base64").toString("utf8");
+    state.swarmConfigs.push({ EndpointId: env.Id, name, content });
+    return reply(201, { ID: `cfg-${state.swarmConfigs.length}` });
   });
   route("GET", /^\/api\/endpoints\/(\d+)\/docker\/containers\/json$/, ({ match, user }) => {
     const env = envFor(user, match[1]);
@@ -790,9 +917,19 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     if (isReply(stack)) return stack;
     return reply(200, { StackFileContent: stack.file });
   });
-  route("POST", /^\/api\/stacks\/create\/standalone\/repository$/, ({ query, user, body }) => {
+  route("POST", /^\/api\/stacks\/create\/(standalone|swarm)\/repository$/, ({ match, query, user, body }) => {
+    const isSwarmRoute = match[1] === "swarm";
     const env = envFor(user, query.get("endpointId") ?? undefined);
     if (isReply(env)) return env;
+    if (isSwarmRoute) {
+      if (!env.swarm || env.swarmManager === false) {
+        return reply(400, { message: "Environment is not an active Swarm manager" });
+      }
+      const expectedSwarmId = env.swarmId ?? "swarm-cluster-1";
+      if (String(body.SwarmID ?? "") !== expectedSwarmId) {
+        return reply(400, { message: `Invalid SwarmID: expected ${expectedSwarmId}` });
+      }
+    }
     const name = String(body.Name ?? "").toLowerCase();
     if (name === "") return reply(400, { message: "Invalid stack name" });
     if (body.RepositoryAuthentication === true && !body.RepositoryPassword) {
@@ -814,8 +951,9 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     const stack: FakeStack = {
       Id: nextId++,
       Name: name,
-      Type: 2,
+      Type: isSwarmRoute ? 1 : 2,
       EndpointId: env.Id,
+      ...(isSwarmRoute ? { swarmId: String(body.SwarmID) } : {}),
       Env: (body.Env as FakeStack["Env"] | undefined) ?? [],
       Status: 2,
       DeploymentStatus: [],
@@ -842,9 +980,19 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     startDeploy(stack, branch.file, branch.commit);
     return reply(200, stackJson(stack));
   });
-  route("POST", /^\/api\/stacks\/create\/standalone\/string$/, ({ query, user, body }) => {
+  route("POST", /^\/api\/stacks\/create\/(standalone|swarm)\/string$/, ({ match, query, user, body }) => {
+    const isSwarmRoute = match[1] === "swarm";
     const env = envFor(user, query.get("endpointId") ?? undefined);
     if (isReply(env)) return env;
+    if (isSwarmRoute) {
+      if (!env.swarm || env.swarmManager === false) {
+        return reply(400, { message: "Environment is not an active Swarm manager" });
+      }
+      const expectedSwarmId = env.swarmId ?? "swarm-cluster-1";
+      if (String(body.SwarmID ?? "") !== expectedSwarmId) {
+        return reply(400, { message: `Invalid SwarmID: expected ${expectedSwarmId}` });
+      }
+    }
     const name = String(body.Name ?? "").toLowerCase();
     if (name === "") return reply(400, { message: "Invalid stack name" });
     if (typeof body.StackFileContent !== "string" || body.StackFileContent === "") {
@@ -856,8 +1004,9 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     const stack: FakeStack = {
       Id: nextId++,
       Name: name,
-      Type: 2,
+      Type: isSwarmRoute ? 1 : 2,
       EndpointId: env.Id,
+      ...(isSwarmRoute ? { swarmId: String(body.SwarmID) } : {}),
       Env: (body.Env as FakeStack["Env"] | undefined) ?? [],
       Status: 2,
       DeploymentStatus: [],
@@ -882,6 +1031,7 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     }
     // R7: leaving out Env clears it.
     stack.Env = (body.Env as FakeStack["Env"] | undefined) ?? [];
+    stack.lastPrune = body.Prune === true;
     startDeploy(stack, body.StackFileContent);
     return reply(200, stackJson(stack));
   });
@@ -895,6 +1045,7 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     }
     stack.AutoUpdate = auto;
     stack.Env = (body.Env as FakeStack["Env"] | undefined) ?? [];
+    stack.lastPrune = body.Prune === true;
     stack.GitConfig = {
       URL: String(body.RepositoryURL ?? stack.GitConfig.URL),
       ReferenceName: String(body.RepositoryReferenceName ?? stack.GitConfig.ReferenceName),
@@ -915,6 +1066,7 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     const git = stack.GitConfig;
     if (git === null) return reply(400, { message: "Stack is not a Git stack" });
     if (body.Env !== undefined && body.Env !== null) stack.Env = body.Env as FakeStack["Env"];
+    stack.lastPrune = body.Prune === true;
     const branch = cloneBranch(
       git.URL,
       String(body.RepositoryReferenceName ?? git.ReferenceName),

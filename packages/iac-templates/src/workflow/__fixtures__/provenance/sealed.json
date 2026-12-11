@@ -1,0 +1,255 @@
+{
+  "SLSA": {
+    "buildDefinition": {
+      "buildType": "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md",
+      "externalParameters": {
+        "configSource": {
+          "path": "Dockerfile"
+        },
+        "request": {
+          "compatibilityVersion": 30,
+          "frontend": "dockerfile.v0",
+          "locals": [
+            {
+              "name": "context"
+            },
+            {
+              "name": "dockerfile"
+            }
+          ],
+          "root": {
+            "configSource": {
+              "path": "Dockerfile"
+            },
+            "request": {
+              "args": {
+                "vcs:localdir:context": ".",
+                "vcs:revision": "0cc57aaf1001c4c682ed928e38dc3be9571de8b6",
+                "vcs:source": "https://github.com/example/app"
+              }
+            }
+          }
+        }
+      },
+      "internalParameters": {
+        "buildConfig": {
+          "digestMapping": {
+            "sha256:2d7be48d7fd8be66124225230e45db8192122397b914690d5bfab3ae372c971f": "step0",
+            "sha256:46271c2e26f91d1072811e36463e538c485cec832bf5314d8f1f56c9b4e3a8d4": "step1",
+            "sha256:a55e46e616c661734a87b6cfc1ff194bc835eee251d8d3f6689abba6c3083a45": "step2"
+          },
+          "llbDefinition": [
+            {
+              "id": "step0",
+              "op": {
+                "Op": {
+                  "source": {
+                    "attrs": {
+                      "image.resolvemode": "local"
+                    },
+                    "identifier": "docker-image://localhost:5077/app@sha256:65c2c7df7f66e4b1114bfcaaed587ce531a1553c54caf8d61cbe4b947b883c17"
+                  }
+                },
+                "constraints": {},
+                "platform": {
+                  "Architecture": "amd64",
+                  "OS": "linux"
+                }
+              }
+            },
+            {
+              "id": "step1",
+              "inputs": [
+                "step0:0"
+              ],
+              "op": {
+                "Op": {
+                  "exec": {
+                    "meta": {
+                      "args": [
+                        "/bin/sh",
+                        "-c",
+                        "mkdir -p /data"
+                      ],
+                      "cwd": "/",
+                      "env": [
+                        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                      ],
+                      "removeMountStubsRecursive": true
+                    },
+                    "mounts": [
+                      {
+                        "dest": "/"
+                      }
+                    ]
+                  }
+                },
+                "constraints": {},
+                "platform": {
+                  "Architecture": "amd64",
+                  "OS": "linux"
+                }
+              }
+            },
+            {
+              "id": "step2",
+              "inputs": [
+                "step1:0"
+              ],
+              "op": {
+                "Op": {}
+              }
+            }
+          ]
+        },
+        "builderPlatform": "linux/amd64",
+        "dockerfileVersion": "1.29.0",
+        "targetPlatform": "linux/amd64"
+      },
+      "resolvedDependencies": [
+        {
+          "digest": {
+            "sha256": "a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430"
+          },
+          "uri": "pkg:docker/docker/buildkit-syft-scanner@stable-1?platform=linux%2Famd64"
+        },
+        {
+          "digest": {
+            "sha256": "65c2c7df7f66e4b1114bfcaaed587ce531a1553c54caf8d61cbe4b947b883c17"
+          },
+          "uri": "pkg:docker/localhost:5077/app?digest=sha256:65c2c7df7f66e4b1114bfcaaed587ce531a1553c54caf8d61cbe4b947b883c17\u0026platform=linux%2Famd64"
+        }
+      ]
+    },
+    "runDetails": {
+      "builder": {
+        "id": ""
+      },
+      "metadata": {
+        "buildkit_completeness": {
+          "request": true,
+          "resolvedDependencies": false
+        },
+        "buildkit_metadata": {
+          "layers": {
+            "step0:0": [
+              [
+                {
+                  "digest": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17",
+                  "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                  "size": 3853673
+                },
+                {
+                  "digest": "sha256:163bd0ea5b32ce57a71e60041476dae54d400070faf198307585f83191a86c77",
+                  "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                  "size": 110
+                }
+              ]
+            ],
+            "step1:0": [
+              [
+                {
+                  "digest": "sha256:881fc932939efef04ca120ad44bbd2c0917851eb247aa4995428afb1e80ede17",
+                  "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                  "size": 3853673
+                },
+                {
+                  "digest": "sha256:163bd0ea5b32ce57a71e60041476dae54d400070faf198307585f83191a86c77",
+                  "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                  "size": 110
+                },
+                {
+                  "digest": "sha256:098ff3335437a41ddeec293df5019a29f7715d8156c8c8ea0296e2f1eaa44e7c",
+                  "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                  "size": 94
+                }
+              ]
+            ]
+          },
+          "source": {
+            "infos": [
+              {
+                "data": "RlJPTSBsb2NhbGhvc3Q6NTA3Ny9hcHBAc2hhMjU2OjY1YzJjN2RmN2Y2NmU0YjExMTRiZmNhYWVkNTg3Y2U1MzFhMTU1M2M1NGNhZjhkNjFjYmU0Yjk0N2I4ODNjMTcKUlVOIG1rZGlyIC1wIC9kYXRhCg==",
+                "digestMapping": {
+                  "sha256:03d62d854cfa91d3a77592c0c87000fa928d81b1ffea84d48f20e83069dc3c4a": "step0",
+                  "sha256:b2925d08338178e7541857800f8c203526f54657853d266620d6aa766ae0fc92": "step1"
+                },
+                "filename": "Dockerfile",
+                "language": "Dockerfile",
+                "llbDefinition": [
+                  {
+                    "id": "step0",
+                    "op": {
+                      "Op": {
+                        "source": {
+                          "attrs": {
+                            "local.differ": "none",
+                            "local.followpaths": "[\"Dockerfile\",\"Dockerfile.dockerignore\",\"dockerfile\"]",
+                            "local.sharedkeyhint": "dockerfile"
+                          },
+                          "identifier": "local://dockerfile"
+                        }
+                      },
+                      "constraints": {}
+                    }
+                  },
+                  {
+                    "id": "step1",
+                    "inputs": [
+                      "step0:0"
+                    ],
+                    "op": {
+                      "Op": {}
+                    }
+                  }
+                ]
+              }
+            ],
+            "locations": {
+              "step0": {
+                "locations": [
+                  {
+                    "ranges": [
+                      {
+                        "end": {
+                          "line": 1
+                        },
+                        "start": {
+                          "line": 1
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              "step1": {
+                "locations": [
+                  {
+                    "ranges": [
+                      {
+                        "end": {
+                          "line": 2
+                        },
+                        "start": {
+                          "line": 2
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "vcs": {
+            "localdir:context": ".",
+            "revision": "0cc57aaf1001c4c682ed928e38dc3be9571de8b6",
+            "source": "https://github.com/example/app"
+          }
+        },
+        "finishedOn": "2026-12-10T12:29:38.345368576Z",
+        "invocationId": "1obnhqbizu4b52yan972qrwlw",
+        "startedOn": "2026-12-10T12:29:18.247960652Z"
+      }
+    }
+  }
+}

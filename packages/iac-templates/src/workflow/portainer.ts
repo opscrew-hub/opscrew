@@ -285,7 +285,7 @@ function rollbackScript(branch: string, cloudflare: boolean): string[] {
  */
 export function renderPortainerWorkflow(
   plan: DeployPlan,
-  ctx: Pick<RenderContext, "builderBranch" | "otherAppDirs">,
+  ctx: Pick<RenderContext, "builderBranch" | "otherAppDirs" | "buildIgnore" | "railpackConfig">,
 ): RenderedFile {
   const target = portainerTarget(plan.target);
   const branch = portainerDeployBranch(plan);
@@ -375,6 +375,7 @@ export function renderPortainerWorkflow(
     );
   }
 
+  const reads = [...buildReads(plan, ctx), portainerStackTemplatePath(plan)];
   const lines = [
     ...workflowStart(
       plan,
@@ -389,9 +390,9 @@ export function renderPortainerWorkflow(
             `# ${branch} branch, which your Portainer deploys. Secrets are set by \`opscrew provision\`;`,
             "# their values never appear in this file.",
           ],
-      pushPaths(plan, [...buildReads(plan), portainerStackTemplatePath(plan)], ctx),
+      pushPaths(plan, reads, ctx),
     ),
-    ...jobsBeforeDeploy(plan, ctx),
+    ...jobsBeforeDeploy(plan, ctx, reads),
     "",
     ...deployJob(
       plan,

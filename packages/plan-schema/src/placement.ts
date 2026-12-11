@@ -15,6 +15,7 @@ import {
 } from "./enums";
 import { isOutsideMember, monitoringOf } from "./monitoring";
 import type { MonitoringSettings } from "./plan";
+import { checkStorageServer, type StorageServerFields } from "./storage-server";
 import { type StorageVolume, storageVolumesOf } from "./storage-volumes";
 
 /** A device's name on an app's network (`network.devices[].name`). */
@@ -423,14 +424,18 @@ export function networkSshInterface(
 }
 
 /** What {@link checkPlacement} reads of a plan. */
-interface PlacementFields {
+interface PlacementFields extends StorageServerFields {
   app: { name?: string | undefined; servers?: readonly string[] | undefined };
   target: { provider: string; shares?: unknown; home?: unknown };
   dns?:
-    | { provider: string; domain?: string | undefined; proxied?: boolean | undefined }
+    | {
+        provider: string;
+        domain?: string | undefined;
+        zone?: string | undefined;
+        proxied?: boolean | undefined;
+      }
     | undefined;
   security?: { httpAllowedFrom?: "edge" | "any" | undefined; basicAuth?: unknown } | undefined;
-  servers?: readonly { name: string; target?: { provider: string } | undefined }[];
   services: readonly PlanService[];
   processes?:
     | {
@@ -446,6 +451,7 @@ interface PlacementFields {
         sqlite?: unknown;
         files?: unknown;
         volumes?: readonly StorageVolume[] | undefined;
+        objectStorage?: { provider: string } | undefined;
       }
     | undefined;
   scaling?:
@@ -901,8 +907,9 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
   }
 
   const copyServers = new Set(appCopyServers(plan));
-  for (const [i, { name }] of servers.entries()) {
+  for (const [i, { name, storage }] of servers.entries()) {
     if (
+      storage !== undefined ||
       servicesOn(plan, name).length > 0 ||
       replicasOn(plan, name).length > 0 ||
       copyServers.has(name) ||
@@ -918,6 +925,7 @@ export function checkPlacement(plan: PlacementFields, ctx: z.RefinementCtx): voi
     );
   }
   checkReplicas(plan, names, issue);
+  checkStorageServer(plan, ctx);
   if (network !== undefined) checkNetwork(network, plan, names, issue);
   else if (servers.length > 0) {
     issue(

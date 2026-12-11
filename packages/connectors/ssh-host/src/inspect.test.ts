@@ -237,6 +237,7 @@ describe("inspectHost: OpsCrew's runtime files in each app's folder", () => {
         mode: "600",
         sha256: null,
       },
+      { app: "shop", name: "app.env.previous", kind: "absent", sha256: null },
       { app: "shop", name: "agent.env", kind: "absent", sha256: null },
     ]);
   });
@@ -315,6 +316,8 @@ describe("inspectHost: OpsCrew's runtime files in each app's folder", () => {
         sh.write("/srv/apps/shop/compose.yaml", "services: {}\n");
         sh.write("/srv/edge/sites/shop.caddy", ":80 {\n}\n");
         sh.write("/srv/apps/shop/app.env", `SECRET_KEY=${secret}\n`);
+        // The values the upload replaced, which a rollback puts back.
+        sh.write("/srv/apps/shop/app.env.previous", `SECRET_KEY=${secret}-before\n`);
         sh.write("/srv/apps/shop/db.env", `POSTGRES_PASSWORD=${secret}\n`);
         // Each service's env file, by its name; other names are never reported.
         sh.write("/srv/apps/shop/search.env", `MEILI_MASTER_KEY=${secret}\n`);
@@ -340,6 +343,7 @@ describe("inspectHost: OpsCrew's runtime files in each app's folder", () => {
           "absent",
         );
         expect(byName.get("app.env")).toMatchObject({ kind: "file", sha256: null });
+        expect(byName.get("app.env.previous")).toMatchObject({ kind: "file", sha256: null });
         expect(byName.get("db.env")).toMatchObject({ kind: "file", sha256: null });
         expect(byName.get("search.env")).toMatchObject({ kind: "file", sha256: null });
         expect([...byName.keys()]).toEqual([
@@ -347,6 +351,7 @@ describe("inspectHost: OpsCrew's runtime files in each app's folder", () => {
           "site",
           ".env",
           "app.env",
+          "app.env.previous",
           "agent.env",
           "db.env",
           "search.env",
@@ -431,6 +436,7 @@ describe("inspectHost: OpsCrew's runtime files in each app's folder", () => {
         mode: "600",
         sha256: null,
       },
+      { app: "shop", name: "app.env.previous", kind: "absent", sha256: null },
       { app: "shop", name: "agent.env", kind: "absent", sha256: null },
     ]);
     expect(RUNTIME_FILES_SNIPPET).toMatch(/if \[ -L "\$p" \]; then echo "\$app \$f link"/);

@@ -140,6 +140,7 @@ describe("the jobs after the deploy", () => {
   it("lists only the jobs that are on, and always the environment's image labels", () => {
     expect(Object.keys(jobs(serverPlan()))).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
@@ -153,6 +154,7 @@ describe("the jobs after the deploy", () => {
     });
     expect(Object.keys(jobs(everything))).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
@@ -165,6 +167,7 @@ describe("the jobs after the deploy", () => {
     const nothing = withPlan(serverPlan(), { imageRetention: { enabled: false } });
     expect(Object.keys(jobs(nothing))).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
@@ -198,6 +201,7 @@ describe("the jobs after the deploy", () => {
     const s = jobs(server);
     expect(Object.keys(p)).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
@@ -207,7 +211,14 @@ describe("the jobs after the deploy", () => {
       "prune",
       "label",
     ]);
-    for (const id of ["branch", "paused", "build", "verify"]) expect(p[id]).toEqual(s[id]);
+    for (const id of ["branch", "build", "verify"]) expect(p[id]).toEqual(s[id]);
+    // The paused job too, but for what a values-only rollout says: Portainer's has no values_only.
+    const [serverPaused] = s.paused?.steps ?? [];
+    const { VALUES_ONLY, ...serverEnv } = serverPaused?.env ?? {};
+    expect(VALUES_ONLY).toBe("${{ inputs.values_only && needs.changes.outputs.digest || '' }}");
+    expect({ ...p.paused, steps: undefined }).toEqual({ ...s.paused, steps: undefined });
+    expect(p.paused?.steps[0]?.env).toEqual(serverEnv);
+    expect(p.paused?.steps[0]?.run).not.toContain("VALUES_ONLY");
     for (const id of ["sign", "tag", "prune", "label"]) expect(p[id]).toEqual(s[id]);
     expect(parse(content(portainer)).jobs.deploy.outputs).toEqual({
       previous: "${{ steps.write.outputs.previous_image }}",

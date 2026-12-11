@@ -223,7 +223,8 @@ describe("destroy on this computer", () => {
     expect(teardown?.script).not.toContain("label=com.docker.compose.project=opscrew-edge");
     expect(teardown?.script).toContain("kamal-proxy remove 'shop'");
     expect(teardown?.script).toContain(`rm -rf "$EDGE_DIR"/tls/'shop'`);
-    expect(teardown?.script).toContain("caddy reload");
+    expect(teardown?.script).toContain("edge exec -T caddy curl");
+    expect(teardown?.script).toContain("http://127.0.0.1:2019/load");
     expect(deps.reporter.text()).toContain(
       "OpsCrew's edge stays for the other apps on this computer (blog).",
     );

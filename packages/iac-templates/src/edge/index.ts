@@ -363,9 +363,20 @@ function edgePorts(plan: DeployPlan, http: number, https: number): string[] {
 }
 
 /**
+ * How OpsCrew reloads the edge's Caddy, run in its container (`edge exec -T caddy …`): curl (in the
+ * pinned image) posts the Caddyfile to Caddy's admin API, and Caddy adapts and loads it. `caddy
+ * reload` started a second Caddy in the container, and with the running one near its
+ * {@link CADDY_MEMORY_MB} the two did not fit: the kernel killed the running Caddy, and the reload
+ * ended with it, without an error. curl exits non-zero with Caddy's error when Caddy refuses the
+ * configuration, and Caddy keeps the one it runs.
+ */
+export const CADDY_RELOAD =
+  "curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load";
+
+/**
  * Caddy is healthy once its admin API answers (busybox `wget` in the pinned image), so the deploy's
- * `edge up -d --wait` waits for it before `caddy reload`, which would otherwise find it not yet
- * listening on a first start.
+ * `edge up -d --wait` waits for it before {@link CADDY_RELOAD}, which would otherwise find it not
+ * yet listening on a first start.
  */
 const CADDY_HEALTHCHECK = {
   test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"],

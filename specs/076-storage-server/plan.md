@@ -35,8 +35,7 @@ module.
   - `@opscrew/server-agent`: the verifier, a second entry of its bundle generator.
   - `@opscrew/iac-templates`: the volume's root wiring, the storage edge's files, Garage on a
     storage server, the snapshot and drill scripts.
-  - `@opscrew/connector-ssh-host`: the `data-volume` and `storage` host steps, the network filter's
-    SSH admission.
+  - `@opscrew/connector-ssh-host`: the `data-volume` and `storage` host steps.
   - `@opscrew/agents`: design, provision, values, rotation, destroy, drift, status, secure,
     snapshots and drills; a new folder `src/storage-server/`.
   - `opscrew` (CLI): `rotate` names, `restore --drill --only` routing, the generated block of
@@ -206,7 +205,7 @@ servers:
   compose.yaml  Caddyfile  verifier.mjs
   keys/links.keys                  deploy user 0600, written from standard input
 /etc/ssh/sshd_config.d/20-opscrew-storage.conf
-/etc/opscrew/storage/authorized_keys   root:root 0644: restrict,from="<range>" <public key>
+/etc/ssh/opscrew-storage/authorized_keys   root:root 0644: restrict,from="<range>" <public key>
 ```
 
 On a server the user owns, `<dir>` takes `/srv/storage`'s place and is never made immutable.
@@ -374,7 +373,7 @@ Research R9 Q3 as written, with these choices:
   Match User opscrew-sftp
       ChrootDirectory /srv/storage/<app>
       ForceCommand internal-sftp -d /files -u 0027 -P <the list the Docker test settles>
-      AuthorizedKeysFile /etc/opscrew/storage/authorized_keys
+      AuthorizedKeysFile /etc/ssh/opscrew-storage/authorized_keys
       AuthenticationMethods publickey
       PasswordAuthentication no
       AllowTcpForwarding no
@@ -388,8 +387,8 @@ Research R9 Q3 as written, with these choices:
   switch.
 - **Private network only:** the key line is `restrict,from="<the network's range>" <public key>`.
   OpenSSH enforces it per key, so the SFTP user can't log in from a public address even where
-  public SSH is open to the admin addresses. The `network-filter` step admits the SSH port from the
-  app's servers to the storage server.
+  public SSH is open to the admin addresses. The `network` step's rule already admits SSH from the
+  private network on every server, so no new rule is needed (T7607's decision below).
 - **Refusals:** an own server whose sshd has `AllowUsers` or `AllowGroups` (inspection reports
   them) is refused with the line to add; a user `opscrew-sftp` or a `/srv/storage-edge` that another
   app's record owns is refused.
@@ -729,3 +728,24 @@ PR #294, wave 1 (T7602, T7603):
 - **`offering.volume.pricesAsOf`:** an ISO date-time (`IsoDateTimeSchema`), as `offering.loadBalancer.pricesAsOf` is, not a bare date.
 - **Workers:** disabled workers on the storage server are skipped like disabled services.
 - **The volume's name:** the provider-side volume is named `<app>-<server>-volume`, the same name destroy asks to be typed.
+
+T7607, the `storage` host step (97a116e11):
+- **No network-filter change.** SSH to a server's own sshd goes through INPUT, where the `network`
+  step's rule (`allow in on <wg> to any port 22`) already admits every network member. The filter
+  acts only on Docker-published ports, so a rule there would do nothing. The key's
+  `from="<the network's range>"` limits the SFTP login to the private network, and only the app's
+  key opens it.
+- **The key file is `/etc/ssh/opscrew-storage/authorized_keys`** (root:root 0644, folder 0755). sshd
+  reads it as the SFTP user, and `/etc/opscrew` is 0700 and reset by every step: the Docker test
+  shows the login refused there.
+- **Ownership record:** `/etc/opscrew/storage.owner` names the app that owns `opscrew-sftp` and
+  `/srv/storage-edge`.
+- **The SFTP user's password is `*`:** sshd doesn't count it as locked, so the key works with
+  `UsePAM no`; `passwd -S` still shows it locked.
+- **Open point 6:** sshd accepts `%u` in `AuthorizedKeysFile` (the drop-in keeps the literal path).
+  `sftp-server -Q requests` on the pinned ubuntu:24.04 (OpenSSH 9.6) names `symlink` and `hardlink`
+  only, so the drop-in sets `-P symlink,hardlink`, and a client's symlink and hard link are refused.
+- **For later tasks:** T7611's lock and temporary file go in `/srv/storage-edge/keys` (the deploy
+  user's, 0700, the only folder there it can write); `<root>/<app>/garage` is root:root 0700 and
+  the `opscrew-storage` network is made for `s3` only (T7609); a key rotation (T7613) needs the step
+  to take a list of keys.

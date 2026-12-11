@@ -22,6 +22,7 @@ import type {
   RemoteExec,
   ResourceChange,
   ResourceMove,
+  ServerAdoptionApi,
   ServerSnapshotApi,
   VpsConnector,
 } from "@opscrew/contracts";
@@ -132,6 +133,11 @@ export interface ProviderCheck {
   servers?: ServerSnapshotApi;
   /** Read-only managed load balancer health API, when the provider supports managed LBs. */
   loadBalancers?: LoadBalancerApi;
+  /**
+   * The adoption of servers ordered in the provider's portal (ADR 0029, D14), for a provider
+   * whose servers OpsCrew adopts (default: its connector's).
+   */
+  adoption?: ServerAdoptionApi;
 }
 
 export interface ProvisionServices {

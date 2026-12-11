@@ -1,4 +1,11 @@
-import { durationText, isPlanHash, OpsCrewError, realSleep, upperFirst } from "@opscrew/core";
+import {
+  durationText,
+  isPlanHash,
+  OpsCrewError,
+  realSleep,
+  sha256Hex,
+  upperFirst,
+} from "@opscrew/core";
 import type { EnvPair, PortainerClient, StackDetails } from "./client";
 import {
   DEPLOY_COMPOSE_FILE,
@@ -66,6 +73,11 @@ export interface ApplyStackOptions {
   /** The hash the user approved (`stack-apply`); any other plan is refused. */
   approvedHash: string;
   secrets: ApplySecrets;
+  /**
+   * The contents of the Swarm configs the plan creates (`swarm-configs`), by name: each must have
+   * the SHA-256 the plan names, or the apply changes nothing.
+   */
+  swarmConfigs?: Readonly<Record<string, string>>;
   /**
    * The local value key. When the plan carries `valuesDigest`, the digest is recomputed from
    * `secrets` with it and a mismatch refuses before any request (a plan with a digest needs it).
@@ -164,7 +176,8 @@ export async function applyStackPlan(
     (change) => change.state === "change" || change.params.action === "forget",
   );
   // Everything is checked before the first call: a bad plan or a missing secret changes nothing.
-  for (const change of work) check(valid, change, secrets, client.pinned);
+  const configs = opts.swarmConfigs ?? {};
+  for (const change of work) check(valid, change, secrets, client.pinned, configs);
   checkValuesDigest(valid, secrets, opts.valueKey);
   await checkBesideStacks(client, work);
 
@@ -176,6 +189,7 @@ export async function applyStackPlan(
     client,
     plan: valid,
     secrets,
+    configs,
     record,
     wait,
     done: (text) => done.push(text),
@@ -307,6 +321,8 @@ interface Context {
   client: PortainerClient;
   plan: StackPlan;
   secrets: ApplySecrets;
+  /** {@link ApplyStackOptions.swarmConfigs}, checked against the plan. */
+  configs: Readonly<Record<string, string>>;
   record: CreatedRecord;
   wait: DeployWait;
   done: (text: string) => void;
@@ -346,8 +362,17 @@ function invalid(message: string, hint?: string): OpsCrewError {
   return new OpsCrewError("INVALID_INPUT", message, hint === undefined ? undefined : { hint });
 }
 
-/** Refuses a change the plan should never contain, or one whose secrets are missing. */
-function check(plan: StackPlan, change: StackChange, secrets: ApplySecrets, pinned: boolean): void {
+/**
+ * Refuses a change the plan should never contain, one whose secrets are missing, or a Swarm config
+ * whose content is not the one the plan names.
+ */
+function check(
+  plan: StackPlan,
+  change: StackChange,
+  secrets: ApplySecrets,
+  pinned: boolean,
+  configs: Readonly<Record<string, string>>,
+): void {
   const names = opscrewNames(plan.app);
   const action = str(change.params, "action");
   const role = roleOf(change.id);
@@ -362,6 +387,29 @@ function check(plan: StackPlan, change: StackChange, secrets: ApplySecrets, pinn
     if (str(change.params, "name") !== stackName(names, role)) throw notOurs();
     if (action !== "create" && recordedStack(num(change.params, "stackId")) === undefined) {
       throw notOurs();
+    }
+  }
+  if (change.id === "swarm-configs") {
+    // Only the app stack's configs, created on a Swarm (a teardown or a drill stops above), with
+    // the planned content.
+    if (plan.swarmId === undefined || action !== "create") throw notOurs();
+    for (const entry of list(change.params, "configs")) {
+      const [name = "", sha256] = entry.split("=");
+      if (!name.startsWith(`${names.app}-`)) throw notOurs();
+      const content = configs[name];
+      if (content === undefined) {
+        throw invalid(
+          `The content of the Swarm config ${name} is missing, so OpsCrew changes nothing.`,
+          "Pass the content of every config the plan creates (swarmConfigs).",
+        );
+      }
+      if (sha256Hex(content) !== sha256) {
+        throw new OpsCrewError(
+          "PLAN_HASH_MISMATCH",
+          `The Swarm config ${name} is not the one the approved plan creates, so OpsCrew changes nothing in Portainer.`,
+          { hint: "Make a fresh stack plan with opscrew provision and approve it." },
+        );
+      }
     }
   }
   if (change.id === "registry") {
@@ -615,6 +663,15 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
     }
   }
 
+  if (change.id === "swarm-configs") {
+    for (const entry of list(params, "configs")) {
+      const name = entry.slice(0, entry.indexOf("="));
+      await client.createSwarmConfig(envId, { name, content: ctx.configs[name] as string });
+      ctx.done(`Created the Swarm config ${name}`);
+    }
+    return true;
+  }
+
   if (change.id === "volumes" && action === "remove") {
     const stopId = params.stopStackId;
     if (typeof stopId === "number") {
@@ -671,8 +728,9 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
     const authentication = bool(params, "repositoryAuthentication")
       ? { username: str(params, "repositoryUsername"), password: secrets.repositoryToken as string }
       : undefined;
+    const isSwarm = plan.swarmId !== undefined;
     if (action === "create") {
-      const created = await client.createGitStack(envId, {
+      const gitInput = {
         name,
         repositoryUrl: str(params, "repository"),
         referenceName: reference,
@@ -680,10 +738,14 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
         ...(authentication !== undefined && { authentication }),
         webhookId: secrets.webhookId as string,
         env,
-      });
+      };
+      const created =
+        plan.swarmId !== undefined
+          ? await client.createSwarmGitStack(envId, plan.swarmId, gitInput)
+          : await client.createGitStack(envId, gitInput);
       remember(record, created.id, name, role);
       recordVolumes(record, params);
-      ctx.done(`Created the stack ${name} (id ${created.id})`);
+      ctx.done(`Created the ${isSwarm ? "Swarm " : ""}stack ${name} (id ${created.id})`);
       await waitForDeploy(ctx, created, NEW_DEPLOY, name);
       return true;
     }
@@ -698,6 +760,7 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
         ...(authentication !== undefined && { authentication }),
         webhookId: secrets.webhookId as string,
         env,
+        ...(isSwarm && { prune: true }),
       });
       ctx.done(`Saved the Git settings and environment of the stack ${name}`);
     }
@@ -705,6 +768,7 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
       referenceName: reference,
       ...(authentication !== undefined && { authentication }),
       env,
+      ...(isSwarm && { prune: true }),
     });
     await waitForDeploy(ctx, started, before, name);
     ctx.done(`Redeployed the stack ${name}`);
@@ -719,17 +783,25 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
       ? (secrets.updaterEnv ?? {})
       : { TUNNEL_TOKEN: (next ? secrets.nextTunnelTokens?.[name] : secrets.tunnelToken) as string };
   const env = pairs(values, keys);
+  const isSwarm = plan.swarmId !== undefined;
   if (action === "create") {
-    const created = await client.createStringStack(envId, { name, compose, env });
+    const created =
+      plan.swarmId !== undefined
+        ? await client.createSwarmStringStack(envId, plan.swarmId, { name, compose, env })
+        : await client.createStringStack(envId, { name, compose, env });
     // The beside stacks are found by name, never recorded.
     if (role !== undefined) remember(record, created.id, name, role);
-    ctx.done(`Created the stack ${name} (id ${created.id})`);
+    ctx.done(`Created the ${isSwarm ? "Swarm " : ""}stack ${name} (id ${created.id})`);
     await waitForDeploy(ctx, created, NEW_DEPLOY, name);
     return true;
   }
   const stackId = num(params, "stackId");
   const before = await deployBaseline(client, stackId);
-  const started = await client.updateStringStack(stackId, envId, { compose, env });
+  const started = await client.updateStringStack(stackId, envId, {
+    compose,
+    env,
+    ...(isSwarm && { prune: true }),
+  });
   ctx.done(`${action === "redeploy" ? "Redeployed" : "Updated"} the stack ${name}`);
   await waitForDeploy(ctx, started, before, name);
   return true;

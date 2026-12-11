@@ -349,7 +349,7 @@ describe("a plan without servers and network", () => {
     const text = content(serverPlan());
     expect(text).not.toContain(CONFIGURE);
     expect(text).not.toContain("published()");
-    expect(text).not.toContain("SERVER_");
+    expect(text).not.toContain("OPSCREW_SERVER_");
   });
 });
 

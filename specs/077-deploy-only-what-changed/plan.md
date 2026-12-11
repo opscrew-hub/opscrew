@@ -380,5 +380,6 @@ open; T7715 settles whether the record is (b) or (a).
   - A digest that doesn't match `DIGEST_REF_PATTERN` deploys in full, with reason `no-digest`.
 - **`values set --redeploy`:**
   - Only servers ask for `values_only`; sites (Workers, Pages) dispatch `{}`.
-  - The fallback matches the connector's "Unexpected inputs" message, re-throws any other refusal, and names `opscrew workflows update`.
+  - The fallback matches the connector's "Unexpected inputs" message, re-throws any other refusal, and names `opscrew provision` (as T7711's Accept says): `workflows update` refuses a plan an older OpsCrew wrote, and a workflow without `values_only` is exactly that (re-review L1).
+- **The rollback acts only on this run's switch (re-review B1–B3):** the upload step clears `.start.switched` on every server before any start, and `BEFORE_SWITCH_BACK` checks the marker first, so a copy server whose own start never ran keeps its image. After `restore_values`, the rollback writes `mask.re` again, so the old values stay masked.
 - **Rollback (before the review):** a failed values-only rollout restores the previous values, `.env.previous` and `app.env`'s previous copy, as SC-7706 requires. A full redeploy restores `app.env` too.

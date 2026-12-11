@@ -764,8 +764,9 @@ esac`;
       const up = calls.indexOf(`${edge} up -d kamal-proxy`);
       expect(up).toBeGreaterThan(-1);
       expect(calls.indexOf(`${edge} exec -T kamal-proxy kamal-proxy remove shop`)).toBe(up + 1);
+      // Through Caddy's admin API: a `caddy reload` would start a second Caddy in its container.
       expect(calls).toContain(
-        `${edge} exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`,
+        `${edge} exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load`,
       );
       expect(h.exists("/srv/edge/sites/shop.caddy")).toBe(false);
       // An app that was never deployed has no route: that is fine.
@@ -819,7 +820,7 @@ esac`;
       expect(h.exists("/srv/edge/sites/blog.conf")).toBe(true);
       const edge = `docker compose -p opscrew-edge -f ${h.posix("/srv/edge/compose.yaml")}`;
       expect(h.calls()).toContain(`${edge} exec -T nginx sh -c nginx -t && nginx -s reload`);
-      expect(h.calls().some((call) => call.includes("caddy reload"))).toBe(false);
+      expect(h.calls().some((call) => call.includes(" exec -T caddy "))).toBe(false);
       expect(h.run(verify).status).toBe(0);
     } finally {
       h.dispose();
@@ -871,7 +872,7 @@ esac`;
       // The script in the edge's container (the harness moves every /etc/opscrew path it sees).
       const reload = h.posix("/etc/opscrew/reload.sh");
       expect(h.calls()).toContain(`${edge} exec -T openlitespeed sh ${reload}`);
-      expect(h.calls().some((call) => call.includes("caddy reload"))).toBe(false);
+      expect(h.calls().some((call) => call.includes(" exec -T caddy "))).toBe(false);
       expect(h.run(verify).status).toBe(0);
     } finally {
       h.dispose();

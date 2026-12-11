@@ -277,9 +277,18 @@ npx opscrew values list --env staging                             # names, secre
   isn't secret), and `unset` takes a name out. That change, and the updated recovery copy, come as
   a pull request.
 - **When the app gets them:** `--redeploy` starts the environment's deploy workflow right away.
-  Without it, the next deploy applies them. Deploy before you
-  [rotate](credential-rotation.md) any of the app's passwords: a rotation reads the app's values
-  from its server, which holds them only after a deploy.
+  - **On a server, with GitHub Actions:** when the code hasn't changed since the image the server
+    runs was built, the run reuses that image. It builds nothing and rolls out the new values with
+    the same health check and rollback as any deploy. When the code changed since, or a value you
+    set or removed is a build value, it builds a new image first. A workflow written by an older
+    OpsCrew always builds; `opscrew provision` updates it.
+  - **Elsewhere** (Cloudflare, GitHub Pages, Forgejo, Gitea and GitLab), `--redeploy` always
+    builds and deploys.
+  - **Without `--redeploy`,** the next deploy applies them: a push that changes the app, or a later
+    `--redeploy`.
+  - **Before a rotation:** deploy before you [rotate](credential-rotation.md) any of the app's
+    passwords. A rotation reads the app's values from its server, which holds them only after a
+    deploy.
 - **Not every value is yours to set.** OpsCrew refuses one it generates (rotate it instead with
   `opscrew rotate app:<NAME>`) or fills from the deployment, such as `DATABASE_URL`.
 - **When provision is still needed:**

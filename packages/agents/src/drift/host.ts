@@ -18,6 +18,7 @@ import {
   planHost,
   type RuntimeFileName,
   runtimeFilePath,
+  SECRET_RUNTIME_FILES,
   SHARED_DIRS,
   TAILSCALE_INTERFACE,
   tunnelDir,
@@ -686,8 +687,9 @@ export function runtimeFileDetails(
   for (const file of [...files, ...unreported]) {
     const path = file.name === "site" ? expected.sitePath : runtimeFilePath(app, file.name);
     const wanted = (expected.rendered as Record<string, string | undefined>)[file.name];
-    // The env files, each service's `<service>.env` included.
-    const secret = file.name.endsWith(".env");
+    // The files with secrets, each service's `<service>.env` included.
+    const secret =
+      (SECRET_RUNTIME_FILES as readonly string[]).includes(file.name) || file.name.endsWith(".env");
     if (file.kind === "absent") {
       const role = runtimeFileRole(file.name, expected);
       if (deployed && role !== "") out.push(`${path} (${role}) is missing. ${REDEPLOY}`);

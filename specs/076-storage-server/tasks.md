@@ -63,7 +63,7 @@ names the spec's user story it serves.
     stable path, confirmed live where undocumented), and the volume as its own module so a server
     replacement moves only the attachment (plan, "Data model"; constitution VI).
 
-- [ ] T7602 [P] (shared: contracts, generators, registry) The `volume` capability
+- [x] T7602 [P] (shared: contracts, generators, registry) The `volume` capability
   - **Owns:**
     - in `packages/contracts/src/provider.ts`: `ProviderVolumeDeclaration`, `ProviderVolumePricing`,
       `ProviderVolumeModuleSpec`, `ProviderVolumeCall`, `ModuleCall.volumeIds`,
@@ -98,7 +98,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm gen:providers && pnpm turbo run typecheck --filter=@opscrew/contracts --filter=@opscrew/providers && pnpm --filter @opscrew/providers exec vitest run src/validate.test.ts src/generate.test.ts src/index.test.ts && pnpm --filter @opscrew/contracts exec vitest run && node scripts/provider-fixture-smoke.mjs`.
   - **Effort:** high.
 
-- [ ] T7603 (shared: plan-schema) [US1] [US2] [US6] `servers[].storage`
+- [x] T7603 (shared: plan-schema) [US1] [US2] [US6] `servers[].storage`
   - **Owns:** a new `packages/plan-schema/src/storage-server.ts` and `storage-server.test.ts`; in
     `plan.ts`, only `ExtraServerSchema`'s `storage` field; in `placement.ts`, only a call to the new
     cross-field check from `checkPlacement`; the exports in `index.ts`;
@@ -245,8 +245,8 @@ names the spec's user story it serves.
 - [ ] T7607 [US1] [US3] The `storage` host step (SFTP and the storage edge)
   - **Owns:** a new `packages/connectors/ssh-host/src/storage.ts`, `storage.test.ts` and
     `storage-sftp-docker.test.ts`; `storage` in `HOST_STEP_IDS`; its step in `plan.ts` and
-    `steps.ts`; its inspection section; in `network-filter.ts`, the SSH port admitted from the app's
-    servers to a storage server of kind `sftp-links`, and its test.
+    `steps.ts`; its inspection section. (No `network-filter.ts` change: the `network` step already
+    admits SSH from the private network; plan.md, T7607's decisions.)
   - **Reads:** design 5, 7; spec FR-7614, User Story 1 scenario 5; research R4;
     `sshd-docker.test.ts` and the `sshd` step; how the `monitoring` step installs a stack's files.
   - **Depends:** T7605, T7606 (the same ssh-host files).
@@ -259,7 +259,7 @@ names the spec's user story it serves.
       a free system gid inspection found), the user, the folders with owners and modes, the drop-in's
       text, the key line, and the storage edge's files from `renderStorageEdge`;
     - **the drop-in** `20-opscrew-storage.conf` as design 7, with `AuthorizedKeysFile
-      /etc/opscrew/storage/authorized_keys` (root:root 0644) and the key line
+      /etc/ssh/opscrew-storage/authorized_keys` (root:root 0644) and the key line
       `restrict,from="<the network's range>" <public key>`; applied with `sshd -t` and the dead-man
       switch, as the `sshd` step applies its drop-in;
     - **refusals:** an own server with `AllowUsers` or `AllowGroups` (the line to add named); an
@@ -272,8 +272,6 @@ names the spec's user story it serves.
       deploy user, before `docker compose up`; T7605's compose mounts that folder (`./keys`), and
       Docker would otherwise make it root-owned and the deploy couldn't write `links.keys` (T7605's
       report, fcbc5a61e). The verifier's memory limit is T7605's `VERIFIER_MEMORY_MB` (64);
-    - **the network filter** admits the SSH port from the app's servers to an `sftp-links` storage
-      server only (a test), and nothing else changes for other servers (snapshots unchanged);
     - **Docker test, research open point 6:**
       1. **`%u` in `AuthorizedKeysFile`:** whether sshd accepts it there, recorded in the report (the
          drop-in keeps the literal path either way);

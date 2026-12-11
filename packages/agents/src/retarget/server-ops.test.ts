@@ -1,7 +1,8 @@
+import { CADDY_RELOAD as SSH_HOST_CADDY_RELOAD } from "@opscrew/connector-ssh-host";
 import type { CommandResult, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, Redactor } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { loginsLoad, shellQuote } from "@opscrew/iac-templates";
+import { CADDY_RELOAD, loginsLoad, shellQuote } from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema, type HealthCheck } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { sshArgs } from "../shared";
@@ -117,7 +118,7 @@ describe("services", () => {
       await reloadEdge(remote, proxy, { redact: identity, folder: FOLDER });
     }
     expect(remote.calls.map((call) => call.command)).toEqual([
-      "cd /srv/edge && docker compose exec -T caddy caddy reload --force --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null",
+      "cd /srv/edge && docker compose exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load -H Cache-Control:must-revalidate < /dev/null",
       "cd /srv/edge && docker compose exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null",
       "cd /srv/edge && docker compose exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null",
     ]);
@@ -924,5 +925,11 @@ describe("waitAppReady and isAppReady (FR-6812)", () => {
     );
     expect(error.code).toBe("COMMAND_FAILED");
     expect(error.message).toContain("unhealthy");
+  });
+});
+
+describe("the edge's Caddy reload", () => {
+  it("is the same command in ssh-host's host plans as in the deploy scripts", () => {
+    expect(SSH_HOST_CADDY_RELOAD).toBe(CADDY_RELOAD);
   });
 });
