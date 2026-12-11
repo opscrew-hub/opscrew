@@ -593,17 +593,31 @@ describe.skipIf(!shWorks())("the storage volume's check on a fake server (076, T
       ].join("\n"),
       scp: ["#!/bin/sh", log("scp")].join("\n"),
       crontab: ["#!/bin/sh", "exit 1"].join("\n"),
+      // The deploy user can't read the marker once $WORK/unreadable exists.
+      head: [
+        "#!/bin/sh",
+        'for arg; do case "$arg" in *.opscrew-volume) if [ -f "$WORK/unreadable" ]; then echo "head: $arg: Permission denied" >&2; exit 1; fi ;; esac; done',
+        'exec /usr/bin/head "$@"',
+      ].join("\n"),
     });
   });
   afterEach(() => rmSync(work, { recursive: true, force: true }));
 
   /**
    * Runs the storage server's step of `plan` on a fake server: its root `root` mounted or not,
-   * with `marker` in its marker file (none without).
+   * with `marker` in its marker file (none without), which the deploy user can't read with
+   * `unreadable`.
    */
-  function deploy(plan: DeployPlan, root: string, mounted: boolean, marker?: string) {
+  function deploy(
+    plan: DeployPlan,
+    root: string,
+    mounted: boolean,
+    marker?: string,
+    unreadable = false,
+  ) {
     mkdirSync(`${work}${root}`, { recursive: true });
     if (mounted) write(`${work}/mounted`, "");
+    if (unreadable) write(`${work}/unreadable`, "");
     if (marker !== undefined) write(`${work}${root}/.opscrew-volume`, `${marker}\n`);
     const file = join(work, "step.sh");
     const run = stepOf(plan, "Update the services on the server files").run;
@@ -690,4 +704,21 @@ describe.skipIf(!shWorks())("the storage volume's check on a fake server (076, T
     expect(output).toContain(`::error::${STOPPED}`);
     expect(changed).toBe(false);
   });
+
+  it.each([
+    ["a created server", created, "/srv/storage", true],
+    ["a server the user owns", own, "/mnt/files", false],
+  ] as const)(
+    "says so when the deploy user can't read the marker on %s",
+    (_, plan, root, mounted) => {
+      const { status, output, changed } = deploy(plan, root, mounted, MARKER, true);
+      expect(status).toBe(1);
+      // The fake server keeps its folders in $WORK.
+      expect(output.replaceAll(work, "")).toContain(
+        `::error::The storage volume's marker ${root}/.opscrew-volume on files can't be read by the deploy user; make ${root}/.opscrew-volume readable by the deploy user (for example \`sudo chmod o+r ${root}/.opscrew-volume\` on files), then deploy again. The deploy changed nothing on that server.`,
+      );
+      expect(output).not.toContain("isn't mounted");
+      expect(changed).toBe(false);
+    },
+  );
 });
