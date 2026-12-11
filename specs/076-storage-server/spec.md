@@ -265,8 +265,10 @@ and values against fakes.
 - **FR-7603 (The volume's size):** `volumeGb` is required on a created storage server and refused on
   a server the user owns: a whole number from the provider's declared minimum to its maximum. `dir`
   (required) and `mount` (optional) are allowed only on a server the user owns; `dir` is an
-  absolute path, not `/`, with no `..` segment, outside `/srv/apps`, `/srv/edge`, `/srv/data`,
-  `/proc`, `/sys`, `/dev`, `/run`, `/boot` and `/etc`.
+  absolute path, not `/`, with no `..` segment. It is neither inside nor a parent of `/srv/apps`,
+  `/srv/edge`, `/srv/data`, `/srv/storage-edge`, `/proc`, `/sys`, `/dev`, `/run`, `/boot` and
+  `/etc`, so `/srv` itself is refused (the off-site copy archives `dir`, and the destroy undo keeps
+  it; PR #294's review, B2).
 - **FR-7604 (Providers with no volume):** a created storage server at a provider whose declaration
   has no volume is refused, naming the providers that have one and offering a server the user owns
   there.

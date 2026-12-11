@@ -13,6 +13,14 @@ export const EDGE_DIR = "/srv/edge";
 export const EDGE_PROJECT = "opscrew-edge";
 
 /**
+ * Reloads the edge's Caddy through its admin API, run in its container (`CADDY_RELOAD` in
+ * `@opscrew/iac-templates`, where the reason is): `caddy reload` started a second Caddy in the
+ * container's memory limit, and the kernel could kill the running one.
+ */
+export const CADDY_RELOAD =
+  "curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load";
+
+/**
  * The parent of each app's GitHub Actions runner, deploy's (0750): made at first boot on the
  * servers OpsCrew creates, and by the runner step's root part on a server the user owns.
  */

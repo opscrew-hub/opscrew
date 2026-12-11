@@ -250,6 +250,10 @@ names the spec's user story it serves.
   - **Reads:** design 5, 7; spec FR-7614, User Story 1 scenario 5; research R4;
     `sshd-docker.test.ts` and the `sshd` step; how the `monitoring` step installs a stack's files.
   - **Depends:** T7605, T7606 (the same ssh-host files).
+  - **Also owns:** the `"storage"` line in `packages/agents/src/drift/host.ts`'s `AREA_TITLES`, so
+    agents still typechecks once the new step id exists (as T7606 adds `"data-volume"`).
+  - **Also owns:** `packages/connectors/ssh-host/src/scripts.test.ts`'s every-step list and its
+    `sh -n` sweep, for both `data-volume` (T7606, 2cbd22111) and `storage`.
   - **Accept:**
     - **the plan names everything:** the group and its gid (the existing one from inspection, else
       a free system gid inspection found), the user, the folders with owners and modes, the drop-in's
@@ -264,6 +268,10 @@ names the spec's user story it serves.
       `docker compose up -d`, and a check that Caddy answers; for `s3`, no SFTP user, and
       `<root>/<app>/garage` made only after the marker check passes (a shell test: with the marker
       missing, the step stops and makes nothing);
+    - **the keys folder before the edge starts:** `/srv/storage-edge/keys/` is made, owned by the
+      deploy user, before `docker compose up`; T7605's compose mounts that folder (`./keys`), and
+      Docker would otherwise make it root-owned and the deploy couldn't write `links.keys` (T7605's
+      report, fcbc5a61e). The verifier's memory limit is T7605's `VERIFIER_MEMORY_MB` (64);
     - **the network filter** admits the SSH port from the app's servers to an `sftp-links` storage
       server only (a test), and nothing else changes for other servers (snapshots unchanged);
     - **Docker test, research open point 6:**
@@ -562,7 +570,7 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
 "Not settled"); the provider's pinned Terraform docs. **Depends:** wave 1 merged and T7608.
 
 **Every provider task's Accept** includes:
-- the module creates one volume named `<app>-<server>` at the server's location with `size_gb` and
+- the module creates one volume named `<app>-<server>-volume` (the name destroy asks to be typed) at the server's location with `size_gb` and
   the labels, attaches it as the table says, and outputs `volume_id` and `device_path` (a string);
 - registry conformance passes; the module's arguments are snapshot-tested;
 - `infra.test.ts` validates the storage-server root with both engines (`OPSCREW_IT=1`);

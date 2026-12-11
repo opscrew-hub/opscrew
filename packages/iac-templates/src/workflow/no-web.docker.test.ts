@@ -118,7 +118,7 @@ describe.skipIf(Boolean(reason))("no-web start and rollback scripts on Docker (T
     buildTinyImage(IMAGE_EXIT, ['CMD ["sh", "-c", "echo exiting-now >&2; exit 42"]']);
     buildTinyImage(IMAGE_UNHEALTHY, ['CMD ["sh", "-c", "echo unhealthy-started && sleep 3600"]']);
     buildTinyImage(IMAGE_EDGE, [
-      "RUN mkdir -p /usr/local/bin && printf '#!/bin/sh\\necho \"reloaded $*\" >> /reload/log\\n' > /usr/local/bin/caddy && chmod +x /usr/local/bin/caddy",
+      "RUN mkdir -p /usr/local/bin && printf '#!/bin/sh\\necho \"reloaded $*\" >> /reload/log\\n' > /usr/local/bin/curl && chmod +x /usr/local/bin/curl",
       'CMD ["sleep", "3600"]',
     ]);
 
@@ -188,7 +188,10 @@ describe.skipIf(Boolean(reason))("no-web start and rollback scripts on Docker (T
     expect(deployGood.status, deployGood.output).toBe(0);
     expect(existsSync(earlierSite)).toBe(false);
     expect(existsSync(otherSite)).toBe(true);
-    expect(readFileSync(join(reloadDir, "log"), "utf8")).toContain("reloaded reload");
+    // Caddy's admin API (curl in its image) loads the configuration without the earlier site.
+    expect(readFileSync(join(reloadDir, "log"), "utf8")).toContain(
+      "reloaded -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load",
+    );
     const runningGood = docker(["compose", "-f", join(appDir, "compose.yaml"), "ps", "-q", "app"]);
     expect(docker(["inspect", "--format", "{{.Config.Image}}", runningGood])).toBe(IMAGE_GOOD);
 

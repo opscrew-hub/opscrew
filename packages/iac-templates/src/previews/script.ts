@@ -1,5 +1,5 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are shell syntax, not JavaScript templates.
-import { APP_KAMAL_PROXY_SERVICE, EDGE_PROJECT } from "../edge";
+import { APP_KAMAL_PROXY_SERVICE, CADDY_RELOAD, EDGE_PROJECT } from "../edge";
 import { IMAGES } from "../pins";
 import { shellQuote } from "../runtime/services";
 
@@ -426,7 +426,7 @@ remove() {
     exec 9> "$EDGE_DIR/.lock"
     flock -w 600 9 || finish busy 600 6
     rm -f "$EDGE_DIR/sites/$NAME.caddy"
-    edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null 2>&1 || true
+    edge exec -T caddy ${CADDY_RELOAD} > /dev/null 2>&1 || true
     exec 9>&-
   fi
   edge exec -T kamal-proxy kamal-proxy remove "$NAME" > /dev/null 2>&1 || true

@@ -33,6 +33,7 @@ import {
   appDirs,
   BACKUP_DIR,
   BESZEL_TOKEN_PLACEHOLDER,
+  CADDY_RELOAD,
   CHECK_KEY_LINE_RE,
   checkKeyComment,
   checkKeyLine,
@@ -2565,7 +2566,7 @@ if [ -f "$EDGE_COMPOSE" ] && command -v docker >/dev/null 2>&1; then
     esac
   fi
   case "$reload" in
-    caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile </dev/null >/dev/null 2>&1 || true ;;
+    caddy) edge exec -T caddy ${CADDY_RELOAD} </dev/null >/dev/null 2>&1 || true ;;
     nginx) edge exec -T nginx sh -c 'nginx -t && nginx -s reload' </dev/null >/dev/null 2>&1 || true ;;
     # The edge's own check and graceful restart (OPENLITESPEED_COMMAND in @opscrew/iac-templates).
     openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh </dev/null >/dev/null 2>&1 || true ;;
