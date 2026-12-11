@@ -52,6 +52,7 @@ import {
 import { githubClientFromToken } from "../shared/github";
 import { readOwnServerRecord } from "../shared/own-server";
 import { type AgentGitHub, previewServerAgent } from "./agent";
+import { buildFilesContext } from "./build-files";
 import { type CloudflareSetup, setupCloudflare } from "./credentials";
 import { committedHasGameAgent } from "./game-agent";
 import {
@@ -157,6 +158,7 @@ export async function deploymentRenderContext(
   const ownServer = input.plan.target.provider === "own";
   const server = hidesServerAddress(input.plan) || ownServer ? undefined : input.server;
   const others = await otherAppDirs(deps.paths);
+  const buildFiles = await buildFilesContext(deps, input.plan);
   const serverSshPorts = await ownServerSshPorts(deps, input.plan);
   const gameAgentRemoved =
     gameServerAgentOf(input.plan) === undefined &&
@@ -176,6 +178,7 @@ export async function deploymentRenderContext(
     ...(input.builderBranch !== undefined ? { builderBranch: input.builderBranch } : {}),
     ...(input.checkKeyLine !== undefined ? { checkKeyLine: input.checkKeyLine } : {}),
     ...(others.length > 0 ? { otherAppDirs: others } : {}),
+    ...buildFiles,
     ...(Object.keys(serverSshPorts).length > 0 ? { serverSshPorts } : {}),
     ...(input.dashboardsOnNetwork === true ? { dashboardsOnNetwork: true } : {}),
     ...(input.serverAgent !== undefined ? { serverAgent: input.serverAgent } : {}),

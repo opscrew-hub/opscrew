@@ -18,17 +18,17 @@ export {
  * refresh); the deploy steps and the check script render with their workflow and share one id each.
  */
 export const TEMPLATE_REVISIONS = {
-  "gha-deploy": 2,
+  "gha-deploy": 3,
   "gha-preview": 1,
   "gha-check": 1,
   "gha-outside-check": 1,
-  "gha-portainer": 1,
+  "gha-portainer": 2,
   "gha-cloudflare-workers": 1,
   "gha-pages": 1,
   "gha-hosting": 1,
   "gha-sftp": 1,
   "gitlab-deploy": 3,
-  "forgejo-gitea-deploy": 3,
+  "forgejo-gitea-deploy": 4,
   "azure-pipelines-deploy": 3,
   "bitbucket-deploy": 3,
   "deploy-steps": 3,

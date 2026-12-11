@@ -3,7 +3,8 @@
 exports[`the build job on the environment's runner (build: runner) > runs on the environment's label with the steps GitHub's machines run 1`] = `
 "  build:
     name: Build the image
-    if: \${{ github.ref == 'refs/heads/main' && (!(inputs.rollback || inputs.digest)) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}
     runs-on: [self-hosted, opscrew-shop-staging]
     defaults:
       run:
