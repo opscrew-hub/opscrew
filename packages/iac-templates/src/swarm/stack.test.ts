@@ -104,7 +104,15 @@ describe("renderSwarmStack", () => {
     expect(doc.services.caddy?.deploy).toMatchObject({ replicas: 1, placement: pinned });
     // The stateless app may run anywhere.
     expect(doc.services.app?.deploy).not.toHaveProperty("placement");
-    expect(stack.content).not.toContain("node.role");
+    // Only the Swarm's status reader also needs a manager; nothing is pinned by role alone.
+    for (const [name, service] of Object.entries(doc.services)) {
+      const constraints = (service.deploy as { placement?: { constraints: string[] } }).placement
+        ?.constraints;
+      if (constraints === undefined) continue;
+      expect(constraints[0], name).toBe(`node.id == ${NODE}`);
+      if (name !== "swarm-status") expect(constraints, name).toEqual([`node.id == ${NODE}`]);
+    }
+    expect(stack.content.match(/node\.role/g)).toHaveLength(1);
 
     const sqlite = withSqlite(withBuild(swarmPlan({ web: { mode: "caddy" } }), "railpack"), {
       dir: "data",
@@ -170,20 +178,23 @@ describe("renderSwarmStack", () => {
     const { doc, configs } = render(plan, { image: IMAGE });
     const pinned = { constraints: [`node.id == ${NODE}`] };
 
-    // The stamp writes the version into its volume and keeps running (Swarm has no one-off
-    // service a stack waits for); a restart writes it again.
+    // The stamp writes the version into its volume once Swarm runs the image (stamp.test.ts runs
+    // its loop), and keeps running: Swarm has no one-off service a stack waits for.
     const stamp = doc.services.stamp;
     expect(stamp?.image).toBe(IMAGES.curl.ref);
-    expect(stamp?.environment).toEqual({ OPSCREW_APP_VERSION: portainerImageVersion(IMAGE) });
-    expect(stamp?.entrypoint).toEqual([
-      "/bin/sh",
-      "-c",
-      `printf '%s\\n' "$$OPSCREW_APP_VERSION" > /version/version && while true; do sleep 3600; done`,
-    ]);
+    expect(stamp?.environment).toEqual({
+      OPSCREW_APP_VERSION: portainerImageVersion(IMAGE),
+      OPSCREW_APP_IMAGE: IMAGE,
+    });
+    const entrypoint = stamp?.entrypoint as string[];
+    expect(entrypoint.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+    expect(entrypoint[2]).toContain("while true; do");
+    // Compose fills in nothing of the loop: every `$` of it is the shell's.
+    expect(swarmStackEnvKeys(entrypoint[2] ?? "")).toEqual([]);
     expect(stamp?.volumes).toEqual(["version:/version"]);
     expect(stamp).toMatchObject({ user: "0:0", init: true, read_only: true, cap_drop: ["ALL"] });
-    // No way out, and on the node whose volume Caddy reads.
-    expect(stamp?.networks).toEqual(["internal"]);
+    // It left `internal` for `status`, which it shares with swarm-status alone: no way out.
+    expect(stamp?.networks).toEqual(["status"]);
     expect(stamp?.deploy).toMatchObject({
       replicas: 1,
       resources: { limits: { memory: "16M" } },
@@ -209,10 +220,12 @@ describe("renderSwarmStack", () => {
     });
     expect(doc.services.stamp?.environment).toEqual({
       OPSCREW_APP_VERSION: "__OPSCREW_APP_VERSION__",
+      OPSCREW_APP_IMAGE: "__OPSCREW_APP_IMAGE__",
     });
     const filled = parse(fillPortainerStack(stack.content, IMAGE)) as SwarmDoc;
     expect(filled.services.stamp?.environment).toEqual({
       OPSCREW_APP_VERSION: portainerImageVersion(IMAGE),
+      OPSCREW_APP_IMAGE: IMAGE,
     });
     expect(filled.services.app?.image).toBe(IMAGE);
   });
@@ -246,6 +259,126 @@ describe("renderSwarmStack", () => {
     const nonWeb = render(nonWebPlan(), { web: { mode: "none" } });
     expect(nonWeb.doc.services.stamp).toBeUndefined();
     expect(nonWeb.doc.volumes ?? {}).not.toHaveProperty("version");
+  });
+
+  it("gives Docker's socket to swarm-status alone: read-only, no port, only Caddy's own capability, on the data node, a manager", () => {
+    for (const web of [
+      { mode: "caddy" },
+      { mode: "tunnel" },
+      { mode: "proxy", port: 8080 },
+    ] as const) {
+      const plan = withProcesses(swarmPlan({ web, postgres: true }), {
+        workers: [{ name: "worker", command: "bin/jobs" }],
+        cron: [{ name: "nightly", schedule: "0 3 * * *", command: "bin/nightly" }],
+      });
+      const { doc, configs } = render(plan, { image: IMAGE });
+      const withSocket = Object.entries(doc.services)
+        .filter(([, service]) => JSON.stringify(service.volumes ?? []).includes("docker.sock"))
+        .map(([name]) => name);
+      expect(withSocket, web.mode).toEqual(["swarm-status"]);
+      expect(doc.services["swarm-status"], web.mode).toEqual({
+        image: IMAGES.caddy.ref,
+        configs: [{ source: "swarm-status", target: "/etc/caddy/Caddyfile" }],
+        volumes: ["/var/run/docker.sock:/var/run/docker.sock"],
+        read_only: true,
+        tmpfs: ["/data", "/config"],
+        cap_drop: ["ALL"],
+        // Caddy's binary carries this file capability; without it Caddy does not start at all.
+        cap_add: ["NET_BIND_SERVICE"],
+        deploy: {
+          mode: "replicated",
+          replicas: 1,
+          update_config: {
+            parallelism: 1,
+            delay: "10s",
+            failure_action: "pause",
+            order: "stop-first",
+          },
+          restart_policy: { condition: "any", delay: "5s" },
+          resources: { limits: { memory: "32M" } },
+          placement: { constraints: [`node.id == ${NODE}`, "node.role == manager"] },
+        },
+        logging: doc.services.app?.logging,
+        networks: ["status"],
+      });
+      // Its Caddyfile is a config named after its content, like the stack's other settings files.
+      const config = configs.find((c) => c.path === "configs/swarm-status");
+      expect(config?.sha256).toBe(sha256Hex(config?.content ?? ""));
+      expect(doc.configs?.["swarm-status"]).toEqual({
+        name: `opscrew-shop-swarm-status-${config?.sha256.slice(0, 12)}`,
+        file: "./configs/swarm-status",
+      });
+    }
+  });
+
+  it("puts swarm-status and the stamp alone on the status network, which has no way out", () => {
+    const plan = withProcesses(swarmPlan({ web: { mode: "tunnel" }, postgres: true }), {
+      workers: [{ name: "worker", command: "bin/jobs" }],
+    });
+    const { doc } = render(plan);
+    expect(doc.networks.status).toEqual({ driver: "overlay", internal: true });
+    const onStatus = Object.entries(doc.services)
+      .filter(([, service]) => (service.networks as string[]).includes("status"))
+      .map(([name]) => name);
+    expect(onStatus.sort()).toEqual(["stamp", "swarm-status"]);
+    expect(doc.services.stamp?.networks).toEqual(["status"]);
+    expect(doc.services["swarm-status"]?.networks).toEqual(["status"]);
+
+    // Without a web process there is no stamp, so no status reader and no status network.
+    const nonWeb = render(nonWebPlan(), { web: { mode: "none" } });
+    expect(nonWeb.doc.services["swarm-status"]).toBeUndefined();
+    expect(nonWeb.doc.networks).not.toHaveProperty("status");
+    expect(nonWeb.stack.content).not.toContain("docker.sock");
+  });
+
+  it("lets swarm-status pass exactly the stamp's two reads about the app's service, and 403 for the rest", () => {
+    const filters = (app: string) =>
+      `filters=${encodeURIComponent(JSON.stringify({ service: { [app]: true }, "desired-state": { running: true } }))}`;
+    const site = (app: string) =>
+      [
+        "http://:8080 {",
+        "\t@service {",
+        "\t\tmethod GET HEAD",
+        `\t\tpath /services/${app}`,
+        "\t}",
+        "\t@tasks {",
+        "\t\tmethod GET HEAD",
+        "\t\tpath /tasks",
+        `\t\tvars {http.request.uri.query} ${filters(app)}`,
+        "\t}",
+        "\thandle @service {",
+        "\t\treverse_proxy unix//var/run/docker.sock",
+        "\t}",
+        "\thandle @tasks {",
+        "\t\treverse_proxy unix//var/run/docker.sock",
+        "\t}",
+        "\thandle {",
+        "\t\trespond 403",
+        "\t}",
+        "}",
+        "",
+      ].join("\n");
+    const base = swarmPlan({ web: { mode: "caddy" } });
+    const staging = DeployPlanSchema.parse({
+      ...base,
+      environment: { name: "staging" },
+      app: { ...base.app, name: "shop-staging" },
+    });
+    for (const [plan, app] of [
+      [base, "opscrew-shop_app"],
+      [staging, "opscrew-shop-staging_app"],
+    ] as const) {
+      const { doc, configs } = render(plan);
+      const caddyfile = configs.find((c) => c.path === "configs/swarm-status")?.content ?? "";
+      // No admin API, no certificates, no saved configuration; then the one site.
+      expect(caddyfile).toContain("{\n\tadmin off\n\tauto_https off\n\tpersist_config off\n}\n");
+      expect(caddyfile.slice(caddyfile.indexOf("http://"))).toBe(site(app));
+      // The stamp asks for exactly these two.
+      const loop = (doc.services.stamp?.entrypoint as string[] | undefined)?.[2] ?? "";
+      const urls = [...loop.matchAll(/"\$\$api([^"]*)"/g)].map((match) => match[1]);
+      expect(urls).toEqual([`/services/${app}`, `/tasks?${filters(app)}`]);
+      expect(loop).toContain("api=http://swarm-status:8080\n");
+    }
   });
 
   it("refuses a data node that is not a Swarm node id", () => {
