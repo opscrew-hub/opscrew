@@ -189,6 +189,22 @@ describe("the Swarm node that keeps the app's data", () => {
     });
   });
 
+  it("names the volumes of a staging environment's stack in the way to move the data", async () => {
+    const deps = await createTestPhaseDeps();
+    await recordSwarmDataNode(deps.paths, NODE_ID);
+    const plan = swarmPlan();
+    const staging = DeployPlanSchema.parse({
+      ...plan,
+      app: { ...plan.app, name: "shop-staging" },
+      environment: { name: "staging", deploySource: { from: "main" } },
+    });
+    await expect(
+      swarmDataNode(deps.paths, staging, facts(OTHER_NODE_ID), "opscrew provision --env staging"),
+    ).rejects.toMatchObject({
+      hint: expect.stringContaining("copy its volumes (opscrew-shop-staging_…)"),
+    });
+  });
+
   it("stops on a record it cannot read, as on a damaged one, instead of pinning anew", async () => {
     const deps = await createTestPhaseDeps();
     // A folder where the record should be: reading it fails, and not because it is missing.

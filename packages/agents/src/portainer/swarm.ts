@@ -10,6 +10,7 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import {
+  portainerStackName,
   portainerStackTemplatePath,
   type RenderedFile,
   type RenderedSwarmStack,
@@ -94,7 +95,7 @@ export async function recordSwarmDataNode(
  */
 export async function swarmDataNode(
   paths: Pick<ProjectPaths, "root" | "stateDir">,
-  plan: Pick<DeployPlan, "app" | "environment">,
+  plan: DeployPlan,
   facts: Pick<PortainerFacts, "environment">,
   command: string,
 ): Promise<string> {
@@ -115,7 +116,7 @@ export async function swarmDataNode(
     "PHASE_PRECONDITION",
     `Your app's data is on the Swarm node ${recorded}, where OpsCrew first deployed it, but Portainer now reaches the node ${seen}. OpsCrew never moves the app's data to another node: its databases would start there on empty volumes. Nothing was changed.`,
     {
-      hint: `Connect Portainer's environment to the node ${recorded} again, then run \`${command}\` again. To move the data on purpose: stop the app, copy its volumes (opscrew-${plan.app.name}_…) to the node ${seen}, delete ${file}, then run \`${command}\`: it pins the data to the node Portainer reaches.`,
+      hint: `Connect Portainer's environment to the node ${recorded} again, then run \`${command}\` again. To move the data on purpose: stop the app, copy its volumes (${portainerStackName(plan)}_…) to the node ${seen}, delete ${file}, then run \`${command}\`: it pins the data to the node Portainer reaches.`,
     },
   );
 }
