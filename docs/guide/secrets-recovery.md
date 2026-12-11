@@ -28,15 +28,37 @@ The copy is made with [SOPS](https://github.com/getsops/sops) and [age](https://
 each value is encrypted with AES-256-GCM, and the data key is sealed to your age key and, if you add
 one, a backup key. You can open it without OpsCrew (see below).
 
+## Two kinds of key
+
+age has two kinds of key:
+
+- **Post-quantum** (hybrid ML-KEM-768 with X25519): the key starts with `AGE-SECRET-KEY-PQ-1`,
+  and its public key with `age1pq1` and is about 2,000 characters long.
+- **Legacy** (X25519): the key starts with `AGE-SECRET-KEY-1`, and its public key with `age1`.
+
+age 1.4 warns about legacy keys, because a copy recorded today could be opened once quantum
+computers can break X25519. That matters here: the copy is in your repository, often a public one,
+where anyone can keep it.
+
+OpsCrew makes a post-quantum key when it runs on Node.js 24.15 or later. On Node.js 22 it makes a
+legacy key and says to update Node.js. Your own key can be of either kind: `age-keygen` 1.4 makes
+post-quantum keys by default (`age-keygen -pq` on 1.3). OpsCrew shows a post-quantum public key
+shortened in its messages; the files it writes hold it whole.
+
+**One kind per copy.** A copy's keys (the main key and its backup) are all post-quantum or all
+legacy, because a copy sealed to both kinds is only as strong as the legacy key. OpsCrew refuses
+a mix before it encrypts or writes anything.
+
 ## The first time
 
 The first `npx opscrew provision` that has secrets to keep asks:
 
-1. whether you already have an age key: paste its public key (`age1…`), or leave it empty;
+1. whether you already have an age key: paste its public key (`age1pq1…` or `age1…`), or leave
+   it empty;
 2. otherwise, where to write your new key: a full path outside the repository and outside
    `~/.opscrew`, for example `~/opscrew-shop-age-key.txt`. OpsCrew writes the key there once,
    readable only by you, and never prints it;
-3. whether to add a second, offline backup key (its public key, `age1…`).
+3. whether to add a second, offline backup key (its public key, of the main key's kind).
 
 Then move the key file into your password manager and delete the file. OpsCrew keeps no copy of the
 key, so without it (or the backup key) nobody, including you, can open the copy.
@@ -57,9 +79,10 @@ npx opscrew provision --approve <hash> --yes --recipient age1…
 
 Give `--recipient` twice to add a backup key: the first is your main key, the second the backup
 key. With `--key-out` too, the new key is the main key and the recipient its backup. The copy is
-encrypted to every key you give, two at most. A value that isn't an age public key (one line that
-starts with `age1`, which `age-keygen -y <key file>` prints) stops the command before anything
-changes. Never pass the key itself.
+encrypted to every key you give, two at most, of one kind: two `--recipient` keys of different
+kinds, or a `--recipient` backup of the other kind than the key `--key-out` makes, stop the
+command before anything changes. So does a value that isn't an age public key (one line that
+starts with `age1`, which `age-keygen -y <key file>` prints). Never pass the key itself.
 
 Without either, a script makes no copy yet and says how to make one.
 
@@ -80,8 +103,10 @@ npx opscrew secrets folder ~/Backups/opscrew   # also write the copy there, as <
 npx opscrew secrets folder --none   # stop writing the folder copy
 ```
 
-`npx opscrew status` shows the same: when the copy was last updated, how many keys open it, and
-whether it is behind the files on your computer.
+`npx opscrew status` shows the same: when the copy was last updated, how many keys open it and of
+which kind (`(post-quantum)` or `(legacy)`), and whether it is behind the files on your computer.
+For a copy sealed to a legacy key, both add a warning with the command that moves it to a
+post-quantum key (see [Moving to a post-quantum key](#moving-to-a-post-quantum-key)).
 
 OpsCrew fetches the pinned sops version itself and checks its checksum, so you install nothing (set
 `OPSCREW_SOPS_BIN` to use your own sops). If it cannot fetch sops, it says so, leaves your files as
@@ -96,7 +121,10 @@ npx opscrew provision
 ```
 
 Without `--key-file`, `restore` asks you to paste the key, without showing it. `--from <file>`
-restores from another copy, such as the folder copy.
+restores from another copy, such as the folder copy. The key can be of either kind, on any
+supported Node.js, since sops opens the copy. A key file may hold several keys, one per line, such
+as your old legacy key and your new post-quantum one in one password-manager entry: OpsCrew gives
+every key in it to sops, so the one file opens older copies and newer ones.
 
 - **A wrong key** stops the restore: nothing is written.
 - **Files that differ.** When a file on this computer already exists and differs from the copy,
@@ -117,16 +145,40 @@ npx opscrew rotate recovery-key --key-out ~/opscrew-shop-age-key-2.txt
 OpsCrew writes the new key to that file (a terminal asks for the path when you leave out
 `--key-out`), encrypts the copy to it and proposes `opscrew/secrets.sops.json`,
 `opscrew/.sops.yaml` and the rotation's date in `opscrew/credentials.yaml` in a pull request. The
-backup key stays; `--backup <age1…>` replaces it and `--no-backup` drops it.
+new key is post-quantum on Node.js 24.15 or later, legacy on Node.js 22. The backup key stays;
+`--backup <key>` replaces it (its public key, of the new key's kind) and `--no-backup` drops it.
 
 Older commits of the copy can still be opened with the old key. If the old key may have leaked,
 change the secrets themselves too: the generated passwords, the deploy key and the state
 passphrase, each with `npx opscrew rotate` (see [Rotating your app's credentials](credential-rotation.md)).
 After every rotation the copy is refreshed in the same pull request.
 
+## Moving to a post-quantum key
+
+A copy sealed to a legacy key gets a warning in `npx opscrew secrets status`, `npx opscrew status`
+and the output of `npx opscrew provision` when it updates the copy: the copy is sealed to a legacy
+age key, which age 1.4 warns about, with the command that fixes it. On Node.js 24.15 or later
+that command is a new key:
+
+```bash
+npx opscrew rotate recovery-key --key-out ~/opscrew-shop-age-key-2.txt
+```
+
+On Node.js 22 the warning says to update Node.js to 24.15 or later first.
+
+When the copy also has a legacy backup key, the rotation stops before it makes anything, since
+the new key is post-quantum. Give a post-quantum backup key with `--backup age1pq1…` (its full
+public key), or drop the backup with `--no-backup`. The pull request then names only post-quantum
+keys.
+
+Keep the old key. Older commits of the copy still open only with it, and so do the
+[copies of your snapshots off the server](snapshots.md#the-key) made before the rotation, until
+they expire. Putting the old key and the new one in one key file (or one password-manager entry)
+lets that one file restore either.
+
 ## Opening the copy without OpsCrew
 
-The copy is a standard SOPS file:
+The copy is a standard SOPS file, which sops 3.12 or later opens with a key of either kind:
 
 ```bash
 SOPS_AGE_KEY_FILE=~/opscrew-shop-age-key.txt sops decrypt opscrew/secrets.sops.json
@@ -140,8 +192,10 @@ files in `~/.opscrew/projects/<project>/`, and `state/<path>` for those in `.ops
 Each of an app's [environments](environments.md) has its own copy beside its plan:
 `opscrew/environments/<env>/secrets.sops.json`, with that environment's generated values, deploy key,
 state and records (prod's stays `opscrew/secrets.sops.json`). Every copy of an app is sealed to the
-same age keys, from the app's rule in `opscrew/.sops.yaml`, so one key restores them all. The
-commands take `--env`:
+same age keys, from the app's rule in `opscrew/.sops.yaml`, so one key restores them all. After a
+new key's pull request is merged, each other environment's copy is still sealed to the old key
+until its next update: `npx opscrew provision --env <env>` encrypts it again to the new rule's
+keys, even when none of its files changed. The commands take `--env`:
 
 ```bash
 npx opscrew secrets status --env staging

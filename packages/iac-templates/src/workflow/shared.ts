@@ -493,6 +493,35 @@ export const ROLLING_BACK = `inputs.${ROLLBACK_INPUTS.rollback}`;
  */
 export const DEPLOYS_DIGEST = `${ROLLING_BACK} || inputs.${ROLLBACK_INPUTS.digest}`;
 
+/** The deploy workflow's `workflow_dispatch` input of a values-only rollout (FR-7713). */
+export const VALUES_ONLY_INPUT = "values_only";
+
+/**
+ * True when the deploy workflow takes {@link VALUES_ONLY_INPUT}: a server's on GitHub Actions that
+ * follows its branch. Portainer's, a promoted environment's, and Forgejo's and Gitea's (whose
+ * `opscrew values set --redeploy` starts a full deploy) don't.
+ */
+export function valuesOnlyRollout(plan: DeployPlan): boolean {
+  return (
+    !promoted(plan) &&
+    plan.target.provider !== "portainer" &&
+    plan.cicd.provider === "github-actions"
+  );
+}
+
+/**
+ * True, in an environment that follows a branch, in a run that deploys a digest without a build
+ * (an expression): {@link DEPLOYS_DIGEST}, or a values-only rollout given the running image's
+ * digest by the `changes` job, when the image reads nothing changed since its commit. A workflow
+ * without {@link valuesOnlyRollout} has neither that input nor that output, so its part is empty
+ * there. Only {@link DEPLOYS_DIGEST} deploys while the environment is paused: a values-only rollout
+ * waits, as a push does.
+ */
+export const GIVES_DIGEST = `${DEPLOYS_DIGEST} || (inputs.${VALUES_ONLY_INPUT} && needs.changes.outputs.digest)`;
+
+/** The digest the `verify` job of an environment that follows a branch checks (an expression). */
+export const DIGEST_TO_VERIFY = `\${{ inputs.${ROLLBACK_INPUTS.digest} || needs.changes.outputs.digest }}`;
+
 /** A step's `MODE`: `rollback` in a rollback dispatch, otherwise `deploy`. */
 export const MODE_ENV = `    MODE: \${{ ${ROLLING_BACK} && 'rollback' || 'deploy' }}`;
 
@@ -622,8 +651,10 @@ export function promotedAbout(
  * deploys the branch, `opscrew rollback` gives it an earlier image's, which it deploys without
  * a build, and `opscrew retarget` the digest alone of the image a move's new server holds
  * ({@link DEPLOYS_DIGEST}), whose commit tag is then its build's. A rollback sets `rollback`.
+ * With `valuesOnly` ({@link valuesOnlyRollout}), `opscrew values set --redeploy` sets
+ * {@link VALUES_ONLY_INPUT} to deploy the running image when the code it reads is unchanged.
  */
-function imageDispatch(promotion: boolean, canary = false): string[] {
+function imageDispatch(promotion: boolean, canary = false, valuesOnly = false): string[] {
   const fills = promotion
     ? "`opscrew promote` or `opscrew rollback` fills it in."
     : "`opscrew rollback` fills it in.";
@@ -655,6 +686,15 @@ function imageDispatch(promotion: boolean, canary = false): string[] {
     "        required: false",
     "        type: boolean",
     "        default: false",
+    ...(valuesOnly
+      ? [
+          `      ${VALUES_ONLY_INPUT}:`,
+          "        description: Roll out the environment's values with the image it runs, or build a new one if the code changed since; `opscrew values set --redeploy` sets it.",
+          "        required: false",
+          "        type: boolean",
+          "        default: false",
+        ]
+      : []),
     ...(canary
       ? [
           `      ${CANARY_INPUTS.mode}:`,
@@ -793,7 +833,11 @@ export function workflowStart(
   plan: DeployPlan,
   about: readonly string[],
   paths: readonly string[],
-  dispatch: readonly string[] = imageDispatch(promoted(plan), canaryOnServer(plan)),
+  dispatch: readonly string[] = imageDispatch(
+    promoted(plan),
+    canaryOnServer(plan),
+    valuesOnlyRollout(plan),
+  ),
 ): string[] {
   const first = plan.app.key === undefined && plan.environment?.name === undefined;
   return [

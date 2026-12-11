@@ -31,19 +31,21 @@ export function fakeBin(dir: string, fakes: Record<string, string>): void {
 
 /**
  * Runs `script` as the workflow does: piped to `sh -s` with `args` as `$1`…, `$WORK/bin`'s fakes
- * first on PATH. `env` adds to this process's and must set WORK.
+ * first on PATH. `env` adds to this process's and must set WORK. `shell` is `bash` for a script
+ * that runs in an image whose `sh` has `pipefail` (busybox's), which Debian's `dash` lacks.
  */
 export function runSh(
   script: readonly string[],
   args: readonly string[],
   env: Record<string, string>,
+  shell: "sh" | "bash" = "sh",
 ) {
   const result = spawnSync(
-    "sh",
+    shell,
     [
       "-c",
-      'PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH; exec sh -s -- "$@"',
-      "sh",
+      `PATH="$(cd "$WORK/bin" && pwd):$PATH"; export PATH; exec ${shell} -s -- "$@"`,
+      shell,
       ...args,
     ],
     { input: `${script.join("\n")}\n`, env: { ...process.env, ...env }, encoding: "utf8" },

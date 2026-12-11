@@ -171,6 +171,20 @@ kinds, not on which cloud.
       `<type>.<name>` matching, scoped to `input.provider` when present.
     - No code outside `@opscrew/providers` branches on the provider's id; all behavior gates on
       `definition.terraform.connectorServerAdoption` and `definition.terraform.builtinOnly`.
+  - **How an adopted server is set up (the lead, 2026-12-10, feature 063's T6313):** an adopted
+    server isn't reinstalled, so OpsCrew's first boot (D5) never runs on it. Such a provider
+    therefore declares `serverSetup: "host-plan"` and is a D15 creator: the plan is an own target
+    with `created: { provider, serverType, location? }`, and the server is set up by the own-server
+    host plans over the root login the provider gives a new server, host key pinned at first
+    contact.
+    - `checkHostPlan` allows `connectorRemoval` and `builtinOnly` with `host-plan` only when
+      `connectorServerAdoption` is `true`: such a plan never deletes the server, the connector
+      releases it.
+    - `created.location` is optional and only for providers whose prices differ by location. A
+      region in the requirements is allowed only for an adoption creator.
+    - `created` stays amd64-only.
+    - The server's numeric id is recorded locally beside D15's created server and reaches the root
+      as an input of the hash-approved plan; adoption runs only after that approval.
 - **D15: a provider whose servers are set up as servers the user owns** (feature 074, Proxmox VE;
   the core's lead's decision, 2026-12-07, over a cloud target with a first boot over SSH).
   - **Why** (074's research, Decisions 2 and 5):
@@ -219,6 +233,37 @@ kinds, not on which cloud.
     - destroy deletes the server through the root's plan, with `allowDestroy` and the typed
       name, and skips the host undo, as the server is gone;
     - snapshots and the firewall (D8) go through the creator's connector.
+
+- **D16: a provider's attached volume** (feature 076, a storage server of its own; addendum
+  2026-12-10). A provider that offers attached block storage declares it, so a created storage
+  server gets a volume that can grow without changing the server.
+  - **The declaration:** `volume: { minGb, maxGb, resize }` in `declaration.json`, where `resize`
+    is `online`, `stopped` or `unknown`. The volume is always created at its server's location, so
+    no location field is declared.
+  - **The definition:**
+    - `offering.volume`: `{ perGbMonth, pricesAsOf, pricingSource, billing }`, where `billing` is
+      `hourly` or `monthly`;
+    - `terraform.volumeModule`: `{ name, files, arguments(call) }`, with the call
+      `{ prefix, server, module, serverModule }`;
+    - a live price, where the provider's API has one, comes through the connector's
+      `ProviderExtras.volumePerGbMonth` and wins over the static one.
+  - **Parity:** the registry refuses at load a declared `volume` without `offering.volume` and
+    `volumeModule`, and either of them without the declaration, as it does for `loadBalancer`.
+  - **The volume is its own module** in the user's root (`module "volume_<server>"`), not part of
+    the server module. A server replacement then moves only the attachment, and the volume and its
+    data stay.
+    - **Attached on the server's side:** where the provider attaches on the server's side, the
+      server module call receives `ModuleCall.volumeIds`, an HCL expression, in its arguments.
+    - **Attached on the volume's side:** where the provider attaches on the volume's side, the
+      volume module takes the server's id.
+    - No shared code learns which side a provider attaches on, and none branches on a provider id.
+  - **Outputs:** `volume_id` and `device_path`. `device_path` is always a stable path: the one the
+    provider documents, or the `/dev/disk/by-id/` path its serial gives, confirmed by a live test
+    where the provider's docs don't say.
+  - **Removing or replacing a volume** destroys data. It needs `allowDestroy` and the volume's own
+    typed name, `<app>-<server>-volume`, beside the server's.
+  - **A provider with no attachable volume** declares none, and a created storage server there is
+    refused, naming the providers that have one.
 
 ## Consequences
 

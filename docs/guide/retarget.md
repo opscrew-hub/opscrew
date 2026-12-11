@@ -18,7 +18,7 @@ npx opscrew retarget --abort             # before the switch: back to the old si
 
 | `--to` | Moves the app to |
 |---|---|
-| <!-- opscrew:generated retarget-ids -->`hetzner`, `digitalocean`, `contabo`, `ovhcloud`, `kamatera`, `linode`, `vultr`, `scaleway`, `upcloud`, `ionos`, `netcup`<!-- /opscrew:generated --> | A new server at that cloud provider |
+| <!-- opscrew:generated retarget-ids -->`hetzner`, `digitalocean`, `contabo`, `ovhcloud`, `kamatera`, `linode`, `vultr`, `scaleway`, `upcloud`, `ionos`<!-- /opscrew:generated --> | A new server at that cloud provider |
 | `own` | A server you already have (OpsCrew asks how to reach it), or [another app's server](#moving-onto-another-apps-server) |
 | `portainer` | An environment in the Portainer you run (OpsCrew asks for it) |
 | `cloudflare-workers`, `github-pages` | The other site host, for a site |

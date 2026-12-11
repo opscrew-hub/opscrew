@@ -11,17 +11,13 @@ locals {
     { protocol = "tcp", port = "443" },
     { protocol = "udp", port = "443" },
   ]
-  ssh_key_id = coalesce(var.ssh_key_id, var.ssh_public_key)
-  user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
-    ssh_public_key  = var.ssh_public_key
-    check_key_entry = var.check_key_line == "" ? "" : "\n      - ${jsonencode(var.check_key_line)}"
-    web             = var.web
-  })
 }
 
-# Portal-ordered netcup server adopted through OpsCrew's SCP connector (ADR 0029, D14).
-# netcup has no server-creation API and no official Terraform provider, so the server is ordered in
-# the Customer Control Panel (CCP) and recorded here once approved by plan hash.
+# The netcup server you ordered in the Customer Control Panel (CCP), adopted by its Server Control
+# Panel (SCP) id (ADR 0029, D14 and D15). netcup has no server-creation API and no official
+# Terraform provider, so this only records the server: OpsCrew's SCP connector adopts it after the
+# plan's approval (its deploy key and opscrew-app tag) and never wipes or reinstalls it. OpsCrew
+# then sets it up over SSH as a server you own, with its host plans.
 resource "terraform_data" "server" {
   input = {
     provider     = "netcup"
@@ -34,27 +30,23 @@ resource "terraform_data" "server" {
     ipv6_address = var.ipv6_address
     app_tag      = var.app_tag
     ssh_keys     = [var.ssh_public_key]
-    user_data    = local.user_data
   }
 
   lifecycle {
-    # Changing image or first-boot template after adoption/snapshot rebuild must never replace the
-    # server record silently.
+    # A changed size, image or address never replaces the record of a server you ordered.
     ignore_changes = [input]
   }
 }
 
 # The netcup hypervisor firewall, applied through OpsCrew's SCP connector after every apply
 # (ADR 0029, D8): the module describes the exact rules here so the plan, its hash-bound approval
-# and SecOps checks cover them, and outputs them as wanted_firewall. Planned only once a real
-# numeric netcup server_id has been adopted (never against a synthetic terraform_data UUID).
+# and SecOps checks cover them, and outputs them as wanted_firewall. It lists the server the
+# record above adopted, so a later server_id never moves it to another server.
 resource "terraform_data" "firewall" {
-  count = var.server_id != "" ? 1 : 0
-
   input = {
     name        = "${var.name}-firewall"
     description = "OpsCrew's firewall of ${var.name}."
-    server_ids  = [var.server_id]
+    server_ids  = [terraform_data.server.input.server_id]
     rules = concat(
       # SSH from the allowed networks; no rule once public SSH is closed (an empty list).
       [

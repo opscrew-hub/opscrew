@@ -42,6 +42,21 @@ export const findings = {
     message: `Environment "${name}" is ${kind}; OpsCrew deploys only to a single Docker host for now.`,
     hint: "Pick a single Docker host environment (Docker Standalone, directly or through the Portainer agent), then run `opscrew interview` again.",
   }),
+  swarmWorkerNode: (name: string): PortainerFinding => ({
+    code: "swarm-worker-node",
+    message: `Environment "${name}" points to a Docker Swarm worker node, which cannot deploy Swarm stacks.`,
+    hint: "Point Portainer at a Swarm manager node (or the Portainer agent running on a manager), then run the command again.",
+  }),
+  swarmManagers: (name: string, managers: number): PortainerFinding => ({
+    code: "swarm-managers",
+    message: `The Docker Swarm of environment "${name}" has ${managers} managers; OpsCrew deploys only to a Swarm with one manager for now.`,
+    hint: "Demote the other managers to workers (docker node demote <node>; workers may stay), or pick a standalone Docker environment, then run the command again.",
+  }),
+  swarmNodeIdMissing: (name: string): PortainerFinding => ({
+    code: "swarm-node-id-missing",
+    message: `Docker did not report the Swarm node id of environment "${name}", so OpsCrew cannot keep the app's data on that node.`,
+    hint: "Check `docker info` on the Swarm manager the environment points to, then run the command again.",
+  }),
   environmentDown: (name: string): PortainerFinding => ({
     code: "environment-down",
     message: `Portainer reports environment "${name}" as down.`,
@@ -61,6 +76,16 @@ export const findings = {
     code: "project-name-taken",
     message: `${plural(containers, "container")} on the environment belong${containers === 1 ? "s" : ""} to a Compose project named "${name}" that was started outside Portainer; a new stack with that name would take ${containers === 1 ? "it" : "them"} over.`,
     hint: `Choose another app name in \`opscrew interview\`, or stop that project yourself (docker compose -p ${name} down), then run the command again.`,
+  }),
+  swarmStackNameTaken: (name: string, services: number): PortainerFinding => ({
+    code: "swarm-stack-name-taken",
+    message: `${plural(services, "Swarm service")} on the environment belong${services === 1 ? "s" : ""} to a stack named "${name}" that was deployed outside Portainer (docker stack deploy); a new stack with that name would take ${services === 1 ? "it" : "them"} over.`,
+    hint: `Choose another app name in \`opscrew interview\`, or remove that stack yourself (docker stack rm ${name}), then run the command again.`,
+  }),
+  swarmConfigTaken: (name: string): PortainerFinding => ({
+    code: "swarm-config-taken",
+    message: `The Swarm already has a config named "${name}" with other content than the app stack's; OpsCrew never changes a config it did not create.`,
+    hint: `Remove or rename that config yourself (docker config rm ${name}), then run the command again.`,
   }),
   registryNameTaken: (name: string, id: number): PortainerFinding => ({
     code: "registry-name-taken",

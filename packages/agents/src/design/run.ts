@@ -115,6 +115,7 @@ import {
 } from "../providers";
 import { moveInProgress, requireNoMoveInProgress } from "../provision/guard";
 import {
+  adoptsServers,
   appMemoryMb,
   designOptionLine,
   hasDeployment,
@@ -123,6 +124,7 @@ import {
   type MemoryLimit,
   memoryHeadroom,
   type OwnServerConnection,
+  readAdoptedServer,
   readCreatedServer,
   readOwnServer,
   readPortainerConnection,
@@ -562,17 +564,26 @@ async function prodPlanOf(deps: PhaseDeps): Promise<DeployPlan | undefined> {
 /**
  * What the interview recorded about how the app's server is reached: for a provider whose servers
  * are set up by host plans, the server OpsCrew creates there (`.opscrew/server.json` → `created`,
- * ADR 0029 D15), with its address standing for the host; else the user's own server (`own`).
+ * ADR 0029 D15), with its address standing for the host, or the one the user ordered there that
+ * OpsCrew adopts (`adopted`, D14), which the internet reaches at the address provision reads; else
+ * the user's own server (`own`).
  */
 async function serverAnswers(
   deps: Pick<PhaseDeps, "paths">,
   requirements: Requirements,
 ): Promise<
-  | (Pick<OwnServerConnection, "home" | "reachable" | "serve" | "publicIpv4"> & { host: string })
+  | (Pick<OwnServerConnection, "home" | "reachable" | "serve" | "publicIpv4"> & { host?: string })
   | undefined
 > {
   const { provider } = requirements;
   if (!(isCloudProvider(provider) && setsUpByHostPlan(provider))) return readOwnServer(deps.paths);
+  if (adoptsServers(provider)) {
+    const adopted = await readAdoptedServer(deps.paths);
+    if (adopted === undefined) return undefined;
+    // The address is known once provision read it.
+    const host = adopted.ipv4 === undefined ? {} : { host: adopted.ipv4 };
+    return { reachable: true, serve: adopted.serve, ...host };
+  }
   const created = await readCreatedServer(deps.paths);
   return created === undefined ? undefined : { ...created, host: created.address };
 }
@@ -606,7 +617,14 @@ async function ownServerAccess(
   const reachable = input?.access === "public" || home ? true : recorded?.reachable;
   if (reachable === undefined) throw serverUnknown(requirements);
   const serving = ownServerServing({ reachable, serve: recorded?.serve, requirements });
-  if (serving === "proxy" && recorded !== undefined && !home && !mayHavePublicIpv4(recorded)) {
+  // Unknown for a server OpsCrew adopts until provision reads its address from the provider.
+  const host = recorded?.host;
+  if (
+    serving === "proxy" &&
+    !home &&
+    host !== undefined &&
+    !mayHavePublicIpv4({ host, publicIpv4: recorded?.publicIpv4 })
+  ) {
     const { message, hint } = proxyNeedsIpv4Message();
     throw new OpsCrewError("PHASE_PRECONDITION", message, { hint });
   }

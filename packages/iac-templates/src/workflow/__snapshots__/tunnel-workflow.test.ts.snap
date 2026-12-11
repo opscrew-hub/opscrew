@@ -38,6 +38,11 @@ on:
         required: false
         type: boolean
         default: false
+      values_only:
+        description: Roll out the environment's values with the image it runs, or build a new one if the code changed since; \`opscrew values set --redeploy\` sets it.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -60,9 +65,153 @@ jobs:
           echo "::error::This workflow deploys prod only from the branch $BRANCH, and this run is on $GITHUB_REF_NAME, so nothing was built or deployed. Start it on $BRANCH (Run workflow, then Use workflow from $BRANCH), or push to $BRANCH."
           exit 1
 
+  changes:
+    name: Check what changed since the running version
+    if: \${{ github.event_name == 'push' || (inputs.values_only && !inputs.digest) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      decision: \${{ steps.check.outputs.decision }}
+      image: \${{ steps.check.outputs.image }}
+      digest: \${{ steps.check.outputs.digest }}
+    steps:
+      - uses: <pin:ACTIONS.checkout>
+        with:
+          persist-credentials: false
+      - name: Log in to GitHub Container Registry
+        uses: <pin:ACTIONS.login>
+        with:
+          registry: ghcr.io
+          username: \${{ github.actor }}
+          password: \${{ secrets.GITHUB_TOKEN }}
+      - id: running
+        name: Read the commit the running version was built from
+        run: |
+          name="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          # One read, so the digest and the provenance are the same image's even if the label moves.
+          if ! inspected="$(docker buildx imagetools inspect "$name:opscrew-prod" --format '{{.Manifest.Digest}}{{"\\n"}}{{json .Provenance}}' 2> /dev/null)"; then exit 0; fi
+          digest="$(printf '%s\\n' "$inspected" | sed -n 1p | grep -Ex 'sha256:[0-9a-f]{64}')" || exit 0
+          commit="$(printf '%s\\n' "$inspected" | sed 1d | tr -d '\\r\\n' | awk '
+            {
+              while (match($0, /"vcs": *[{][^{}]*[}]/)) {
+                vcs = substr($0, RSTART, RLENGTH); $0 = substr($0, RSTART + RLENGTH)
+                if (match(vcs, /"revision": *"[^"]*"/)) {
+                  r = substr(vcs, RSTART, RLENGTH); sub(/^"revision": *"/, "", r); sub(/"$/, "", r)
+                  if (!(r in seen)) { seen[r] = 1; n++ }
+                }
+              }
+            }
+            END { if (n == 1) for (r in seen) print r }
+          ' | grep -Ex '[0-9a-f]{40}')" || exit 0
+          { echo "commit=$commit"; echo "digest=$name@$digest"; } >> "$GITHUB_OUTPUT"
+          echo "The running image $name@$digest was built from $commit."
+      - id: check
+        name: Compare the push with the running version
+        env:
+          RUNNING: \${{ steps.running.outputs.commit }}
+          DIGEST: \${{ steps.running.outputs.digest }}
+          TOKEN: \${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Every case OpsCrew can't decide deploys: deploy <reason> <why> says so and ends the step.
+          deploy() {
+            printf 'decision=deploy\\nreason=%s\\n' "$1" >> "$GITHUB_OUTPUT"
+            echo "This run deploys: $2"
+            exit 0
+          }
+          if [ -z "$RUNNING" ]; then
+            deploy no-record "the registry has no record of the commit the running version was built from."
+          fi
+          # The job's token for this one fetch, never kept in the checkout's settings.
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\\n')"
+          echo "::add-mask::$auth"
+          if ! GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" git fetch -q --no-tags --depth=1 origin "$RUNNING"; then
+            deploy missing-commit "Git could not fetch $RUNNING, the commit the running version was built from: the repository no longer has it, or Git could not reach the repository."
+          fi
+          changed="$RUNNER_TEMP/opscrew-changed"
+          # Without rename detection, a moved file lists both its paths.
+          git -c core.quotePath=false diff --no-renames --name-only "$RUNNING" HEAD > "$changed"
+          if grep -q '^"' "$changed"; then
+            deploy unusual-path "a changed path has a character git quotes, which OpsCrew does not compare."
+          fi
+          cat > "$RUNNER_TEMP/opscrew-rules" << 'RULES'
+          i+ ^.*$
+          d+ ^(Dockerfile)(/.*)?$
+          d+ ^(opscrew/runtime/compose[.]yaml)(/.*)?$
+          d+ ^(opscrew/runtime/edge/.*)(/.*)?$
+          d+ ^(opscrew/deploy-steps/.*)(/.*)?$
+          d+ ^([.]github/workflows/opscrew-deploy[.]yml)(/.*)?$
+          d+ ^(opscrew/secrets[.]sops[.]json)(/.*)?$
+          RULES
+          locale=C
+          result="$(LC_ALL="$locale" awk '
+            NR == FNR { kind[++n] = substr($0, 1, 2); re[n] = substr($0, 4); next }
+            {
+              if ($0 !~ /^.*$/ && odd == "") odd = $0
+              image = 0; deploy = 0
+              for (i = 1; i <= n; i++) if ($0 ~ re[i]) {
+                if (kind[i] == "d+") deploy = 1; else image = kind[i] == "i+"
+              }
+              if (image && read == "") read = $0
+              if (deploy && used == "") used = $0
+            }
+            END {
+              if (odd != "") print "unreadable path\\n" odd
+              else if (read != "") print "image-input changed\\n" read
+              else if (used != "") print "deploy-input same\\n" used
+              else print "none same"
+            }
+          ' "$RUNNER_TEMP/opscrew-rules" "$changed")"
+          verdict="$(printf '%s\\n' "$result" | sed -n 1p)"
+          path="$(printf '%s\\n' "$result" | sed -n 2p)"
+          # A values-only rollout (opscrew values set --redeploy) deploys the running image when the image
+          # reads no changed path; what only the deploy reads deploys anyway.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            case "$verdict" in
+              'deploy-input same' | 'none same')
+                if ! printf '%s\\n' "$DIGEST" | grep -Eqx '^ghcr\\.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$'; then
+                  deploy no-digest "the registry gave no digest of the running version to roll the values out with."
+                fi
+                { echo "image=same"; echo "digest=\${DIGEST#*@}"; } >> "$GITHUB_OUTPUT"
+                echo "This run rolls out the values with the running image $DIGEST: the image reads no file changed since $RUNNING."
+                exit 0 ;;
+            esac
+          fi
+          # Only awk's none skips; anything else it prints, or nothing (an awk that failed), deploys.
+          case "$verdict" in
+            'unreadable path')
+              deploy unreadable-path "$path changed since $RUNNING, and its name is not valid UTF-8, so this runner's awk can't match it against the rules." ;;
+            'image-input changed')
+              echo "image=changed" >> "$GITHUB_OUTPUT"
+              deploy image-input "$path changed since $RUNNING, and the image reads it." ;;
+            'deploy-input same')
+              echo "image=same" >> "$GITHUB_OUTPUT"
+              deploy deploy-input "$path changed since $RUNNING, and the deploy reads it." ;;
+            'none same') echo "image=same" >> "$GITHUB_OUTPUT" ;;
+            *) deploy unknown "awk gave no verdict OpsCrew knows, so it could not tell what the image and the deploy read." ;;
+          esac
+          count="$(wc -l < "$changed" | tr -d ' ')"
+          {
+            echo '### Nothing to deploy'
+            echo
+            printf 'This environment runs the version built from \`%s\`. Files changed since then: %s. Neither the image nor the deploy reads any of them, so this run builds and deploys nothing.\\n' "$RUNNING" "$count"
+            if [ "$count" -gt 0 ]; then
+              echo
+              echo '\`\`\`'
+              head -n 20 "$changed"
+              echo '\`\`\`'
+            fi
+            if [ "$count" -gt 20 ]; then echo; echo "And $((count - 20)) more."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # Last: a step that fails before here builds and deploys.
+          echo "decision=skip" >> "$GITHUB_OUTPUT"
+          echo "::notice::Nothing to deploy: none of the files changed since $RUNNING is read by the image or the deploy."
+
   paused:
     name: Report the deploy pause
-    if: \${{ !(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"shop/prod"') }}
+    needs: changes
+    if: \${{ !cancelled() && needs.changes.outputs.decision != 'skip' && (!(inputs.rollback || inputs.digest) && contains(vars.OPSCREW_DEPLOY_PAUSED, '"shop/prod"')) }}
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -70,6 +219,7 @@ jobs:
         env:
           KEY: "shop/prod"
           PAUSED: \${{ vars.OPSCREW_DEPLOY_PAUSED }}
+          VALUES_ONLY: \${{ inputs.values_only && needs.changes.outputs.digest || '' }}
         run: |
           set -euo pipefail
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
@@ -78,7 +228,9 @@ jobs:
             commit="$(field commit)"
             image="$(field image)"
             if [[ "$image" == sha256:* ]]; then image="\${image:0:19}"; fi
-            text="Deploys of $KEY are paused since $since: \\\`opscrew rollback\\\` pinned it to \${commit:0:7} (\${image}). This run built \${GITHUB_SHA:0:7} but didn't deploy it. \\\`opscrew rollback --resume --deploy\\\` deploys the branch's latest commit."
+            skipped="This run built \${GITHUB_SHA:0:7} but didn't deploy it."
+            if [[ -n "$VALUES_ONLY" ]]; then skipped="This run would have rolled out new values for \${GITHUB_SHA:0:7} but didn't deploy them."; fi
+            text="Deploys of $KEY are paused since $since: \\\`opscrew rollback\\\` pinned it to \${commit:0:7} (\${image}). \${skipped} \\\`opscrew rollback --resume --deploy\\\` deploys the branch's latest commit."
           elif [[ "$(field reason)" == rotation ]]; then
             text="Deploys of $KEY are paused since $since for a credential rotation's window: \\\`opscrew rotate\\\` with its services, or with \\\`--undo\\\`, ends it."
           else
@@ -89,7 +241,8 @@ jobs:
 
   build:
     name: Build the image
-    if: \${{ github.ref == 'refs/heads/main' && (!(inputs.rollback || inputs.digest)) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -164,7 +317,8 @@ jobs:
 
   verify:
     name: Check where the image was built
-    if: \${{ github.ref == 'refs/heads/main' && (inputs.rollback || inputs.digest) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && (inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest))) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -182,7 +336,7 @@ jobs:
       - id: provenance
         name: Check the image's provenance
         env:
-          DIGEST: \${{ inputs.digest }}
+          DIGEST: \${{ inputs.digest || needs.changes.outputs.digest }}
           TAG: \${{ inputs.tag }}
           BUILD_BRANCH: "main"
           GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
@@ -401,7 +555,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml opscrew/runtime/edge "deploy@\${HOST}:/srv/apps/shop/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/db.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'
           # OpsCrew's snapshots of shop's data on the app's server, generated from opscrew/plan.yaml; each deploy uploads it.
@@ -1294,6 +1448,7 @@ jobs:
             printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
             exit 1
           fi
+          rm -f .start.switched
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
@@ -1375,7 +1530,7 @@ jobs:
             if [ -f "$EDGE_DIR"/sites/shop.additions ]; then cp "$EDGE_DIR"/sites/shop.additions .additions.previous; fi
             cp edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy
             rm -f "$EDGE_DIR"/sites/shop.additions
-            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
+            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
               if [ "\${_switch_mode:-}" = rolling ]; then
                 if [ -n "\${old:-}" ]; then
                   _old_first="$(printf '%s' "$old" | awk '{print $1}')"
@@ -1506,7 +1661,7 @@ jobs:
             _switch_mode=rolling
             install_edge
             _switch_mode=""
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
@@ -1522,7 +1677,7 @@ jobs:
             fi
             trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
             docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
             docker compose up -d --no-deps --remove-orphans app
             new="$(docker compose ps -aq app)"
             name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -1633,6 +1788,13 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+          values=
+          if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -1670,6 +1832,7 @@ jobs:
                 fi
               fi
               rm -f .database.changed
+              restore_values
               docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
               docker compose up -d --no-deps app-proxy
               trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true' EXIT
@@ -1686,12 +1849,14 @@ jobs:
               docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
             } >&2
             if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-            rm -f .env.previous .processes.previous
+            rm -f .env.previous .processes.previous .start.switched
             echo "$result"
             exit 0
           fi
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi
-          if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -1699,6 +1864,7 @@ jobs:
           fi
           APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
           export APP_IMAGE
+          restore_values
           {
             docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
             docker compose up -d --no-deps app-proxy
@@ -1721,7 +1887,7 @@ jobs:
             done
           } >&2
           if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-          rm -f .env.previous .processes.previous
+          rm -f .env.previous .processes.previous .start.switched
           echo restored
           REMOTE
           outcome=unchanged

@@ -150,6 +150,7 @@ export {
   ALLOY_SHARED_VERSION_FILE,
   addonDir,
   appDirs,
+  CADDY_RELOAD,
   checkKeyComment,
   checkKeyLine,
   DRILL_DIR,
@@ -252,6 +253,7 @@ export {
   planCrashLoopRearm,
   renderCrashLoopScript,
 } from "./crash-loop";
+export type { DataVolumeFacts, DataVolumeInput } from "./data-volume";
 export {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_ERRORS,
@@ -358,8 +360,10 @@ export {
   HomeNetworkSchema,
 } from "./home-network";
 export {
+  inspectDataVolume,
   inspectHost,
   inspectRunners,
+  inspectStorageServer,
   inspectUptimeReport,
   probePrivilege,
   readGrant,
@@ -380,6 +384,7 @@ export {
   type AddonEnable,
   type AddonPlanKind,
   planAddon,
+  planDataVolume,
   planGrant,
   planHost,
   planLoadBalancerPrivateFilter,
@@ -394,6 +399,7 @@ export {
   planRunner,
   planRunnerHost,
   planServerFirewall,
+  planStorage,
   planTailscaleMesh,
   planTeardown,
   planTunnelToken,
@@ -429,6 +435,42 @@ export {
   serverFirewallNetworksJson,
   serverFirewallRulesFile,
 } from "./server-firewall";
+export {
+  STORAGE_EDGE_DIR,
+  STORAGE_KEYS_FOLDER,
+  STORAGE_SFTP_USER,
+  type StorageFacts,
+  type StorageInput,
+} from "./storage";
+export {
+  type ApplySwarmDeployOptions,
+  type ApplySwarmRemoveOptions,
+  applySwarmPlan,
+  inspectSwarmHost,
+  type PlanSwarmDeployInput,
+  parseSwarmInspectOutput,
+  parseSwarmPublishedPorts,
+  planSwarmDeploy,
+  planSwarmRemove,
+  SWARM_HOST_PLAN_VERSION,
+  SWARM_INSPECT_SCRIPT,
+  type SwarmConfigFile,
+  type SwarmFinding,
+  type SwarmFindingCode,
+  SwarmFindingCodeSchema,
+  SwarmFindingSchema,
+  type SwarmHostFacts,
+  SwarmHostFactsSchema,
+  type SwarmHostPlan,
+  SwarmHostPlanSchema,
+  type SwarmServiceEntry,
+  SwarmServiceEntrySchema,
+  type SwarmStackEntry,
+  SwarmStackEntrySchema,
+  swarmPlanHash,
+  swarmStackFilePath,
+  swarmStackName,
+} from "./swarm";
 export {
   DEFAULT_HEADSCALE_POLICY_PATH,
   MeshControlUrlSchema,

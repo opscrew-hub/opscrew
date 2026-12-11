@@ -83,6 +83,7 @@ validation rules as `opscrew/plan.yaml`.
 | `app.releaseCommand` | Command run before each new version takes traffic (for example database migrations). |
 | `app.memoryMb` | Memory limit of the web process, in MB. |
 | `app.maxBodyMb` | Largest request body the reverse proxy accepts, in MB. |
+| `app.capAdd` | Linux capabilities added back to the app's container after `cap_drop: [ALL]`, for an image that starts as root and drops to its own user (gosu, s6-overlay, LinuxGSM). Only the [companions'](companions.md) allowlist: `CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `NET_BIND_SERVICE`, `FOWNER`, `FSETID`, `KILL`, each once; never `SYS_ADMIN`, `NET_ADMIN` or `ALL`. `no-new-privileges` stays. Design copies it into `plan.yaml`, where it is shown and approved with the plan; a value set by hand in `plan.yaml` stays while `declared.yaml` sets none. |
 | `app.env[]` | Variables the app reads: `name` (required), plus optional `secret`, `optional` and `buildArg`. Names only. **Never put secret values here.** |
 | `app.build.builder` | Image builder: `generated-dockerfile`, `own-dockerfile`, `buildpacks` or `railpack`. Treated as your own choice (`chosen: user`) and checked against what that builder supports. |
 | `app.build.runtime` | Runtime `{ language, version }` handed to the builder. |
@@ -272,12 +273,12 @@ targets that cannot run every part:
   [game-server action agent](game-server-agent.md), which runs on a server).
 - **Server-less targets** ([Cloudflare hosting](cloudflare-hosting.md),
   [GitHub Pages](github-pages.md)): `processes`, `services`, `storage`, `companions`, `game` and
-  image-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`) are
-  reported as not used there instead of being refused. On static sites (GitHub Pages and static
-  Cloudflare hosting), `app.port` and `app.healthPath` are also reported as not used.
+  image-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `capAdd`,
+  `build`) are reported as not used there instead of being refused. On static sites (GitHub Pages
+  and static Cloudflare hosting), `app.port` and `app.healthPath` are also reported as not used.
 - **Hosting accounts** ([cPanel, Plesk, DirectAdmin or SFTP](hosting-accounts.md)): `processes`,
-  `services`, `companions`, `game` and image-only `app` fields are reported as not used; `storage`
-  and `releaseCommand` still apply.
+  `services`, `companions`, `game` and image-only `app` fields (`capAdd` among them) are
+  reported as not used; `storage` and `releaseCommand` still apply.
 - **Managed clouds** ([AWS](aws.md), [Azure](azure.md), [Google Cloud](gcp.md)): `app.port`,
   `app.healthPath` and `app.env` apply; all other fields are reported as not used there.
 

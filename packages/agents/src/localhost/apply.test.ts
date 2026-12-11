@@ -1,5 +1,6 @@
 // A deploy on this computer that finds the app held by a credential rotation (025, T2507).
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -41,6 +42,51 @@ describe("applyLocal's build on this computer", () => {
     expect(build).not.toContain("--secret");
     const appEnv = await readFile(join(appFolder(deps.paths, plan), "app.env"), "utf8");
     expect(appEnv).not.toContain("PLUGINS");
+  });
+});
+
+describe("applyLocal's values beside the localhost workflow's (077)", () => {
+  it("keeps the values the app ran with for the rollback, never an older copy, and no earlier run's marker", async () => {
+    const RUNS = "GREETING=v2-the-app-runs\n";
+    for (const before of ["values", "none"] as const) {
+      const computer = new FakeComputer();
+      const { deps, root } = await localProject(localPlan(), computer);
+      const folder = appFolder(deps.paths, localPlan());
+      // What the localhost target's own workflow left: the values the app runs, the ones before
+      // them, and the marker of its switch.
+      await mkdir(folder, { recursive: true });
+      if (before === "values") await writeFile(join(folder, "app.env"), RUNS);
+      await writeFile(join(folder, "app.env.previous"), "GREETING=v1-from-before\n");
+      await writeFile(join(folder, ".start.switched"), "");
+      await writeFile(join(root, "Dockerfile"), "FROM node:22-alpine\n");
+      // The start fails; what the rollback finds is what it would put back.
+      let atRollback: { previous?: string; marker: boolean } | undefined;
+      computer.script = (script) => {
+        if (script.includes("no-previous")) {
+          const previous = join(folder, "app.env.previous");
+          atRollback = {
+            ...(existsSync(previous) ? { previous: readFileSync(previous, "utf8") } : {}),
+            marker: existsSync(join(folder, ".start.switched")),
+          };
+          return { exitCode: 0, stdout: "unchanged\n", stderr: "" };
+        }
+        if (script.includes("docker build"))
+          return { exitCode: 0, stdout: "opscrew-local/shop:0123456789ab\n", stderr: "" };
+        if (script.includes("echo started >"))
+          return { exitCode: 1, stdout: "", stderr: "::error::The new version failed.\n" };
+        return { exitCode: 0, stdout: "", stderr: "" };
+      };
+
+      await expect(
+        runProvision(deps, { services: { localhost: computer.services() } }),
+      ).rejects.toThrow("The previous version keeps running.");
+      expect(atRollback).toEqual(
+        before === "values" ? { previous: RUNS, marker: false } : { marker: false },
+      );
+      if (before === "values" && process.platform !== "win32") {
+        expect((await stat(join(folder, "app.env.previous"))).mode & 0o777).toBe(0o600);
+      }
+    }
   });
 });
 

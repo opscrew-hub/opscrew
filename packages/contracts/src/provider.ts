@@ -57,6 +57,13 @@ export interface ModuleCall {
    * provider (DigitalOcean's app tag); absent, the server's own module manages it.
    */
   appTag?: string;
+  /**
+   * An HCL expression of the ids of the volumes attached to this server
+   * (`[module.volume_<server>.volume_id]`, ADR 0029, D16), for a storage server on a provider that
+   * declares `volume`. A provider whose server takes the attachment (Scaleway, UpCloud, OVHcloud)
+   * reads it in {@link ProviderTerraform.moduleArguments}; the others ignore it.
+   */
+  volumeIds?: string;
 }
 
 /** A secret-scanning rule for the provider's credential format (`opscrew scan`). */
@@ -179,6 +186,12 @@ export interface ProviderOffering {
    * `static-prices.ts` (single copy of prices; absent when the provider has no managed LB).
    */
   loadBalancer?: ProviderLoadBalancerPricing;
+  /**
+   * The attached volume's published price (ADR 0029, D16), which design's cost line for a storage
+   * server reads unless the connector's `ProviderExtras.volumePerGbMonth` has a live one. Present
+   * exactly when `declaration.json` declares `volume` (the registry checks it).
+   */
+  volume?: ProviderVolumePricing;
 }
 
 /** What the root module, the vendored server module and SecOps need. */
@@ -249,6 +262,13 @@ export interface ProviderTerraform {
    * declares `loadBalancer`.
    */
   loadBalancerModule?: ProviderLoadBalancerModuleSpec;
+  /**
+   * The vendored attached-volume module (ADR 0029, D16), embedded from the package's `volume/`
+   * folder: iac-templates writes it beside the server module and renders one `module
+   * "volume_<server>"` call per storage server from it. Present exactly when `declaration.json`
+   * declares `volume` (the registry checks it).
+   */
+  volumeModule?: ProviderVolumeModuleSpec;
   /** The comment above the provider block, for example `Token from the HCLOUD_TOKEN …`. */
   credentialsComment: string;
   /** Whether the server module has a `delete_protection` switch. */
@@ -573,6 +593,66 @@ export interface ProviderLoadBalancerDeclaration {
   sourceFiltering: boolean;
 }
 
+/**
+ * The names a provider's volume module call is rendered from (ADR 0029, D16): HCL names the
+ * provider turns into its module's arguments (`name`, `location`, `size_gb`, `labels`,
+ * `delete_protection`, and `server_id` where the volume takes the attachment).
+ */
+export interface ProviderVolumeCall {
+  /** The storage server's root-variable prefix (`<server>_`), as its server module call has it. */
+  prefix: VariablePrefix;
+  /** The storage server's name in the plan (`servers[].name`). */
+  server: string;
+  /** The volume module call's name in the root module, `volume_<server>`. */
+  module: string;
+  /** The storage server's module call's name, `server_<server>`, whose outputs give its id. */
+  serverModule: string;
+}
+
+/**
+ * A provider's vendored attached-volume module (ADR 0029, D16). Its outputs are `volume_id` and
+ * `device_path`, a stable path the provider documents or the `/dev/disk/by-id/` path its serial
+ * gives, which the storage server's mount step reads.
+ */
+export interface ProviderVolumeModuleSpec {
+  /** Its folder name in the user's repository, beside the server module. */
+  name: string;
+  /** Its files (path within the folder → content), from `src/generated/volume-module.ts`. */
+  files: Readonly<Record<string, string>>;
+  /** The HCL arguments of the `module "volume_<server>"` call iac-templates renders, in order. */
+  arguments(call: ProviderVolumeCall): readonly (readonly [string, string])[];
+}
+
+/** A provider's published attached-volume price (ADR 0029, D16), in its offering's currency. */
+export interface ProviderVolumePricing {
+  /** Net price of one GB a month, which design multiplies by `servers[].storage.volumeGb`. */
+  perGbMonth: number;
+  /** ISO 8601 date-time the price was read from the provider's page, which design shows. */
+  pricesAsOf: string;
+  /** The provider's plain public pricing page (https, no query), which design cites. */
+  pricingSource: string;
+  /** How the provider bills the volume, which design's cost line says. */
+  billing: "hourly" | "monthly";
+}
+
+/**
+ * A provider's attached block storage, declared in `declaration.json` (ADR 0029, D16); absent when
+ * the provider has none, so a created storage server there is refused. The volume is always
+ * created at its server's location.
+ */
+export interface ProviderVolumeDeclaration {
+  /** The smallest volume in whole GB, which plan-schema's `servers[].storage.volumeGb` check reads. */
+  minGb: number;
+  /** The largest volume in whole GB, which plan-schema's `servers[].storage.volumeGb` check reads. */
+  maxGb: number;
+  /**
+   * How a volume grows, which design's grow plan and the guide read: `online` with the server
+   * running, `stopped` with it powered off, `unknown` when the provider doesn't document it (the
+   * grow plan then stops the server).
+   */
+  resize: "online" | "stopped" | "unknown";
+}
+
 /** Optional scoped controller-token capability for on-demand autoscaling pools (ADR 0042 D5). */
 export interface ProviderControllerTokenDeclaration {
   /** How the provider isolates the controller token (one dedicated project holding only the pool). */
@@ -625,6 +705,8 @@ export interface CloudProviderDeclaration<Pattern = RegExpJson> {
   loadBalancer?: ProviderLoadBalancerDeclaration;
   /** Optional scoped controller-token capability for on-demand pools (ADR 0042 v2); absent if unsupported. */
   controllerToken?: ProviderControllerTokenDeclaration;
+  /** Optional attached block storage for a created storage server (ADR 0029, D16). */
+  volume?: ProviderVolumeDeclaration;
 }
 
 /**

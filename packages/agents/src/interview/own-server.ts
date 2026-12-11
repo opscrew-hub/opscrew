@@ -14,6 +14,8 @@ import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
 import { FIRST_APP, mayHaveFurtherApps } from "../apps/choice";
 import {
+  type AdoptedServer,
+  AdoptedServerSchema,
   type CreatedServer,
   CreatedServerSchema,
   deepDomainProblem,
@@ -74,13 +76,23 @@ export const CREATED_SERVER_FIELDS = [
 /** One follow-up answer for a new server OpsCrew creates on the user's own hardware. */
 export type CreatedServerField = (typeof CREATED_SERVER_FIELDS)[number];
 /**
+ * The follow-up answers for a server the user ordered in its provider's portal, which OpsCrew
+ * adopts and sets up by host plans (ADR 0029, D14 and D15): its id in the provider's panel, the key
+ * of its root login and how it serves the site.
+ */
+export const ADOPTED_SERVER_FIELDS = ["id", "key", "serve"] as const;
+/** One follow-up answer for a server OpsCrew adopts. */
+export type AdoptedServerField = (typeof ADOPTED_SERVER_FIELDS)[number];
+/**
  * The terminal's first question for a server the user already has: one of theirs, or the server
  * of another of their OpsCrew apps ({@link askServerQuestions}). Never an answer of its own: the
  * `server.shares` answers say the second.
  */
 export const SERVER_KIND_ID = "server.kind";
 /** Id of a follow-up question, for example `server.host`. */
-export type ServerQuestionId = `server.${ServerField | CreatedServerField}` | typeof SERVER_KIND_ID;
+export type ServerQuestionId =
+  | `server.${ServerField | CreatedServerField | AdoptedServerField}`
+  | typeof SERVER_KIND_ID;
 
 /** A follow-up question for a server the user already has (same shape as a {@link Question}). */
 export interface ServerQuestion extends Omit<Question, "id"> {
@@ -1142,6 +1154,114 @@ export function answersToCreatedServer(
     ...(agent ? {} : { keyPath }),
     agent,
     ...access,
+  });
+}
+
+/** Options of {@link buildAdoptedServerQuestions} and {@link answersToAdoptedServer}. */
+export interface AdoptedServerContext
+  extends Pick<OwnServerContext, "cloudflareDomain" | "domain" | "noWeb"> {
+  /** The provider the server was ordered at, one whose servers OpsCrew adopts. */
+  provider: string;
+  /** The answers recorded earlier (`.opscrew/server.json` → `adopted`); pre-filled as defaults. */
+  previous?: AdoptedServer;
+}
+
+/** `context` for the access answers of a server the internet reaches, as an adopted one is. */
+function adoptedAccess(context: AdoptedServerContext): AccessContext {
+  const { provider: _provider, previous, ...rest } = context;
+  return previous === undefined
+    ? rest
+    : { ...rest, previous: { reachable: true, serve: previous.serve } };
+}
+
+/**
+ * The follow-up questions for a server the user ordered in its provider's portal, which OpsCrew
+ * adopts once the plan is approved: its id in the provider's panel, the SSH key of its root login
+ * (a path, or the SSH agent) and how it serves the site. Never an address, a port, a user, a
+ * password or a passphrase: provision reads the address from the provider, and logs in as root.
+ */
+export function buildAdoptedServerQuestions(context: AdoptedServerContext): ServerQuestion[] {
+  const { displayName, serverNoun, texts } = cloudProvider(context.provider);
+  const { previous } = context;
+  return [
+    {
+      id: "server.id",
+      prompt: `What is the id of the ${serverNoun} you ordered at ${displayName}?`,
+      help: `The number ${texts.runbook.console} shows for the ${serverNoun}, for example 123456. OpsCrew adopts it once you approve the plan, and never wipes or reinstalls it: order it with Ubuntu 24.04 and your SSH key for root.`,
+      kind: "text",
+      ...withDefault(previous?.serverId),
+      required: true,
+    },
+    {
+      id: "server.key",
+      prompt: `Which SSH key logs in to the ${serverNoun} as root?`,
+      help: `The path to the private key whose public half you gave ${displayName} for the ${serverNoun}'s root login, for example ~/.ssh/id_ed25519, or \`agent\` to use the key in your SSH agent. OpsCrew sets the ${serverNoun} up over SSH with it and never asks for a password or passphrase.`,
+      kind: "text",
+      default: previous?.keyPath ?? "agent",
+      required: true,
+    },
+    ...serveQuestions(adoptedAccess(context), false),
+  ];
+}
+
+/**
+ * Validates the follow-up answers for a server OpsCrew adopts. Answers that were not given fall
+ * back to `context.previous` (the SSH agent when there is none). The id is the provider's numeric
+ * id; the serving answer is a reachable server's. Throws `OpsCrewError("INVALID_INPUT")` naming
+ * each missing or invalid answer; a password, a passphrase or key material is always refused, and
+ * never echoed.
+ */
+export function answersToAdoptedServer(
+  split: Pick<FollowUps<AdoptedServerField>, "values" | "unknown">,
+  context: AdoptedServerContext,
+): AdoptedServer {
+  const { serverNoun } = cloudProvider(context.provider);
+  const { previous } = context;
+  const problems: string[] = [];
+  refuseSecretAnswers(split.unknown);
+  if (split.unknown.length > 0) {
+    problems.push(
+      `${split.unknown.join(", ")}: not asked for a ${serverNoun} you ordered (use ${ADOPTED_SERVER_FIELDS.map((f) => `server.${f}`).join(", ")})`,
+    );
+  }
+  let serverId = previous?.serverId;
+  if (!isBlank(split.values.id)) {
+    const typed = String(split.values.id).trim();
+    serverId = /^[1-9][0-9]*$/.test(typed) ? typed : undefined;
+    if (serverId === undefined) {
+      problems.push(`server.id: write the ${serverNoun}'s numeric id, such as 123456`);
+    }
+  } else if (serverId === undefined) {
+    problems.push(`server.id (the id of the ${serverNoun} you ordered) is missing`);
+  }
+  const { agent, keyPath } = keyAnswer(
+    split.values.key,
+    { agent: previous?.agent ?? true, keyPath: previous?.keyPath },
+    problems,
+  );
+  const access = accessAnswers(
+    { reachable: "yes", serve: split.values.serve },
+    adoptedAccess(context),
+    undefined,
+    false,
+    problems,
+  );
+  if (problems.length > 0 || serverId === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Some answers about the ${serverNoun} you ordered are missing or not valid: ${problems.join("; ")}.`,
+      { hint: FIX_ANSWERS_HINT },
+    );
+  }
+  // The same server keeps the addresses provision read; another one's are read again.
+  const same = previous?.serverId === serverId;
+  return AdoptedServerSchema.parse({
+    serverId,
+    ...(same && previous.ipv4 !== undefined ? { ipv4: previous.ipv4 } : {}),
+    ...(same && previous.ipv6 !== undefined ? { ipv6: previous.ipv6 } : {}),
+    ...(agent ? {} : { keyPath }),
+    agent,
+    serve: access.serve,
   });
 }
 

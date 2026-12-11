@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
-  ageRecipientOf,
+  ageIdentities,
   ensureStateDir,
   listText,
   OpsCrewError,
@@ -35,15 +35,13 @@ export interface RestoreResult {
   conflicts?: { paths: string[]; values: string[] };
 }
 
-/** The `AGE-SECRET-KEY-1…` line of a key file's text (or the key alone), checked. */
+/**
+ * Every identity line of a key file's text (or the key alone), of either kind, joined by newlines
+ * as sops reads `SOPS_AGE_KEY`. Checked by form only, so a post-quantum key reaches sops on any
+ * Node.js.
+ */
 function identityOf(text: string): string {
-  const line = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .find((l) => l.startsWith("AGE-SECRET-KEY-1"));
-  const identity = line ?? text.trim();
-  ageRecipientOf(identity);
-  return identity;
+  return ageIdentities(text).join("\n");
 }
 
 /** The copy to restore from: `from` (a full path, or one relative to the project), else the repository's. */
@@ -70,7 +68,8 @@ async function readCopyToRestore(
 
 /**
  * Rebuilds this computer's files from the recovery copy with the user's age key
- * (`input.identity`: the key, or the text of the key file OpsCrew wrote), decrypted by sops
+ * (`input.identity`: the key, or the text of a key file, which may hold a legacy and a post-quantum
+ * key; sops tries each), decrypted by sops
  * through pipes (FR-1413). The copy is the environment's in the repository (`copyPath`), or
  * `input.from`, such as the folder copy. Only the copy's allowed paths are accepted. A local file
  * that exists and differs stops the restore before any write and is listed, with the names of the
@@ -84,7 +83,7 @@ export async function restoreRecoveryCopy(
   input: { identity: string; from?: string; onConflict?: "use-copy" | "keep-local" },
 ): Promise<RestoreResult> {
   const identity = identityOf(input.identity);
-  deps.redactor.addLiteral(identity, "age-identity");
+  for (const line of identity.split("\n")) deps.redactor.addLiteral(line, "age-identity");
   const { encrypted, name } = await readCopyToRestore(deps, input.from);
   const plaintext = await sopsDecrypt(
     await sopsBinary(deps),

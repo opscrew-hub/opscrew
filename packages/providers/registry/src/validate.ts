@@ -8,6 +8,7 @@ import { isRecord, OpsCrewError, zodIssues } from "@opscrew/core";
 import {
   CurrencySchema,
   hostPlanProviderIds,
+  IsoDateTimeSchema,
   PlainUrlSchema,
   RegionSchema,
 } from "@opscrew/plan-schema";
@@ -145,7 +146,23 @@ const offering = z.object({
       monthly: z.record(z.string().min(1), z.number().finite().positive()),
     })
     .optional(),
+  volume: z
+    .object({
+      perGbMonth: z.number().finite().positive(),
+      pricesAsOf: IsoDateTimeSchema,
+      pricingSource: PlainUrlSchema,
+      billing: z.enum(["hourly", "monthly"]),
+    })
+    .optional(),
 });
+
+/** A vendored module beside the server module (load balancer, volume): its folder and files. */
+const sideModuleName = z.string().regex(/^[a-z][a-z0-9-]*$/, "must be a lower-case folder name");
+const sideModuleFiles = z
+  .record(z.string().min(1), z.string().min(1))
+  .refine((f) => ["main.tf", "variables.tf", "outputs.tf", "versions.tf"].every((k) => k in f), {
+    message: "must contain main.tf, variables.tf, outputs.tf, and versions.tf",
+  });
 
 const moduleFiles = z.record(z.string(), z.string()).superRefine((files, ctx) => {
   if (Object.keys(files).length === 0) ctx.addIssue({ code: "custom", message: "has no files" });
@@ -209,15 +226,8 @@ const terraform = z.object({
   module: z.object({ name: z.string(), files: moduleFiles }),
   loadBalancerModule: z
     .object({
-      name: z.string().regex(/^[a-z][a-z0-9-]*$/, "must be a lower-case folder name"),
-      files: z
-        .record(z.string().min(1), z.string().min(1))
-        .refine(
-          (f) => ["main.tf", "variables.tf", "outputs.tf", "versions.tf"].every((k) => k in f),
-          {
-            message: "must contain main.tf, variables.tf, outputs.tf, and versions.tf",
-          },
-        ),
+      name: sideModuleName,
+      files: sideModuleFiles,
       hasIpv6Output: z.boolean().optional(),
       privateNetwork: z
         .object({
@@ -227,6 +237,13 @@ const terraform = z.object({
         .optional(),
       serverFirewallArg: z.tuple([z.string().min(1), z.string().min(1)]).optional(),
       arguments: fn<NonNullable<Definition["terraform"]["loadBalancerModule"]>["arguments"]>(),
+    })
+    .optional(),
+  volumeModule: z
+    .object({
+      name: sideModuleName,
+      files: sideModuleFiles,
+      arguments: fn<NonNullable<Definition["terraform"]["volumeModule"]>["arguments"]>(),
     })
     .optional(),
   credentialsComment: z.string(),
@@ -413,7 +430,9 @@ function checkCoordinates({ regions }: Definition, ctx: z.RefinementCtx): void {
  * A provider whose servers are set up by host plans (ADR 0029, D15): Terraform deletes its
  * servers, no first boot is handed to them, and its module creates them with a real provider. Its
  * locations need no coordinates: OpsCrew doesn't know where its servers are, as for a server the
- * user owns.
+ * user owns. One whose servers are ordered in its portal and adopted (D14) is the exception to the
+ * first and the last: the plan never deletes such a server (its connector releases it) and its
+ * module only records it in built-in resources.
  */
 function checkHostPlan({ terraform }: Definition, ctx: z.RefinementCtx): void {
   const refuse = (field: string, problem: string) =>
@@ -422,9 +441,14 @@ function checkHostPlan({ terraform }: Definition, ctx: z.RefinementCtx): void {
       path: ["terraform", field],
       message: `${problem} with serverSetup host-plan`,
     });
-  if (terraform.connectorRemoval) refuse("connectorRemoval", "must be false");
+  const adopted = terraform.connectorServerAdoption === true;
+  if (terraform.connectorRemoval && !adopted) {
+    refuse("connectorRemoval", "must be false (unless connectorServerAdoption)");
+  }
   if (terraform.firstBoot !== undefined) refuse("firstBoot", "must be absent");
-  if (terraform.builtinOnly === true) refuse("builtinOnly", "must not be true");
+  if (terraform.builtinOnly === true && !adopted) {
+    refuse("builtinOnly", "must not be true (unless connectorServerAdoption)");
+  }
 }
 
 /**
@@ -462,27 +486,14 @@ function checkDeclaration(
       });
     }
   }
-  const hasDeclaredLb = declared.loadBalancer !== undefined;
-  const hasLbModule = definition.terraform.loadBalancerModule !== undefined;
-  const hasLbPricing = definition.offering.loadBalancer !== undefined;
-  if (hasDeclaredLb !== hasLbModule) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["terraform", "loadBalancerModule"],
-      message: hasDeclaredLb
-        ? "is required when declaration.json declares loadBalancer"
-        : "requires declaration.json to declare loadBalancer",
-    });
-  }
-  if (hasDeclaredLb !== hasLbPricing) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["offering", "loadBalancer"],
-      message: hasDeclaredLb
-        ? "is required when declaration.json declares loadBalancer"
-        : "requires declaration.json to declare loadBalancer",
-    });
-  }
+  checkParity("loadBalancer", declared.loadBalancer !== undefined, ctx, [
+    [["terraform", "loadBalancerModule"], definition.terraform.loadBalancerModule],
+    [["offering", "loadBalancer"], definition.offering.loadBalancer],
+  ]);
+  checkParity("volume", declared.volume !== undefined, ctx, [
+    [["terraform", "volumeModule"], definition.terraform.volumeModule],
+    [["offering", "volume"], definition.offering.volume],
+  ]);
   if (declared.loadBalancer !== undefined && definition.offering.loadBalancer !== undefined) {
     const monthly = definition.offering.loadBalancer.monthly;
     for (const size of declared.loadBalancer.sizes) {
@@ -536,6 +547,28 @@ function checkDeclaration(
           "terraform.poolResourcesHcl is required when declaration.json declares controllerToken (ADR 0042 v2)",
       });
     }
+  }
+}
+
+/**
+ * A capability's definition fields are present exactly when `declaration.json` declares it (the
+ * load balancer, ADR 0029 D16's volume).
+ */
+function checkParity(
+  capability: string,
+  declared: boolean,
+  ctx: z.RefinementCtx,
+  fields: readonly (readonly [path: readonly string[], value: unknown])[],
+): void {
+  for (const [path, value] of fields) {
+    if (declared === (value !== undefined)) continue;
+    ctx.addIssue({
+      code: "custom",
+      path: [...path],
+      message: declared
+        ? `is required when declaration.json declares ${capability}`
+        : `requires declaration.json to declare ${capability}`,
+    });
   }
 }
 

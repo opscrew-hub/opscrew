@@ -89,6 +89,14 @@ this task connects them.
       (a test).
     - **The rest of the flow:** drift reads the server, and destroy releases it without deleting it
       (tests).
+    - **First boot (the lead, 2026-12-10):** netcup can't run OpsCrew's first boot on a server it
+      doesn't reinstall, so the adopted server is set up the way ADR 0029 D15 sets up a Proxmox VE
+      VM: by the own-server host plans over the root login netcup gives a new server, approved by
+      hash, with its host key pinned. No reinstall. A test with fakes shows the hand-off runs only
+      after the adoption and `readyNewServer` never waits for a first boot. Decided (route A, ADR
+      0029 D14 amended in 430ddc52a): netcup declares `serverSetup: "host-plan"` and is an own
+      target with `created: { provider: netcup, serverType, location? }`; the registry's
+      `checkHostPlan` and plan-schema's `created` and requirements change as that amendment says.
     - **The guide:** it matches the code, step by step.
     - **No live call:** T6312 stays the live pass.
   - **Effort:** xhigh.

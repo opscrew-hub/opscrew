@@ -219,12 +219,16 @@ export function buildQuestions(
       kind: "single-select",
       options: [
         // A provider whose servers are set up by host plans creates a new server of the user's own
-        // (ADR 0029, D15); its follow-ups come from `buildCreatedServerQuestions`.
-        ...CLOUD_PROVIDERS.map(({ id, displayName, serverNoun, texts }) => ({
+        // (ADR 0029, D15); its follow-ups come from `buildCreatedServerQuestions`. One whose
+        // servers are ordered in its portal adopts the one the user ordered (D14), with the
+        // follow-ups of `buildAdoptedServerQuestions`.
+        ...CLOUD_PROVIDERS.map(({ id, displayName, serverNoun, texts, terraform }) => ({
           value: id,
-          label: setsUpByHostPlan(id)
-            ? `A new ${serverNoun} on ${displayName}`
-            : texts.interview.label,
+          label: terraform.connectorServerAdoption
+            ? `A ${serverNoun} you order at ${displayName}`
+            : setsUpByHostPlan(id)
+              ? `A new ${serverNoun} on ${displayName}`
+              : texts.interview.label,
           hint: texts.interview.hint,
         })),
         ...(!noWeb && context.managedProviders?.includes("aws") === true

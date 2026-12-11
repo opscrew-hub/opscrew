@@ -3,7 +3,7 @@ import { checkDialect } from "@opscrew/iac-engine";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS, setsUpByHostPlan } from "@opscrew/providers";
 import { describe, expect, it } from "vitest";
-import { creatorProvider, withCreated } from "../__fixtures__/created";
+import { adopterProvider, creatorProvider, withCreated } from "../__fixtures__/created";
 import {
   CF_RANGES,
   homePlan,
@@ -154,6 +154,23 @@ describe("an own root with target.created (public)", () => {
     expect(tfvars(plan, context())).toMatchObject({ image: creator.offering.defaultImage });
   });
 
+  it("stops plainly when the plan gives the server a location, which only an ordered one has", () => {
+    const placed = DeployPlanSchema.parse({
+      ...plan,
+      target: {
+        ...plan.target,
+        created: {
+          provider: creator.id,
+          serverType: creator.samples.serverType,
+          location: adopterProvider().samples.location,
+        },
+      },
+    });
+    expect(() => renderInfra(placed, context())).toThrow(
+      /target\.created\.location .* only a server you ordered in its provider's portal has one: run `opscrew design` again/,
+    );
+  });
+
   it("lets the web in from the edge's ranges, as on a cloud server", () => {
     const edge = DeployPlanSchema.parse({
       ...plan,
@@ -180,6 +197,69 @@ describe("an own root with target.created (public)", () => {
     expect(new Set(names).size).toBe(names.length);
     expect(names).toEqual(expect.arrayContaining([...CREATED_VARIABLES, "check_key_line"]));
     expect(file(rendered, "prod/main.tf")).toContain('module "server_db" {');
+  });
+});
+
+describe("an own root with target.created at a provider that adopts servers ordered in its portal (ADR 0029 D14)", () => {
+  const adopter = adopterProvider();
+  const plan = withCreated(testPlan({ provider: "own", domain: "example.com", www: true }), {
+    provider: adopter,
+  });
+  const files = renderInfra(plan, context());
+  const main = file(files, "prod/main.tf");
+  const server = block(main, "module", "server");
+  const ADOPTED_VARIABLES = ["adopted_server_id", "adopted_ipv4", "adopted_ipv6"];
+
+  it("gives the module the adopted server's id and addresses, passed only as TF_VAR_*", () => {
+    expect(server).toContain(`source = "../modules/${adopter.terraform.module.name}"`);
+    expect(server).toMatch(/^ {2}server_id +=\s*var\.adopted_server_id$/m);
+    expect(server).toMatch(/^ {2}ipv4_address +=\s*var\.adopted_ipv4$/m);
+    expect(server).toMatch(/^ {2}ipv6_address +=\s*var\.adopted_ipv6$/m);
+    expect(server).toMatch(/^ {2}location +=\s*var\.location$/m);
+    const variables = file(files, "prod/variables.tf");
+    for (const name of ADOPTED_VARIABLES) {
+      expect(block(variables, "variable", name), name).toContain(`TF_VAR_${name}`);
+    }
+    expect(block(variables, "variable", "adopted_ipv6")).toContain("default     = null");
+    expect(block(variables, "variable", "adopted_server_id")).not.toContain("default");
+    // The own hardware's address, gateway and admin key are never asked of a server you ordered.
+    for (const name of CREATED_VARIABLES) expect(variableNames(files)).not.toContain(name);
+    expect(main).toContain("which\n# OpsCrew adopts once the plan is approved, never wiping it");
+    const values = JSON.parse(file(files, "terraform.tfvars.json"));
+    expect(values).toMatchObject({
+      location: adopter.samples.location,
+      server_type: adopter.samples.serverType,
+    });
+    for (const name of ADOPTED_VARIABLES) expect(values, name).not.toHaveProperty(name);
+    expect(checkDialect(files.filter((f) => f.path.endsWith(".tf")))).toEqual([]);
+  });
+
+  it("outputs the id, the address and root as the admin login, and the firewall its connector applies", () => {
+    const outputs = file(files, "prod/outputs.tf");
+    expect(outputs).toContain('output "server_id" {\n  value = module.server.server_id\n}');
+    expect(outputs).toContain('output "created_ipv4" {\n  value = module.server.ipv4\n}');
+    expect(adopter.terraform.module.files["outputs.tf"]).toMatch(
+      /output "admin_user" \{[^}]*value += "root"/,
+    );
+    expect(block(outputs, "output", "wanted_firewalls")).toContain(
+      `provider = "${adopter.id}"\n      firewall = module.server.wanted_firewall`,
+    );
+    // Its module records the server in built-in resources only: no provider block or binary.
+    expect(main).not.toContain(`provider "${adopter.terraform.provider.name}" {}`);
+    expect(file(files, "prod/versions.tf")).not.toContain(adopter.terraform.provider.source);
+  });
+
+  it("stops plainly without the location the server was ordered in", () => {
+    const placeless = DeployPlanSchema.parse({
+      ...plan,
+      target: {
+        ...plan.target,
+        created: { provider: adopter.id, serverType: adopter.samples.serverType },
+      },
+    });
+    expect(() => renderInfra(placeless, context())).toThrow(
+      /no target\.created\.location .* run `opscrew design` again/,
+    );
   });
 });
 

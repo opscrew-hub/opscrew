@@ -180,6 +180,7 @@ import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
 import { checkAdditions } from "./additions";
+import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
 import {
   agentPullRequestParagraph,
   removeAgentFiles,
@@ -296,7 +297,7 @@ import {
   postgresTargetCommitted,
   stagePostgres,
 } from "./postgres-rebuild-stage";
-import { type RecoveryCopy, requireDeployCheckout } from "./publish";
+import { provisionedPlanSha256, type RecoveryCopy, requireDeployCheckout } from "./publish";
 import { workflowPushPaths } from "./push-paths";
 import {
   committedTfvars,
@@ -1161,7 +1162,17 @@ async function provisionFlow(
     ownRender = { sshPort: sharedRun.reach.sshPort };
   } else if (creating) {
     // Not set up yet: its root's variables come from the interview's answers, and no server of the
-    // app's may be there that the state doesn't know (a read only).
+    // app's may be there that the state doesn't know (a read only). A server the user ordered is
+    // listed first, read only: it must be there and free for this app, and its addresses are read.
+    if (adoptedTarget(plan) !== undefined) {
+      await requireAdoptableServer(deps, {
+        plan,
+        outputs: createdState,
+        adoption: services.provider?.adoption,
+        approving: approveHash !== undefined,
+        command: rerun,
+      });
+    }
     await ownEngineEnv(deps, { target: ownTarget(plan) }, engineEnv);
     ownRender = { sshPort: 22 };
     await requireNoUnknownServer(deps, {
@@ -1637,13 +1648,23 @@ async function provisionFlow(
           cancelledByPlan(plan, saved).map((s) => s.server),
         ),
         ...cancelApprovalNotes(plan, saved),
+        ...adoptionNotes(plan, saved, rerun),
         ...(approveHash === undefined ? lost.notes : takeoverNotes(plan, saved)),
       ],
       // The marker of an apply under way, with the servers it creates: one that stops leaves it,
-      // for the next run's takeover. A server the plan cancels is shut down first.
+      // for the next run's takeover. A server the plan cancels is shut down first; a server the
+      // user ordered is adopted, by the id the approved plan holds.
       beforeApply: async (saved) => {
         await first.hooks.beforeApply(saved);
         await shutDownCancelled(cancel, saved);
+        await adoptApproved(deps, {
+          plan,
+          saved,
+          adoption: services.provider?.adoption,
+          deployPublicKey: deployKey.publicKeyOpenSsh,
+          phase,
+          command: rerun,
+        });
         await markApplyStarted(deps, plan, saved);
       },
       // The servers the apply cancelled and the infra apply approval: recorded immediately after
@@ -2564,6 +2585,18 @@ async function provisionFlow(
       }
     }
   }
+
+  // What this run provisioned, as it is committed, and with which OpsCrew, which
+  // `opscrew workflows update` compares the plan with.
+  const provisioned = provisionedPlanSha256(persisted(plan), deps.version);
+  plan = {
+    ...plan,
+    deployment: {
+      ...plan.deployment,
+      provisionedPlanSha256: provisioned,
+      provisionedBy: deps.version,
+    },
+  };
 
   // 10. Commit, push and open the pull/merge request (with the user's additions, which the deploy
   // uploads, and the recovery copy when this computer's files changed).

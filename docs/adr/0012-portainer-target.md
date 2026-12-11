@@ -34,3 +34,42 @@ entries.
 - A limited token works but may need a one-time registry entry added by an admin.
 - OpsCrew does not harden the host; secure checks only the app and says so.
 - Portainer versions before 2.45, Swarm, Kubernetes and Edge environments are refused for now.
+
+## Addendum (2026-12-11, feature 075): Swarm environments
+
+Portainer's Swarm environments are no longer refused when the environment's Swarm has one manager.
+The standalone path above is unchanged.
+
+- **The stack plan binds the Swarm.** A Swarm stack plan carries the Swarm's cluster id
+  (`swarmId`) and a `swarm-configs` change that lists each config's name and SHA-256. Both are
+  inside `stackPlanHash`, so an approval covers that Swarm and those files. Apply refuses a plan
+  made for another Swarm. It checks every config's content against its bound SHA-256 before any
+  call, and it creates the configs before the stack. Only a setup plan creates configs: a teardown
+  or drill plan is refused before that point.
+- **Configs are named by their content.** Swarm configs can't be changed in place, so each settings
+  file (the Caddyfile, the crontab, a service's files) is a config named
+  `opscrew-<app>-<key>-<12 hex of its SHA-256>`. A changed file is a new config. A config of a
+  planned name with other content is a finding, never overwritten. Portainer's stacks have no
+  folder, so the configs are `external` there and OpsCrew creates them first.
+- **Data is pinned by node id, and Swarms with one manager only for now.** Every service that keeps
+  data on its node runs one replica, updates `stop-first`, and is pinned with
+  `node.id == <id>` (the node OpsCrew inspected, bound into the plan). It is never pinned by role
+  or hostname: a second manager, or a renamed node, would start the database on an empty volume.
+  A Swarm with more than one manager, or a manager that reports no node id, is a blocking finding.
+  That way Portainer's facts can't come from another manager between plans. The node recorded at
+  the first deploy is the only one a later plan may use; moving data is a deliberate step.
+- **Refused, never dropped.** A plan feature a Swarm stack can't carry yet is refused, in one
+  message naming each feature and what to change. The refused features are: a release command, a
+  service's one-time setup, a kernel setting, `security.basicAuth`, Cloudflare origin TLS to the
+  stack's Caddy, snapshots, variables with reserved prefixes, and an image that isn't a GHCR image
+  pinned by digest. Leaving any of them out would deploy something other than what was approved;
+  leaving out basic auth would open the app.
+- **Old configs are removed only once nothing uses them.** Neither `docker stack deploy --prune`
+  nor Portainer's `Prune` removes configs, and a config a running service still uses can't be
+  removed. A rolling update can still be running the old task when the stack update returns.
+  So after a successful update, OpsCrew removes the app's `opscrew-<app>-` configs that no service
+  uses any more, and on destroy it removes them all. Both steps are in the plan.
+
+Consequences: the refusals above stay until each feature has a Swarm form. Swarms with several
+managers wait for a way to bind the plan to the cluster rather than to one manager. The user's own
+Swarm over SSH needs a second host-plan type, with its own ADR (T7513).

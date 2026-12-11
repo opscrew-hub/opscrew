@@ -7,7 +7,7 @@
  * {@link DECLARED_BY_DESIGN}.
  */
 import { z } from "zod";
-import { CompanionsSchema, checkDeclaredCompanions } from "./companions";
+import { CapAddSchema, CompanionsSchema, checkDeclaredCompanions } from "./companions";
 import {
   ComponentNameSchema,
   CronJobSchema,
@@ -170,12 +170,15 @@ const DeclaredWebSchema = z
     maxBodyMb: MaxBodyMbSchema.optional().describe(
       "The largest request body the proxy accepts, in MB, such as the upload limit.",
     ),
+    capAdd: CapAddSchema.optional().describe(
+      "Allowlisted Linux capabilities added back to the app's container after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
+    ),
     env: z
       .array(DeclaredVariableSchema)
       .optional()
       .describe("The app's variables, merged by name with the ones detection finds."),
     build: DeclaredBuildSchema.optional().describe("How the app's image is built."),
-    ...byDesign("name", "key", "sharedPaths", "migrations", "servers", "capAdd"),
+    ...byDesign("name", "key", "sharedPaths", "migrations", "servers"),
   })
   .superRefine((app, ctx) => {
     if (

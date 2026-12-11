@@ -31,9 +31,14 @@ import {
   ownServerKeyFile,
 } from "../shared/own-server";
 import {
+  type AdoptedServer,
+  adoptedAnswers,
+  adoptsServers,
   type CreatedServer,
   createdAnswers,
+  type OwnHome,
   type OwnServerConnection,
+  readAdoptedServer,
   readCreatedServer,
   readOwnServer,
   recordOwnServer,
@@ -98,13 +103,23 @@ export async function withCurrentAddress(
   return input.outputs;
 }
 
-/** The created server's words: `the new VM on <its provider>` and where the user manages it. */
-function words(created: CreatedTarget): { noun: string; on: string; console: string } {
+/**
+ * The created server's words: `the new VM on <its provider>` (`the server you ordered` for one
+ * OpsCrew adopts), what OpsCrew did to it, and where the user manages it.
+ */
+function words(created: CreatedTarget): {
+  noun: string;
+  on: string;
+  console: string;
+  done: "created" | "adopted";
+} {
   const provider = cloudProvider(created.provider);
+  const adopted = adoptsServers(created.provider);
   return {
-    noun: `new ${provider.serverNoun}`,
+    noun: adopted ? `${provider.serverNoun} you ordered` : `new ${provider.serverNoun}`,
     on: provider.displayName,
-    console: provider.texts.destroy.console,
+    console: adopted ? provider.texts.runbook.console : provider.texts.destroy.console,
+    done: adopted ? "adopted" : "created",
   };
 }
 
@@ -124,18 +139,44 @@ function publicKeys(text: string): string[] {
 const NAME_THE_KEY =
   "Name the key file in `opscrew interview` (server.key, the path to your private key such as ~/.ssh/id_ed25519), then run the command again.";
 
+/** The variable that gives the admin public key on a runner without the key file or an agent. */
+const ADMIN_KEY_VARIABLE = "OPSCREW_ADMIN_SSH_PUBLIC_KEY";
+
+/**
+ * The key in {@link ADMIN_KEY_VARIABLE}'s `value`, as `<type> <base64>`. The key is public, but
+ * the stop never repeats the value.
+ * @throws OpsCrewError `PHASE_PRECONDITION` unless `value` is exactly one public key line of a
+ * type OpsCrew accepts.
+ */
+function variableKey(value: string): string {
+  const lines = value.trim().split(/\r?\n/);
+  const [key] = publicKeys(value);
+  if (lines.length === 1 && key !== undefined) return key;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `${ADMIN_KEY_VARIABLE} must hold exactly one OpenSSH public key line, and it holds ${lines.length === 1 ? "no public key of a type OpsCrew accepts" : `${lines.length} lines`}. Nothing was changed.`,
+    {
+      hint: `Set ${ADMIN_KEY_VARIABLE} to the one line of the admin key's .pub file (ssh-ed25519, ssh-rsa, ecdsa-sha2-nistp256/384/521, sk-ssh-ed25519@openssh.com or sk-ecdsa-sha2-nistp256@openssh.com), then run the command again.`,
+    },
+  );
+}
+
 /**
  * The public half of the login OpsCrew records for the server it creates (074 design 5), which
- * the server gets when it is created: the key file's `.pub` beside it (the private key is never
- * read), or with the SSH agent the one key it holds (`ssh-add -L`).
- * @throws OpsCrewError `PHASE_PRECONDITION` before anything changes when the `.pub` file is
- * missing or holds no key, or the agent holds no key or several.
+ * the server gets when it is created: `OPSCREW_ADMIN_SSH_PUBLIC_KEY` when set (a run on the user's
+ * own runner, which has neither the key file nor an agent); otherwise the key file's `.pub` beside
+ * it (the private key is never read), or with the SSH agent the one key it holds (`ssh-add -L`).
+ * @throws OpsCrewError `PHASE_PRECONDITION` before anything changes when the variable holds
+ * anything but one public key line, the `.pub` file is missing or holds no key, or the agent holds
+ * no key or several.
  */
 export async function adminPublicKey(
   deps: Pick<PhaseDeps, "env" | "runner">,
   created: Pick<CreatedServer, "agent" | "keyPath">,
   homeDir?: string,
 ): Promise<string> {
+  const value = deps.env[ADMIN_KEY_VARIABLE];
+  if (value !== undefined && value !== "") return variableKey(value);
   if (created.agent) {
     const listed = await deps.runner.run("ssh-add", ["-L"], { timeoutMs: 15_000 });
     const keys = listed.exitCode === 0 ? publicKeys(listed.stdout) : [];
@@ -169,18 +210,52 @@ export const CREATED_VARIABLES = {
 } as const;
 
 /**
+ * The root variables of a server OpsCrew adopts (ADR 0029, D14), passed only as `TF_VAR_*`: its id
+ * in the provider's panel and its addresses as the provider listed them.
+ */
+export const ADOPTED_VARIABLES = {
+  serverId: "TF_VAR_adopted_server_id",
+  ipv4: "TF_VAR_adopted_ipv4",
+  ipv6: "TF_VAR_adopted_ipv6",
+} as const;
+
+/**
  * Sets the created server's root variables in `env` from `.opscrew/server.json` → `created`, never
  * in a file (074 design 5): its address with its prefix (or `dhcp`), its gateway (empty with
  * `dhcp`) and the admin login's public key ({@link adminPublicKey}). The address and the gateway
- * are registered with the redactor, each as a whole address. Returns the record.
- * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no answers about the server,
- * and from {@link adminPublicKey}.
+ * are registered with the redactor, each as a whole address. For a server OpsCrew adopts, from
+ * `adopted` instead ({@link ADOPTED_VARIABLES}), its addresses registered with the redactor too.
+ * Returns the record.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no answers about the server, or
+ * provision hasn't read an adopted server's address yet, and from {@link adminPublicKey}.
  */
 export async function setCreatedVariables(
   deps: Pick<PhaseDeps, "paths" | "env" | "runner" | "redactor">,
   created: CreatedTarget,
   env: Record<string, string | undefined>,
-): Promise<CreatedServer> {
+): Promise<CreatedServer | (AdoptedServer & { ipv4: string })> {
+  if (adoptsServers(created.provider)) {
+    const adopted = await readAdoptedServer(deps.paths);
+    if (adopted === undefined) throw createdServerUnknown(created.provider);
+    const { ipv4, ipv6 } = adopted;
+    if (ipv4 === undefined) {
+      const { serverNoun, displayName } = cloudProvider(created.provider);
+      throw new OpsCrewError(
+        "PHASE_PRECONDITION",
+        `OpsCrew hasn't read the address of the ${serverNoun} you ordered at ${displayName} yet. Nothing was changed.`,
+        {
+          hint: `Run \`opscrew provision\`: it reads it from ${displayName} before anything changes.`,
+        },
+      );
+    }
+    for (const address of [ipv4, ipv6]) {
+      if (address !== undefined) deps.redactor.addName(address, "server-address");
+    }
+    env[ADOPTED_VARIABLES.serverId] = adopted.serverId;
+    env[ADOPTED_VARIABLES.ipv4] = ipv4;
+    env[ADOPTED_VARIABLES.ipv6] = ipv6;
+    return { ...adopted, ipv4 };
+  }
   const record = await readCreatedServer(deps.paths);
   if (record === undefined) throw createdServerUnknown(created.provider);
   const values = {
@@ -198,12 +273,14 @@ export async function setCreatedVariables(
 /**
  * Before the infrastructure plan: stops when the creator lists a server with the app's tag that
  * the infrastructure state doesn't know (`known`, the state's `server_id` output; none before the
- * first apply), so OpsCrew never creates a second one or takes one over silently. A read only.
+ * first apply), so OpsCrew never creates a second one or takes one over silently. The server the
+ * interview named for OpsCrew to adopt is no such server: an adoption that stopped before its apply
+ * tagged it. A read only.
  * @throws OpsCrewError `PHASE_PRECONDITION` naming the servers, before anything changes;
  * `CREDENTIALS_MISSING` when the creator can't be reached.
  */
 export async function requireNoUnknownServer(
-  deps: Pick<PhaseDeps, "env" | "fetch" | "redactor" | "version">,
+  deps: Pick<PhaseDeps, "paths" | "env" | "fetch" | "redactor" | "version">,
   input: {
     plan: DeployPlan;
     /** The infrastructure state's outputs; `undefined` without a state. */
@@ -218,15 +295,20 @@ export async function requireNoUnknownServer(
   const servers = input.servers ?? vpsConnector(created.provider, deps).servers;
   if (servers === undefined) throw credentialsMissing(created.provider);
   const known = stringOutput(input.outputs ?? {}, "server_id");
+  const named = adoptsServers(created.provider)
+    ? (await readAdoptedServer(deps.paths))?.serverId
+    : undefined;
   const app = input.plan.app.name;
-  const unknown = (await servers.findAppServers(app)).filter((server) => server.id !== known);
+  const unknown = (await servers.findAppServers(app)).filter(
+    (server) => server.id !== known && server.id !== named,
+  );
   if (unknown.length === 0) return;
-  const { noun, on, console } = words(created);
+  const { noun, on, console, done } = words(created);
   const ids = unknown.map((server) => `${server.name} (id ${server.id})`).join(", ");
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
     deps.redactor.redact(
-      `${on} has ${unknown.length === 1 ? "a server" : `${unknown.length} servers`} tagged for ${app} that the infrastructure state doesn't know: ${ids}. OpsCrew stopped instead of creating the ${noun} again or taking ${unknown.length === 1 ? "it" : "one"} over. Nothing was changed.`,
+      `${on} has ${unknown.length === 1 ? "a server" : `${unknown.length} servers`} tagged for ${app} that the infrastructure state doesn't know: ${ids}. OpsCrew stopped instead of ${done === "adopted" ? "adopting" : "creating"} the ${noun} again or taking ${unknown.length === 1 ? "it" : "one"} over. Nothing was changed.`,
     ),
     {
       hint: `If it is the app's server from a run on another computer, bring that computer's infrastructure state and .opscrew/server.json here (\`opscrew secrets restore\` brings them from your recovery copy). Otherwise remove it, or its tag, in ${console}. Then run \`${input.command}\` again.`,
@@ -281,7 +363,7 @@ async function waitForSsh(
     services: Pick<ProvisionServices, "sleep" | "now">;
   },
 ): Promise<void> {
-  const { noun, on, console } = words(created);
+  const { noun, on, console, done } = words(created);
   deps.reporter.step(
     `Waiting for SSH on the ${noun} (at most ${durationText(CREATED_SSH_WAIT.timeoutMs)})`,
   );
@@ -299,9 +381,12 @@ async function waitForSsh(
   if (answered) return;
   throw new OpsCrewError(
     "PHASE_PRECONDITION",
-    `OpsCrew created the ${noun} on ${on}, but it is not reachable from here: SSH at ${input.address} didn't answer this computer within ${durationText(CREATED_SSH_WAIT.timeoutMs)}. OpsCrew didn't set it up yet.`,
+    `OpsCrew ${done} the ${noun} on ${on}, but it is not reachable from here: SSH at ${input.address} didn't answer this computer within ${durationText(CREATED_SSH_WAIT.timeoutMs)}. OpsCrew didn't set it up yet.`,
     {
-      hint: `Run OpsCrew on a computer in the ${noun}'s network, or on a runner there, then run \`${input.command}\` again: it finds the ${noun} in the infrastructure state and goes on. If this computer is in that network, check in ${console} that the ${noun} started and its SSH server runs.`,
+      hint:
+        done === "adopted"
+          ? `Check in ${console} that the ${noun} runs and its SSH server answers on port 22, then run \`${input.command}\` again: it finds the ${noun} in the infrastructure state and goes on.`
+          : `Run OpsCrew on a computer in the ${noun}'s network, or on a runner there, then run \`${input.command}\` again: it finds the ${noun} in the infrastructure state and goes on. If this computer is in that network, check in ${console} that the ${noun} started and its SSH server runs.`,
     },
   );
 }
@@ -321,16 +406,22 @@ export interface CreatedHandOff {
  */
 export function createdStop(plan: Pick<DeployPlan, "target">, error: unknown): unknown {
   const created = createdTarget(plan);
-  return created === undefined ? error : afterCreation(error, words(created).noun);
+  return created === undefined ? error : afterCreation(error, words(created));
 }
 
-/** `error` after the server was created: never "nothing was changed", which is no longer true. */
-function afterCreation(error: unknown, noun: string): unknown {
+/**
+ * `error` after the server was created (or adopted): never "nothing was changed", which is no
+ * longer true.
+ */
+function afterCreation(
+  error: unknown,
+  { noun, done }: Pick<ReturnType<typeof words>, "noun" | "done">,
+): unknown {
   if (!(error instanceof OpsCrewError)) return error;
   const said = error.message.replace(/\s*Nothing was changed\./g, "");
   return new OpsCrewError(
     error.code,
-    `${said} The ${noun} is created; OpsCrew didn't set it up yet.`,
+    `${said} The ${noun} is ${done}; OpsCrew didn't set it up yet.`,
     { ...(error.hint !== undefined ? { hint: error.hint } : {}), cause: error },
   );
 }
@@ -338,9 +429,9 @@ function afterCreation(error: unknown, noun: string): unknown {
 /**
  * After the approved apply created the server (074 design 8, steps 3 and 4): reads its address
  * (as given, or DHCP's, as the creator reports it now: {@link withCurrentAddress}), id and admin
- * login from the root's outputs by name, waits for SSH from
- * this computer within a bound, records `.opscrew/server.json` → `own` from `created` (the address,
- * port 22, the admin login, the key or the agent, how it is reached), then connects as on a first
+ * login from the root's outputs by name, waits for SSH from this computer within a bound, records
+ * `.opscrew/server.json` → `own` from `created` (`adopted` for a server OpsCrew adopts: the
+ * address, port 22, the admin login, the key or the agent, how it is reached), then connects as on a first
  * contact (its host key confirmed, or named with `--host-key`, and pinned; a run going on at the
  * same address, or with the same server at a new address (`known`, the state's outputs before
  * this run's apply), keeps the key it pinned) and inspects it read-only. A server at home
@@ -365,7 +456,7 @@ export async function handOffCreated(
   const { plan, command } = input;
   const created = createdTarget(plan);
   if (created === undefined) throw new Error("Only a server OpsCrew creates is handed off.");
-  const { noun } = words(created);
+  const named = words(created);
   const servers = input.services.provider?.servers;
   const outputs = await withCurrentAddress(deps, {
     plan,
@@ -373,8 +464,7 @@ export async function handOffCreated(
     ...(servers !== undefined ? { servers } : {}),
   });
   const { address, id, user } = createdOutputs(created, outputs, command);
-  const record = await readCreatedServer(deps.paths);
-  if (record === undefined) throw createdServerUnknown(created.provider);
+  const answers = await loginAnswers(deps, created);
   await waitForSsh(deps, created, { address, command, services: input.services });
   // Its login comes from the answers. A run going on at the same address keeps the host key it
   // pinned and what it read at home; at another address they are gone.
@@ -394,7 +484,7 @@ export async function handOffCreated(
     host: address,
     port: 22,
     user,
-    ...createdAnswers(record, same ? earlier.home : undefined),
+    ...answers(same ? earlier.home : undefined),
     ...((same || moved) && earlier.hostKey !== undefined ? { hostKey: earlier.hostKey } : {}),
   });
   const own = input.services.own ?? {};
@@ -422,8 +512,28 @@ export async function handOffCreated(
       address: { ipv4: address },
     };
   } catch (error) {
-    throw afterCreation(error, noun);
+    throw afterCreation(error, named);
   }
+}
+
+/**
+ * The interview's answers the login to the server `created` is recorded with: `created`'s, with
+ * `home` over what was read at home before (`createdAnswers`), or for a server OpsCrew adopts
+ * `adopted`'s (`adoptedAnswers`).
+ * @throws OpsCrewError `PHASE_PRECONDITION` when this computer has no answers about the server.
+ */
+async function loginAnswers(
+  deps: Pick<PhaseDeps, "paths">,
+  created: CreatedTarget,
+): Promise<(home: OwnHome | undefined) => ReturnType<typeof createdAnswers>> {
+  if (adoptsServers(created.provider)) {
+    const adopted = await readAdoptedServer(deps.paths);
+    if (adopted === undefined) throw createdServerUnknown(created.provider);
+    return () => adoptedAnswers(adopted);
+  }
+  const record = await readCreatedServer(deps.paths);
+  if (record === undefined) throw createdServerUnknown(created.provider);
+  return (home) => createdAnswers(record, home);
 }
 
 /**

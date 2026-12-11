@@ -43,6 +43,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
   "releaseCommand",
   "memoryMb",
   "maxBodyMb",
+  "capAdd",
   "env",
   "build",
 ];
@@ -54,6 +55,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  * refuses unsupported targets plainly with the no-web reason (FR-6803).
  * - `managed-cloud` (AWS, Azure, Google Cloud): keeps only `app.port`, `app.healthPath`,
  *   `app.healthCheck` and `app.env`.
+ * - Every kind strips `app.capAdd`: none runs a container of the app to add capabilities to.
  * - `serverless` (server-rendered Cloudflare hosting): strips `processes`, `services`, `storage`,
  *   and image/server-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `build`).
  * - `serverless-static` (static Cloudflare hosting, GitHub Pages): also strips `app.port` and `app.healthPath`.

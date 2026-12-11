@@ -77,6 +77,17 @@ import {
 } from "./constants";
 import { buildCopyControlStep, copyControlInstalledFor } from "./copy-control";
 import { crashLoopStep, crashLoopTeardownStep, crashLoopUndoStep } from "./crash-loop";
+import {
+  DATA_VOLUME_GROW_SLACK,
+  DATA_VOLUME_LABEL,
+  DATA_VOLUME_MARKER_FILE,
+  type DataVolumeFacts,
+  DataVolumeFactsSchema,
+  type DataVolumeInput,
+  DataVolumeInputSchema,
+  dataVolumeParams,
+  GIB,
+} from "./data-volume";
 import { dnsUpdaterStep, dnsUpdaterTeardownStep, dnsUpdaterUndoStep } from "./dns-updater";
 import {
   type AppRecord,
@@ -176,6 +187,22 @@ import {
   type SecondAppRecord,
   stepScripts,
 } from "./steps";
+import {
+  STORAGE_DROP_IN,
+  STORAGE_EDGE_DIR,
+  STORAGE_EDGE_NETWORK,
+  STORAGE_GROUP,
+  STORAGE_KEYS_FILE,
+  STORAGE_KEYS_FOLDER,
+  STORAGE_OWNER_FILE,
+  STORAGE_SFTP_USER,
+  type StorageFacts,
+  StorageFactsSchema,
+  type StorageInput,
+  StorageInputSchema,
+  storageKeyLine,
+  storageSftpDropIn,
+} from "./storage";
 import {
   normalizeControlUrl,
   TAILSCALE_DEFAULT_CONTROL_URL,
@@ -288,6 +315,8 @@ const APP_STEPS: ReadonlySet<HostStepId> = new Set([
   "crash-loop",
   "autoscale",
   "drills",
+  "data-volume",
+  "storage",
   "github-runner",
   "tunnel-connector",
   "network",
@@ -3735,6 +3764,187 @@ export function planPublicSsh(
     `${reason} The change runs under the automatic undo: when new SSH logins fail, the server puts the previous rules back on its own.`,
   );
   return networkPlan(input.app, [item], found);
+}
+
+/**
+ * A one-step host plan of the `data-volume` step (feature 076, plan design 4): a created storage
+ * server's volume (`devicePath`, `sizeGb`), found only by that path, formatted as ext4 only when
+ * empty, mounted at `/srv/storage` by UUID and marked; or a folder of a server the user owns
+ * (`dir`, `mount`), only checked and marked. `facts` are {@link inspectDataVolume}'s of the
+ * storage folder. The step is in place when the folder is mounted (or needs not be), carries this
+ * app's and server's marker and, on a volume, the file system fills a disk of the planned size; it
+ * is blocked when the marker names another app or server.
+ */
+export function planDataVolume(facts: DataVolumeFacts, input: DataVolumeInput): HostPlan {
+  const f = parseInput(
+    DataVolumeFactsSchema,
+    facts,
+    "The storage folder's facts are not valid",
+    "Inspect the server again with OpsCrew before planning.",
+  );
+  const p = dataVolumeParams(
+    parseInput(
+      DataVolumeInputSchema,
+      input,
+      "The storage settings for this server are not valid",
+      "Check the storage server's settings in opscrew/plan.yaml, then run the command again.",
+    ),
+  );
+  const found: HostFinding[] = [];
+  const where = "dir" in p ? p.dir : p.mountPoint;
+  if (f.marker !== null && f.marker !== p.marker) {
+    found.push({
+      code: "data-volume-foreign",
+      message: `${where} is marked "${f.marker}", not "${p.marker}": it belongs to another app or server.`,
+      hint: "Check that the plan names the right volume or folder; OpsCrew never writes to another app's.",
+    });
+  }
+  const marked = f.marker === p.marker;
+  let item: HostStep;
+  if ("dir" in p) {
+    const title = `Check ${p.dir} as the storage folder${p.mount ? " (a mount point)" : ""} and mark it`;
+    item = networkStep(
+      "data-volume",
+      title,
+      p,
+      found[0],
+      marked && (!p.mount || f.mounted),
+      `OpsCrew checks that ${p.dir} exists, that it and every folder above it belong to root and nobody else can write to them${p.mount ? ", that it is a mount point" : ""} and that it has at least 1 GiB free, then writes its marker ${DATA_VOLUME_MARKER_FILE} there. Nothing is formatted or mounted.`,
+    );
+  } else {
+    const gb = p.sizeBytes / GIB;
+    const sized =
+      f.diskBytes !== null &&
+      Math.abs(f.diskBytes - p.sizeBytes) <= GIB &&
+      f.filesystemBytes !== null;
+    const full = sized && (f.diskBytes ?? 0) - (f.filesystemBytes ?? 0) <= DATA_VOLUME_GROW_SLACK;
+    const grow = f.mounted && marked && sized && !full;
+    item = networkStep(
+      "data-volume",
+      grow
+        ? `Grow the storage volume's file system to ${gb} GB, while mounted at ${p.mountPoint}`
+        : `Mount the storage volume (${gb} GB) at ${p.mountPoint}`,
+      p,
+      found[0],
+      f.mounted && marked && full,
+      grow
+        ? `resize2fs grows the ext4 file system on ${p.devicePath} to the volume's new size; the files stay.`
+        : `OpsCrew finds the volume only at ${p.devicePath} and checks that it is a whole, unused disk of ${gb} GB and not the root disk. It formats it as ext4 labelled ${DATA_VOLUME_LABEL} only when blkid finds nothing on it, never with a force flag; a disk that holds anything else but OpsCrew's own stops the step. It makes the empty ${p.mountPoint} immutable, so nothing is written to the root disk there while the volume is missing, mounts the volume there by UUID with nofail through /etc/fstab, and writes its marker ${DATA_VOLUME_MARKER_FILE}.`,
+    );
+  }
+  return networkPlan(p.app, [item], found);
+}
+
+/**
+ * A one-step host plan of the `storage` step (feature 076, plan designs 5 and 7), after the
+ * `data-volume` step: for `sftp-links` the app's SFTP login (the group {@link STORAGE_GROUP}, the
+ * user {@link STORAGE_SFTP_USER} chrooted to `<root>/<app>`, its key usable only from the private
+ * network, its sshd drop-in), for `s3` Garage's folder; then the storage edge, `input.files` as
+ * iac-templates' `renderStorageEdge` renders them with `facts.group.gid` and the deploy user's ids
+ * in `facts.deploy`. `facts` are {@link inspectStorageServer}'s. Blocked when the server is another
+ * app's storage server, when the SFTP user (`sftp-links`) or the edge's folder is there without a
+ * record naming this app, or (`sftp-links`) when sshd's AllowUsers or AllowGroups would keep the
+ * SFTP user out. Otherwise a change: the apply's check finds it in place.
+ */
+export function planStorage(facts: StorageFacts, input: StorageInput): HostPlan {
+  const f = parseInput(
+    StorageFactsSchema,
+    facts,
+    "The storage server's facts are not valid",
+    "Inspect the server again with OpsCrew before planning.",
+  );
+  const i = parseInput(
+    StorageInputSchema,
+    input,
+    "The storage server's settings are not valid",
+    "Check the storage server's settings in opscrew/plan.yaml, then run the command again.",
+  );
+  if (f.group === null) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `The server has no group ${STORAGE_GROUP} and no free system group id for it, so OpsCrew cannot set up the storage server there.`,
+      {
+        hint: "Free a system group id (100 to 999, unless /etc/login.defs sets other bounds), then run the command again.",
+      },
+    );
+  }
+  const links = i.kind === "sftp-links";
+  const found: HostFinding[] = [];
+  if (f.owner !== null && f.owner !== i.app) {
+    found.push({
+      code: "storage-taken",
+      message: `This server is the storage server of the OpsCrew app "${f.owner}", and a storage server holds one app's files.`,
+      hint: "Give this app a storage server of its own.",
+    });
+  } else if (f.owner === null) {
+    const there = [
+      ...(links && f.user ? [`The user ${STORAGE_SFTP_USER}`] : []),
+      ...(f.edge ? [`The folder ${STORAGE_EDGE_DIR}`] : []),
+    ];
+    for (const what of there) {
+      found.push({
+        code: "storage-not-opscrew",
+        message: `${what} is already on this server, and OpsCrew's record ${STORAGE_OWNER_FILE} does not name "${i.app}", so it is not this app's.`,
+        hint: "Remove it, or use another server for the app's storage, then run the command again.",
+      });
+    }
+  }
+  if (links) {
+    const lines = [
+      ...(f.allowUsers.length > 0 && !allowedBy([STORAGE_SFTP_USER], f.allowUsers, true)
+        ? [`AllowUsers ${[...f.allowUsers, STORAGE_SFTP_USER].join(" ")}`]
+        : []),
+      ...(f.allowGroups.length > 0 && !allowedBy([STORAGE_GROUP], f.allowGroups, false)
+        ? [`AllowGroups ${[...f.allowGroups, STORAGE_GROUP].join(" ")}`]
+        : []),
+    ];
+    if (lines.length > 0) {
+      found.push({
+        code: "storage-sshd-allow",
+        message: `sshd's ${listText(lines.map((line) => line.split(" ")[0] ?? line))} on this server would keep the SFTP user ${STORAGE_SFTP_USER} out.`,
+        hint: `Let it in through sshd's settings (${lines.join("; ")}), then run the command again.`,
+      });
+    }
+  }
+  const { gid, exists } = f.group;
+  const appDir = `${i.root}/${i.app}`;
+  const site = `https://${i.hostname}`;
+  const record = `OpsCrew first checks that ${i.root} carries the marker ${DATA_VOLUME_MARKER_FILE} of this app and server, and makes nothing otherwise; then it records "${i.app}" as this storage server's app in ${STORAGE_OWNER_FILE}. ${exists ? `It keeps the group ${STORAGE_GROUP} (gid ${gid}, already there)` : `It makes the group ${STORAGE_GROUP} with gid ${gid}`}${links ? ", whose files Caddy reads" : ""}.`;
+  const edge = `Then the storage edge: its files in ${STORAGE_EDGE_DIR} (root:root, 0755), each 0644, ${links ? `its keys folder ${STORAGE_EDGE_DIR}/${STORAGE_KEYS_FOLDER} (the deploy user's, 0700: the link verifier reads links.keys there), made before Docker starts the edge` : `the Docker network ${STORAGE_EDGE_NETWORK}, on which Caddy reaches Garage`}, docker compose up, and a check that Caddy answers on port 80.`;
+  const params: HostStep["params"] = {
+    kind: i.kind,
+    app: i.app,
+    server: i.server,
+    root: i.root,
+    hostname: i.hostname,
+    gid,
+    ...(i.kind === "sftp-links"
+      ? {
+          dropIn: storageSftpDropIn(i.root, i.app),
+          keyLine: storageKeyLine(i.networkRange, i.publicKey),
+        }
+      : {}),
+    ...Object.fromEntries(i.files.map((file) => [`${ADDON_FILE_PARAM}${file.path}`, file.content])),
+  };
+  const item =
+    i.kind === "sftp-links"
+      ? networkStep(
+          "storage",
+          `Set up the storage server for ${i.app}: SFTP for the app from the private network, and the storage edge at ${site}`,
+          params,
+          found[0],
+          false,
+          `${record} It makes the SFTP user ${STORAGE_SFTP_USER} in that group, with no password, no shell (/usr/sbin/nologin) and home /; ${appDir} (root:root, 0755: the SFTP user's chroot) and ${appDir}/files (${STORAGE_SFTP_USER}:${STORAGE_GROUP}, 0750: the app's files, new files 0640 and folders 0750); and ${STORAGE_KEYS_FILE} (root:root, 0644, in a folder of root's) with the app's SFTP key, usable only for SFTP and only from the private network ${i.networkRange}. The login's settings go in ${STORAGE_DROP_IN}: chrooted to ${appDir} and starting in /files, no symbolic or hard links, the key only, no terminal and no forwarding. They are checked with sshd -t and applied under the automatic undo: when new SSH logins fail, the server puts the previous settings back on its own. ${edge}`,
+        )
+      : networkStep(
+          "storage",
+          `Set up the storage server for ${i.app}: the storage edge at ${site}, in front of Garage`,
+          params,
+          found[0],
+          false,
+          `${record} It makes ${appDir} (root:root, 0755) and ${appDir}/garage (root:root, 0700: Garage's data, on the storage folder). ${edge}`,
+        );
+  return networkPlan(i.app, [item], found);
 }
 
 /**

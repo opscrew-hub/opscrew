@@ -170,7 +170,7 @@ copies an unsaved world. Sources: GameServerManagers' `docker-linuxgsm` Dockerfi
   dashboard's catalog template or the user): the game's image is built from the repository's
   Dockerfile, and the plan doesn't record its base image.
 - **LinuxGSM: the game's tmux socket, shared.** For `linuxgsm`, the Compose file mounts tmux's
-  default socket folder (`/tmp/tmux-1000`) in the game container from a small volume shared only
+  default socket folder (`/tmp/tmux-<uid>`, the game's uid) in the game container from a small volume shared only
   with the console relay below. `TMUX_TMPDIR` isn't used, because LinuxGSM's update job runs
   without the container's environment and would miss a moved socket. The console relay (below)
   runs as the game's uid and types the command into the game's tmux session (`send-keys -l
@@ -223,3 +223,25 @@ instead of the agent:
   agent is therefore untrusted: the agent opens the reply file without following links and
   without blocking, and reads it only when it is a plain file. A tampered game can spoof or stall
   its own console replies and nothing more.
+
+### Whose files they are (the lead, 2026-12-10)
+
+`config-edit` failed on LinuxGSM images: the game's files belong to the image's `linuxgsm` user
+(uid 1000, mode 644), and the agent runs as the deploy user, so it couldn't write them, and a
+writable folder would have handed each edited file to the deploy user.
+
+- **The game runs as the deploy user.** With `console: linuxgsm`, the app gets LinuxGSM's own
+  documented `UID` and `GID` settings, set to the deploy user's ids; its entrypoint applies them
+  (`usermod`, `groupmod`, `chown -R /data`) at each start. The game, the console relay and the
+  agent then share one uid, each in its own container. On servers where the deploy user is uid
+  1000, nothing changes.
+- **The tmux folder follows:** `/tmp/tmux-<deploy uid>`, its tmpfs volumes owned by the deploy
+  ids. With `console: linuxgsm`, `appDataPath` stays apart from all of `/tmp`.
+- **An edit keeps the file's owner, group and mode.** When the file belongs to another uid or gid,
+  nothing is written and the error names the owner.
+- **The reach is unchanged.** The agent could already change the allowlisted configs; a tampered
+  agent writing other game files can at most run code as the game's user inside the game
+  container, which the disclosure above already states. Nothing runs as root, and the proxy,
+  the bounds and the disclosure are unchanged.
+- **`attach` images:** `config-edit` works only when the game's files belong to the deploy user;
+  OpsCrew can't set an unknown image's user. Otherwise the edit is refused with the owner named.

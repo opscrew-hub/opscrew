@@ -2,6 +2,7 @@
 import { posix } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
 import {
+  cleanRepoPath,
   type DeployPlan,
   hasLocalStorage,
   type RuntimeLanguage,
@@ -826,13 +827,14 @@ function scan(plan: DeployPlan): string[] {
 /**
  * The environment's own runner runs as a user who keeps Docker settings of their own (the local
  * runner's computer) or runs other environments' builds at once (a runner machine), so each build
- * job keeps its registry login (which the login action and the scan log out of again) and its
- * Buildx builder in Docker settings of its own, in its temp folder. It keeps the daemon the current
- * Docker context names (Docker Desktop's) and the user's CLI plugins (buildx). The settings start
- * with a ghcr.io entry: settings without any make docker log in to the computer's credential store
- * (the macOS keychain, Windows' credential manager), where the user's own login lives.
+ * job, and the `changes` job on that runner, keeps its registry login (which the login action and
+ * the scan log out of again) and its Buildx builder in Docker settings of its own, in its temp
+ * folder. It keeps the daemon the current Docker context names (Docker Desktop's) and the user's
+ * CLI plugins (buildx). The settings start with a ghcr.io entry: settings without any make docker
+ * log in to the computer's credential store (the macOS keychain, Windows' credential manager),
+ * where the user's own login lives.
  */
-const OWN_DOCKER_CONFIG = [
+export const OWN_DOCKER_CONFIG = [
   "- name: Keep this job's Docker login and builder to itself",
   ...run([
     "set -euo pipefail",
@@ -847,13 +849,30 @@ const OWN_DOCKER_CONFIG = [
 ];
 
 /**
+ * A Dockerfile build's own ignore file, `<Dockerfile>.dockerignore`, which BuildKit reads instead
+ * of the build context's `.dockerignore` when it exists.
+ */
+export function dockerfileIgnorePath(plan: DeployPlan): string {
+  return `${cleanRepoPath(plan.app.dockerfile)}.dockerignore`;
+}
+
+/**
  * The repository files the build job reads besides `app.buildContext`: the Dockerfile
  * (`app.dockerfile`) of a build from one ({@link dockerfileSteps}), which may lie outside the
- * context. Buildpacks and Railpack read only the context.
+ * context, and with `ctx.buildIgnore` the ignore file of a Dockerfile or Railpack build, there or
+ * not, so that no skip entry leaves out a change to it. A Dockerfile build then also reads the
+ * Dockerfile's own ignore file ({@link dockerfileIgnorePath}), which a push may add later.
+ * Buildpacks read only the context.
  */
-export function buildReads(plan: DeployPlan): string[] {
+export function buildReads(
+  plan: DeployPlan,
+  ctx: { buildIgnore?: { path: string } | undefined } = {},
+): string[] {
   const builder = plan.app.build?.builder;
-  return builder === "buildpacks" || builder === "railpack" ? [] : [plan.app.dockerfile];
+  if (builder === "buildpacks") return [];
+  if (ctx.buildIgnore === undefined) return builder === "railpack" ? [] : [plan.app.dockerfile];
+  if (builder === "railpack") return [ctx.buildIgnore.path];
+  return [...new Set([plan.app.dockerfile, ctx.buildIgnore.path, dockerfileIgnorePath(plan)])];
 }
 
 /**
@@ -865,9 +884,9 @@ export function buildReads(plan: DeployPlan): string[] {
  * Every builder ends in one `build-push-action` build with a mode=max provenance and an SBOM.
  * Outputs: `image`, the final index digest reference, and `tag`, `<name>:<commit tag>` (the commit
  * for prod, `<commit>-<env>` for another environment: {@link environmentTag}). Then the optional
- * report-only scan. `condition` is its `if:`: in the deploy workflow, the environment's branch
- * and no dispatch with a digest (a rollback, a move: `DEPLOYS_DIGEST`), whose image exists
- * already; in the preview workflow, its own.
+ * report-only scan. `condition` is its `if:`: in the deploy workflow, the environment's branch,
+ * no dispatch with a digest (a rollback, a move: `DEPLOYS_DIGEST`), whose image exists already,
+ * and no `skip` from the `changes` job it `needs`; in the preview workflow, its own.
  *
  * In a preview environment's workflow (`environment.previews`) the pull request's build is tagged
  * `pr-<number>-<commit>`, its intermediate `build-pr-<number>-<commit>` and its Buildpacks cache
@@ -879,7 +898,7 @@ export function buildReads(plan: DeployPlan): string[] {
  * first moves the Docker settings into the job's temp folder ({@link OWN_DOCKER_CONFIG}), and its
  * checkout keeps the job's token out of the runner's kept workspace.
  */
-export function buildJob(plan: DeployPlan, condition: string): string[] {
+export function buildJob(plan: DeployPlan, condition: string, needs?: string): string[] {
   const builder = plan.app.build?.builder;
   const steps =
     builder === "buildpacks"
@@ -891,6 +910,7 @@ export function buildJob(plan: DeployPlan, condition: string): string[] {
   return job({
     id: "build",
     name: "Build the image",
+    needs,
     if: condition,
     runsOn: buildRunner(plan),
     shell: own ? "bash" : undefined,

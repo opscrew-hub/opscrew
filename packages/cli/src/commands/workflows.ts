@@ -1,11 +1,15 @@
 import path from "node:path";
-import { checkWorkflows } from "@opscrew/agents";
+import { checkWorkflows, FIRST_APP, updateWorkflows } from "@opscrew/agents";
 import { exists } from "@opscrew/core";
+import { environmentsOf } from "@opscrew/plan-schema";
 import type { Command } from "commander";
 import type { CliContext } from "../context";
-import { servicesOf } from "../deps";
+import { createPhaseDeps, servicesOf } from "../deps";
 import { CliExit, REFUSED_EXIT_CODE } from "../exit";
-import { textTable } from "../ui/output";
+import { resolveCliApp } from "../ui/app";
+import { assumeYesHint, runPhaseCommand } from "../ui/deploy";
+import { type AppEnvFlags, addEnvOption, chooseEnvironment } from "../ui/environment";
+import { printNextSteps, textTable } from "../ui/output";
 
 interface WorkflowsCheckFlags {
   json?: boolean;
@@ -89,11 +93,54 @@ async function runCheck(ctx: CliContext, flags: WorkflowsCheckFlags): Promise<vo
   }
 }
 
-/** Registers `opscrew workflows check [--json]` (offline; no MCP tool). */
+interface WorkflowsUpdateFlags extends AppEnvFlags {
+  yes?: boolean;
+}
+
+/**
+ * `opscrew workflows update [--env <name>] [--yes]`: writes the environment's pipeline files again
+ * from its plan after a change to `cicd.skipPaths` or `app.sharedPaths`, through provision's
+ * `repo-write` approval and pull request, and changes nothing else (077 design 7). Prod unless
+ * `--env` names another environment.
+ */
+async function runUpdate(ctx: CliContext, flags: WorkflowsUpdateFlags): Promise<void> {
+  await runPhaseCommand(
+    ctx,
+    async () => {
+      const app = await resolveCliApp(ctx, flags.app, "workflows update");
+      const env =
+        (flags.env?.trim() || undefined) ??
+        ((await environmentsOf(ctx.cwd, app)).includes("prod") ? "prod" : undefined);
+      // The app already chosen, so a terminal isn't asked twice.
+      const chosen = await chooseEnvironment(
+        ctx,
+        { ...flags, app: app ?? FIRST_APP, env },
+        "workflows update",
+      );
+      const deps = createPhaseDeps(ctx, {
+        ai: false,
+        app: chosen.app,
+        environment: chosen.name,
+        ...(flags.yes === true ? { assumeYes: true } : {}),
+      });
+      const { provision } = servicesOf(ctx);
+      const result = await updateWorkflows(
+        deps,
+        provision === undefined ? {} : { services: provision },
+      );
+      if (result.prUrl !== undefined) {
+        printNextSteps(ctx, [`review and merge ${result.prUrl}.`]);
+      }
+    },
+    assumeYesHint(ctx, flags.yes),
+  );
+}
+
+/** Registers `opscrew workflows check [--json]` (offline; no MCP tool) and `workflows update`. */
 export function register(program: Command, ctx: CliContext): void {
   const workflows = program
     .command("workflows")
-    .description("Inspect generated workflow and pipeline files in this checkout offline");
+    .description("Inspect or update the generated workflow and pipeline files");
 
   workflows
     .command("check")
@@ -102,4 +149,15 @@ export function register(program: Command, ctx: CliContext): void {
     )
     .option("--json", "Print machine-readable JSON output")
     .action((flags: WorkflowsCheckFlags) => runCheck(ctx, flags));
+
+  const update = workflows
+    .command("update")
+    .description(
+      "Write the deploy workflow again after a change to cicd.skipPaths or app.sharedPaths, with no infrastructure change, and open its pull request",
+    )
+    .option(
+      "--yes",
+      "In a non-interactive run, approve writing the pipeline files, pushing and the pull request",
+    );
+  addEnvOption(update).action((flags: WorkflowsUpdateFlags) => runUpdate(ctx, flags));
 }
