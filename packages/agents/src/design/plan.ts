@@ -215,6 +215,7 @@ function targetFor(
       arch: portainer.arch,
       redeploy: portainer.redeploy,
       web: portainer.web,
+      ...(portainer.swarm === true ? { swarm: true } : {}),
     } as const;
   }
   if (isServerlessProvider(target.provider)) {

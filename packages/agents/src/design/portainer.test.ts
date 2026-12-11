@@ -15,6 +15,7 @@ import {
   recordServerAddress,
 } from "../shared";
 import {
+  autoBuild,
   createTestPhaseDeps,
   euCatalog,
   makeRequirements,
@@ -22,11 +23,13 @@ import {
   staticSpaFacts,
   type TestPhaseDeps,
 } from "../testing";
+import { optionToPlan } from "./plan";
 import {
   buildPortainerOption,
   componentsKeepData,
   PORTAINER_HOST_NOTE,
   PORTAINER_OPTION_ID,
+  PORTAINER_SWARM_NOTE,
   portainerBackupsNote,
   portainerDesignChoice,
 } from "./portainer";
@@ -107,6 +110,48 @@ describe("the design option in an existing Portainer", () => {
     expect(serviceOf(option, "postgres")).toBeDefined();
     // Never Portainer's address.
     expect(JSON.stringify(option)).not.toContain("nas.home");
+  });
+
+  it("on a Docker Swarm, is a Swarm stack whose data stays on one node, and the plan says so (FR-7513)", () => {
+    const facts = nextPostgresFacts();
+    const requirements = onCloudflare();
+    const choice = {
+      environmentId: 3,
+      arch: "amd64",
+      redeploy: "updater",
+      web: { mode: "tunnel" },
+    } as const;
+    const swarm = buildPortainerOption({
+      facts,
+      requirements,
+      choice: { ...choice, swarm: true },
+      now,
+    });
+    expect(swarm.summary).toContain("Docker Swarm stack in the environment you picked (amd64)");
+    expect(swarm.tradeoffs).toContain(PORTAINER_SWARM_NOTE);
+    expect(
+      optionToPlan(swarm, {
+        facts,
+        requirements,
+        now,
+        codeChanges: [],
+        portainer: { ...choice, swarm: true },
+        build: autoBuild(facts),
+      }).target,
+    ).toMatchObject({ provider: "portainer", swarm: true });
+    // A standalone environment's plan has no `swarm`, and its option no Swarm wording.
+    const standalone = buildPortainerOption({ facts, requirements, choice, now });
+    expect(standalone.summary).toContain("Docker Compose stack");
+    expect(standalone.tradeoffs).not.toContain(PORTAINER_SWARM_NOTE);
+    const plan = optionToPlan(standalone, {
+      facts,
+      requirements,
+      now,
+      codeChanges: [],
+      portainer: choice,
+      build: autoBuild(facts),
+    });
+    expect("swarm" in plan.target).toBe(false);
   });
 
   it("refuses plainly without the interview's answers or the environment's architecture", () => {

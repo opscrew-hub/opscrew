@@ -15,10 +15,13 @@ import { hasCloudflareDomain, noServerCost, OWN_SERVER_LOCATION } from "./own";
 import { requirePostgisArch } from "./postgres-extensions";
 import { containersText, sizeFor } from "./sizing";
 
-/** What design needs from the interview's Portainer answers (`.opscrew/server.json`). */
+/**
+ * What design needs from the interview's Portainer answers (`.opscrew/server.json`), and
+ * `swarm` when the environment is a Docker Swarm.
+ */
 export type PortainerDesignChoice = Pick<
   PortainerDeployTarget,
-  "environmentId" | "arch" | "redeploy" | "web"
+  "environmentId" | "arch" | "redeploy" | "web" | "swarm"
 >;
 
 /** Id of the only design option on an existing Portainer. */
@@ -57,6 +60,13 @@ export function componentsKeepData(components: Components): boolean {
 export function portainerNotes(plan: DeployPlan): string {
   return `${PORTAINER_HOST_NOTE} ${portainerBackupsNote(portainerHasData(plan))}`;
 }
+
+/**
+ * Said of an app on a Docker Swarm in Portainer instead of {@link portainerBackupsNote}: where its
+ * data stays, and that OpsCrew's snapshots don't run there (the Swarm stack refuses them).
+ */
+export const PORTAINER_SWARM_NOTE =
+  "On a Docker Swarm, each service that keeps data runs once, on the node OpsCrew first deploys it to, and stays there; OpsCrew takes no snapshots there, so back the app's data and the Portainer host up yourself.";
 
 /** Why a Portainer option has no price. */
 export const PORTAINER_PRICE_NOTE = "No server price: you already run this Portainer.";
@@ -173,14 +183,17 @@ export function buildPortainerOption(input: PortainerOptionInput): DesignOption 
   const components = input.components ?? designComponents({ facts, requirements }).components;
   const sizing = sizeFor(facts, requirements, components);
   requirePostgisArch(sizing.services, choice.arch, "your Portainer host");
-  const backups = portainerBackupsNote(componentsKeepData(components));
+  const backups =
+    choice.swarm === true
+      ? PORTAINER_SWARM_NOTE
+      : portainerBackupsNote(componentsKeepData(components));
   const cost = noServerCost(
     "Your Portainer (you already run it)",
     requirements.budgetMonthly.currency,
     input.now.toISOString(),
   );
   const summary = [
-    `Your existing Portainer, running ${containersText(sizing)} as a Docker Compose stack in the environment you picked (${choice.arch}).`,
+    `Your existing Portainer, running ${containersText(sizing)} as a ${choice.swarm === true ? "Docker Swarm" : "Docker Compose"} stack in the environment you picked (${choice.arch}).`,
     webText(choice.web),
     PORTAINER_PRICE_NOTE,
     PORTAINER_HOST_NOTE,
@@ -200,11 +213,16 @@ export function buildPortainerOption(input: PortainerOptionInput): DesignOption 
   if (choice.arch === "arm64") {
     tradeoffs.push("Your Portainer host uses arm64, so OpsCrew builds the app image for arm64.");
   }
+  if (choice.swarm !== true) {
+    tradeoffs.push(
+      "A single Docker host: if it fails, the app is down until the host is restored.",
+    );
+  }
   tradeoffs.push(
-    "A single Docker host: if it fails, the app is down until the host is restored.",
     "OpsCrew does not check the host's memory or disk: make sure it has room for the app next to your other stacks.",
   );
-  if (serviceOf(sizing, "postgres")) {
+  // On a Swarm, PORTAINER_SWARM_NOTE says where the data stays and that no snapshot is taken.
+  if (serviceOf(sizing, "postgres") && choice.swarm !== true) {
     tradeoffs.push(
       "Postgres runs in the app's stack with a named volume on the same host, so its data is only as safe as that host: keep the snapshots' encrypted copy off it.",
     );
