@@ -1,0 +1,428 @@
+/**
+ * Design's part of the app's storage server (feature 076, plan design 8 and 14): its edge's memory
+ * and the 2 GB its size starts from, its hostname, the refusals before any change, its volume's
+ * cost line and what design says of the volume.
+ */
+import { join } from "node:path";
+import {
+  CLOUD_PROVIDER_DECLARATIONS,
+  type Currency,
+  type Money,
+  type ProviderExtras,
+  type ProviderVolumeDeclaration,
+  type ProviderVolumePricing,
+} from "@opscrew/contracts";
+import {
+  formatMoney,
+  OpsCrewError,
+  orText,
+  type ProjectPaths,
+  readTextIfExists,
+} from "@opscrew/core";
+import { CADDY_MEMORY_MB, STORAGE_NAMES, VERIFIER_MEMORY_MB } from "@opscrew/iac-templates";
+import {
+  type CostEstimate,
+  CostEstimateSchema,
+  type DeployPlan,
+  type ExtraServer,
+  type StorageServer,
+  StorageServerSchema,
+  snapshotOffsiteOf,
+  snapshotScheduleOf,
+} from "@opscrew/plan-schema";
+import { cloudProvider } from "@opscrew/providers";
+import { z } from "zod";
+import { readValidJson } from "../shared/files";
+import type { MemoryLimit } from "../shared/memory";
+import { priceLabel, roundCents } from "./cost";
+import type { PlacementEdits } from "./placement-edits";
+import type { DesignedServer } from "./servers";
+import { storagePrice } from "./storage";
+
+/** `servers[].storage` as the user writes it: design fills `hostname` when it is absent. */
+export const EditedStorageServerSchema = StorageServerSchema.partial({ hostname: true });
+/** `servers[].storage` as the user wrote it ({@link EditedStorageServerSchema}). */
+export type EditedStorageServer = z.output<typeof EditedStorageServerSchema>;
+
+/** The least memory of a storage server design picks (FR-7608): a type the user names is kept. */
+export const STORAGE_SERVER_MIN_MB = 2048;
+
+/**
+ * The DNS providers whose records path takes the storage hostname as a second name (plan, "The
+ * lead's answers", Q1): Cloudflare's records module, and `none`, where the user adds the records.
+ * T7608 finds out whether Bunny.net's, Gcore's and OpsCrew Managed DNS's do; until then design
+ * refuses a storage server with them.
+ */
+export const STORAGE_DNS_PROVIDERS: readonly DeployPlan["dns"]["provider"][] = [
+  "cloudflare",
+  "none",
+];
+
+/** The name of the Garage service design adds (the catalog's default name for its kind). */
+const GARAGE_SERVICE = "garage";
+
+/**
+ * The storage edge's containers on a storage server (plan design 5): its Caddy, and for
+ * `sftp-links` the link verifier; `s3`'s Garage is a service placed on the server. None for
+ * another server.
+ */
+export function storageEdgeLimits(storage: Pick<StorageServer, "kind"> | undefined): MemoryLimit[] {
+  if (storage === undefined) return [];
+  return [
+    { name: "the storage edge's Caddy", memoryMb: CADDY_MEMORY_MB },
+    ...(storage.kind === "sftp-links"
+      ? [{ name: "the link verifier", memoryMb: VERIFIER_MEMORY_MB }]
+      : []),
+  ];
+}
+
+/**
+ * The name of the storage server of kind `s3` among `servers`, whose Garage holds the app's
+ * bucket; undefined without one.
+ */
+export function s3StorageServer(
+  servers: readonly { name: string; storage?: Pick<StorageServer, "kind"> | undefined }[],
+): string | undefined {
+  return servers.find((server) => server.storage?.kind === "s3")?.name;
+}
+
+/**
+ * `edits` with the Garage service placed on the storage server of kind `s3` (plan design 8), unless
+ * plan.yaml places it itself (the plan's rules then check where).
+ */
+export function withStoragePlacement(edits: PlacementEdits): PlacementEdits {
+  const server = s3StorageServer(edits.servers);
+  if (server === undefined || edits.placed[GARAGE_SERVICE] !== undefined) return edits;
+  return { ...edits, placed: { ...edits.placed, [GARAGE_SERVICE]: server } };
+}
+
+/**
+ * The storage server `name`'s `storage` as design writes it (FR-7605): as written, with
+ * `hostname` filled as `storage.<dns.domain>` when it is absent.
+ * @throws OpsCrewError `INVALID_INPUT`, before plan.yaml changes, for a plan without a domain to
+ * name it in or with a DNS provider whose records can't take its name (not one of
+ * {@link STORAGE_DNS_PROVIDERS}).
+ */
+export function designedStorage(
+  name: string,
+  storage: EditedStorageServer,
+  dns: Pick<DeployPlan["dns"], "provider" | "domain">,
+): StorageServer {
+  if (dns.domain === undefined) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${name} is the app's storage server, which visitors reach at a name in the app's domain, and the plan has no domain (dns.domain). plan.yaml was not changed.`,
+      {
+        hint: "Give the app a domain with `opscrew dns --domain <hostname>`, or remove storage from the server in opscrew/plan.yaml, then run `opscrew design` again.",
+      },
+    );
+  }
+  if (!STORAGE_DNS_PROVIDERS.includes(dns.provider)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${name} is the app's storage server, whose name needs DNS records of its own, and OpsCrew can't add a second name at ${dns.provider} (dns.provider) yet. plan.yaml was not changed.`,
+      {
+        hint: `Use dns.provider ${orText(STORAGE_DNS_PROVIDERS.map((provider) => `"${provider}"`))} (with "none" you add its records yourself), or remove storage from server ${name} in opscrew/plan.yaml, then run \`opscrew design\` again.`,
+      },
+    );
+  }
+  return { ...storage, hostname: storage.hostname ?? `storage.${dns.domain}` };
+}
+
+/** What is recorded of a storage server OpsCrew provisioned; each field only when it is known. */
+export interface ProvisionedStorage {
+  kind?: StorageServer["kind"];
+  /** `own` or a cloud provider's id. */
+  provider?: string;
+  /** A created server's location, as provision last rendered it. */
+  location?: string;
+  /** A created server's volume size, as provision last rendered it. */
+  volumeGb?: number;
+}
+
+/**
+ * `.opscrew/storage-servers.json`: each storage server's kind and provider, by name, as
+ * `opscrew provision` applied it. Neither is anywhere else design reads: plan.yaml holds what the
+ * user wants next.
+ */
+const StorageServersRecordSchema = z.strictObject({
+  version: z.literal(1),
+  servers: z.record(
+    z.string(),
+    z.strictObject({
+      kind: StorageServerSchema.shape.kind,
+      provider: z.string().min(1),
+    }),
+  ),
+});
+export type StorageServersRecord = z.output<typeof StorageServersRecordSchema>;
+
+/** `.opscrew/storage-servers.json`. */
+export function storageServersFile(paths: Pick<ProjectPaths, "stateDir">): string {
+  return join(paths.stateDir, "storage-servers.json");
+}
+
+/**
+ * The record of the storage servers provision applied ({@link StorageServersRecordSchema});
+ * undefined without the file.
+ * @throws OpsCrewError `ARTIFACT_INVALID` when the file is damaged: design never guesses past it.
+ */
+export async function readStorageServers(
+  paths: Pick<ProjectPaths, "stateDir">,
+): Promise<StorageServersRecord | undefined> {
+  const text = await readTextIfExists(storageServersFile(paths));
+  if (text === undefined) return undefined;
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = undefined;
+  }
+  const parsed = StorageServersRecordSchema.safeParse(json);
+  if (parsed.success) return parsed.data;
+  throw new OpsCrewError(
+    "ARTIFACT_INVALID",
+    "OpsCrew's record of the storage servers it provisioned (.opscrew/storage-servers.json) is damaged, so it can't tell what the storage server holds. plan.yaml was not changed.",
+    {
+      hint: "Fix the JSON in .opscrew/storage-servers.json, or restore it from the computer that provisioned the storage server, then run `opscrew design` again.",
+    },
+  );
+}
+
+const TfvarsSchema = z.record(z.string(), z.unknown());
+
+/**
+ * What is recorded of the provisioned storage server `name`: its kind and provider from
+ * {@link readStorageServers}, and with `deployed` (an applied deployment) its location and its
+ * volume's size as provision last rendered them (`<name>_volume_gb` in the root's
+ * `terraform.tfvars.json`, plan design 2).
+ */
+export async function provisionedStorage(
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
+  name: string,
+  deployed: { infraDir: string; location: string | undefined } | undefined,
+): Promise<ProvisionedStorage> {
+  const recorded = (await readStorageServers(paths))?.servers[name];
+  const tfvars =
+    deployed === undefined
+      ? undefined
+      : await readValidJson(
+          join(paths.root, deployed.infraDir, "terraform.tfvars.json"),
+          TfvarsSchema,
+        );
+  const size = tfvars?.[`${name}_volume_gb`];
+  return {
+    ...(recorded === undefined ? {} : recorded),
+    ...(deployed?.location === undefined ? {} : { location: deployed.location }),
+    ...(typeof size === "number" && Number.isInteger(size) ? { volumeGb: size } : {}),
+  };
+}
+
+/** `Hetzner Cloud`, or `your own server`. */
+function placeName(provider: string): string {
+  return provider === "own" ? "your own server" : cloudProvider(provider).displayName;
+}
+
+/**
+ * Refuses, before plan.yaml changes, what a provisioned storage server can't do (FR-7606): another
+ * kind, provider or location (its files and volume can't follow it), or a smaller volume
+ * (providers only grow one), each against what is recorded of it (`provisioned`).
+ * @throws OpsCrewError `INVALID_INPUT` with what to do instead.
+ */
+export function requireStorageKept(
+  name: string,
+  provisioned: ProvisionedStorage,
+  next: { storage: StorageServer; target: ExtraServer["target"] },
+): void {
+  const unchanged = "plan.yaml was not changed.";
+  const again = "then run `opscrew design` again";
+  const instead = (what: string) =>
+    `To ${what}, copy the files off it first, remove server ${name} from opscrew/plan.yaml and run \`opscrew provision\` (it deletes the server and its volume), then add the new storage server.`;
+  const { kind, provider, location, volumeGb } = provisioned;
+  if (kind !== undefined && kind !== next.storage.kind) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${name} keeps the app's files as "${kind}", and opscrew/plan.yaml makes it "${next.storage.kind}" (servers[].storage.kind), but a storage server can't change its kind with the files on it. ${unchanged}`,
+      {
+        hint: `Set servers[].storage.kind back to "${kind}" for server ${name}, ${again}. ${instead(`use "${next.storage.kind}"`)}`,
+      },
+    );
+  }
+  if (provider !== undefined && provider !== next.target.provider) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${name} keeps the app's files on ${placeName(provider)}, and opscrew/plan.yaml moves it to ${placeName(next.target.provider)} (servers[].target.provider), but its files can't follow it there. ${unchanged}`,
+      {
+        hint: `Set servers[].target.provider back to ${provider} for server ${name}, ${again}. ${instead("move it")}`,
+      },
+    );
+  }
+  const nextLocation = "location" in next.target ? next.target.location : undefined;
+  if (location !== undefined && nextLocation !== undefined && location !== nextLocation) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${name} keeps the app's files on a volume in ${location}, and opscrew/plan.yaml moves it to ${nextLocation} (servers[].target.location), but a volume can't move to another location. ${unchanged}`,
+      {
+        hint: `Set servers[].target.location back to ${location} for server ${name}, ${again}. ${instead("move it")}`,
+      },
+    );
+  }
+  const size = next.storage.volumeGb;
+  if (volumeGb !== undefined && size !== undefined && size < volumeGb) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `Server ${name}'s volume is ${volumeGb} GB, and opscrew/plan.yaml makes it ${size} GB (servers[].storage.volumeGb), but providers only grow a volume. ${unchanged}`,
+      {
+        hint: `Set servers[].storage.volumeGb to ${volumeGb} or more for server ${name}, ${again}.`,
+      },
+    );
+  }
+}
+
+/** What design reads of a provider's attached volume (ADR 0029, D16). */
+export interface VolumeOffer {
+  /** How a volume grows (the declaration's `volume.resize`). */
+  resize: ProviderVolumeDeclaration["resize"];
+  /** Its published price (the definition's `offering.volume`), in `currency`. */
+  pricing: ProviderVolumePricing;
+  /** The provider's offering's currency. */
+  currency: Currency;
+}
+
+/** The attached volume of the cloud provider `provider`; undefined where it has none. */
+export function volumeOfferOf(provider: string): VolumeOffer | undefined {
+  const declared = CLOUD_PROVIDER_DECLARATIONS.find((d) => d.id === provider)?.volume;
+  if (declared === undefined) return undefined;
+  const { offering } = cloudProvider(provider);
+  if (offering.volume === undefined) return undefined;
+  return { resize: declared.resize, pricing: offering.volume, currency: offering.currency };
+}
+
+/** A storage server's volume's monthly cost, and the price of one GB a month it is made of. */
+export interface StorageVolumeCost {
+  cost: CostEstimate;
+  perGbMonth: Money;
+}
+
+/**
+ * The monthly cost of storage server `name`'s volume of `volumeGb` (FR-7637, SC-7609): its own
+ * line, `Server <name> (storage volume, <n> GB)`, at `volumeGb` times the price of one GB a month,
+ * the live one (`extras.volumePerGbMonth`) where the provider's API has it, else the offer's dated
+ * published one. A volume billed by the hour gets no `billing`: no hourly price is published (as a
+ * line of an hourly offer without its hourly price).
+ */
+export function storageVolumeCost(input: {
+  name: string;
+  provider: string;
+  volumeGb: number;
+  extras: ProviderExtras;
+  offer: VolumeOffer;
+}): StorageVolumeCost {
+  const { name, provider, volumeGb, extras, offer } = input;
+  const live = extras.volumePerGbMonth;
+  const perGbMonth = live ?? { amount: offer.pricing.perGbMonth, currency: offer.currency };
+  const monthly = {
+    amount: roundCents(perGbMonth.amount * volumeGb),
+    currency: perGbMonth.currency,
+  };
+  const cost = CostEstimateSchema.parse({
+    monthly,
+    breakdown: [
+      {
+        item: `Server ${name} (storage volume, ${volumeGb} GB)`,
+        provider,
+        monthly,
+        ...(offer.pricing.billing === "monthly" ? { billing: "monthly" } : {}),
+      },
+    ],
+    // The published price is net.
+    pricesIncludeVat: live === undefined ? false : extras.pricesIncludeVat,
+    source: live === undefined ? "static" : extras.source,
+    asOf: live === undefined ? offer.pricing.pricesAsOf : extras.asOf,
+  });
+  return { cost, perGbMonth };
+}
+
+/** `€0.044`: a price of one GB, unrounded. */
+function rateText(rate: Money): string {
+  return `${rate.currency === "EUR" ? "€" : "$"}${rate.amount}`;
+}
+
+/** Hours between two scheduled snapshots: `daily`, `weekly` or `<n>h`. */
+function scheduleHours(every: string): number {
+  if (every === "daily") return 24;
+  if (every === "weekly") return 168;
+  return Number.parseInt(every, 10);
+}
+
+/** The off-site copies of the volume's files, priced where OpsCrew prices their bucket (FR-7633). */
+function offsiteLine(
+  plan: Pick<DeployPlan, "snapshots">,
+  name: string,
+  volumeGb: number,
+): string[] {
+  const offsite = snapshotOffsiteOf(plan);
+  if (offsite === undefined) return [];
+  const schedule = snapshotScheduleOf(plan);
+  const copies =
+    schedule === undefined ? 1 : Math.ceil((offsite.days * 24) / scheduleHours(schedule.every));
+  const sizeGb = volumeGb * copies;
+  const what =
+    schedule === undefined
+      ? `up to ${volumeGb} GB for each snapshot, each kept ${offsite.days} days`
+      : `up to ${sizeGb} GB (${volumeGb} GB for each of about ${copies} copies, each kept ${offsite.days} days)`;
+  let priced: string;
+  if (offsite.provider === "s3") {
+    priced = "which your own bucket's provider bills";
+  } else if (offsite.provider === "sftp") {
+    priced = "on your own machine, which OpsCrew prices nothing for";
+  } else {
+    const price = storagePrice(offsite.provider, { storageGb: sizeGb, egressGbPerMonth: 0 });
+    const each = schedule === undefined ? " for each" : "";
+    priced = `about ${formatMoney(price)}/month at ${STORAGE_NAMES[offsite.provider]}${each}`;
+  }
+  return [`Off-site copies of server ${name}'s files: ${what}, ${priced}.`];
+}
+
+/**
+ * What design says of storage server `server`'s volume (plan design 14), for a server OpsCrew
+ * creates: its cost line (FR-7637), how much of it the files can use beside the scheduled
+ * snapshots kept on it, the off-site copies of its files (FR-7633), and with a provider whose
+ * volume doesn't grow online (`resize` `stopped` or `unknown`), that growing it stops the server.
+ * None for another server or one the user owns.
+ */
+export function storageServerLines(
+  plan: Pick<DeployPlan, "snapshots">,
+  server: DesignedServer,
+  offerOf: (provider: string) => VolumeOffer | undefined = volumeOfferOf,
+): string[] {
+  const { name, target, storage } = server.server;
+  const volumeGb = storage?.volumeGb;
+  const volume = server.volume;
+  if (target.provider === "own" || volumeGb === undefined || volume === undefined) return [];
+  const offer = offerOf(target.provider);
+  if (offer === undefined) return [];
+  const { cost, perGbMonth } = volume;
+  const billing = offer.pricing.billing === "hourly" ? "billed by the hour" : "billed by the month";
+  const lines = [
+    `Server ${name}: storage volume, ${volumeGb} GB, ${formatMoney(cost.monthly)}/month (${rateText(perGbMonth)} per GB, ${priceLabel(cost)}), ${billing}, and billed while detached.`,
+  ];
+  const schedule = snapshotScheduleOf(plan);
+  if (schedule !== undefined) {
+    const usable = Math.floor(volumeGb / (schedule.keep + 1));
+    lines.push(
+      `Each scheduled snapshot keeps a full copy of the files on server ${name}'s volume: with the last ${schedule.keep} kept, the files can use about ${usable} GB of its ${volumeGb} GB.`,
+    );
+  }
+  lines.push(...offsiteLine(plan, name, volumeGb));
+  if (offer.resize !== "online") {
+    const why =
+      offer.resize === "stopped"
+        ? "the provider grows a volume only while its server is off"
+        : "the provider doesn't say it can grow a volume while its server runs";
+    lines.push(
+      `Growing server ${name}'s volume (a larger servers[].storage.volumeGb) stops the server for the resize: ${why}.`,
+    );
+  }
+  return lines;
+}
