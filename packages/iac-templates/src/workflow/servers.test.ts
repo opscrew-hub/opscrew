@@ -15,9 +15,11 @@ import { POOLER_PORT } from "../catalog/pooler";
 import { renderCompose } from "../runtime";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { inEnvironment, jobYaml, serverPlan, splitPlan } from "./__fixtures__/plans";
-import { fakeBin, shWorks, write } from "./__fixtures__/sh";
+import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
 import { portRepair, standbysPublished } from "./servers";
+import { ROLLBACK_APPROVAL_FILE, RUNNING_FILE } from "./snapshots";
+import { runningCommands, serverRollbackCommands } from "./switch";
 
 type Step = { id?: string; name?: string; run?: string; env?: Record<string, string> };
 
@@ -721,4 +723,102 @@ describe.skipIf(!shWorks())("the storage volume's check on a fake server (076, T
       expect(changed).toBe(false);
     },
   );
+});
+
+/**
+ * {@link garageStoragePlan} with the storage server's Garage in each release snapshot and the
+ * scheduled ones, so a rollback may change its data and the deploy records the running version
+ * there.
+ */
+function snapshottedStoragePlan(own?: { dir: string; mount?: boolean }): DeployPlan {
+  const plan = garageStoragePlan(own);
+  return {
+    ...plan,
+    deploy: { ...plan.deploy, snapshotStop: ["bucket"] },
+    snapshots: { schedule: { stop: ["bucket"] } },
+  };
+}
+
+describe("the storage volume's check before the rollback and the running record (076)", () => {
+  const IMAGE = `ghcr.io/acme/shop@sha256:${"a".repeat(64)}`;
+  const OTHER = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+  const plan = snapshottedStoragePlan();
+
+  it("puts the check first in the storage server's rollback script, which the deploy's steps send", () => {
+    const script = serverRollbackCommands(plan, "files");
+    const check = script.findIndex((line) => line.includes("mountpoint -q /srv/storage"));
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(script.findIndex((line) => line.startsWith("cd ")));
+    for (const name of ["others", "Roll back to the previous version"]) {
+      expect(stepOf(plan, name).run).toContain(
+        'mountpoint -q /srv/storage || [ "$(head -c 256 /srv/storage/.opscrew-volume',
+      );
+    }
+  });
+
+  it("sends the storage server its own running record's script, with the check first", () => {
+    const run = stepOf(plan, "Record the running version on the app's other servers").run ?? "";
+    expect(run).toContain(`cat > "$RUNNER_TEMP/opscrew-running-files.sh" <<'REMOTE'`);
+    expect(run).toContain(
+      `server_sh files "$running" < "$RUNNER_TEMP/opscrew-running-files.sh" || echo`,
+    );
+    const script = runningCommands(plan, "files");
+    const check = script.findIndex((line) => line.includes("mountpoint -q /srv/storage"));
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(script.findIndex((line) => line.includes(".running")));
+  });
+
+  it("checks no volume in another server's scripts", () => {
+    expect(runningCommands(plan)).toEqual(runningCommands(plan, "app"));
+    expect(runningCommands(plan).join("\n")).not.toMatch(/mountpoint|\.opscrew-volume/);
+  });
+
+  describe.skipIf(!shWorks())("on a fake server", () => {
+    let work = "";
+    beforeEach(() => {
+      work = mkdtempSync(join(tmpdir(), "opscrew-storage-scripts-")).replaceAll("\\", "/");
+      // A mount point once $WORK/mounted exists.
+      fakeBin(work, { mountpoint: ["#!/bin/sh", '[ -f "$WORK/mounted" ]'].join("\n") });
+      mkdirSync(`${work}/srv/apps/shop`, { recursive: true });
+      mkdirSync(`${work}/srv/storage`, { recursive: true });
+    });
+    afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+    /** Runs `script` on the fake server, its `/srv/` in $WORK, with the volume there or not. */
+    function onServer(script: string[], args: string[], volume: boolean) {
+      if (volume) {
+        write(`${work}/mounted`, "");
+        write(`${work}/srv/storage/.opscrew-volume`, "opscrew-volume 1 shop files\n");
+      }
+      return runSh(
+        script.map((line) => line.replaceAll("/srv/", `${work}/srv/`)),
+        args,
+        { WORK: work, OPSCREW_APPS_DIR: `${work}/srv/apps`, OPSCREW_EDGE_DIR: `${work}/srv/edge` },
+      );
+    }
+
+    it("keeps the rollback's one-time approval when the volume isn't mounted", () => {
+      const approval = `${work}/srv/apps/shop/${ROLLBACK_APPROVAL_FILE}`;
+      write(approval, "approved\n");
+      const { status, output } = onServer(
+        serverRollbackCommands(plan, "files"),
+        ["check", IMAGE],
+        false,
+      );
+      expect(status).toBe(1);
+      expect(output).toContain(`::error::${STOPPED}`);
+      expect(existsSync(approval)).toBe(true);
+    });
+
+    it("records the running version only on the mounted volume's server", () => {
+      const record = `${work}/srv/apps/shop/${RUNNING_FILE}`;
+      const missing = onServer(runningCommands(plan, "files"), [OTHER], false);
+      expect(missing.status).toBe(1);
+      expect(missing.output).toContain(`::error::${STOPPED}`);
+      expect(existsSync(record)).toBe(false);
+      const mounted = onServer(runningCommands(plan, "files"), [OTHER], true);
+      expect(mounted.status, mounted.output).toBe(0);
+      expect(readFileSync(record, "utf8")).toBe(`${OTHER}\n`);
+    });
+  });
 });

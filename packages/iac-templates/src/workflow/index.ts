@@ -1583,8 +1583,9 @@ function forgetHoldStep(reach: Reach): string[] {
  * At the end of the job, once the start step ran (`servers`, {@link runningServers}, plan.md
  * D7, D13): the image the app's server runs (`.env`, after the deploy, a rollback dispatch or the
  * rollback step) goes to {@link RUNNING_FILE} on each of those extra servers
- * ({@link runningCommands}), so its scheduled and manual snapshots record the version. A failure
- * warns: the deploy itself is done.
+ * ({@link runningCommands}), so its scheduled and manual snapshots record the version; the
+ * storage server (076) gets its own script, which checks its volume first. A failure warns: the
+ * deploy itself is done.
  */
 function runningStep(
   plan: DeployPlan,
@@ -1594,6 +1595,9 @@ function runningStep(
 ): string[] {
   const warn = (what: string) =>
     `echo "::warning::OpsCrew could not ${what}, so the snapshots taken there by hand or on a schedule may record another version than the one that runs, until the next deploy."`;
+  // The storage server's script checks its volume first; the others share one.
+  const checked = servers.filter((server) => storageVolumeCheck(plan, server).length > 0);
+  const plain = servers.filter((server) => !checked.includes(server));
   return [
     "- name: Record the running version on the app's other servers",
     "  if: always() && steps.start.outcome != 'skipped'",
@@ -1604,16 +1608,32 @@ function runningStep(
     "    set -uo pipefail",
     ...reach.prelude,
     ...otherServerShell(ctx, servers),
-    "    cat > \"$RUNNER_TEMP/opscrew-running.sh\" <<'REMOTE'",
-    ...remote(runningCommands(plan)),
+    ...(plain.length === 0
+      ? []
+      : [
+          "    cat > \"$RUNNER_TEMP/opscrew-running.sh\" <<'REMOTE'",
+          ...remote(runningCommands(plan)),
+        ]),
+    ...checked.flatMap((server) => [
+      `    cat > "$RUNNER_TEMP/opscrew-running-${server}.sh" <<'REMOTE'`,
+      ...remote(runningCommands(plan, server)),
+    ]),
     `    if ! running="$(${reach.readRunning})"; then`,
     `      ${warn("read the version that runs on the app's server")}`,
     "      exit 0",
     "    fi",
     `    if [[ ! "$running" =~ ${DIGEST_REF_PATTERN} ]]; then running=; fi`,
-    `    for server in ${servers.join(" ")}; do`,
-    `      server_sh "$server" "$running" < "$RUNNER_TEMP/opscrew-running.sh" || ${warn("record the version that runs on the server $server")}`,
-    "    done",
+    ...(plain.length === 0
+      ? []
+      : [
+          `    for server in ${plain.join(" ")}; do`,
+          `      server_sh "$server" "$running" < "$RUNNER_TEMP/opscrew-running.sh" || ${warn("record the version that runs on the server $server")}`,
+          "    done",
+        ]),
+    ...checked.map(
+      (server) =>
+        `    server_sh ${server} "$running" < "$RUNNER_TEMP/opscrew-running-${server}.sh" || ${warn(`record the version that runs on the server ${server}`)}`,
+    ),
   ];
 }
 
