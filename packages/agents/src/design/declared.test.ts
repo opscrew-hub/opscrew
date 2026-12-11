@@ -206,6 +206,36 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(second.plan.app.port).toBe(8080);
   });
 
+  it("carries a declared app.capAdd into the plan, follows its changes, and keeps a hand edit when none is declared (#301)", async () => {
+    const { deps } = await setupFixture("express-api");
+    await writeDeclared(
+      deps.paths.files.declared,
+      "schemaVersion: 1\napp:\n  capAdd: [CHOWN, SETUID, SETGID]\n",
+    );
+    const first = await runDesign(deps, { catalog: euCatalog() });
+    expect(first.plan.app.capAdd).toEqual(["CHOWN", "SETUID", "SETGID"]);
+    expect((await readArtifact("plan", deps.paths.files.plan)).app.capAdd).toEqual([
+      "CHOWN",
+      "SETUID",
+      "SETGID",
+    ]);
+
+    // A changed declared.yaml reaches the plan: it is applied again over plan.yaml's value.
+    await writeDeclared(deps.paths.files.declared, "schemaVersion: 1\napp:\n  capAdd: [FOWNER]\n");
+    const second = await runDesign(deps, { catalog: euCatalog() });
+    expect(second.plan.app.capAdd).toEqual(["FOWNER"]);
+
+    // With none declared, the value in plan.yaml is the user's and stays.
+    await writeDeclared(deps.paths.files.declared, "schemaVersion: 1\n");
+    const saved = await readArtifact("plan", deps.paths.files.plan);
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...saved,
+      app: { ...saved.app, capAdd: ["KILL"] },
+    });
+    const third = await runDesign(deps, { catalog: euCatalog() });
+    expect(third.plan.app.capAdd).toEqual(["KILL"]);
+  });
+
   it("refuses a declared builder that cannot build the app, naming opscrew/declared.yaml", async () => {
     const { deps } = await setupFixture("go-api");
     await writeDeclared(
@@ -358,6 +388,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
         "  env:",
         "    - name: PUBLIC_SITE_NAME",
         "  releaseCommand: npm run migrate",
+        "  capAdd: [CHOWN]",
         "processes:",
         "  workers:",
         "    - name: worker",
@@ -377,6 +408,10 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     expect(result.plan.processes).toEqual({ workers: [], cron: [] });
     expect(result.plan.storage).toBeUndefined();
     expect(result.plan.app.releaseCommand).toBeUndefined();
+    expect(result.plan.app.capAdd).toBeUndefined();
+    expect(result.lines).toContain(
+      "app.capAdd from opscrew/declared.yaml is not used on Cloudflare hosting.",
+    );
     expect(result.plan.app.env.some((v) => v.name === "PUBLIC_SITE_NAME")).toBe(true);
     expect(result.lines).toContain(
       "app.port from opscrew/declared.yaml is not used on Cloudflare hosting.",
@@ -430,6 +465,7 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
           "  port: 8080",
           "  healthPath: /healthz",
           "  memoryMb: 1024",
+          "  capAdd: [CHOWN]",
           "  env:",
           "    - name: API_SECRET",
           "      secret: false",
@@ -480,6 +516,10 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
       );
       expect(result.lines).toContain(
         `app.memoryMb from opscrew/declared.yaml is not used on ${label}.`,
+      );
+      expect(result.plan.app.capAdd).toBeUndefined();
+      expect(result.lines).toContain(
+        `app.capAdd from opscrew/declared.yaml is not used on ${label}.`,
       );
       expect(result.lines).toContain(
         `processes from opscrew/declared.yaml is not used on ${label}.`,

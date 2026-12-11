@@ -92,12 +92,14 @@ unchanged:
   `/dev`, `/var/run`), and apart from `/opscrew-control`. A plan is refused when one of the app's
   storage folders (`storage.sqlite`, `storage.files` or `storage.volumes`) is that same folder,
   inside it or around it: the shared game-data folder already keeps the game's data there.
-- **`app.capAdd`**: Linux capabilities added back to the app's container. The app still drops
-  every capability first (`cap_drop: [ALL]`) and keeps `no-new-privileges`; only the companions'
-  allowlist is accepted (`CHOWN`, `SETUID`, `SETGID`, `DAC_OVERRIDE`, `NET_BIND_SERVICE`,
-  `FOWNER`, `FSETID`, `KILL`), and SecOps blocks any other. It works wherever the app runs as a
-  Compose service (a server, Portainer, this computer) and is refused on serverless targets,
-  hosting accounts and managed clouds.
+- **`app.capAdd`**: Linux capabilities added back to the app's container, declared in
+  [`opscrew/declared.yaml`](declared-app.md) (design copies it into `opscrew/plan.yaml`) or set in
+  `plan.yaml` itself. The app still drops every capability first (`cap_drop: [ALL]`) and keeps
+  `no-new-privileges`; only the companions' allowlist is accepted (`CHOWN`, `SETUID`, `SETGID`,
+  `DAC_OVERRIDE`, `NET_BIND_SERVICE`, `FOWNER`, `FSETID`, `KILL`), and SecOps blocks any other. It
+  works wherever the app runs as a Compose service (a server, Portainer, this computer). On
+  serverless targets, hosting accounts and managed clouds `plan.yaml` refuses it, and design
+  reports a declared one as not used there.
 
 A LinuxGSM image starts as root, hands `/data` to its own user with `chown` and drops to that
 user with `gosu`:
