@@ -29,6 +29,7 @@ import { builderBranch } from "../environments/branches";
 import {
   portainerSwarmStack,
   readSwarmDataNode,
+  swarmDataNode,
   swarmEnvKeys,
   withSwarmStack,
   withSwarmTemplate,
@@ -102,10 +103,11 @@ const APP_VALUES_NOTE = `OpsCrew compared the names of the app stack's variables
 
 /**
  * Said on a Docker Swarm when OpsCrew's record of the node that keeps the app's data is missing:
- * the stack file names that node, so it is not compared.
+ * the stack file names that node, so it is not compared, and Portainer is compared with the
+ * node it reaches.
  */
 export const SWARM_NO_PIN_NOTE =
-  "OpsCrew did not compare the app's Swarm stack file or its configs: its record of the Swarm node that keeps the app's data (portainer-swarm.json in .opscrew) is missing, and the stack names that node. `opscrew provision` records it again from the node Portainer reaches.";
+  "OpsCrew did not compare the app's Swarm stack file: its record of the Swarm node that keeps the app's data (portainer-swarm.json in .opscrew) is missing, and the file names that node. Your Portainer was compared as `opscrew provision` would set it up, on the node Portainer reaches; that run records the node again.";
 
 /** Said when provision's record of the values it generated cannot be read. */
 const DAMAGED_GENERATED_VALUES_NOTE =
@@ -571,11 +573,10 @@ export async function portainerDrift(
   const rendered = deploymentFiles(current, ctx);
   // On a Swarm, the stack template is the Swarm stack on the node provision recorded; without
   // that record there is no stack file to compare (SWARM_NO_PIN_NOTE).
-  const swarmNode = target.swarm === true ? await readSwarmDataNode(deps.paths) : undefined;
-  const swarm = swarmNode === undefined ? undefined : portainerSwarmStack(current, ctx, swarmNode);
+  const pinned = target.swarm === true ? await readSwarmDataNode(deps.paths) : undefined;
   const files =
-    swarm !== undefined
-      ? withSwarmTemplate(rendered, swarm)
+    pinned !== undefined
+      ? withSwarmTemplate(rendered, portainerSwarmStack(current, ctx, pinned))
       : target.swarm === true
         ? rendered.filter((file) => file.path !== portainerStackTemplatePath(current))
         : rendered;
@@ -596,7 +597,7 @@ export async function portainerDrift(
   let pending: ResourceChange[] = [];
   let outputs: Record<string, unknown> | undefined;
   const notes: string[] = [];
-  if (target.swarm === true && swarm === undefined) notes.push(SWARM_NO_PIN_NOTE);
+  if (target.swarm === true && pinned === undefined) notes.push(SWARM_NO_PIN_NOTE);
   const differences: PortainerDifference[] = [];
   if (hasRoot) {
     if (root.webhook) setPortainerOrigin(deps.redactor, env, connection.url);
@@ -668,6 +669,16 @@ export async function portainerDrift(
       fallbackHint: again,
     });
   }
+  // On a Swarm, the stack provision sets up: on the recorded node (a refusal when Portainer now
+  // reaches another), else on the node Portainer reaches, which provision records.
+  const swarm =
+    target.swarm === true
+      ? portainerSwarmStack(
+          current,
+          ctx,
+          await swarmDataNode(deps.paths, current, facts, "opscrew provision"),
+        )
+      : undefined;
   const arch = facts.environment?.arch;
   if (arch !== undefined && arch !== target.arch) {
     differences.push({

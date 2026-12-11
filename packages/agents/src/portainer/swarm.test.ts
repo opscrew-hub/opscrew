@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { sha256Hex } from "@opscrew/core";
 import { portainerStackTemplatePath, swarmStackEnvKeys } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import { createTestPhaseDeps } from "../testing";
@@ -41,7 +42,7 @@ describe("the app's Swarm stack in Portainer", () => {
     expect(files).toEqual([swarm.stack, { path: "other.yml", content: "kept", kind: "runtime" }]);
   });
 
-  it("binds exactly the stack's variables, its configs by SHA-256 and its volumes into the desired stacks", () => {
+  it("binds the stack file, exactly its variables, its configs by SHA-256 and its volumes into the desired stacks", () => {
     const plan = swarmPlan({ postgres: true });
     const swarm = portainerSwarmStack(plan, {}, NODE_ID);
     const desired = withSwarmStack(
@@ -56,7 +57,7 @@ describe("the app's Swarm stack in Portainer", () => {
         },
         envKeys: ["STANDALONE_ONLY"],
         redeploy: "updater",
-        volumes: ["opscrew-shop_version"],
+        volumes: ["opscrew-shop_snapshots"],
       },
       swarm,
       ["APP_PREVIOUS_KEYS"],
@@ -68,8 +69,9 @@ describe("the app's Swarm stack in Portainer", () => {
     expect(desired.swarmConfigs).toEqual(
       swarm.configs.map((config) => ({ name: config.name, sha256: config.sha256 })),
     );
-    expect(desired.volumes).toEqual(["opscrew-shop_db_data"]);
-    expect(desired.volumes).not.toContain("opscrew-shop_version");
+    expect(desired.volumes).toEqual(["opscrew-shop_db_data", "opscrew-shop_version"]);
+    // The plan binds the stack file provision commits.
+    expect(desired.stackSha256).toBe(sha256Hex(swarm.stack.content));
   });
 
   it("sends exactly the stack's variables, and none of OpsCrew's empty", () => {
@@ -135,6 +137,18 @@ describe("the Swarm node that keeps the app's data", () => {
     });
     // The record stays as it was.
     expect(await readSwarmDataNode(deps.paths)).toBe(NODE_ID);
+  });
+
+  it("stops plainly when Portainer's environment is no longer a Swarm", async () => {
+    const deps = await createTestPhaseDeps();
+    await expect(
+      swarmDataNode(deps.paths, swarmPlan(), { environment: undefined }, "opscrew provision"),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "opscrew/plan.yaml deploys the app to a Docker Swarm, but Portainer's environment is not one now (its Docker info shows no Swarm). Nothing was changed.",
+      hint: "If the environment left its Swarm, pick it again with `opscrew interview`, then run `opscrew design` and `opscrew provision`.",
+    });
   });
 
   it("stops on a damaged record instead of pinning anew", async () => {

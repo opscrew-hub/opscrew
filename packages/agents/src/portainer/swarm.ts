@@ -5,6 +5,7 @@ import {
   listText,
   OpsCrewError,
   type ProjectPaths,
+  sha256Hex,
   toPosixRelative,
   writeFileAtomic,
 } from "@opscrew/core";
@@ -19,6 +20,7 @@ import {
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
+import { planFile } from "../runners/words";
 
 /**
  * A Portainer Swarm target as provision deploys it: the node that keeps the app's data (recorded
@@ -84,15 +86,18 @@ export async function recordSwarmDataNode(
  */
 export async function swarmDataNode(
   paths: Pick<ProjectPaths, "root" | "stateDir">,
-  plan: Pick<DeployPlan, "app">,
+  plan: Pick<DeployPlan, "app" | "environment">,
   facts: Pick<PortainerFacts, "environment">,
   command: string,
 ): Promise<string> {
   const seen = facts.environment?.swarm?.nodeId;
   if (seen === undefined) {
     throw new OpsCrewError(
-      "INTERNAL",
-      "OpsCrew plans a Swarm stack only once it has read the Swarm's node id, so it changed nothing.",
+      "PHASE_PRECONDITION",
+      `${planFile(plan)} deploys the app to a Docker Swarm, but Portainer's environment is not one now (its Docker info shows no Swarm). Nothing was changed.`,
+      {
+        hint: "If the environment left its Swarm, pick it again with `opscrew interview`, then run `opscrew design` and `opscrew provision`.",
+      },
     );
   }
   const recorded = await readSwarmDataNode(paths);
@@ -142,7 +147,8 @@ export function swarmEnvKeys(swarm: RenderedSwarmStack, held: readonly string[] 
 }
 
 /**
- * What `desired` (`desiredStacks`) changes for a Swarm: the variables of the Swarm stack
+ * What `desired` (`desiredStacks`) changes for a Swarm: the SHA-256 of the stack file provision
+ * commits (`stackSha256`, which the plan binds), the variables of the Swarm stack
  * ({@link swarmEnvKeys}), its configs by name and SHA-256, and the volumes it makes
  * (`opscrew-<app>_<name>`).
  */
@@ -155,6 +161,7 @@ export function withSwarmStack(
   const prefix = `opscrew-${desired.app}`;
   return {
     ...desired,
+    stackSha256: sha256Hex(swarm.stack.content),
     envKeys: swarmEnvKeys(swarm, held),
     swarmConfigs: swarm.configs.map(({ name, sha256 }) => ({ name, sha256 })),
     volumes: Object.keys(document?.volumes ?? {}).map((name) => `${prefix}_${name}`),

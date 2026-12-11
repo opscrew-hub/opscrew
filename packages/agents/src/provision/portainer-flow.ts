@@ -199,8 +199,11 @@ interface StackValues {
   tunnelToken?: string;
   repositoryToken?: string;
   registryToken?: string;
-  /** On a Swarm: the contents of the stack's configs by name, which the plan creates. */
-  swarmConfigs?: Record<string, string>;
+  /**
+   * On a Swarm: the stack file provision commits (the plan binds its SHA-256) and the contents of
+   * the stack's configs by name, which the plan creates.
+   */
+  swarm?: { stackFile: string; configs: Record<string, string> };
 }
 
 /** What is done when the deploy secrets cannot be stored: the stacks are already set up. */
@@ -509,7 +512,7 @@ export function preparePortainerStacks(
     // The off-server copy's bucket, key and age recipient, which its `offsite` service reads.
     Object.assign(opscrew, await input.offsite?.());
     const out: Record<string, string> = {};
-    let swarmConfigs: Record<string, string> | undefined;
+    let swarmFiles: StackValues["swarm"];
     if (swarm === undefined) {
       for (const key of stackKeys.app) out[key] = env.values.app[key] ?? "";
       for (const key of stackKeys.opscrew) out[key] = opscrew[key] ?? "";
@@ -524,7 +527,7 @@ export function preparePortainerStacks(
           heldPreviousValues(plan, env.values.app),
         ),
       );
-      swarmConfigs = swarmConfigContents(rendered);
+      swarmFiles = { stackFile: rendered.stack.content, configs: swarmConfigContents(rendered) };
     }
     const webhookId = (await portainerWebhookId(deps, {
       create: true,
@@ -533,7 +536,7 @@ export function preparePortainerStacks(
     const result: StackValues = {
       env: out,
       webhookId,
-      ...(swarmConfigs === undefined ? {} : { swarmConfigs }),
+      ...(swarmFiles === undefined ? {} : { swarm: swarmFiles }),
     };
     if (updater) {
       result.updaterEnv = {
@@ -684,7 +687,9 @@ export function preparePortainerStacks(
         secrets,
         valueKey,
         ...(services.wait !== undefined ? { wait: services.wait } : {}),
-        ...(stack.swarmConfigs !== undefined ? { swarmConfigs: stack.swarmConfigs } : {}),
+        ...(stack.swarm !== undefined
+          ? { swarmConfigs: stack.swarm.configs, stackFile: stack.swarm.stackFile }
+          : {}),
       },
       phase: input.phase,
       // What OpsCrew created is recorded (with the route of an app stack it holds), also after
@@ -704,6 +709,9 @@ export function preparePortainerStacks(
     deps.reporter.success(
       `Changed your Portainer (${plural(result.applied.length, "change")} applied).`,
     );
+    if (result.swarmConfigsInUse !== undefined && result.swarmConfigsInUse.length > 0) {
+      deps.reporter.info(swarmConfigsInUseText(result.swarmConfigsInUse, input.command));
+    }
     return {
       plan: stackPlan,
       hash,
@@ -839,6 +847,15 @@ export async function connectPortainer(
     ...(command === undefined ? {} : { command }),
   });
   return { connection, valueKey, client, inspect, facts: await inspect() };
+}
+
+/**
+ * Said when the app's old Swarm configs `names` stay because a service still uses them (Docker
+ * refused to remove them): the next run of `command` removes them.
+ */
+export function swarmConfigsInUseText(names: readonly string[], command: string): string {
+  const one = names.length === 1;
+  return `The Swarm config${one ? "" : "s"} ${listText(names)} ${one ? "stays" : "stay"} for now: a service still ${one ? "uses it" : "uses them"} while Swarm finishes the update. The next \`${command}\` removes ${one ? "it" : "them"}.`;
 }
 
 /**

@@ -4,6 +4,7 @@ import {
   type PortainerFacts,
   portainerClient,
 } from "@opscrew/connector-portainer";
+import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { portainerSecretVariables } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
@@ -18,7 +19,7 @@ import {
   portainerPlan,
   ScriptedApprovalHandler,
 } from "../testing";
-import { preparePortainerStacks } from "./portainer-flow";
+import { preparePortainerStacks, swarmConfigsInUseText } from "./portainer-flow";
 
 const TOKEN = fakeSecret("generic-password", "portainer-token");
 const STRIPE = fakeSecret("stripe-live-key");
@@ -26,12 +27,16 @@ const TUNNEL_TOKEN = fakeSecret("generic-password", "app tunnel token");
 const CERT = fakeCertificate();
 
 /** The app's stacks prepared for `plan` in a Swarm (or standalone) Portainer, auto-approved. */
-async function prepared(plan: DeployPlan, swarm?: { dataNodeId: string }) {
+async function prepared(
+  plan: DeployPlan,
+  swarm?: { dataNodeId: string },
+  options: { inUse?: string[] } = {},
+) {
   const deps = await createTestPhaseDeps({
     env: { PORTAINER_API_KEY: TOKEN },
     approvalHandler: new ScriptedApprovalHandler(() => true),
   });
-  const fake = swarmPortainer({ token: TOKEN });
+  const fake = swarmPortainer({ token: TOKEN, ...options });
   const valueKey = new Uint8Array(32).fill(7);
   const client = portainerClient({ url: PORTAINER_URL, certFingerprint: CERT.fingerprint }, TOKEN, {
     redactor: deps.redactor,
@@ -115,7 +120,10 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
     );
     const app = result.plan.changes.find((change) => change.id === "app-stack");
     expect(app?.params.envKeys).toEqual(swarmEnvKeys(rendered));
-    expect(app?.params.volumes).toEqual(["opscrew-shop_db_data"]);
+    expect(app?.params.volumes).toEqual(["opscrew-shop_db_data", "opscrew-shop_version"]);
+    // The plan binds the stack file provision commits; apply was handed that file.
+    expect(app?.params.stackSha256).toBe(sha256Hex(rendered.stack.content));
+    expect(result.applied).toBe(true);
     expect(result.plan.swarmId).toBe(SWARM_ID);
 
     // The configs as rendered, then the app's Swarm stack with exactly its variables.
@@ -136,6 +144,40 @@ describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
       JSON.stringify(deps.audit.entries),
     ].join("\n");
     for (const value of [STRIPE, TUNNEL_TOKEN, TOKEN]) expect(published).not.toContain(value);
+  });
+
+  it("removes the app's configs the stack no longer names after an update, saying which are still in use", async () => {
+    const plan = swarmPlan();
+    const old = ["opscrew-shop-old-a", "opscrew-shop-old-b"];
+    const { deps, fake, stacks } = await prepared(
+      plan,
+      { dataNodeId: NODE_ID },
+      { inUse: ["opscrew-shop-old-b"] },
+    );
+    await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    // Configs of an earlier stack, labelled with the app, and one made elsewhere.
+    const label = [...fake.configApps.values()][0] as string;
+    for (const name of old) {
+      fake.configs.set(name, `earlier ${name}`);
+      fake.configApps.set(name, label);
+    }
+    fake.configs.set("opscrew-shop-theirs", "made elsewhere");
+    deps.reporter.lines.length = 0;
+
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    const removal = result.plan.changes.find(
+      (change) => change.id === "swarm-configs" && change.params.action === "remove",
+    );
+    expect(removal?.params.names).toEqual(old);
+    expect(result.plan.changes.map((change) => change.id).indexOf("swarm-configs")).toBeGreaterThan(
+      result.plan.changes.map((change) => change.id).indexOf("app-stack"),
+    );
+    expect([...fake.configs.keys()]).toContain("opscrew-shop-old-b");
+    expect([...fake.configs.keys()]).not.toContain("opscrew-shop-old-a");
+    expect([...fake.configs.keys()]).toContain("opscrew-shop-theirs");
+    expect(deps.reporter.text()).toContain(
+      swarmConfigsInUseText(["opscrew-shop-old-b"], "opscrew provision"),
+    );
   });
 
   it("fails closed when the plan's Swarm and the stacks' input disagree", async () => {
