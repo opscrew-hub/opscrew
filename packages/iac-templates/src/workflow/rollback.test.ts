@@ -1446,15 +1446,17 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(written.output).toBe("");
       expect(read("app.env")).toBe(now);
       expect(read("mask.re")).toBe("(hello-from-the-new-run)");
-      expect(existsSync(appFile(".values.before"))).toBe(false);
+      // The values before stay kept for the rollback step, until the start ran.
+      expect(readFileSync(appFile(".values.before/app.env"), "utf8")).toBe(values);
+      expect(readFileSync(appFile(".values.before/mask.re"), "utf8")).toBe(mask);
       const calls = Number(file("ssh-count"));
 
-      // The last call but one, the snapshot script's upload, comes after both writes.
+      // The last call, the snapshot script's upload, comes after both writes.
       setUp();
       arrange();
       const failed = run(guarded.upload, {
         OPSCREW_APP_ENV: now,
-        SSH_FAIL_AT: String(calls - 1),
+        SSH_FAIL_AT: String(calls),
       });
       expect(failed.status).not.toBe(0);
       // app.env was written: the one it replaced is app.env.previous.

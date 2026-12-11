@@ -237,6 +237,11 @@ export function valuesBack(dir: string): string {
   return `if [ -d ${kept} ]; then for f in ${KEPT_VALUES}; do if [ -f ${kept}/$f ]; then cp -p ${kept}/$f ${dir}/$f; else rm -f ${dir}/$f; fi; done && rm -rf ${kept}; fi`;
 }
 
+/** The command that removes the kept copy of {@link keepValues} in the app's folder `dir`. */
+export function dropValues(dir: string): string {
+  return `rm -rf ${dir}/${VALUES_BEFORE}`;
+}
+
 /**
  * The rollback's first lines about the app's values on `server`: `values` is set when this run's
  * upload replaced `app.env` with other values (it kept the earlier ones as `app.env.previous`),
