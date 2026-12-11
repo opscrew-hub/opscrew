@@ -511,6 +511,9 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop-staging'
           scp -r "\${ssh_opts[@]}" opscrew/environments/staging/runtime/compose.yaml opscrew/environments/staging/runtime/edge "deploy@\${HOST}:/srv/apps/shop-staging/"
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop-staging/.values.before && umask 077 && mkdir /srv/apps/shop-staging/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/shop-staging/$f ]; then cp -p /srv/apps/shop-staging/$f /srv/apps/shop-staging/.values.before/; fi; done'
+          values_back() { ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -d /srv/apps/shop-staging/.values.before ]; then for f in app.env mask.re; do if [ -f /srv/apps/shop-staging/.values.before/$f ]; then cp -p /srv/apps/shop-staging/.values.before/$f /srv/apps/shop-staging/$f; else rm -f /srv/apps/shop-staging/$f; fi; done && rm -rf /srv/apps/shop-staging/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
+          trap '[[ $? == 0 ]] || values_back' EXIT
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop-staging/.start.switched && umask 077 && { if [ -f /srv/apps/shop-staging/app.env ]; then cp -p /srv/apps/shop-staging/app.env /srv/apps/shop-staging/app.env.previous; else rm -f /srv/apps/shop-staging/app.env.previous; fi; } && cat > /srv/apps/shop-staging/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/db.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/snapshot.sh.new && mv -f /srv/apps/shop-staging/snapshot.sh.new /srv/apps/shop-staging/snapshot.sh' <<'SNAPSHOT'
@@ -1317,6 +1320,8 @@ jobs:
               exit 1 ;;
           esac
           SNAPSHOT
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop-staging/.values.before'
+          trap - EXIT
       - id: start
         name: Start the new version
         env:
@@ -2423,6 +2428,9 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml opscrew/runtime/edge "deploy@\${HOST}:/srv/apps/shop/"
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before && umask 077 && mkdir /srv/apps/shop/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/shop/$f ]; then cp -p /srv/apps/shop/$f /srv/apps/shop/.values.before/; fi; done'
+          values_back() { ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -d /srv/apps/shop/.values.before ]; then for f in app.env mask.re; do if [ -f /srv/apps/shop/.values.before/$f ]; then cp -p /srv/apps/shop/.values.before/$f /srv/apps/shop/$f; else rm -f /srv/apps/shop/$f; fi; done && rm -rf /srv/apps/shop/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
+          trap '[[ $? == 0 ]] || values_back' EXIT
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/db.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'
@@ -3229,6 +3237,8 @@ jobs:
               exit 1 ;;
           esac
           SNAPSHOT
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before'
+          trap - EXIT
       - id: start
         name: Start the new version
         env:
@@ -3924,6 +3934,9 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop-eu-staging'
           scp -r "\${ssh_opts[@]}" opscrew/environments/eu-staging/runtime/compose.yaml opscrew/environments/eu-staging/runtime/edge "deploy@\${HOST}:/srv/apps/shop-eu-staging/"
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop-eu-staging/.values.before && umask 077 && mkdir /srv/apps/shop-eu-staging/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/shop-eu-staging/$f ]; then cp -p /srv/apps/shop-eu-staging/$f /srv/apps/shop-eu-staging/.values.before/; fi; done'
+          values_back() { ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -d /srv/apps/shop-eu-staging/.values.before ]; then for f in app.env mask.re; do if [ -f /srv/apps/shop-eu-staging/.values.before/$f ]; then cp -p /srv/apps/shop-eu-staging/.values.before/$f /srv/apps/shop-eu-staging/$f; else rm -f /srv/apps/shop-eu-staging/$f; fi; done && rm -rf /srv/apps/shop-eu-staging/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
+          trap '[[ $? == 0 ]] || values_back' EXIT
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop-eu-staging/.start.switched && umask 077 && { if [ -f /srv/apps/shop-eu-staging/app.env ]; then cp -p /srv/apps/shop-eu-staging/app.env /srv/apps/shop-eu-staging/app.env.previous; else rm -f /srv/apps/shop-eu-staging/app.env.previous; fi; } && cat > /srv/apps/shop-eu-staging/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-eu-staging/db.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-eu-staging/snapshot.sh.new && mv -f /srv/apps/shop-eu-staging/snapshot.sh.new /srv/apps/shop-eu-staging/snapshot.sh' <<'SNAPSHOT'
@@ -4730,6 +4743,8 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
               exit 1 ;;
           esac
           SNAPSHOT
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop-eu-staging/.values.before'
+          trap - EXIT
       - id: start
         name: Start the new version
         env:
@@ -5385,6 +5400,9 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           fi
           mkdir -p "$dir"
           cp -r opscrew/environments/staging/runtime/compose.yaml opscrew/environments/staging/runtime/edge "$dir"/
+          (rm -rf "$dir"/.values.before && umask 077 && mkdir "$dir"/.values.before && for f in app.env mask.re; do if [ -f "$dir"/$f ]; then cp -p "$dir"/$f "$dir"/.values.before/; fi; done)
+          values_back() { (if [ -d "$dir"/.values.before ]; then for f in app.env mask.re; do if [ -f "$dir"/.values.before/$f ]; then cp -p "$dir"/.values.before/$f "$dir"/$f; else rm -f "$dir"/$f; fi; done && rm -rf "$dir"/.values.before; fi) || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
+          trap '[[ $? == 0 ]] || values_back' EXIT
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | (rm -f "$dir"/.start.switched && umask 077 && { if [ -f "$dir"/app.env ]; then cp -p "$dir"/app.env "$dir"/app.env.previous; else rm -f "$dir"/app.env.previous; fi; } && cat > "$dir"/app.env)
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | (umask 077 && cat > "$dir"/db.env)
           (umask 077 && cat > "$dir"/snapshot.sh.new && mv -f "$dir"/snapshot.sh.new "$dir"/snapshot.sh) <<'SNAPSHOT'
@@ -6191,6 +6209,8 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               exit 1 ;;
           esac
           SNAPSHOT
+          (rm -rf "$dir"/.values.before)
+          trap - EXIT
       - id: start
         name: Start the new version
         env:
@@ -6860,6 +6880,9 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           fi
           mkdir -p "$dir"
           cp -r opscrew/environments/dev/runtime/compose.yaml opscrew/environments/dev/runtime/edge "$dir"/
+          (rm -rf "$dir"/.values.before && umask 077 && mkdir "$dir"/.values.before && for f in app.env mask.re; do if [ -f "$dir"/$f ]; then cp -p "$dir"/$f "$dir"/.values.before/; fi; done)
+          values_back() { (if [ -d "$dir"/.values.before ]; then for f in app.env mask.re; do if [ -f "$dir"/.values.before/$f ]; then cp -p "$dir"/.values.before/$f "$dir"/$f; else rm -f "$dir"/$f; fi; done && rm -rf "$dir"/.values.before; fi) || echo "::error::This step stopped after it wrote the app's new values on this computer, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
+          trap '[[ $? == 0 ]] || values_back' EXIT
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | (rm -f "$dir"/.start.switched && umask 077 && { if [ -f "$dir"/app.env ]; then cp -p "$dir"/app.env "$dir"/app.env.previous; else rm -f "$dir"/app.env.previous; fi; } && cat > "$dir"/app.env)
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | (umask 077 && cat > "$dir"/db.env)
           (umask 077 && cat > "$dir"/snapshot.sh.new && mv -f "$dir"/snapshot.sh.new "$dir"/snapshot.sh) <<'SNAPSHOT'
@@ -7636,6 +7659,8 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               exit 1 ;;
           esac
           SNAPSHOT
+          (rm -rf "$dir"/.values.before)
+          trap - EXIT
       - id: start
         name: Start the new version
         env:

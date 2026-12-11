@@ -1115,6 +1115,9 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
           ssh_opts=(-i ~/.ssh/opscrew -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20)
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml opscrew/runtime/services opscrew/runtime/edge "deploy@\${HOST}:/srv/apps/shop/"
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before && umask 077 && mkdir /srv/apps/shop/.values.before && for f in app.env mask.re; do if [ -f /srv/apps/shop/$f ]; then cp -p /srv/apps/shop/$f /srv/apps/shop/.values.before/; fi; done'
+          values_back() { ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'if [ -d /srv/apps/shop/.values.before ]; then for f in app.env mask.re; do if [ -f /srv/apps/shop/.values.before/$f ]; then cp -p /srv/apps/shop/.values.before/$f /srv/apps/shop/$f; else rm -f /srv/apps/shop/$f; fi; done && rm -rf /srv/apps/shop/.values.before; fi' || echo "::error::This step stopped after it wrote the app's new values on the app's server, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again."; }
+          trap '[[ $? == 0 ]] || values_back' EXIT
           printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_CACHE_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/cache.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'
@@ -1926,6 +1929,8 @@ exports[`the deploy job with extra servers > renders the deploy job as committed
               exit 1 ;;
           esac
           SNAPSHOT
+          ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -rf /srv/apps/shop/.values.before'
+          trap - EXIT
       - id: others
         name: Change the data on the app's other servers
         if: inputs.rollback
