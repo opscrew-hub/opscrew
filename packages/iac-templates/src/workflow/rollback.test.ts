@@ -1917,7 +1917,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         deploy(big);
         const raised = serverEdge();
         expect(parse(raised).services.caddy.mem_limit).toBe("256m");
-        // blog sets no limit (64 MB); each deploy, in turn, leaves the server's edge as it is.
+        // blog sets no limit (128 MB); each deploy, in turn, leaves the server's edge as it is.
         for (const p of [blog, big, blog, big]) {
           repo(p);
           const steps = scripts(p);
