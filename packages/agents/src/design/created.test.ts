@@ -17,7 +17,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { recordOwnServerAnswers } from "../interview";
 import { answersToCreatedServer } from "../interview/own-server";
-import { recordCreatedServer } from "../shared/server-record";
+import { recordAdoptedServer, recordCreatedServer } from "../shared/server-record";
 import {
   autoBuild,
   createTestPhaseDeps,
@@ -38,7 +38,9 @@ const NOW = new Date("2026-12-08T12:00:00.000Z");
 
 /** The provider whose servers are set up by host plans, found through the registry. */
 const creator = (() => {
-  const found = CLOUD_PROVIDERS.find((provider) => setsUpByHostPlan(provider.id));
+  const found = CLOUD_PROVIDERS.find(
+    (provider) => setsUpByHostPlan(provider.id) && !provider.terraform.connectorServerAdoption,
+  );
   if (found === undefined) throw new Error("The registry lists no host-plan provider.");
   return found.id as CloudProvider;
 })();
@@ -590,5 +592,99 @@ describe("switching to or from a created server", () => {
       ),
     });
     expect((error as { hint: string }).hint).not.toMatch(/retarget/);
+  });
+});
+
+describe("a server the user orders, which OpsCrew adopts (ADR 0029, D14)", () => {
+  const adopter = (() => {
+    const found = CLOUD_PROVIDERS.find(({ terraform }) => terraform.connectorServerAdoption);
+    if (found === undefined) throw new Error("The registry lists no provider that adopts servers.");
+    return found.id as CloudProvider;
+  })();
+  const definition = cloudProvider(adopter);
+  const catalog = () => definition.connector({ env: {} }).catalog();
+  /** The interview's requirements: the region where most users are, which picks the location. */
+  const adoptedRequirements = (overrides: Partial<Requirements> = {}): Requirements => ({
+    ...makeRequirements(),
+    provider: adopter,
+    region: "eu-central",
+    ...overrides,
+  });
+  const location = definition.regions.locations["eu-central"]?.[0];
+
+  it("offers the smallest size at the region's location, priced as the provider bills it", async () => {
+    const facts = makeFacts();
+    const requirements = adoptedRequirements();
+    const sizing = sizeFor(facts, requirements);
+    const fitting = (await catalog().listOffers(location))
+      .sort(smallestFirst)
+      .find(
+        (offer) =>
+          offer.vcpus >= sizing.vcpus &&
+          offer.memoryGb >= sizing.memoryGb &&
+          offer.diskGb >= sizing.diskGb,
+      );
+    expect(fitting).toBeDefined();
+    const design = await buildCreatedServerOption({
+      provider: adopter,
+      facts,
+      requirements,
+      catalog: catalog(),
+      access: "public",
+    });
+    expect(design.created).toEqual({ provider: adopter, serverType: fitting?.id, location });
+    expect(design.option.title).toBe(
+      `A ${definition.serverNoun} you order${definition.texts.design.titleSuffix}`,
+    );
+    expect(design.option.cost).toMatchObject({
+      monthly: fitting?.monthly,
+      source: fitting?.source,
+      breakdown: [{ provider: adopter, monthly: fitting?.monthly, billing: "monthly" }],
+    });
+    expect(design.priceNote).toContain(`You order the ${definition.serverNoun} in`);
+    expect(design.option.summary).toContain(design.priceNote);
+    expect(design.option.summary).not.toContain(CREATED_SERVER_PRICE_NOTE);
+    // The provider's one-time setup fee is said beside the monthly price, never counted in it.
+    expect(fitting?.setupFee).toBeDefined();
+    expect(design.priceNote).toMatch(
+      /\. Plus a one-time setup fee of .+ when the server is created, not part of the monthly price\.$/,
+    );
+  });
+
+  it("stops when the requirements say no region to order the server in", async () => {
+    const { region: _region, ...noRegion } = adoptedRequirements();
+    await expect(
+      buildCreatedServerOption({
+        provider: adopter,
+        facts: makeFacts(),
+        requirements: noRegion,
+        catalog: catalog(),
+        access: "public",
+      }),
+    ).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("can't tell where to order"),
+    });
+  });
+
+  it("writes a plan whose target.created holds the size and its location, from the interview's answers", async () => {
+    const deps = await setup(adoptedRequirements());
+    const unknown = await runDesign(deps).catch((thrown: unknown) => thrown);
+    expect(unknown).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(`the ${definition.serverNoun} you ordered`),
+      hint: expect.stringContaining("the SSH key of its root login"),
+    });
+    await recordAdoptedServer(deps.paths, { serverId: "123456", agent: true, serve: "dns-only" });
+    const result = await runDesign(await again(deps));
+    expect(result.plan.target).toMatchObject({
+      provider: "own",
+      arch: "amd64",
+      access: "public",
+      created: { provider: adopter, location },
+    });
+    expect(DeployPlanSchema.safeParse(result.plan).success).toBe(true);
+    const text = JSON.stringify(await readArtifact("plan", deps.paths.files.plan));
+    expect(text).not.toContain("123456");
   });
 });

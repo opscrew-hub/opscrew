@@ -49,7 +49,16 @@ vi.mock("@opscrew/providers", async (importActual) => {
   };
 });
 
-const [HOST_PLAN = ""] = [...hostPlanProviderIds()];
+/**
+ * The first host-plan provider whose credentials have a token sample, so `init` can recognise them
+ * (netcup's refresh token has none: it comes from a device login, not a pasted token).
+ */
+const HOST_PLAN =
+  [...hostPlanProviderIds()].find(
+    (id) =>
+      (CLOUD_PROVIDER_DECLARATIONS.find((declaration) => declaration.id === id)?.credentials
+        .redaction.length ?? 0) > 0,
+  ) ?? "";
 
 /** Every credential of the host-plan provider, each a fake from its declared token sample. */
 function hostPlanEnv(): Record<string, string> {
