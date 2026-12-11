@@ -1,4 +1,5 @@
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { writeProviderModules } from "../../../../scripts/gen-provider-modules";
 import {
   type BuiltDeclaration,
   collectDeclarations,
@@ -311,6 +313,35 @@ describe("collectDeclarations", () => {
       expect(refusal([dir])).toContain("the declaration has no defaultImage");
     });
 
+    describe("a volume", () => {
+      const VOLUME = { minGb: 10, maxGb: 10240, resize: "online" };
+      const withVolume = (volume: Json) => copyFixture({ declaration: (d) => ({ ...d, volume }) });
+
+      it.each([
+        ["without minGb", { maxGb: 100, resize: "online" }, "volume has no minGb"],
+        ["without resize", { minGb: 10, maxGb: 100 }, "volume.resize"],
+        ["with an unknown field", { ...VOLUME, sameLocation: true }, "unknown field sameLocation"],
+        ["with a fraction", { ...VOLUME, minGb: 10.5 }, "volume.minGb must be a whole number"],
+        ["with no GB", { ...VOLUME, minGb: 0 }, "volume.minGb must be at least 1"],
+        ["with maxGb below minGb", { ...VOLUME, maxGb: 5 }, "volume.maxGb must be at least minGb"],
+        ["with another resize", { ...VOLUME, resize: "live" }, "volume.resize must be"],
+      ])("%s", (_what, volume, problem) => {
+        const dir = withVolume(volume);
+        const message = refusal([dir]);
+        expect(message).toContain(slash(dir));
+        expect(message).toContain(problem);
+        expect(message).toContain("Fix:");
+      });
+
+      it("is read and copied when it is whole", async () => {
+        const declarations = collectDeclarations([withVolume(VOLUME)]);
+        expect(declarations[0]?.volume).toEqual(VOLUME);
+        const list = await loadContractsList("volume", renderContractsList(declarations));
+        expect(list.CLOUD_PROVIDER_DECLARATIONS).toEqual(declarations);
+        expect(renderContractsList(collectDeclarations([FIXTURE]))).not.toContain("volume");
+      });
+    });
+
     it("a declaration.json that isn't JSON", () => {
       const dir = copyFixture({});
       writeFileSync(join(dir, "declaration.json"), "{ id: fixturecloud }");
@@ -536,6 +567,40 @@ describe("the rendered outputs", () => {
     expect(renderContractsList([...declarations].reverse())).toBe(
       renderContractsList(declarations),
     );
+  });
+});
+
+describe("writeProviderModules", () => {
+  /** A provider package folder holding a copy of the fixture's `module/`. */
+  const packageWithModule = () => {
+    const dir = newDir();
+    cpSync(join(FIXTURE, "module"), join(dir, "module"), { recursive: true });
+    return dir;
+  };
+  const generated = (dir: string, file: string) => join(dir, "src", "generated", file);
+
+  it("writes no volume module when the package has no volume/ folder", () => {
+    const dir = packageWithModule();
+    writeProviderModules(dir);
+    expect(existsSync(generated(dir, "module.ts"))).toBe(true);
+    expect(existsSync(generated(dir, "volume-module.ts"))).toBe(false);
+  });
+
+  it("embeds the package's volume/ folder as src/generated/volume-module.ts", async () => {
+    const dir = packageWithModule();
+    mkdirSync(join(dir, "volume", "nested"), { recursive: true });
+    writeFileSync(join(dir, "volume", "main.tf"), 'resource "x" "volume" {}\r\n');
+    writeFileSync(join(dir, "volume", "nested", "outputs.tf"), 'output "volume_id" {}\n');
+    writeProviderModules(dir);
+    const text = read(generated(dir, "volume-module.ts"));
+    expect(text).toContain("from this package's volume/ folder. Do not edit.");
+    const embedded = (await import(pathToFileURL(generated(dir, "volume-module.ts")).href)) as {
+      VOLUME_MODULE_FILES: Record<string, string>;
+    };
+    expect(embedded.VOLUME_MODULE_FILES).toEqual({
+      "main.tf": 'resource "x" "volume" {}\n',
+      "nested/outputs.tf": 'output "volume_id" {}\n',
+    });
   });
 });
 

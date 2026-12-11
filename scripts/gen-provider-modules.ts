@@ -1,7 +1,8 @@
 // Embeds each cloud server provider's vendored HCL module (packages/providers/<id>/module/**) into
-// that package's src/generated/module.ts, so the bundled CLI can write it into a user's repository
-// (ADR 0029). OpsCrew adds the shared cloud-init.yaml.tftpl to every server module itself, so a
-// provider's module folder never holds a copy.
+// that package's src/generated/module.ts (and its load-balancer/ and volume/ modules beside it),
+// so the bundled CLI can write it into a user's repository (ADR 0029). OpsCrew adds the shared
+// cloud-init.yaml.tftpl to every server module itself, so a provider's module folder never holds
+// a copy.
 // Run `pnpm gen:provider-modules` after changing a provider's module.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -11,7 +12,7 @@ const providersDir = join(dirname(fileURLToPath(import.meta.url)), "..", "packag
 
 const read = (path: string) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
 
-/** The files of a provider package's folder (`module/` or `load-balancer/`), sorted. */
+/** The files of a provider package's folder (`module/`, `load-balancer/` or `volume/`), sorted. */
 export function collectProviderFolder(packageDir: string, folder: string): Record<string, string> {
   const targetDir = join(packageDir, folder);
   const files: Record<string, string> = {};
@@ -31,7 +32,7 @@ export function collectProviderModule(packageDir: string): Record<string, string
   return collectProviderFolder(packageDir, "module");
 }
 
-/** The generated `src/generated/module.ts` (or `load-balancer-module.ts`) for `files`. */
+/** The generated `src/generated/module.ts` (`load-balancer-module.ts`, `volume-module.ts`). */
 export function renderProviderModule(
   files: Record<string, string>,
   exportName = "MODULE_FILES",
@@ -50,32 +51,37 @@ export function renderProviderModule(
   ].join("\n");
 }
 
+/** The folders it embeds: each folder, its generated file and that file's export. */
+const FOLDERS = [
+  ["module", "module.ts", "MODULE_FILES"],
+  ["load-balancer", "load-balancer-module.ts", "LOAD_BALANCER_MODULE_FILES"],
+  ["volume", "volume-module.ts", "VOLUME_MODULE_FILES"],
+] as const;
+
+/**
+ * Embeds each of the provider package's `module/`, `load-balancer/` and `volume/` folders that
+ * exists into its `src/generated/`, and returns the files written. A folder the package doesn't
+ * have gets no file.
+ */
+export function writeProviderModules(packageDir: string): string[] {
+  const written: string[] = [];
+  for (const [folder, file, exportName] of FOLDERS) {
+    if (!existsSync(join(packageDir, folder))) continue;
+    const generated = join(packageDir, "src", "generated");
+    mkdirSync(generated, { recursive: true });
+    writeFileSync(
+      join(generated, file),
+      renderProviderModule(collectProviderFolder(packageDir, folder), exportName, folder),
+    );
+    written.push(join(generated, file));
+  }
+  return written;
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   for (const id of readdirSync(providersDir).sort()) {
-    const packageDir = join(providersDir, id);
-    if (existsSync(join(packageDir, "module"))) {
-      const generated = join(packageDir, "src", "generated");
-      mkdirSync(generated, { recursive: true });
-      writeFileSync(
-        join(generated, "module.ts"),
-        renderProviderModule(collectProviderModule(packageDir)),
-      );
-      console.log(`wrote ${relative(join(providersDir, ".."), join(generated, "module.ts"))}`);
-    }
-    if (existsSync(join(packageDir, "load-balancer"))) {
-      const generated = join(packageDir, "src", "generated");
-      mkdirSync(generated, { recursive: true });
-      writeFileSync(
-        join(generated, "load-balancer-module.ts"),
-        renderProviderModule(
-          collectProviderFolder(packageDir, "load-balancer"),
-          "LOAD_BALANCER_MODULE_FILES",
-          "load-balancer",
-        ),
-      );
-      console.log(
-        `wrote ${relative(join(providersDir, ".."), join(generated, "load-balancer-module.ts"))}`,
-      );
+    for (const file of writeProviderModules(join(providersDir, id))) {
+      console.log(`wrote ${relative(join(providersDir, ".."), file)}`);
     }
   }
 }

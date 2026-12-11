@@ -177,6 +177,7 @@ export {
   ServiceVariablesSchema,
   serviceVariableNames,
 } from "./service-variables";
+export { type StorageServer, StorageServerSchema } from "./storage-server";
 export {
   hasLocalStorage,
   MAX_STORAGE_VOLUMES,
