@@ -652,6 +652,11 @@ export interface AssembleAppEnvOptions {
   /** The user's key for the plan's provider bucket, and R2's endpoint (see {@link StorageLogin}). */
   storage?: StorageLogin;
   /**
+   * The app's `STORAGE_*` values for its storage server (feature 076, `storageServerValues`), by
+   * name: the app gets each, and one the plan lists is never asked for.
+   */
+  storageServer?: Readonly<Record<string, string>>;
+  /**
    * The app's values OpsCrew recorded at its last run (`app_values.json`), by name: `ask` offers
    * to keep one the local file has no value of (`keptValueAvailable`), and a variable read from
    * `dotenvText` takes it when the file has none. Never for a generated, derived or fixed value.
@@ -788,6 +793,7 @@ export async function assembleAppEnv(options: AssembleAppEnvOptions): Promise<Ap
       ? undefined
       : { user: "app", name: "app", password: secret(postgres, "password") };
   for (const [name, value] of serviceAppVariables(plan, secret)) app.set(name, value);
+  for (const [name, value] of Object.entries(options.storageServer ?? {})) app.set(name, value);
 
   const interactive = options.ask !== undefined || options.askBatch !== undefined;
   const applyResolvedValue = (
