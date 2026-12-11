@@ -83,6 +83,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       minHealthIntervalSeconds: 3,
       sourceFiltering: true,
     },
+    volume: {
+      minGb: 1,
+      maxGb: 16384,
+      resize: "unknown",
+    },
   },
   {
     contractVersion: 1,

@@ -7,6 +7,7 @@ import declaration from "../declaration.json";
 import { StaticDigitalOceanCatalog } from "./catalog";
 import { definition } from "./definition";
 import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
+import { VOLUME_MODULE_FILES } from "./generated/volume-module";
 import {
   STATIC_LB_PRICES_AS_OF,
   STATIC_LB_PRICES_USD,
@@ -43,6 +44,11 @@ describe("DigitalOcean's declaration", () => {
         minHealthIntervalSeconds: 3,
         sourceFiltering: true,
       },
+      volume: {
+        minGb: 1,
+        maxGb: 16384,
+        resize: "unknown",
+      },
     });
     expect(definition.offering.loadBalancer).toEqual({
       pricesAsOf: STATIC_LB_PRICES_AS_OF,
@@ -59,6 +65,16 @@ describe("DigitalOcean's declaration", () => {
         .map((file) => [file, readFileSync(join(dir, file), "utf8").replace(/\r\n/g, "\n")]),
     );
     expect(LOAD_BALANCER_MODULE_FILES).toEqual(onDisk);
+  });
+
+  it("keeps generated volume-module.ts in sync with volume/", () => {
+    const dir = join(PACKAGE_DIR, "volume");
+    const onDisk = Object.fromEntries(
+      readdirSync(dir)
+        .sort()
+        .map((file) => [file, readFileSync(join(dir, file), "utf8").replace(/\r\n/g, "\n")]),
+    );
+    expect(VOLUME_MODULE_FILES).toEqual(onDisk);
   });
 
   it("is what the definition is built from", () => {

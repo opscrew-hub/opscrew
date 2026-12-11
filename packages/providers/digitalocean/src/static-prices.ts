@@ -90,3 +90,14 @@ export const STATIC_LB_PRICES_USD: Readonly<Record<string, number>> = {
   "5": 60,
   "6": 72,
 };
+
+/**
+ * Dated static published price for DigitalOcean Block Storage Volumes (USD per GiB-month, excl. tax).
+ *
+ * Source: https://docs.digitalocean.com/products/volumes/details/pricing/ read 2026-11-11
+ * ($0.10/GiB-month, billed hourly up to the monthly cap).
+ */
+export const STATIC_VOLUME_PER_GB_MONTH_USD = 0.1;
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-11-11T00:00:00.000Z";
+export const STATIC_VOLUME_PRICING_SOURCE =
+  "https://docs.digitalocean.com/products/volumes/details/pricing/";
