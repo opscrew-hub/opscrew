@@ -12,7 +12,7 @@ The dashboard dispatches `opscrew-cloud.yml` via `POST /repos/{owner}/{repo}/act
 
 | Input | Required | Description |
 |---|---|---|
-| `op` | Yes | OpsCrew subcommand (e.g. `provision`, `destroy`, `scan`, `analyze`, `design`, `adapt`, `status`, `verify`, `drift`, `advise`, `promote`, `rollback`, `rotate`, `restore`, `retarget`, `secure`, `values`, `snapshot`, `addon`, `portainer`). |
+| `op` | Yes | OpsCrew subcommand (e.g. `provision`, `destroy`, `scan`, `analyze`, `design`, `adapt`, `status`, `verify`, `drift`, `advise`, `promote`, `rollback`, `rotate`, `restore`, `retarget`, `secure`, `values`, `snapshot`, `addon`, `portainer`, and `start`, `stop`, `restart` (feature 079)). |
 | `targets` | No | Target selector passed as `--env <env>` and/or `--app <key>` (default `prod`, first app). |
 | `args` | No | Additional non-secret CLI flags (e.g. `--plan-only`, `--yes`, `--to <digest>`, `--allow-downtime`). Never contains plaintext secrets. |
 | `hash` | No | One or more comma- or space-separated 64-char SHA-256 plan hashes mapped to repeatable `--approve <hash>`. |
