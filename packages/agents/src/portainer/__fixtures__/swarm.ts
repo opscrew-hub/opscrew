@@ -21,16 +21,14 @@ export const OTHER_NODE_ID = "n0de1d0f7heotherone000002";
 export const SWARM_ID = "swarmcluster0000000000001";
 
 /**
- * {@link portainerPlan} on a Swarm (`target.swarm`), without what a Swarm stack refuses: no
- * release command and no snapshots.
+ * {@link portainerPlan} on a Swarm (`target.swarm`) as design plans it there: no snapshots, which
+ * a Swarm stack refuses.
  */
 export function swarmPlan(options: PortainerPlanOptions = {}): DeployPlan {
   const plan = portainerPlan(options);
-  const { releaseCommand: _release, ...app } = plan.app;
   const { snapshots: _snapshots, ...rest } = plan;
   return DeployPlanSchema.parse({
     ...rest,
-    app,
     target: { ...plan.target, swarm: true },
     deploy: { ...plan.deploy, snapshots: false },
   });

@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import type { OpsCrewError } from "@opscrew/core";
 import { portainerHostSettingProblem } from "@opscrew/iac-templates";
 import {
   type Architecture,
@@ -438,6 +439,48 @@ describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
     expect(said).not.toContain("opscrew snapshot");
     // What the Swarm stack checks before it refuses snapshots.
     expect(snapshotsOn(plan)).toBe(false);
+    // PostgreSQL has one login there: the stack runs no one-time setup (FR-7509).
+    expect(serviceOf(plan, "postgres")?.options).toEqual({});
+  });
+
+  it("stops at a release command, detected or the user's, saying the way through, and writes no plan (FR-7509)", async () => {
+    const migrating = nextPostgresFacts({
+      build: {
+        buildCommand: "npm run build",
+        startCommand: "npm start",
+        releaseCommand: "npm run migrate",
+      },
+    });
+    // On a single Docker host, deploys run it before each new version.
+    const single = await setup(onCloudflare(), CONNECTION, migrating);
+    expect((await runDesign(single)).plan.app.releaseCommand).toBe("npm run migrate");
+
+    const deps = await setup(onCloudflare(), { ...CONNECTION, swarm: true }, migrating);
+    const error = await runDesign(deps).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        "cannot deploy acme-shop to a Docker Swarm yet: it uses a release command (app.releaseCommand)",
+      ),
+      hint: expect.stringContaining("run the migrations in the app's start command"),
+    });
+    expect((error as OpsCrewError).hint).toContain(
+      "or deploy it to a server or a Docker host without Swarm",
+    );
+    await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
+  });
+
+  it("plans the stack's Caddy DNS only, so no origin TLS the stack would refuse (FR-7509)", async () => {
+    const caddy = { ...CONNECTION, web: { mode: "caddy" } } as const;
+    const deps = await setup(onCloudflare(), { ...caddy, swarm: true }, nextPostgresFacts());
+    const { plan } = await runDesign(deps);
+    expect(plan.dns).toMatchObject({ provider: "cloudflare", proxied: false });
+    // Proxied by hand in plan.yaml, it is DNS only again after design (provision refuses it).
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      dns: { ...plan.dns, proxied: true },
+    });
+    expect((await runDesign(deps)).plan.dns.proxied).toBe(false);
   });
 });
 

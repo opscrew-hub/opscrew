@@ -2,13 +2,15 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { sha256Hex } from "@opscrew/core";
 import { portainerStackTemplatePath, swarmStackEnvKeys } from "@opscrew/iac-templates";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { createTestPhaseDeps } from "../testing";
+import { createTestPhaseDeps, portainerPlan } from "../testing";
 import { NODE_ID, OTHER_NODE_ID, swarmPlan } from "./__fixtures__/swarm";
 import {
   portainerSwarmStack,
   readSwarmDataNode,
   recordSwarmDataNode,
+  requireSwarmStack,
   swarmDataNode,
   swarmEnvKeys,
   swarmPinFile,
@@ -104,6 +106,42 @@ describe("the app's Swarm stack in Portainer", () => {
         }),
       );
     }
+  });
+});
+
+describe("requireSwarmStack (FR-7509)", () => {
+  const proxied = (plan = swarmPlan({ web: { mode: "caddy" } })) =>
+    DeployPlanSchema.parse({ ...plan, dns: { ...plan.dns, proxied: true } });
+
+  it("refuses Cloudflare origin TLS to the stack's Caddy, which a single Docker host serves", () => {
+    expect(() => requireSwarmStack(proxied())).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(
+          "Cloudflare origin TLS between Cloudflare and the stack's Caddy",
+        ),
+      }),
+    );
+    expect(() =>
+      requireSwarmStack(proxied(portainerPlan({ web: { mode: "caddy" } }))),
+    ).not.toThrow();
+    // Behind a tunnel, or DNS only, the Caddy is no origin of Cloudflare's.
+    expect(() => requireSwarmStack(swarmPlan({ web: { mode: "tunnel" } }))).not.toThrow();
+    expect(() => requireSwarmStack(swarmPlan({ web: { mode: "caddy" } }))).not.toThrow();
+  });
+
+  it("refuses a release command, saying the way through", () => {
+    const plan = swarmPlan({ postgres: true });
+    expect(() => requireSwarmStack(plan)).not.toThrow();
+    const migrating = { ...plan, app: { ...plan.app, releaseCommand: "npm run migrate" } };
+    expect(() => requireSwarmStack(migrating)).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining("it uses a release command (app.releaseCommand)"),
+        hint: expect.stringContaining("run the migrations in the app's start command"),
+      }),
+    );
+    expect(() => requireSwarmStack({ ...portainerPlan(), app: migrating.app })).not.toThrow();
   });
 });
 

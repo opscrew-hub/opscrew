@@ -318,7 +318,9 @@ export function withServerThreads(
 export function optionToPlan(option: DesignOption, input: OptionToPlanInput): DeployPlan {
   const { facts, requirements } = input;
   const now = input.now.toISOString();
-  const components = input.components ?? designComponents({ facts, requirements }).components;
+  const components =
+    input.components ??
+    designComponents({ facts, requirements, swarm: input.portainer?.swarm === true }).components;
 
   const env = new Map<string, DeployPlan["app"]["env"][number]>();
   for (const variable of facts.envVars) {

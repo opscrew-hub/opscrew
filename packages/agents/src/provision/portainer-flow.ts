@@ -53,6 +53,7 @@ import {
   type PortainerSwarm,
   portainerSwarmStack,
   recordSwarmDataNode,
+  requireSwarmStack,
   swarmConfigContents,
   swarmDataNode,
   swarmStackEnv,
@@ -1107,6 +1108,9 @@ export async function provisionPortainer(
   // The stack's variables, before anything else: an app variable a stack cannot hold, or a
   // service that needs a setting of the Docker host, stops here.
   portainerStackEnvKeys(plan);
+  // On a Docker Swarm, what its stack cannot carry (FR-7509), the stack Caddy's origin TLS
+  // included, stops before anything is planned in Cloudflare.
+  requireSwarmStack(plan);
 
   // 1. Preconditions: Portainer's token and connection, GitHub, Cloudflare when the plan has a
   // tunnel or an R2 bucket.

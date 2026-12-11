@@ -13,8 +13,14 @@ import {
   portainerVersionVolume,
 } from "../portainer-target";
 import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/plans";
+import type { RuntimeContext } from "../runtime";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
-import { renderSwarmStack, type SwarmStackOptions, swarmStackEnvKeys } from "./index";
+import {
+  renderSwarmStack,
+  requireSwarmStackSupport,
+  type SwarmStackOptions,
+  swarmStackEnvKeys,
+} from "./index";
 
 type SwarmDoc = {
   version: string;
@@ -345,16 +351,41 @@ describe("renderSwarmStack", () => {
 
   it("refuses each plan feature a Swarm stack does not do yet, naming it, rather than leaving it out", () => {
     const PROXY_TARGET = portainerTestPlan({ web: { mode: "proxy", port: 8080 } }).target;
-    const refusal = (plan: DeployPlan, ctx = testContext(), options = {}) => {
+    /** The render's refusal, which the check before any render gives too ("rendered" for none). */
+    const refusal = (
+      plan: DeployPlan,
+      ctx: Pick<RuntimeContext, "acmeEmail" | "originTls"> = testContext(),
+      options = {},
+    ) => {
+      let checked = "rendered";
+      try {
+        requireSwarmStackSupport(plan, ctx, options);
+      } catch (error) {
+        expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+        checked = String(error);
+      }
       try {
         renderSwarmStack(plan, ctx, { ...FILE, ...options });
       } catch (error) {
-        return String(error);
+        expect(error).toMatchObject({ code: "PHASE_PRECONDITION" });
+        expect(String(error)).toBe(checked);
+        return checked;
       }
-      return "rendered";
+      expect(checked).toBe("rendered");
+      return checked;
     };
     expect(refusal(swarmPlan({ releaseCommand: "bin/migrate" }))).toMatch(
       /cannot deploy shop to a Docker Swarm yet: it uses a release command/,
+    );
+    // The way through: the migrations in the app's start command, or a host without Swarm.
+    expect(() =>
+      requireSwarmStackSupport(swarmPlan({ releaseCommand: "bin/migrate" }), {}),
+    ).toThrow(
+      expect.objectContaining({
+        hint: expect.stringMatching(
+          /run the migrations in the app's start command instead of app\.releaseCommand .*; or deploy it to a server or a Docker host without Swarm\.$/,
+        ),
+      }),
     );
     expect(
       refusal(

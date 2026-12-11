@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import {
   inspectPortainer,
   opscrewStackNames,
@@ -7,14 +8,23 @@ import {
 import { sha256Hex } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { portainerSecretVariables } from "@opscrew/iac-templates";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import {
+  type Architecture,
+  type DeployPlan,
+  type ProjectFacts,
+  serviceOf,
+  writeArtifact,
+} from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { runDesign } from "../design/run";
 import { NODE_ID, SWARM_ID, swarmPlan, swarmPortainer } from "../portainer/__fixtures__/swarm";
 import { portainerSwarmStack, readSwarmDataNode, swarmEnvKeys } from "../portainer/swarm";
 import { readPortainerConnection, recordPortainerConnection } from "../shared";
 import {
   createTestPhaseDeps,
   fakeCertificate,
+  makeRequirements,
+  nextPostgresFacts,
   PORTAINER_URL,
   portainerPlan,
   ScriptedApprovalHandler,
@@ -30,13 +40,14 @@ const CERT = fakeCertificate();
 async function prepared(
   plan: DeployPlan,
   swarm?: { dataNodeId: string },
-  options: { inUse?: string[] } = {},
+  options: { inUse?: string[]; appNames?: string[] } = {},
 ) {
+  const { appNames = ["STRIPE_SECRET_KEY"], ...portainer } = options;
   const deps = await createTestPhaseDeps({
     env: { PORTAINER_API_KEY: TOKEN },
     approvalHandler: new ScriptedApprovalHandler(() => true),
   });
-  const fake = swarmPortainer({ token: TOKEN, ...options });
+  const fake = swarmPortainer({ token: TOKEN, ...portainer });
   const valueKey = new Uint8Array(32).fill(7);
   const client = portainerClient({ url: PORTAINER_URL, certFingerprint: CERT.fingerprint }, TOKEN, {
     redactor: deps.redactor,
@@ -88,7 +99,7 @@ async function prepared(
       appEnv: "",
       buildEnv: "",
       buildSecrets: "",
-      names: ["STRIPE_SECRET_KEY"],
+      names: appNames,
       defaulted: [],
       unresolved: [],
       generated: {},
@@ -104,6 +115,81 @@ async function prepared(
   });
   return { deps, fake, stacks };
 }
+
+/**
+ * The plan `opscrew design` writes for `facts` on the user's Portainer Swarm (Cloudflare Tunnel,
+ * the updater), or its refusal.
+ */
+async function designedOnSwarm(facts: ProjectFacts) {
+  const deps = await createTestPhaseDeps();
+  const architecture: Architecture = {
+    schemaVersion: 1,
+    generatedAt: "2026-10-11T10:00:00.000Z",
+    generator: { tool: "opscrew", version: "0.0.0-test" },
+    facts,
+    summary: "A test app.",
+    risks: [],
+    aiEnriched: false,
+  };
+  await writeArtifact("architecture", deps.paths.files.architecture, architecture);
+  await writeArtifact(
+    "requirements",
+    deps.paths.files.requirements,
+    makeRequirements({
+      provider: "portainer",
+      region: undefined,
+      dnsProvider: "cloudflare",
+      domain: "app.example.com",
+    }),
+  );
+  await recordPortainerConnection(deps.paths, {
+    url: PORTAINER_URL,
+    environmentId: 3,
+    environmentName: "swarm",
+    arch: "amd64",
+    redeploy: "updater",
+    web: { mode: "tunnel" },
+    swarm: true,
+  });
+  return { deps, design: () => runDesign(deps) };
+}
+
+describe("from design to provision on a Swarm Portainer (FR-7509)", () => {
+  it("deploys the plan design writes for an app with Postgres and no migrations", async () => {
+    const { design } = await designedOnSwarm(nextPostgresFacts());
+    const { plan } = await design();
+    expect(plan.target).toMatchObject({ provider: "portainer", swarm: true });
+    expect(plan.app.releaseCommand).toBeUndefined();
+    expect(serviceOf(plan, "postgres")?.options).toEqual({});
+
+    const { stacks, fake } = await prepared(
+      plan,
+      { dataNodeId: NODE_ID },
+      { appNames: plan.app.env.map((variable) => variable.name) },
+    );
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+    expect(result.applied).toBe(true);
+    expect(fake.swarmIds.get(`opscrew-${plan.app.name}`)).toBe(SWARM_ID);
+  });
+
+  it("stops at design for an app with Postgres and a migration command, so provision never gets the plan", async () => {
+    const { deps, design } = await designedOnSwarm(
+      nextPostgresFacts({
+        build: {
+          buildCommand: "npm run build",
+          startCommand: "npm start",
+          releaseCommand: "npm run migrate",
+        },
+      }),
+    );
+    await expect(design()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("it uses a release command (app.releaseCommand)"),
+      hint: expect.stringContaining("run the migrations in the app's start command"),
+    });
+    await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
+  });
+});
 
 describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
   it("creates the stack's configs first, sends exactly its variables, and records the data node", async () => {

@@ -15,11 +15,13 @@ import {
   type RenderedSwarmStack,
   type RuntimeContext,
   renderSwarmStack,
+  requireSwarmStackSupport,
   swarmStackEnvKeys,
 } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
+import { originTlsHostnames } from "../provision/origin-tls";
 import { planFile } from "../runners/words";
 
 /**
@@ -110,6 +112,19 @@ export async function swarmDataNode(
       hint: `Connect Portainer's environment to the node ${recorded} again, then run \`${command}\` again. To move the data on purpose: stop the app, copy its volumes (opscrew-${plan.app.name}_…) to the node ${seen}, delete ${file}, then run \`${command}\`: it pins the data to the node Portainer reaches.`,
     },
   );
+}
+
+/**
+ * On a Docker Swarm in Portainer (`target.swarm`), refuses what the Swarm stack does not do yet
+ * (FR-7509, `requireSwarmStackSupport`), Cloudflare origin TLS to the stack's Caddy included.
+ * Design runs it before it writes the plan and provision before its first request, so a plan never
+ * reaches provision only to be refused there, and nothing is planned in Cloudflare for it.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming each feature and what to change.
+ */
+export function requireSwarmStack(plan: DeployPlan): void {
+  if (plan.target.provider !== "portainer" || plan.target.swarm !== true) return;
+  const hostnames = originTlsHostnames(plan);
+  requireSwarmStackSupport(plan, hostnames.length === 0 ? {} : { originTls: { hostnames } });
 }
 
 /**

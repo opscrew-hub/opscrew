@@ -211,7 +211,7 @@ function unsupported(
     found.push({
       problem:
         "a release command (app.releaseCommand), which a Swarm stack cannot run before the new version starts",
-      fix: `run it yourself before each deploy and remove app.releaseCommand from ${file}`,
+      fix: `run the migrations in the app's start command instead of app.releaseCommand (${file})`,
     });
   }
   for (const service of enabledServices(plan)) {
@@ -266,6 +266,28 @@ function unsupported(
     });
   }
   return found;
+}
+
+/**
+ * Refuses what `plan` asks for that a Swarm stack does not do yet (FR-7509), as
+ * {@link renderSwarmStack} does, without rendering: design runs it before it writes a plan, and
+ * provision before it changes anything.
+ * @throws OpsCrewError `PHASE_PRECONDITION` naming each feature and what to change.
+ */
+export function requireSwarmStackSupport(
+  plan: DeployPlan,
+  ctx: Pick<RuntimeContext, "originTls">,
+  options: Pick<SwarmStackOptions, "image" | "web"> = {},
+): void {
+  const refused = unsupported(plan, ctx, resolveSwarmWeb(plan, options.web), options.image);
+  if (refused.length === 0) return;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `OpsCrew cannot deploy ${plan.app.name} to a Docker Swarm yet: it uses ${listText(refused.map((item) => item.problem))}.`,
+    {
+      hint: `To deploy it to the Swarm, ${listText(refused.map((item) => item.fix))}, then run the command again; or deploy it to a server or a Docker host without Swarm.`,
+    },
+  );
 }
 
 /** Normalizes Compose memory strings (`512m`, `1024m`) into Swarm deploy syntax (`512M`, `1024M`). */
@@ -415,10 +437,11 @@ function swarmConfig(plan: DeployPlan, key: string, content: string): SwarmConfi
  * Works for both a user's own Docker Swarm (`docker stack deploy -c ... --with-registry-auth --prune`)
  * and Portainer Swarm environments (`POST /api/stacks/create/swarm/*`). Every `${VAR}` it uses is
  * {@link swarmStackEnvKeys} of its content.
- * @throws OpsCrewError `INVALID_INPUT` for what a Swarm stack does not do yet (a release command, a
- * service's one-time setup, a service that needs a kernel setting, HTTP Basic Auth, origin TLS,
- * snapshots), an app variable named `OPSCREW_*` or `COMPOSE_*`, an image not pinned by digest, or a
- * data node that is not a Swarm node id.
+ * @throws OpsCrewError `PHASE_PRECONDITION` for what a Swarm stack does not do yet
+ * ({@link requireSwarmStackSupport}: a release command, a service's one-time setup, a service that
+ * needs a kernel setting, HTTP Basic Auth, origin TLS, snapshots, an app variable named `OPSCREW_*`
+ * or `COMPOSE_*`, an image not pinned by digest); `INVALID_INPUT` for a data node that is not a
+ * Swarm node id.
  */
 export function renderSwarmStack(
   plan: DeployPlan,
@@ -444,16 +467,10 @@ export function renderSwarmStack(
       { hint: "Use the NodeID that `docker info` reports on the inspected Swarm node." },
     );
   }
-  const refused = unsupported(plan, ctx, web, options.image);
-  if (refused.length > 0) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `OpsCrew cannot deploy ${plan.app.name} to a Docker Swarm yet: it uses ${listText(refused.map((item) => item.problem))}.`,
-      {
-        hint: `To deploy it to the Swarm, ${listText(refused.map((item) => item.fix))}, then run the command again; or deploy it to a server or a Docker host without Swarm.`,
-      },
-    );
-  }
+  requireSwarmStackSupport(plan, ctx, {
+    web,
+    ...(options.image === undefined ? {} : { image: options.image }),
+  });
 
   const appHasLocalVolumes =
     plan.storage?.sqlite !== undefined ||
