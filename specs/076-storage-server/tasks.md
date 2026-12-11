@@ -357,6 +357,10 @@ names the spec's user story it serves.
   - **Reads:** design 8 ("Design adds it") and 14; spec FR-7605, FR-7606, FR-7608, FR-7637, FR-7633,
     SC-7609; how design sizes an extra server and keeps `servers` on later designs.
   - **Depends:** wave 1 merged.
+    Extended (lead, 2026-12-11): `packages/agents/src/design/{placement-edits,placement}.ts`, as
+    calls into `storage-server.ts`; and the `.opscrew/storage-servers.json` record's schema and
+    reader (`{ version: 1, servers: { [name]: { kind, provider } } }`; missing means none, damaged
+    stops design), which feeds the kind and provider refusals.
   - **Accept:**
     - **defaults:** the app's server's location; the smallest type with at least 2 GB that holds
       Caddy and the verifier (or Garage) and `SYSTEM_RESERVE_MB` (`shared/memory.ts`); a type the
@@ -429,6 +433,9 @@ names the spec's user story it serves.
       `renderStorageEdge` from the same `inspectStorageServer` facts passed to `planStorage`, with a
       test that the plan's group `gid` equals Compose's `group_add` and the verifier's `user` is the
       deploy user's ids.
+    - **added by the lead (2026-12-11):** once it applies a storage server, provision writes its
+      kind and provider to `.opscrew/storage-servers.json` (T7610's schema), and a test shows a
+      later design refuses changing either;
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/storage-server src/provision/servers.test.ts src/provision/provision.test.ts src/provision/split.test.ts`.
   - **Effort:** xhigh.
 
