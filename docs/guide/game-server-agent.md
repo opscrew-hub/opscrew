@@ -167,11 +167,31 @@ never over the live one, and removes the copy as root when it ends.
   session and reads nothing from stdin. The line goes through OpsCrew's console relay, below. The
   reply's `ok` means the game's tmux session took the line, and the reply and the audit entry say
   `delivery: "console"`.
+- **`rcon`**: for an image with RCON. The agent sends the line over the game's RCON, on a network
+  only the game and the agent join (see [RCON](#rcon-console-rcon) below). The reply's
+  `ok` means the game answered, the reply carries its answer, and the reply and the audit entry say
+  `delivery: "rcon"`.
+
+Which one an image takes:
+
+- **An image with RCON:** `rcon`. Most native game server images have it, such as itzg's Minecraft
+  server (`itzg/minecraft-server`, RCON on port 25575 with its password in `RCON_PASSWORD`), and
+  the servers of Source-engine games, ARK, Palworld, Factorio, Conan Exiles, Project Zomboid and
+  Squad.
+- **A LinuxGSM image:** `linuxgsm`.
+- **An image that reads its console from stdin,** with neither: `attach`.
+- **An image with neither** (Valheim's dedicated server, for example): leave `console-command` out
+  of `allowedActions`. Every other action still works.
 
 OpsCrew never guesses it from the image. Set it in `opscrew/plan.yaml`, or declare it in
-`opscrew/declared.yaml` as `game.console` (see [Declaring your app](declared-app.md#game)). A
-declared one wins, like every declared field: when `plan.yaml` has `gameServer.agent`, design
-writes it into `gameServer.agent.console` there. Without a declared one, `plan.yaml`'s own stays.
+`opscrew/declared.yaml` as `game.console`, with `game.rcon` for `rcon` (see
+[Declaring your app](declared-app.md#game)). A declared one wins, like every declared field: when
+`plan.yaml` has `gameServer.agent`, design writes it into `gameServer.agent.console` (and `rcon`)
+there. Without a declared one, `plan.yaml`'s own stays.
+
+Unless it is `attach`, the console is part of the bounds manifest (`console`, and with `rcon` the
+port and the variable as `rcon`), and the agent takes the delivery from there: switching it needs a
+new hash-approved host plan. A plan with `attach`, written or left out, keeps the manifest it had.
 
 ### The console relay (`console: linuxgsm`)
 
@@ -214,6 +234,56 @@ manifest's SHA-256 digest: switching `console` needs a new hash-approved host pl
 can only type one line at a time into the game's console, but a tampered relay can run commands as
 the game's own user inside the game's container, though not as root, on the host or in another
 container.
+
+### RCON (`console: rcon`)
+
+```yaml
+gameServer:
+  agent:
+    enabled: true
+    console: rcon
+    rcon:
+      port: 25575
+      passwordVar: RCON_PASSWORD
+    allowedActions: [start, stop, restart, status, console-stream, console-command]
+```
+
+- **The password is OpsCrew's.** Design adds `passwordVar` to `app.env` as a generated secret
+  (`source: generated`, `secret: true`), so `opscrew provision` generates it (32 characters) once
+  and keeps it at every later run, and the game reads it from its environment like any other
+  setting. After setting `rcon` in `plan.yaml` by hand, run `opscrew design` so it does. A declared
+  app that lists the variable in its own `app.env` is refused. The image must take RCON's password
+  from that variable (itzg's Minecraft server reads `RCON_PASSWORD`).
+- **A private network.** Compose puts `app` and `opscrew-game-agent` alone on a network of their
+  own, `game-rcon`, with `internal: true`, so nothing on it reaches out. The game listens on all
+  its networks, so the app's other services on its internal network (the proxy, a database,
+  companions) can reach RCON's port too; the generated password is what guards it there, as it
+  does for any game with RCON. RCON's port is not published: SecOps blocks a plan whose `app.publicPorts` has it as a TCP port, on either side of a
+  mapping. A UDP port of the same number, which Source games use for the game itself, is fine.
+- **One connection per command.** The agent reads the password from the game container's inspect
+  (the same read redaction makes), connects to `app:<port>`, logs in, sends the line, reads the one
+  packet that answers it (Valve's Source RCON framing, at most 4 KiB of text) and closes, all
+  within 5 seconds. It still listens on no port, and its scoped proxy gets no new route.
+- **The answer.** `ok: true` means the game answered. The reply carries the answer, redacted (the
+  password too, should the game echo it), and says `delivery: "rcon"`. A refused password, no
+  answer within 5 seconds, a malformed or oversized packet, or a connection closed before the
+  answer is `ok: false` with the reason. An answer the game splits into several packets comes back
+  as its first.
+- **It fails closed.** When the game's container has no such variable, or a password shorter than
+  24 characters (one set by hand in the values file), the agent connects to nothing and the error
+  says what to fix. SecOps blocks a plan whose `passwordVar` isn't a generated secret in `app.env`.
+- **The audit entry** holds the redacted command, `delivery: "rcon"`, the outcome and the answer's
+  length (`replyLength`), never its text.
+- **No attach:** the agent's proxy gets no attach route, and `app` no `stdin_open`.
+- **The bounds on a command stay:** one printable line, at most 256 characters, no control
+  characters, 60 requests a minute.
+
+What this reaches is part of the disclosure the approval shows, and so of the bounds manifest's
+SHA-256 digest. A tampered agent can reach any port of the game's container on that network, not
+only RCON's, since Docker can't limit a network to one port. It gets the game's full RCON console,
+the reach `console-command` already gives. And through the game container's inspect it can read
+the game's environment, RCON's password included, as redaction already requires; it still mounts
+none of the app's env files.
 
 ## The game's own update (for game image authors)
 
@@ -283,7 +353,8 @@ malformed, or does not match the SHA-256 digest of `/etc/opscrew/game-agent.boun
 ## Outbound-only transport, scoped proxy, and redaction
 
 - **Zero inbound listening ports:** `opscrew-game-agent` runs on its own isolated bridge network
-  (`game-agent`) and opens one outbound `wss://` WebSocket (refusing `ws://`) authenticated by a
+  (`game-agent`, and with `console: rcon` also the private `game-rcon`, which it shares with the
+  game alone) and opens one outbound `wss://` WebSocket (refusing `ws://`) authenticated by a
   per-environment bearer token in `game-agent.env` (delivered with `umask 077` over stdin). Inbound
   requests are rate-limited and message sizes are bounded.
 - **No raw Docker socket:** only `opscrew-game-agent-proxy` (running with `network_mode: none`)
@@ -327,3 +398,7 @@ server—or anyone who can push to the deploy branch (whose CI workflow deploys 
 and uploads `game-agent/game-agent.mjs`, `game-agent/Caddyfile` and, with `console: linuxgsm`,
 `game-agent/console-relay.sh`) can alter the agent, proxy, console relay, or game container directly
 and exceed these bounds.**
+
+With `console: rcon`, a tampered agent can also reach any port of the game's container on their
+shared network, not only RCON's, use the game's full RCON console, and read the game container's
+environment through its inspect (see [RCON](#rcon-console-rcon)).

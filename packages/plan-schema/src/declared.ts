@@ -25,7 +25,7 @@ import {
   RepoPathSchema,
   UrlPathSchema,
 } from "./enums";
-import { GameServerConsoleSchema } from "./game-server";
+import { checkGameRcon, GameServerConsoleSchema, GameServerRconSchema } from "./game-server";
 import { HealthCheckSchema } from "./health-check";
 import { AppBuildSchema, AppVariableSchema, MaxBodyMbSchema } from "./plan";
 import { PublicPortsSchema } from "./public-ports";
@@ -332,12 +332,16 @@ export const DeclaredAppSchema = z
     game: z
       .strictObject({
         console: GameServerConsoleSchema.describe(
-          "How console-command reaches the game: attach (the container's stdin) or linuxgsm (a LinuxGSM image's tmux session, through OpsCrew's console relay).",
+          "How console-command reaches the game: attach (the container's stdin), linuxgsm (a LinuxGSM image's tmux session, through OpsCrew's console relay) or rcon (the game's RCON).",
+        ),
+        rcon: GameServerRconSchema.optional().describe(
+          "With console: rcon only: the TCP port the game listens on for RCON in its container, and the variable it reads RCON's password from, which OpsCrew generates (never declare that variable in app.env).",
         ),
       })
+      .superRefine(checkGameRcon)
       .optional()
       .describe(
-        "The game image's settings: game.console replaces gameServer.agent.console in opscrew/plan.yaml when it has gameServer.agent.",
+        "The game image's settings: game.console and game.rcon replace gameServer.agent's in opscrew/plan.yaml when it has gameServer.agent.",
       ),
     ...byDesign(
       "createdAt",
