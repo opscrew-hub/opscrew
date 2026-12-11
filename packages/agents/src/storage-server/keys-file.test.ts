@@ -58,7 +58,7 @@ describe("the links' keys file", () => {
     expect(calls).toHaveLength(1);
     const [call] = calls;
     expect(call?.host).toBe(FILES_HOST);
-    expect(call?.input).toBe(linkKeysText(lines));
+    expect(call?.input).toContain(linkKeysText(lines));
     expect(call?.command).toBe(
       [
         "set -eu",
@@ -81,6 +81,31 @@ describe("the links' keys file", () => {
         detail: "/srv/storage-edge/keys/links.keys with keys k2, k1: done",
       }),
     ]);
+  });
+
+  it("connects as deploy with the project's deploy key on an own server, not the admin login", async () => {
+    const deps = await filesDeps();
+    const calls: { command: string; args: readonly string[]; input?: string }[] = [];
+    const runnerDeps = {
+      ...deps,
+      runner: {
+        async run(command: string, args: readonly string[], options?: { input?: string | Buffer }) {
+          calls.push({ command, args, input: options?.input?.toString() });
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+    };
+    const lines = [{ id: "k1", secret: NEW }];
+    await writeLinkKeys(runnerDeps, linksPlan(), lines);
+    expect(calls).toHaveLength(1);
+    const [call] = calls;
+    expect(call?.command).toBe("ssh");
+    expect(call?.args).toContain(`deploy@${FILES_HOST}`);
+    expect(call?.args).not.toContain(`root@${FILES_HOST}`);
+    const keyIndex = call?.args.indexOf("-i") ?? -1;
+    expect(keyIndex).toBeGreaterThan(-1);
+    expect(call?.args[keyIndex + 1]).toBe(deps.paths.files.deployKey);
+    expect(call?.input).toContain(linkKeysText(lines));
   });
 
   it("stops in plain words when the server didn't write it", async () => {

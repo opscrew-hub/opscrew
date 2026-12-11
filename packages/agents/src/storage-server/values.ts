@@ -11,14 +11,13 @@ import {
   networkMemberAddress,
   type StorageServer,
 } from "@opscrew/plan-schema";
-import type { z } from "zod";
+import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import {
   changeGenerated,
-  GeneratedValuesSchema,
   generatedValuesFile,
   registerStorageValues,
-  type StorageValuesSchema,
+  StorageValuesSchema,
 } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
 import { generateEd25519KeyPair } from "../shared/ssh-keys";
@@ -48,7 +47,8 @@ export async function ensureStorageValues(
   deps: Pick<PhaseDeps, "paths" | "redactor">,
   random: (size: number) => Buffer = nodeRandomBytes,
 ): Promise<StorageValues> {
-  let values = (await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema))?.storage;
+  const raw = await readValidJson(generatedValuesFile(deps), z.looseObject({}));
+  let values = StorageValuesSchema.safeParse(raw?.storage).data;
   if (values === undefined) {
     const secret = random(32).toString("hex");
     const pair = generateEd25519KeyPair(`opscrew-sftp@${deps.paths.projectId}`, random);

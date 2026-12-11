@@ -2,7 +2,15 @@
 // Feature 018: the deploy updates the app's extra servers before the switch, and repairs a port
 // published on a private address that came up unpublished (T1807, research R5a).
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OpsCrewError } from "@opscrew/core";
@@ -546,10 +554,26 @@ describe("the deploy on the storage server (076, T7609)", () => {
       const read = text.split("\n").filter((line) => line.includes(root));
       // Only the check names the root; nothing makes <root>/<app>/garage or anything under it.
       expect(read.length).toBeGreaterThan(0);
-      for (const line of read) expect(line).toMatch(/mountpoint -q |\/\.opscrew-volume /);
+      for (const line of read) {
+        expect(line).toMatch(/mountpoint -q |\/\.opscrew-volume |\[ -x |chmod o\+x /);
+      }
       expect(text).not.toContain(`${root}/shop`);
     },
   );
+
+  it("checks that the storage folder is traversable before checking its marker (L3)", () => {
+    for (const [plan, root] of [
+      [garageStoragePlan(), "/srv/storage"],
+      [garageStoragePlan({ dir: "/mnt/files" }), "/mnt/files"],
+    ] as const) {
+      const run = stepOf(plan, "Update the services on the server files").run ?? "";
+      const dirCheck = run.indexOf(`if [ -d ${root} ] && ! [ -x ${root} ]; then`);
+      const markerCheck = run.indexOf(`if [ -e ${root}/.opscrew-volume ]`);
+      expect(dirCheck).toBeGreaterThan(-1);
+      expect(markerCheck).toBeGreaterThan(dirCheck);
+      expect(run).toContain(`sudo chmod o+x ${root}`);
+    }
+  });
 
   it("checks no volume on the other servers", () => {
     for (const plan of [splitPlan(), serverPlan()]) {
@@ -616,32 +640,40 @@ describe.skipIf(!shWorks())("the storage volume's check on a fake server (076, T
     mounted: boolean,
     marker?: string,
     unreadable = false,
+    unenterable = false,
   ) {
     mkdirSync(`${work}${root}`, { recursive: true });
     if (mounted) write(`${work}/mounted`, "");
     if (unreadable) write(`${work}/unreadable`, "");
     if (marker !== undefined) write(`${work}${root}/.opscrew-volume`, `${marker}\n`);
+    if (unenterable) chmodSync(`${work}${root}`, 0o600);
     const file = join(work, "step.sh");
     const run = stepOf(plan, "Update the services on the server files").run;
     writeFileSync(file, `export PATH="$(cd "$WORK/bin" && pwd):$PATH"\n${FAKE_SSH}\n${run}`);
-    const result = spawnSync("bash", [file], {
-      env: {
-        ...process.env,
-        WORK: work,
-        HOST: "203.0.113.20",
-        RUNNER_TEMP: `${work}/tmp`,
-        OPSCREW_SERVICE_BUCKET_ENV: "BUCKET=placeholder",
-      },
-      encoding: "utf8",
-    });
-    const calls = existsSync(`${work}/calls.log`) ? readFileSync(`${work}/calls.log`, "utf8") : "";
-    return {
-      status: result.status,
-      output: `${result.stdout}${result.stderr}`,
-      calls,
-      // Anything the step changes on the server: its folder, a copied file, a container.
-      changed: existsSync(`${work}/srv/apps`) || /^(scp|docker) /m.test(calls),
-    };
+    try {
+      const result = spawnSync("bash", [file], {
+        env: {
+          ...process.env,
+          WORK: work,
+          HOST: "203.0.113.20",
+          RUNNER_TEMP: `${work}/tmp`,
+          OPSCREW_SERVICE_BUCKET_ENV: "BUCKET=placeholder",
+        },
+        encoding: "utf8",
+      });
+      const calls = existsSync(`${work}/calls.log`)
+        ? readFileSync(`${work}/calls.log`, "utf8")
+        : "";
+      return {
+        status: result.status,
+        output: `${result.stdout}${result.stderr}`,
+        calls,
+        // Anything the step changes on the server: its folder, a copied file, a container.
+        changed: existsSync(`${work}/srv/apps`) || /^(scp|docker) /m.test(calls),
+      };
+    } finally {
+      if (unenterable) chmodSync(`${work}${root}`, 0o755);
+    }
   }
 
   const MARKER = "opscrew-volume 1 shop files";
@@ -718,6 +750,19 @@ describe.skipIf(!shWorks())("the storage volume's check on a fake server (076, T
       // The fake server keeps its folders in $WORK.
       expect(output.replaceAll(work, "")).toContain(
         `::error::The storage volume's marker ${root}/.opscrew-volume on files can't be read by the deploy user; make ${root}/.opscrew-volume readable by the deploy user (for example \`sudo chmod o+r ${root}/.opscrew-volume\` on files), then deploy again. The deploy changed nothing on that server.`,
+      );
+      expect(output).not.toContain("isn't mounted");
+      expect(changed).toBe(false);
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    "says so when the deploy user can't enter the storage folder on a server the user owns",
+    () => {
+      const { status, output, changed } = deploy(own, "/mnt/files", false, MARKER, false, true);
+      expect(status).toBe(1);
+      expect(output.replaceAll(work, "")).toContain(
+        "::error::The storage volume's folder /mnt/files on files can't be read by the deploy user; make /mnt/files traversable by the deploy user (for example `sudo chmod o+x /mnt/files` on files), then deploy again. The deploy changed nothing on that server.",
       );
       expect(output).not.toContain("isn't mounted");
       expect(changed).toBe(false);

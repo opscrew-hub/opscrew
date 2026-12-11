@@ -20,7 +20,12 @@ import {
   type ProjectPaths,
   readTextIfExists,
 } from "@opscrew/core";
-import { CADDY_MEMORY_MB, STORAGE_NAMES, VERIFIER_MEMORY_MB } from "@opscrew/iac-templates";
+import {
+  CADDY_MEMORY_MB,
+  STORAGE_NAMES,
+  scheduleHours,
+  VERIFIER_MEMORY_MB,
+} from "@opscrew/iac-templates";
 import {
   type CostEstimate,
   CostEstimateSchema,
@@ -215,17 +220,19 @@ const TfvarsSchema = z.record(z.string(), z.unknown());
 export async function provisionedStorage(
   paths: Pick<ProjectPaths, "root" | "stateDir">,
   name: string,
-  deployed: { infraDir: string; location: string | undefined } | undefined,
+  deployed:
+    | { infraDir?: string; location: string | undefined; volumeGb?: number | undefined }
+    | undefined,
 ): Promise<ProvisionedStorage> {
   const recorded = (await readStorageServers(paths))?.servers[name];
   const tfvars =
-    deployed === undefined
+    deployed === undefined || deployed.volumeGb !== undefined || deployed.infraDir === undefined
       ? undefined
       : await readValidJson(
           join(paths.root, deployed.infraDir, "terraform.tfvars.json"),
           TfvarsSchema,
         );
-  const size = tfvars?.[`${name}_volume_gb`];
+  const size = deployed?.volumeGb ?? tfvars?.[`${name}_volume_gb`];
   return {
     ...(recorded === undefined ? {} : recorded),
     ...(deployed?.location === undefined ? {} : { location: deployed.location }),
@@ -361,13 +368,6 @@ export function storageVolumeCost(input: {
 /** `€0.044`: a price of one GB, unrounded. */
 function rateText(rate: Money): string {
   return `${rate.currency === "EUR" ? "€" : "$"}${rate.amount}`;
-}
-
-/** Hours between two scheduled snapshots: `daily`, `weekly` or `<n>h`. */
-function scheduleHours(every: string): number {
-  if (every === "daily") return 24;
-  if (every === "weekly") return 168;
-  return Number.parseInt(every, 10);
 }
 
 /** The off-site copies of the volume's files, priced where OpsCrew prices their bucket (FR-7633). */

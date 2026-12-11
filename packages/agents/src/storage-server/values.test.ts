@@ -50,6 +50,19 @@ describe("the storage server's generated values", () => {
     expect(text).not.toContain(values.sftpPrivateKey);
   });
 
+  it("keeps a valid storage entry unchanged when an unrelated generated value is damaged", async () => {
+    const deps = await createTestPhaseDeps();
+    const secret = fakeToken("{{hex:64}}", "storage-secret-kept");
+    const first = await ensureStorageValues(deps, randomOf(secret));
+    const damaged = `${JSON.stringify({ dbPassword: "", storage: first })}\n`;
+    await writeFile(generatedValuesFile(deps), damaged);
+    const again = await ensureStorageValues(deps, () => {
+      throw new Error("must not generate new storage values");
+    });
+    expect(again).toEqual(first);
+    expect(await readFile(generatedValuesFile(deps), "utf8")).toBe(damaged);
+  });
+
   it("never writes over a damaged storage entry", async () => {
     const deps = await createTestPhaseDeps();
     const damaged = `${JSON.stringify({ storage: { key: 1, secret: "short" } })}\n`;

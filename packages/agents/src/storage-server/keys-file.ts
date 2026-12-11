@@ -8,7 +8,7 @@ import { shellQuote } from "@opscrew/iac-templates";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import type { ProvisionServices } from "../provision/types";
-import { loginShell } from "../shared/servers";
+import { appServerShell, serverLogin } from "../shared/server-address";
 import { linksServer } from "./values";
 
 /** The deploy login's folder for the keys file, its lock and its temporary file (0700). */
@@ -51,7 +51,8 @@ export async function writeLinkKeys(
 ): Promise<void> {
   const server = linksServer(plan);
   if (server === undefined) throw new Error("The plan has no storage server of kind sftp-links.");
-  const { remote } = await loginShell(deps, plan, server.name, services);
+  const login = await serverLogin(deps, plan, server.name);
+  const remote = await appServerShell(deps, plan, login, services, server.name);
   const next = `${LINK_KEYS_FILE}.new`;
   const command = [
     "set -eu",
