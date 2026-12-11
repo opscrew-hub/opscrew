@@ -1,0 +1,209 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { DesiredStacks, PortainerFacts } from "@opscrew/connector-portainer";
+import {
+  listText,
+  OpsCrewError,
+  type ProjectPaths,
+  toPosixRelative,
+  writeFileAtomic,
+} from "@opscrew/core";
+import {
+  portainerStackTemplatePath,
+  type RenderedFile,
+  type RenderedSwarmStack,
+  type RuntimeContext,
+  renderSwarmStack,
+  swarmStackEnvKeys,
+} from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { parse } from "yaml";
+import { z } from "zod";
+
+/**
+ * A Portainer Swarm target as provision deploys it: the node that keeps the app's data (recorded
+ * at the first deploy, {@link swarmDataNode}) and the stack Caddy's ACME email.
+ */
+export interface PortainerSwarm {
+  dataNodeId: string;
+  acmeEmail?: string;
+}
+
+const PinSchema = z.strictObject({
+  /** A Swarm node's id (`docker info` → `Swarm.NodeID`): 25 lower-case letters and digits. */
+  dataNodeId: z.string().regex(/^[a-z0-9]{25}$/),
+});
+
+/**
+ * `.opscrew/portainer-swarm.json`: the Swarm node the app's data stays on, recorded at its first
+ * deploy (local, no secrets).
+ */
+export function swarmPinFile(paths: Pick<ProjectPaths, "stateDir">): string {
+  return join(paths.stateDir, "portainer-swarm.json");
+}
+
+/** The recorded data node, or `undefined` before the first deploy; a damaged file stops. */
+export async function readSwarmDataNode(
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
+): Promise<string | undefined> {
+  const file = swarmPinFile(paths);
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  try {
+    return PinSchema.parse(JSON.parse(text)).dataNodeId;
+  } catch {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `OpsCrew's record of the Swarm node that keeps your app's data (${toPosixRelative(paths.root, file)}) is damaged, so it cannot tell where the data is. Nothing was changed.`,
+      {
+        hint: `Write the node's id back into it as {"dataNodeId": "<id>"} (Portainer shows it under Swarm → the node that runs the app's database), then run the command again.`,
+      },
+    );
+  }
+}
+
+/** Records the node that keeps the app's data (the first deploy's; later ones write the same). */
+export async function recordSwarmDataNode(
+  paths: Pick<ProjectPaths, "stateDir">,
+  dataNodeId: string,
+): Promise<void> {
+  const pin = PinSchema.parse({ dataNodeId });
+  await writeFileAtomic(swarmPinFile(paths), `${JSON.stringify(pin, null, 2)}\n`);
+}
+
+/**
+ * The Swarm node the stack pins the app's data to: the one recorded at the first deploy
+ * ({@link swarmPinFile}), or before it the node Portainer reaches (`facts`, inspected with
+ * `allowSwarm`). Swarm volumes stay on their node, so a plan whose node differs from the recorded
+ * one is refused: its databases would start on empty volumes there. The hint says how to move the
+ * data on purpose; `command` runs again.
+ */
+export async function swarmDataNode(
+  paths: Pick<ProjectPaths, "root" | "stateDir">,
+  plan: Pick<DeployPlan, "app">,
+  facts: Pick<PortainerFacts, "environment">,
+  command: string,
+): Promise<string> {
+  const seen = facts.environment?.swarm?.nodeId;
+  if (seen === undefined) {
+    throw new OpsCrewError(
+      "INTERNAL",
+      "OpsCrew plans a Swarm stack only once it has read the Swarm's node id, so it changed nothing.",
+    );
+  }
+  const recorded = await readSwarmDataNode(paths);
+  if (recorded === undefined || recorded === seen) return seen;
+  const file = toPosixRelative(paths.root, swarmPinFile(paths));
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `Your app's data is on the Swarm node ${recorded}, where OpsCrew first deployed it, but Portainer now reaches the node ${seen}. OpsCrew never moves the app's data to another node: its databases would start there on empty volumes. Nothing was changed.`,
+    {
+      hint: `Connect Portainer's environment to the node ${recorded} again, then run \`${command}\` again. To move the data on purpose: stop the app, copy its volumes (opscrew-${plan.app.name}_…) to the node ${seen}, delete ${file}, then run \`${command}\`: it pins the data to the node Portainer reaches.`,
+    },
+  );
+}
+
+/**
+ * The app's Swarm stack for Portainer: its settings files as `external` configs OpsCrew creates
+ * first, the services that keep data pinned to `dataNodeId`, written where the deploy workflow
+ * reads the stack template (`portainerStackTemplatePath`).
+ */
+export function portainerSwarmStack(
+  plan: DeployPlan,
+  ctx: Pick<RuntimeContext, "acmeEmail" | "originTls">,
+  dataNodeId: string,
+): RenderedSwarmStack {
+  return renderSwarmStack(plan, ctx, {
+    configs: "external",
+    dataNodeId,
+    outputPath: portainerStackTemplatePath(plan),
+  });
+}
+
+/** `files` with the stack template replaced by the Swarm stack `swarm`. */
+export function withSwarmTemplate(
+  files: RenderedFile[],
+  swarm: RenderedSwarmStack,
+): RenderedFile[] {
+  return files.map((file) => (file.path === swarm.stack.path ? swarm.stack : file));
+}
+
+/**
+ * The variables the Swarm stack's `Env` holds: exactly those its content names
+ * (`swarmStackEnvKeys`), and the previous values a rotation holds (`held`), which the stack's
+ * services take from the deploy's environment.
+ */
+export function swarmEnvKeys(swarm: RenderedSwarmStack, held: readonly string[] = []): string[] {
+  return [...new Set([...swarmStackEnvKeys(swarm.stack.content), ...held])].sort();
+}
+
+/**
+ * What `desired` (`desiredStacks`) changes for a Swarm: the variables of the Swarm stack
+ * ({@link swarmEnvKeys}), its configs by name and SHA-256, and the volumes it makes
+ * (`opscrew-<app>_<name>`).
+ */
+export function withSwarmStack(
+  desired: DesiredStacks,
+  swarm: RenderedSwarmStack,
+  held: readonly string[] = [],
+): DesiredStacks {
+  const document = parse(swarm.stack.content) as { volumes?: Record<string, unknown> } | null;
+  const prefix = `opscrew-${desired.app}`;
+  return {
+    ...desired,
+    envKeys: swarmEnvKeys(swarm, held),
+    swarmConfigs: swarm.configs.map(({ name, sha256 }) => ({ name, sha256 })),
+    volumes: Object.keys(document?.volumes ?? {}).map((name) => `${prefix}_${name}`),
+  };
+}
+
+/** The contents of the Swarm stack's configs by name, which the stack plan's apply creates. */
+export function swarmConfigContents(swarm: RenderedSwarmStack): Record<string, string> {
+  return Object.fromEntries(swarm.configs.map(({ name, content }) => [name, content]));
+}
+
+/**
+ * The Swarm stack's `Env`: each of its variables ({@link swarmEnvKeys}) from `values`. OpsCrew's
+ * own variables (`values.opscrew`: the services' secrets, the database's login, the tunnel's
+ * token) need a value, so a missing one never becomes an empty password (FR-7507); an app
+ * variable without a production value is sent empty, as for every Portainer stack. A variable
+ * that is neither stops plainly. Never prints a value.
+ */
+export function swarmStackEnv(
+  swarm: RenderedSwarmStack,
+  values: {
+    /** The app's values. */
+    app: Readonly<Record<string, string>>;
+    /** The names of the app's variables (`app.env`), set or not. */
+    appNames: readonly string[];
+    /** OpsCrew's own variables, `undefined` when this computer has no value. */
+    opscrew: Readonly<Record<string, string | undefined>>;
+  },
+  held: readonly string[] = [],
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  const missing: string[] = [];
+  const appNames = new Set([...values.appNames, ...Object.keys(values.app)]);
+  for (const key of swarmEnvKeys(swarm, held)) {
+    if (Object.hasOwn(values.opscrew, key)) {
+      const value = values.opscrew[key];
+      if (value === undefined) missing.push(key);
+      else env[key] = value;
+    } else if (appNames.has(key)) {
+      env[key] = values.app[key] ?? "";
+    } else {
+      missing.push(key);
+    }
+  }
+  if (missing.length > 0) {
+    throw new OpsCrewError(
+      "INTERNAL",
+      `OpsCrew has no value for ${listText(missing)}, which the app's Swarm stack names, so it sends none rather than an empty one. Nothing in Portainer was changed.`,
+    );
+  }
+  return env;
+}
