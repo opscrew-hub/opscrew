@@ -48,6 +48,7 @@ function ownsData(plan: Pick<DeployPlan, "target">): boolean {
 
 /**
  * `plan` with its `snapshots`:
+ * - none on a Docker Swarm in Portainer, with `deploy.snapshots: false` ({@link SWARM_SNAPSHOTS_LINE});
  * - on the same kind of target, the previous plan's (the user's, through `opscrew snapshot
  *   schedule|offsite`);
  * - after a change of target, the previous plan's off-server copy, whose bucket does not depend on
@@ -64,6 +65,8 @@ export function withDesignedSnapshots(
   requirements: Pick<Requirements, "dataCriticality">,
 ): DeployPlan {
   const { snapshots: _fresh, ...rest } = plan;
+  // A Docker Swarm stack refuses snapshots (FR-7509): none, and none before a release either.
+  if (onSwarm(plan)) return { ...rest, deploy: { ...rest.deploy, snapshots: false } };
   if (previous !== undefined && previous.target.provider === plan.target.provider) {
     return previous.snapshots === undefined ? rest : { ...rest, snapshots: previous.snapshots };
   }
@@ -92,6 +95,15 @@ export function withDesignedSnapshots(
   return Object.keys(snapshots).length === 0 ? rest : { ...rest, snapshots };
 }
 
+/** Said of an app on a Docker Swarm in Portainer instead of its snapshots. */
+export const SWARM_SNAPSHOTS_LINE =
+  "No snapshots of the app's data (deploy.snapshots: false): on a Docker Swarm each service's data stays in a volume on its node, which OpsCrew's snapshots do not reach yet. Back the data up yourself.";
+
+/** True for a plan on a Docker Swarm in Portainer (`target.swarm`). */
+function onSwarm(plan: Pick<DeployPlan, "target">): boolean {
+  return plan.target.provider === "portainer" && plan.target.swarm === true;
+}
+
 /**
  * The services the snapshot before each release stops while it copies them ({@link snapshotStopOf},
  * by default ClickHouse and Neo4j), and how to keep them running; undefined when there are none.
@@ -115,6 +127,7 @@ function stoppedForReleaseText(plan: DeployPlan): string | undefined {
  * `flags` (` --app …`/` --env …`).
  */
 export function snapshotDesignLines(plan: DeployPlan, flags: string): string[] {
+  if (onSwarm(plan)) return [SWARM_SNAPSHOTS_LINE];
   const stopped = stoppedForReleaseText(plan);
   const lines: string[] = stopped === undefined ? [] : [stopped];
   const { snapshots } = plan;

@@ -6,6 +6,7 @@ import {
   type Requirements,
   readArtifact,
   serviceOf,
+  snapshotsOn,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -34,6 +35,7 @@ import {
   portainerDesignChoice,
 } from "./portainer";
 import { previewDesignOptions, runDesign } from "./run";
+import { SWARM_SNAPSHOTS_LINE } from "./snapshots";
 import { PORTAINER_RECREATE_NOTE } from "./strategy";
 
 const URL_ = "https://nas.home.example.com:9443";
@@ -412,6 +414,30 @@ describe("runDesign for an existing Portainer", () => {
       ),
     });
     expect((await readArtifact("plan", deps.paths.files.plan)).target.provider).toBe("hetzner");
+  });
+});
+
+describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
+  it("plans target.swarm from the interview's record, with no snapshots, saying why", async () => {
+    const deps = await setup(
+      onCloudflare({ dataCriticality: "important" }),
+      CONNECTION,
+      nextPostgresFacts(),
+    );
+    // On a single Docker host first: snapshots proposed.
+    expect((await runDesign(deps)).plan.snapshots).toBeDefined();
+    await recordPortainerConnection(deps.paths, { ...CONNECTION, swarm: true });
+    deps.reporter.lines.length = 0;
+    const { plan } = await runDesign(deps);
+    expect(plan.target).toMatchObject({ provider: "portainer", swarm: true, arch: "arm64" });
+    expect(plan.snapshots).toBeUndefined();
+    expect(plan.deploy.snapshots).toBe(false);
+    const said = deps.reporter.text();
+    expect(said).toContain(SWARM_SNAPSHOTS_LINE);
+    expect(said).toContain(PORTAINER_SWARM_NOTE);
+    expect(said).not.toContain("opscrew snapshot");
+    // What the Swarm stack checks before it refuses snapshots.
+    expect(snapshotsOn(plan)).toBe(false);
   });
 });
 

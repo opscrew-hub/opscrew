@@ -106,7 +106,13 @@ export function portainerDesignChoice(
       },
     );
   }
-  return { environmentId: recorded.environmentId, arch, redeploy, web };
+  return {
+    environmentId: recorded.environmentId,
+    arch,
+    redeploy,
+    web,
+    ...(recorded.swarm === true ? { swarm: true } : {}),
+  };
 }
 
 /**

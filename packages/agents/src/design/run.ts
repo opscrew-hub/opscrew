@@ -205,6 +205,7 @@ import {
   componentsKeepData,
   PORTAINER_HOST_NOTE,
   PORTAINER_PRICE_NOTE,
+  PORTAINER_SWARM_NOTE,
   type PortainerDesignChoice,
   portainerBackupsNote,
   portainerChoiceProblem,
@@ -763,7 +764,11 @@ async function pricePortainer(
     ),
   );
   deps.reporter.info(PORTAINER_HOST_NOTE);
-  deps.reporter.info(portainerBackupsNote(componentsKeepData(designed.components)));
+  deps.reporter.info(
+    choice.swarm === true
+      ? PORTAINER_SWARM_NOTE
+      : portainerBackupsNote(componentsKeepData(designed.components)),
+  );
   appWarnings(facts, designed.components, warner(deps, warnings));
   return {
     options: [option],
