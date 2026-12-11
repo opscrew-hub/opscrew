@@ -241,7 +241,9 @@ export function drillCommand(plan: DeployPlan): string[] {
   const folder = appFolder(plan);
   // A game server's copy bind-mounts its folders beside its Compose file: made here as the deploy
   // user (as the deploy makes the live ones) before Compose would make them as root, and what the
-  // game wrote into them as another user removed by root before `rm -rf` (#259).
+  // game wrote into them as another user removed by root before `rm -rf` (#259). Its Compose file
+  // may name the deploy user's ids (`console: linuxgsm`), which the copy's folder has no `.env`
+  // for: the drill runs as the deploy user, so they are its own.
   const game = gameServerAgentOf(plan);
   const gameFolders =
     game === undefined
@@ -250,6 +252,7 @@ export function drillCommand(plan: DeployPlan): string[] {
           `  (umask 022 && mkdir -p ${gameAgentFolders(game)
             .map((dir) => `${DIR}/${dir}`)
             .join(" ")}) || drill_finish failed files`,
+          '  export OPSCREW_DEPLOY_UID="$(id -u)" OPSCREW_DEPLOY_GID="$(id -g)"',
         ];
   const gameRemoval =
     game === undefined

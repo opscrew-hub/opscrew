@@ -32,14 +32,16 @@ Every bound is declared explicitly in `opscrew/plan.yaml` and installed by a SHA
 host plan to a root-owned manifest at `/etc/opscrew/game-agent/<app>/bounds.json` (`root:root`,
 mode `0644`, mounted `:ro` inside `opscrew-game-agent` with `create_host_path: false`). The CI
 deploy workflow never uploads or modifies the bounds manifest, so changing any bound in the manifest
-requires a fresh SHA-256 hash-approved host plan (the agent script `game-agent/game-agent.mjs` and
-scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
+requires a fresh SHA-256 hash-approved host plan (the agent script `game-agent/game-agent.mjs`, the
+scoped proxy `game-agent/Caddyfile` and, with `console: linuxgsm`, the console relay's script
+`game-agent/console-relay.sh` ship with each deploy from the repository).
 
 - **`allowedActions`** (non-empty subset):
   - `start`, `stop`, `restart`, `status`
   - `console-stream` (bounded redacted tail of container stdout/stderr logs, 1–500 lines)
-  - `console-command` (single printable non-empty line up to 256 characters written to the game
-    container's attached stdin, audited with redaction)
+  - `console-command` (single printable non-empty line up to 256 characters, audited with
+    redaction), which reaches the game as `console` says (see
+    [How a console command reaches the game](#how-a-console-command-reaches-the-game))
   - `config-edit` (requires non-empty `writableConfigs`)
   - `world-backup` (requires `worldDir` and `backupLimits`)
   - `game-update` (requires `worldDir`, `updateLimits` with `requireBackupFirst: true`, and
@@ -78,7 +80,9 @@ scoped proxy `game-agent/Caddyfile` ship with each deploy from the repository).
   the backup fails), asks the game for its own update through the agent's control folder (see
   [The game's own update](#the-games-own-update-for-game-image-authors)), starts the container so
   its entrypoint runs the update, and records `backupId`, `updateRequestId`, `buildBefore`, and
-  `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log.
+  `buildAfter` (from `buildMarkerPath` or `<image>@<startedAt>`) in the audit log. The reply to
+  `game-update` carries `buildBefore` and `buildAfter` only when a build marker path is configured
+  (each one only when the marker's file could be read then).
 
 ## Images that keep their data elsewhere or start as root
 
@@ -89,7 +93,8 @@ unchanged:
   container at which `./game-data/<dataDir>` is mounted. The agent still sees the same folder at
   `/game-data`, so `worldDir`, `writableConfigs` and `buildMarkerPath` stay relative to it. It
   must be an absolute path without `..`, not `/` or a system path (`/etc`, `/proc`, `/sys`,
-  `/dev`, `/var/run`), and apart from `/opscrew-control`. A plan is refused when one of the app's
+  `/dev`, `/var/run`), apart from `/opscrew-control` and, with `console: linuxgsm`, apart from
+  `/tmp`, which holds the game's tmux folder. A plan is refused when one of the app's
   storage folders (`storage.sqlite`, `storage.files` or `storage.volumes`) is that same folder,
   inside it or around it: the shared game-data folder already keeps the game's data there.
 - **`app.capAdd`**: Linux capabilities added back to the app's container, declared in
@@ -113,10 +118,30 @@ gameServer:
     enabled: true
     appDataPath: /data
     worldDir: serverfiles/world
-    allowedActions: [start, stop, restart, status, console-stream, world-backup]
+    console: linuxgsm
+    allowedActions: [start, stop, restart, status, console-stream, console-command, world-backup]
     backupLimits:
       dir: worlds
 ```
+
+Its console commands go through the console relay (`console: linuxgsm`, see
+[How a console command reaches the game](#how-a-console-command-reaches-the-game)).
+
+`console: linuxgsm` also sets LinuxGSM's `UID` and `GID` variables in the app's containers to the
+deploy user's UID and GID, whatever the actions. At each start the image's entrypoint hands `/data`
+to them and runs the game as them, so the game's files belong to the deploy user. The agent runs as
+the deploy user, so `config-edit` edits a config file as its owner: the file keeps its owner, group
+and mode. The image's own default user (UID 1000) is the deploy user only when that user has UID
+1000 (likely on a server OpsCrew created, rarely on your own); otherwise, without this, the agent
+could not write the game's folders.
+
+`config-edit` never changes a file's owner or group. When the agent's new copy of a file would
+belong to another UID or GID than the file it replaces (the game's files belong to another user,
+for example because the game has not started again since `console: linuxgsm` was set), it leaves
+the file as it is, and the reply says whom the file belongs to. It also refuses anything in a
+config file's place that isn't a regular file, such as a named pipe, without waiting on it. With
+`attach` (an image OpsCrew can't set the user of), `config-edit` works only when the game's files
+already belong to the deploy user.
 
 The app's workers run the same image and entrypoint with their own command, but get no `capAdd`
 (they keep `cap_drop: [ALL]`) and the game's folders read-only. So the entrypoint must hand a
@@ -127,6 +152,68 @@ only the files the game leaves readable to its user or to others.
 whenever the agent runs. A container copies it and puts it back as root, so the files the game
 wrote as its own user keep their owners. A restore drill puts it into the drill's own folder,
 never over the live one, and removes the copy as root when it ends.
+
+## How a console command reaches the game
+
+`gameServer.agent.console` says how `console-command` reaches the game. It matters only when
+`allowedActions` has `console-command`:
+
+- **`attach`** (when `console` is left out): the agent writes the line to the game container's
+  stdin through Docker's attach call, and Compose keeps that stdin open (`stdin_open: true`). It
+  suits a game that reads its console from stdin. Docker tells only whether its attach call
+  succeeded, never whether the game read the line, so the reply's `ok` means just that, and the
+  reply and the audit entry say `delivery: "unconfirmed"`.
+- **`linuxgsm`**: for a [LinuxGSM](https://linuxgsm.com/) image, which runs the game in a tmux
+  session and reads nothing from stdin. The line goes through OpsCrew's console relay, below. The
+  reply's `ok` means the game's tmux session took the line, and the reply and the audit entry say
+  `delivery: "console"`.
+
+OpsCrew never guesses it from the image. Set it in `opscrew/plan.yaml`, or declare it in
+`opscrew/declared.yaml` as `game.console` (see [Declaring your app](declared-app.md#game)). A
+declared one wins, like every declared field: when `plan.yaml` has `gameServer.agent`, design
+writes it into `gameServer.agent.console` there. Without a declared one, `plan.yaml`'s own stays.
+
+### The console relay (`console: linuxgsm`)
+
+- **The relay** (`opscrew-console-relay`) runs the game's own image and digest, so its tmux matches
+  the game's, as the game's user (the deploy user's UID and GID, which `console: linuxgsm` gives
+  the game, see [above](#images-that-keep-their-data-elsewhere-or-start-as-root)), with no network,
+  a read-only root, no capabilities, no env file and the image's health check off. It runs
+  OpsCrew's script `game-agent/console-relay.sh`, mounted read-only, instead of the image's
+  entrypoint.
+- **The game's tmux folder** (`/tmp/tmux-<the deploy user's UID>`, tmux's own default for that
+  user) is a volume in memory that only `app` and the relay mount, so the image's own commands,
+  its update cron job included, still find the game's session.
+- **The pipe:** the relay and the agent share a second volume in memory, mounted at
+  `/game-console` in the agent, which runs as the deploy user too. It holds the relay's named pipe
+  `console.pipe`, which the agent may write, and its answer `reply`, which the agent may read. The
+  agent and the relay share a UID, so the agent owns this folder as well. That widens nothing: the
+  relay writes only `<hex id> <digits>` there, and its only other writable mount is the game's
+  tmux folder, which the agent never mounts. Both volumes are mounted `noexec,nosuid,nodev`.
+- **A command:** the agent refuses a line with a control character (a newline included) and writes
+  `<id> <line>` to the pipe, one command at a time. The relay types the line into the session
+  `$GAMESERVER` (LinuxGSM's name for it, on the socket `/tmp/tmux-<UID>/$GAMESERVER-*`) as one
+  literal argument of `tmux send-keys -l`, never through a shell, presses Enter, and writes
+  `<id> <exit status>` to `reply`. A trailing `;`, which tmux would read as the end of its
+  command, goes as `\;`, which tmux types as `;`.
+- **The answer:** exit 0 is `ok: true`. Any other is `ok: false` with the relay's exit status
+  (`exit` in the audit entry; 3 means the game's tmux session is not running). A relay that is not
+  running, or gives no answer within 5 seconds, is an error that says so.
+- **Untrusted answers:** the agent treats the pipe folder as untrusted, because the game controls
+  the tmux server the relay connects to. It reads `reply` only when it is a regular file, never
+  waiting on a pipe or a device in its place, so a tampered game can only spoof or stall its own
+  console replies.
+- **No attach:** the agent's proxy gets no attach route, and `app` no `stdin_open`.
+
+The relay works only while the game runs as the deploy user. An image that ignores LinuxGSM's
+`UID` and `GID` variables keeps its session in another user's tmux folder, out of the relay's
+reach, and the relay answers 3.
+
+What a tampered relay could do is part of the disclosure the approval shows, and so of the bounds
+manifest's SHA-256 digest: switching `console` needs a new hash-approved host plan. A tampered agent
+can only type one line at a time into the game's console, but a tampered relay can run commands as
+the game's own user inside the game's container, though not as root, on the host or in another
+container.
 
 ## The game's own update (for game image authors)
 
@@ -184,11 +271,11 @@ Run steps 1 to 4 only in the container that starts the game itself. The app's wo
 entrypoint with their own command and see `/opscrew-control` and `appDataPath` read-only: skip the
 update there and run the worker's command.
 
-To make the audit's `buildBefore` and `buildAfter` show the installed build, write it to the file
+To make `buildBefore` and `buildAfter` show the installed build, write it to the file
 `updateLimits.buildMarkerPath` names, inside `dataDir`. The agent reads `buildAfter` as soon as the
 container has started; an update still running then shows its new build at the next update's
-`buildBefore`. Without a marker, the agent records `<image>@<startedAt>`, which changes at every
-start.
+`buildBefore`. Without a marker, the audit records `<image>@<startedAt>`, which changes at every
+start, and the reply to `game-update` leaves `buildBefore` and `buildAfter` out.
 
 At startup, `opscrew-game-agent` fails closed if `OPSCREW_GAME_BOUNDS_SHA256` is missing,
 malformed, or does not match the SHA-256 digest of `/etc/opscrew/game-agent.bounds.json`.
@@ -222,8 +309,8 @@ Everything beyond the declared day-to-day actions still requires a full
 - changing DNS records or reverse-proxy configuration;
 - installing, updating, or removing the root-owned bounds manifest at
   `/etc/opscrew/game-agent/<app>/bounds.json` (which changes its SHA-256 digest and host plan hash;
-  the agent's runtime script `game-agent/game-agent.mjs` and proxy `game-agent/Caddyfile` ship with
-  each deploy);
+  the agent's runtime script `game-agent/game-agent.mjs`, proxy `game-agent/Caddyfile` and console
+  relay's script `game-agent/console-relay.sh` ship with each deploy);
 - restoring a backup over live world data or wiping world data (requires `allowDestroy` and typed
   confirmation);
 - modifying `app.env` or any secret value.
@@ -237,5 +324,6 @@ manifest.
 However, **anything with `root` on the server, access to the `deploy` user, access to the Docker
 daemon—including a self-hosted deploy runner running repository code in the `docker` group on that
 server—or anyone who can push to the deploy branch (whose CI workflow deploys as the `deploy` user
-and uploads `game-agent/game-agent.mjs` and `game-agent/Caddyfile`) can alter the agent, proxy, or
-game container directly and exceed these bounds.**
+and uploads `game-agent/game-agent.mjs`, `game-agent/Caddyfile` and, with `console: linuxgsm`,
+`game-agent/console-relay.sh`) can alter the agent, proxy, console relay, or game container directly
+and exceed these bounds.**

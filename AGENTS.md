@@ -238,6 +238,25 @@ reviews and merges every pull request; nothing reaches `main` any other way.
   - **After a merge:** rebase your next branch onto `main`.
 - **Report honestly:** never mark something done that you didn't verify. Say plainly in the pull
   request what failed or was skipped.
+- **A bug you find while working** (Mihailo, 2026-12-11). Before opening any issue, search the
+  open issues and pull requests for a parent it belongs to.
+  - **It belongs to an open feature, issue or pull request** (you found it reviewing or building
+    that pull request, or in code an open feature is changing): report it there first, before
+    anyone works on it, with the steps to reproduce, what you expected, what happened, and the
+    file and line when you know them. Then it's fixed in that pull request, as a review addendum
+    ("finding N") its implementer fixes there; with no pull request open yet, it goes into the
+    feature's `tasks.md` (ask the lead on the feature's issue). Never open a separate issue for
+    it: that scatters the feature.
+  - **Nothing open covers it:** open one issue labelled `bug`, plus its feature or area label
+    (`feature/NNN` or `core`), with the steps to reproduce, what you expected and what happened.
+    Don't fix it inside an unrelated pull request unless it blocks that pull request's task, and
+    then say so in the pull request.
+  - **A security bug:** report it privately, as [SECURITY.md](SECURITY.md) says, never in a public
+    issue or pull request.
+  - **In someone else's open pull request:** one short comment on that pull request.
+  - **An issue you opened that belonged on an open parent:** close it with a one-line pointer to
+    the parent, and move its finding there.
+  - Sign every report, then go on with your task.
 - **Keep moving:** always pick up the next unblocked task from the active feature's `tasks.md`, an
   open issue, or the approved roadmap queue, until you reach a milestone or run out of unblocked
   work (pause only when everything left is blocked on a review, a live test, or a founder

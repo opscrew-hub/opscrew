@@ -211,6 +211,18 @@ To run additional digest-pinned container images beside your app (sharing these 
 their own ports), declare `companions` in `opscrew/declared.yaml` — see
 [Companion services (multi-container apps)](companions.md).
 
+### `game`
+
+| Field | What it declares |
+|---|---|
+| `game.console` | How the game image takes console commands: `attach` (its stdin) or `linuxgsm` (a LinuxGSM image's tmux session, through OpsCrew's console relay). |
+
+When `opscrew/plan.yaml` has `gameServer.agent`, design writes it into
+`gameServer.agent.console` there, replacing the plan's own like every declared field, so a later
+change to `game.console` reaches the plan at the next design. Without `gameServer.agent` design
+adds nothing. See
+[How a console command reaches the game](game-server-agent.md#how-a-console-command-reaches-the-game).
+
 ## Precedence and how the phases use it
 
 Precedence is **declared, then detected, then default**, field by field:
@@ -257,15 +269,16 @@ Key rules:
 A `declared.yaml` written for an app works across every target without forcing you to edit it for
 targets that cannot run every part:
 
-- **Servers, Portainer and localhost:** every field applies.
+- **Servers, Portainer and localhost:** every field applies (`game` only with the
+  [game-server action agent](game-server-agent.md), which runs on a server).
 - **Server-less targets** ([Cloudflare hosting](cloudflare-hosting.md),
-  [GitHub Pages](github-pages.md)): `processes`, `services`, `storage` and image-only `app` fields
-  (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `capAdd`, `build`) are reported as not
-  used there instead of being refused. On static sites (GitHub Pages and static Cloudflare
-  hosting), `app.port` and `app.healthPath` are also reported as not used.
+  [GitHub Pages](github-pages.md)): `processes`, `services`, `storage`, `companions`, `game` and
+  image-only `app` fields (`dockerfile`, `releaseCommand`, `memoryMb`, `maxBodyMb`, `capAdd`,
+  `build`) are reported as not used there instead of being refused. On static sites (GitHub Pages
+  and static Cloudflare hosting), `app.port` and `app.healthPath` are also reported as not used.
 - **Hosting accounts** ([cPanel, Plesk, DirectAdmin or SFTP](hosting-accounts.md)): `processes`,
-  `services` and image-only `app` fields (`capAdd` among them) are reported as not used; `storage`
-  and `releaseCommand` still apply.
+  `services`, `companions`, `game` and image-only `app` fields (`capAdd` among them) are
+  reported as not used; `storage` and `releaseCommand` still apply.
 - **Managed clouds** ([AWS](aws.md), [Azure](azure.md), [Google Cloud](gcp.md)): `app.port`,
   `app.healthPath` and `app.env` apply; all other fields are reported as not used there.
 

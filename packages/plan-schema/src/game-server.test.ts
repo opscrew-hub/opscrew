@@ -11,7 +11,9 @@ import {
   DEFAULT_GAME_UPDATE_MIN_INTERVAL_SECONDS,
   DeclaredAppSchema,
   DeployPlanSchema,
+  GAME_APP_TMUX_ROOT,
   GAME_SERVER_ACTIONS,
+  GAME_SERVER_CONSOLES,
   GameServerAgentSchema,
   gamePathsOverlap,
   gameServerAgentOf,
@@ -784,6 +786,33 @@ describe("GameServerAgentSchema and DeployPlanSchema.gameServer", () => {
     });
     expect(parsed.success).toBe(false);
     expect(parsed.error?.issues[0]?.message).toBe(DECLARED_BY_DESIGN);
+  });
+});
+
+describe("gameServer.agent.console: how console-command reaches the game", () => {
+  it("stays absent when not set, and takes attach or linuxgsm", () => {
+    expect(GameServerAgentSchema.parse(VALID_FULL_AGENT)).not.toHaveProperty("console");
+    for (const kind of GAME_SERVER_CONSOLES) {
+      expect(GameServerAgentSchema.parse({ ...VALID_FULL_AGENT, console: kind }).console).toBe(
+        kind,
+      );
+    }
+    const parsed = GameServerAgentSchema.safeParse({ ...VALID_FULL_AGENT, console: "rcon" });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0]?.path).toEqual(["console"]);
+  });
+
+  it("keeps appDataPath apart from the game's tmux folder, whatever the deploy user's UID, with linuxgsm alone", () => {
+    expect(GAME_APP_TMUX_ROOT).toBe("/tmp");
+    for (const appDataPath of ["/tmp", "/tmp/tmux-1000", "/tmp/tmux-1001/world", "/tmp/game"]) {
+      const linuxgsm = { ...VALID_FULL_AGENT, console: "linuxgsm", appDataPath };
+      const parsed = GameServerAgentSchema.safeParse(linuxgsm);
+      expect(parsed.success, appDataPath).toBe(false);
+      expect(parsed.error?.issues[0]?.path, appDataPath).toEqual(["appDataPath"]);
+      expect(GameServerAgentSchema.safeParse({ ...linuxgsm, console: "attach" }).success).toBe(
+        true,
+      );
+    }
   });
 });
 
