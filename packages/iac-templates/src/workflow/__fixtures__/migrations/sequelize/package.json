@@ -5,7 +5,7 @@
   "description": "OpsCrew's down-migration test: sequelize-cli migrations on PostgreSQL.",
   "dependencies": {
     "pg": "8.23.1",
-    "sequelize": "6.37.7",
+    "sequelize": "6.37.8",
     "sequelize-cli": "6.6.3"
   }
 }
