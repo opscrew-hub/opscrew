@@ -189,6 +189,16 @@ describe("the Swarm node that keeps the app's data", () => {
     });
   });
 
+  it("stops on a record it cannot read, as on a damaged one, instead of pinning anew", async () => {
+    const deps = await createTestPhaseDeps();
+    // A folder where the record should be: reading it fails, and not because it is missing.
+    await mkdir(swarmPinFile(deps.paths), { recursive: true });
+    await expect(readSwarmDataNode(deps.paths)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("(.opscrew/portainer-swarm.json) is damaged"),
+    });
+  });
+
   it("stops on a damaged record instead of pinning anew", async () => {
     const deps = await createTestPhaseDeps();
     const file = swarmPinFile(deps.paths);

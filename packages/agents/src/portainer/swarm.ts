@@ -46,27 +46,33 @@ export function swarmPinFile(paths: Pick<ProjectPaths, "stateDir">): string {
   return join(paths.stateDir, "portainer-swarm.json");
 }
 
-/** The recorded data node, or `undefined` before the first deploy; a damaged file stops. */
+/**
+ * The recorded data node, or `undefined` before the first deploy (no file). A file that cannot be
+ * read or holds no node id stops: the data's node is then unknown, never "none yet".
+ */
 export async function readSwarmDataNode(
   paths: Pick<ProjectPaths, "root" | "stateDir">,
 ): Promise<string | undefined> {
   const file = swarmPinFile(paths);
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch {
-    return undefined;
-  }
-  try {
-    return PinSchema.parse(JSON.parse(text)).dataNodeId;
-  } catch {
-    throw new OpsCrewError(
+  const damaged = () =>
+    new OpsCrewError(
       "PHASE_PRECONDITION",
       `OpsCrew's record of the Swarm node that keeps your app's data (${toPosixRelative(paths.root, file)}) is damaged, so it cannot tell where the data is. Nothing was changed.`,
       {
         hint: `Write the node's id back into it as {"dataNodeId": "<id>"} (Portainer shows it under Swarm → the node that runs the app's database), then run the command again.`,
       },
     );
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw damaged();
+  }
+  try {
+    return PinSchema.parse(JSON.parse(text)).dataNodeId;
+  } catch {
+    throw damaged();
   }
 }
 
