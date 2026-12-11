@@ -216,7 +216,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=@opscrew/iac-templates && pnpm --filter @opscrew/agents exec vitest run src/provision/render.test.ts src/retarget src/localhost`.
   - **Effort:** medium.
 
-- [ ] T7708 The `changes` job
+- [x] T7708 The `changes` job
   - **Owns:**
     - a new `packages/iac-templates/src/workflow/changes.ts` and `changes.test.ts`;
     - in `workflow/index.ts`, only the job list and the `build` job's `needs` and `if`;
@@ -265,7 +265,7 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/changes.test.ts src/workflow/job-graph.test.ts src/workflow/paths.test.ts src/workflow/runtime-workflow.test.ts src/workflow/tunnel-workflow.test.ts src/workflow/runner-machine.test.ts src/workflow/forgejo-gitea.test.ts src/markers/revisions.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T7709 The guide: changed since the running version
+- [x] T7709 The guide: changed since the running version
   - **Owns:** `docs/guide/when-deploys-run.md` (a new section after the skip list).
   - **Reads:** FR-7715; plan "Targets"; spec US2.
   - **Depends:** T7708's design (beside it).

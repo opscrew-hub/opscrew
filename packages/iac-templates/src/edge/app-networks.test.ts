@@ -162,7 +162,7 @@ describe("feature 049 (Option B): per-app kamal-proxy and network isolation", ()
     const script = previewScript();
     const removeFn = script.slice(script.indexOf("remove() {"));
     const rmSite = removeFn.indexOf('rm -f "$EDGE_DIR/sites/$NAME.caddy"');
-    const reloadCaddy = removeFn.indexOf("caddy reload");
+    const reloadCaddy = removeFn.indexOf("edge exec -T caddy curl");
     const removeLegacy = removeFn.indexOf('edge exec -T kamal-proxy kamal-proxy remove "$NAME"');
     const rmContainers = removeFn.indexOf("docker rm -f $ids");
 

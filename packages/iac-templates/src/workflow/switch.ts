@@ -21,6 +21,7 @@ import {
   appDir,
   appProxyAlias,
   BASIC_AUTH_FILE,
+  CADDY_RELOAD,
   EDGE_DIR,
   EDGE_PROJECT,
   EDGE_PROXIES,
@@ -1525,11 +1526,11 @@ const LOCAL_TLS_FILES = `${LOCALHOST_TLS.certificate} ${LOCALHOST_TLS.key}`;
 
 /**
  * How the deploy reloads the server's proxy: each keeps its running configuration on an error.
- * OpenLiteSpeed runs its edge's own check and graceful restart (ADR 0031 D2).
+ * Caddy loads it through its admin API ({@link CADDY_RELOAD}). OpenLiteSpeed runs its edge's own
+ * check and graceful restart (ADR 0031 D2).
  */
 const RELOAD: Record<EdgeProxy, string> = {
-  caddy:
-    "edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null",
+  caddy: `edge exec -T caddy ${CADDY_RELOAD} < /dev/null`,
   nginx: "edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null",
   openlitespeed: `edge exec -T openlitespeed ${OPENLITESPEED_COMMAND.reload} < /dev/null`,
 };

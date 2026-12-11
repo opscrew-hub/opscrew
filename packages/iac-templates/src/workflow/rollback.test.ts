@@ -717,9 +717,9 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(start.status, start.output).toBe(0);
       expect(at(PAUSE)).toBeLessThan(at("shop exec -T app-proxy kamal-proxy deploy shop "));
       expect(at("shop exec -T app-proxy kamal-proxy deploy shop ")).toBeLessThan(
-        at("opscrew-edge exec -T caddy caddy reload"),
+        at("opscrew-edge exec -T caddy curl"),
       );
-      expect(at("opscrew-edge exec -T caddy caddy reload")).toBeLessThan(at(RESUME));
+      expect(at("opscrew-edge exec -T caddy curl")).toBeLessThan(at(RESUME));
       expect(containers()).toEqual([NEW]);
       expect(routed()).toBe(NEW);
       expect(paused()).toBe(false);
@@ -1543,7 +1543,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       );
       expect(edgeCalls().slice(0, 2)).toEqual([
         "opscrew-edge up -d --wait --remove-orphans",
-        "opscrew-edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile",
+        "opscrew-edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load",
       ]);
     });
 
@@ -1601,8 +1601,8 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(file("flock.log")).toBe("flock 7\nflock 9");
       expect(at("docker network create opscrew-edge")).toBeGreaterThan(at("docker compose pull"));
       expect(at("docker network create opscrew-edge")).toBeLessThan(at(" up -d --wait"));
-      expect(at(" up -d --wait")).toBeLessThan(at("caddy reload"));
-      expect(at("--scale app=1 app")).toBeLessThan(at("caddy reload"));
+      expect(at(" up -d --wait")).toBeLessThan(at("exec -T caddy curl"));
+      expect(at("--scale app=1 app")).toBeLessThan(at("exec -T caddy curl"));
       expect(routed()).toBe(NEW);
     });
 

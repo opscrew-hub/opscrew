@@ -372,7 +372,7 @@ stages:
                             if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                               _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                               case "$_proxy" in
-                                caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                                caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                                 nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                                 openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                               esac
@@ -691,7 +691,7 @@ stages:
                             if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                               _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                               case "$_proxy" in
-                                caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                                caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                                 nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                                 openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                               esac
@@ -1137,7 +1137,7 @@ stages:
                             if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                               _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                               case "$_proxy" in
-                                caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                                caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                                 nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                                 openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                               esac
@@ -1433,7 +1433,7 @@ stages:
                             if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                               _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                               case "$_proxy" in
-                                caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                                caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                                 nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                                 openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                               esac
@@ -1828,7 +1828,7 @@ pipelines:
                         if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                           _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                           case "$_proxy" in
-                            caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                            caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                             nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                             openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                           esac
@@ -2084,7 +2084,7 @@ pipelines:
                   if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                     _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                     case "$_proxy" in
-                      caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                      caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                       nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                       openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                     esac
@@ -2426,7 +2426,7 @@ pipelines:
                         if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                           _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                           case "$_proxy" in
-                            caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                            caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                             nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                             openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                           esac
@@ -2659,7 +2659,7 @@ pipelines:
                   if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                     _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                     case "$_proxy" in
-                      caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                      caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                       nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                       openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                     esac
@@ -3349,7 +3349,7 @@ jobs:
               if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                 _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                 case "$_proxy" in
-                  caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                  caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                   nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                   openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                 esac
@@ -4401,7 +4401,7 @@ jobs:
               if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                 _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                 case "$_proxy" in
-                  caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                  caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                   nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                   openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                 esac
@@ -5479,7 +5479,7 @@ jobs:
               if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                 _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                 case "$_proxy" in
-                  caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                  caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                   nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                   openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                 esac
@@ -6555,7 +6555,7 @@ jobs:
               if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
                 _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
                 case "$_proxy" in
-                  caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+                  caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
                   nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
                   openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
                 esac
@@ -7349,7 +7349,7 @@ deploy:
           if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
             _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
             case "$_proxy" in
-              caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+              caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
               nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
               openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
             esac
@@ -7609,7 +7609,7 @@ rollback:
           if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
             _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
             case "$_proxy" in
-              caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+              caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
               nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
               openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
             esac
@@ -8043,7 +8043,7 @@ deploy:
           if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
             _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
             case "$_proxy" in
-              caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+              caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
               nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
               openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
             esac
@@ -8280,7 +8280,7 @@ rollback:
           if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
             _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
             case "$_proxy" in
-              caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+              caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
               nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
               openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
             esac
@@ -8937,7 +8937,7 @@ if [ -d "$EDGE_DIR"/sites ]; then
     if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
       _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
       case "$_proxy" in
-        caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+        caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
         nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
         openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
       esac
@@ -9146,7 +9146,7 @@ if [ -d "$EDGE_DIR"/sites ]; then
     if [ "$_had_site" -eq 1 ] && [ -f "$EDGE_DIR"/compose.yaml ]; then
       _proxy="$(sed -n 's/^x-opscrew-edge-proxy: //p' "$EDGE_DIR"/compose.yaml 2> /dev/null || true)"
       case "$_proxy" in
-        caddy) edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null || true ;;
+        caddy) edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null || true ;;
         nginx) edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null || true ;;
         openlitespeed) edge exec -T openlitespeed sh /etc/opscrew/reload.sh < /dev/null || true ;;
       esac

@@ -1482,7 +1482,7 @@ jobs:
             if [ -f "$EDGE_DIR"/sites/shop-staging.additions ]; then cp "$EDGE_DIR"/sites/shop-staging.additions .additions.previous; fi
             cp edge/sites/shop-staging.caddy "$EDGE_DIR"/sites/shop-staging.caddy
             rm -f "$EDGE_DIR"/sites/shop-staging.additions
-            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
+            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
               if [ "\${_switch_mode:-}" = rolling ]; then
                 if [ -n "\${old:-}" ]; then
                   _old_first="$(printf '%s' "$old" | awk '{print $1}')"
@@ -3392,7 +3392,7 @@ jobs:
             if [ -f "$EDGE_DIR"/sites/shop.additions ]; then cp "$EDGE_DIR"/sites/shop.additions .additions.previous; fi
             cp edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy
             rm -f "$EDGE_DIR"/sites/shop.additions
-            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
+            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
               if [ "\${_switch_mode:-}" = rolling ]; then
                 if [ -n "\${old:-}" ]; then
                   _old_first="$(printf '%s' "$old" | awk '{print $1}')"
@@ -4891,7 +4891,7 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
             if [ -f "$EDGE_DIR"/sites/shop-eu-staging.additions ]; then cp "$EDGE_DIR"/sites/shop-eu-staging.additions .additions.previous; fi
             cp edge/sites/shop-eu-staging.caddy "$EDGE_DIR"/sites/shop-eu-staging.caddy
             rm -f "$EDGE_DIR"/sites/shop-eu-staging.additions
-            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
+            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
               if [ "\${_switch_mode:-}" = rolling ]; then
                 if [ -n "\${old:-}" ]; then
                   _old_first="$(printf '%s' "$old" | awk '{print $1}')"
@@ -6350,7 +6350,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             if [ -f "$EDGE_DIR"/sites/shop-staging.additions ]; then cp "$EDGE_DIR"/sites/shop-staging.additions .additions.previous; fi
             cp edge/sites/shop-staging.caddy "$EDGE_DIR"/sites/shop-staging.caddy
             rm -f "$EDGE_DIR"/sites/shop-staging.additions
-            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
+            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
               if [ "\${_switch_mode:-}" = rolling ]; then
                 if [ -n "\${old:-}" ]; then
                   _old_first="$(printf '%s' "$old" | awk '{print $1}')"
@@ -7814,7 +7814,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             if [ -f "$EDGE_DIR"/sites/shop-dev.additions ]; then cp "$EDGE_DIR"/sites/shop-dev.additions .additions.previous; fi
             cp edge/sites/shop-dev.caddy "$EDGE_DIR"/sites/shop-dev.caddy
             rm -f "$EDGE_DIR"/sites/shop-dev.additions
-            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
+            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
               if [ "\${_switch_mode:-}" = rolling ]; then
                 if [ -n "\${old:-}" ]; then
                   _old_first="$(printf '%s' "$old" | awk '{print $1}')"

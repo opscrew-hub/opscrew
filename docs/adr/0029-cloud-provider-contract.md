@@ -234,6 +234,37 @@ kinds, not on which cloud.
       name, and skips the host undo, as the server is gone;
     - snapshots and the firewall (D8) go through the creator's connector.
 
+- **D16: a provider's attached volume** (feature 076, a storage server of its own; addendum
+  2026-12-10). A provider that offers attached block storage declares it, so a created storage
+  server gets a volume that can grow without changing the server.
+  - **The declaration:** `volume: { minGb, maxGb, resize }` in `declaration.json`, where `resize`
+    is `online`, `stopped` or `unknown`. The volume is always created at its server's location, so
+    no location field is declared.
+  - **The definition:**
+    - `offering.volume`: `{ perGbMonth, pricesAsOf, pricingSource, billing }`, where `billing` is
+      `hourly` or `monthly`;
+    - `terraform.volumeModule`: `{ name, files, arguments(call) }`, with the call
+      `{ prefix, server, module, serverModule }`;
+    - a live price, where the provider's API has one, comes through the connector's
+      `ProviderExtras.volumePerGbMonth` and wins over the static one.
+  - **Parity:** the registry refuses at load a declared `volume` without `offering.volume` and
+    `volumeModule`, and either of them without the declaration, as it does for `loadBalancer`.
+  - **The volume is its own module** in the user's root (`module "volume_<server>"`), not part of
+    the server module. A server replacement then moves only the attachment, and the volume and its
+    data stay.
+    - **Attached on the server's side:** where the provider attaches on the server's side, the
+      server module call receives `ModuleCall.volumeIds`, an HCL expression, in its arguments.
+    - **Attached on the volume's side:** where the provider attaches on the volume's side, the
+      volume module takes the server's id.
+    - No shared code learns which side a provider attaches on, and none branches on a provider id.
+  - **Outputs:** `volume_id` and `device_path`. `device_path` is always a stable path: the one the
+    provider documents, or the `/dev/disk/by-id/` path its serial gives, confirmed by a live test
+    where the provider's docs don't say.
+  - **Removing or replacing a volume** destroys data. It needs `allowDestroy` and the volume's own
+    typed name, `<app>-<server>-volume`, beside the server's.
+  - **A provider with no attachable volume** declares none, and a created storage server there is
+    refused, naming the providers that have one.
+
 ## Consequences
 
 - Adding a cloud server provider is one package and one line in the registry, plus its id in

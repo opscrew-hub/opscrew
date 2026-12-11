@@ -476,7 +476,9 @@ describe.skipIf(!shWorks())("opscrew-preview (sh)", { timeout: 300_000 }, () => 
       only(result, "removed 42", 0);
       gone(s, 42);
       expect(s.state("kamal.log")).toContain("kamal-proxy remove shop-preview-pr-42");
-      expect(s.state("docker.log")).toContain("exec -T caddy caddy reload");
+      expect(s.state("docker.log")).toContain(
+        "exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load",
+      );
       // The data goes as root, from a container of the edge's pinned Caddy image.
       expect(s.state("docker.log")).toMatch(
         /docker run --rm --network none --user 0:0 --entrypoint rm -v \S+\/srv\/data:\/d caddy:\S+@sha256:[0-9a-f]{64} -rf \/d\/shop-preview-pr-42\n/,

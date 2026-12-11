@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { ApprovalRecord } from "@opscrew/contracts";
 import { exists, listText, OpsCrewError } from "@opscrew/core";
 import {
+  CADDY_RELOAD,
   EDGE_PROJECT,
   type EdgeProxy,
   edgeProxy,
@@ -57,8 +58,7 @@ import { forgetServedSite, localAddress, localTarget, servedSite } from "./site"
 
 /** How the edge's proxy takes the app's site out without stopping (as the deploy reloads it). */
 const RELOAD: Record<EdgeProxy, string> = {
-  caddy:
-    "edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null",
+  caddy: `edge exec -T caddy ${CADDY_RELOAD} < /dev/null`,
   nginx: "edge exec -T nginx sh -c 'nginx -t -q && nginx -s reload' < /dev/null",
   openlitespeed: `edge exec -T openlitespeed ${OPENLITESPEED_COMMAND.reload} < /dev/null`,
 };
