@@ -70,8 +70,8 @@
       with other content; a refused read;
     - FR-7511: `swarmId` and the `swarm-configs` change are in the hash; apply refuses
       mismatched content before any call; configs are created before the stack; and the
-      name-prefix check, the setup/swarmId/create check and `DesiredStacksSchema`'s prefix refine
-      are tested.
+      name-prefix check, the swarmId/create check and `DesiredStacksSchema`'s prefix refine
+      are tested. (No separate setup check: apply refuses a teardown or drill plan before it.)
   - **Verify:** `pnpm --filter @opscrew/connector-portainer exec vitest run`.
 
 - [x] T7509 [US3] The own Swarm's host plan (building block; wired by T7507)
