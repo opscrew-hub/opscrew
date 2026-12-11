@@ -205,6 +205,21 @@ export async function recordStorageServer(
 }
 
 /**
+ * Removes `name` from `.opscrew/storage-servers.json` once the storage server has been deleted
+ * (T7614). No-op when the file or entry does not exist.
+ */
+export async function removeStorageServerRecord(
+  paths: Pick<ProjectPaths, "stateDir">,
+  name: string,
+): Promise<void> {
+  const existing = await readStorageServers(paths);
+  if (existing === undefined || !(name in existing.servers)) return;
+  const { [name]: _removed, ...rest } = existing.servers;
+  const next: StorageServersRecord = { version: 1, servers: rest };
+  await writeFileAtomic(storageServersFile(paths), `${JSON.stringify(next, null, 2)}\n`);
+}
+
+/**
  * The record of the storage servers provision applied ({@link StorageServersRecordSchema});
  * undefined without the file.
  * @throws OpsCrewError `ARTIFACT_INVALID` when the file is damaged: design never guesses past it.
