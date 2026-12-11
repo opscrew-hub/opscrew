@@ -379,7 +379,10 @@ Research R9 Q3 as written, with these choices:
       AllowTcpForwarding no
       X11Forwarding no
       PermitTTY no
+      PermitTunnel no
   ```
+  `PermitTunnel no` (#295's review): the key's `restrict` doesn't cover tunnel devices, so an own
+  server with a global `PermitTunnel yes` would let the SFTP key open one.
   Applied as the `sshd` step applies `10-opscrew.conf`: `sshd -t`, then a reload under the dead-man
   switch.
 - **Private network only:** the key line is `restrict,from="<the network's range>" <public key>`.

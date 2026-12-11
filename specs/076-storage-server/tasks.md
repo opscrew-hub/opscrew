@@ -424,7 +424,11 @@ names the spec's user story it serves.
       resource (a volume grown in the provider's console) is refused before the approval, with the
       volume's size and "raise `volumeGb` to at least <n>" (a test with a fake engine);
     - an own storage server: no infrastructure for it, `data-volume` checks `dir`;
-    - the keys file is written once the `storage` step applied, and again only when its lines change.
+    - the keys file is written once the `storage` step applied, and again only when its lines change;
+    - **the edge files match the plan** (#295's review): the edge is rendered with
+      `renderStorageEdge` from the same `inspectStorageServer` facts passed to `planStorage`, with a
+      test that the plan's group `gid` equals Compose's `group_add` and the verifier's `user` is the
+      deploy user's ids.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/storage-server src/provision/servers.test.ts src/provision/provision.test.ts src/provision/split.test.ts`.
   - **Effort:** xhigh.
 
@@ -581,7 +585,10 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
   declaration:** the task builds and tests the module, leaves `volume` out of `declaration.json`,
   and reports it for the lead;
 - the guide page's "Block storage" line: the size range, the price with its date, how a grow
-  behaves, and the token scope the volume needs.
+  behaves, and the token scope the volume needs;
+- **live confirm, every provider** (#295's review): the volume's size is in GiB (`lsblk` bytes equal
+  `size_gb` × 2^30). `data-volume` allows 1 GiB of difference, so a provider that sizes in decimal
+  GB fails closed from 15 GB on; such a provider needs its own tolerance.
 
 **Every provider task's Verify:** `pnpm gen:providers && pnpm turbo run typecheck --filter=@opscrew/provider-<id> --filter=@opscrew/providers && pnpm --filter @opscrew/provider-<id> exec vitest run && pnpm --filter @opscrew/providers exec vitest run src/index.test.ts src/validate.test.ts && OPSCREW_IT=1 PATH="$PWD/.tools/bin:$PATH" pnpm --filter @opscrew/iac-templates exec vitest run src/infra/infra.test.ts src/infra/storage-replace.test.ts -t <id>`, with `<id>` the provider's id.
 

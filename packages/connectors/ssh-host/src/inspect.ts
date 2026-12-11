@@ -51,6 +51,7 @@ import {
 } from "./constants";
 import { COPY_CONTROL_KEY_LINE_RE, COPY_CONTROL_SCRIPT } from "./copy-control";
 import { CRASH_LOOP_INSPECT_SNIPPET, parseCrashLoopFacts } from "./crash-loop";
+import { DATA_VOLUME_MARKER_FILE, type DataVolumeFacts } from "./data-volume";
 import {
   DNS_UPDATER_CONFIG_DIR,
   DNS_UPDATER_SCRIPT,
@@ -92,6 +93,7 @@ import {
   parseAvx,
   parseBoard,
   parseContainers,
+  parseDataVolume,
   parseDf,
   parseDirs,
   parseDnsUpdaterFiles,
@@ -114,6 +116,7 @@ import {
   parseSs,
   parseSshdT,
   parseStorage,
+  parseStorageServer,
   parseSysctl,
   parseUfwAdded,
   parseUfwDefaults,
@@ -134,6 +137,13 @@ import {
   SSH_FIREWALL_UNIT,
 } from "./ssh-firewall";
 import { stepScripts } from "./steps";
+import {
+  STORAGE_EDGE_DIR,
+  STORAGE_GROUP,
+  STORAGE_OWNER_FILE,
+  STORAGE_SFTP_USER,
+  type StorageFacts,
+} from "./storage";
 import { parseTailscaleInspect, TAILSCALE_INSPECT_SNIPPET } from "./tailscale";
 import { AppNameSchema, HOST_PLAN_SCHEMA_VERSION, type HostPlan, type HostStep } from "./types";
 import { parseUptimeReport, UPTIME_REPORT_SNIPPET } from "./uptime-report";
@@ -1521,4 +1531,138 @@ export async function inspectUptimeReport(
     );
   }
   return parseUptimeReport(result.stdout);
+}
+
+/**
+ * The `data-volume` inspection of the storage folder `$DIR` (read-only): whether it is a mount
+ * point, its marker's first line, its size and use (`df`), and, when mounted, the size of its disk
+ * and of an ext4 file system on it.
+ */
+const DATA_VOLUME_SNIPPET = `if mountpoint -q "$DIR"; then echo mounted=yes; else echo mounted=no; fi
+if [ -f "$DIR/${DATA_VOLUME_MARKER_FILE}" ]; then printf 'marker=%s\\n' "$(head -c 256 "$DIR/${DATA_VOLUME_MARKER_FILE}" | head -n 1)"; fi
+df -P -B1 "$DIR" 2>/dev/null | awk 'NR == 2 { print "size=" $2; print "used=" $3 }'
+if mountpoint -q "$DIR" && src=$(findmnt -nvo SOURCE --mountpoint "$DIR"); then
+  printf 'disk=%s\\n' "$(lsblk -bdnro SIZE "$src" 2>/dev/null)"
+  dumpe2fs -h "$src" 2>/dev/null | awk -F: '/^Block count:/ { c = $2 } /^Block size:/ { s = $2 } END { if (c > 0 && s > 0) printf "filesystem=%.0f\\n", c * s }'
+fi`;
+
+/** The read-only script {@link inspectDataVolume} runs for the storage folder `dir`. */
+export function dataVolumeInspectScript(dir: string): string {
+  return buildScript("data-volume.inspect", { DIR: dir }, DATA_VOLUME_SNIPPET, { tolerant: true });
+}
+
+/**
+ * Reads the storage folder `dir` (`/srv/storage`, or the user's `dir` on a server the user owns)
+ * as root, the way the apply becomes root (`options.rootImage`: the `docker` privilege's image):
+ * mounted or not, the marker, size and use, and the disk's and file system's sizes. Read-only; for
+ * `planDataVolume`, drift and status. Refuses plainly when the login cannot become root.
+ */
+export async function inspectDataVolume(
+  remote: RemoteExec,
+  dir: string,
+  options: { rootImage?: string } = {},
+): Promise<DataVolumeFacts> {
+  const privilege = await probePrivilege(remote);
+  if (privilege === "sudo-password" || privilege === "none") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew cannot become root on this server, so it cannot read or set up the storage folder there.",
+      { hint: "Give the login passwordless sudo, then run the command again." },
+    );
+  }
+  const result = await readAsRoot(
+    remote,
+    privilege,
+    options.rootImage,
+    dataVolumeInspectScript(dir),
+    "OpsCrew could not read the storage folder on the server.",
+  );
+  if (result.exitCode !== 0) {
+    throw readFailure(
+      result,
+      "OpsCrew could not read the storage folder on the server.",
+      "Check that the server is reachable, then try again.",
+    );
+  }
+  return parseDataVolume(result.stdout);
+}
+
+/**
+ * The `storage` inspection (read-only): the app OpsCrew's record names, whether the SFTP user and
+ * the edge's folder are there, the group's gid or the highest free system gid (between
+ * `SYS_GID_MIN` and `SYS_GID_MAX` of `/etc/login.defs`, 100 and 999 when unset), the deploy user's
+ * ids, and sshd's AllowUsers and AllowGroups patterns. It stops when `sshd -T` fails.
+ */
+const STORAGE_SERVER_SNIPPET = `printf 'owner=%s\\n' "$(head -c 256 "$OWNER_FILE" 2>/dev/null | head -n 1)"
+if getent passwd "$USER_NAME" >/dev/null 2>&1; then echo user=true; else echo user=false; fi
+if [ -e "$EDGE" ] || [ -L "$EDGE" ]; then echo edge=true; else echo edge=false; fi
+gid=$(getent group "$GROUP" 2>/dev/null | cut -d: -f3)
+if [ -n "$gid" ]; then
+  echo "group=$gid existing"
+else
+  min=$(awk '$1 == "SYS_GID_MIN" { print $2 }' /etc/login.defs 2>/dev/null)
+  max=$(awk '$1 == "SYS_GID_MAX" { print $2 }' /etc/login.defs 2>/dev/null)
+  case "$min" in ''|*[!0-9]*) min=100 ;; esac
+  case "$max" in ''|*[!0-9]*) max=999 ;; esac
+  used=$(getent group | cut -d: -f3)
+  g=$max
+  while [ "$g" -ge "$min" ]; do
+    if ! printf '%s\\n' "$used" | grep -qx "$g"; then echo "group=$g free"; break; fi
+    g=$((g - 1))
+  done
+fi
+if id -u "$DEPLOY" >/dev/null 2>&1; then echo "deploy=$(id -u "$DEPLOY"):$(id -g "$DEPLOY")"; fi
+eff=$(sshd -T 2>/dev/null) || { echo 'opscrew: sshd -T could not read the SSH settings on the server.' >&2; exit 3; }
+printf '%s\\n' "$eff" | sed -n -e 's/^allowusers /allowusers=/p' -e 's/^allowgroups /allowgroups=/p'`;
+
+/** The read-only script {@link inspectStorageServer} runs. */
+export function storageServerInspectScript(): string {
+  return buildScript(
+    "storage.inspect",
+    {
+      OWNER_FILE: STORAGE_OWNER_FILE,
+      USER_NAME: STORAGE_SFTP_USER,
+      EDGE: STORAGE_EDGE_DIR,
+      GROUP: STORAGE_GROUP,
+      DEPLOY: "deploy",
+    },
+    STORAGE_SERVER_SNIPPET,
+    { tolerant: true },
+  );
+}
+
+/**
+ * Reads a storage server as root, the way the apply becomes root (`options.rootImage`: the
+ * `docker` privilege's image), for `planStorage`: whose storage server it is, the SFTP user, the
+ * edge's folder, the group's gid (or a free one), the deploy user's ids, which the storage edge is
+ * rendered with, and sshd's AllowUsers and AllowGroups. Read-only. Refuses plainly when the login
+ * cannot become root.
+ */
+export async function inspectStorageServer(
+  remote: RemoteExec,
+  options: { rootImage?: string } = {},
+): Promise<StorageFacts> {
+  const privilege = await probePrivilege(remote);
+  if (privilege === "sudo-password" || privilege === "none") {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "OpsCrew cannot become root on this server, so it cannot read or set up the storage server there.",
+      { hint: "Give the login passwordless sudo, then run the command again." },
+    );
+  }
+  const result = await readAsRoot(
+    remote,
+    privilege,
+    options.rootImage,
+    storageServerInspectScript(),
+    "OpsCrew could not read the storage server's settings.",
+  );
+  if (result.exitCode !== 0) {
+    throw readFailure(
+      result,
+      "OpsCrew could not read the storage server's settings.",
+      "Check that the server is reachable, then try again.",
+    );
+  }
+  return parseStorageServer(result.stdout);
 }
