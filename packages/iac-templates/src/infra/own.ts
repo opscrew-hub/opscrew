@@ -62,6 +62,13 @@ const CREATED_NOTE = [
   "# local state (.opscrew/server.json) as TF_VAR_* when it runs the engine.",
 ];
 
+const ADOPTED_NOTE = [
+  `# The app's server is one you ordered in its provider's portal (module "server" records it), which`,
+  "# OpsCrew adopts once the plan is approved, never wiping it, and then sets up over SSH as a server",
+  "# you own. Its id and addresses are never committed: OpsCrew passes them from its local state",
+  "# (.opscrew/server.json) as TF_VAR_* when it runs the engine.",
+];
+
 const CREATED_EXTRAS_NOTE = "# The app's extra servers below are ones OpsCrew creates too.";
 
 const ADDRESS_NOTE = [
@@ -154,7 +161,10 @@ function createdServerModule(plan: DeployPlan, created: CreatedServerCall): stri
 
 /** The note at the top of `main.tf` on who creates the servers. */
 function serversNote(created: CreatedServerCall | undefined, extras: boolean): string[] {
-  if (created !== undefined) return extras ? [...CREATED_NOTE, CREATED_EXTRAS_NOTE] : CREATED_NOTE;
+  if (created !== undefined) {
+    const note = created.location === undefined ? CREATED_NOTE : ADOPTED_NOTE;
+    return extras ? [...note, CREATED_EXTRAS_NOTE] : note;
+  }
   return extras ? OWN_NOTE_WITH_EXTRAS : OWN_NOTE;
 }
 

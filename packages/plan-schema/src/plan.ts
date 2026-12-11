@@ -229,6 +229,12 @@ const CreatedServerSchema = z.strictObject({
   serverType: z.string().min(1),
   /** Provider image name; the provider's default (`DEFAULT_IMAGES`) when omitted. */
   image: z.string().min(1).optional(),
+  /**
+   * The provider's location, for a server ordered in its portal and adopted (ADR 0029, D14):
+   * where the user ordered it, which its price depends on. Absent for a server on the user's own
+   * hardware.
+   */
+  location: z.string().min(1).optional(),
 });
 
 /**

@@ -287,10 +287,14 @@ describe("provider question", () => {
       required: true,
       default: "hetzner",
       options: [
-        ...CLOUD_PROVIDERS.map(({ id, displayName, serverNoun, texts }) => ({
+        ...CLOUD_PROVIDERS.map(({ id, displayName, serverNoun, texts, terraform }) => ({
           value: id,
           ...texts.interview,
-          ...(setsUpByHostPlan(id) ? { label: `A new ${serverNoun} on ${displayName}` } : {}),
+          ...(terraform.connectorServerAdoption
+            ? { label: `A ${serverNoun} you order at ${displayName}` }
+            : setsUpByHostPlan(id)
+              ? { label: `A new ${serverNoun} on ${displayName}` }
+              : {}),
         })),
         {
           value: "own",
@@ -335,7 +339,11 @@ describe("provider question", () => {
   });
 
   describe("a provider whose servers are set up by host plans (ADR 0029, D15)", () => {
-    const hostPlan = CLOUD_PROVIDERS.filter(({ id }) => setsUpByHostPlan(id));
+    // The user's own hardware; a server the user orders (D14) is below.
+    const hostPlan = CLOUD_PROVIDERS.filter(
+      ({ id, terraform }) => setsUpByHostPlan(id) && !terraform.connectorServerAdoption,
+    );
+    const adopters = CLOUD_PROVIDERS.filter(({ terraform }) => terraform.connectorServerAdoption);
 
     it("is offered as a new server on its display name, with its hint, also for a worker", () => {
       expect(hostPlan.length).toBeGreaterThan(0);
@@ -347,6 +355,14 @@ describe("provider question", () => {
           expect(options?.find((o) => o.value === id)).toEqual({
             value: id,
             label: `A new ${serverNoun} on ${displayName}`,
+            hint: texts.interview.hint,
+          });
+        }
+        // A server the user orders is offered as one, with its hint.
+        for (const { id, displayName, serverNoun, texts } of adopters) {
+          expect(options?.find((o) => o.value === id)).toEqual({
+            value: id,
+            label: `A ${serverNoun} you order at ${displayName}`,
             hint: texts.interview.hint,
           });
         }
@@ -385,6 +401,17 @@ describe("provider question", () => {
             { now, facts: facts() },
           ),
         ).toMatchObject({ provider: id, domain: "api.shop.example.com" });
+      }
+    });
+
+    it("records the region of a server the user orders: design prices its size there", () => {
+      expect(adopters.length).toBeGreaterThan(0);
+      for (const { id } of adopters) {
+        const requirements = answersToRequirements(
+          { ...BASE_ANSWERS, provider: id },
+          { now, facts: facts() },
+        );
+        expect(requirements).toMatchObject({ provider: id, region: "eu-central" });
       }
     });
   });

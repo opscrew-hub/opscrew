@@ -101,6 +101,7 @@ describe("renderWorkflow", () => {
     expect(doc.permissions).toEqual({ contents: "read" });
     expect(Object.keys(doc.jobs)).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",

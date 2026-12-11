@@ -114,7 +114,9 @@ describe("opscrew design on a server the user owns", () => {
 
 /** The first provider whose servers are set up by host plans, as the registry lists it. */
 const creator = (() => {
-  const found = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+  const found = CLOUD_PROVIDERS.find(
+    ({ id, terraform }) => setsUpByHostPlan(id) && !terraform.connectorServerAdoption,
+  );
   if (found === undefined) throw new Error("no provider sets its servers up by host plans");
   return found;
 })();

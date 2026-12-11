@@ -15,6 +15,7 @@ import type {
   PhaseName,
   PlanSummary,
   ResourceChange,
+  ServerAdoptionApi,
   ServerSnapshotApi,
 } from "@opscrew/contracts";
 import { isRecord, listText, OpsCrewError, upperFirst } from "@opscrew/core";
@@ -43,6 +44,10 @@ export interface ConnectorRemovalRun {
   vars?: Record<string, string> | undefined;
   /** The server API the run was given for a provider (tests), else its connector's. */
   servers?: ((provider: CloudProvider) => ServerSnapshotApi | undefined) | undefined;
+  /** The app whose servers these are: a server OpsCrew adopted is released from it. */
+  app: string;
+  /** The adoption API the run was given for a provider (tests), else its connector's. */
+  adoption?: ((provider: CloudProvider) => ServerAdoptionApi | undefined) | undefined;
 }
 
 /** An approved plan: its file and hash, its changes, and its JSON, which holds the servers' ids. */
@@ -130,9 +135,15 @@ function connectorServers(approved: ApprovedPlan): ConnectorServer[] {
   });
 }
 
+/** True for a server the user ordered that OpsCrew adopted (ADR 0029, D14): it is released. */
+const adoptedServer = (server: Pick<ConnectorServer, "provider">) =>
+  cloudProvider(server.provider).terraform.connectorServerAdoption === true;
+
 /**
  * Cancels `server` through its provider's connector, says and audits it with the day its contract
- * ends. `done` are the servers cancelled before it.
+ * ends. A server the user ordered that OpsCrew adopted is released instead (its tag cleared, shut
+ * down, never deleted or wiped), with what its provider says to do about its contract. `done` are
+ * the servers cancelled (or released) before it.
  * @throws OpsCrewError `PROVIDER_ERROR` when it fails: the state is untouched.
  */
 async function cancel(
@@ -143,6 +154,8 @@ async function cancel(
   const { deps } = run;
   const { displayName, serverNoun, credentials, texts } = cloudProvider(server.provider);
   const { console } = texts.destroy;
+  const adopted = adoptedServer(server);
+  const [verb, did] = adopted ? ["release", "released"] : ["cancel", "cancelled"];
   // As destroy's other calls on the server are audited.
   const target = `${server.provider} server ${server.id}`;
   const audit = (action: string, detail: string) =>
@@ -154,47 +167,80 @@ async function cancel(
       target,
       detail: deps.redactor.redact(detail),
     });
-  deps.reporter.step(`Cancelling ${server.label} through ${displayName}'s API`);
-  await audit("cancel server", `${server.change.address}, which the approved plan deletes`);
-  let ends: string;
+  const missing = () =>
+    new OpsCrewError(
+      "CREDENTIALS_MISSING",
+      `its credentials (${listText(credentials.envVars)}) are not set`,
+      { hint: "Set them. " },
+    );
+  deps.reporter.step(
+    adopted
+      ? `Releasing ${server.label} through ${displayName}'s API (never deleted)`
+      : `Cancelling ${server.label} through ${displayName}'s API`,
+  );
+  await audit(
+    `${verb} server`,
+    `${server.change.address}, which the approved plan ${adopted ? "removes; never deleted" : "deletes"}`,
+  );
+  let ends = "";
+  let warnings: readonly string[] = [];
   try {
-    const api = run.servers?.(server.provider) ?? vpsConnector(server.provider, deps).servers;
-    if (api === undefined) {
-      throw new OpsCrewError(
-        "CREDENTIALS_MISSING",
-        `its credentials (${listText(credentials.envVars)}) are not set`,
-        { hint: "Set them. " },
-      );
+    if (adopted) {
+      const api = run.adoption?.(server.provider) ?? vpsConnector(server.provider, deps).adoption;
+      if (api === undefined) throw missing();
+      ({ warnings } = await api.release(server.id, run.app));
+    } else {
+      const api = run.servers?.(server.provider) ?? vpsConnector(server.provider, deps).servers;
+      if (api === undefined) throw missing();
+      if (api.cancelServer === undefined) {
+        throw new Error(`OpsCrew's ${displayName} connector cannot cancel a ${serverNoun}`);
+      }
+      ends = await api.cancelServer(server.id);
     }
-    if (api.cancelServer === undefined) {
-      throw new Error(`OpsCrew's ${displayName} connector cannot cancel a ${serverNoun}`);
-    }
-    ends = await api.cancelServer(server.id);
   } catch (error) {
     const reason = reasonOf(error);
-    await audit("cancel failed", reason);
-    const already = done.length > 0 ? ` ${cancelledText(done)} cancelled already.` : "";
+    await audit(`${verb} failed`, reason);
+    const already = done.length > 0 ? ` ${cancelledText(done)} already.` : "";
+    // A release that failed may not have shut the server down.
+    const shutDown = adopted ? "" : ` ${shutDownText(console)}`;
     throw new OpsCrewError(
       "PROVIDER_ERROR",
       deps.redactor.redact(
-        `OpsCrew could not cancel ${server.label}: ${reason}. Nothing more was applied, and the infrastructure state is unchanged.${already}`,
+        `OpsCrew could not ${verb} ${server.label}: ${reason}. Nothing more was applied, and the infrastructure state is unchanged.${already}`,
       ),
       {
         hint: deps.redactor.redact(
-          `${hintOf(error)}Check it in ${console}, then run \`${run.command}\` again; a ${serverNoun} cancelled already is not cancelled again. It is shut down: start it again in ${console} if you keep it.`,
+          `${hintOf(error)}Check it in ${console}, then run \`${run.command}\` again; a ${serverNoun} ${did} already is not ${did} again.${shutDown}`,
         ),
         cause: error,
       },
     );
   }
+  if (adopted) {
+    await audit("released server", "its tag cleared and shut down; never deleted");
+    deps.reporter.success(
+      `Released ${server.label}: OpsCrew no longer manages it, and it is shut down, never deleted or wiped.`,
+    );
+    for (const warning of warnings) deps.reporter.warn(deps.redactor.redact(warning));
+    return;
+  }
   await audit("cancelled server", `contract ends ${ends}`);
   deps.reporter.success(`Cancelled ${server.label}: its contract ends on ${ends}.`);
 }
 
-/** `The Contabo server 202611001 is` or `The Contabo server 1 and the Contabo server 2 are`. */
+/** What a stop says of a server it couldn't cancel: it is shut down, and where to start it again. */
+function shutDownText(console: string): string {
+  return `It is shut down: start it again in ${console} if you keep it.`;
+}
+
+/**
+ * `The Contabo server 202611001 is cancelled` or `The Contabo server 1 and the Contabo server 2
+ * are cancelled`; `released` when every one of them is a server OpsCrew adopted.
+ */
 function cancelledText(servers: readonly ConnectorServer[]): string {
   const text = listText(servers.map((server) => server.label));
-  return `${upperFirst(text)} ${servers.length === 1 ? "is" : "are"}`;
+  const did = servers.every(adoptedServer) ? "released" : "cancelled";
+  return `${upperFirst(text)} ${servers.length === 1 ? "is" : "are"} ${did}`;
 }
 
 /** `create module.x` for a change, compared by its address and action. */
@@ -291,12 +337,16 @@ export async function applyWithConnectorRemoval(
   // Every id first: no server is cancelled when one of them cannot be.
   const unknown = servers.find((server) => server.id === undefined);
   if (unknown !== undefined) {
+    const adopted = adoptedServer(unknown);
+    const [verb, did] = adopted ? ["release", "released"] : ["cancel", "cancelled"];
+    // Nothing released a server the user ordered, so it isn't said to be shut down.
+    const shutDown = adopted
+      ? ""
+      : ` ${shutDownText(cloudProvider(unknown.provider).texts.destroy.console)}`;
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
-      `The approved plan deletes ${unknown.label} without saying its id, so OpsCrew cannot cancel it. Nothing was cancelled, and the infrastructure state is unchanged.`,
-      {
-        hint: `${afresh(command)}. It is shut down: start it again in ${cloudProvider(unknown.provider).texts.destroy.console} if you keep it.`,
-      },
+      `The approved plan deletes ${unknown.label} without saying its id, so OpsCrew cannot ${verb} it. Nothing was ${did}, and the infrastructure state is unchanged.`,
+      { hint: `${afresh(command)}.${shutDown}` },
     );
   }
   const known = servers.filter((server): server is KnownServer => server.id !== undefined);
@@ -306,6 +356,7 @@ export async function applyWithConnectorRemoval(
   const addresses = servers.map((server) => server.change.address);
   const file = `${approved.planFile.replace(/\.tfplan$/, "")}-rest.tfplan`;
   const labels = listText(servers.map((server) => server.label));
+  const did = servers.every(adoptedServer) ? "released" : "cancelled";
   let again: PlanSummary;
   try {
     await engine.stateRemove(dir, addresses, { env });
@@ -315,15 +366,15 @@ export async function applyWithConnectorRemoval(
       action: "state rm",
       phase: run.phase,
       target: approved.planHash,
-      detail: `${addresses.join(", ")}, cancelled through its provider's connector`,
+      detail: `${addresses.join(", ")}, ${did} through its provider's connector`,
     });
     deps.reporter.step(`Planning the rest again without ${labels}`);
     again = await options.replan(file);
   } catch (error) {
     await rm(file, { force: true });
     throw continued(error, {
-      said: `${cancelledText(servers)} cancelled already.`,
-      next: `${afresh(command)}: a server cancelled already is not cancelled again.`,
+      said: `${cancelledText(servers)} already.`,
+      next: `${afresh(command)}: a server ${did} already is not ${did} again.`,
     });
   }
   try {
@@ -344,9 +395,9 @@ export async function applyWithConnectorRemoval(
       });
       const one = servers.length === 1;
       throw planStop(
-        `The plan made again without the cancelled ${labels.replace(/^the /, "")} is not the approved plan without ${one ? "its" : "their"} deletion, so OpsCrew stopped and applied nothing more:`,
+        `The plan made again without the ${did} ${labels.replace(/^the /, "")} is not the approved plan without ${one ? "its" : "their"} deletion, so OpsCrew stopped and applied nothing more:`,
         found,
-        `The ${one ? "server stays" : "servers stay"} cancelled and ${one ? "is" : "are"} out of the infrastructure state, so the approved plan cannot be applied any more. Run \`opscrew drift\` to see what changed, then run \`${command}\` again without \`--approve\`: it plans what is left.`,
+        `The ${one ? "server stays" : "servers stay"} ${did} and ${one ? "is" : "are"} out of the infrastructure state, so the approved plan cannot be applied any more. Run \`opscrew drift\` to see what changed, then run \`${command}\` again without \`--approve\`: it plans what is left.`,
       );
     }
     await deps.audit.append({

@@ -256,7 +256,9 @@ describe("projectEngine", () => {
   });
 
   describe("with target.created", () => {
-    const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+    const creator = CLOUD_PROVIDERS.find(
+      ({ id, terraform }) => setsUpByHostPlan(id) && !terraform.connectorServerAdoption,
+    );
     if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
     const plan = createdPlan(ownPlan(), {
       provider: creator.id as CloudProvider,

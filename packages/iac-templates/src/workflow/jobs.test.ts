@@ -140,6 +140,7 @@ describe("the jobs after the deploy", () => {
   it("lists only the jobs that are on, and always the environment's image labels", () => {
     expect(Object.keys(jobs(serverPlan()))).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
@@ -153,6 +154,7 @@ describe("the jobs after the deploy", () => {
     });
     expect(Object.keys(jobs(everything))).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
@@ -165,6 +167,7 @@ describe("the jobs after the deploy", () => {
     const nothing = withPlan(serverPlan(), { imageRetention: { enabled: false } });
     expect(Object.keys(jobs(nothing))).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
@@ -198,6 +201,7 @@ describe("the jobs after the deploy", () => {
     const s = jobs(server);
     expect(Object.keys(p)).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",

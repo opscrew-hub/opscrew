@@ -1100,6 +1100,7 @@ export async function planAndApply(
       env,
       vars: options.vars,
       servers: options.servers,
+      app: deployPlan.app.name,
     },
     saved,
     {

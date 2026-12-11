@@ -70,7 +70,7 @@ interface DeepToolResult { tool: DeepTool; version: string; results: CheckResult
 | Proxied hostnames | `tls /etc/caddy/tls/<app>/origin.pem …key { client_auth { mode require_and_verify; trust_pool file …/pull.pem } }` | `ssl_certificate`, `ssl_certificate_key`, `ssl_verify_client on`, `ssl_client_certificate …/pull.pem` |
 | DNS-only hostnames | Caddy's ACME (Let's Encrypt, ZeroSSL) | certbot webroot, `--cert-name <app>` |
 | Unknown hostnames | catch-all site that aborts | `default_server` returning 444 on 80 and 443 |
-| Reload | `caddy reload` (keeps the old config on error) | `nginx -t && nginx -s reload`; certbot's deploy hook touches `reload/flag` |
+| Reload | the Caddyfile POSTed to Caddy's admin API from inside its container (`CADDY_RELOAD` in `@opscrew/iac-templates`, no second Caddy process; a refused config keeps the running one) | `nginx -t && nginx -s reload`; certbot's deploy hook touches `reload/flag` |
 | Stamp | `x-opscrew-edge-proxy: caddy` | `x-opscrew-edge-proxy: nginx` |
 
 **Visitors get the same on both proxies:**

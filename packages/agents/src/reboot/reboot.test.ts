@@ -459,7 +459,9 @@ describe("rebootServer", () => {
   });
 
   it("reboots an own server OpsCrew created through its creator's power off and on", async () => {
-    const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+    const creator = CLOUD_PROVIDERS.find(
+      ({ id, terraform }) => setsUpByHostPlan(id) && !terraform.connectorServerAdoption,
+    );
     if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
     const plan = stagingPlan([], {
       base: createdPlan(

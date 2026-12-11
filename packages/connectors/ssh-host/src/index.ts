@@ -150,6 +150,7 @@ export {
   ALLOY_SHARED_VERSION_FILE,
   addonDir,
   appDirs,
+  CADDY_RELOAD,
   checkKeyComment,
   checkKeyLine,
   DRILL_DIR,

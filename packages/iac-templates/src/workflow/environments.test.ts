@@ -119,6 +119,7 @@ describe("a workflow per environment", () => {
     });
     expect(Object.keys(doc.jobs)).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
