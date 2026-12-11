@@ -261,11 +261,13 @@ RCON instead: a TCP protocol with a password, which answers each command.
 - **The password is OpsCrew's.** Design adds `passwordVar` to `app.env` as a generated secret
   (`source: generated`, at least 24 characters). A template that declares the same variable itself
   is refused. The game reads it from its environment like any setting; no new secret store.
-- **The reach is one private network.** A new Compose network, `internal: true`, holds only the
+- **The agent's reach is one private network.** A new Compose network, `internal: true`, holds only the
   app and `opscrew-game-agent`. Per command, the agent opens one TCP connection to `app:<port>`,
   authenticates, sends the command, reads the reply (capped in size, 5-second timeout) and closes.
   The agent keeps no inbound port, and the scoped proxy gains no route; with `rcon` it drops
-  attach, and the app no longer needs `stdin_open`.
+  attach, and the app no longer needs `stdin_open`. The network is the agent's way in, not a
+  fence around RCON: the game listens on all its networks, so the app's other services on its
+  `internal` network reach the port too, behind the generated password.
 - **The agent reads the password** from the game container's inspect, the same read redaction
   already makes. A missing variable fails closed. The password is redacted from every reply and
   audit entry.

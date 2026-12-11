@@ -36,7 +36,8 @@ import { CONSOLE_RELAY_PIPE, CONSOLE_RELAY_REPLY } from "./console-relay-script"
  *     Another exit, a relay that isn't running, or no reply is an error, never `ok`. The reply and
  *     the audit entry say `delivery: "console"`;
  *   - `rcon` opens one TCP connection to the game's RCON (`app:<rcon.port>`, on the private
- *     network only the game and the agent join) per command: it logs in with the password in the
+ *     network only the game and the agent join, though the app's other services on `internal` reach
+ *     the port too, behind the password) per command: it logs in with the password in the
  *     game container's `rcon.passwordVar` (read from its inspect and redacted; missing or shorter
  *     than {@link GAME_RCON_PASSWORD_MIN_LENGTH} characters fails closed), sends the command and
  *     reads the one packet that answers it (Valve's Source RCON framing, at most 4 KiB of text),
@@ -71,7 +72,7 @@ const UPDATE_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const PROJECT = process.env.OPSCREW_PROJECT || "";
 const SERVICE = process.env.OPSCREW_GAME_SERVICE || "app";
 const CONTAINER_NAME = \`\${PROJECT}-\${SERVICE}-1\`;
-// The game's RCON, by its Compose service's name on the private network only it and the agent join.
+// The game's RCON, by its Compose service's name (on game-rcon, which only it and the agent join).
 const RCON_HOST = SERVICE;
 const RCON_TIMEOUT_MS = 5_000;
 const RCON_MAX_BODY_BYTES = 4096;
@@ -409,6 +410,11 @@ function rconCommand(port, password, command) {
           return;
         }
         if (buffer.length < 4 + size) return;
+        // Every packet ends with two NULs: the body's terminator and the empty string's.
+        if (buffer[4 + size - 2] !== 0 || buffer[4 + size - 1] !== 0) {
+          finish(new Error(\`The game's RCON sent a malformed packet (it does not end with the two NUL bytes RCON packets end with), so its answer was not read.\`));
+          return;
+        }
         const id = buffer.readInt32LE(4);
         const type = buffer.readInt32LE(8);
         const body = buffer.toString("utf8", 12, 4 + size - 2);
@@ -416,7 +422,11 @@ function rconCommand(port, password, command) {
         if (!authed) {
           // Source games send an empty answer (type 0) before the login's (type 2).
           if (type !== 2) continue;
-          if (id !== AUTH_ID) {
+          if (id !== AUTH_ID && id !== -1) {
+            finish(new Error(\`The game's RCON answered the login with an unexpected id (\${id}), so the command was not sent. Check that the port in gameServer.agent.rcon.port is the game's RCON port.\`));
+            return;
+          }
+          if (id === -1) {
             finish(new Error(\`The game's RCON refused the password in the game's environment. Check that the game reads RCON's password from the variable gameServer.agent.rcon.passwordVar names.\`));
             return;
           }

@@ -368,11 +368,12 @@ interface FakeRcon {
 /**
  * A fake game's RCON on this computer, as Valve's spec describes it: a login (type 3) with
  * `password` gets an empty answer (type 0) then the login's answer with its id (type 2), and with
- * another password the answer id -1; a command (type 2) gets `answer` with its id (type 0), or the
+ * another password the answer id -1 (or `loginId` in both cases); a command (type 2) gets `answer` with its id (type 0), or the
  * raw bytes `raw` in its place, nothing when `silent`, or the connection closed with `hangUp`.
  */
 async function fakeRcon(o: {
   password: string;
+  loginId?: number;
   answer?: (command: string) => string;
   raw?: Buffer;
   silent?: boolean;
@@ -396,7 +397,7 @@ async function fakeRcon(o: {
         packets.push(`${type} ${body}`);
         if (type === 3) {
           socket.write(rconPacket(id, 0, ""));
-          socket.write(rconPacket(body === o.password ? id : -1, 2, ""));
+          socket.write(rconPacket(o.loginId ?? (body === o.password ? id : -1), 2, ""));
         } else if (type === 2 && o.hangUp) {
           socket.end();
         } else if (type === 2 && !o.silent) {
@@ -501,6 +502,25 @@ describe("the game-server agent's console-command with console: rcon", () => {
     expect(read("audit.jsonl")).not.toContain(PASSWORD);
   });
 
+  it("replies an error, sending no command, when the login's answer carries neither its id nor -1", async () => {
+    const rcon = await fakeRcon({ password: PASSWORD, loginId: 7, answer: () => "ran" });
+    const agent = await loadAgent();
+    const reply = await agent.handleAction(rconBounds(rcon.port), command("rc-11", "stop"));
+    expect(reply).toMatchObject({ ok: false, requestId: "rc-11", delivery: "rcon" });
+    expect(reply.error).toContain("unexpected id (7)");
+    expect(rcon.connections).toEqual([[`3 ${PASSWORD}`]]);
+  });
+
+  it("refuses a line over 256 characters, a newline or a control character before connecting", async () => {
+    const rcon = await fakeRcon({ password: PASSWORD, answer: () => "ran" });
+    const agent = await loadAgent();
+    for (const line of ["x".repeat(257), "say hi\nstop", "say\thi", "say \u001b[2J", "\u009b2J"]) {
+      const reply = await agent.handleAction(rconBounds(rcon.port), command("rc-12", line));
+      expect(reply, JSON.stringify(line)).toMatchObject({ ok: false, requestId: "rc-12" });
+    }
+    expect(rcon.connections).toEqual([]);
+  });
+
   it("replies an error when the game gives no answer in time, or closes the connection first", async () => {
     const rcon = await fakeRcon({ password: PASSWORD, silent: true });
     const agent = await loadAgent();
@@ -526,6 +546,16 @@ describe("the game-server agent's console-command with console: rcon", () => {
       expect(reply, String(size)).toMatchObject({ ok: false, requestId: "rc-7", delivery: "rcon" });
       expect(reply.error).toContain("malformed or oversized packet");
     }
+    // A packet of a valid size that doesn't end with its two NULs.
+    const unterminated = rconPacket(2, 0, "ran");
+    unterminated.write("xy", unterminated.length - 2);
+    const bad = await fakeRcon({ password: PASSWORD, raw: unterminated });
+    const badReply = await (await loadAgent()).handleAction(
+      rconBounds(bad.port),
+      command("rc-13", "list"),
+    );
+    expect(badReply).toMatchObject({ ok: false, requestId: "rc-13", delivery: "rcon" });
+    expect(badReply.error).toContain("does not end with the two NUL bytes");
     // A full answer of 4 KiB is taken.
     const longest = "x".repeat(4096);
     const rcon = await fakeRcon({ password: PASSWORD, answer: () => longest });

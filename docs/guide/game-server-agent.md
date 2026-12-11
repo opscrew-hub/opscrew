@@ -167,8 +167,8 @@ never over the live one, and removes the copy as root when it ends.
   session and reads nothing from stdin. The line goes through OpsCrew's console relay, below. The
   reply's `ok` means the game's tmux session took the line, and the reply and the audit entry say
   `delivery: "console"`.
-- **`rcon`**: for an image with RCON. The agent sends the line over the game's RCON, on a private
-  network only the game and the agent join (see [RCON](#rcon-console-rcon) below). The reply's
+- **`rcon`**: for an image with RCON. The agent sends the line over the game's RCON, on a network
+  only the game and the agent join (see [RCON](#rcon-console-rcon) below). The reply's
   `ok` means the game answered, the reply carries its answer, and the reply and the audit entry say
   `delivery: "rcon"`.
 
@@ -255,8 +255,10 @@ gameServer:
   app that lists the variable in its own `app.env` is refused. The image must take RCON's password
   from that variable (itzg's Minecraft server reads `RCON_PASSWORD`).
 - **A private network.** Compose puts `app` and `opscrew-game-agent` alone on a network of their
-  own, `game-rcon`, with `internal: true`, so nothing on it reaches out. RCON's port is not
-  published: SecOps blocks a plan whose `app.publicPorts` has it as a TCP port, on either side of a
+  own, `game-rcon`, with `internal: true`, so nothing on it reaches out. The game listens on all
+  its networks, so the app's other services on its internal network (the proxy, a database,
+  companions) can reach RCON's port too; the generated password is what guards it there, as it
+  does for any game with RCON. RCON's port is not published: SecOps blocks a plan whose `app.publicPorts` has it as a TCP port, on either side of a
   mapping. A UDP port of the same number, which Source games use for the game itself, is fine.
 - **One connection per command.** The agent reads the password from the game container's inspect
   (the same read redaction makes), connects to `app:<port>`, logs in, sends the line, reads the one
@@ -398,5 +400,5 @@ and uploads `game-agent/game-agent.mjs`, `game-agent/Caddyfile` and, with `conso
 and exceed these bounds.**
 
 With `console: rcon`, a tampered agent can also reach any port of the game's container on their
-private network, not only RCON's, use the game's full RCON console, and read the game container's
+shared network, not only RCON's, use the game's full RCON console, and read the game container's
 environment through its inspect (see [RCON](#rcon-console-rcon)).

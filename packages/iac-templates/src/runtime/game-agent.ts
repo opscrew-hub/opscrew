@@ -43,9 +43,10 @@ export const GAME_AGENT_PROXY_SERVICE = "opscrew-game-agent-proxy";
 export const GAME_AGENT_NETWORK = "game-agent";
 
 /**
- * With `console: rcon`, the private network (`internal: true`, no way out) that only `app` and
+ * With `console: rcon`, the network (`internal: true`, no way out) that only `app` and
  * `opscrew-game-agent` join, on which the agent reaches the game's RCON port (ADR 0043,
- * 2026-12-11 amendment).
+ * 2026-12-11 amendment). The game listens on all its networks, so the app's other services on
+ * `internal` reach that port too, behind the generated password.
  */
 export const GAME_RCON_NETWORK = "game-rcon";
 
@@ -216,12 +217,14 @@ export function gameServerBoundsDisclosure(
         `host or in another container.`
       : "") +
     (plan !== undefined && gameConsoleOf(plan) === "rcon"
-      ? ` With \`console: rcon\`, the agent and the game share a private network that no other ` +
-        `container joins: a tampered agent can reach any port of the game's container on it, not ` +
-        `only RCON's (Docker can't limit a network to one port), and gets the game's full RCON ` +
+      ? ` With \`console: rcon\`, the agent and the game share a network that no other container ` +
+        `joins: a tampered agent can reach any port of the game's container on it, not only ` +
+        `RCON's (Docker can't limit a network to one port), and gets the game's full RCON ` +
         `console, the reach console-command already gives. And through the game container's ` +
         `inspect, the agent can read the game's environment, RCON's password included, as ` +
-        `redaction already requires; it still mounts none of the app's env files.`
+        `redaction already requires; it still mounts none of the app's env files. The game's RCON ` +
+        `port is also reachable from the app's other services on its internal network, as every ` +
+        `port the game listens on is, behind the generated 32-character password.`
       : "")
   );
 }
