@@ -19,7 +19,8 @@ import {
   provisionPortainerProject,
   writeBranch,
 } from "../drift/__fixtures__/portainer-project";
-import { type SwarmPortainer, swarmPlan } from "../portainer/__fixtures__/swarm";
+import { NODE_ID, type SwarmPortainer, swarmPlan } from "../portainer/__fixtures__/swarm";
+import { readSwarmDataNode } from "../portainer/swarm";
 import { STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
 import { readPortainerConnection } from "../shared";
 import {
@@ -298,6 +299,18 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
     );
     expect(s.fake.volumes.map((volume) => volume.Name)).toEqual(["media_data"]);
     expect([...s.fake.configs.keys()]).toEqual(["media-config"]);
+  });
+
+  it("on a Docker Swarm, --delete-data also forgets the data's node; without it the record stays", async () => {
+    const kept = await swarmDeployed();
+    expect(await readSwarmDataNode(kept.deps.paths)).toBe(NODE_ID);
+    await destroy(kept, { confirm: async () => true });
+    expect(await readSwarmDataNode(kept.deps.paths)).toBe(NODE_ID);
+
+    const s = await swarmDeployed();
+    expect(await readSwarmDataNode(s.deps.paths)).toBe(NODE_ID);
+    await destroy(s, { deleteData: true });
+    expect(await readSwarmDataNode(s.deps.paths)).toBeUndefined();
   });
 
   it("two tunnels (Cloudflare redeploys and the app's tunnel): the connector stack goes first, both close, then the plan", async () => {
