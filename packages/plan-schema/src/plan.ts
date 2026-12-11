@@ -70,6 +70,7 @@ import {
 } from "./placement";
 import { checkPublicPorts, PublicPortsSchema } from "./public-ports";
 import { checkServiceVariablesUnique, serviceVariableEntries } from "./service-variables";
+import { StorageServerSchema } from "./storage-server";
 import { hasLocalStorage, storageDirsOverlap, storageVolumesOf } from "./storage-volumes";
 
 /** Services that conflict with a self-hosted Postgres container. */
@@ -326,6 +327,8 @@ export const ExtraServerSchema = z.strictObject({
       arch: z.enum(["amd64", "arm64"]),
     }),
   ]),
+  /** Present when the server is the app's storage server and runs only that (feature 076). */
+  storage: StorageServerSchema.optional(),
 });
 
 /**
