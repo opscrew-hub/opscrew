@@ -61,6 +61,7 @@ const APP_FIELD_ORDER: readonly (keyof DeclaredWeb)[] = [
  * - `serverless-static` (static Cloudflare hosting, GitHub Pages): also strips `app.port` and `app.healthPath`.
  * - `hosting` (a hosting account): strips `processes`, `services`, and image-only `app` fields
  *   (`dockerfile`, `memoryMb`, `maxBodyMb`, `build`).
+ * Every kind strips `companions` and `game` (the game-server action agent runs only on a server).
  * Undefined `declared` returns `{ declared: undefined, notUsed: [] }`.
  */
 export function declaredForTarget(
@@ -95,6 +96,7 @@ export function declaredForTarget(
   if (declared.processes !== undefined) unused("processes");
   if (declared.services !== undefined) unused("services");
   if (declared.companions !== undefined) unused("companions");
+  if (declared.game !== undefined) unused("game");
   const keepStorage = kind === "hosting";
   let keptStorage: DeclaredApp["storage"];
   if (!keepStorage && declared.storage !== undefined) {
