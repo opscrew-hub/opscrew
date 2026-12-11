@@ -3322,6 +3322,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const canary = isWebCopy && canaryOnServer(plan);
   const workers = processServices(plan, server);
   const hosts = proxyHosts(plan, undefined);
+  const writeEnv = markSwitched(writeEnvFor(plan, server));
   const [primaryHost] = siteHosts(plan);
   const wgIp = privateAddress(plan, server);
   const copyUrl = isWebCopy ? `http://${wgIp}:${APP_COPY_PROXY_PORT}${healthPath(plan)}` : "";
@@ -3351,7 +3352,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const inactiveBranch = edgeCopy
     ? [
         'if [ "$MODE" = inactive ]; then',
-        `  ${markSwitched(writeEnvFor(plan, server))}`,
+        `  ${writeEnv}`,
         "  docker compose up --no-start --no-deps app",
         ...startProcesses(workers, [
           `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
@@ -3403,9 +3404,9 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
             `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan, "the copy server deploy")} on port ${requireWebProcess(plan, "the copy server deploy").port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
           ],
           [],
-          markSwitched(writeEnvFor(plan, server)),
+          writeEnv,
         )
-      : [markSwitched(writeEnvFor(plan, server))]),
+      : [writeEnv]),
     ...copyHealthCheck,
     ...startProcesses(workers, [
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
