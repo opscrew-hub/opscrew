@@ -10,6 +10,7 @@ import { HETZNER_TOKEN_HINT } from "./client";
 import { HETZNER_CREDENTIALS, hetznerConnector } from "./connector";
 import { LOAD_BALANCER_MODULE_FILES } from "./generated/load-balancer-module";
 import { MODULE_FILES } from "./generated/module";
+import { VOLUME_MODULE_FILES } from "./generated/volume-module";
 import {
   STATIC_BACKUP_PERCENT,
   STATIC_LB_PRICES_AS_OF,
@@ -17,6 +18,9 @@ import {
   STATIC_LB_PRICING_SOURCE,
   STATIC_SNAPSHOT_PER_GB_HOUR_EUR,
   STATIC_SNAPSHOT_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PRICES_AS_OF,
+  STATIC_VOLUME_PRICING_SOURCE,
 } from "./static-prices";
 
 /**
@@ -141,6 +145,12 @@ export const definition: CloudProviderDefinition = {
       pricingSource: STATIC_LB_PRICING_SOURCE,
       monthly: STATIC_LB_PRICES_EUR,
     },
+    volume: {
+      perGbMonth: STATIC_VOLUME_PER_GB_MONTH_EUR,
+      pricesAsOf: STATIC_VOLUME_PRICES_AS_OF,
+      pricingSource: STATIC_VOLUME_PRICING_SOURCE,
+      billing: "hourly",
+    },
   },
   terraform: {
     provider: { name: "hcloud", source: "hetznercloud/hcloud", version: "~> 1.70" },
@@ -184,6 +194,18 @@ export const definition: CloudProviderDefinition = {
           ["health_interval_seconds", String(call.healthIntervalSeconds)],
         ];
       },
+    },
+    volumeModule: {
+      name: "hetzner-volume",
+      files: VOLUME_MODULE_FILES,
+      arguments: (call) => [
+        ["name", `"\${var.app_name}-${call.server}-volume"`],
+        ["location", `var.${call.prefix}location`],
+        ["size_gb", `var.${call.prefix}volume_gb`],
+        ["server_id", `tonumber(module.${call.serverModule}.server_id)`],
+        ["delete_protection", `var.${call.prefix}delete_protection`],
+        ["labels", '{ "managed-by" = "opscrew", app = var.app_name }'],
+      ],
     },
     credentialsComment:
       "Token from the HCLOUD_TOKEN environment variable (never stored in files or state).",

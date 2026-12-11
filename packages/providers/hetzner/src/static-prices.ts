@@ -138,3 +138,14 @@ export const STATIC_LB_PRICES_EUR: Readonly<Record<string, number>> = {
   lb21: 21.49,
   lb31: 42.99,
 };
+
+/**
+ * Dated static published price for Hetzner Cloud Volumes (net EUR per GB per month, excl. VAT).
+ *
+ * Source: https://www.hetzner.com/cloud ("Volumes"), read 2026-12-11 (€0.0572/GB/month net, billed
+ * hourly up to the monthly cap). Live API prices (`GET /pricing`, `volume.price_per_gb_month`)
+ * always win when a token works.
+ */
+export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.0572;
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-11T00:00:00.000Z";
+export const STATIC_VOLUME_PRICING_SOURCE = "https://www.hetzner.com/cloud";

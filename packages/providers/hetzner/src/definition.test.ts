@@ -98,4 +98,50 @@ describe("Hetzner's cloud provider definition", () => {
     expect(definition.terraform.module.files).toEqual(collectProviderModule(packageDir));
     expect(Object.keys(definition.terraform.module.files)).not.toContain("cloud-init.yaml.tftpl");
   });
+
+  it("declares volume pricing and builds volume module arguments", () => {
+    expect(definition.offering.volume).toEqual({
+      perGbMonth: 0.0572,
+      pricesAsOf: "2026-12-11T00:00:00.000Z",
+      pricingSource: "https://www.hetzner.com/cloud",
+      billing: "hourly",
+    });
+    const vol = definition.terraform.volumeModule;
+    expect(vol?.name).toBe("hetzner-volume");
+    expect(
+      vol?.arguments({
+        prefix: "files_",
+        server: "files",
+        module: "volume_files",
+        serverModule: "server_files",
+      }),
+    ).toMatchInlineSnapshot(`
+      [
+        [
+          "name",
+          ""\${var.app_name}-files-volume"",
+        ],
+        [
+          "location",
+          "var.files_location",
+        ],
+        [
+          "size_gb",
+          "var.files_volume_gb",
+        ],
+        [
+          "server_id",
+          "tonumber(module.server_files.server_id)",
+        ],
+        [
+          "delete_protection",
+          "var.files_delete_protection",
+        ],
+        [
+          "labels",
+          "{ "managed-by" = "opscrew", app = var.app_name }",
+        ],
+      ]
+    `);
+  });
 });
