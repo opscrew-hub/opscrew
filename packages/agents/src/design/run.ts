@@ -47,10 +47,13 @@ import {
   isManagedCloudTarget,
   isServerlessProvider,
   isServerlessTarget,
+  type LocalhostDeployTarget,
   type MonitoringSettings,
   type Observability,
+  type OwnDeployTarget,
   onOneServer,
   type PlanService,
+  type PortainerDeployTarget,
   type ProjectFacts,
   type Requirements,
   readArtifact,
@@ -2787,23 +2790,31 @@ function keptObservability(fresh: DeployPlan, kept: Observability): Observabilit
 }
 
 /**
- * `plan` with Caddy's memory limit design planned (`caddyMb`, {@link plannedCaddyMb}) on a server
- * whose edge runs Caddy; none leaves Caddy its default. Other targets keep theirs
- * ({@link keptTarget}).
+ * `plan` with Caddy's memory limit design planned (`caddyMb`, {@link plannedCaddyMb}) on a target
+ * that runs Caddy ({@link runsCaddy}); none leaves Caddy its default.
  */
 function withCaddyMemory(plan: DeployPlan, caddyMb: number | undefined): DeployPlan {
   const { target } = plan;
-  if (!(isCloudServer(target) || target.provider === "own") || target.edge !== "caddy") return plan;
+  if (!runsCaddy(target)) return plan;
   const { caddyMemoryMb: _kept, ...rest } = target;
   return { ...plan, target: caddyMb === undefined ? rest : { ...rest, caddyMemoryMb: caddyMb } };
 }
 
 /**
+ * True when `target` runs Caddy in front of the app: a server's or this computer's edge with
+ * `edge: caddy`, and a Portainer stack.
+ */
+function runsCaddy(
+  target: DeployTarget,
+): target is CloudDeployTarget | OwnDeployTarget | PortainerDeployTarget | LocalhostDeployTarget {
+  return "edge" in target ? target.edge === "caddy" : target.provider === "portainer";
+}
+
+/**
  * `fresh` with what the user may set on the same kind of target kept from `previous`: on a server
- * OpsCrew creates (the same provider) its image, between server targets their proxy (`edge`),
- * between targets that run Caddy its memory limit (`caddyMemoryMb`), and on Cloudflare's hosting
- * the Worker's name, its `workers.dev` address and its preview URLs. A Worker new to the plan is
- * named after the app's kept name, `name`.
+ * OpsCrew creates (the same provider) its image, between server targets their proxy (`edge`), and
+ * on Cloudflare's hosting the Worker's name, its `workers.dev` address and its preview URLs. A
+ * Worker new to the plan is named after the app's kept name, `name`.
  */
 function keptTarget(fresh: DeployTarget, previous: DeployTarget, name: string): DeployTarget {
   if (fresh.provider === "cloudflare-workers") {
@@ -2811,16 +2822,10 @@ function keptTarget(fresh: DeployTarget, previous: DeployTarget, name: string): 
     const { worker, workersDev, previewUrls } = previous;
     return { ...fresh, worker, workersDev, previewUrls };
   }
-  const caddyMb = "caddyMemoryMb" in previous ? previous.caddyMemoryMb : undefined;
-  const kept =
-    isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider
-      ? { ...fresh, image: previous.image, edge: previous.edge }
-      : "edge" in fresh && "edge" in previous
-        ? { ...fresh, edge: previous.edge }
-        : fresh;
-  if (caddyMb === undefined) return kept;
-  if ("edge" in kept) return kept.edge === "caddy" ? { ...kept, caddyMemoryMb: caddyMb } : kept;
-  return kept.provider === "portainer" ? { ...kept, caddyMemoryMb: caddyMb } : kept;
+  if (isCloudServer(fresh) && isCloudServer(previous) && fresh.provider === previous.provider) {
+    return { ...fresh, image: previous.image, edge: previous.edge };
+  }
+  return "edge" in fresh && "edge" in previous ? { ...fresh, edge: previous.edge } : fresh;
 }
 
 /**
