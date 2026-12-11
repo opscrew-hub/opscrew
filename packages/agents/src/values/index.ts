@@ -14,6 +14,7 @@ import {
   isBuildValue,
   providerBucket,
   siteEnvSecret,
+  VALUES_ONLY_INPUT,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -508,13 +509,13 @@ export async function changeAppValues(
       },
     );
   const run = valuesOnly
-    ? await dispatch({ values_only: "true" }).catch(async (error: unknown) => {
+    ? await dispatch({ [VALUES_ONLY_INPUT]: "true" }).catch(async (error: unknown) => {
         // GitHub's 422 for a workflow written before the values-only rollout (FR-7714).
         if (!(error instanceof OpsCrewError && /Unexpected inputs/.test(error.message))) {
           throw error;
         }
         deps.reporter.info(
-          `${workflowFile} on ${branch} is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run \`opscrew provision${flags}\`, which updates the workflow.`,
+          `${workflowFile} on ${branch} is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run \`opscrew workflows update${flags}\` to write it again.`,
         );
         return dispatch({});
       })

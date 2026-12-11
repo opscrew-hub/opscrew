@@ -841,13 +841,17 @@ describe("the paused job", { timeout: 180_000 }, () => {
   const job = (text: string) => jobsOf(text).paused as JobDoc;
 
   it("holds no permission and no secret, and reads the variable through its environment", () => {
+    // Only a server's workflow that takes values_only says what a values-only rollout skipped.
+    const valuesOnly = {
+      VALUES_ONLY: "${{ inputs.values_only && needs.changes.outputs.digest || '' }}",
+    };
     const flows = [
-      [prod, "shop/prod"],
-      [content(portainerTestPlan()), "shop/prod"],
-      [renderWorkflow(cloudflarePlan(), ctx).content, "example-app/prod"],
-      [renderWorkflow(pagesPlan(), ctx).content, "example-app/prod"],
+      [prod, "shop/prod", valuesOnly],
+      [content(portainerTestPlan()), "shop/prod", {}],
+      [renderWorkflow(cloudflarePlan(), ctx).content, "example-app/prod", {}],
+      [renderWorkflow(pagesPlan(), ctx).content, "example-app/prod", {}],
     ] as const;
-    for (const [flow, key] of flows) {
+    for (const [flow, key, extra] of flows) {
       const paused = job(flow);
       expect(paused.permissions).toEqual({});
       expect(paused["runs-on"]).toBe("ubuntu-latest");
@@ -855,6 +859,7 @@ describe("the paused job", { timeout: 180_000 }, () => {
       expect(paused.steps[0]?.env).toEqual({
         KEY: key,
         PAUSED: "${{ vars.OPSCREW_DEPLOY_PAUSED }}",
+        ...extra,
       });
       expect(paused.steps[0]?.run).not.toContain("${{");
       expect(JSON.stringify(paused)).not.toContain("secrets.");
@@ -881,7 +886,8 @@ describe("the paused job", { timeout: 180_000 }, () => {
     "}",
   ].join("\n");
 
-  function say(flow: string, paused: string, fakes: string) {
+  /** The paused job's step run by bash; `VALUES_ONLY` is empty unless `env` sets it. */
+  function say(flow: string, paused: string, fakes: string, env: Record<string, string> = {}) {
     const step = job(flow).steps[0];
     writeFileSync(join(work, "summary"), "");
     const result = spawnSync("bash", ["-c", `${fakes}\n${step?.run ?? ""}`], {
@@ -891,6 +897,8 @@ describe("the paused job", { timeout: 180_000 }, () => {
         PAUSED: paused,
         GITHUB_SHA: "f".repeat(40),
         GITHUB_STEP_SUMMARY: `${work}/summary`,
+        VALUES_ONLY: "",
+        ...env,
       },
       encoding: "utf8",
     });
@@ -928,6 +936,15 @@ describe("the paused job", { timeout: 180_000 }, () => {
     expect(result.summary).toBe(text);
     // Only the short commit and digest: never the commit rolled back from.
     expect(result.out).not.toContain(FROM.slice(0, 7));
+  });
+
+  it.skipIf(!bash)("says a values-only rollout neither built nor rolled out its values", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const result = say(prod, pausedFor("shop/prod"), jqFake, { VALUES_ONLY: digest });
+    expect(result.status, result.out).toBe(0);
+    const text = `${ROLLED_BACK} This run would have rolled out new values for fffffff but didn't deploy them. \`opscrew rollback --resume --deploy\` deploys the branch's latest commit.`;
+    expect(result.out.trim()).toBe(`::notice::${text}`);
+    expect(result.summary).toBe(text);
   });
 
   it.skipIf(!bash)("names a further app's flags, and promotion for a promoted environment", () => {

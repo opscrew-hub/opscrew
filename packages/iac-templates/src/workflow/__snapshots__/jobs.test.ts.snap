@@ -299,6 +299,7 @@ jobs:
         env:
           KEY: "shop/prod"
           PAUSED: \${{ vars.OPSCREW_DEPLOY_PAUSED }}
+          VALUES_ONLY: \${{ inputs.values_only && needs.changes.outputs.digest || '' }}
         run: |
           set -euo pipefail
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
@@ -307,7 +308,9 @@ jobs:
             commit="$(field commit)"
             image="$(field image)"
             if [[ "$image" == sha256:* ]]; then image="\${image:0:19}"; fi
-            text="Deploys of $KEY are paused since $since: \\\`opscrew rollback\\\` pinned it to \${commit:0:7} (\${image}). This run built \${GITHUB_SHA:0:7} but didn't deploy it. \\\`opscrew rollback --resume --deploy\\\` deploys the branch's latest commit."
+            skipped="This run built \${GITHUB_SHA:0:7} but didn't deploy it."
+            if [[ -n "$VALUES_ONLY" ]]; then skipped="This run would have rolled out new values for \${GITHUB_SHA:0:7} but didn't deploy them."; fi
+            text="Deploys of $KEY are paused since $since: \\\`opscrew rollback\\\` pinned it to \${commit:0:7} (\${image}). \${skipped} \\\`opscrew rollback --resume --deploy\\\` deploys the branch's latest commit."
           elif [[ "$(field reason)" == rotation ]]; then
             text="Deploys of $KEY are paused since $since for a credential rotation's window: \\\`opscrew rotate\\\` with its services, or with \\\`--undo\\\`, ends it."
           else
@@ -602,6 +605,9 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+          values=
+          if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -639,6 +645,7 @@ jobs:
                 fi
               fi
               rm -f .database.changed
+              restore_values
               docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
               docker compose up -d --no-deps app-proxy
               trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true' EXIT
@@ -655,12 +662,16 @@ jobs:
               docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null
             } >&2
             if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-            rm -f .env.previous .processes.previous
+            rm -f .env.previous .processes.previous .start.switched
             echo "$result"
             exit 0
           fi
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi
-          if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+          if cmp -s .env .env.previous; then
+            if [ -z "$values" ]; then echo no-previous; exit 0; fi
+            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
+          fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -668,6 +679,7 @@ jobs:
           fi
           APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
           export APP_IMAGE
+          restore_values
           {
             docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
             docker compose up -d --no-deps app-proxy
@@ -690,7 +702,7 @@ jobs:
             done
           } >&2
           if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-          rm -f .env.previous .processes.previous
+          rm -f .env.previous .processes.previous .start.switched
           echo restored
           REMOTE
           outcome=unchanged

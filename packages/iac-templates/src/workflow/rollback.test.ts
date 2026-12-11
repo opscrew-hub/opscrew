@@ -1,6 +1,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: bash and GitHub Actions syntax, not JavaScript templates.
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,7 +17,7 @@ import { generateP256, selfSignedClientCertificate } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { parse, parseAllDocuments } from "yaml";
 import { testPlan, testServices } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { EDGE_VERSION, EDGE_VERSION_KEY, renderEdgeCompose } from "../edge";
@@ -40,6 +41,7 @@ import {
   withSqlite,
 } from "./__fixtures__/plans";
 import { fakeBin } from "./__fixtures__/sh";
+import { renderGitLabPipeline } from "./gitlab";
 import { type ServiceInitStep, switchCommands } from "./switch";
 
 /*
@@ -47,7 +49,7 @@ import { type ServiceInitStep, switchCommands } from "./switch";
  * `ssh` runs the server script with `sh` locally, /srv mapped to $WORK/srv, `scp` logs its
  * arguments and copies the repository's files that exist, `flock` only logs, and `docker` is a fake
  * that keeps each Compose project's containers in a file and plays the shared edge's kamal-proxy,
- * which routes to a container unless its image is in UNHEALTHY.
+ * which routes to a container unless its image, or the values it was created with, is in UNHEALTHY.
  */
 
 const plan: DeployPlan = DeployPlanSchema.parse({
@@ -192,7 +194,9 @@ const FAKE_DOCKER = [
   '  local n; n="$(next_id)"',
   '  local image; image="$(image_now)"',
   '  local status=running; [[ " ${EXITED:-} " == *" $image "* ]] && status=exited',
-  '  echo "c$n $project-app-$n $image $status" >> "$state"',
+  // The values it starts with: app.env's first line, as Compose reads the file when it creates it.
+  '  local values; values="$(head -n 1 app.env 2> /dev/null | tr -d " ")"',
+  '  echo "c$n $project-app-$n $image $status ${values:--}" >> "$state"',
   "}",
   "up_process() {",
   '  local image; image="$(image_now)"',
@@ -292,7 +296,8 @@ const FAKE_DOCKER = [
   '    target=""; prev=""; for arg in "$@"; do [[ "$prev" == --target ]] && target="$arg"; prev="$arg"; done',
   '    image="$(cat "$WORK"/containers-* | awk -v n="${target%:*}" \'$2 == n { print $3 }\')"',
   '    status="$(cat "$WORK"/containers-* | awk -v n="${target%:*}" \'$2 == n { print $4 }\')"',
-  '    if [[ "$status" != running || " ${UNHEALTHY:-} " == *" $image "* ]]; then',
+  '    values="$(cat "$WORK"/containers-* | awk -v n="${target%:*}" \'$2 == n { print $5 }\')"',
+  '    if [[ "$status" != running || " ${UNHEALTHY:-} " == *" $image "* || ( -n "$values" && " ${UNHEALTHY:-} " == *" $values "* ) ]]; then',
   '      echo "Error: target failed to become healthy within configured timeout (60s)" >&2; exit 1',
   "    fi",
   '    mkdir -p "$WORK/routes"; echo "$target" > "$WORK/routes/$7" ;;',
@@ -423,6 +428,12 @@ const containers = (app = "shop") =>
     .split("\n")
     .filter(Boolean)
     .map((line) => line.split(" ")[2]);
+/** The values (app.env's first line, `-` for none) each of the app's containers was created with. */
+const containerValues = (app = "shop") =>
+  file(`containers-${app}`)
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" ")[4]);
 /** The image of the container kamal-proxy sends the app's traffic to. */
 const routed = (app = "shop") => {
   const name = file(`routes/${app}`).split(":")[0];
@@ -776,6 +787,135 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(containers()).toEqual([OLD]);
       expect(routed()).toBe(OLD);
       expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+    });
+  });
+
+  describe("a rollout of new values (FR-7713): the rollback puts the previous app.env back", () => {
+    const INFO = "LOG_LEVEL=info";
+    const DEBUG = "LOG_LEVEL=debug";
+    /** OLD serving with INFO, which an earlier deploy wrote; then this run's upload of DEBUG. */
+    const deployedWithInfo = (steps: ReturnType<typeof scripts>) => {
+      server({ ".env": OLD }, []);
+      writeFileSync(appFile("app.env"), `${INFO}\n`);
+      writeFileSync(join(work, "containers-shop"), `c90 shop-app-90 ${OLD} running ${INFO}\n`);
+      mkdirSync(join(work, "routes"));
+      writeFileSync(join(work, "routes", "shop"), "shop-app-90:3000\n");
+      const upload = run(steps.upload, { OPSCREW_APP_ENV: DEBUG });
+      expect(upload.status, upload.output).toBe(0);
+      expect(read("app.env")).toBe(DEBUG);
+    };
+    /** The app serves OLD with the values it had, and app.env holds them again. */
+    const backOnInfo = () => {
+      expect(read("app.env")).toBe(INFO);
+      expect(containers()).toEqual([OLD]);
+      expect(containerValues()).toEqual([INFO]);
+      expect(routed()).toBe(OLD);
+    };
+
+    it("rolling, the running image: a copy with the new values that fails its health check never takes traffic", () => {
+      deployedWithInfo(rolling);
+      const start = run(rolling.start, { IMAGE: OLD, UNHEALTHY: DEBUG });
+      expect(start.status).toBe(1);
+      expect(containerValues()).toEqual([INFO]);
+
+      resetCalls();
+      const rollback = run(rolling.rollback, { IMAGE: OLD });
+      expect(rollback.output).toContain("before the new version took traffic");
+      expect(rollback.output).not.toContain("no earlier version");
+      backOnInfo();
+    });
+
+    it("recreate, the running image: the containers with the new values go, and the old values come back", () => {
+      deployedWithInfo(recreate);
+      const start = run(recreate.start, { IMAGE: OLD, UNHEALTHY: DEBUG });
+      expect(start.status).toBe(1);
+      expect(containers()).toEqual([]);
+
+      resetCalls();
+      const rollback = run(recreate.rollback, { IMAGE: OLD });
+      expect(rollback.output).toContain("restored the previous version");
+      expect(rollback.output).not.toContain("no earlier version");
+      backOnInfo();
+    });
+
+    it("the running image, after the switch (the check from outside failed): the old values come back", () => {
+      for (const scripts of [rolling, recreate]) {
+        setUp();
+        deployedWithInfo(scripts);
+        const start = run(scripts.start, { IMAGE: OLD });
+        expect(start.status, start.output).toBe(0);
+        expect(containerValues()).toEqual([DEBUG]);
+
+        resetCalls();
+        const rollback = run(scripts.rollback, { IMAGE: OLD });
+        expect(rollback.output).toContain("restored the previous version");
+        backOnInfo();
+      }
+    });
+
+    it("a full deploy that fails ends with the previous app.env", () => {
+      for (const scripts of [rolling, recreate]) {
+        setUp();
+        deployedWithInfo(scripts);
+        expect(run(scripts.start, { UNHEALTHY: NEW }).status).toBe(1);
+
+        resetCalls();
+        const rollback = run(scripts.rollback);
+        expect(rollback.output).toMatch(
+          /before the new version took traffic|restored the previous version/,
+        );
+        backOnInfo();
+      }
+    });
+
+    it("GitLab's rollback pipeline (the start script in rollback mode) never restores a stale app.env.previous", () => {
+      const gitlab = DeployPlanSchema.parse({
+        ...plan,
+        cicd: { ...plan.cicd, provider: "gitlab-ci", registry: "gitlab-registry" },
+      });
+      const docs = parseAllDocuments(renderGitLabPipeline(gitlab, ctx).content);
+      const jobs = docs[docs.length - 1]?.toJS() as Record<string, { script?: string[] }>;
+      const rollbackJob = (jobs.rollback?.script ?? []).join("\n");
+      expect(rollbackJob).toContain('sh -s -- "$TARGET_IMAGE" rollback');
+
+      const image = "registry.gitlab.com/acme/shop";
+      const running = `${image}@sha256:${"a".repeat(64)}`;
+      const target = `sha256:${"9".repeat(64)}`;
+      server({ ".env": running }, [running]);
+      // What an earlier GitHub Actions deploy of the server left: the values from before it.
+      writeFileSync(appFile("app.env"), `${INFO}\n`);
+      writeFileSync(appFile("app.env.previous"), "LOG_LEVEL=stale\n");
+      const result = run(rollbackJob, {
+        HOME: work,
+        OPSCREW_HOST: "203.0.113.10",
+        OPSCREW_SSH_PRIVATE_KEY: "key",
+        OPSCREW_SSH_KNOWN_HOSTS: "known",
+        OPSCREW_APP_ENV: DEBUG,
+        CI_REGISTRY: "registry.gitlab.com",
+        CI_REGISTRY_IMAGE: image,
+        CI_REGISTRY_USER: "gitlab-ci-token",
+        CI_JOB_TOKEN: "job-token-placeholder",
+        OPSCREW_ROLLBACK_TO: target,
+      });
+      expect(result.status, result.output).toBe(0);
+      expect(containers()).toEqual([`${image}@${target}`]);
+      // The pipeline's own values, never the stale copy, which stays as it was.
+      expect(read("app.env")).toBe(DEBUG);
+      expect(containerValues()).toEqual([DEBUG]);
+      expect(read("app.env.previous")).toBe("LOG_LEVEL=stale");
+    });
+
+    it("the running image with the same values has still nothing to go back to", () => {
+      server({ ".env": OLD }, []);
+      writeFileSync(appFile("app.env"), `${INFO}\n`);
+      writeFileSync(join(work, "containers-shop"), `c90 shop-app-90 ${OLD} running ${INFO}\n`);
+      expect(run(recreate.upload, { OPSCREW_APP_ENV: INFO }).status).toBe(0);
+      expect(run(recreate.start, { IMAGE: OLD, UNHEALTHY: INFO }).status).toBe(1);
+
+      resetCalls();
+      const rollback = run(recreate.rollback, { IMAGE: OLD });
+      expect(rollback.output).toContain("no earlier version");
+      expect(read("app.env")).toBe(INFO);
     });
   });
 
@@ -1164,6 +1304,27 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(read("app.env")).toBe("LOG_LEVEL=info");
       // Nothing reaches the edge's folder before the start step's lock.
       expect(readdirSync(join(work, "srv", "edge"))).toEqual([]);
+    });
+
+    it("keeps the app.env it replaces as app.env.previous, owner-only, for the rollback", () => {
+      writeFileSync(appFile("app.env"), "LOG_LEVEL=info\n");
+      chmodSync(appFile("app.env"), 0o600);
+      const result = run(rolling.upload, { OPSCREW_APP_ENV: "LOG_LEVEL=debug" });
+      expect(result.status, result.output).toBe(0);
+      expect(read("app.env")).toBe("LOG_LEVEL=debug");
+      expect(read("app.env.previous")).toBe("LOG_LEVEL=info");
+      if (process.platform !== "win32") {
+        expect(statSync(appFile("app.env.previous")).mode & 0o777).toBe(0o600);
+      }
+      expect(result.output).toBe("");
+    });
+
+    it("removes an earlier app.env.previous when there is no app.env to keep", () => {
+      writeFileSync(appFile("app.env.previous"), "LOG_LEVEL=stale\n");
+      const result = run(rolling.upload, { OPSCREW_APP_ENV: "LOG_LEVEL=debug" });
+      expect(result.status, result.output).toBe(0);
+      expect(read("app.env")).toBe("LOG_LEVEL=debug");
+      expect(read("app.env.previous")).toBeUndefined();
     });
 
     it("writes each service's env file from its own secret, printing none of its values", () => {

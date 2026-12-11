@@ -298,6 +298,7 @@ stages:
                           printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                           exit 1
                         fi
+                        rm -f .start.switched
                         echo started > .start.outcome
                         export APP_IMAGE="$1"
                         RUN_IMAGE="$1"
@@ -319,7 +320,7 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -616,6 +617,7 @@ stages:
                           printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                           exit 1
                         fi
+                        rm -f .start.switched
                         echo started > .start.outcome
                         export APP_IMAGE="$1"
                         RUN_IMAGE="$1"
@@ -637,7 +639,7 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1084,6 +1086,7 @@ stages:
                           printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                           exit 1
                         fi
+                        rm -f .start.switched
                         echo started > .start.outcome
                         export APP_IMAGE="$1"
                         RUN_IMAGE="$1"
@@ -1105,7 +1108,7 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1379,6 +1382,7 @@ stages:
                           printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                           exit 1
                         fi
+                        rm -f .start.switched
                         echo started > .start.outcome
                         export APP_IMAGE="$1"
                         RUN_IMAGE="$1"
@@ -1400,7 +1404,7 @@ stages:
                           docker compose pull
                         fi
                         if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                        printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                         docker compose up -d --no-deps --remove-orphans app
                         id="$(docker compose ps -aq app | head -n 1)"
                         if [ -z "$id" ]; then
@@ -1750,6 +1754,7 @@ pipelines:
                       printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                       exit 1
                     fi
+                    rm -f .start.switched
                     echo started > .start.outcome
                     export APP_IMAGE="$1"
                     RUN_IMAGE="$1"
@@ -1771,7 +1776,7 @@ pipelines:
                       docker compose pull
                     fi
                     if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -2005,6 +2010,7 @@ pipelines:
                 printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                 exit 1
               fi
+              rm -f .start.switched
               echo started > .start.outcome
               export APP_IMAGE="$1"
               RUN_IMAGE="$1"
@@ -2026,7 +2032,7 @@ pipelines:
                 docker compose pull
               fi
               if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -2369,6 +2375,7 @@ pipelines:
                       printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                       exit 1
                     fi
+                    rm -f .start.switched
                     echo started > .start.outcome
                     export APP_IMAGE="$1"
                     RUN_IMAGE="$1"
@@ -2390,7 +2397,7 @@ pipelines:
                       docker compose pull
                     fi
                     if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                    printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                     docker compose up -d --no-deps --remove-orphans app
                     id="$(docker compose ps -aq app | head -n 1)"
                     if [ -z "$id" ]; then
@@ -2601,6 +2608,7 @@ pipelines:
                 printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                 exit 1
               fi
+              rm -f .start.switched
               echo started > .start.outcome
               export APP_IMAGE="$1"
               RUN_IMAGE="$1"
@@ -2622,7 +2630,7 @@ pipelines:
                 docker compose pull
               fi
               if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+              printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
               docker compose up -d --no-deps --remove-orphans app
               id="$(docker compose ps -aq app | head -n 1)"
               if [ -z "$id" ]; then
@@ -3183,7 +3191,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
       - id: start
         name: Start the new version
         env:
@@ -3267,6 +3275,7 @@ jobs:
             printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
             exit 1
           fi
+          rm -f .start.switched
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
@@ -3288,7 +3297,7 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -3421,8 +3430,15 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi
-          if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi
+          values=
+          if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+          if cmp -s .env .env.previous; then
+            if [ -z "$values" ]; then echo no-previous; exit 0; fi
+            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
+          fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -3430,6 +3446,7 @@ jobs:
           fi
           APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
           export APP_IMAGE
+          restore_values
           {
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
             docker compose up -d --no-deps --remove-orphans app
@@ -3468,7 +3485,7 @@ jobs:
             fi
           } >&2
           if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-          rm -f .env.previous .processes.previous
+          rm -f .env.previous .processes.previous .start.switched
           echo restored
           REMOTE
           outcome=unchanged
@@ -4249,7 +4266,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
       - id: start
         name: Start the new version
         env:
@@ -4333,6 +4350,7 @@ jobs:
             printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
             exit 1
           fi
+          rm -f .start.switched
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
@@ -4354,7 +4372,7 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -4464,8 +4482,15 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi
-          if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi
+          values=
+          if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+          if cmp -s .env .env.previous; then
+            if [ -z "$values" ]; then echo no-previous; exit 0; fi
+            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
+          fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -4473,6 +4498,7 @@ jobs:
           fi
           APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
           export APP_IMAGE
+          restore_values
           {
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
             docker compose up -d --no-deps --remove-orphans app
@@ -4490,7 +4516,7 @@ jobs:
             fi
           } >&2
           if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-          rm -f .env.previous .processes.previous
+          rm -f .env.previous .processes.previous .start.switched
           echo restored
           REMOTE
           outcome=unchanged
@@ -5021,6 +5047,7 @@ jobs:
         env:
           KEY: "bot/prod"
           PAUSED: \${{ vars.OPSCREW_DEPLOY_PAUSED }}
+          VALUES_ONLY: \${{ inputs.values_only && needs.changes.outputs.digest || '' }}
         run: |
           set -euo pipefail
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
@@ -5029,7 +5056,9 @@ jobs:
             commit="$(field commit)"
             image="$(field image)"
             if [[ "$image" == sha256:* ]]; then image="\${image:0:19}"; fi
-            text="Deploys of $KEY are paused since $since: \\\`opscrew rollback\\\` pinned it to \${commit:0:7} (\${image}). This run built \${GITHUB_SHA:0:7} but didn't deploy it. \\\`opscrew rollback --resume --deploy\\\` deploys the branch's latest commit."
+            skipped="This run built \${GITHUB_SHA:0:7} but didn't deploy it."
+            if [[ -n "$VALUES_ONLY" ]]; then skipped="This run would have rolled out new values for \${GITHUB_SHA:0:7} but didn't deploy them."; fi
+            text="Deploys of $KEY are paused since $since: \\\`opscrew rollback\\\` pinned it to \${commit:0:7} (\${image}). \${skipped} \\\`opscrew rollback --resume --deploy\\\` deploys the branch's latest commit."
           elif [[ "$(field reason)" == rotation ]]; then
             text="Deploys of $KEY are paused since $since for a credential rotation's window: \\\`opscrew rotate\\\` with its services, or with \\\`--undo\\\`, ends it."
           else
@@ -5292,7 +5321,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
       - id: start
         name: Start the new version
         env:
@@ -5376,6 +5405,7 @@ jobs:
             printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
             exit 1
           fi
+          rm -f .start.switched
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
@@ -5397,7 +5427,7 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -5530,8 +5560,15 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi
-          if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi
+          values=
+          if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+          if cmp -s .env .env.previous; then
+            if [ -z "$values" ]; then echo no-previous; exit 0; fi
+            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
+          fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -5539,6 +5576,7 @@ jobs:
           fi
           APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
           export APP_IMAGE
+          restore_values
           {
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
             docker compose up -d --no-deps --remove-orphans app
@@ -5577,7 +5615,7 @@ jobs:
             fi
           } >&2
           if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-          rm -f .env.previous .processes.previous
+          rm -f .env.previous .processes.previous .start.switched
           echo restored
           REMOTE
           outcome=unchanged
@@ -6108,6 +6146,7 @@ jobs:
         env:
           KEY: "bot/prod"
           PAUSED: \${{ vars.OPSCREW_DEPLOY_PAUSED }}
+          VALUES_ONLY: \${{ inputs.values_only && needs.changes.outputs.digest || '' }}
         run: |
           set -euo pipefail
           field() { jq -r --arg key "$KEY" --arg field "$1" '.[$key][$field] // empty' <<< "$PAUSED"; }
@@ -6116,7 +6155,9 @@ jobs:
             commit="$(field commit)"
             image="$(field image)"
             if [[ "$image" == sha256:* ]]; then image="\${image:0:19}"; fi
-            text="Deploys of $KEY are paused since $since: \\\`opscrew rollback\\\` pinned it to \${commit:0:7} (\${image}). This run built \${GITHUB_SHA:0:7} but didn't deploy it. \\\`opscrew rollback --resume --deploy\\\` deploys the branch's latest commit."
+            skipped="This run built \${GITHUB_SHA:0:7} but didn't deploy it."
+            if [[ -n "$VALUES_ONLY" ]]; then skipped="This run would have rolled out new values for \${GITHUB_SHA:0:7} but didn't deploy them."; fi
+            text="Deploys of $KEY are paused since $since: \\\`opscrew rollback\\\` pinned it to \${commit:0:7} (\${image}). \${skipped} \\\`opscrew rollback --resume --deploy\\\` deploys the branch's latest commit."
           elif [[ "$(field reason)" == rotation ]]; then
             text="Deploys of $KEY are paused since $since for a credential rotation's window: \\\`opscrew rotate\\\` with its services, or with \\\`--undo\\\`, ends it."
           else
@@ -6379,7 +6420,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/bot/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
       - id: start
         name: Start the new version
         env:
@@ -6463,6 +6504,7 @@ jobs:
             printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
             exit 1
           fi
+          rm -f .start.switched
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
@@ -6484,7 +6526,7 @@ jobs:
             docker compose pull
           fi
           if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+          printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
           docker compose up -d --no-deps --remove-orphans app
           id="$(docker compose ps -aq app | head -n 1)"
           if [ -z "$id" ]; then
@@ -6594,8 +6636,15 @@ jobs:
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi
-          if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi
+          values=
+          if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+          if cmp -s .env .env.previous; then
+            if [ -z "$values" ]; then echo no-previous; exit 0; fi
+            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
+          fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -6603,6 +6652,7 @@ jobs:
           fi
           APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
           export APP_IMAGE
+          restore_values
           {
             printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
             docker compose up -d --no-deps --remove-orphans app
@@ -6620,7 +6670,7 @@ jobs:
             fi
           } >&2
           if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-          rm -f .env.previous .processes.previous
+          rm -f .env.previous .processes.previous .start.switched
           echo restored
           REMOTE
           outcome=unchanged
@@ -7225,6 +7275,7 @@ deploy:
         printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
         exit 1
       fi
+      rm -f .start.switched
       echo started > .start.outcome
       export APP_IMAGE="$1"
       RUN_IMAGE="$1"
@@ -7246,7 +7297,7 @@ deploy:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -7484,6 +7535,7 @@ rollback:
         printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
         exit 1
       fi
+      rm -f .start.switched
       echo started > .start.outcome
       export APP_IMAGE="$1"
       RUN_IMAGE="$1"
@@ -7505,7 +7557,7 @@ rollback:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -7940,6 +7992,7 @@ deploy:
         printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
         exit 1
       fi
+      rm -f .start.switched
       echo started > .start.outcome
       export APP_IMAGE="$1"
       RUN_IMAGE="$1"
@@ -7961,7 +8014,7 @@ deploy:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -8176,6 +8229,7 @@ rollback:
         printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
         exit 1
       fi
+      rm -f .start.switched
       echo started > .start.outcome
       export APP_IMAGE="$1"
       RUN_IMAGE="$1"
@@ -8197,7 +8251,7 @@ rollback:
         docker compose pull
       fi
       if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
       docker compose up -d --no-deps --remove-orphans app
       id="$(docker compose ps -aq app | head -n 1)"
       if [ -z "$id" ]; then
@@ -8689,8 +8743,15 @@ keep_failed() {
   ) || true
 }
 edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi
-if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi
+values=
+if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+if cmp -s .env .env.previous; then
+  if [ -z "$values" ]; then echo no-previous; exit 0; fi
+  if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
+fi
 outcome="$(cat .start.outcome 2> /dev/null || true)"
 if [ "$outcome" != kept ]; then
   why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -8698,6 +8759,7 @@ if [ "$outcome" != kept ]; then
 fi
 APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
 export APP_IMAGE
+restore_values
 {
   printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
   docker compose up -d --no-deps --remove-orphans app
@@ -8736,7 +8798,7 @@ export APP_IMAGE
   fi
 } >&2
 if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-rm -f .env.previous .processes.previous
+rm -f .env.previous .processes.previous .start.switched
 echo restored"
 `;
 
@@ -8801,6 +8863,7 @@ if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
   printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
   exit 1
 fi
+rm -f .start.switched
 echo started > .start.outcome
 export APP_IMAGE="$1"
 RUN_IMAGE="$1"
@@ -8822,7 +8885,7 @@ if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>
   docker compose pull
 fi
 if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then
@@ -8933,8 +8996,15 @@ keep_failed() {
   ) || true
 }
 edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
-if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi
-if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi
+values=
+if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+if cmp -s .env .env.previous; then
+  if [ -z "$values" ]; then echo no-previous; exit 0; fi
+  if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
+fi
 outcome="$(cat .start.outcome 2> /dev/null || true)"
 if [ "$outcome" != kept ]; then
   why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -8942,6 +9012,7 @@ if [ "$outcome" != kept ]; then
 fi
 APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
 export APP_IMAGE
+restore_values
 {
   printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
   docker compose up -d --no-deps --remove-orphans app
@@ -8959,7 +9030,7 @@ export APP_IMAGE
   fi
 } >&2
 if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-rm -f .env.previous .processes.previous
+rm -f .env.previous .processes.previous .start.switched
 echo restored"
 `;
 
@@ -9024,6 +9095,7 @@ if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
   printf '::error::Deploys of bot are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
   exit 1
 fi
+rm -f .start.switched
 echo started > .start.outcome
 export APP_IMAGE="$1"
 RUN_IMAGE="$1"
@@ -9045,7 +9117,7 @@ if [ "$MODE" != rollback ] || ! docker image inspect "$APP_IMAGE" > /dev/null 2>
   docker compose pull
 fi
 if crontab -l 2> /dev/null | grep -q ' # opscrew-snapshots bot$'; then crontab -l | grep -v ' # opscrew-snapshots bot$' | crontab -; fi
-printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
 docker compose up -d --no-deps --remove-orphans app
 id="$(docker compose ps -aq app | head -n 1)"
 if [ -z "$id" ]; then

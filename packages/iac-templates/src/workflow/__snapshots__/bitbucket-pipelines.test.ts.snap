@@ -237,6 +237,7 @@ pipelines:
                       printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                       exit 1
                     fi
+                    rm -f .start.switched
                     echo started > .start.outcome
                     export APP_IMAGE="$1"
                     RUN_IMAGE="$1"
@@ -449,7 +450,7 @@ pipelines:
                       _switch_mode=rolling
                       install_edge
                       _switch_mode=""
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                       for id in $old; do
                         docker stop "$id" > /dev/null
                         docker rm "$id" > /dev/null
@@ -465,7 +466,7 @@ pipelines:
                       fi
                       trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                       docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                       docker compose up -d --no-deps --remove-orphans app
                       new="$(docker compose ps -aq app)"
                       name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -667,6 +668,7 @@ pipelines:
                 printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                 exit 1
               fi
+              rm -f .start.switched
               echo started > .start.outcome
               export APP_IMAGE="$1"
               RUN_IMAGE="$1"
@@ -879,7 +881,7 @@ pipelines:
                 _switch_mode=rolling
                 install_edge
                 _switch_mode=""
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                 for id in $old; do
                   docker stop "$id" > /dev/null
                   docker rm "$id" > /dev/null
@@ -895,7 +897,7 @@ pipelines:
                 fi
                 trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                 docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                 docker compose up -d --no-deps --remove-orphans app
                 new="$(docker compose ps -aq app)"
                 name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -1207,6 +1209,7 @@ pipelines:
                       printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                       exit 1
                     fi
+                    rm -f .start.switched
                     echo started > .start.outcome
                     export APP_IMAGE="$1"
                     RUN_IMAGE="$1"
@@ -1419,7 +1422,7 @@ pipelines:
                       _switch_mode=rolling
                       install_edge
                       _switch_mode=""
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                       for id in $old; do
                         docker stop "$id" > /dev/null
                         docker rm "$id" > /dev/null
@@ -1435,7 +1438,7 @@ pipelines:
                       fi
                       trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                       docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                       docker compose up -d --no-deps --remove-orphans app
                       new="$(docker compose ps -aq app)"
                       name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -1637,6 +1640,7 @@ pipelines:
                 printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                 exit 1
               fi
+              rm -f .start.switched
               echo started > .start.outcome
               export APP_IMAGE="$1"
               RUN_IMAGE="$1"
@@ -1849,7 +1853,7 @@ pipelines:
                 _switch_mode=rolling
                 install_edge
                 _switch_mode=""
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                 for id in $old; do
                   docker stop "$id" > /dev/null
                   docker rm "$id" > /dev/null
@@ -1865,7 +1869,7 @@ pipelines:
                 fi
                 trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                 docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                 docker compose up -d --no-deps --remove-orphans app
                 new="$(docker compose ps -aq app)"
                 name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -2177,6 +2181,7 @@ pipelines:
                       printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                       exit 1
                     fi
+                    rm -f .start.switched
                     echo started > .start.outcome
                     export APP_IMAGE="$1"
                     RUN_IMAGE="$1"
@@ -2389,7 +2394,7 @@ pipelines:
                       _switch_mode=rolling
                       install_edge
                       _switch_mode=""
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                       for id in $old; do
                         docker stop "$id" > /dev/null
                         docker rm "$id" > /dev/null
@@ -2405,7 +2410,7 @@ pipelines:
                       fi
                       trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                       docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                      printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                       docker compose up -d --no-deps --remove-orphans app
                       new="$(docker compose ps -aq app)"
                       name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -2607,6 +2612,7 @@ pipelines:
                 printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
                 exit 1
               fi
+              rm -f .start.switched
               echo started > .start.outcome
               export APP_IMAGE="$1"
               RUN_IMAGE="$1"
@@ -2819,7 +2825,7 @@ pipelines:
                 _switch_mode=rolling
                 install_edge
                 _switch_mode=""
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                 for id in $old; do
                   docker stop "$id" > /dev/null
                   docker rm "$id" > /dev/null
@@ -2835,7 +2841,7 @@ pipelines:
                 fi
                 trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
                 docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+                printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
                 docker compose up -d --no-deps --remove-orphans app
                 new="$(docker compose ps -aq app)"
                 name="$(docker inspect --format '{{.Name}}' "$new")"

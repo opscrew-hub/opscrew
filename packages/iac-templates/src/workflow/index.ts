@@ -122,6 +122,7 @@ import {
 } from "./snapshots";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
+  appEnvWrite,
   appFolder,
   appHoldCommands,
   CONTROLLERS_DIR,
@@ -197,6 +198,7 @@ export {
   sqliteFolder,
   storageVolumeFolders,
   supercronicArch,
+  VALUES_ONLY_INPUT,
   WORKER_DB_ENV,
 } from "./shared";
 export {
@@ -724,11 +726,14 @@ function releaseDbEnvPreflightStep(plan: DeployPlan): string[] {
 /**
  * Each env file onto the machine on the stdin of a command `on` it, from its secret (the step's
  * variable of the same name), never in a command line or the log; `dir` is the app's folder.
+ * `app.env` keeps the one it replaces for the rollback ({@link appEnvWrite}).
  */
 function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): string[] {
   return envFiles.map((env) => {
     const value = env.required ? `"\${${env.secret}}"` : `"\${${env.secret}:-}"`;
-    return `    printf '%s\\n' ${value} | ${on(`umask 077 && cat > ${dir}/${env.file}`)}`;
+    const write =
+      env.file === APP_ENV_FILE.file ? appEnvWrite(dir) : `umask 077 && cat > ${dir}/${env.file}`;
+    return `    printf '%s\\n' ${value} | ${on(write)}`;
   });
 }
 
