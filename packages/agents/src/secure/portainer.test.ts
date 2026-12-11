@@ -13,11 +13,12 @@ import {
   portainerProject,
   provisionPortainerProject,
 } from "../drift/__fixtures__/portainer-project";
+import { swarmPlan } from "../portainer/__fixtures__/swarm";
 import { readPortainerConnection, recordPortainerConnection } from "../shared";
 import { runSecure } from "./run";
 
-async function deployed() {
-  const s = await portainerProject();
+async function deployed(o: Parameters<typeof portainerProject>[0] = {}) {
+  const s = await portainerProject(o);
   await provisionPortainerProject(s);
   await deployImage(s);
   return s;
@@ -157,6 +158,31 @@ describe.skipIf(!findExecutable("git"))("opscrew secure for the user's Portainer
     expect(s.deps.reporter.text()).toContain("OpsCrew does not change the host");
     const text = `${await everythingShown(s)}\n${report}`;
     for (const secret of forbiddenIn(s)) expect(text).not.toContain(secret);
+  });
+
+  it("on a Docker Swarm, passes the stacks' services without no-new-privileges, which Swarm has no setting for", async () => {
+    const s = await deployed({ plan: swarmPlan(), swarm: true });
+    const result = await secure(s);
+    const byId = Object.fromEntries(result.hostChecks.map((check) => [check.id, check]));
+    for (const id of ["stack-app-file", "stack-updater-file"]) {
+      expect(byId[id]).toMatchObject({ status: "pass" });
+      expect(byId[id]?.message).toContain(
+        "A Docker Swarm service has no no-new-privileges setting, so OpsCrew does not check it there.",
+      );
+    }
+    // The rest still counts on a Swarm.
+    const app = s.fake.stacks.find((stack) => stack.Name === "opscrew-shop");
+    if (app === undefined) throw new Error("no app stack");
+    app.file = `${app.file}\n`.replace(
+      "services:\n",
+      "services:\n  extra:\n    image: busybox\n    privileged: true\n",
+    );
+    const again = Object.fromEntries(
+      (await secure(s)).hostChecks.map((check) => [check.id, check]),
+    );
+    expect(again["stack-app-file"]).toMatchObject({ status: "fail", severity: "critical" });
+    expect(again["stack-app-file"]?.message).toContain("extra runs privileged");
+    expect(again["stack-app-file"]?.message).not.toContain("no-new-privileges");
   });
 
   it("checks each service's login through the app stack's variables, by name only", async () => {

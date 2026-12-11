@@ -145,19 +145,24 @@ function mountsDockerSocket(volumes: unknown): boolean {
   });
 }
 
+/** Said of a Swarm stack's hardening: why `no-new-privileges` is not checked there. */
+const SWARM_NO_NEW_PRIVILEGES =
+  "A Docker Swarm service has no no-new-privileges setting, so OpsCrew does not check it there.";
+
 /**
  * The hardening of a stack file, service by service: every service runs with
- * `no-new-privileges`, none is privileged, shares the host's network, PID or IPC namespace, adds
- * capabilities or mounts the Docker socket, each rotates its logs, and the stack publishes only the
- * host ports the plan's web mode needs. `where` names the environment's ` --env <name>` and deploy
- * branch for the remediations.
+ * `no-new-privileges` (not on a Docker Swarm, `swarm`, whose services have no such setting), none
+ * is privileged, shares the host's network, PID or IPC namespace, adds capabilities or mounts the
+ * Docker socket, each rotates its logs, and the stack publishes only the host ports the plan's web
+ * mode needs. `where` names the environment's ` --env <name>` and deploy branch for the
+ * remediations.
  */
 function fileChecks(
   role: Role,
   name: string,
   file: string | undefined,
   allowedPorts: readonly number[],
-  where: { flag: string; branch: string },
+  where: { flag: string; branch: string; swarm: boolean },
 ): CheckResult[] {
   const { flag } = where;
   const id = `stack-${role}-file`;
@@ -198,7 +203,7 @@ function fileChecks(
   for (const [service, spec] of Object.entries(services).sort(([a], [b]) => a.localeCompare(b))) {
     if (typeof spec !== "object" || spec === null) continue;
     const options = Array.isArray(spec.security_opt) ? spec.security_opt.map(String) : [];
-    if (!options.some((option) => /^no-new-privileges(:true)?$/.test(option))) {
+    if (!where.swarm && !options.some((option) => /^no-new-privileges(:true)?$/.test(option))) {
       problems.push({ severity: "medium", text: `${service} runs without no-new-privileges` });
     }
     if (spec.privileged === true) {
@@ -250,7 +255,7 @@ function fileChecks(
         title,
         "medium",
         "pass",
-        `Every service runs with no-new-privileges and rotated logs, none is privileged or reaches the Docker socket, and ${ports.length === 0 ? "the stack publishes no host port" : `the stack publishes only host port${ports.length === 1 ? "" : "s"} ${ports.join(", ")}`}.`,
+        `Every service runs with ${where.swarm ? "" : "no-new-privileges and "}rotated logs, none is privileged or reaches the Docker socket, and ${ports.length === 0 ? "the stack publishes no host port" : `the stack publishes only host port${ports.length === 1 ? "" : "s"} ${ports.join(", ")}`}.${where.swarm ? ` ${SWARM_NO_NEW_PRIVILEGES}` : ""}`,
       ),
     ];
   }
@@ -479,6 +484,7 @@ export async function portainerSecurityChecks(
         ...fileChecks(role, name, stack.file, role === "app" ? publishedPorts(target) : [], {
           flag,
           branch: portainerDeployBranch(plan),
+          swarm: target.swarm === true,
         }),
       );
     }
