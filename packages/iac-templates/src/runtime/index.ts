@@ -66,13 +66,13 @@ import {
   appVolumes,
   crontab,
   extraServer,
+  garageFolder,
   memoryLimit,
   oneOffStart,
   renderProcesses,
   renderServices,
   SERVER_CRONTAB,
   STACK_CRONTAB,
-  storageFolder,
 } from "./components";
 import {
   checkGameServerAgent,
@@ -503,22 +503,15 @@ export function renderServerCompose(
   // The storage server (076) runs Garage alone: it joins the storage edge's network, where Caddy
   // reaches it, and its volume is bound to `<root>/<app>/garage`, which Docker never creates, so
   // Garage can't start while the volume is missing.
-  const storage = storageFolder(plan, name);
-  for (const service of storage === undefined ? [] : servicesRunningOn(plan, name)) {
+  const garageDir = garageFolder(plan, name);
+  for (const service of garageDir === undefined ? [] : servicesRunningOn(plan, name)) {
     const garage = services[service.name] as { networks: string[] };
     services[service.name] = { ...garage, networks: [...garage.networks, STORAGE_EDGE_NETWORK] };
   }
   const volume = () =>
-    storage === undefined
+    garageDir === undefined
       ? {}
-      : {
-          driver: "local",
-          driver_opts: {
-            type: "none",
-            o: "bind",
-            device: `${storage.root}/${plan.app.name}/garage`,
-          },
-        };
+      : { driver: "local", driver_opts: { type: "none", o: "bind", device: garageDir } };
   const roleDesc =
     isWebCopy || hasWorkers
       ? "the app's copies and services placed there"
@@ -533,7 +526,7 @@ export function renderServerCompose(
     services,
     networks: {
       internal: {},
-      ...(storage === undefined ? {} : { [STORAGE_EDGE_NETWORK]: { external: true } }),
+      ...(garageDir === undefined ? {} : { [STORAGE_EDGE_NETWORK]: { external: true } }),
     },
     ...(volumes.length > 0
       ? { volumes: Object.fromEntries(volumes.map((key) => [key, volume()])) }

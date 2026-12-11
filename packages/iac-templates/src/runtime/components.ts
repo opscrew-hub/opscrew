@@ -237,6 +237,19 @@ export function storageFolder(
 }
 
 /**
+ * The folder Garage's volume is bound to on `server` when it is the plan's storage server (076):
+ * `<root>/<app>/garage` in its storage folder ({@link storageFolder}). Undefined for any other
+ * server.
+ */
+export function garageFolder(
+  plan: Pick<DeployPlan, "servers" | "app">,
+  server: string,
+): string | undefined {
+  const storage = storageFolder(plan, server);
+  return storage === undefined ? undefined : `${storage.root}/${plan.app.name}/garage`;
+}
+
+/**
  * The container that raises the host kernel settings of all the services on `server`
  * ({@link hostSysctl}: `vm.max_map_count` for the search engines) once before they start on each
  * deploy; a value already at least as high stays. Privileged because these settings belong to the
