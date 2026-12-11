@@ -80,6 +80,11 @@ describe("digitaloceanConnector credentials", () => {
         "image:create",
         "image:read",
         "snapshot:read",
+        "block_storage:create",
+        "block_storage:read",
+        "block_storage:update",
+        "block_storage:delete",
+        "block_storage_action:create",
       ],
     });
   });
