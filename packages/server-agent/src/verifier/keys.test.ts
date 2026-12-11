@@ -48,16 +48,20 @@ describe("parseKeys (FR-7622)", () => {
   });
 });
 
-/** A fake keys file and clock: `write` changes the file's content and mtime. */
+/**
+ * A fake keys file and clock: `write` changes the file's content and mtime; `swap` replaces the
+ * file by a rename that keeps its mtime and size, so only the inode changes.
+ */
 function fakeFile(initial: string | undefined) {
   let content = initial;
   let mtimeMs = 1000;
+  let ino = 1;
   let reads = 0;
   let clock = 0;
   const fs: KeysFs = {
     stat: async () => {
       if (content === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-      return { mtimeMs, size: Buffer.byteLength(content), ino: 1 };
+      return { mtimeMs, size: Buffer.byteLength(content), ino };
     },
     readFile: async () => {
       reads += 1;
@@ -75,6 +79,10 @@ function fakeFile(initial: string | undefined) {
       content = next;
       mtimeMs += 1;
     },
+    swap: (next: string) => {
+      content = next;
+      ino += 1;
+    },
     reads: () => reads,
   };
 }
@@ -89,6 +97,16 @@ describe("keyStore", () => {
     expect([...((await keys()) ?? new Map()).keys()]).toEqual(["k1"]);
     file.tick(1500);
     expect([...((await keys()) ?? new Map()).keys()]).toEqual(["k2", "k1"]);
+  });
+
+  it("reads the file again when only its inode changed", async () => {
+    const file = fakeFile(`k1 ${one}`);
+    const keys = keyStore({ path: "/keys/links.keys", fs: file.fs, now: file.now });
+    expect([...((await keys()) ?? new Map()).keys()]).toEqual(["k1"]);
+    file.swap(`k2 ${two}`);
+    file.tick(1000);
+    expect([...((await keys()) ?? new Map()).keys()]).toEqual(["k2"]);
+    expect(file.reads()).toBe(2);
   });
 
   it("checks the file at most once a second and reads it only when it changed", async () => {

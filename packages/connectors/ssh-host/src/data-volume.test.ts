@@ -3,7 +3,7 @@
  * with every disk tool stubbed (`lsblk`, `blkid`, `mkfs.ext4`, `mount`, `mountpoint`, `findmnt`,
  * `chattr`, `dumpe2fs`, `resize2fs`, `df`, `stat`), against files under a temporary root.
  */
-import { rmSync } from "node:fs";
+import { rmSync, symlinkSync } from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { BASH_AVAILABLE, ShellHarness } from "./__fixtures__/shell-harness";
 import { type DataVolumeFacts, type DataVolumeInput, dataVolumeMarker } from "./data-volume";
@@ -61,13 +61,15 @@ echo "Block count:              $((fs / 4096))"
 echo "Block size:               4096"`,
   resize2fs: `cp "$S/disk-bytes" "$S/fs-bytes"`,
   // The volume's own files appear at the mount point only once it is mounted.
-  mount: `[ -e "$S/immutable" ] || touch "$S/mounted-mutable"
+  mount: `if [ -e "$S/mount-fails" ]; then echo "mount: wrong fs type, bad option, bad superblock" >&2; exit 32; fi
+[ -e "$S/immutable" ] || touch "$S/mounted-mutable"
 [ ! -e "$1/.opscrew-volume" ] || touch "$S/marker-before-mount"
 [ ! -e "$S/volume-marker" ] || cp "$S/volume-marker" "$1/.opscrew-volume"
 touch "$S/mounted"`,
   mountpoint: `[ -e "$S/mounted" ]`,
   findmnt: `[ -e "$S/mounted" ] && cat "$S/source"`,
-  chattr: `touch "$S/immutable"`,
+  chattr: `if [ -e "$S/chattr-fails" ]; then echo "chattr: Operation not supported" >&2; exit 1; fi
+touch "$S/immutable"`,
   systemctl: "exit 0",
   df: `set -- $(cat "$S/df" 2>/dev/null || echo "21474836480 1048576 21473787904")
 printf 'Filesystem 1-blocks Used Available Capacity Mounted on\\n/dev/sdb %s %s %s 1%% /srv/storage\\n' "$1" "$2" "$3"`,
@@ -323,9 +325,14 @@ describe.skipIf(!BASH_AVAILABLE)(
         /holds the server's root file system/,
       ],
       [
-        "a size more than 1 GiB off",
+        "a size more than 1 GiB over",
         (s) => s.write("/state/disk-bytes", `${20 * GIB + GIB + 1}\n`),
         new RegExp(`is ${20 * GIB + GIB + 1} bytes, but the plan's volume is ${20 * GIB} bytes`),
+      ],
+      [
+        "a size more than 1 GiB under",
+        (s) => s.write("/state/disk-bytes", `${20 * GIB - GIB - 1}\n`),
+        new RegExp(`is ${20 * GIB - GIB - 1} bytes, but the plan's volume is ${20 * GIB} bytes`),
       ],
       ["a missing path", (s) => rmSync(s.native(DEVICE_FILE)), /is not on the server/],
       [
@@ -400,6 +407,85 @@ describe.skipIf(!BASH_AVAILABLE)(
       expect(result.state).toBe("failed");
       expect(result.stderr).toMatch(/already has a line for .*\/srv\/storage/);
       expect(changes(s)).toEqual([]);
+    });
+
+    it("refuses another fstab line for the mount point on a disk OpsCrew already formatted", () => {
+      const s = harness();
+      ours(s);
+      s.write("/state/volume-marker", `${MARKER}\n`);
+      s.write(
+        FSTAB,
+        `${s.read(FSTAB)}UUID=99999999-0000-4000-8000-000000000009 ${s.posix("/srv/storage")} ext4 defaults 0 2\n`,
+      );
+      const before = s.read(FSTAB);
+      const result = runStep(s, planFor(VOLUME));
+      expect(result.state).toBe("failed");
+      expect(result.stderr).toMatch(
+        /already has a line for .*\/srv\/storage .* that is not this volume's/,
+      );
+      expect(changes(s)).toEqual([]);
+      expect(s.read(FSTAB)).toBe(before);
+    });
+
+    /** The check's verdict on the step, as the apply reads it. */
+    function checkState(s: ShellHarness): string | undefined {
+      const [step] = planFor(VOLUME).steps;
+      if (step === undefined) throw new Error("no step");
+      const check = s.run(redirected(stepScripts(planFor(VOLUME), step).check));
+      return /^state=(.*)$/m.exec(check.stdout)?.[1];
+    }
+
+    it("sees another disk mounted at the mount point of a marked volume, and stops", () => {
+      const s = harness();
+      mounted(s);
+      // The volume's disk is not mounted; another device is, holding the same marker.
+      s.write("/state/tree", "/dev/sdb disk\n");
+      s.write("/state/source", "/dev/sdc\n");
+      expect(checkState(s)).toBe("change");
+      const result = runStep(s, planFor(VOLUME));
+      expect(result.state).toBe("failed");
+      expect(result.stderr).toMatch(/Another disk is mounted at .*\/srv\/storage/);
+      expect(changes(s)).toEqual([]);
+    });
+
+    it("sees a removed fstab line, and adds exactly one back", () => {
+      const s = harness();
+      mounted(s);
+      s.write(FSTAB, "UUID=0f0f0f0f-0000-4000-8000-000000000001 / ext4 defaults 0 1\n");
+      expect(checkState(s)).toBe("change");
+      const result = runStep(s, planFor(VOLUME));
+      expect(result, result.stderr).toMatchObject({ state: "changed" });
+      expect(fstabLines(s)).toEqual([
+        "UUID=0f0f0f0f-0000-4000-8000-000000000001 / ext4 defaults 0 1",
+        `UUID=${UUID} /srv/storage ext4 ${OPTIONS} 0 2`,
+      ]);
+      expect(changes(s)).toEqual([]);
+    });
+
+    it.each([
+      [
+        "chattr",
+        "/state/chattr-fails",
+        /could not make the empty folder .*\/srv\/storage immutable \(chattr \+i\), so it did not mount the volume\. Check that the root file system supports file attributes/,
+        1,
+      ],
+      [
+        "mount",
+        "/state/mount-fails",
+        /The volume did not mount at .*\/srv\/storage\. Check the server's log for the mount error/,
+        2,
+      ],
+    ])("stops with a plain message when %s fails", (_, flag, message, calls) => {
+      const s = harness();
+      ours(s);
+      s.write("/state/volume-marker", `${MARKER}\n`);
+      s.write(flag, "");
+      const result = runStep(s, planFor(VOLUME));
+      expect(result.state).toBe("failed");
+      expect(result.stderr).toMatch(message);
+      // chattr stops before the mount; nothing is marked either way.
+      expect(changes(s)).toHaveLength(calls);
+      expect(s.exists("/state/mounted")).toBe(false);
     });
 
     it("reads the mount, the marker, the size and the use without changing anything", () => {
@@ -482,6 +568,12 @@ describe.skipIf(!BASH_AVAILABLE)(
           (s) => s.write("/state/df", "2000000000 1999000000 1000000\n"),
           FOLDER,
           /has 1000000 bytes free, and the storage folder needs at least 1 GiB/,
+        ],
+        [
+          "a folder that goes through a symbolic link",
+          (s) => symlinkSync("files", s.native("/srv/link")),
+          { ...FOLDER, dir: "/srv/link" },
+          /\/srv\/link goes through a symbolic link \(it is .*\/srv\/files\)/,
         ],
         [
           "a marker naming another app",

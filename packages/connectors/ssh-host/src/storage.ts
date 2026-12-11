@@ -80,6 +80,8 @@ export function storageSftpDropIn(root: string, app: string): string {
     "    AllowTcpForwarding no",
     "    X11Forwarding no",
     "    PermitTTY no",
+    // The key's `restrict` doesn't cover tunnel devices: an own server's `PermitTunnel yes` would.
+    "    PermitTunnel no",
     "",
   ].join("\n");
 }

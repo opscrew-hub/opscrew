@@ -4,8 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { signLink } from "./sign";
 import { type LinkKeys, type RefusalReason, verifyLink } from "./verify";
 
-/** Counts every HMAC the verifier computes (SC-7602). */
-const hmacCalls = vi.hoisted(() => ({ count: 0 }));
+/**
+ * Counts every HMAC the verifier computes (SC-7602), and records the byte lengths of each
+ * `timingSafeEqual` comparison, so the MAC is shown compared in constant time on 32 raw bytes.
+ */
+const hmacCalls = vi.hoisted(() => ({ count: 0, compared: [] as [number, number][] }));
 vi.mock("node:crypto", async (importOriginal) => {
   const crypto = await importOriginal<typeof import("node:crypto")>();
   return {
@@ -14,11 +17,16 @@ vi.mock("node:crypto", async (importOriginal) => {
       hmacCalls.count += 1;
       return crypto.createHmac(...args);
     },
+    timingSafeEqual: (a: NodeJS.ArrayBufferView, b: NodeJS.ArrayBufferView) => {
+      hmacCalls.compared.push([a.byteLength, b.byteLength]);
+      return crypto.timingSafeEqual(a, b);
+    },
   };
 });
 
 afterEach(() => {
   hmacCalls.count = 0;
+  hmacCalls.compared = [];
 });
 
 /** A 64-hex secret made at run time, so no secret-shaped literal is committed. */
@@ -56,13 +64,15 @@ const { sig } = parts(valid);
 
 /**
  * Checks one request: `undefined` expects it accepted, a reason expects that refusal. Every refusal
- * before the MAC must leave the HMAC counter at 0; an accepted link or a wrong MAC computes one.
+ * before the MAC must leave the HMAC counter at 0 and call no `timingSafeEqual`; an accepted link or
+ * a wrong MAC computes one HMAC and compares it once with `timingSafeEqual` on two 32-byte buffers.
  */
 function expectOutcome(
   input: { method?: string; uri: string; now?: number },
   expected: RefusalReason | undefined,
 ): void {
   hmacCalls.count = 0;
+  hmacCalls.compared = [];
   const result = verifyLink({
     method: input.method ?? "GET",
     uri: input.uri,
@@ -70,7 +80,9 @@ function expectOutcome(
     keys,
   });
   expect(result).toEqual(expected === undefined ? { ok: true } : { ok: false, reason: expected });
-  expect(hmacCalls.count).toBe(expected === undefined || expected === "mac" ? 1 : 0);
+  const reachesMac = expected === undefined || expected === "mac";
+  expect(hmacCalls.count).toBe(reachesMac ? 1 : 0);
+  expect(hmacCalls.compared).toEqual(reachesMac ? [[32, 32]] : []);
 }
 
 describe("verifyLink, in the plan's order of checks", () => {
@@ -95,12 +107,17 @@ describe("verifyLink, in the plan's order of checks", () => {
   });
 
   describe("the path's form (FR-7619)", () => {
-    it.each(["/a", "/a/b.c", "/%C3%A9.pdf", "/x~y_z-1.txt", "/invoices/2026/a.pdf", "/a%20b.txt"])(
-      "accepts %s",
-      (path) => {
-        expectOutcome({ uri: link(path) }, undefined);
-      },
-    );
+    it.each([
+      "/a",
+      "/a/b.c",
+      "/%C3%A9.pdf",
+      "/x~y_z-1.txt",
+      "/invoices/2026/a.pdf",
+      "/a%20b.txt",
+      "/%252E%252E/x",
+    ])("accepts %s", (path) => {
+      expectOutcome({ uri: link(path) }, undefined);
+    });
 
     it.each([
       ["a double slash", "/a//b"],

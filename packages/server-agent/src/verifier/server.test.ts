@@ -32,7 +32,7 @@ async function start(options: { noKeys?: boolean } = {}) {
   const send = (
     method: string,
     path: string,
-    headers: Record<string, string> = {},
+    headers: Record<string, string | string[]> = {},
   ): Promise<{ status: number; body: string; headers: Record<string, unknown> }> =>
     new Promise((resolve, reject) => {
       const req = request({ host: "127.0.0.1", port, method, path, headers }, (res) => {
@@ -81,6 +81,15 @@ describe("the verifier's server", () => {
       Cookie: "a=b",
     });
     expect(answer.status).toBe(403);
+  });
+
+  it("answers 403 when X-Forwarded-Uri is sent twice, even with a valid link in each", async () => {
+    const { send } = await start();
+    const answer = await send("GET", "/verify", {
+      "X-Forwarded-Method": "GET",
+      "X-Forwarded-Uri": [valid, valid],
+    });
+    expect(answer).toMatchObject({ status: 403, body: "" });
   });
 
   it("refuses every link while the keys file is missing or malformed", async () => {

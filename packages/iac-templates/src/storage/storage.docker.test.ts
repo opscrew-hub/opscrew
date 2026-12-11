@@ -407,6 +407,8 @@ describe.skipIf(reason !== undefined)("the storage edge on Docker (OPSCREW_DOCKE
         ["/a%20b.txt", named["a b.txt"]],
         ["/%C3%A9.pdf", named["é.pdf"]],
         ["/x~y_z-1.txt", named["x~y_z-1.txt"]],
+        // Double encoding is decoded once: `%2520` names the file `a%20b.txt`, never `a b.txt`.
+        ["/a%2520b.txt", decoys["a%20b.txt"]],
       ];
       const answers = client(
         edge,

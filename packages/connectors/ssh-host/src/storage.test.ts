@@ -61,6 +61,7 @@ Match User opscrew-sftp
     AllowTcpForwarding no
     X11Forwarding no
     PermitTTY no
+    PermitTunnel no
 `;
 
 function onlyStep(plan: HostPlan) {

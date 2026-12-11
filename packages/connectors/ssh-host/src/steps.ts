@@ -2288,7 +2288,8 @@ disk_bytes() {
 fs_bytes() {
   dumpe2fs -h "$1" 2>/dev/null | awk -F: '/^Block count:/ { c = $2 } /^Block size:/ { s = $2 } END { if (c > 0 && s > 0) printf "%.0f\\n", c * s }'
 }
-# Whether a disk of $1 bytes is the plan's size, give or take 1 GiB (providers count GB or GiB).
+# Whether a disk of $1 bytes is the plan's size, give or take 1 GiB. Sizes are GiB: a provider
+# that sized volumes in decimal GB would be more than 1 GiB short from 15 GB on, and fail closed.
 planned_size() {
   d=$(($1 - SIZE_BYTES))
   [ "$d" -le "$GIB" ] && [ "$d" -ge "-$GIB" ]
@@ -2377,9 +2378,9 @@ fi
 if [ "$mnt" != "$MOUNT_POINT" ]; then
   install -d -m 0755 "$MOUNT_POINT"
   # Immutable while empty: with the volume missing, nothing can be written to the root disk there.
-  chattr +i "$MOUNT_POINT"
-  mount "$MOUNT_POINT"
-  mountpoint -q "$MOUNT_POINT" || fail "The volume did not mount at $MOUNT_POINT."
+  chattr +i "$MOUNT_POINT" || fail "OpsCrew could not make the empty folder $MOUNT_POINT immutable (chattr +i), so it did not mount the volume. Check that the root file system supports file attributes (ext4 and xfs do), then run the command again."
+  mount "$MOUNT_POINT" || fail "The volume did not mount at $MOUNT_POINT. Check the server's log for the mount error (journalctl -b -t kernel), then run the command again."
+  mountpoint -q "$MOUNT_POINT" || fail "The volume did not mount at $MOUNT_POINT. Check the server's log for the mount error (journalctl -b -t kernel), then run the command again."
 fi
 mark "The volume at $MOUNT_POINT"
 fs=$(fs_bytes "$dev")
