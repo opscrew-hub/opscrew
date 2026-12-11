@@ -578,7 +578,7 @@ export function renderSwarmStack(
 
   // 7. Top-level overlay networks: `edge` has a way out, `internal` none.
   const networks: Record<string, Record<string, unknown>> = {
-    edge: { driver: "overlay", attachable: true },
+    edge: { driver: "overlay" },
     internal: { driver: "overlay", internal: true },
   };
 

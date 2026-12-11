@@ -35,6 +35,9 @@ services:
       resources:
         limits:
           memory: 32M
+      placement:
+        constraints:
+          - node.role == manager
     networks:
       - edge
 networks:
@@ -196,6 +199,9 @@ services:
       resources:
         limits:
           memory: 16M
+      placement:
+        constraints:
+          - node.role == manager
     networks:
       - edge
 networks:
@@ -239,6 +245,9 @@ services:
       resources:
         limits:
           memory: 32M
+      placement:
+        constraints:
+          - node.role == manager
     networks:
       - edge
 networks:

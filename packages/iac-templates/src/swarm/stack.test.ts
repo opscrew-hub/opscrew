@@ -183,9 +183,9 @@ describe("renderSwarmStack", () => {
     });
     const { doc } = render(plan);
 
-    // No container from outside the stack may join the backing services' network.
+    // Neither network is attachable (FR-7505): no plain container from outside the stack may join.
     expect(doc.networks.internal).toEqual({ driver: "overlay", internal: true });
-    expect(doc.networks.edge).toEqual({ driver: "overlay", attachable: true });
+    expect(doc.networks.edge).toEqual({ driver: "overlay" });
     expect(doc.networks.edge).not.toHaveProperty("internal");
     expect(doc.services.db?.networks).toEqual(["internal"]);
     for (const name of ["app", "worker", "cron"]) {

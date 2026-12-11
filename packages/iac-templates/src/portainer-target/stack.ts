@@ -873,8 +873,8 @@ export function renderPlaceholderStack(plan: DeployPlan): RenderedFile {
  * stack's `name` and the service as given. With `target.swarm`, a Compose 3.8 Swarm stack
  * (FR-7503–FR-7505): the service without the keys Swarm ignores (`restart`, `mem_limit`,
  * `memswap_limit`, `security_opt`), one replica that always restarts, its `memoryMb` limit under
- * `deploy`, on the stack's own overlay network `edge` (not attachable), its way out. Portainer
- * names a Swarm stack itself.
+ * `deploy`, on the manager, on the stack's own overlay network `edge` (not attachable), its way out.
+ * Portainer names a Swarm stack itself.
  */
 function ownStack(
   plan: DeployPlan,
@@ -897,6 +897,9 @@ function ownStack(
         replicas: 1,
         restart_policy: { condition: "any", delay: "5s" },
         resources: { limits: { memory: `${memoryMb}M` } },
+        // On the manager, not by id like the services with data: the service reaches Portainer
+        // through host.docker.internal, and with the one manager 0.2.15 allows, that is Portainer's host.
+        placement: { constraints: ["node.role == manager"] },
       };
       return [key, { ...kept, deploy, networks: ["edge"] }];
     }),

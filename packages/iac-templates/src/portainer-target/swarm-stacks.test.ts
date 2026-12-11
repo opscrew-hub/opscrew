@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { portainerTestPlan } from "./__fixtures__/plans";
 import { renderPortainerConnectorStack, renderUpdaterStack } from "./index";
+import { renderNextConnectorStacks } from "./next-connector";
 
 /** The plan on a Portainer Swarm environment (`target.swarm`). */
 function onSwarm(plan: DeployPlan): DeployPlan {
@@ -60,12 +61,13 @@ describe.each([
       expect(Object.keys(doc.services)).toEqual([serviceName]);
     });
 
-    it("limits memory and restarts under deploy (FR-7503)", () => {
+    it("limits memory and restarts under deploy (FR-7503), on the manager, Portainer's host", () => {
       expect(service.deploy).toEqual({
         mode: "replicated",
         replicas: 1,
         restart_policy: { condition: "any", delay: "5s" },
         resources: { limits: { memory } },
+        placement: { constraints: ["node.role == manager"] },
       });
     });
 
@@ -96,5 +98,24 @@ describe("the stacks without target.swarm", () => {
     expect(renderUpdaterStack(plan).content).toMatchSnapshot();
     expect(renderPortainerConnectorStack(plan).content).toMatchSnapshot();
     expect(renderPortainerConnectorStack(plan, { next: true }).content).toMatchSnapshot();
+  });
+});
+
+describe("renderNextConnectorStacks on a Swarm", () => {
+  it("refuses moving the app to another Cloudflare account, saying what to do instead", () => {
+    for (const options of [
+      { web: { mode: "tunnel" }, redeploy: "updater" },
+      { web: { mode: "caddy" }, redeploy: "cloudflare" },
+      { web: { mode: "caddy" }, redeploy: "updater" },
+    ] as const) {
+      expect(() => renderNextConnectorStacks(onSwarm(portainerTestPlan(options)))).toThrow(
+        expect.objectContaining({
+          code: "PHASE_PRECONDITION",
+          message: expect.stringMatching(
+            /Moving an app on a Docker Swarm to another Cloudflare account isn't supported yet\..*standalone Docker environment.*DNS records by hand/s,
+          ),
+        }),
+      );
+    }
   });
 });
