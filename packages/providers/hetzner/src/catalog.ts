@@ -11,6 +11,7 @@ import {
   STATIC_SERVER_TYPES,
   STATIC_SNAPSHOT_PER_GB_HOUR_EUR,
   STATIC_SNAPSHOT_PER_GB_MONTH_EUR,
+  STATIC_VOLUME_PER_GB_MONTH_EUR,
 } from "./static-prices";
 
 export interface HetznerCatalogOptions {
@@ -103,6 +104,9 @@ export class HetznerCatalog implements ComputeCatalog {
       // The API has no hourly snapshot price: derived as in `static-prices.ts`.
       out.snapshotPerGbHour = { amount: perGbMonth / HOURS_TO_MONTHLY_CAP, currency };
     }
+    if (pricing.volume !== undefined) {
+      out.volumePerGbMonth = { amount: pricing.volume.price_per_gb_month.net, currency };
+    }
     return out;
   }
 }
@@ -165,6 +169,7 @@ export class StaticHetznerCatalog implements ComputeCatalog {
       backupPercent: STATIC_BACKUP_PERCENT,
       snapshotPerGbMonth: { amount: STATIC_SNAPSHOT_PER_GB_MONTH_EUR, currency: "EUR" },
       snapshotPerGbHour: { amount: STATIC_SNAPSHOT_PER_GB_HOUR_EUR, currency: "EUR" },
+      volumePerGbMonth: { amount: STATIC_VOLUME_PER_GB_MONTH_EUR, currency: "EUR" },
       pricesIncludeVat: false,
       source: "static",
       asOf: STATIC_PRICES_AS_OF,
