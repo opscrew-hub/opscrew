@@ -395,6 +395,9 @@ names the spec's user story it serves.
     `rotate/edge-origin-token.ts` (`installSnippetOnServer`, `nextEdgeOriginTokenFile`) and how the
     deploy key is generated.
   - **Depends:** wave 1 merged.
+  - **Owns, extended (lead, 2026-12-11):** `packages/agents/src/shared/app-env.ts`'s `storageServer`
+    option; `packages/agents/src/provision/secrets.ts` (passing it through, and `storage` in
+    `KEPT_VALUES`); `packages/agents/src/storage-server/__fixtures__/`.
   - **Accept:**
     - the eight `STORAGE_*` values of the plan's table, the secret ones as secrets; `STORAGE_SFTP_HOST`
       the storage server's private address; `STORAGE_SFTP_HOST_KEY` the pinned host key's
@@ -476,6 +479,8 @@ names the spec's user story it serves.
     - **own server:** destroy's undo removes the storage edge (with the keys file), the SFTP user
       and group, the drop-in, `authorized_keys` and the crontab line, and keeps `<dir>` unless
       `--delete-data`.
+    - **added by the lead (2026-12-11):** removing a storage server also removes its entry from
+      `.opscrew/storage-servers.json` (T7610's record), with a test;
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/agents exec vitest run src/provision/servers.test.ts src/destroy/servers.test.ts src/destroy/own.test.ts && pnpm --filter opscrew exec vitest run src/commands/destroy-storage-server.test.ts src/commands/destroy-servers.test.ts`.
   - **Effort:** high.
 
