@@ -245,3 +245,54 @@ writable folder would have handed each edited file to the deploy user.
   the bounds and the disclosure are unchanged.
 - **`attach` images:** `config-edit` works only when the game's files belong to the deploy user;
   OpsCrew can't set an unknown image's user. Otherwise the edit is refused with the owner named.
+
+## Amendment (2026-12-11): console commands over RCON
+
+**Context.** Native game images (itzg's Minecraft server, Source-engine games, ARK, Palworld,
+Factorio, Conan Exiles, Project Zomboid, Squad) don't run LinuxGSM's tmux session, and many don't
+read the container's stdin, so neither `attach` nor `linuxgsm` reaches their console. They expose
+RCON instead: a TCP protocol with a password, which answers each command.
+
+**Decision (the founder's go-ahead to follow the lead's recommendation, 2026-12-11).**
+- **A third delivery:** `console: "rcon"`, with `rcon: { port, passwordVar }` in the game
+  settings (`gameServer.agent.rcon`, declared as `game.rcon`). `rcon` is required exactly when
+  `console` is `rcon`. Both values go into the bounds manifest only when set, so existing plans
+  keep their hashes.
+- **The password is OpsCrew's.** Design adds `passwordVar` to `app.env` as a generated secret
+  (`source: generated`, at least 24 characters). A template that declares the same variable itself
+  is refused. The game reads it from its environment like any setting; no new secret store.
+- **The reach is one private network.** A new Compose network, `internal: true`, holds only the
+  app and `opscrew-game-agent`. Per command, the agent opens one TCP connection to `app:<port>`,
+  authenticates, sends the command, reads the reply (capped in size, 5-second timeout) and closes.
+  The agent keeps no inbound port, and the scoped proxy gains no route; with `rcon` it drops
+  attach, and the app no longer needs `stdin_open`.
+- **The agent reads the password** from the game container's inspect, the same read redaction
+  already makes. A missing variable fails closed. The password is redacted from every reply and
+  audit entry.
+- **`ok` means the game answered.** The reply goes back redacted, with `delivery: "rcon"`. A
+  refused login, a timeout or an oversized packet is an error, never `ok`.
+- **The audit entry** holds the redacted command, `delivery: "rcon"`, the outcome and the reply's
+  length, never the reply text.
+- **SecOps blocks:**
+  - an RCON port that is also a public port;
+  - a `passwordVar` that isn't a generated secret in `app.env`;
+  - a password shorter than 24 characters.
+- **The bounds on a command are unchanged:** one printable line, at most 256 characters, no
+  control characters, 60 a minute.
+
+**What this widens (D7's disclosure).**
+- **Another port:** a tampered agent can reach any port of the game's container on that private
+  network, not only RCON's. Docker can't limit a network to one port.
+- **The full console:** it gets the game's full RCON console, which is the reach
+  `console-command` already gives.
+- **The environment:** D2's "never sees `app.env`" holds for the files only. Through inspect, the
+  agent can read the game container's environment, as redaction already required.
+
+The plan, the design summary and the guide say this plainly.
+
+**Rejected.**
+- **Docker exec of `rcon-cli`:** rejected for the same reason as in the 2026-12-10 amendment (the
+  proxy can't bound an exec), and it uses RCON underneath anyway.
+- **A relay per image:** each would be shell code tied to one image's internals.
+- **Images with no console and no RCON** (Valheim's dedicated server) leave `console-command` out
+  of `allowedActions`.
