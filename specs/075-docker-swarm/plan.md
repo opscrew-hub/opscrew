@@ -72,6 +72,19 @@ with an ADR for its second host-plan type.
 - **The target field:** `target.swarm: true` on the Portainer target, optional and absent for a
   standalone environment (T7505). The lead gives the go-ahead for this shared-file change here.
 
+### Wave 4 decisions (2026-12-11)
+
+- **The updater and webhook connector stacks run on the manager** (T7511): on a Swarm they reach
+  Portainer through `host.docker.internal`, so they are placed with `node.role == manager`. 0.2.15
+  refuses a Swarm with more than one manager, so that is Portainer's host. The rule "pin by id,
+  never by role" is about data.
+- **A Cloudflare move of a Swarm app is refused** (T7511): `renderNextConnectorStacks` throws a
+  plain-English refusal with `target.swarm`, since the app's next tunnel connector is a standalone
+  stack joining the app's network. The move calls it before changing anything; T7506's review
+  checks that.
+- **Neither overlay network is `attachable`** (FR-7505): services from other stacks join an overlay
+  without it, and `attachable` only admits plain containers. T7511 removes it from `edge`.
+
 ## Delivery waves
 
 - **Wave 1:** research and spec (T7501), done.
