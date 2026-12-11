@@ -16,6 +16,9 @@ target:
   edge: nginx # or openlitespeed, or caddy, the default
 ```
 
+When you choose nginx or OpenLiteSpeed, remove `target.caddyMemoryMb` from the plan if it has one
+(design writes it for a small site): only Caddy takes it ([Caddy's memory](#caddys-memory)).
+
 Visitors get the same protections from all three:
 
 - TLS 1.2 and 1.3 only, and HTTP redirected to HTTPS;
