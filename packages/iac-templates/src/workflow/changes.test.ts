@@ -84,26 +84,55 @@ function hostingPlan(): DeployPlan {
   });
 }
 
+/** The server plan on Forgejo Actions, with Forgejo's registry. */
+function forgejoPlan(): DeployPlan {
+  return DeployPlanSchema.parse({
+    ...serverPlan(),
+    cicd: {
+      ...serverPlan().cicd,
+      workflowPath: undefined,
+      provider: "forgejo-actions",
+      registry: "forgejo-registry",
+    },
+  });
+}
+
 describe("the changes job", () => {
-  it("runs on a push only, on the build's runner, before the build, with no environment", () => {
+  it("runs on a push and a values-only rollout, on the build's runner, before the build, with no environment", () => {
     const workflow = flow(serverPlan());
     const ids = Object.keys(workflow.jobs);
     expect(ids.slice(0, 4)).toEqual(["branch", "changes", "paused", "build"]);
     const job = workflow.jobs.changes as Job;
-    expect(job.if).toBe("${{ github.event_name == 'push' }}");
+    expect(job.if).toBe(
+      "${{ github.event_name == 'push' || (inputs.values_only && !inputs.digest) }}",
+    );
     expect(job.needs).toBeUndefined();
     expect(job["runs-on"]).toBe(workflow.jobs.build?.["runs-on"]);
     expect(job.environment).toBeUndefined();
     expect(job.outputs).toEqual({
       decision: "${{ steps.check.outputs.decision }}",
       image: "${{ steps.check.outputs.image }}",
-      digest: "${{ steps.running.outputs.digest }}",
+      digest: "${{ steps.check.outputs.digest }}",
     });
-    // The build waits for it, and runs unless it said skip: also after a failed or skipped one.
+    // The build waits for it, and runs unless it said skip or gave a values-only rollout its
+    // digest: also after a failed or skipped one.
     expect(workflow.jobs.build?.needs).toBe("changes");
     expect(workflow.jobs.build?.if).toBe(
-      "${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}",
+      "${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}",
     );
+  });
+
+  it("runs on a push only in Portainer's and Forgejo's workflows, which take no values_only", () => {
+    for (const plan of [portainerTestPlan(), forgejoPlan()]) {
+      const workflow = flow(plan);
+      const job = workflow.jobs.changes as Job;
+      expect(job.if).toBe("${{ github.event_name == 'push' }}");
+      expect(job.outputs?.digest).toBeUndefined();
+      expect(step(job, "check")?.env).not.toHaveProperty("DIGEST");
+      expect(step(job, "check")?.run).not.toContain("workflow_dispatch");
+      // No input: the build's and verify's values-only part is always empty there.
+      expect(renderWorkflow(plan, testContext()).content).not.toContain("values_only:");
+    }
   });
 
   it("checks out at depth 1 without keeping the token, logs in to the registry, then reads the running commit", () => {
@@ -118,6 +147,7 @@ describe("the changes job", () => {
     expect(job.steps[1]?.with).toMatchObject({ registry: "ghcr.io" });
     expect(step(job, "check")?.env).toEqual({
       RUNNING: "${{ steps.running.outputs.commit }}",
+      DIGEST: "${{ steps.running.outputs.digest }}",
       TOKEN: "${{ secrets.GITHUB_TOKEN }}",
     });
     // The token reaches git for the one fetch through its environment, never its arguments.
@@ -287,16 +317,7 @@ describe("the changes job", () => {
   });
 
   it("uses the instance's registry on Forgejo and Gitea", () => {
-    const forgejo = DeployPlanSchema.parse({
-      ...serverPlan(),
-      cicd: {
-        ...serverPlan().cicd,
-        workflowPath: undefined,
-        provider: "forgejo-actions",
-        registry: "forgejo-registry",
-      },
-    });
-    const job = changesOf(forgejo);
+    const job = changesOf(forgejoPlan());
     expect(job.steps[1]?.with).toMatchObject({ registry: "codeberg.org" });
     expect(step(job, "running")?.run).toContain('name="codeberg.org/');
   });
@@ -400,6 +421,7 @@ describe.skipIf(!shWorks())(
           WORK: work,
           GITHUB_OUTPUT: `${work}/output`,
           GITHUB_STEP_SUMMARY: `${work}/summary`,
+          GITHUB_EVENT_NAME: "push",
           GITHUB_REPOSITORY: "Acme/Shop",
           GITHUB_SERVER_URL: "https://github.com",
           RUNNER_TEMP: work,
@@ -698,6 +720,86 @@ describe.skipIf(!shWorks())(
         reason: utf8 ? "unreadable-path" : "non-ascii",
       });
       expect(result.summary).toBe("");
+    });
+
+    describe("in a values-only rollout (a dispatch with values_only)", () => {
+      const RUNNING_IMAGE = `ghcr.io/acme/shop@${DIGEST}`;
+
+      /** The check step on a dispatch, the running image `digest`. */
+      function rollout(running: string, ctx: Partial<RuntimeContext>, digest = RUNNING_IMAGE) {
+        return runStep(changesOf(serverPlan(), ctx), "check", {
+          RUNNING: running,
+          DIGEST: digest,
+          TOKEN: "test-token",
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+        });
+      }
+
+      it.each([
+        ["only files the image leaves out changed", { "docs/guide.md": "x\n" }],
+        ["nothing changed", {}],
+        ["a file only the deploy reads changed", { "opscrew/runtime/compose.yaml": "b\n" }],
+      ])("gives the running image's digest when %s, and skips nothing", (_what, head) => {
+        const ignore = "docs\nopscrew\n";
+        const files = { ...app(ignore), "opscrew/runtime/compose.yaml": "a\n" };
+        const running = repository(files, head);
+        const result = rollout(running, ignoreFile(ignore));
+        expect(result.status, result.output).toBe(0);
+        expect(result.outputs).toEqual({ image: "same", digest: DIGEST });
+        expect(result.stdout).toContain(`with the running image ${RUNNING_IMAGE}`);
+        expect(result.summary).toBe("");
+      });
+
+      it("builds when the image reads a changed file", () => {
+        const running = repository(app("docs\n"), { "src/index.ts": "export const a = 1;\n" });
+        expect(rollout(running, ignoreFile("docs\n")).outputs).toEqual({
+          image: "changed",
+          decision: "deploy",
+          reason: "image-input",
+        });
+      });
+
+      it("builds when there is no record of the running commit", () => {
+        repository(app("docs\n"), { "docs/guide.md": "x\n" });
+        expect(rollout("", ignoreFile("docs\n"), "").outputs).toEqual({
+          decision: "deploy",
+          reason: "no-record",
+        });
+      });
+
+      it("builds when the running commit is not in the repository", () => {
+        repository(app("docs\n"), { "docs/guide.md": "x\n" });
+        expect(rollout("1".repeat(40), ignoreFile("docs\n")).outputs).toEqual({
+          decision: "deploy",
+          reason: "missing-commit",
+        });
+      });
+
+      it.each([
+        ["a short digest", "ghcr.io/acme/shop@sha256:abc"],
+        ["no image name", DIGEST],
+        ["another registry", `docker.io/acme/shop@${DIGEST}`],
+        ["nothing", ""],
+      ])("builds when the running digest is %s", (_what, digest) => {
+        const running = repository(app("docs\n"), { "docs/guide.md": "x\n" });
+        const result = rollout(running, ignoreFile("docs\n"), digest);
+        expect(result.outputs).toEqual({ decision: "deploy", reason: "no-digest" });
+      });
+
+      it("gives the digest the label's provenance read gave", () => {
+        const running = repository(app("docs\n"), { "docs/guide.md": "x\n" });
+        write(`${work}/inspect.out`, `${DIGEST}\n${SEALED.replaceAll(SEALED_COMMIT, running)}`);
+        write(`${work}/inspect.status`, "0");
+        const changes = changesOf(serverPlan(), ignoreFile("docs\n"));
+        const read = runStep(changes, "running", {});
+        const check = runStep(changes, "check", {
+          RUNNING: read.outputs.commit ?? "",
+          DIGEST: read.outputs.digest ?? "",
+          TOKEN: "t",
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+        });
+        expect(check.outputs).toEqual({ image: "same", digest: DIGEST });
+      });
     });
 
     describe("after the running commit's read", () => {

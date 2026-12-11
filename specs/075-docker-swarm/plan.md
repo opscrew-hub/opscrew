@@ -84,6 +84,29 @@ with an ADR for its second host-plan type.
   checks that.
 - **Neither overlay network is `attachable`** (FR-7505): services from other stacks join an overlay
   without it, and `attachable` only admits plain containers. T7511 removes it from `edge`.
+- **Design learns of a Swarm from the interview** (T7506's report): the interview already reads
+  the environment's Docker info, so it records `swarm: true` in `server.json` for a Portainer Swarm
+  environment (with the manager's architecture) instead of refusing it, and design copies it into
+  `target.swarm`. Design makes no Portainer call of its own, so its callers (environments, retarget,
+  the MCP server) need no client.
+- **No snapshots on a Swarm:** FR-7509 refuses them, so design sets `deploy.snapshots: false` and
+  proposes no `snapshots` with `target.swarm`, and says why (the data stays on its node).
+- **Every Portainer read passes `allowSwarm` from the plan:** `inspectAudited` passes
+  `allowSwarm: input.target.swarm === true`, so provision, drift and destroy inspect a Swarm.
+- **The Git stack content is bound by its SHA-256** (T7514): the plan's desired stack carries the
+  SHA-256 of the stack file provision commits, apply is handed the same content and refuses a
+  mismatch before any call.
+- **Old configs:** the plan's `swarm-configs` change gets a `remove` action (T7514). An update
+  plan lists the app's `opscrew-<app>-` configs outside the new stack's set, and apply removes them
+  after the stack update; one Docker still reports in use is left for the next run and said so,
+  never an error. A teardown plan removes all of them after the stack.
+  Configs are labelled `opscrew.app=<app>` at creation, and removal takes only configs with that
+  exact label and the app's prefix: a prefix alone matches another app (`shop` and `shop-api`).
+- **Swarm volumes are the app's own:** the connector recognises volumes labelled
+  `com.docker.stack.namespace=<stack>` as the stack's, so destroy removes them like Compose ones.
+- **The Swarm stack serves `/.well-known/opscrew-version`** like the standalone stack (T7515), or
+  the deploy workflow's version wait would time out and roll back; and the placeholder stack has a
+  Swarm variant that `docker stack deploy` accepts.
 
 ## Delivery waves
 

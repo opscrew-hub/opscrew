@@ -14,6 +14,7 @@ import {
   isBuildValue,
   providerBucket,
   siteEnvSecret,
+  VALUES_ONLY_INPUT,
 } from "@opscrew/iac-templates";
 import {
   type DeployPlan,
@@ -347,6 +348,22 @@ export interface ChangedValues {
   runUrl?: string;
 }
 
+/**
+ * When the app gets values changed without `--redeploy`: at the next deploy of an environment that
+ * follows its branch, which a push starts only when it changes what the app uses (design 6), or at
+ * the next promotion.
+ */
+function nextDeployHint(
+  plan: DeployPlan,
+  branch: string,
+  flags: string,
+  environment: string,
+): string {
+  return followsBranch(plan)
+    ? `The app gets the new values at its next deploy: a push to ${branch} that changes the app, or \`opscrew values set${flags} --redeploy\` next time.`
+    : `The app gets the new values at its next promotion to ${environment}.`;
+}
+
 /** What the approval says before the secrets' names, as provision's secret step says it. */
 const SEALED = "(names only; values are encrypted on this computer before upload and never shown)";
 
@@ -357,7 +374,9 @@ const SEALED = "(names only; values are encrypted on this computer before upload
  * change, it stores the secrets that changed (a server's app env file and build values, or a
  * site's one secret per variable) and deletes a site's removed ones, each audited by name; then the
  * record and the plan. With `redeploy` it starts the deploy workflow on its branch, otherwise it
- * says the next deploy applies them. A refusal changes nothing.
+ * says the next deploy applies them. On a server, unless a set or removed name is a build value,
+ * the start asks for the values-only rollout (`values_only`), and again without it when GitHub
+ * refuses the input of an older workflow. A refusal changes nothing.
  * @throws OpsCrewError `INVALID_INPUT` for a multi-line build value, `APPROVAL_REFUSED`.
  */
 export async function changeAppValues(
@@ -409,6 +428,15 @@ export async function changeAppValues(
   }
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const branch = workflowBranch(plan, github.defaultBranch);
+  // A server's workflow rolls out values with the running image unless the image reads one.
+  const valuesOnly =
+    kind === "server" &&
+    ![...names.set, ...names.unset].some((name) =>
+      isBuildValue(variableOf(plan, name) ?? { name }),
+    );
+  const deploys = valuesOnly
+    ? "rolls out the new values with the image the server runs, or builds a new one if the code changed since"
+    : "deploys the app with them";
   const setNames = [...names.set].sort();
   const stored = secrets.filter((secret) => secret.value !== undefined);
   const deleted = secrets.filter((secret) => secret.value === undefined);
@@ -433,7 +461,7 @@ export async function changeAppValues(
         ? [`opscrew/plan.yaml no longer lists ${listText(removed.map((v) => v.name))}.`]
         : []),
       names.redeploy === true
-        ? `Then ${workflowFile} is started on ${branch}, which deploys the app with them.`
+        ? `Then ${workflowFile} is started on ${branch}, which ${deploys}.`
         : "The app gets them at its next deploy.",
       "No infrastructure, Cloudflare, DNS or server change.",
     ].join("\n"),
@@ -459,30 +487,39 @@ export async function changeAppValues(
   const changed = listText([...setNames, ...names.unset]);
   deps.reporter.success(`Changed ${changed} in ${environment}.`);
   if (names.redeploy !== true) {
-    deps.reporter.info(
-      followsBranch(plan)
-        ? `The app gets the new values at its next deploy: a push to ${branch}, or \`opscrew values set${flags} --redeploy\` next time.`
-        : `The app gets the new values at its next promotion to ${environment}.`,
-    );
+    deps.reporter.info(nextDeployHint(plan, branch, flags, environment));
     return { plan: nextPlan, planChanged };
   }
-  deps.reporter.step(`Starting ${workflowFile} on ${branch}, which deploys the app with them`);
-  const run = await github.api.dispatchWorkflow(
-    github.owner,
-    github.repo,
-    workflowFile,
-    branch,
-    {},
-    async () => {
-      await deps.audit.append({
-        kind: "provider-call",
-        actor: "opscrew",
-        action: "dispatch workflow",
-        target: repository,
-        detail: `${workflowFile} on ${branch}: the deploy of the app's changed values`,
-      });
-    },
-  );
+  deps.reporter.step(`Starting ${workflowFile} on ${branch}, which ${deploys}`);
+  const dispatch = (inputs: Record<string, string>) =>
+    github.api.dispatchWorkflow(
+      github.owner,
+      github.repo,
+      workflowFile,
+      branch,
+      inputs,
+      async () => {
+        await deps.audit.append({
+          kind: "provider-call",
+          actor: "opscrew",
+          action: "dispatch workflow",
+          target: repository,
+          detail: `${workflowFile} on ${branch}: the deploy of the app's changed values`,
+        });
+      },
+    );
+  const run = valuesOnly
+    ? await dispatch({ [VALUES_ONLY_INPUT]: "true" }).catch(async (error: unknown) => {
+        // GitHub's 422 for a workflow written before the values-only rollout (FR-7714).
+        if (!(error instanceof OpsCrewError && /Unexpected inputs/.test(error.message))) {
+          throw error;
+        }
+        deps.reporter.info(
+          `${workflowFile} on ${branch} is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run \`opscrew provision${flags}\`, which updates the workflow.`,
+        );
+        return dispatch({});
+      })
+    : await dispatch({});
   deps.reporter.success(`Started the deploy of ${environment}: ${run.url}`);
   return { plan: nextPlan, planChanged, runUrl: run.url };
 }
@@ -627,11 +664,7 @@ export async function changePlatformAppValues(
   const changed = listText([...setNames, ...names.unset]);
   deps.reporter.success(`Changed ${changed} in ${environment}.`);
   if (names.redeploy !== true) {
-    deps.reporter.info(
-      followsBranch(plan)
-        ? `The app gets the new values at its next deploy: a push to ${branch}, or \`opscrew values set${flags} --redeploy\` next time.`
-        : `The app gets the new values at its next promotion to ${environment}.`,
-    );
+    deps.reporter.info(nextDeployHint(plan, branch, flags, environment));
     return { plan: nextPlan, planChanged };
   }
   deps.reporter.step(

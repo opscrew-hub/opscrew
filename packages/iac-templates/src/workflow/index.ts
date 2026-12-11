@@ -12,8 +12,6 @@ import {
   hasRemoteAppCopies,
   isHostingTarget,
   isServerlessTarget,
-  monitoringOf,
-  type PlanService,
   servicesOn,
   snapshotOffsiteOf,
   webProcessOf,
@@ -62,6 +60,16 @@ import {
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
 import { edgeCheckStep } from "./edge-check";
+import {
+  APP_ENV_FILE,
+  appEnvFiles,
+  copyServerEnvFiles,
+  type EnvFile,
+  HERE,
+  maskFileWrite,
+  type On,
+  serviceEnvFiles,
+} from "./env-files";
 import { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 import { gameAgentUploadEnv, gameAgentUploadLines } from "./game-agent";
 import { renderGithubPagesWorkflow } from "./github-pages";
@@ -74,7 +82,7 @@ import {
   PORTAINER_DEPLOY_SECRETS_NEW,
   renderPortainerWorkflow,
 } from "./portainer";
-import { copyServerEnvSecrets, publicSshClosed, serverDeploySecrets } from "./servers";
+import { publicSshClosed, serverDeploySecrets } from "./servers";
 import {
   appFlag,
   block,
@@ -94,7 +102,6 @@ import {
   onRunnerMachine,
   opscrew,
   planFilePath,
-  processServices,
   promoted,
   promotedAbout,
   provisionCommand,
@@ -122,6 +129,7 @@ import {
 } from "./snapshots";
 import {
   ACTIVE_COPIES_NOTICE_PREFIX,
+  appEnvWrite,
   appFolder,
   appHoldCommands,
   CONTROLLERS_DIR,
@@ -165,6 +173,7 @@ export {
   CLOUDFLARE_DEPLOY_SECRETS_NEW,
   renderCloudflareWorkersWorkflow,
 } from "./cloudflare-workers";
+export { maskFileScript } from "./env-files";
 export { FORGE_REGISTRY_TOKEN_SECRET, renderForgejoOrGiteaWorkflow } from "./forgejo-gitea";
 export { PAGES_PUBLISH_JOB, renderGithubPagesWorkflow } from "./github-pages";
 export { gitlabEnvironmentName, renderGitLabPipeline } from "./gitlab";
@@ -197,6 +206,7 @@ export {
   sqliteFolder,
   storageVolumeFolders,
   supercronicArch,
+  VALUES_ONLY_INPUT,
   WORKER_DB_ENV,
 } from "./shared";
 export {
@@ -229,6 +239,7 @@ export {
   PREVIOUS_RELEASE_RECORD,
   RELEASE_RECORD,
   rollbackCommands,
+  START_SWITCHED,
   switchCommands,
 } from "./switch";
 
@@ -507,14 +518,6 @@ function installCloudflaredStep(machine: boolean): string[] {
 }
 
 /**
- * Each of `services`' env file, `<name>.env`, which it reads on its server (every catalog service
- * has secrets), with its deploy secret.
- */
-function serviceEnvFiles(services: readonly PlanService[]): EnvFile[] {
-  return services.map(({ name }) => ({ file: `${name}.env`, secret: serviceEnvSecret(name) }));
-}
-
-/**
  * The off-server copy's env file on `server` ({@link OFFSITE_ENV_FILE}, the bucket's key for its
  * `snapshot.sh offsite`) with its deploy secret, when `snapshots.offsite` is on and the server
  * holds data; none otherwise.
@@ -576,14 +579,8 @@ function remote(script: readonly string[]): string[] {
   return [...runBlock(script), "    REMOTE"];
 }
 
-/** A shell command, wrapped to run on the machine the app runs on. */
-type On = (command: string) => string;
-
 /** Over SSH as `deploy`, from GitHub's machines (after `ssh_opts`). */
 const OVER_SSH: On = (command) => `ssh "\${ssh_opts[@]}" "deploy@\${HOST}" '${command}'`;
-
-/** In a subshell on the machine of the self-hosted runner itself. */
-const HERE: On = (command) => `(${command})`;
 
 /** Shown when the origin certificate's deploy secret holds no certificate and key. */
 function originTlsMissing(plan: DeployPlan): string {
@@ -678,14 +675,6 @@ function basicAuthUpload(plan: DeployPlan, dir: string, on: On): string[] {
   ];
 }
 
-/** The env files the upload writes next to compose.yaml, each from its deploy secret. */
-interface EnvFile {
-  file: string;
-  secret: string;
-  /** When true, never fall back to an empty default (verified before writing any files). */
-  required?: boolean;
-}
-
 /** Shown when the release command's migration login deploy secret is absent or empty. */
 function releaseDbEnvMissing(plan: DeployPlan): string {
   return `The deploy secret ${deploySecretName(plan, RELEASE_DB_ENV.secret)} is missing or empty, so OpsCrew stopped before replacing any credential files. Run \\\`${provisionCommand(plan)}\\\` again to restore it, then deploy again.`;
@@ -724,143 +713,20 @@ function releaseDbEnvPreflightStep(plan: DeployPlan): string[] {
 /**
  * Each env file onto the machine on the stdin of a command `on` it, from its secret (the step's
  * variable of the same name), never in a command line or the log; `dir` is the app's folder.
+ * `app.env` keeps the one it replaces for the rollback ({@link appEnvWrite}).
  */
 function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): string[] {
   return envFiles.map((env) => {
     const value = env.required ? `"\${${env.secret}}"` : `"\${${env.secret}:-}"`;
-    return `    printf '%s\\n' ${value} | ${on(`umask 077 && cat > ${dir}/${env.file}`)}`;
+    const write =
+      env.file === APP_ENV_FILE.file ? appEnvWrite(dir) : `umask 077 && cat > ${dir}/${env.file}`;
+    return `    printf '%s\\n' ${value} | ${on(write)}`;
   });
-}
-
-/**
- * The names of the values that hold the app's own address, as a shell `case` pattern: the host
- * lists as plan-schema's `hostListKind` reads them (`ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, each
- * with or without a prefix) and `APP_URL` (013 US8). The masking file leaves them alone, as the
- * redactor does.
- */
-const HOST_LIST_NAMES =
-  "ALLOWED_HOSTS|?*_ALLOWED_HOSTS|CSRF_TRUSTED_ORIGINS|?*_CSRF_TRUSTED_ORIGINS|APP_URL";
-
-/** The app's env file on the app's server, from its deploy secret. */
-const APP_ENV_FILE: EnvFile = { file: "app.env", secret: DEPLOY_SECRETS.appEnv };
-
-/**
- * The app's env files on the app's server: `app.env`, with a PostgreSQL's own logins the
- * release's {@link RELEASE_DB_ENV} (047), and beside its pooler the workers'
- * {@link WORKER_DB_ENV} (050), each from its deploy secret.
- */
-function appEnvFiles(plan: DeployPlan): EnvFile[] {
-  return [
-    APP_ENV_FILE,
-    ...(hasReleaseDbEnv(plan) ? [{ ...RELEASE_DB_ENV, required: true }] : []),
-    ...(hasWorkerDbEnv(plan) ? [WORKER_DB_ENV] : []),
-  ];
-}
-
-/**
- * The app env files a copy server `server` receives (`app.env`, plus `worker.db.env` beside a
- * PostgreSQL pooler when workers run on `server`), each from its per-server deploy secret (033).
- */
-function copyServerEnvFiles(plan: DeployPlan, server: string): EnvFile[] {
-  const secrets = copyServerEnvSecrets(server);
-  return [
-    { file: "app.env", secret: secrets.appEnv },
-    ...(hasWorkerDbEnv(plan) && processServices(plan, server).length > 0
-      ? [{ file: WORKER_DB_ENV.file, secret: secrets.workerDbEnv }]
-      : []),
-  ];
 }
 
 /** Valid GitHub Actions step `id` for the copy server `server`. */
 function copyStepId(server: string): string {
   return `copy_${server.replaceAll("-", "_")}`;
-}
-
-/**
- * The masking file Grafana Alloy reads on `server`: on the app's server with Grafana Cloud on
- * (`observability.grafanaCloud.enabled`) or monitoring on, from {@link appEnvFiles}; on an extra
- * server with monitoring on, from the env files it receives (`envFiles`). It is `mask.re` in the
- * app's folder `dir`, written in place (Alloy follows the file, not a rename) on the stdin of a
- * command `on` the machine, owner-only as the env files, right after them. It holds every value of
- * those env files of 8 characters or more (each line of a multi-line value, as the redactor's
- * literals) except the host lists ({@link HOST_LIST_NAMES}), longest first (RE2's alternation takes
- * the first that matches, so a value that begins another can't leave the rest of it unmasked),
- * escaped and joined as one RE2 alternation in a capture group (Alloy's `stage.replace` masks only
- * groups), or `[^\s\S]`, which never matches, when there is none. Nothing on a server Alloy
- * doesn't run on.
- */
-function maskFileWrite(
-  plan: DeployPlan,
-  server: string,
-  envFiles: readonly EnvFile[],
-  dir: string,
-  on: On,
-): string[] {
-  const monitored = monitoringOf(plan) !== undefined;
-  const grafanaCloud = server === APP_SERVER && plan.observability?.grafanaCloud?.enabled === true;
-  if (!monitored && !grafanaCloud) return [];
-  const secrets = envFiles.map((env) => `"\${${env.secret}:-}"`);
-  // One env file is read as it is; several are joined, one after the other.
-  const values =
-    secrets.length === 1 ? secrets.join("") : `"$(printf '%s\\n' ${secrets.join(" ")})"`;
-  const names = envFiles.map((env) => env.file);
-  const files = names.length === 1 ? `${names[0]}'s values` : `the values of ${names.join(", ")}`;
-  return [
-    `# Grafana Alloy's masking file: ${files} as one RE2 alternation, longest first.`,
-    "parts=",
-    "while IFS= read -r line; do",
-    '  [[ "$line" == [A-Za-z_]*=* ]] || continue',
-    `  case "\${line%%=*}" in ${HOST_LIST_NAMES}) continue ;; esac`,
-    '  value="${line#*=}"',
-    '  case "$value" in',
-    "    \\'*\\') value=\"${value:1:-1}\" ;;",
-    '    \\"*\\")',
-    // Undoes the env file's double quotes: \\ (kept apart first), \", \n and $$.
-    '      value="${value:1:-1}"',
-    "      value=\"${value//\\\\\\\\/$'\\x01'}\"",
-    '      value="${value//\\\\\\"/\\"}"',
-    "      value=\"${value//\\\\n/$'\\n'}\"",
-    '      value="${value//\\$\\$/\\$}"',
-    "      value=\"${value//$'\\x01'/\\\\}\"",
-    "      ;;",
-    "  esac",
-    "  while IFS= read -r part; do",
-    "    if (( ${#part} >= 8 )); then parts+=\"${#part}\"$'\\t'\"$part\"$'\\n'; fi",
-    '  done <<< "$value"',
-    `done <<< ${values}`,
-    "mask=\"$(printf '%s' \"$parts\" | sort -rn | cut -f2- | sed 's/[][\\.*+?(){}|^$]/\\\\&/g' | paste -sd '|' -)\"",
-    'if [[ -n "$mask" ]]; then mask="($mask)"; else mask=\'[^\\s\\S]\'; fi',
-    `printf '%s' "$mask" | ${on(`umask 077 && cat > ${dir}/mask.re`)}`,
-  ];
-}
-
-/**
- * The deploy's masking script ({@link maskFileWrite}) as a bash script that runs on `server` (the
- * app's by default), from the env files in the app's folder `dir` there (by default its path on
- * the server): {@link appEnvFiles} on the app's server, the env files of the services that run
- * there on an extra one. For a change of the app's settings outside the deploy (a service's move
- * between the app's servers, a credential rotation). Empty where Alloy masks no log line.
- */
-export function maskFileScript(
-  plan: DeployPlan,
-  server: string = APP_SERVER,
-  dir: string = appDir(plan),
-): string {
-  const envFiles =
-    server === APP_SERVER
-      ? appEnvFiles(plan)
-      : [
-          ...serviceEnvFiles([...servicesRunningOn(plan, server), ...standbysOn(plan, server)]),
-          ...(appCopyServers(plan).includes(server) ? copyServerEnvFiles(plan, server) : []),
-        ];
-  const lines = maskFileWrite(plan, server, envFiles, dir, HERE);
-  if (lines.length === 0) return "";
-  const script = [
-    "set -euo pipefail",
-    ...envFiles.map((env) => `${env.secret}="$(cat ${dir}/${env.file})"`),
-    ...lines,
-  ];
-  return `${script.join("\n")}\n`;
 }
 
 /**
