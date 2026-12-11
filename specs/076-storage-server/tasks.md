@@ -63,7 +63,7 @@ names the spec's user story it serves.
     stable path, confirmed live where undocumented), and the volume as its own module so a server
     replacement moves only the attachment (plan, "Data model"; constitution VI).
 
-- [ ] T7602 [P] (shared: contracts, generators, registry) The `volume` capability
+- [x] T7602 [P] (shared: contracts, generators, registry) The `volume` capability
   - **Owns:**
     - in `packages/contracts/src/provider.ts`: `ProviderVolumeDeclaration`, `ProviderVolumePricing`,
       `ProviderVolumeModuleSpec`, `ProviderVolumeCall`, `ModuleCall.volumeIds`,
@@ -98,7 +98,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm gen:providers && pnpm turbo run typecheck --filter=@opscrew/contracts --filter=@opscrew/providers && pnpm --filter @opscrew/providers exec vitest run src/validate.test.ts src/generate.test.ts src/index.test.ts && pnpm --filter @opscrew/contracts exec vitest run && node scripts/provider-fixture-smoke.mjs`.
   - **Effort:** high.
 
-- [ ] T7603 (shared: plan-schema) [US1] [US2] [US6] `servers[].storage`
+- [x] T7603 (shared: plan-schema) [US1] [US2] [US6] `servers[].storage`
   - **Owns:** a new `packages/plan-schema/src/storage-server.ts` and `storage-server.test.ts`; in
     `plan.ts`, only `ExtraServerSchema`'s `storage` field; in `placement.ts`, only a call to the new
     cross-field check from `checkPlacement`; the exports in `index.ts`;
