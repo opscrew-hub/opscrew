@@ -250,8 +250,9 @@ const OPENLITESPEED_MEMORY_MB = 128;
 const CERTBOT_MEMORY_MB = 64;
 
 /**
- * The edge's memory that design counts on every server, in MB: Caddy, kamal-proxy and one
- * tunnelled app's connector, 128 MB (data-model.md "Sizing figures").
+ * The edge's memory that design counts on every server, in MB: Caddy at its default, kamal-proxy
+ * and one tunnelled app's connector, 192 MB (data-model.md "Sizing figures"); 128 MB for a lone
+ * small site, whose Caddy design gives 64 MB (`target.caddyMemoryMb`).
  */
 export const EDGE_MEMORY_MB = CADDY_MEMORY_MB + KAMAL_PROXY_MEMORY_MB + CONNECTOR_MEMORY_MB;
 

@@ -37,7 +37,7 @@ import {
 } from "../catalog";
 import type { ServiceSpec } from "../catalog/types";
 import { isBuildValue } from "../docker";
-import { CADDY_MEMORY_MB } from "../edge";
+import { caddyMemoryMb } from "../edge";
 import { IMAGES } from "../pins";
 import {
   PORTAINER_IMAGE_PLACEHOLDER,
@@ -556,7 +556,7 @@ export function renderSwarmStack(
 
     const keepsCertificates = web.mode === "caddy";
     services.caddy = toSwarmService(caddyRaw, {
-      fallbackMemoryMb: CADDY_MEMORY_MB,
+      fallbackMemoryMb: caddyMemoryMb(plan),
       placement: { replicas: 1, stopFirst: keepsCertificates, pinned: keepsCertificates },
       dataNodeId,
       networks: ["edge"],
