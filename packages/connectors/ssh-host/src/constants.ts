@@ -56,12 +56,13 @@ export const HASHED_RUNTIME_FILES = ["compose.yaml", "site"] as const;
 
 /**
  * Files the deploy workflow writes in every app's folder from secrets or from the deploy itself
- * (`app.env`: the app's secrets; `.env`: the running image; `agent.env`: the address and token of
- * OpsCrew's agent on the server, when it is on). Inspection reads only whether they exist, their
- * owner and their mode: never their content and never a checksum, since OpsCrew cannot render
- * the same bytes without the secrets.
+ * (`app.env`: the app's secrets; `app.env.previous`: the ones the last upload replaced, which a
+ * rollback puts back; `.env`: the running image; `agent.env`: the address and token of OpsCrew's
+ * agent on the server, when it is on). Inspection reads only whether they exist, their owner and
+ * their mode: never their content and never a checksum, since OpsCrew cannot render the same bytes
+ * without the secrets.
  */
-export const SECRET_RUNTIME_FILES = [".env", "app.env", "agent.env"] as const;
+export const SECRET_RUNTIME_FILES = [".env", "app.env", "app.env.previous", "agent.env"] as const;
 
 /** The runtime files inspection always reports for each app, `absent` when missing. */
 export const RUNTIME_FILE_NAMES = [...HASHED_RUNTIME_FILES, ...SECRET_RUNTIME_FILES] as const;

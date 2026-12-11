@@ -268,7 +268,7 @@ describe("changeAppValues on a server", () => {
     expect(inputs).toEqual([{ values_only: "true" }, {}]);
     expect(result.runUrl).toBe("https://github.com/acme/shop/actions/runs/42");
     expect(w.deps.reporter.text()).toContain(
-      "opscrew-deploy.yml on main is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run `opscrew workflows update` to write it again.",
+      "opscrew-deploy.yml on main is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run `opscrew provision`, which updates the workflow.",
     );
     // Only the dispatch GitHub accepted is audited.
     expect(w.deps.audit.entries.filter((e) => e.action === "dispatch workflow")).toHaveLength(1);

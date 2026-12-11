@@ -515,7 +515,7 @@ export async function changeAppValues(
           throw error;
         }
         deps.reporter.info(
-          `${workflowFile} on ${branch} is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run \`opscrew workflows update${flags}\` to write it again.`,
+          `${workflowFile} on ${branch} is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run \`opscrew provision${flags}\`, which updates the workflow.`,
         );
         return dispatch({});
       })

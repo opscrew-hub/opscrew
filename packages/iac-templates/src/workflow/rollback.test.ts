@@ -36,6 +36,7 @@ import {
   NIGHTLY,
   ofApp,
   withBuild,
+  withMonitoring,
   withPlan,
   withProcesses,
   withSqlite,
@@ -916,6 +917,102 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       const rollback = run(recreate.rollback, { IMAGE: OLD });
       expect(rollback.output).toContain("no earlier version");
       expect(read("app.env")).toBe(INFO);
+    });
+
+    /** What the last deploy, which finished, left beside its `.env`: the version before it, and the marker of its switch. */
+    const earlierDeployFinished = () => {
+      writeFileSync(appFile(".env.previous"), `APP_IMAGE=${OLDER}\n`);
+      writeFileSync(appFile(".start.switched"), "");
+    };
+    /** The rollback after a start that never switched: nothing changed but app.env, which is INFO again. */
+    const nothingWentBack = (rollback: { output: string }) => {
+      expect(rollback.output).toContain("before the new version took traffic");
+      expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+      // The same container, never created again.
+      expect(file("containers-shop").split(" ")[0]).toBe("c90");
+      backOnInfo();
+    };
+
+    it("a start step that never reached the server goes back to no version from before an earlier deploy", () => {
+      earlierDeployFinished();
+      deployedWithInfo(rolling);
+      resetCalls();
+      expect(run(rolling.start, { IMAGE: OLD, SSH_FAIL_AT: "1" }).status).not.toBe(0);
+
+      resetCalls();
+      nothingWentBack(run(rolling.rollback, { IMAGE: OLD }));
+      expect(read(".env.previous")).toBe(`APP_IMAGE=${OLDER}`);
+    });
+
+    it("a start that stops before its switch never acts on an earlier deploy's marker", () => {
+      // The registry login fails, or the start script refuses while deploys are paused: both after
+      // the running version was saved, before the start script's own first change.
+      for (const stop of ["registry login", "paused"] as const) {
+        setUp();
+        earlierDeployFinished();
+        deployedWithInfo(recreate);
+        if (stop === "paused") {
+          mkdirSync(appFile(".controllers"));
+          writeFileSync(appFile(".controllers/paused"), "{}\n");
+        }
+        resetCalls();
+        const start = run(recreate.start, {
+          IMAGE: OLD,
+          ...(stop === "registry login" ? { DOCKER_LOGIN_FAIL: "1" } : {}),
+        });
+        expect(start.status).not.toBe(0);
+        if (stop === "paused")
+          expect(start.output).toContain("are paused after an automatic rollback");
+        expect(read(".env.previous")).toBe(`APP_IMAGE=${OLD}`);
+
+        resetCalls();
+        nothingWentBack(run(recreate.rollback, { IMAGE: OLD }));
+      }
+    });
+
+    it("the start script alone (as this computer's applyLocal runs it, with no upload) never acts on an earlier run's marker", () => {
+      server({ ".env": OLD }, [OLD]);
+      writeFileSync(appFile(".start.switched"), "");
+      mkdirSync(join(work, "routes"));
+      writeFileSync(join(work, "routes", "shop"), "shop-app-90:3000\n");
+      expect(run(rolling.start, { IMAGE: OLD, UNHEALTHY: OLD }).status).toBe(1);
+
+      resetCalls();
+      const rollback = run(rolling.rollback, { IMAGE: OLD });
+      expect(rollback.output).toContain("before the new version took traffic");
+      expect(routed()).toBe(OLD);
+    });
+
+    it("with monitoring, the masking file holds the values the app runs with again", () => {
+      const monitored = scripts(withMonitoring(plan));
+      const before = "GREETING=hello-from-before";
+      const now = "GREETING=hello-from-the-new-run";
+      for (const failed of ["before the switch", "after the switch"] as const) {
+        setUp();
+        server({ ".env": OLD }, []);
+        writeFileSync(appFile("app.env"), `${before}\n`);
+        writeFileSync(join(work, "containers-shop"), `c90 shop-app-90 ${OLD} running ${before}\n`);
+        mkdirSync(join(work, "routes"));
+        writeFileSync(join(work, "routes", "shop"), "shop-app-90:3000\n");
+        const upload = run(monitored.upload, { OPSCREW_APP_ENV: now });
+        expect(upload.status, upload.output).toBe(0);
+        expect(read("mask.re")).toBe("(hello-from-the-new-run)");
+        const start = run(monitored.start, {
+          IMAGE: OLD,
+          ...(failed === "before the switch" ? { UNHEALTHY: now } : {}),
+        });
+        expect(start.status, start.output).toBe(failed === "before the switch" ? 1 : 0);
+
+        resetCalls();
+        const rollback = run(monitored.rollback, { IMAGE: OLD });
+        expect(rollback.output).toContain(
+          failed === "before the switch"
+            ? "before the new version took traffic"
+            : "restored the previous version",
+        );
+        expect(read("app.env")).toBe(before);
+        expect(read("mask.re")).toBe("(hello-from-before)");
+      }
     });
   });
 

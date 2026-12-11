@@ -63,6 +63,7 @@ import {
   rollbackProgress,
   WRITE_ENV_WITH_IDS,
 } from "./agent";
+import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
 import { portRepair } from "./servers";
@@ -177,10 +178,13 @@ const FAILED_LINES = 500;
 export const START_OUTCOME = ".start.outcome";
 
 /**
- * The marker the start script leaves in the app's folder once its switch wrote `.env`: from then
- * on the app's containers may run this run's values. A rollout of new values with the image the
- * app already runs (FR-7713) leaves `.env` as it was, so the rollback reads this marker instead
- * to tell whether it must start the containers again on the values from before.
+ * The marker of a switch in the app's folder: the start script leaves it once its switch wrote
+ * `.env`, from when the app's containers may run the values `app.env` holds. Every write of
+ * `app.env` removes it first ({@link appEnvWrite}): on each of the app's servers, the upload of
+ * this run's values before any start. The app's start script removes it as well once the deploy
+ * may go on, for a start with no upload before it (this computer's `applyLocal`). A rollout of new
+ * values with the image the app already runs (FR-7713) leaves `.env` as it was, so the rollback
+ * reads this marker to tell whether this run switched at all ({@link BEFORE_SWITCH_BACK}).
  */
 const START_SWITCHED = ".start.switched";
 
@@ -193,39 +197,48 @@ function markSwitched(writeEnv: string): string {
  * The command that writes `app.env` in the app's folder `dir` from its stdin, owner-only. The
  * `app.env` it replaces stays beside it as `app.env.previous`, also owner-only, and an earlier
  * one goes when there is none, so the rollback puts back the values the running containers have
- * ({@link VALUES_CHANGED}).
+ * ({@link valuesChanged}). The marker of the last switch goes first ({@link START_SWITCHED}): no
+ * container runs the new values yet.
  */
 export function appEnvWrite(dir: string): string {
   const path = `${dir}/app.env`;
-  return `umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
+  return `rm -f ${dir}/${START_SWITCHED} && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
 }
 
 /**
- * The rollback's first lines about the app's values: `values` is set when this run's upload
- * replaced `app.env` with other values (it kept the earlier ones as `app.env.previous`), and
- * `restore_values` puts those back.
+ * The rollback's first lines about the app's values on `server`: `values` is set when this run's
+ * upload replaced `app.env` with other values (it kept the earlier ones as `app.env.previous`),
+ * and `restore_values` puts those back, then, where Grafana Alloy masks the app's logs, writes its
+ * masking file again from them ({@link maskFileScript}), so the values the app runs with again stay
+ * masked. A masking file it can't write stops the rollback there.
  */
-const VALUES_CHANGED = [
-  "values=",
-  "if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi",
-  'restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }',
-];
+function valuesChanged(plan: DeployPlan, server: string): string[] {
+  const mask = maskFileScript(plan, server, ".");
+  return [
+    "values=",
+    "if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi",
+    "restore_values() {",
+    '  if [ -n "$values" ]; then',
+    "    cp -p app.env.previous app.env",
+    ...(mask === "" ? [] : [`    bash -c ${shellQuote(mask)} >&2`]),
+    "  fi",
+    "}",
+  ];
+}
 
 /**
  * The rollback's checks before it switches back (`$1` is this run's image, after
- * {@link VALUES_CHANGED}): when `.env` doesn't name it, this run never switched, and its values
- * go back (`unchanged`); with no `.env.previous`, or the same image and the same values, there
- * is nothing to go back to (`no-previous`). A rollout of new values with the same image that
- * never switched ({@link START_SWITCHED}) only gets its values back (`unchanged`); once it
- * switched, the rollback starts the containers again on them.
+ * {@link valuesChanged}): when this run never switched ({@link START_SWITCHED}), or `.env` doesn't
+ * name its image, only its values go back (`unchanged`); with no `.env.previous`, or the same image
+ * and the same values, there is nothing to go back to (`no-previous`). Otherwise, a rollout of new
+ * values with the same image included, the rollback starts the containers again on the version and
+ * the values from before.
  */
 const BEFORE_SWITCH_BACK = [
+  `if [ ! -f ${START_SWITCHED} ]; then restore_values; echo unchanged; exit 0; fi`,
   'if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi',
   "if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi",
-  "if cmp -s .env .env.previous; then",
-  '  if [ -z "$values" ]; then echo no-previous; exit 0; fi',
-  `  if [ ! -f ${START_SWITCHED} ]; then restore_values; echo unchanged; exit 0; fi`,
-  "fi",
+  'if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi',
 ];
 
 /**
@@ -3047,7 +3060,7 @@ export function runningCommands(plan: DeployPlan): string[] {
  * changes nothing. With `o.serverAgent` `on`, `.env` keeps the deploy user's ids, and after a
  * start script that finished, the progress says the switch failed ({@link rollbackProgress}).
  * Whenever it goes back, and when this run never switched, the values the app ran with before
- * this run's upload come back to `app.env` ({@link VALUES_CHANGED}); a rollout of new values with
+ * this run's upload come back to `app.env` ({@link valuesChanged}); a rollout of new values with
  * the running image goes back as one of a new image does ({@link BEFORE_SWITCH_BACK}).
  */
 export function rollbackCommands(
@@ -3093,7 +3106,7 @@ export function rollbackCommands(
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
     EDGE_FUNCTION,
-    ...VALUES_CHANGED,
+    ...valuesChanged(plan, APP_SERVER),
     ...(data
       ? databaseBack(plan, keepLines, ["restore_values", ...back(recreatePlan(plan))], o)
       : []),
@@ -3337,7 +3350,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const inactiveBranch = edgeCopy
     ? [
         'if [ "$MODE" = inactive ]; then',
-        `  ${writeEnvFor(plan, server)}`,
+        `  ${markSwitched(writeEnvFor(plan, server))}`,
         "  docker compose up --no-start --no-deps app",
         ...startProcesses(workers, [
           `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
@@ -3354,7 +3367,6 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     `cd ${appFolder(plan)}`,
     ...startLock(plan),
     ...heldRefusal(plan, {}),
-    `rm -f ${START_SWITCHED}`,
     `echo started > ${START_OUTCOME}`,
     ...(isWebCopy ? activeRolloutRefusal(plan) : []),
     'target="${1:-}"',
@@ -3441,7 +3453,7 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
     ...heldRefusal(plan, {}, "held"),
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
-    ...VALUES_CHANGED,
+    ...valuesChanged(plan, server),
     ...BEFORE_SWITCH_BACK,
     ...keepLines,
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
