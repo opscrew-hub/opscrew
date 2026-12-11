@@ -28,8 +28,9 @@
 - **Wave 2:** T7502, T7503, T7504 and T7509, done in #257.
 - **Wave 3:** T7505 and T7510, done in #297.
 - **Wave 4:**
-  - T7506, after T7505;
+  - T7506, after T7505; its provision and destroy config steps after T7514 and T7515;
   - T7511, beside T7506;
+  - T7514 and T7515, beside T7506;
   - T7508, after T7506 and T7511;
   - T7512, last.
 - **Next release:** T7513, then T7507.
@@ -116,6 +117,8 @@
 - [ ] T7506 [US4] The agents' wiring for a Portainer Swarm
   - **Owns:** `packages/agents/src/portainer/**`, and the Portainer branches of
     `packages/agents/src/{design,provision,verify,drift,destroy}/**`, with their tests.
+    Extended (lead, 2026-12-11): `packages/agents/src/cloudflare-move/**`'s Swarm refusal; the
+    interview's Portainer branch; `packages/agents/src/shared/{server-record,portainer-stacks}.ts`.
   - **Reads:** plan.md; ADR 0012 and its T7510 addendum; how the standalone Portainer path works.
   - **Depends:** T7505, T7510.
   - **Accept:**
@@ -130,6 +133,11 @@
     - **old configs:** after a successful update, the app's `opscrew-<app>-` configs no service
       uses are removed; on destroy, all of them; both are in the plan;
     - **verify, drift and destroy** handle the Swarm stack and its services;
+    - **added by the lead (2026-12-11, plan.md):** the interview records `swarm` and the
+      architecture for a Portainer Swarm environment and design copies it into `target.swarm`;
+      design sets `deploy.snapshots: false` on a Swarm; `inspectAudited` passes `allowSwarm` from
+      the plan; provision hands the stack content and the configs to remove (T7514) to the plan;
+      destroy removes all the app's configs;
     - a test for each.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/portainer src/design src/provision src/verify src/drift src/destroy`.
   - **Effort:** xhigh.
@@ -143,6 +151,34 @@
     - the standalone outputs are unchanged (snapshots);
     - an `OPSCREW_DOCKER_TESTS=1` test.
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/portainer-target`.
+  - **Effort:** high.
+
+- [ ] T7514 [US2] Portainer's Swarm cleanup and stack binding
+  - **Owns:** `packages/connectors/portainer/src/**`.
+  - **Reads:** plan.md, "Wave 4 decisions"; ADR 0012's addendum.
+  - **Accept:**
+    - the desired stack carries the stack file's SHA-256, in the hash; apply is given the content
+      and refuses a mismatch before any call;
+    - `removeSwarmConfig` in the client and the fake; the `swarm-configs` change gets a `remove`
+      action, in the hash, with names checked against the `opscrew-<app>-` prefix at plan and
+      apply;
+    - an update removes the listed configs after the stack update; one still in use is left and
+      reported, not an error; a teardown removes all the app's configs after the stack;
+    - `listVolumes` counts `com.docker.stack.namespace` volumes as the stack's;
+    - a test for each, each guard's test failing without it.
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-portainer && pnpm --filter @opscrew/connector-portainer exec vitest run`.
+  - **Effort:** high.
+
+- [ ] T7515 [US4] The Swarm stack's version endpoint and placeholder
+  - **Owns:** `packages/iac-templates/src/swarm/**`; the Swarm branch of the placeholder stack in
+    `packages/iac-templates/src/portainer-target/**`; the template revisions it bumps.
+  - **Accept:**
+    - the Swarm stack serves `/.well-known/opscrew-version` as the standalone stack does;
+    - with `target.swarm`, the placeholder stack has no `name:`, `restart` or other key
+      `docker stack deploy` rejects;
+    - the standalone outputs are unchanged (snapshots);
+    - both pass `docker stack config` in an `OPSCREW_DOCKER_TESTS=1` test.
+  - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm src/portainer-target`.
   - **Effort:** high.
 
 - [ ] T7508 [US4] The guide
