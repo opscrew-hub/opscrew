@@ -1,11 +1,11 @@
 import { otherActiveApps, tunnelOf } from "@opscrew/connector-ssh-host";
 import { OpsCrewError } from "@opscrew/core";
-import { AGENT_SERVICE, caddyMemoryMb, edgeMemoryMb, edgeProxy } from "@opscrew/iac-templates";
+import { AGENT_SERVICE } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, replicasOn } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { onAppServer } from "../design/placement";
 import { ownServerMemory, type ServerApp } from "../design/sizing";
-import { appMemoryMb } from "../shared/memory";
+import { appMemoryMb, serverEdgeMemoryMb } from "../shared/memory";
 import { ownServerFacts } from "../shared/own-server";
 import { containerService } from "../status/components";
 import { AGENT_TOTAL_MEMORY_MB } from "./agent";
@@ -64,7 +64,8 @@ export function requireServerFit(
     appMemoryMb({ ...here, services: [...here.services, ...standbys] }) +
       (agent ? AGENT_TOTAL_MEMORY_MB : 0),
     others,
-    edgeMemoryMb(edgeProxy(plan), caddyMemoryMb(plan)),
+    // The apps share the server's Caddy, which has at least its default limit.
+    serverEdgeMemoryMb(plan, true),
     undefined,
     { again },
   );
