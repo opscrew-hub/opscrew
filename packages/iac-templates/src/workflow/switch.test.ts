@@ -14,6 +14,8 @@ import { runtimeDir } from "../runtime-dir";
 import { NIGHTLY, splitPlan, withPlan, withProcesses } from "./__fixtures__/plans";
 import { COMPOSE_PROLOGUE, fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import {
+  copyServerRollbackCommands,
+  copyServerSwitchCommands,
   type EdgeFiles,
   MOVE_COPIED,
   MOVE_COPIED_NOTICE,
@@ -599,3 +601,112 @@ describe("a rollback that restores the snapshot on a game server (#259)", () => 
     expect(rollbackCommands(base).join("\n")).not.toContain("opscrew-game-agent");
   });
 });
+
+describe.skipIf(!shWorks())(
+  "the rollback of a web copy the autoscaler keeps stopped (ADR 0042, T7717)",
+  { timeout: 120_000 },
+  () => {
+    const RUNNING = `ghcr.io/acme/shop@sha256:${"c".repeat(64)}`;
+    const BEFORE = "GREETING=hello-from-before";
+    const NOW = "GREETING=hello-from-the-new-run";
+    const base = testPlan({ domain: "shop.example.com" });
+    const key = (n: number) => `${String(n).repeat(42)}A=`;
+    /** web-2, a web copy behind the app's own edge (no managed load balancer). */
+    const copyPlan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, servers: ["web-2"] },
+      servers: [
+        {
+          name: "web-2",
+          target: {
+            provider: "hetzner",
+            mode: "vps-compose",
+            location: "fsn1",
+            serverType: "cx22",
+            backups: false,
+          },
+        },
+      ],
+      network: {
+        range: "10.200.0.0/24",
+        members: [
+          { name: APP_SERVER, address: "10.200.0.1", port: 51820, publicKey: key(1) },
+          { name: "web-2", address: "10.200.0.2", port: 51820, publicKey: key(2) },
+        ],
+      },
+    });
+    /** The fake `docker`: logs every call; web-2's app-proxy is up on its private address. */
+    const docker = [
+      "#!/bin/sh",
+      'echo "docker $*" >> "$WORK/docker.log"',
+      'case "$*" in',
+      '  "compose port app-proxy 80") echo 10.200.0.2:18090 ;;',
+      '  "compose ps -aq app") echo c1 ;;',
+      '  "inspect --format {{.Name}} "*) echo /shop-app-1 ;;',
+      "esac",
+    ].join("\n");
+
+    beforeEach(() => {
+      work = mkdtempSync(join(tmpdir(), "opscrew-copy-inactive-")).replaceAll("\\", "/");
+      fakeBin(work, { docker, flock: FAKE_FLOCK });
+      write(`${appsDir()}/shop/compose.yaml`, "services: {}\n");
+    });
+    afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+    const file = (name: string) => `${appsDir()}/shop/${name}`;
+    const env = () => ({ WORK: work, OPSCREW_APPS_DIR: appsDir(), OPSCREW_EDGE_DIR: edgeDir() });
+    const calls = () => read(`${work}/docker.log`) ?? "";
+    const switchCopy = (image: string, mode: string) =>
+      runSh(copyServerSwitchCommands(copyPlan, "web-2"), [image, mode], env());
+    const rollBack = (image: string) =>
+      runSh(copyServerRollbackCommands(copyPlan, "web-2"), [image], env());
+
+    it("after a full rollback, the inactive copy is created on the version before and not started", () => {
+      write(file(".env"), `APP_IMAGE=${OLD}\n`);
+      write(file("app.env"), `${BEFORE}\n`);
+      const start = switchCopy(IMAGE, "inactive");
+      expect(start.status, start.output).toBe(0);
+      expect(read(file(".start.switched"))?.trim()).toBe("inactive");
+
+      rmSync(`${work}/docker.log`);
+      const back = rollBack(IMAGE);
+      expect(back.stdout, back.output).toBe("restored");
+      expect(read(file(".env"))).toBe(`APP_IMAGE=${OLD}\n`);
+      expect(calls()).toContain("docker compose up --no-start --no-deps app");
+      expect(calls()).not.toContain("compose up -d");
+      expect(calls()).not.toContain("kamal-proxy");
+    });
+
+    it("after a values-only rollback, the inactive copy is created on the values before and not started", () => {
+      // The prepull step of this run wrote the new values; the image stays the one it runs.
+      write(file(".env"), `APP_IMAGE=${RUNNING}\n`);
+      write(file("app.env.previous"), `${BEFORE}\n`);
+      write(file("app.env"), `${NOW}\n`);
+      const start = switchCopy(RUNNING, "inactive");
+      expect(start.status, start.output).toBe(0);
+
+      rmSync(`${work}/docker.log`);
+      const back = rollBack(RUNNING);
+      expect(back.stdout, back.output).toBe("restored");
+      expect(read(file(".env"))).toBe(`APP_IMAGE=${RUNNING}\n`);
+      expect(read(file("app.env"))).toBe(`${BEFORE}\n`);
+      expect(calls()).toContain("docker compose up --no-start --no-deps app");
+      expect(calls()).not.toContain("compose up -d");
+    });
+
+    it("an active copy starts again on the version before, through its app-proxy", () => {
+      // What the switch of an active copy leaves: its marker, empty.
+      write(file(".env"), `APP_IMAGE=${IMAGE}\n`);
+      write(file(".env.previous"), `APP_IMAGE=${OLD}\n`);
+      write(file("app.env"), `${BEFORE}\n`);
+      write(file(".start.switched"), "");
+
+      const back = rollBack(IMAGE);
+      expect(back.stdout, back.output).toBe("restored");
+      expect(read(file(".env"))).toBe(`APP_IMAGE=${OLD}\n`);
+      expect(calls()).toContain("docker compose up -d --no-deps --no-recreate --scale");
+      expect(calls()).toContain("kamal-proxy deploy shop");
+      expect(calls()).not.toContain("--no-start");
+    });
+  },
+);

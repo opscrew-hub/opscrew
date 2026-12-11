@@ -189,6 +189,12 @@ export const START_OUTCOME = ".start.outcome";
  */
 export const START_SWITCHED = ".start.switched";
 
+/**
+ * What {@link START_SWITCHED} says on a web copy the autoscaler keeps stopped (ADR 0042), whose
+ * switch created its container without starting it: its rollback leaves it so.
+ */
+const INACTIVE_SWITCH = "inactive";
+
 /** `writeEnv`, then {@link START_SWITCHED}. */
 function markSwitched(writeEnv: string): string {
   return `${writeEnv} && : > ${START_SWITCHED}`;
@@ -3351,7 +3357,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const inactiveBranch = edgeCopy
     ? [
         'if [ "$MODE" = inactive ]; then',
-        `  ${markSwitched(writeEnvFor(plan, server))}`,
+        `  ${writeEnvFor(plan, server)} && echo ${INACTIVE_SWITCH} > ${START_SWITCHED}`,
         "  docker compose up --no-start --no-deps app",
         ...startProcesses(workers, [
           `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
@@ -3420,7 +3426,8 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
  * prints `unchanged` if this copy never switched to `$1`, `no-previous` if `.env.previous` is
  * absent or identical, or switches the copy's web container and workers back to `.env.previous`
  * and prints `restored`. The values of `app.env` come back as on the app's server
- * ({@link BEFORE_SWITCH_BACK}).
+ * ({@link BEFORE_SWITCH_BACK}). A web copy the autoscaler keeps stopped ({@link INACTIVE_SWITCH})
+ * gets its container created again on the version and values from before, still not started.
  */
 export function copyServerRollbackCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
@@ -3435,12 +3442,23 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
         "fi",
       ]
     : [];
+  const switchBack = () =>
+    switchCopyApp(plan, server, hosts, [
+      `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
+    ]);
   const back = [
-    ...(isWebCopy
-      ? switchCopyApp(plan, server, hosts, [
-          `echo ${shellQuote(`::error::The previous version on the copy server ${server} did not pass its health check either.`)}`,
-        ])
-      : [writeEnvFor(plan, server)]),
+    ...(!isWebCopy
+      ? [writeEnvFor(plan, server)]
+      : usesManagedLoadBalancer(plan)
+        ? switchBack()
+        : [
+            `if [ "$(cat ${START_SWITCHED})" = ${INACTIVE_SWITCH} ]; then`,
+            `  ${writeEnvFor(plan, server)}`,
+            "  docker compose up --no-start --no-deps app",
+            "else",
+            ...switchBack().map((line) => `  ${line}`),
+            "fi",
+          ]),
     ...restoreProcesses(workers),
   ];
   return [
