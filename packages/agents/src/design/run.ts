@@ -903,6 +903,8 @@ type PricedPreview = DesignPreview & {
   kept?: ReadonlyMap<string, string>;
   /** A preview server OpsCrew creates: the cap it was sized for. */
   previewCap?: number;
+  /** Caddy's memory limit design plans ({@link plannedCaddyMb}); none for Caddy's default. */
+  caddyMb?: number;
 };
 
 /**
@@ -1114,11 +1116,14 @@ async function priceOptions(
     vcpus,
   );
   if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);
+  // Caddy's memory limit: the user's, else 64 MB for a lone small site.
+  const caddyMb = plannedCaddyMb(requirements, basis, ownServer);
+  const withCaddyMb = caddyMb === undefined ? {} : { caddyMb };
   if (requirements.provider === "portainer") {
-    return pricePortainer(deps, inputs, warnings, designed);
+    return { ...(await pricePortainer(deps, inputs, warnings, designed)), ...withCaddyMb };
   }
   if (requirements.provider === "localhost") {
-    return priceLocalhost(deps, inputs, warnings, designed, basis);
+    return { ...(await priceLocalhost(deps, inputs, warnings, designed, basis)), ...withCaddyMb };
   }
   if (isServerlessProvider(requirements.provider)) {
     return priceServerless(deps, requirements.provider, inputs, warnings, designed, previous);
@@ -1137,8 +1142,6 @@ async function priceOptions(
         ? "caddy"
         : edgeProxy(ownServer.shares.first)
       : edgeProxy(previous);
-  // Caddy's memory limit: the user's, else 64 MB for a lone small site.
-  const caddyMb = plannedCaddyMb(requirements, basis, ownServer);
   // The app's server holds what plan.yaml does not place on another server.
   const components = {
     ...designed.components,
@@ -1146,7 +1149,7 @@ async function priceOptions(
   };
   // A server OpsCrew creates and then sets up as one the user owns (ADR 0029, D15).
   if (isCloudProvider(requirements.provider) && setsUpByHostPlan(requirements.provider)) {
-    return priceCreated(deps, {
+    const created = await priceCreated(deps, {
       facts,
       requirements,
       provider: requirements.provider,
@@ -1154,16 +1157,17 @@ async function priceOptions(
       designed,
       components,
       edge,
-      ...(caddyMb === undefined ? {} : { caddyMb }),
+      ...withCaddyMb,
       previous,
       warn: warner(deps, warnings),
       warnings,
       appWarnings: () => appWarnings(facts, designed.components, warner(deps, warnings)),
       ...(override === undefined ? {} : { catalog: override }),
     });
+    return { ...created, ...withCaddyMb };
   }
   if (ownCatalog !== undefined) {
-    return priceOwnServer(
+    const own = await priceOwnServer(
       deps,
       inputs,
       ownCatalog,
@@ -1176,6 +1180,7 @@ async function priceOptions(
       basis.previews,
       noWeb,
     );
+    return { ...own, ...withCaddyMb };
   }
   const provider = requestedProvider(requirements);
   const { reporter } = deps;
@@ -1218,7 +1223,7 @@ async function priceOptions(
       now,
       components,
       edge,
-      ...(caddyMb === undefined ? {} : { caddyMb }),
+      ...withCaddyMb,
       deployed,
       environment: deps.paths.environment,
       ...(planned === undefined ? {} : { backups: planned }),
@@ -1277,6 +1282,7 @@ async function priceOptions(
     catalog,
     kept: set.options.kept,
     ...(set.cap === undefined ? {} : { previewCap: set.cap }),
+    ...withCaddyMb,
   };
 }
 
@@ -1491,8 +1497,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
         }),
   };
   const preview = await priceOptions(deps, inputs, options.catalog, warnings, ownServer, planBasis);
-  const caddyMb = plannedCaddyMb(inputs.requirements, planBasis, ownServer);
-  const { facts, requirements, priceSource, components } = preview;
+  const { facts, requirements, priceSource, components, caddyMb } = preview;
   // A new preview environment on a chosen server type takes the cap that type holds.
   const named =
     options.environment?.previews === undefined || preview.previewCap === undefined
