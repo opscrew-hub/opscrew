@@ -102,7 +102,8 @@ unchanged:
   reports a declared one as not used there.
 
 A LinuxGSM image starts as root, hands `/data` to its own user with `chown` and drops to that
-user with `gosu`:
+user with `gosu`. In `opscrew/plan.yaml` (`gameServer` is set there, never in
+`opscrew/declared.yaml`; `app.capAdd` alone may go in either):
 
 ```yaml
 app:

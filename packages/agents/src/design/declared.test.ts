@@ -225,8 +225,12 @@ describe("runDesign with opscrew/declared.yaml (066 T6604)", () => {
     const second = await runDesign(deps, { catalog: euCatalog() });
     expect(second.plan.app.capAdd).toEqual(["FOWNER"]);
 
-    // With none declared, the value in plan.yaml is the user's and stays.
+    // Removed from declared.yaml, its last value stays in plan.yaml as the user's own.
     await writeDeclared(deps.paths.files.declared, "schemaVersion: 1\n");
+    const removed = await runDesign(deps, { catalog: euCatalog() });
+    expect(removed.plan.app.capAdd).toEqual(["FOWNER"]);
+
+    // With none declared, a hand edit in plan.yaml is the user's and stays.
     const saved = await readArtifact("plan", deps.paths.files.plan);
     await writeArtifact("plan", deps.paths.files.plan, {
       ...saved,
