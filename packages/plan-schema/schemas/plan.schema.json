@@ -635,6 +635,10 @@
                   "additionalProperties": false
                 }
               ]
+            },
+            "swarm": {
+              "type": "boolean",
+              "const": true
             }
           },
           "required": ["provider", "mode", "environmentId", "arch", "redeploy", "web"],
@@ -5461,6 +5465,10 @@
                           "additionalProperties": false
                         }
                       ]
+                    },
+                    "swarm": {
+                      "type": "boolean",
+                      "const": true
                     }
                   },
                   "required": ["provider", "mode", "environmentId", "arch", "redeploy", "web"],

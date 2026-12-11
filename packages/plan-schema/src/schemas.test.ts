@@ -1088,6 +1088,7 @@ describe("DeployPlan target on an existing Portainer", () => {
         | { mode: "tunnel" }
         | { mode: "proxy"; port: number }
         | { mode: "caddy"; records?: boolean | undefined };
+      swarm?: true | undefined;
     }>();
     for (const variant of [
       target({ arch: "arm64", redeploy: "cloudflare" }),

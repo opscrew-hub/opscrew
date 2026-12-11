@@ -360,7 +360,7 @@ export const PortainerWebSchema = z.discriminatedUnion("mode", [
 export const PortainerTargetSchema = z.strictObject({
   provider: z.literal("portainer"),
   mode: z.literal("portainer-stack"),
-  /** Portainer's id of the environment (a single Docker host) the stacks run in. */
+  /** Portainer's id of the environment (a Docker host or a Swarm) the stacks run in. */
   environmentId: z.int().positive(),
   /** The environment's CPU architecture, from its Docker info; the app image is built for it. */
   arch: z.enum(["amd64", "arm64"]),
@@ -371,6 +371,12 @@ export const PortainerTargetSchema = z.strictObject({
    */
   redeploy: z.enum(["updater", "cloudflare"]),
   web: PortainerWebSchema,
+  /**
+   * `true` when the environment is a Docker Swarm: design sets it when the environment's Docker
+   * info reports an active Swarm, and the app deploys as a Swarm stack. Absent means a standalone
+   * Docker environment.
+   */
+  swarm: z.literal(true).optional(),
 });
 
 /**
