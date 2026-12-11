@@ -3,6 +3,7 @@
  * commands and `.owner` ownership guard lines.
  */
 import { z } from "zod";
+import { CADDY_RELOAD } from "./constants";
 import { shellQuote } from "./shell";
 
 /** Supported server edge proxies for server-wide add-on site installation and reload. */
@@ -12,7 +13,7 @@ export type ServerAddonEdgeProxy = z.infer<typeof ServerAddonEdgeProxySchema>;
 /** Reloads the shared OpsCrew edge proxy container after installing or removing an add-on site. */
 export function reloadEdgeCommand(proxy: ServerAddonEdgeProxy): string {
   if (proxy === "caddy") {
-    return "docker compose -p opscrew-edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true";
+    return `docker compose -p opscrew-edge exec -T caddy ${CADDY_RELOAD} >/dev/null 2>&1 || true`;
   }
   if (proxy === "nginx") {
     return "docker compose -p opscrew-edge exec -T nginx sh -c 'nginx -t && nginx -s reload' >/dev/null 2>&1 || true";

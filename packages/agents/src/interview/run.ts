@@ -31,14 +31,19 @@ import { setupNote } from "../environments/setup";
 import { HOSTING_TOKEN_VAR, hostingReach, SFTP_KEY_VAR } from "../hosting/panels";
 import { DEFAULT_CLOUD_PROVIDER, PORTAINER_TOKEN_VAR, providerFromTokens } from "../providers";
 import {
+  type AdoptedServer,
+  adoptedAnswers,
+  adoptsServers,
   type CreatedServer,
   createdAnswers,
   gitClient,
   hidePortainerAddress,
   type OwnServerConnection,
+  readAdoptedServer,
   readCreatedServer,
   readOwnServer,
   readPortainerConnection,
+  recordAdoptedServer,
   recordCreatedServer,
   recordOwnServer,
   type SharesReference,
@@ -66,11 +71,15 @@ import {
   recordHostingAnswers,
 } from "./hosting";
 import {
+  ADOPTED_SERVER_FIELDS,
+  type AdoptedServerContext,
+  answersToAdoptedServer,
   answersToCreatedServer,
   answersToOwnServer,
   answersToSharedServer,
   askCreatedServerQuestions,
   askServerQuestions,
+  buildAdoptedServerQuestions,
   CREATED_SERVER_FIELDS,
   type CreatedServerContext,
   type OwnServerAnswers,
@@ -313,10 +322,15 @@ async function loadPreviousRecord<T>(
   }
 }
 
-/** The interview's summary for a new server OpsCrew creates on the user's own hardware. */
+/**
+ * The interview's summary for a new server OpsCrew creates on the user's own hardware, or one the
+ * user ordered that OpsCrew adopts.
+ */
 function createdWhere(provider: string): string {
   const { serverNoun, displayName } = cloudProvider(provider);
-  return `, a new ${serverNoun} on ${displayName}`;
+  return adoptsServers(provider)
+    ? `, the ${serverNoun} you ordered at ${displayName}`
+    : `, a new ${serverNoun} on ${displayName}`;
 }
 
 /**
@@ -523,6 +537,9 @@ export async function runInterview(
     let ownFirst: OwnFirstApp | undefined;
     let previousServer: OwnServerConnection | undefined;
     let created: CreatedServer | undefined;
+    let adopted: AdoptedServer | undefined;
+    /** The server the last interview described for OpsCrew to adopt at this provider. */
+    let adoptedBefore: AdoptedServer | undefined;
     /** Whether the last interview already described the server OpsCrew creates at this provider. */
     let createdBefore = false;
     let damagedRecord = false;
@@ -568,6 +585,34 @@ export async function runInterview(
         // written, and how to reach its server is read from its folder.
         first = await firstApp(deps, shares);
       } else ownServer = answersToOwnServer(split, serverContext);
+    } else if (adoptsServers(requirements.provider)) {
+      // A server the user ordered in its provider's portal, which OpsCrew adopts once the plan is
+      // approved and sets up by host plans (ADR 0029, D14 and D15).
+      const { damaged, ...loaded } = await loadPreviousRecord(() => readAdoptedServer(paths));
+      if (previous?.provider === requirements.provider) adoptedBefore = loaded.previous;
+      damagedRecord = damaged === true;
+      if (damagedRecord) {
+        reporter.warn(
+          "OpsCrew's record of your server (.opscrew/server.json) is damaged, so your earlier answers are not pre-filled.",
+        );
+      }
+      const adoptedContext: AdoptedServerContext = {
+        provider: requirements.provider,
+        ...loaded,
+        cloudflareDomain:
+          !noWeb && requirements.dnsProvider === "cloudflare" && requirements.domain !== undefined,
+        ...(!noWeb && requirements.domain !== undefined ? { domain: requirements.domain } : {}),
+        ...(noWeb ? { noWeb: true } : {}),
+      };
+      let adoptedSplit = splitFollowUps(answers, "server", ADOPTED_SERVER_FIELDS);
+      if (!hasFollowUps(adoptedSplit) && options.askServer !== undefined) {
+        adoptedSplit = splitFollowUps(
+          await options.askServer(buildAdoptedServerQuestions(adoptedContext)),
+          "server",
+          ADOPTED_SERVER_FIELDS,
+        );
+      }
+      adopted = answersToAdoptedServer(adoptedSplit, adoptedContext);
     } else if (setsUpByHostPlan(requirements.provider)) {
       // A new server OpsCrew creates on the user's own hardware (ADR 0029, D15).
       const { damaged, ...loaded } = await loadPreviousRecord(() => readCreatedServer(paths));
@@ -653,7 +698,10 @@ export async function runInterview(
       );
     }
     if (
-      (ownServer !== undefined || first !== undefined || created !== undefined) &&
+      (ownServer !== undefined ||
+        first !== undefined ||
+        created !== undefined ||
+        adopted !== undefined) &&
       damagedRecord
     ) {
       const copy = await setAsideServerAddresses(paths);
@@ -705,6 +753,23 @@ export async function runInterview(
       }
       reporter.info(
         "Saved the new server's address and how OpsCrew logs in to it in .opscrew/server.json, on this computer only.",
+      );
+    }
+    if (adopted !== undefined) {
+      // The server's id and the key of its root login stay on this computer.
+      await recordAdoptedServer(paths, adopted);
+      // Another server than the one described before: the earlier login is forgotten, so design
+      // never inspects it and provision records the adopted server's own once it answers. The same
+      // server again: the login provision recorded (address, root, host key) takes the new answers.
+      const login =
+        adoptedBefore?.serverId === adopted.serverId ? await readOwnServer(paths) : undefined;
+      if (login === undefined) await recordOwnServer(paths, undefined);
+      else {
+        const { agent: _agent, keyPath: _key, reachable: _reach, serve: _serve, ...kept } = login;
+        await recordOwnServer(paths, { ...kept, ...adoptedAnswers(adopted) });
+      }
+      reporter.info(
+        "Saved the id of the server you ordered and how OpsCrew logs in to it in .opscrew/server.json, on this computer only.",
       );
     }
     if (shares !== undefined && first !== undefined) {

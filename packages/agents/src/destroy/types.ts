@@ -1,6 +1,11 @@
 import type { CloudflareClient } from "@opscrew/connector-cloudflare";
 import type { GitHubClient } from "@opscrew/connector-github";
-import type { ResourceChange, ServerSnapshotApi, VpsProviderId } from "@opscrew/contracts";
+import type {
+  ResourceChange,
+  ServerAdoptionApi,
+  ServerSnapshotApi,
+  VpsProviderId,
+} from "@opscrew/contracts";
 import type { EnginePreference } from "@opscrew/iac-engine";
 import type { ServerlessProvider } from "@opscrew/plan-schema";
 import type { OwnServerServices, ProvisionServices } from "../provision";
@@ -72,6 +77,11 @@ export interface DestroyServices
    * `servers`, built from its token).
    */
   servers?: ServerSnapshotApi;
+  /**
+   * The release of a server the user ordered that OpsCrew adopted (ADR 0029, D14), at the provider
+   * it was ordered at (default: the provider connector's `adoption`, built from its token).
+   */
+  adoption?: ServerAdoptionApi;
   /** Delay between snapshot status polls (passed to the default connector). */
   sleep?: (ms: number) => Promise<void>;
   /** Clock in epoch milliseconds for the snapshot wait (passed to the default connector). */

@@ -109,7 +109,7 @@ import {
   SECOND_APP_ROOT_IMAGE,
 } from "../shared/own-server";
 import { networkSshPort } from "../shared/server-address";
-import type { CreatedServer, SharesReference } from "../shared/server-record";
+import type { AdoptedServer, CreatedServer, SharesReference } from "../shared/server-record";
 import {
   type ConnectorFirst,
   connectorFirst,
@@ -1087,11 +1087,15 @@ export async function ownEngineEnv(
 
 /**
  * The address DNS points at for a server OpsCrew creates and serves directly, before it was ever
- * set up: its static address, when that is a public one.
+ * set up: its static address, when that is a public one; for one OpsCrew adopts, the public IPv4
+ * address its provider lists.
  * @throws OpsCrewError `PHASE_PRECONDITION` for `dhcp` or a private address, which only the
  * server itself could tell the public address of.
  */
-function createdPublicAddress(created: CreatedServer): ServerAddress {
+function createdPublicAddress(
+  created: CreatedServer | (AdoptedServer & { ipv4: string }),
+): ServerAddress {
+  if ("serverId" in created) return { ipv4: created.ipv4 };
   const ipv4 = created.address === "dhcp" ? undefined : created.address.split("/")[0];
   if (ipv4 !== undefined && isPublicAddress(ipv4)) return { ipv4 };
   throw new OpsCrewError(

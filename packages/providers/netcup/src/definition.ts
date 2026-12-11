@@ -206,12 +206,16 @@ export const definition: CloudProviderDefinition = {
       backups:
         "netcup offers no automated provider backups; always false (OpsCrew snapshots cover the data).",
     },
+    // The adopted server's id and addresses are the own root's variables, passed only as TF_VAR_*
+    // from .opscrew/server.json once provision read them from SCP (ADR 0029, D14 and D15).
     moduleArguments: (call) => [
       nameArgument(call),
       ["location", `var.${call.prefix}location`],
       ["server_type", `var.${call.prefix}server_type`],
       ["image", `var.${call.prefix}image`],
-      ["backups", `var.${call.prefix}backups`],
+      ["server_id", "var.adopted_server_id"],
+      ["ipv4_address", "var.adopted_ipv4"],
+      ["ipv6_address", "var.adopted_ipv6"],
       COMMON_ARGUMENTS.sshKey,
       COMMON_ARGUMENTS.sshCidrs,
       ...httpArguments(call),
@@ -225,7 +229,7 @@ export const definition: CloudProviderDefinition = {
     rotate: { deleteToken: `${SCP_NAME} (${NETCUP_SCP_URL}, Keycloak OIDC sessions)` },
     interview: {
       label: "netcup",
-      hint: "European, US East and Singapore x86/ARM VPS & Root Servers; ordered in netcup's portal and adopted via SCP API; monthly contracts, prices in EUR",
+      hint: "a VPS or Root Server you order in netcup's portal (Europe, US East, Singapore); OpsCrew adopts it by its SCP id and sets it up over SSH; monthly contracts, prices in EUR",
     },
     design: { summaryNoun: "netcup server", titleSuffix: " on netcup" },
     init: {
@@ -242,7 +246,7 @@ export const definition: CloudProviderDefinition = {
       deletes: (app) =>
         `the netcup hypervisor firewall and OpsCrew ownership marker (\`opscrew-app:${app}\`), and powers the server off gracefully. Cancel the server contract in ${CCP_NAME} (${NETCUP_CCP_URL}) to stop billing`,
       connectNote: [
-        "- **Portal-ordered server (ADR 0029 D14):** netcup servers are ordered in the Customer Control Panel (CCP) and adopted into OpsCrew through the Server Control Panel (SCP) API.",
+        "- **Portal-ordered server (ADR 0029 D14 and D15):** you ordered this server in netcup's Customer Control Panel (CCP); OpsCrew adopted it by its Server Control Panel (SCP) id and set it up over SSH as a server you own.",
       ],
       snapshotReason: "the app keeps data on the server",
       snapshotFirst: [

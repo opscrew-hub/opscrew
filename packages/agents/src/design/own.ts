@@ -116,6 +116,11 @@ export interface CreatedServerOption {
    * know its cores, memory or disk and says none of them.
    */
   custom: boolean;
+  /**
+   * A server the user orders in the provider's portal and OpsCrew adopts (ADR 0029, D14): what it
+   * costs at the provider and how design says so, instead of "no price".
+   */
+  ordered?: { cost: CostEstimate; priceNote: string };
 }
 
 /** Id of the only design option on a server the user owns. */
@@ -415,17 +420,19 @@ export function ownServerOption(
   const host = input.previewHost;
   const { shares } = input;
   const hostLine = host === undefined ? undefined : hostServerNote(host.environment);
-  const cost = noServerCost(
-    created !== undefined
-      ? `A new ${created.noun} (no price: uses your own hardware)`
-      : shares !== undefined
-        ? sharedServerCostItem(shares.app)
-        : host === undefined
-          ? "Your own server (you already pay for it)"
-          : `${host.environment}'s server (priced with ${host.environment})`,
-    requirements.budgetMonthly.currency,
-    server.asOf,
-  );
+  const cost =
+    created?.ordered?.cost ??
+    noServerCost(
+      created !== undefined
+        ? `A new ${created.noun} (no price: uses your own hardware)`
+        : shares !== undefined
+          ? sharedServerCostItem(shares.app)
+          : host === undefined
+            ? "Your own server (you already pay for it)"
+            : `${host.environment}'s server (priced with ${host.environment})`,
+      requirements.budgetMonthly.currency,
+      server.asOf,
+    );
 
   const os =
     created !== undefined || server.description === undefined ? "" : `, ${server.description}`;
@@ -445,7 +452,9 @@ export function ownServerOption(
             : "";
   const where =
     created !== undefined
-      ? `A new ${created.noun} ${created.serverType}`
+      ? created.ordered !== undefined
+        ? `A ${created.noun} ${created.serverType} you order`
+        : `A new ${created.noun} ${created.serverType}`
       : shares !== undefined
         ? `The ${shares.provider} server OpsCrew created for "${shares.app}"`
         : host === undefined
@@ -480,7 +489,7 @@ export function ownServerOption(
     `${where} (${details}) running ${containers} with Docker Compose behind ${EDGE_PROXIES[sizing.edge].label}.${served}`,
     ...memoryLine,
     ...(created !== undefined
-      ? [CREATED_SERVER_PRICE_NOTE, OWN_SERVER_BACKUPS_NOTE]
+      ? [created.ordered?.priceNote ?? CREATED_SERVER_PRICE_NOTE, OWN_SERVER_BACKUPS_NOTE]
       : shares !== undefined
         ? [
             sharedPriceNote(shares.app),

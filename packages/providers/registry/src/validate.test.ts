@@ -552,9 +552,32 @@ describe("validateCloudProvider", () => {
     it("refuses removal through the connector", () => {
       const removed = withTerraform({ connectorRemoval: true });
       expect(failure(removed, declarations)).toContain(
-        "terraform.connectorRemoval: must be false with serverSetup host-plan",
+        "terraform.connectorRemoval: must be false (unless connectorServerAdoption) with serverSetup host-plan",
       );
       expect(validateCloudProvider(removed)).toBe(removed);
+    });
+
+    it("takes removal through the connector and built-in resources only from an adopting provider (D14)", () => {
+      const adopting = withTerraform({
+        serverResourceType: "terraform_data.server",
+        connectorServerAdoption: true,
+        connectorRemoval: true,
+        builtinOnly: true,
+      });
+      expect(validateCloudProvider(adopting, declarations)).toBe(adopting);
+      const notAdopting = withTerraform({
+        serverResourceType: "terraform_data.server",
+        connectorServerAdoption: false,
+        connectorRemoval: true,
+        builtinOnly: true,
+      });
+      const message = failure(notAdopting, declarations);
+      expect(message).toContain(
+        "terraform.connectorRemoval: must be false (unless connectorServerAdoption) with serverSetup host-plan",
+      );
+      expect(message).toContain(
+        "terraform.builtinOnly: must not be true (unless connectorServerAdoption) with serverSetup host-plan",
+      );
     });
 
     it.each(["cloud-init", "script"])("refuses a first boot (%s)", (firstBoot) => {
@@ -568,7 +591,7 @@ describe("validateCloudProvider", () => {
     it("refuses a module of built-in resources only", () => {
       const builtin = withTerraform({ builtinOnly: true });
       expect(failure(builtin, declarations)).toContain(
-        "terraform.builtinOnly: must not be true with serverSetup host-plan",
+        "terraform.builtinOnly: must not be true (unless connectorServerAdoption) with serverSetup host-plan",
       );
       expect(validateCloudProvider(builtin)).toBe(builtin);
       const thirdParty = withTerraform({ builtinOnly: false });

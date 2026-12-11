@@ -64,8 +64,8 @@ function netcupAdoptionApi(client: NetcupClient): ServerAdoptionApi {
         reinstalled: result.reinstalled,
       };
     },
-    async release(serverId) {
-      const { manualCancellationNote } = await releaseServer(client, serverId);
+    async release(serverId, app) {
+      const { manualCancellationNote } = await releaseServer(client, serverId, { app });
       return { warnings: [manualCancellationNote] };
     },
   };

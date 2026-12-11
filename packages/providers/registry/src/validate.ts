@@ -430,7 +430,9 @@ function checkCoordinates({ regions }: Definition, ctx: z.RefinementCtx): void {
  * A provider whose servers are set up by host plans (ADR 0029, D15): Terraform deletes its
  * servers, no first boot is handed to them, and its module creates them with a real provider. Its
  * locations need no coordinates: OpsCrew doesn't know where its servers are, as for a server the
- * user owns.
+ * user owns. One whose servers are ordered in its portal and adopted (D14) is the exception to the
+ * first and the last: the plan never deletes such a server (its connector releases it) and its
+ * module only records it in built-in resources.
  */
 function checkHostPlan({ terraform }: Definition, ctx: z.RefinementCtx): void {
   const refuse = (field: string, problem: string) =>
@@ -439,9 +441,14 @@ function checkHostPlan({ terraform }: Definition, ctx: z.RefinementCtx): void {
       path: ["terraform", field],
       message: `${problem} with serverSetup host-plan`,
     });
-  if (terraform.connectorRemoval) refuse("connectorRemoval", "must be false");
+  const adopted = terraform.connectorServerAdoption === true;
+  if (terraform.connectorRemoval && !adopted) {
+    refuse("connectorRemoval", "must be false (unless connectorServerAdoption)");
+  }
   if (terraform.firstBoot !== undefined) refuse("firstBoot", "must be absent");
-  if (terraform.builtinOnly === true) refuse("builtinOnly", "must not be true");
+  if (terraform.builtinOnly === true && !adopted) {
+    refuse("builtinOnly", "must not be true (unless connectorServerAdoption)");
+  }
 }
 
 /**
