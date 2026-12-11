@@ -2,7 +2,15 @@
 // filtering (Caddy, nginx, OpenLiteSpeed), and deploy updating inactive copies without starting them.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APP_SERVER, type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
@@ -275,6 +283,9 @@ describe.skipIf(!SH_OK)("ADR 0042 PR 6: start.sh upstreams & inactive copy deplo
     expect(readFileSync(join(sb.apps, "shop", ".env"), "utf8")).toBe(`APP_IMAGE=${DIGEST}\n`);
     expect(readFileSync(join(sb.apps, "shop", ".env.previous"), "utf8")).toContain("0".repeat(64));
     expect(readFileSync(join(sb.apps, "shop", ".start.outcome"), "utf8").trim()).toBe("finished");
+    // The container it created holds this run's values: the rollback puts the copy back as after a
+    // switch (077).
+    expect(existsSync(join(sb.apps, "shop", ".start.switched"))).toBe(true);
     const calls = readFileSync(sb.dockerLog, "utf8");
     expect(calls).toContain("compose up --no-start --no-deps app");
     expect(calls).not.toContain("compose up -d");

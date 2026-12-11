@@ -1,6 +1,9 @@
 // Feature 048 (T4802): `opscrew values` changes an environment's app values in GitHub's secrets,
 // OpsCrew's record and the plan, and nothing else; no value is ever shown.
+import type { GitPlatformClient } from "@opscrew/contracts";
+import { OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
+import { gitPlatform } from "@opscrew/git-platforms";
 import {
   type DeployPlan,
   DeployPlanSchema,
@@ -25,6 +28,7 @@ import { sitePlan } from "../testing/serverless";
 import {
   appValueRows,
   changeAppValues,
+  changePlatformAppValues,
   checkValueChange,
   formatPlainAppValue,
   recordedSecretValues,
@@ -92,6 +96,22 @@ async function world(
   return { deps, github, plan, check, change };
 }
 
+/**
+ * Records the inputs of each of `github`'s workflow dispatches, throwing `refusals` in turn first
+ * as GitHub's refusal would (before the dispatch counts).
+ */
+function dispatchedInputs(github: FakeGitHub, refusals: Error[] = []): Record<string, string>[] {
+  const inputs: Record<string, string>[] = [];
+  const dispatch = github.dispatchWorkflow.bind(github);
+  github.dispatchWorkflow = async (owner, repo, file, ref, given = {}, onAccepted) => {
+    inputs.push(given);
+    const refusal = refusals.shift();
+    if (refusal !== undefined) throw refusal;
+    return dispatch(owner, repo, file, ref, given, onAccepted);
+  };
+  return inputs;
+}
+
 /** Everything a run wrote that a person or a log could read. */
 function said(deps: TestPhaseDeps): string {
   const handler = deps.approvalHandler as ScriptedApprovalHandler;
@@ -130,7 +150,7 @@ describe("changeAppValues on a server", () => {
     expect(request?.details).toContain("No infrastructure, Cloudflare, DNS or server change.");
     for (const value of [NEW_KEY, KEY, DB_URL, SESSION]) expect(said(w.deps)).not.toContain(value);
     expect(w.deps.reporter.text()).toContain(
-      "The app gets the new values at its next deploy: a push to main",
+      "The app gets the new values at its next deploy: a push to main that changes the app, or `opscrew values set --redeploy` next time.",
     );
     expect(w.github.dispatches).toEqual([]);
   });
@@ -197,12 +217,74 @@ describe("changeAppValues on a server", () => {
     expect(w.github.secrets.size).toBe(0);
   });
 
-  it("starts the deploy workflow with --redeploy", async () => {
+  it("starts the deploy workflow with --redeploy, as a values-only rollout", async () => {
     const w = await world();
+    const inputs = dispatchedInputs(w.github);
     const result = await w.change({ set: { STRIPE_SECRET_KEY: NEW_KEY }, redeploy: true });
     expect(w.github.dispatches).toEqual([{ workflowFile: "opscrew-deploy.yml", ref: "main" }]);
+    expect(inputs).toEqual([{ values_only: "true" }]);
     expect(result.runUrl).toBe("https://github.com/acme/shop/actions/runs/42");
     expect(w.deps.audit.entries.map((e) => e.action)).toContain("dispatch workflow");
+    const [request] = (w.deps.approvalHandler as ScriptedApprovalHandler).requests;
+    expect(request?.details).toContain(
+      "Then opscrew-deploy.yml is started on main, which rolls out the new values with the image the server runs, or builds a new one if the code changed since.",
+    );
+  });
+
+  it("starts a full build with --redeploy when a set or removed name is a build value", async () => {
+    const base = testPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [...base.app.env, { name: "VITE_API_URL", secret: false, source: "user" }],
+      },
+    });
+    const record = { ...RECORDED, build: { VITE_API_URL: "https://a" } };
+    for (const input of <Input[]>[
+      { set: { VITE_API_URL: "https://b" } },
+      { set: { STRIPE_SECRET_KEY: NEW_KEY }, unset: ["VITE_API_URL"] },
+    ]) {
+      const w = await world(plan, { record });
+      const inputs = dispatchedInputs(w.github);
+      await w.change({ ...input, redeploy: true });
+      expect(inputs).toEqual([{}]);
+      const [request] = (w.deps.approvalHandler as ScriptedApprovalHandler).requests;
+      expect(request?.details).toContain(
+        "Then opscrew-deploy.yml is started on main, which deploys the app with them.",
+      );
+    }
+  });
+
+  it("starts the deploy again without values_only when the workflow is older, and says so", async () => {
+    const w = await world();
+    const inputs = dispatchedInputs(w.github, [
+      new OpsCrewError(
+        "PHASE_PRECONDITION",
+        'GitHub cannot start the workflow opscrew-deploy.yml on main: Unexpected inputs provided: ["values_only"].',
+      ),
+    ]);
+    const result = await w.change({ set: { STRIPE_SECRET_KEY: NEW_KEY }, redeploy: true });
+    expect(inputs).toEqual([{ values_only: "true" }, {}]);
+    expect(result.runUrl).toBe("https://github.com/acme/shop/actions/runs/42");
+    expect(w.deps.reporter.text()).toContain(
+      "opscrew-deploy.yml on main is older than this OpsCrew and can't roll out values with the running image, so this run builds a new image. Run `opscrew provision`, which updates the workflow.",
+    );
+    // Only the dispatch GitHub accepted is audited.
+    expect(w.deps.audit.entries.filter((e) => e.action === "dispatch workflow")).toHaveLength(1);
+  });
+
+  it("starts nothing more when GitHub refuses the dispatch for another reason", async () => {
+    const w = await world();
+    const refusal = new OpsCrewError(
+      "PHASE_PRECONDITION",
+      "GitHub cannot start the workflow opscrew-deploy.yml on main: Not Found.",
+    );
+    const inputs = dispatchedInputs(w.github, [refusal]);
+    await expect(w.change({ set: { STRIPE_SECRET_KEY: NEW_KEY }, redeploy: true })).rejects.toBe(
+      refusal,
+    );
+    expect(inputs).toEqual([{ values_only: "true" }]);
   });
 
   it("changes nothing when the approval is refused", async () => {
@@ -224,6 +306,68 @@ describe("changeAppValues on a server", () => {
   });
 });
 
+describe("changePlatformAppValues", () => {
+  /** A deployed server plan on Forgejo Actions, its values recorded, with a fake Forgejo. */
+  async function forgejo() {
+    const base = testPlan({ deployed: true });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      cicd: {
+        ...base.cicd,
+        workflowPath: undefined,
+        provider: "forgejo-actions",
+        registry: "forgejo-registry",
+      },
+    });
+    const deps = await createTestPhaseDeps({
+      approvalHandler: new ScriptedApprovalHandler(() => true),
+    });
+    await writeArtifact("plan", deps.paths.files.plan, plan);
+    await writeAppValues(deps, plan, RECORDED);
+    const triggered: unknown[] = [];
+    const client = {
+      environmentCapability: async () => ({ available: false, protectedAvailable: false }),
+      setSecret: async () => {},
+      deleteSecret: async () => {},
+      triggerPipeline: async (_remote: unknown, options: unknown) => {
+        triggered.push(options);
+        return undefined;
+      },
+    } as unknown as GitPlatformClient;
+    const change = async (input: Input) =>
+      changePlatformAppValues(
+        deps,
+        plan,
+        await checkValueChange(deps, plan, namesOf(input)),
+        input.set ?? {},
+        {
+          platform: gitPlatform("forgejo"),
+          remote: { host: "codeberg.org", owner: "acme", repo: "shop", fullPath: "acme/shop" },
+          client,
+          defaultBranch: "main",
+        },
+      );
+    return { deps, triggered, change };
+  }
+
+  it("says a push that changes the app, or --redeploy, gives the app the new values", async () => {
+    const f = await forgejo();
+    await f.change({ set: { STRIPE_SECRET_KEY: NEW_KEY } });
+    expect(f.deps.reporter.text()).toContain(
+      "The app gets the new values at its next deploy: a push to main that changes the app, or `opscrew values set --redeploy` next time.",
+    );
+    expect(f.triggered).toEqual([]);
+  });
+
+  it("starts the whole pipeline with --redeploy, as before", async () => {
+    const f = await forgejo();
+    await f.change({ set: { STRIPE_SECRET_KEY: NEW_KEY }, redeploy: true });
+    expect(f.triggered).toEqual([
+      { ref: "main", workflowFile: ".forgejo/workflows/opscrew-deploy.yml" },
+    ]);
+  });
+});
+
 describe("changeAppValues on a site", () => {
   it("sets and deletes the site's own secret per variable", async () => {
     const plan = sitePlan({ env: ["API_KEY", "OLD_KEY"], deployed: true });
@@ -234,6 +378,14 @@ describe("changeAppValues on a site", () => {
     await w.change({ unset: ["OLD_KEY"] });
     expect(w.github.secrets.has("OPSCREW_ENV_OLD_KEY")).toBe(false);
     expect(said(w.deps)).not.toContain(NEW_KEY);
+  });
+
+  it("starts a site's deploy with --redeploy without values_only, which its workflow doesn't take", async () => {
+    const plan = sitePlan({ env: ["API_KEY"], deployed: true });
+    const w = await world(plan, { record: null });
+    const inputs = dispatchedInputs(w.github);
+    await w.change({ set: { API_KEY: NEW_KEY }, redeploy: true });
+    expect(inputs).toEqual([{}]);
   });
 });
 

@@ -1267,7 +1267,13 @@ describe.skipIf(!shWorks())("snapshot.sh", { timeout: 300_000 }, () => {
         write(`${work}/fails`, `${o.fails ?? 0}\n`);
         rmSync(`${work}/sent`, { force: true });
         rmSync(`${work}/slept`, { force: true });
-        const run = runSh([...stubs, upload], [id, "db.dump"], { WORK: work, ERR: o.error });
+        // The rclone image's busybox `sh` has `pipefail`; Debian's `dash` doesn't, so bash stands in.
+        const run = runSh(
+          [...stubs, upload],
+          [id, "db.dump"],
+          { WORK: work, ERR: o.error },
+          "bash",
+        );
         return { ...run, sent: lines("sent"), slept: lines("slept") };
       };
       const all = ["db.dump", "about.json"].map(

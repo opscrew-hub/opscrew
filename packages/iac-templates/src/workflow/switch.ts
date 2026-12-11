@@ -63,6 +63,7 @@ import {
   rollbackProgress,
   WRITE_ENV_WITH_IDS,
 } from "./agent";
+import { maskFileScript } from "./env-files";
 import { gameAgentRemoval, gameAgentRestart } from "./game-agent";
 import { migrationDown, migrationRecord, SCHEMA_DIR } from "./migrations";
 import { portRepair } from "./servers";
@@ -175,6 +176,71 @@ const FAILED_LINES = 500;
  * it to tell what failed; a move reads the image its new server holds.
  */
 export const START_OUTCOME = ".start.outcome";
+
+/**
+ * The marker of a switch in the app's folder: the start script leaves it once its switch wrote
+ * `.env`, from when the app's containers may run the values `app.env` holds. Every write of
+ * `app.env` removes it first ({@link appEnvWrite}, and this computer's `applyLocal`): on each of
+ * the app's servers, the upload of this run's values before any start. The app's start script
+ * removes it as well once the deploy may go on, for a start with no write of `app.env` before it
+ * (this computer's rollback). A rollout of new values with the image the app already runs
+ * (FR-7713) leaves `.env` as it was, so the rollback reads this marker to tell whether this run
+ * switched at all ({@link BEFORE_SWITCH_BACK}).
+ */
+export const START_SWITCHED = ".start.switched";
+
+/** `writeEnv`, then {@link START_SWITCHED}. */
+function markSwitched(writeEnv: string): string {
+  return `${writeEnv} && : > ${START_SWITCHED}`;
+}
+
+/**
+ * The command that writes `app.env` in the app's folder `dir` from its stdin, owner-only. The
+ * `app.env` it replaces stays beside it as `app.env.previous`, also owner-only, and an earlier
+ * one goes when there is none, so the rollback puts back the values the running containers have
+ * ({@link valuesChanged}). The marker of the last switch goes first ({@link START_SWITCHED}): no
+ * container runs the new values yet.
+ */
+export function appEnvWrite(dir: string): string {
+  const path = `${dir}/app.env`;
+  return `rm -f ${dir}/${START_SWITCHED} && umask 077 && { if [ -f ${path} ]; then cp -p ${path} ${path}.previous; else rm -f ${path}.previous; fi; } && cat > ${path}`;
+}
+
+/**
+ * The rollback's first lines about the app's values on `server`: `values` is set when this run's
+ * upload replaced `app.env` with other values (it kept the earlier ones as `app.env.previous`),
+ * and `restore_values` puts those back, then, where Grafana Alloy masks the app's logs, writes its
+ * masking file again from them ({@link maskFileScript}), so the values the app runs with again stay
+ * masked. A masking file it can't write stops the rollback there.
+ */
+function valuesChanged(plan: DeployPlan, server: string): string[] {
+  const mask = maskFileScript(plan, server, ".");
+  return [
+    "values=",
+    "if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi",
+    "restore_values() {",
+    '  if [ -n "$values" ]; then',
+    "    cp -p app.env.previous app.env",
+    ...(mask === "" ? [] : [`    bash -c ${shellQuote(mask)} >&2`]),
+    "  fi",
+    "}",
+  ];
+}
+
+/**
+ * The rollback's checks before it switches back (`$1` is this run's image, after
+ * {@link valuesChanged}): when this run never switched ({@link START_SWITCHED}), or `.env` doesn't
+ * name its image, only its values go back (`unchanged`); with no `.env.previous`, or the same image
+ * and the same values, there is nothing to go back to (`no-previous`). Otherwise, a rollout of new
+ * values with the same image included, the rollback starts the containers again on the version and
+ * the values from before.
+ */
+const BEFORE_SWITCH_BACK = [
+  `if [ ! -f ${START_SWITCHED} ]; then restore_values; echo unchanged; exit 0; fi`,
+  'if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi',
+  "if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi",
+  'if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi',
+];
 
 /**
  * The marker a move to this server leaves in the app's folder (FR-3027). While the app's data is
@@ -2374,6 +2440,9 @@ export function switchCommands(
   const hasWeb = webProcessOf(plan) !== undefined;
   const autoscaleCopies = o.preview !== true && hasWeb && edgeAutoscaleCopies(plan);
   const hosts = hasWeb ? proxyHosts(plan, edgeFiles.localhost) : "";
+  const writeEnv = markSwitched(
+    writeEnvFor(plan, APP_SERVER, keepIds ? WRITE_ENV_WITH_IDS : WRITE_ENV),
+  );
   /** The switch by `p`'s strategy, which names it when the new copy fails its health check. */
   const switchBy = (p: DeployPlan) => {
     const noWebCheck = webProcessOf(p) === undefined ? p.app.healthCheck : undefined;
@@ -2390,7 +2459,7 @@ export function switchCommands(
           : [keepProc, procMsg];
       return switchApp(p, "", failedLines, exitCommands(agent), {
         processFailed: [keepProc, procMsg],
-        ...(keepIds ? { writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS) } : {}),
+        writeEnv,
         ...(agent ? { switched: ["progress switch running"] } : {}),
       });
     }
@@ -2401,7 +2470,7 @@ export function switchCommands(
       exitCommands(agent),
       {
         installEdge: true,
-        ...(keepIds ? { writeEnv: writeEnvFor(plan, APP_SERVER, WRITE_ENV_WITH_IDS) } : {}),
+        writeEnv,
         ...(agent ? { switched: ["progress switch running"] } : {}),
       },
     );
@@ -2467,6 +2536,7 @@ export function switchCommands(
     ...heldRefusal(plan, o),
     ...(o.preview === true ? [] : moveRollbackRefusal()),
     ...controllerPauseRefusal(plan, o),
+    `rm -f ${START_SWITCHED}`,
     `echo started > ${START_OUTCOME}`,
     ...(o.serverAgent === "removed" ? agentRemoval(plan.app.name) : []),
     ...(gameAgentDisabled ? gameAgentRemoval(plan.app.name) : []),
@@ -2990,6 +3060,9 @@ export function runningCommands(plan: DeployPlan): string[] {
  * lock, while the app is held ({@link RESTORE_HELD}), it prints `held` and what holds it, and
  * changes nothing. With `o.serverAgent` `on`, `.env` keeps the deploy user's ids, and after a
  * start script that finished, the progress says the switch failed ({@link rollbackProgress}).
+ * Whenever it goes back, and when this run never switched, the values the app ran with before
+ * this run's upload come back to `app.env` ({@link valuesChanged}); a rollout of new values with
+ * the running image goes back as one of a new image does ({@link BEFORE_SWITCH_BACK}).
  */
 export function rollbackCommands(
   plan: DeployPlan,
@@ -3034,17 +3107,20 @@ export function rollbackCommands(
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
     EDGE_FUNCTION,
-    ...(data ? databaseBack(plan, keepLines, back(recreatePlan(plan)), o) : []),
-    'if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi',
-    "if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi",
+    ...valuesChanged(plan, APP_SERVER),
+    ...(data
+      ? databaseBack(plan, keepLines, ["restore_values", ...back(recreatePlan(plan))], o)
+      : []),
+    ...BEFORE_SWITCH_BACK,
     ...keepLines,
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
     "export APP_IMAGE",
+    "restore_values",
     "{",
     ...back(plan).map((line) => `  ${line}`),
     "} >&2",
     ...restoreReleaseRecord(o),
-    `rm -f .env.previous ${PREVIOUS_PROCESSES}`,
+    `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
     "echo restored",
   ];
 }
@@ -3120,7 +3196,7 @@ function databaseBack(
     ].map((line) => `    ${line}`),
     "  } >&2",
     ...restoreReleaseRecord(o).map((line) => `  ${line}`),
-    `  rm -f .env.previous ${PREVIOUS_PROCESSES}`,
+    `  rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
     '  echo "$result"',
     "  exit 0",
     "fi",
@@ -3154,7 +3230,7 @@ function ensureCopyAppProxy(plan: DeployPlan, server: string): string[] {
 /**
  * Switches traffic to a copy of `$APP_IMAGE` on the copy server `server` (033), using only its
  * own WireGuard-bound `app-proxy` (no shared edge, no `opscrew-edge` network, no OpenLiteSpeed
- * cache purge).
+ * cache purge). `writeEnv` is the line that writes `$APP_IMAGE` to `.env`.
  */
 export function switchCopyApp(
   plan: DeployPlan,
@@ -3162,6 +3238,7 @@ export function switchCopyApp(
   hosts: string,
   failed: readonly string[],
   onExit: readonly string[] = [],
+  writeEnv: string = writeEnvFor(plan, server),
 ): string[] {
   const { strategy, drainSeconds } = plan.deploy;
   const app = plan.app.name;
@@ -3183,7 +3260,7 @@ export function switchCopyApp(
       ...ensureCopyAppProxy(plan, server),
       `trap '${trap}' EXIT`,
       pause,
-      writeEnvFor(plan, server),
+      writeEnv,
       "docker compose up -d --no-deps app",
       'new="$(docker compose ps -aq app)"',
       ...kamal,
@@ -3199,7 +3276,7 @@ export function switchCopyApp(
     '  case " $old " in *" $id "*) ;; *) new="$id" ;; esac',
     "done",
     ...kamal,
-    writeEnvFor(plan, server),
+    writeEnv,
     "for id in $old; do",
     '  docker stop "$id" > /dev/null',
     '  docker rm "$id" > /dev/null',
@@ -3274,7 +3351,7 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
   const inactiveBranch = edgeCopy
     ? [
         'if [ "$MODE" = inactive ]; then',
-        `  ${writeEnvFor(plan, server)}`,
+        `  ${markSwitched(writeEnvFor(plan, server))}`,
         "  docker compose up --no-start --no-deps app",
         ...startProcesses(workers, [
           `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
@@ -3317,11 +3394,18 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
     ...(canary ? canaryStartLines(plan, false) : []),
     ...recordProcesses(workers),
     ...(isWebCopy
-      ? switchCopyApp(plan, server, hosts, [
-          'keep_failed app "$new" health',
-          `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan, "the copy server deploy")} on port ${requireWebProcess(plan, "the copy server deploy").port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
-        ])
-      : [writeEnvFor(plan, server)]),
+      ? switchCopyApp(
+          plan,
+          server,
+          hosts,
+          [
+            'keep_failed app "$new" health',
+            `echo ${shellQuote(`::error::The new version on the copy server ${server} did not pass its health check (GET ${healthPath(plan, "the copy server deploy")} on port ${requireWebProcess(plan, "the copy server deploy").port}) within ${DEPLOY_TIMEOUT_SECONDS} seconds, so OpsCrew removed it and will roll back.`)}`,
+          ],
+          [],
+          markSwitched(writeEnvFor(plan, server)),
+        )
+      : [markSwitched(writeEnvFor(plan, server))]),
     ...copyHealthCheck,
     ...startProcesses(workers, [
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
@@ -3335,7 +3419,8 @@ export function copyServerSwitchCommands(plan: DeployPlan, server: string): stri
  * The rollback script on the copy server `server` (033, POSIX sh, `$1` = failed `$IMAGE`):
  * prints `unchanged` if this copy never switched to `$1`, `no-previous` if `.env.previous` is
  * absent or identical, or switches the copy's web container and workers back to `.env.previous`
- * and prints `restored`.
+ * and prints `restored`. The values of `app.env` come back as on the app's server
+ * ({@link BEFORE_SWITCH_BACK}).
  */
 export function copyServerRollbackCommands(plan: DeployPlan, server: string): string[] {
   const isWebCopy = plan.app.servers?.includes(server) ?? false;
@@ -3369,15 +3454,16 @@ export function copyServerRollbackCommands(plan: DeployPlan, server: string): st
     ...heldRefusal(plan, {}, "held"),
     'RUN_IMAGE="$1"',
     ...keepFailed(plan),
-    'if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi',
-    "if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi",
+    ...valuesChanged(plan, server),
+    ...BEFORE_SWITCH_BACK,
     ...keepLines,
     "APP_IMAGE=\"$(sed -n 's/^APP_IMAGE=//p' .env.previous)\"",
     "export APP_IMAGE",
+    "restore_values",
     "{",
     ...back.map((line) => `  ${line}`),
     "} >&2",
-    `rm -f .env.previous ${PREVIOUS_PROCESSES}`,
+    `rm -f .env.previous ${PREVIOUS_PROCESSES} ${START_SWITCHED}`,
     "echo restored",
   ];
 }

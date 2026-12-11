@@ -2,7 +2,16 @@
 import { sha256Hex } from "@opscrew/core";
 import { type DeployPlan, postgresReplica } from "@opscrew/plan-schema";
 import { checkEnvironmentKey } from "../check";
-import { job, opscrew, promoteCommand, promoted, provisionCommand, run } from "./shared";
+import {
+  job,
+  opscrew,
+  promoteCommand,
+  promoted,
+  provisionCommand,
+  run,
+  VALUES_ONLY_INPUT,
+  valuesOnlyRollout,
+} from "./shared";
 
 /**
  * The repository variable that pauses an environment's deploys: JSON,
@@ -65,15 +74,27 @@ export function unpaused(plan: DeployPlan, exempt?: string): string {
  * summary why the deploy job is skipped and how deploys resume, for a rollback's pin, a credential
  * rotation's window, a database's promotion (with a standby only) or a move's. With `changes` (a
  * workflow with the `changes` job) it runs after that job and not on its `skip`, a run that built
- * nothing; a failed or skipped `changes` job, whose run builds, still lets it say why.
+ * nothing; a failed or skipped `changes` job, whose run builds, still lets it say why. A
+ * values-only rollout of the running image (`values_only`, FR-7713) says it built nothing and
+ * rolled out no values.
  */
 export function pausedJob(plan: DeployPlan, exempt?: string, changes = false): string[] {
   exempt = exemption(plan, exempt);
   const paused = `${postgresPauseVariable(plan) ? `vars.${postgresPauseVariable(plan)} || ` : ""}${exempt === undefined ? "" : `!(${exempt}) && `}${pausedTest(plan)}`;
   const rollback = opscrew(plan, "rollback");
+  // A values-only rollout of the running image (the `changes` job's digest) built nothing.
+  const valuesOnly = changes && valuesOnlyRollout(plan);
+  const built = "This run built ${GITHUB_SHA:0:7} but didn't deploy it.";
+  /** With {@link valuesOnly}, the lines that set bash's `skipped`: what the run didn't deploy. */
+  const skipped = valuesOnly
+    ? [
+        `skipped="${built}"`,
+        `if [[ -n "$VALUES_ONLY" ]]; then skipped="This run would have rolled out new values for \${GITHUB_SHA:0:7} but didn't deploy them."; fi`,
+      ]
+    : [];
   const deploys = promoted(plan)
     ? `This run didn't deploy. \\\`${rollback} --resume\\\` resumes them; then \\\`${promoteCommand(plan)}\\\` deploys.`
-    : `This run built \${GITHUB_SHA:0:7} but didn't deploy it. \\\`${rollback} --resume --deploy\\\` deploys the branch's latest commit.`;
+    : `${valuesOnly ? "${skipped}" : built} \\\`${rollback} --resume --deploy\\\` deploys the branch's latest commit.`;
   return job({
     id: "paused",
     name: "Report the deploy pause",
@@ -90,6 +111,11 @@ export function pausedJob(plan: DeployPlan, exempt?: string, changes = false): s
       ...(postgresPauseVariable(plan)
         ? [`    POSTGRES_PAUSE: \${{ vars.${postgresPauseVariable(plan)} }}`]
         : []),
+      ...(valuesOnly
+        ? [
+            `    VALUES_ONLY: \${{ inputs.${VALUES_ONLY_INPUT} && needs.changes.outputs.digest || '' }}`,
+          ]
+        : []),
       ...run([
         "set -euo pipefail",
         'field() { jq -r --arg key "$KEY" --arg field "$1" \'.[$key][$field] // empty\' <<< "$PAUSED"; }',
@@ -104,6 +130,7 @@ export function pausedJob(plan: DeployPlan, exempt?: string, changes = false): s
         '  image="$(field image)"',
         // A digest is shortened; a site's version (a Worker version id, a Pages run id) is not.
         '  if [[ "$image" == sha256:* ]]; then image="${image:0:19}"; fi',
+        ...skipped.map((line) => `  ${line}`),
         `  text="Deploys of $KEY are paused since $since: \\\`opscrew rollback\\\` pinned it to \${commit:0:7} (\${image}). ${deploys}"`,
         'elif [[ "$(field reason)" == rotation ]]; then',
         `  text="Deploys of $KEY are paused since $since for a credential rotation's window: \\\`${opscrew(plan, "rotate")}\\\` with its services, or with \\\`--undo\\\`, ends it."`,
