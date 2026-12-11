@@ -11,12 +11,14 @@ import {
   NEXT_STACKS,
   type NextStackChangeId,
   nextStackName,
+  OPSCREW_APP_LABEL,
   OpsCrewNameSchema,
   type OpsCrewNames,
   opscrewNames,
   ROLE_NAMES,
   ROLES,
   type Role,
+  SwarmConfigNameSchema,
   stackName,
   VolumeNameSchema,
 } from "./names";
@@ -26,8 +28,10 @@ export const STACK_PLAN_SCHEMA_VERSION = 1;
 
 /**
  * Stack plan changes, in the order a setup applies them (teardown: updater, connector, volumes,
- * app, registry); `tunnel-next-stack` and `tunnel-connector-next-stack` only in the beside
- * stacks' plan ({@link planNextStacks}), `drill-stack` only in a restore drill's (`planDrillStack`).
+ * app, Swarm configs, registry); a Swarm setup removes the app's configs its stack no longer names
+ * (`swarm-configs`, action `remove`) right after the app stack. `tunnel-next-stack` and
+ * `tunnel-connector-next-stack` only in the beside stacks' plan ({@link planNextStacks}),
+ * `drill-stack` only in a restore drill's (`planDrillStack`).
  */
 export const STACK_CHANGE_IDS = [
   "registry",
@@ -88,11 +92,6 @@ const RepositoryUrlSchema = z
   );
 
 const PortSchema = z.int().min(1).max(65535);
-
-/** A Docker Swarm config's name: up to 64 letters, digits, `-`, `_` and `.`. */
-const SwarmConfigNameSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}[a-zA-Z0-9]$/, {
-  message: "must be a Swarm config name",
-});
 
 const Sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, { message: "must be a SHA-256 (hex)" });
 
@@ -260,6 +259,11 @@ const DesiredStacksSchema = z
       .array(z.strictObject({ name: SwarmConfigNameSchema, sha256: Sha256Schema }))
       .max(32)
       .optional(),
+    /**
+     * Swarm only, and required there: the SHA-256 of the stack file provision commits to the deploy
+     * branch (`compose.yaml`). The plan binds it; apply is handed the file and refuses another.
+     */
+    stackSha256: Sha256Schema.optional(),
     /** Docker names of the app stack's named volumes (`opscrew-<app>_<volume>`), recorded at apply. */
     volumes: z.array(VolumeNameSchema).max(64).optional(),
     /**
@@ -569,6 +573,14 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
       `Inspect environment ${d.environmentId} with inspectPortainer before planning its stacks.`,
     );
   }
+  if ((env.swarm === undefined) !== (d.stackSha256 === undefined)) {
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      env.swarm === undefined
+        ? "The stack file's SHA-256 (stackSha256) is only for a Docker Swarm environment; inspect it with allowSwarm first."
+        : "A Swarm stack plan needs the stack file's SHA-256 (stackSha256), so the approval covers the file Portainer deploys.",
+    );
+  }
   const names = opscrewNames(d.app);
   const record = recordFor(d.record, names);
   const found: PortainerFinding[] = [...facts.findings];
@@ -626,6 +638,19 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
   const fingerprints = d.valueFingerprints;
   const app = appChange(facts, d, names, record, found, notes);
   changes.push(app);
+  // Only once the new stack's configs are known: the others of the app's are left over.
+  if (d.swarmConfigs !== undefined) {
+    const wanted = new Set(d.swarmConfigs.map((config) => config.name));
+    const stale = appConfigs(facts, d.app, names).filter((name) => !wanted.has(name));
+    if (stale.length > 0) {
+      changes.push(
+        removeConfigsChange(
+          stale,
+          "the app stack no longer names; one a service still uses is left for the next run",
+        ),
+      );
+    }
+  }
 
   if (d.redeploy === "updater" && d.updater !== undefined) {
     changes.push(
@@ -695,7 +720,7 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
 
 /**
  * The Swarm configs the app stack names that the Swarm does not have yet, created before the
- * stack and bound to their SHA-256 (`<name>=<sha256>`). One that exists with other content blocks:
+ * stack, bound to their SHA-256 (`<name>=<sha256>`) and labelled with the app (`label`). One that exists with other content blocks:
  * OpsCrew never changes a config it did not create, and Swarm never changes a config's data.
  */
 function swarmConfigsChange(
@@ -726,7 +751,29 @@ function swarmConfigsChange(
     params: {
       action: "create",
       configs: sorted.map((config) => `${config.name}=${config.sha256}`),
+      label: `${OPSCREW_APP_LABEL}=${d.app}`,
     },
+  };
+}
+
+/**
+ * The app's Swarm configs Portainer shows, sorted: labelled `opscrew.app=<app>` and named
+ * `opscrew-<app>-…`. The label tells `shop`'s configs from `shop-api`'s, whose names start alike.
+ */
+function appConfigs(facts: PortainerFacts, app: string, names: OpsCrewNames): string[] {
+  return (facts.swarmConfigs ?? [])
+    .filter((config) => config.app === app && config.name.startsWith(`${names.app}-`))
+    .map((config) => config.name)
+    .sort();
+}
+
+/** Removes the app's Swarm configs `names` (`why` ends the title). */
+function removeConfigsChange(names: readonly string[], why: string): StackChange {
+  return {
+    id: "swarm-configs",
+    title: `Remove the Swarm config${names.length === 1 ? "" : "s"} ${names.join(", ")} (${why})`,
+    state: "change",
+    params: { action: "remove", names: [...names] },
   };
 }
 
@@ -998,6 +1045,7 @@ function appChange(
     webhook: true,
     forcePullImage: false,
     volumes: [...new Set(d.volumes ?? [])].sort(),
+    ...(d.stackSha256 !== undefined && { stackSha256: d.stackSha256 }),
   };
   const blocked = conflict(facts, located, names.app, found);
   if (blocked !== undefined) {
@@ -1306,7 +1354,8 @@ const TEARDOWN_BLOCKERS = new Set(["token-rejected", "access-denied", "environme
 /**
  * The plan that removes exactly what `record` lists for `opts.app`, in order: the updater and
  * connector stacks, (with `deleteData`) the recorded volumes after stopping the app stack, or
- * (without it) only the drills' scratch volumes, the app stack, then the registry entry. Stacks,
+ * (without it) only the drills' scratch volumes, the app stack, on a Swarm the app's configs
+ * (labelled `opscrew.app=<app>`, named `opscrew-<app>-…`), then the registry entry. Stacks,
  * volumes and entries OpsCrew did not create are never part of it, nor is Portainer itself.
  */
 export function planStackTeardown(
@@ -1454,6 +1503,11 @@ export function planStackTeardown(
     }
     changes.push(change);
   }
+  // After the app stack, whose services used them.
+  const configs = appConfigs(facts, app, names);
+  if (configs.length > 0) {
+    changes.push(removeConfigsChange(configs, "the app stack's settings files"));
+  }
 
   if (valid.registryId !== undefined) changes.push(removeRegistryChange(facts, valid, names));
 
@@ -1462,6 +1516,7 @@ export function planStackTeardown(
     purpose: "teardown",
     app,
     environmentId: env.id,
+    ...(env.swarm !== undefined && { swarmId: env.swarm.id }),
     changes,
     findings: unique(facts.findings.filter((item) => TEARDOWN_BLOCKERS.has(item.code))),
     record: valid,
