@@ -9,6 +9,7 @@
  * one stopped and does nothing twice. A's account is only read.
  */
 import { listText, toPosixRelative } from "@opscrew/core";
+import { renderNextConnectorStacks } from "@opscrew/iac-templates";
 import type { CloudflareMove } from "@opscrew/plan-schema";
 import { usesUptimeWorker } from "../check/settings";
 import { readUptimeRecord } from "../check/uptime";
@@ -68,6 +69,7 @@ export async function prepareMove(
 ): Promise<MoveResult> {
   const session = await openMoveSession(deps, { ...options, command: MOVE_COMMAND });
   requirePreparing(session);
+  requireNoSwarm(session);
   await requireNoUptimeEntry(session);
   requireRecordedZone(session);
   await bSetup(session);
@@ -124,6 +126,18 @@ function requirePreparing(session: MoveSession): void {
       `The move of ${zone} is finishing: ${adopted.environment} runs on the new Cloudflare account already, so there is nothing left to prepare.`,
       `Run \`${FINISH_COMMAND}\` to go on with the finish.`,
     );
+  }
+}
+
+/**
+ * Stops before any change when a covered environment runs on a Docker Swarm in Portainer: the
+ * connectors beside the current ones have no Swarm form yet, and `renderNextConnectorStacks`
+ * refuses them.
+ */
+function requireNoSwarm(session: MoveSession): void {
+  for (const environment of session.environments) {
+    if (environment.plan.target.provider === "portainer")
+      renderNextConnectorStacks(environment.plan);
   }
 }
 
