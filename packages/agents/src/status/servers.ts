@@ -15,6 +15,12 @@ import type { ServerLogin, serverRemote } from "../shared/server-address";
 import { loginShell } from "../shared/servers";
 import { CONTAINER_NAME } from "./components";
 
+export {
+  readStorageServerStatus,
+  type StorageServerStatus,
+  storageServerStatusLines,
+} from "../storage-server/status";
+
 /** A shell on one of the app's servers ({@link serverShell}). */
 export interface ServerShell {
   /** The login's own shell. */
