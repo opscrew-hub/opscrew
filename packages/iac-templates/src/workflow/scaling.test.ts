@@ -403,5 +403,20 @@ describe.skipIf(!shWorks())(
         expect(readFileSync(join(work, "docker.log"), "utf8")).not.toContain("compose up");
       }
     });
+
+    it("with monitoring, a copy that runs a service masks that service's values again beside the app's", () => {
+      const plan = monitoredScaledPlan({ withHybridCache: true });
+      // What this run's step on web-2 left before the app's start failed: the new values beside
+      // the ones before them, and the cache's settings, which web-2 runs.
+      writeFileSync(appFile(".env"), `APP_IMAGE=${RUNNING}\n`);
+      writeFileSync(appFile("app.env.previous"), `${BEFORE}\n`);
+      writeFileSync(appFile("app.env"), `${NOW}\n`);
+      writeFileSync(appFile("cache.env"), "CACHE_SETTING=kept-by-the-cache-env\n");
+
+      const rollback = runSh(copyServerRollbackCommands(plan, "web-2"), [RUNNING], env());
+      expect(rollback.stdout, rollback.output).toBe("unchanged");
+      expect(read("app.env")).toBe(BEFORE);
+      expect(read("mask.re")).toBe("(kept-by-the-cache-env|hello-from-before)");
+    });
   },
 );

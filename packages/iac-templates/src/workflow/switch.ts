@@ -180,13 +180,14 @@ export const START_OUTCOME = ".start.outcome";
 /**
  * The marker of a switch in the app's folder: the start script leaves it once its switch wrote
  * `.env`, from when the app's containers may run the values `app.env` holds. Every write of
- * `app.env` removes it first ({@link appEnvWrite}): on each of the app's servers, the upload of
- * this run's values before any start. The app's start script removes it as well once the deploy
- * may go on, for a start with no upload before it (this computer's `applyLocal`). A rollout of new
- * values with the image the app already runs (FR-7713) leaves `.env` as it was, so the rollback
- * reads this marker to tell whether this run switched at all ({@link BEFORE_SWITCH_BACK}).
+ * `app.env` removes it first ({@link appEnvWrite}, and this computer's `applyLocal`): on each of
+ * the app's servers, the upload of this run's values before any start. The app's start script
+ * removes it as well once the deploy may go on, for a start with no write of `app.env` before it
+ * (this computer's rollback). A rollout of new values with the image the app already runs
+ * (FR-7713) leaves `.env` as it was, so the rollback reads this marker to tell whether this run
+ * switched at all ({@link BEFORE_SWITCH_BACK}).
  */
-const START_SWITCHED = ".start.switched";
+export const START_SWITCHED = ".start.switched";
 
 /** `writeEnv`, then {@link START_SWITCHED}. */
 function markSwitched(writeEnv: string): string {

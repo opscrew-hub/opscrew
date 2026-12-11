@@ -5,7 +5,7 @@
  * the same start script as a server's deploy, the health check through 127.0.0.1 and, when the new
  * version fails, the same rollback.
  */
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { PhaseName, RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, readTextIfExists, writeFileAtomic } from "@opscrew/core";
@@ -15,6 +15,7 @@ import {
   localhostTlsUpload,
   ROTATION_HOLDER,
   rollbackCommands,
+  START_SWITCHED,
   shellQuote,
   switchCommands,
 } from "@opscrew/iac-templates";
@@ -216,6 +217,7 @@ export async function applyLocal(
         await writeFileAtomic(join(folder, file.path), file.content, { mode: 0o644 });
       }
       for (const file of deploy.envFiles) {
+        if (file.path === "app.env") await keepRunningValues(folder);
         await writeFileAtomic(join(folder, file.path), file.content, { mode: 0o600 });
       }
 
@@ -260,6 +262,20 @@ export async function applyLocal(
       throw error;
     }
   });
+}
+
+/**
+ * Before `app.env` in the app's `folder` changes, what the workflow's write of it does
+ * (`appEnvWrite`): an earlier switch's marker goes, and the `app.env` the app runs with stays as
+ * `app.env.previous` (owner-only), or an earlier one goes when there is none. The localhost
+ * target's own workflow writes there too, so a rollback puts back only values the app ran with.
+ */
+async function keepRunningValues(folder: string): Promise<void> {
+  await rm(join(folder, START_SWITCHED), { force: true });
+  const running = await readTextIfExists(join(folder, "app.env"));
+  const previous = join(folder, "app.env.previous");
+  if (running === undefined) await rm(previous, { force: true });
+  else await writeFileAtomic(previous, running, { mode: 0o600 });
 }
 
 /** How a switch on this computer ended ({@link switchTo}). */

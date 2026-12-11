@@ -262,8 +262,13 @@ async function extraServerFiles(
       ...copyEnvEntries,
     ]),
   };
-  // Only the files the deploy writes on an extra server: its Compose file and its env files.
-  const wanted = new Set(["compose.yaml", ...Object.keys(expected.serviceEnvFiles)]);
+  // Only the files the deploy writes on an extra server: its Compose file and its env files, with
+  // a copy's app.env.previous (the values its rollback puts back).
+  const wanted = new Set([
+    "compose.yaml",
+    ...Object.keys(expected.serviceEnvFiles),
+    ...(isCopy ? ["app.env.previous"] : []),
+  ]);
   const own = { ...facts, runtimeFiles: facts.runtimeFiles.filter((f) => wanted.has(f.name)) };
   const deployed = plan.deployment.firstDeployAt !== undefined;
   const app = plan.app.name;

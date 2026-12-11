@@ -239,6 +239,7 @@ export {
   PREVIOUS_RELEASE_RECORD,
   RELEASE_RECORD,
   rollbackCommands,
+  START_SWITCHED,
   switchCommands,
 } from "./switch";
 

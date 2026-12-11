@@ -970,7 +970,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       }
     });
 
-    it("the start script alone (as this computer's applyLocal runs it, with no upload) never acts on an earlier run's marker", () => {
+    it("the start script alone (as this computer's rollback runs it, with no write of app.env) never acts on an earlier run's marker", () => {
       server({ ".env": OLD }, [OLD]);
       writeFileSync(appFile(".start.switched"), "");
       mkdirSync(join(work, "routes"));
