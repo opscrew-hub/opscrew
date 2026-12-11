@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: these strings are Compose/Swarm and shell syntax, not JavaScript templates.
 /**
- * Docker Swarm stack renderer & validator (feature 075): renders a Compose v3.8 stack file valid
+ * Docker Swarm stack renderer (feature 075): renders a Compose v3.8 stack file valid
  * for `docker stack deploy` and Portainer Swarm stacks (`Type: 1`).
  *
  * Key differences from standalone Compose (see `specs/075-docker-swarm/research.md`):
@@ -27,7 +27,7 @@ import {
   snapshotsOn,
   webProcessOf,
 } from "@opscrew/plan-schema";
-import { parse as parseYaml, stringify } from "yaml";
+import { stringify } from "yaml";
 import {
   appVariables,
   enabledServices,
@@ -579,20 +579,13 @@ export function renderSwarmStack(
   // 7. Top-level overlay networks: `edge` has a way out, `internal` none.
   const networks: Record<string, Record<string, unknown>> = {
     edge: { driver: "overlay", attachable: true },
-    internal: { driver: "overlay", internal: true, attachable: true },
+    internal: { driver: "overlay", internal: true },
   };
 
   // 8. Top-level named volumes
   const seenVolumes = new Set<string>();
   const volumes: Record<string, Record<string, never>> = {};
-  for (const vol of [
-    ...backing.volumes,
-    ...companions.volumes,
-    ...(plan.storage?.sqlite ? ["sqlite"] : []),
-    ...(plan.storage?.files ? ["files"] : []),
-    ...(plan.storage?.volumes?.map((v) => v.name) ?? []),
-    ...extraVolumes,
-  ]) {
+  for (const vol of [...backing.volumes, ...companions.volumes, ...extraVolumes]) {
     if (seenVolumes.has(vol)) continue;
     seenVolumes.add(vol);
     volumes[vol] = {};
@@ -652,87 +645,4 @@ export function swarmStackEnvKeys(content: string): string[] {
     if (name !== undefined) found.add(name);
   }
   return [...found].sort();
-}
-
-/**
- * Validates that a rendered Swarm stack YAML satisfies every Docker Swarm compatibility rule
- * (`specs/075-docker-swarm/spec.md`, FR-7501..FR-7505). Returns an array of plain-English problems
- * (empty when valid).
- */
-export function validateSwarmStack(yamlText: string): string[] {
-  const problems: string[] = [];
-  let parsed: unknown;
-  try {
-    parsed = parseYaml(yamlText);
-  } catch (error) {
-    return [`Invalid YAML: ${error instanceof Error ? error.message : String(error)}`];
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return ["Stack file root must be a YAML mapping."];
-  }
-  const doc = parsed as Record<string, unknown>;
-  if (doc.version !== "3.8") {
-    problems.push(`Expected top-level version "3.8", got ${String(doc.version)}.`);
-  }
-  const services = doc.services;
-  if (typeof services !== "object" || services === null || Array.isArray(services)) {
-    problems.push("Missing top-level services mapping.");
-  } else {
-    for (const [name, raw] of Object.entries(services as Record<string, unknown>)) {
-      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-        problems.push(`Service "${name}" must be a mapping.`);
-        continue;
-      }
-      const svc = raw as Record<string, unknown>;
-      for (const forbidden of UNSUPPORTED_SWARM_KEYS) {
-        if (forbidden in svc) {
-          problems.push(`Service "${name}" uses unsupported Swarm key "${forbidden}".`);
-        }
-      }
-      const deploy = svc.deploy as Record<string, unknown> | undefined;
-      if (typeof deploy !== "object" || deploy === null) {
-        problems.push(`Service "${name}" is missing a deploy block.`);
-        continue;
-      }
-      const limits = (deploy.resources as Record<string, unknown> | undefined)?.limits as
-        | Record<string, unknown>
-        | undefined;
-      if (typeof limits?.memory !== "string" || limits.memory.trim() === "") {
-        problems.push(`Service "${name}" is missing deploy.resources.limits.memory.`);
-      }
-      if (typeof deploy.restart_policy !== "object" || deploy.restart_policy === null) {
-        problems.push(`Service "${name}" is missing deploy.restart_policy.`);
-      }
-      if (typeof svc.logging !== "object" || svc.logging === null) {
-        problems.push(`Service "${name}" is missing logging configuration.`);
-      }
-    }
-  }
-
-  const networks = doc.networks;
-  if (typeof networks !== "object" || networks === null || Array.isArray(networks)) {
-    problems.push("Missing top-level networks mapping.");
-  } else {
-    for (const [name, raw] of Object.entries(networks as Record<string, unknown>)) {
-      const net = raw as Record<string, unknown> | undefined;
-      if (net?.driver !== "overlay") {
-        problems.push(`Network "${name}" must use driver: overlay in Swarm mode.`);
-      }
-    }
-  }
-  return problems;
-}
-
-/**
- * Deterministic `docker stack deploy` command for deploying a rendered Swarm stack file onto a
- * user's own Swarm manager over SSH.
- */
-export function renderSwarmDeployCommand(stackName: string, composePath: string): string {
-  if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(stackName)) {
-    throw new OpsCrewError(
-      "INVALID_INPUT",
-      `Invalid Docker Swarm stack name "${stackName}": use lowercase letters, digits, '-' or '_'.`,
-    );
-  }
-  return `docker stack deploy -c ${shellQuote(composePath)} --with-registry-auth --prune --resolve-image always ${shellQuote(stackName)}`;
 }

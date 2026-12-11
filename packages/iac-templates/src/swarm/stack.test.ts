@@ -7,13 +7,7 @@ import { testContext, testPlan } from "../__fixtures__/plans";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/plans";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
-import {
-  renderSwarmDeployCommand,
-  renderSwarmStack,
-  type SwarmStackOptions,
-  swarmStackEnvKeys,
-  validateSwarmStack,
-} from "./index";
+import { renderSwarmStack, type SwarmStackOptions, swarmStackEnvKeys } from "./index";
 
 type SwarmDoc = {
   version: string;
@@ -62,7 +56,6 @@ describe("renderSwarmStack", () => {
     const { stack, doc } = render(plan, { replicas: 2 });
 
     expect(stack.path).toBe("opscrew/runtime/swarm-stack.yaml");
-    expect(validateSwarmStack(stack.content)).toEqual([]);
     expect(doc.version).toBe("3.8");
 
     const app = doc.services.app;
@@ -110,13 +103,59 @@ describe("renderSwarmStack", () => {
       dir: "data",
     });
     const pinnedApp = render(sqlite, { replicas: 3 });
-    expect(validateSwarmStack(pinnedApp.stack.content)).toEqual([]);
     expect(pinnedApp.doc.services.app?.deploy).toMatchObject({
       replicas: 1,
       update_config: { order: "stop-first", failure_action: "pause" },
       placement: pinned,
     });
     expect(pinnedApp.doc.volumes).toHaveProperty("sqlite");
+  });
+
+  it("pins the workers beside an app that keeps data, and each companion that keeps data", () => {
+    const base = withProcesses(
+      withSqlite(withBuild(swarmPlan({ web: { mode: "caddy" } }), "railpack"), { dir: "data" }),
+      { workers: [{ name: "worker", command: "bin/jobs", count: 2 }] },
+    );
+    const image = (repository: string) => ({
+      repository,
+      tag: "1.0",
+      digest: `sha256:${"b".repeat(64)}`,
+    });
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      storage: {
+        ...base.storage,
+        volumes: [{ name: "vmail", dir: "vmail", purpose: "Mailboxes" }],
+      },
+      companions: [
+        {
+          name: "postfix",
+          image: image("mailcow/postfix"),
+          memoryMb: 256,
+          volumes: [{ volume: "vmail", target: "/var/vmail" }],
+        },
+        { name: "clamd", image: image("mailcow/clamd"), memoryMb: 512 },
+      ],
+    });
+    const { doc } = render(plan);
+
+    const pinned = { constraints: [`node.id == ${NODE}`] };
+    // The workers share the app's volume, so they run where it is, one task stopping first.
+    expect(doc.services.worker?.deploy).toMatchObject({
+      replicas: 2,
+      update_config: { order: "stop-first" },
+      placement: pinned,
+    });
+    expect(doc.services.postfix?.deploy).toMatchObject({
+      replicas: 1,
+      update_config: { order: "stop-first" },
+      placement: pinned,
+    });
+    expect(doc.services.clamd?.deploy).not.toHaveProperty("placement");
+    // Each volume once, by the name the services mount.
+    expect(Object.keys(doc.volumes ?? {}).sort()).toEqual(
+      ["caddy_config", "caddy_data", "sqlite", "vol_vmail"].sort(),
+    );
   });
 
   it("refuses a data node that is not a Swarm node id", () => {
@@ -144,7 +183,8 @@ describe("renderSwarmStack", () => {
     });
     const { doc } = render(plan);
 
-    expect(doc.networks.internal).toEqual({ driver: "overlay", internal: true, attachable: true });
+    // No container from outside the stack may join the backing services' network.
+    expect(doc.networks.internal).toEqual({ driver: "overlay", internal: true });
     expect(doc.networks.edge).toEqual({ driver: "overlay", attachable: true });
     expect(doc.networks.edge).not.toHaveProperty("internal");
     expect(doc.services.db?.networks).toEqual(["internal"]);
@@ -155,14 +195,12 @@ describe("renderSwarmStack", () => {
     expect(doc.services.cloudflared?.networks).toEqual(["edge"]);
 
     const nonWeb = render(nonWebPlan(), { web: { mode: "none" } });
-    expect(validateSwarmStack(nonWeb.stack.content)).toEqual([]);
     expect(nonWeb.doc.services.caddy).toBeUndefined();
     expect(nonWeb.doc.services.app?.networks).toEqual(["edge", "internal"]);
   });
 
   it("supports tunnel mode with cloudflared and no published host ports", () => {
-    const { stack, doc } = render(swarmPlan({ web: { mode: "tunnel" } }));
-    expect(validateSwarmStack(stack.content)).toEqual([]);
+    const { doc } = render(swarmPlan({ web: { mode: "tunnel" } }));
     expect(doc.services.caddy?.ports).toBeUndefined();
     expect(doc.services.caddy?.read_only).toBe(true);
     expect(doc.services.cloudflared?.environment).toEqual({
@@ -174,8 +212,7 @@ describe("renderSwarmStack", () => {
   });
 
   it("supports proxy mode publishing only the chosen port", () => {
-    const { stack, doc } = render(swarmPlan({ web: { mode: "proxy", port: 8080 } }));
-    expect(validateSwarmStack(stack.content)).toEqual([]);
+    const { doc } = render(swarmPlan({ web: { mode: "proxy", port: 8080 } }));
     expect(doc.services.caddy?.ports).toEqual(["8080:80"]);
     expect(doc.services.cloudflared).toBeUndefined();
   });
@@ -319,53 +356,28 @@ describe("swarmStackEnvKeys", () => {
     expect(stack.content).not.toContain("env_file");
   });
 
+  it("names a rotation's previous values bare, outside the variables every deploy must give", () => {
+    const base = swarmPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: {
+        ...base.app,
+        env: [
+          ...base.app.env,
+          { name: "APP_KEY", secret: true, source: "generated" },
+          { name: "BETTER_AUTH_SECRET", secret: true, source: "generated" },
+        ],
+      },
+    });
+    const { stack } = render(plan);
+    // The deploy gives them only once a rotation keeps an old value (the SSH apply reads `: null`).
+    expect(stack.content).toMatch(/^ {6}APP_PREVIOUS_KEYS: null$/m);
+    expect(stack.content).toMatch(/^ {6}BETTER_AUTH_SECRETS: null$/m);
+    expect(swarmStackEnvKeys(stack.content)).not.toContain("APP_PREVIOUS_KEYS");
+    expect(swarmStackEnvKeys(stack.content)).toContain("APP_KEY");
+  });
+
   it("skips `$$` escapes and reads defaults and bare references", () => {
     expect(swarmStackEnvKeys("a: $$HOME ${A} ${B:-x} $C $${D}")).toEqual(["A", "B", "C"]);
-  });
-});
-
-describe("validateSwarmStack", () => {
-  it("flags unsupported Swarm keys, missing deploy limits, and non-overlay networks", () => {
-    const badYaml = [
-      'version: "3.9"',
-      "services:",
-      "  app:",
-      `    image: ${IMAGE}`,
-      "    mem_limit: 512m",
-      "    restart: unless-stopped",
-      "    depends_on:",
-      "      db:",
-      "        condition: service_healthy",
-      "    env_file: stack.env",
-      "    security_opt:",
-      "      - no-new-privileges:true",
-      "networks:",
-      "  internal:",
-      "    driver: bridge",
-    ].join("\n");
-
-    const problems = validateSwarmStack(badYaml);
-    expect(problems.some((p) => p.includes('version "3.8"'))).toBe(true);
-    expect(problems.some((p) => p.includes('"mem_limit"'))).toBe(true);
-    expect(problems.some((p) => p.includes('"restart"'))).toBe(true);
-    expect(problems.some((p) => p.includes('"depends_on"'))).toBe(true);
-    expect(problems.some((p) => p.includes('"env_file"'))).toBe(true);
-    expect(problems.some((p) => p.includes('"security_opt"'))).toBe(true);
-    expect(problems.some((p) => p.includes("missing a deploy block"))).toBe(true);
-    expect(problems.some((p) => p.includes("driver: overlay"))).toBe(true);
-  });
-});
-
-describe("renderSwarmDeployCommand", () => {
-  it("renders a quoted docker stack deploy command with --with-registry-auth and --prune", () => {
-    expect(renderSwarmDeployCommand("opscrew-shop", "/srv/opscrew/shop/swarm-stack.yaml")).toBe(
-      "docker stack deploy -c '/srv/opscrew/shop/swarm-stack.yaml' --with-registry-auth --prune --resolve-image always 'opscrew-shop'",
-    );
-  });
-
-  it("refuses invalid stack names", () => {
-    expect(() => renderSwarmDeployCommand("Bad Name!", "stack.yaml")).toThrow(
-      /Invalid Docker Swarm stack name/,
-    );
   });
 });
