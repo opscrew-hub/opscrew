@@ -179,6 +179,12 @@ import { appWords, otherAppsOnServer, requireNoOtherApps, unreachableHint } from
 import { neverRan } from "../snapshot/never-ran";
 import { takeSnapshot } from "../snapshot/take";
 import { deployShell } from "../status/certificates";
+import {
+  refuseVolumeShrink,
+  setOwnStorageServerAddress,
+  storageServerHostPlans,
+  storageServerOf,
+} from "../storage-server/provision";
 import { checkAdditions } from "./additions";
 import { adoptApproved, adoptedTarget, adoptionNotes, requireAdoptableServer } from "./adopted";
 import {
@@ -1400,6 +1406,7 @@ async function provisionFlow(
   if (lbProbeCidr !== undefined) {
     engineEnv.TF_VAR_lb_probe_cidrs = JSON.stringify([lbProbeCidr]);
   }
+  await setOwnStorageServerAddress(deps.paths, plan, engineEnv);
 
   // 4. Render
   const keyLine = await renderedCheckKeyLine(deps, plan, repository);
@@ -1640,17 +1647,20 @@ async function provisionFlow(
       ...first.hooks,
       // An extra server no longer in the plan is deleted only with its name typed, as destroy asks.
       // A saved plan's servers taken over are named from its imports (it is not planned again).
-      approvalNotes: (saved) => [
-        ...first.hooks.approvalNotes(saved),
-        ...removalNotes(
-          plan,
-          saved,
-          cancelledByPlan(plan, saved).map((s) => s.server),
-        ),
-        ...cancelApprovalNotes(plan, saved),
-        ...adoptionNotes(plan, saved, rerun),
-        ...(approveHash === undefined ? lost.notes : takeoverNotes(plan, saved)),
-      ],
+      approvalNotes: (saved) => {
+        refuseVolumeShrink(plan, saved);
+        return [
+          ...first.hooks.approvalNotes(saved),
+          ...removalNotes(
+            plan,
+            saved,
+            cancelledByPlan(plan, saved).map((s) => s.server),
+          ),
+          ...cancelApprovalNotes(plan, saved),
+          ...adoptionNotes(plan, saved, rerun),
+          ...(approveHash === undefined ? lost.notes : takeoverNotes(plan, saved)),
+        ];
+      },
       // The marker of an apply under way, with the servers it creates: one that stops leaves it,
       // for the next run's takeover. A server the plan cancels is shut down first; a server the
       // user ordered is adopted, by the id the approved plan holds.
@@ -1728,6 +1738,7 @@ async function provisionFlow(
     phase,
   };
   if (options.planOnly && approveHash === undefined) {
+    refuseVolumeShrink(plan, applied.plan);
     if (dnssrv !== undefined) {
       const known = sharedRun?.address ?? (await readServerAddresses(deps.paths)).deployment;
       if (known !== undefined) {
@@ -1846,9 +1857,20 @@ async function provisionFlow(
     });
     // The app's servers' own host plans (feature 018), then the monitoring's (feature 020), shown
     // and saved where the servers exist (including any in-place server firewall updates).
+    const storagePlanOnly =
+      storageServerOf(plan) === undefined
+        ? []
+        : (
+            await storageServerHostPlans(deps, plan, {
+              ...serverPlansInput,
+              outputs: await currentOutputs(applied, engine, dir, engineEnv),
+              planOnly: true,
+            })
+          ).outcomes;
     const serverPlans = [
       ...(applied.serverFirewallPlans ?? []),
       ...(await serverHostPlans(deps, { ...serverPlansInput, plan, appPending, planOnly: true })),
+      ...storagePlanOnly,
       ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: true })),
     ];
     // The only change such a run applies, a script's lift of delete protection, keeps its approval.
@@ -2278,13 +2300,27 @@ async function provisionFlow(
             planOnly: false,
           })
         : [];
+  const baseServerPlans = await serverHostPlans(deps, {
+    ...serverPlansInput,
+    plan,
+    appPending: false,
+    planOnly: false,
+  });
+  const ownReach: ServerReach[] = [];
+  for (const run of extraOwn) ownReach.push(await extraOwnReach(deps, run));
+  const serverReach = [...cloudReach, ...ownReach];
+  const storageServerResult =
+    storageServerOf(plan) === undefined
+      ? { outcomes: [], keysWritten: false }
+      : await storageServerHostPlans(deps, plan, {
+          ...serverPlansInput,
+          outputs: await currentOutputs(applied, engine, dir, engineEnv),
+          serverReach,
+          planOnly: false,
+        });
   const serverPlans = [
-    ...(await serverHostPlans(deps, {
-      ...serverPlansInput,
-      plan,
-      appPending: false,
-      planOnly: false,
-    })),
+    ...baseServerPlans,
+    ...storageServerResult.outcomes,
     ...lbFilterPlans,
     ...(await monitoringHostPlans(deps, plan, { ...serverPlansInput, planOnly: false })),
   ];
@@ -2311,9 +2347,6 @@ async function provisionFlow(
     plan = record(serverPlans.some((outcome) => outcome.applied) || host?.applied === true);
     await writePlanIfChanged(deps, persisted(plan));
   }
-  const ownReach: ServerReach[] = [];
-  for (const run of extraOwn) ownReach.push(await extraOwnReach(deps, run));
-  const serverReach = [...cloudReach, ...ownReach];
 
   // 7d-2. Bounded autoscaling controller (ADR 0042 Follow-up PR 6, v1 kept pool): runs after
   // extra servers are ready and joined to WireGuard so copy-control SSH keys and known_hosts pin
@@ -2421,13 +2454,12 @@ async function provisionFlow(
       // A switch's snapshot, now that every plan applied before it is approved (047).
       await extras.beforeSwitch?.();
       // Without a domain, host lists (`ALLOWED_HOSTS`) hold the address recorded in local state.
-      const environment = await buildAppEnvironment(
-        deps,
-        plan,
-        services,
-        address?.ipv4,
-        key === undefined ? {} : { storage: storageLogin(plan, key, cloudflare) },
-      );
+      const environment = await buildAppEnvironment(deps, plan, services, address?.ipv4, {
+        ...(key === undefined ? {} : { storage: storageLogin(plan, key, cloudflare) }),
+        ...(storageServerResult.storageServerEnv === undefined
+          ? {}
+          : { storageServer: storageServerResult.storageServerEnv }),
+      });
       // The off-server copy's env file, naming the recovery copy's age recipient, whose key this
       // makes first when there is none yet (D11).
       const offsiteAlready =

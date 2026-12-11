@@ -319,27 +319,38 @@ describe("what a provisioned storage server can't do", () => {
     );
   });
 
-  it("reads the kind and provider from the record, and the location and size once applied", async () => {
+  it("reads kind, provider, location and volumeGb from the record rather than terraform.tfvars.json", async () => {
     const deps = await createTestPhaseDeps();
     expect(await readStorageServers(deps.paths)).toBeUndefined();
     expect(await provisionedStorage(deps.paths, "files", undefined)).toEqual({});
     await mkdir(deps.paths.stateDir, { recursive: true });
     await writeFile(
       storageServersFile(deps.paths),
-      JSON.stringify({ version: 1, servers: { files: { kind: "s3", provider: "hetzner" } } }),
+      JSON.stringify({
+        version: 1,
+        servers: { files: { kind: "s3", provider: "hetzner", location: "fsn1", volumeGb: 50 } },
+      }),
     );
+    // A declined or --plan-only run that wrote a smaller volumeGb or different location into
+    // terraform.tfvars.json must not override the applied record in .opscrew/storage-servers.json.
     const infra = join(deps.paths.root, "infra");
     await mkdir(infra, { recursive: true });
     await writeFile(
       join(infra, "terraform.tfvars.json"),
-      JSON.stringify({ files_location: "fsn1", files_volume_gb: 50 }),
+      JSON.stringify({ files_location: "nbg1", files_volume_gb: 20 }),
     );
     expect(await provisionedStorage(deps.paths, "files", undefined)).toEqual({
       kind: "s3",
       provider: "hetzner",
+      location: "fsn1",
+      volumeGb: 50,
     });
     expect(
-      await provisionedStorage(deps.paths, "files", { infraDir: "infra", location: "fsn1" }),
+      await provisionedStorage(deps.paths, "files", {
+        infraDir: "infra",
+        location: "nbg1",
+        volumeGb: 20,
+      }),
     ).toEqual({ kind: "s3", provider: "hetzner", location: "fsn1", volumeGb: 50 });
     expect(
       await provisionedStorage(deps.paths, "other", { infraDir: "infra", location: undefined }),
@@ -442,6 +453,16 @@ describe("the storage server's cost (SC-7609)", () => {
     const server = storageServer("stub", stubOffer());
     expect(storageServerLines({}, { ...server, volume: undefined }, () => stubOffer())).toEqual([]);
     expect(storageServerLines({}, server, () => undefined)).toEqual([]);
+    expect(
+      storageServerLines(
+        { dns: { provider: "none" } },
+        { ...server, volume: undefined },
+        () => undefined,
+        { ipv4: "203.0.113.40", ipv6: "2001:db8::40" },
+      ),
+    ).toEqual([
+      "DNS for storage.shop.example.com (dns.provider: none): add A storage.shop.example.com -> 203.0.113.40 and AAAA storage.shop.example.com -> 2001:db8::40 at your DNS provider (server files).",
+    ]);
   });
 });
 
