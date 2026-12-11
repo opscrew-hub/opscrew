@@ -30,6 +30,7 @@ app:
   releaseCommand: npm run migrate
   memoryMb: 768
   maxBodyMb: 250
+  capAdd: [CHOWN, SETUID]
   env:
     - name: DATABASE_URL
       secret: true
@@ -112,6 +113,7 @@ describe("DeclaredAppSchema", () => {
         releaseCommand: "npm run migrate",
         memoryMb: 768,
         maxBodyMb: 250,
+        capAdd: ["CHOWN", "SETUID"],
         env: [
           { name: "DATABASE_URL", secret: true },
           { name: "LOG_LEVEL", optional: true },
@@ -186,6 +188,26 @@ describe("DeclaredAppSchema", () => {
         path: "app.env.0.name",
         message: "must be an environment variable name such as `DATABASE_URL` (never a value)",
       },
+    ]);
+  });
+
+  it("takes app.capAdd from the companions' allowlist, each once", () => {
+    const fragment = parseArtifact(
+      "declared",
+      "schemaVersion: 1\napp:\n  capAdd: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]\n",
+      FILE,
+    );
+    expect(fragment.app?.capAdd).toEqual(["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"]);
+    for (const cap of ["SYS_ADMIN", "NET_ADMIN", "ALL"]) {
+      expect(issuesOf(`schemaVersion: 1\napp:\n  capAdd: [CHOWN, ${cap}]\n`)).toEqual([
+        { path: "app.capAdd.1", message: expect.stringContaining("Invalid option") },
+      ]);
+    }
+    expect(issuesOf("schemaVersion: 1\napp:\n  capAdd: [CHOWN, CHOWN]\n")).toEqual([
+      { path: "app.capAdd.1", message: 'duplicate capability "CHOWN"; list each capability once' },
+    ]);
+    expect(issuesOf("schemaVersion: 1\napp:\n  capAdd: []\n")).toEqual([
+      { path: "app.capAdd", message: "must list at least one capability, or omit capAdd" },
     ]);
   });
 
