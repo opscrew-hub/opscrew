@@ -209,6 +209,7 @@ export {
   SNAPSHOT_GENERATIONS,
   scheduleHours,
   snapshotTakenPath,
+  storageSnapshotsDir,
 } from "./workflow/snapshots";
 export {
   ACTIVE_COPIES_FILE,

@@ -10,7 +10,7 @@ import { createTestPhaseDeps, ScriptedApprovalHandler } from "../testing";
 import { splitStagingPlan } from "./__fixtures__/world";
 import type { ColdPostgres } from "./cold-postgres";
 import { approveRestore, type Holder, partWords } from "./restore-checks";
-import type { About } from "./store";
+import { type About, aboutOf } from "./store";
 
 const ID = "20261106T190000Z";
 const FOLLOWS =
@@ -96,5 +96,74 @@ describe("a part in words", () => {
     expect(partWords({ name: "game-data", kind: "game-data" })).toBe(
       "game-data (the game's data folder)",
     );
+  });
+
+  it("names the storage server's files", () => {
+    expect(partWords({ name: "files", kind: "storage-files" })).toBe(
+      "files (the storage server's files)",
+    );
+  });
+});
+
+describe("storage server snapshot records (feature 076, T7617)", () => {
+  it("parses storage-files count, bytes, and sha256 from about.json", () => {
+    const sha = "a".repeat(64);
+    const parsed = aboutOf(
+      JSON.stringify({
+        id: ID,
+        kind: "manual",
+        taken: "2026-11-06T19:00:00Z",
+        version: "",
+        services: [
+          {
+            name: "files",
+            kind: "storage-files",
+            file: "storage-files.tar",
+            size: 4096,
+            files: 12,
+            bytes: 3200,
+            sha256: sha,
+          },
+        ],
+      }),
+    );
+    expect(parsed?.services[0]).toEqual({
+      name: "files",
+      kind: "storage-files",
+      file: "storage-files.tar",
+      size: 4096,
+      files: 12,
+      bytes: 3200,
+      sha256: sha,
+    });
+  });
+
+  it("parses Garage s3 bucket objects and objectSize from about.json", () => {
+    const parsed = aboutOf(
+      JSON.stringify({
+        id: ID,
+        kind: "manual",
+        taken: "2026-11-06T19:00:00Z",
+        version: "",
+        services: [
+          {
+            name: "bucket",
+            kind: "garage",
+            file: "bucket.tar",
+            size: 8192,
+            objects: 5,
+            objectSize: "1.2 KiB (1234 B)",
+          },
+        ],
+      }),
+    );
+    expect(parsed?.services[0]).toEqual({
+      name: "bucket",
+      kind: "garage",
+      file: "bucket.tar",
+      size: 8192,
+      objects: 5,
+      objectSize: "1.2 KiB (1234 B)",
+    });
   });
 });

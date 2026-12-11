@@ -21,7 +21,12 @@ import {
   ScriptedApprovalHandler,
   testPlan,
 } from "../testing";
-import { requireNoSmallerDisk } from "./disk-guard";
+import {
+  checkStorageVolumeSpace,
+  requireNoSmallerDisk,
+  STORAGE_SNAPSHOT_HEADROOM_BYTES,
+  storageVolumeSpaceRequired,
+} from "./disk-guard";
 import { runProvision } from "./run";
 
 const APPLIED = { lastApplyAt: "2026-10-11T12:30:00.000Z", lastPlanHash: "a".repeat(64) };
@@ -373,5 +378,34 @@ describe.skipIf(!findExecutable("git"))("provision with a smaller disk", () => {
     await expect(readFile(join(project.root, plan.infra.dir, "main.tf"), "utf8")).rejects.toThrow();
     const printed = `${deps.reporter.text()}\n${JSON.stringify(deps.audit.entries)}\n${error.message}\n${error.hint}`;
     expect(printed).not.toContain(HCLOUD);
+  });
+});
+
+describe("storage volume snapshot space check (feature 076, T7617)", () => {
+  it("requires folder size plus 1 GiB headroom", () => {
+    expect(STORAGE_SNAPSHOT_HEADROOM_BYTES).toBe(1024 * 1024 * 1024);
+    expect(storageVolumeSpaceRequired(500_000_000)).toBe(500_000_000 + 1024 * 1024 * 1024);
+    expect(storageVolumeSpaceRequired(0)).toBe(1024 * 1024 * 1024);
+  });
+
+  it("passes when free space is at least folder size plus 1 GiB", () => {
+    const folderBytes = 2 * 1024 * 1024 * 1024;
+    const result = checkStorageVolumeSpace(folderBytes, 3 * 1024 * 1024 * 1024);
+    expect(result).toEqual({
+      ok: true,
+      neededBytes: 3 * 1024 * 1024 * 1024,
+    });
+  });
+
+  it("fails and reports how much space is needed when free space is below folder size plus 1 GiB", () => {
+    const folderBytes = 2 * 1024 * 1024 * 1024;
+    const freeBytes = 2 * 1024 * 1024 * 1024;
+    const result = checkStorageVolumeSpace(folderBytes, freeBytes);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected insufficient space");
+    expect(result.neededBytes).toBe(3 * 1024 * 1024 * 1024);
+    expect(result.message).toContain("3.00 GB");
+    expect(result.message).toContain("2.00 GB");
+    expect(result.message).toContain("Not enough free space on the storage volume");
   });
 });

@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { serviceSpec } from "../catalog";
-import { withServices } from "../catalog/__fixtures__/plans";
+import { garageStoragePlan, withServices } from "../catalog/__fixtures__/plans";
 import { localhostPlan } from "../edge/__fixtures__/localhost";
 import { IMAGES } from "../pins";
 import { renderCompose, renderEdgeSite, renderRuntimeFiles } from "../runtime";
@@ -54,6 +54,7 @@ import {
   SNAPSHOT_FUNCTIONS,
   snapshotFunctions,
   snapshotParts,
+  storageSnapshotsDir,
 } from "./snapshots";
 import { rollbackCommands, switchCommands } from "./switch";
 
@@ -2576,5 +2577,113 @@ describe("storage.volumes snapshots and restore functions (feature 069)", () => 
     expect(restoreScript).toContain('_volume="shop-drill_$1"');
     expect(restoreScript).toContain("snapshot_app_volume vol_media || return 1");
     expect(restoreScript).toContain("snapshot_app_volume vol_app_cache || return 1");
+  });
+});
+
+describe("storage server snapshots (feature 076, T7617)", () => {
+  function sftpStoragePlan(options?: { ownDir?: string; offsite?: boolean }): DeployPlan {
+    const base = garageStoragePlan(
+      options?.ownDir === undefined ? undefined : { dir: options.ownDir },
+    );
+    return {
+      ...base,
+      services: [],
+      storage: undefined,
+      servers: base.servers?.map((server) => ({
+        ...server,
+        storage:
+          server.storage === undefined
+            ? undefined
+            : { ...server.storage, kind: "sftp-links" as const },
+      })),
+      ...(options?.offsite === true
+        ? {
+            snapshots: {
+              offsite: {
+                provider: "r2" as const,
+                bucket: "shop-backups",
+                days: 14,
+              },
+            },
+          }
+        : {}),
+    };
+  }
+
+  function s3StoragePlan(): DeployPlan {
+    return garageStoragePlan();
+  }
+
+  it("places snapshots in <root>/.snapshots on a storage server and .snapshots elsewhere", () => {
+    const created = sftpStoragePlan();
+    expect(storageSnapshotsDir(created, "files")).toBe("/srv/storage/.snapshots");
+    expect(storageSnapshotsDir(created, "app")).toBe(".snapshots");
+    const own = sftpStoragePlan({ ownDir: "/mnt/media" });
+    expect(storageSnapshotsDir(own, "files")).toBe("/mnt/media/.snapshots");
+  });
+
+  it("exposes storage-files part for sftp-links with storage-files.tar and never includes links.keys", () => {
+    const plan = sftpStoragePlan();
+    const parts = snapshotParts(plan, "files");
+    expect(parts).toEqual([
+      {
+        name: "files",
+        kind: "storage-files",
+        file: "storage-files.tar",
+        online: true,
+        folder: `/srv/storage/${plan.app.name}/files`,
+      },
+    ]);
+    const part = parts[0];
+    if (part === undefined) throw new Error("expected storage-files part");
+    expect(partRestore(part)).toEqual({
+      stop: false,
+      put: expect.any(Function),
+    });
+    expect(partRestore(part).put?.("-")).toBe(
+      "find /data -mindepth 1 -delete && tar -C /data -xpf -",
+    );
+
+    const script = snapshotScript(plan, "files").join("\n");
+    expect(script).toContain("/srv/storage/.snapshots");
+    expect(script).toContain(`/srv/storage/${plan.app.name}/files:/data:ro`);
+    expect(script).not.toContain("links.keys");
+    expect(script).not.toContain("/srv/storage-edge");
+    // Volume space check: folder size + 1 GiB (1048576 KiB) before copying.
+    expect(script).toContain("_sf_need=$(( _sf_used + 1048576 ))");
+    expect(script).toContain("needs %s KiB free (its size plus 1 GiB) on the storage volume");
+    // Metadata recorded into about.json: count, bytes, archive SHA-256.
+    expect(script).toContain("sha256sum");
+    expect(script).toContain(',"files":%s,"bytes":%s,"sha256":"%s"');
+    expect(script).toContain("_about_meta");
+  });
+
+  it("includes storage-files.tar unchanged in the off-site upload list from <root>/.snapshots", () => {
+    const plan = sftpStoragePlan({ offsite: true });
+    const script = snapshotScript(plan, "files").join("\n");
+    expect(script).toContain(
+      `_offsite_files="$(grep -o '"file":"[^"]*"' /srv/storage/.snapshots/"$1"/about.json | cut -d '"' -f 4 || :)"`,
+    );
+    expect(script).toContain('-v /srv/storage/.snapshots/"$1":/snapshot:ro');
+    expect(script).toContain('for f in "$@" about.json; do late put "$f" || exit 1; done');
+  });
+
+  it("captures Garage bucket info before stopping Garage on an s3 storage server", () => {
+    const plan = s3StoragePlan();
+    const parts = snapshotParts(plan, "files");
+    expect(parts).toHaveLength(1);
+    expect(parts[0]).toMatchObject({
+      name: "bucket",
+      kind: "garage",
+      file: "bucket.tar",
+      online: false,
+    });
+    const script = snapshotScript(plan, "files").join("\n");
+    expect(script).toContain("/srv/storage/.snapshots");
+    const infoAt = script.indexOf("/garage bucket info 'shop-uploads'");
+    const tarAt = script.indexOf("snapshot_tar bucket");
+    expect(infoAt).toBeGreaterThan(-1);
+    expect(tarAt).toBeGreaterThan(infoAt);
+    expect(script).toContain(',"objects":%s,"objectSize":"%s"');
   });
 });

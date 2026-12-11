@@ -23,12 +23,30 @@ import { loginsCheck, loginsLoad } from "../catalog/postgres-logins";
 import { GITEA_PROJECT, GITEA_VOLUMES } from "../gitea";
 import { IMAGES } from "../pins";
 import { FILES_VOLUME, SQLITE_VOLUME } from "../runtime";
+import { storageFolder } from "../runtime/components";
 import { GAME_AGENT_BACKUP_PREFIX, GAME_AGENT_DATA_PREFIX } from "../runtime/game-agent";
 import { shellQuote } from "../runtime/services";
 import { canaryOnServer, planFilePath, printfFormat, serverLogNote } from "./shared";
 
 /** The snapshots' folder in the app's folder (019 plan.md 12.3, 024 plan.md 1.). */
 export const SNAPSHOTS_DIR = ".snapshots";
+
+/**
+ * The snapshots' folder on `server`: `<root>/.snapshots` on a storage server (on the volume,
+ * outside the chroot; 076 plan.md 12.), and {@link SNAPSHOTS_DIR} on every other server.
+ */
+export function storageSnapshotsDir(
+  plan: Pick<DeployPlan, "servers">,
+  server: string = APP_SERVER,
+): string {
+  const storage = storageFolder(plan, server);
+  return storage === undefined ? SNAPSHOTS_DIR : `${storage.root}/${SNAPSHOTS_DIR}`;
+}
+
+/** Host path for a Docker bind mount of `dir` (`dir` itself when absolute, else `folder/dir`). */
+function snapshotsMountDir(dir: string, folder: string): string {
+  return dir.startsWith("/") ? dir : `${folder}/${dir}`;
+}
 
 /** The last run's copies' and restores' output, never printed (plan.md 12.3). */
 export const SNAPSHOT_LOG = `${SNAPSHOTS_DIR}/snapshot.log`;
@@ -103,7 +121,8 @@ export interface SnapshotPart {
     | "gitea"
     | "gitea-db"
     | "game-data"
-    | "game-backups";
+    | "game-backups"
+    | "storage-files";
   /** Its file in the snapshot's folder (024 plan.md 1.). */
   file: string;
   /** Copied while it runs; otherwise stopped alone for its copy. */
@@ -183,7 +202,23 @@ export function snapshotParts(plan: DeployPlan, server: string = APP_SERVER): Sn
       image: serviceImageRef(service),
     };
   });
-  if (server !== APP_SERVER) return services;
+  if (server !== APP_SERVER) {
+    const storageServer = plan.servers?.find((s) => s.name === server);
+    const storage = storageFolder(plan, server);
+    if (storageServer?.storage?.kind === "sftp-links" && storage !== undefined) {
+      return [
+        ...services,
+        {
+          name: server,
+          kind: "storage-files",
+          file: "storage-files.tar",
+          online: true,
+          folder: `${storage.root}/${plan.app.name}/files`,
+        },
+      ];
+    }
+    return services;
+  }
   const { sqlite, files } = plan.storage ?? {};
   const gitea = giteaOf(plan);
   const giteaParts: SnapshotPart[] =
@@ -389,12 +424,6 @@ function snapshotVersionFunction(): string[] {
 
 /** Where a one-off container of a service mounts the snapshot's folder. */
 const MOUNT = "/snapshot";
-
-/**
- * The snapshots being taken, as a shell word list: `<id>.partial` (a release or scheduled one) and
- * `<id>.taking` (one by hand). Only one script takes a snapshot at a time, so any other is stale.
- */
-const TEMPORARY = `${SNAPSHOTS_DIR}/*.partial ${SNAPSHOTS_DIR}/*.taking`;
 
 /** How one database is dumped and restored, inside a one-off container of its service. */
 interface DatabaseCommands {
@@ -671,7 +700,12 @@ export function partRestore(part: SnapshotPart): PartRestore {
       `The snapshot part ${part.name} (the game-server agent's world backups) is restored with the server's own tools, not in a container.`,
     );
   }
-  if (part.kind === "sqlite" || part.kind === "files" || part.kind === "game-data") {
+  if (
+    part.kind === "sqlite" ||
+    part.kind === "files" ||
+    part.kind === "game-data" ||
+    part.kind === "storage-files"
+  ) {
     return {
       stop: false,
       put: (from) => `find /data -mindepth 1 -delete && tar -C /data -xpf ${from}`,
@@ -787,6 +821,16 @@ function logOf(project: RestoreProject | undefined): string {
  */
 function serverRestore(part: SnapshotPart, file: string, project?: RestoreProject): string[] {
   const log = logOf(project);
+  if (part.kind === "storage-files") {
+    // A drill's copy mounts its own folder beside its Compose file, never the live storage files.
+    const folder = partFolder(part);
+    const dir =
+      project === undefined ? folder : `"$PWD"/"$(dirname ${project.file})"/storage-files`;
+    return [
+      `_storage_files=${dir}`,
+      `mkdir -p "$_storage_files" && docker run --rm -i --network none -v "$_storage_files":/data ${IMAGES.busybox.ref} sh -c ${shellQuote(partRestore(part).put?.("-") ?? "")} < ${file} >> ${log} 2>&1`,
+    ];
+  }
   if (part.kind === "game-data") {
     // A drill's copy mounts its own folder beside its Compose file, never the game's.
     const folder = partFolder(part);
@@ -939,15 +983,44 @@ export function volumeTar(dir: string): string {
  * folder snapshots before the app first starts with it) has nothing to copy: exit 3, skipped. Each
  * is restored as {@link partRestore} says ({@link serverRestore}), which fails without its volume.
  */
-function partCommands(part: SnapshotPart, project?: RestoreProject): PartCommands {
-  const file = `.snapshots/"$2"/${part.file}`;
+function partCommands(
+  part: SnapshotPart,
+  project?: RestoreProject,
+  dir: string = SNAPSHOTS_DIR,
+  log: string = SNAPSHOT_LOG,
+  garageBucket?: string,
+): PartCommands {
+  const file = `${dir}/"$2"/${part.file}`;
   const restore = serverRestore(part, file, project);
+  if (part.kind === "storage-files") {
+    const folder = partFolder(part);
+    const meta = `${dir}/"$2"/${part.name}.meta`;
+    return {
+      take: [
+        `[ -d ${folder} ] || return 3`,
+        `_sf_used="$(du -sk ${folder} | awk '{print $1}')"`,
+        `_sf_free="$(df -Pk ${dir} | awk 'NR == 2 {print $4}')"`,
+        `_sf_need=$(( _sf_used + 1048576 ))`,
+        'if [ "$_sf_free" -lt "$_sf_need" ]; then',
+        `  printf ${printfFormat(`${folder} needs %s KiB free (its size plus 1 GiB) on the storage volume, but only %s KiB is free, so OpsCrew took no snapshot.`)} "$_sf_need" "$_sf_free" >&2`,
+        "  return 2",
+        "fi",
+        `docker run --rm --network none -v ${folder}:/data:ro ${IMAGES.busybox.ref} sh -c ${shellQuote(filesTar("/data"))} < /dev/null > ${file} 2>> ${log} || return 1`,
+        `_sf_stats="$(docker run --rm --network none -v ${folder}:/data:ro ${IMAGES.busybox.ref} sh -c 'find /data -type f -exec stat -c %s {} + 2>/dev/null | awk "{c++; s+=\\$1} END {print c+0, s+0}"' < /dev/null 2>> ${log})" || return 1`,
+        `_sf_count="$(printf '%s' "$_sf_stats" | awk '{print $1}')"`,
+        `_sf_bytes="$(printf '%s' "$_sf_stats" | awk '{print $2}')"`,
+        `_sf_sha="$(sha256sum ${file} | awk '{print $1}')"`,
+        `printf ',"files":%s,"bytes":%s,"sha256":"%s"' "$_sf_count" "$_sf_bytes" "$_sf_sha" > ${meta}`,
+      ],
+      restore,
+    };
+  }
   if (part.kind === "sqlite") {
     const volume = `--network none -v "$_volume":/data`;
     return {
       take: [
         "snapshot_sqlite_volume || return 3",
-        `docker run --rm ${volume} ${IMAGES.python.ref} ${pythonOneLine(SQLITE_COPY)} /data < /dev/null > ${file} 2>> ${SNAPSHOT_LOG}`,
+        `docker run --rm ${volume} ${IMAGES.python.ref} ${pythonOneLine(SQLITE_COPY)} /data < /dev/null > ${file} 2>> ${log}`,
       ],
       restore,
     };
@@ -1035,6 +1108,19 @@ function partCommands(part: SnapshotPart, project?: RestoreProject): PartCommand
     };
   }
   const tarDirs = dirs.map((dir) => dir.replace(/^\//, "")).join(" ");
+  if (kind === "garage" && garageBucket !== undefined) {
+    const meta = `${dir}/"$2"/${service}.meta`;
+    return {
+      take: [
+        `_g_info="$(docker compose exec -T ${service} /garage bucket info ${shellQuote(garageBucket)} < /dev/null 2>> ${log} || :)"`,
+        `_g_objs="$(printf '%s\\n' "$_g_info" | awk -F': *' '$1 == "Objects" { print $2; exit }')"`,
+        `_g_size="$(printf '%s\\n' "$_g_info" | awk -F': *' '$1 == "Size" { print $2; exit }')"`,
+        `case "$_g_objs" in "" | *[!0-9]*) ;; *) if [ -n "$_g_size" ]; then printf ',"objects":%s,"objectSize":"%s"' "$_g_objs" "$_g_size" > ${meta}; fi ;; esac`,
+        `snapshot_tar ${service} "$2" ${shellQuote(tarDirs)}`,
+      ],
+      restore,
+    };
+  }
   return { take: [`snapshot_tar ${service} "$2" ${shellQuote(tarDirs)}`], restore };
 }
 
@@ -1187,9 +1273,20 @@ function functionPieces(
 ): Record<string, string[]> {
   const parts = snapshotParts(plan, server);
   if (parts.length === 0) return {};
-  const commands = new Map(parts.map((part) => [part.name, partCommands(part, project)]));
+  const isStorage = storageFolder(plan, server) !== undefined;
+  const dir = storageSnapshotsDir(plan, server);
+  const log = project?.log ?? `${dir}/snapshot.log`;
+  const temp = `${dir}/*.partial ${dir}/*.taking`;
+  const mountDir = snapshotsMountDir(dir, folder);
+  const generations = `${dir}/generations`;
+  const garageBucket =
+    isStorage && plan.storage?.objectStorage?.provider === "garage"
+      ? plan.storage.objectStorage.bucket
+      : undefined;
+  const commands = new Map(
+    parts.map((part) => [part.name, partCommands(part, project, dir, log, garageBucket)]),
+  );
   const names = (list: readonly SnapshotPart[]) => list.map((part) => part.name).join(" ");
-  const log = logOf(project);
   const compose = composeOf(project);
   const box = `docker run --rm -i --network none --volumes-from "$_box:$1" ${IMAGES.busybox.ref} sh -c "$3" 2>> ${log}`;
   return {
@@ -1212,12 +1309,12 @@ function functionPieces(
       ]),
     ),
     snapshot_room: shellFunction("snapshot_room", [
-      "  if df -Pk . | awk 'NR == 2 { exit !($4 >= 1048576 && $4 * 10 >= $2) }'; then return 0; fi",
-      `  rm -rf ${TEMPORARY}`,
+      `  if df -Pk ${isStorage ? dir : "."} | awk 'NR == 2 { exit !($4 >= 1048576 && $4 * 10 >= $2) }'; then return 0; fi`,
+      `  rm -rf ${temp}`,
       "  return 1",
     ]),
     snapshot_run: shellFunction("snapshot_run", [
-      `  (umask 077; ${compose} run --rm --no-deps -T --user "$(id -u):$(id -g)" -v ${folder}/${SNAPSHOTS_DIR}/"$1":${MOUNT}:"$2" --entrypoint sh "$3" -c "$4" < /dev/null >> ${log} 2>&1)`,
+      `  (umask 077; ${compose} run --rm --no-deps -T --user "$(id -u):$(id -g)" -v ${mountDir}/"$1":${MOUNT}:"$2" --entrypoint sh "$3" -c "$4" < /dev/null >> ${log} 2>&1)`,
     ]),
     snapshot_box: shellFunction("snapshot_box", [
       `  _box="$(${compose} ps -aq "$2")"`,
@@ -1253,7 +1350,7 @@ function functionPieces(
       "  fi",
       '  if ! snapshot_stop "$1"; then',
       `    printf ${printfFormat(`%s did not stop cleanly within 120 seconds (Docker killed it when the time ran out, or it ran out of memory), so OpsCrew did not copy its files.`)} "$1" >&2`,
-      `  elif snapshot_box ro "$1" "tar -C / -cf - $3" < /dev/null > ${SNAPSHOTS_DIR}/"$2"/"$1".tar; then`,
+      `  elif snapshot_box ro "$1" "tar -C / -cf - $3" < /dev/null > ${dir}/"$2"/"$1".tar; then`,
       "    _copied=0",
       "  fi",
       '  if [ -n "$_ran" ] && ! snapshot_start "$1"; then',
@@ -1266,7 +1363,7 @@ function functionPieces(
     ]),
     snapshot_untar: shellFunction("snapshot_untar", [
       `  ${compose} stop -t 120 "$1" >> ${log} 2>&1 || return 1`,
-      `  snapshot_box rw "$1" "$3" < ${SNAPSHOTS_DIR}/"$2"/"$1".tar || return 1`,
+      `  snapshot_box rw "$1" "$3" < ${dir}/"$2"/"$1".tar || return 1`,
       '  snapshot_start "$1"',
     ]),
     snapshot_sqlite_volume: parts.some((part) => part.kind === "sqlite")
@@ -1305,9 +1402,17 @@ function functionPieces(
       '        if [ -n "$_about_image" ]; then _about_image=",\\"image\\":\\"$_about_image\\""; fi',
       '        _about_generation=""',
       // Only a volume copy of a stop-only kind holds its logins (T2514).
-      `        case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f ${SNAPSHOT_GENERATIONS} ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' ${SNAPSHOT_GENERATIONS})"; fi ;; esac`,
+      `        case " $SNAPSHOT_ONLINE " in *" $_about_part "*) ;; *) if [ -f ${generations} ]; then _about_generation="$(awk -v s="$_about_part" '$1 == s && $2 ~ /^[1-9][0-9]*$/ { g = $2 } END { if (g != "") print g }' ${generations})"; fi ;; esac`,
       '        if [ -n "$_about_generation" ]; then _about_generation=",\\"generation\\":$_about_generation"; fi',
-      `        printf '{"name":"%s","kind":"%s","file":"%s","size":%s%s%s}' "$_about_part" "$(part_kind "$_about_part")" "$_about_file" "$(wc -c < "$_about_folder/$_about_file" | tr -d ' ')" "$_about_image" "$_about_generation" ;;`,
+      ...(isStorage
+        ? [
+            '        _about_meta=""',
+            '        if [ -f "$_about_folder/$_about_part.meta" ]; then _about_meta="$(cat "$_about_folder/$_about_part.meta")"; fi',
+            `        printf '{"name":"%s","kind":"%s","file":"%s","size":%s%s%s%s}' "$_about_part" "$(part_kind "$_about_part")" "$_about_file" "$(wc -c < "$_about_folder/$_about_file" | tr -d ' ')" "$_about_image" "$_about_generation" "$_about_meta" ;;`,
+          ]
+        : [
+            `        printf '{"name":"%s","kind":"%s","file":"%s","size":%s%s%s}' "$_about_part" "$(part_kind "$_about_part")" "$_about_file" "$(wc -c < "$_about_folder/$_about_file" | tr -d ' ')" "$_about_image" "$_about_generation" ;;`,
+          ]),
       `      *) printf '{"name":"%s","kind":"%s","skipped":true}' "$_about_part" "$(part_kind "$_about_part")" ;;`,
       "    esac",
       "  done",
@@ -1318,8 +1423,8 @@ function functionPieces(
       // T2405's store: Portainer's finisher claims the scheduled `*.partial` folders.
       '  _take_folder="$_take_id.partial"',
       '  if [ "$_take_kind" = manual ]; then _take_folder="$_take_id.taking"; fi',
-      `  _take_in=${SNAPSHOTS_DIR}/"$_take_folder"`,
-      `  (umask 077 && mkdir -p ${SNAPSHOTS_DIR} && rm -rf ${TEMPORARY} && mkdir "$_take_in" && : > ${log}) || return 1`,
+      `  _take_in=${dir}/"$_take_folder"`,
+      `  (umask 077 && mkdir -p ${dir} && rm -rf ${temp} && mkdir "$_take_in" && : > ${log}) || return 1`,
       "  snapshot_room || return 2",
       '  _take_done=""',
       '  for _take_part in "$@"; do',
@@ -1329,6 +1434,9 @@ function functionPieces(
       // snapshot lists as skipped.
       '    if [ "$_take_rc" -eq 3 ]; then',
       '      rm -f "$_take_in"/"$(part_file "$_take_part")"',
+      ...(isStorage
+        ? ['    elif [ "$_take_rc" -eq 2 ]; then', '      rm -rf "$_take_in"', "      return 2"]
+        : []),
       '    elif [ "$_take_rc" -ne 0 ]; then',
       `      printf ${printfFormat("The copy of %s failed.")} "$_take_part" >&2`,
       '      rm -rf "$_take_in"',
@@ -1340,17 +1448,18 @@ function functionPieces(
       "  done",
       '  _taken="$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
       '  (umask 077 && echo "$_taken" > "$_take_in"/taken && snapshot_about "$_take_id" "$_take_kind" "$_taken" "$_take_version" "$_take_in" $_take_done > "$_take_in"/about.json) || return 1',
-      `  rm -rf ${SNAPSHOTS_DIR}/"$_take_id" && mv "$_take_in" ${SNAPSHOTS_DIR}/"$_take_id"`,
+      ...(isStorage ? ['  rm -f "$_take_in"/*.meta'] : []),
+      `  rm -rf ${dir}/"$_take_id" && mv "$_take_in" ${dir}/"$_take_id"`,
     ]),
     snapshot_complete: shellFunction("snapshot_complete", [
-      `  [ -f ${SNAPSHOTS_DIR}/"$1"/about.json ] || return 1`,
-      `  for _complete_file in $(grep -o '"file":"[^"]*"' ${SNAPSHOTS_DIR}/"$1"/about.json | cut -d '"' -f 4); do`,
-      `    [ -f ${SNAPSHOTS_DIR}/"$1"/"$_complete_file" ] || return 1`,
+      `  [ -f ${dir}/"$1"/about.json ] || return 1`,
+      `  for _complete_file in $(grep -o '"file":"[^"]*"' ${dir}/"$1"/about.json | cut -d '"' -f 4); do`,
+      `    [ -f ${dir}/"$1"/"$_complete_file" ] || return 1`,
       "  done",
     ]),
     snapshot_parts: shellFunction("snapshot_parts", [
       "  for _listed in $SNAPSHOT_PARTS; do",
-      `    if [ -f ${SNAPSHOTS_DIR}/"$1"/"$(part_file "$_listed")" ]; then echo "$_listed"; fi`,
+      `    if [ -f ${dir}/"$1"/"$(part_file "$_listed")" ]; then echo "$_listed"; fi`,
       "  done",
     ]),
     snapshot_restore: shellFunction("snapshot_restore", [

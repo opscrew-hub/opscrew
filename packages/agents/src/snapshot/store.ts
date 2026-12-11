@@ -62,6 +62,16 @@ const ServiceEntrySchema = z.union([
     size: z.number().int().nonnegative(),
     image: z.string().min(1).optional(),
     generation: z.int().min(1).optional(),
+    /** Storage-files part metadata (076 plan.md 12.): file count, total bytes, archive SHA-256. */
+    files: z.number().int().nonnegative().optional(),
+    bytes: z.number().int().nonnegative().optional(),
+    sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+    /** Storage-server Garage (`s3`) metadata (076 plan.md 12.): bucket object count and size. */
+    objects: z.number().int().nonnegative().optional(),
+    objectSize: z.string().min(1).optional(),
   }),
   z.object({ name: z.string().min(1), kind: z.string().min(1), failed: z.literal(true) }),
   z.object({ name: z.string().min(1), kind: z.string().min(1), skipped: z.literal(true) }),

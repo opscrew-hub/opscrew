@@ -202,3 +202,30 @@ export async function requireNoSmallerDisk(input: DiskGuardInput): Promise<strin
   }
   return warnings;
 }
+
+/** 1 GiB safety margin required above the folder size on a storage volume before taking a snapshot (T7617). */
+export const STORAGE_SNAPSHOT_HEADROOM_BYTES = 1024 * 1024 * 1024;
+
+/** Minimum free bytes needed on a storage volume to snapshot a folder of `folderBytes`. */
+export function storageVolumeSpaceRequired(folderBytes: number): number {
+  return Math.max(0, folderBytes) + STORAGE_SNAPSHOT_HEADROOM_BYTES;
+}
+
+/**
+ * Checks whether a storage volume has at least `folderBytes + 1 GiB` free before taking a
+ * snapshot (T7617). Returns a plain-English message naming how much space is needed when short.
+ */
+export function checkStorageVolumeSpace(
+  folderBytes: number,
+  freeBytes: number,
+): { ok: true; neededBytes: number } | { ok: false; neededBytes: number; message: string } {
+  const neededBytes = storageVolumeSpaceRequired(folderBytes);
+  if (freeBytes >= neededBytes) return { ok: true, neededBytes };
+  const needGb = (neededBytes / (1024 * 1024 * 1024)).toFixed(2);
+  const freeGb = (freeBytes / (1024 * 1024 * 1024)).toFixed(2);
+  return {
+    ok: false,
+    neededBytes,
+    message: `Not enough free space on the storage volume for a snapshot: need at least ${needGb} GB (${neededBytes} bytes), have ${freeGb} GB (${freeBytes} bytes).`,
+  };
+}
