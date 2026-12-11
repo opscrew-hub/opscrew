@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
-import { type FakePortainerOptions, fakeClock } from "./__fixtures__/fake-portainer";
+import {
+  type FakeEnvironment,
+  type FakePortainerOptions,
+  fakeClock,
+} from "./__fixtures__/fake-portainer";
 import {
   world as baseWorld,
   CONNECTOR_COMPOSE,
@@ -12,7 +16,14 @@ import {
 import { applyStackPlan } from "./apply";
 import { inspectPortainer } from "./inspect";
 import { opscrewStackNames } from "./names";
-import { type DesiredStacks, planStacks, planStackTeardown, stackPlanHash } from "./plan";
+import {
+  type DesiredStacks,
+  planStacks,
+  planStackTeardown,
+  type StackChange,
+  type StackPlan,
+  stackPlanHash,
+} from "./plan";
 
 const KEY = randomBytes(32);
 const SWARM_ID = "jpofkc0i9uo9wtx1zesuk649w";
@@ -138,6 +149,67 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
     expect(facts.findings).toHaveLength(1);
     expect(facts.findings[0]?.code).toBe("swarm-worker-node");
     expect(facts.findings[0]?.message).toContain("worker node");
+  });
+
+  it("refuses a Swarm with more than one manager, or a manager that reports no node id", async () => {
+    const env = (extra: Partial<FakeEnvironment>) => ({
+      environments: [
+        {
+          Id: 3,
+          Name: "swarm-prod",
+          Type: 2,
+          Status: 1 as const,
+          swarm: true,
+          swarmId: SWARM_ID,
+          swarmNodeId: NODE_ID,
+          arch: "x86_64",
+          dockerVersion: "29.0.0",
+          users: [2],
+          ...extra,
+        },
+      ],
+    });
+    const findings = async (extra: Partial<FakeEnvironment>) => {
+      const facts = await inspectPortainer(swarmWorld(env(extra)).client("admin"), {
+        environmentId: 3,
+        names: opscrewStackNames("shop"),
+        allowSwarm: true,
+      });
+      return facts.findings;
+    };
+
+    // Another manager could answer the next plan and move the data to its empty volume.
+    const managers = await findings({ swarmManagers: 3 });
+    expect(managers.map((item) => item.code)).toEqual(["swarm-managers"]);
+    expect(managers[0]?.message).toBe(
+      'The Docker Swarm of environment "swarm-prod" has 3 managers; OpsCrew deploys only to a Swarm with one manager for now.',
+    );
+    expect(managers[0]?.hint).toContain("docker node demote");
+    expect(managers[0]?.hint).toContain("standalone Docker environment");
+
+    // Without the node's id, OpsCrew cannot keep the data on one node.
+    const nodeless = await findings({ swarmNodeId: "" });
+    expect(nodeless.map((item) => item.code)).toEqual(["swarm-node-id-missing"]);
+    expect(nodeless[0]?.message).toContain('environment "swarm-prod"');
+
+    expect(await findings({ swarmManagers: 1 })).toEqual([]);
+  });
+
+  it("makes a refused read of the Swarm configs a finding, not every config missing", async () => {
+    const w = swarmWorld({
+      override: (call) =>
+        call.method === "GET" && call.path === "/api/endpoints/3/docker/configs"
+          ? { status: 403, body: { message: "Access denied to resource" } }
+          : undefined,
+    });
+    const facts = await inspectPortainer(w.client("admin"), {
+      environmentId: 3,
+      names: opscrewStackNames("shop"),
+      allowSwarm: true,
+    });
+    expect(facts.swarmConfigs).toBeUndefined();
+    expect(facts.findings.map((item) => item.code)).toEqual(["access-denied"]);
+    expect(facts.findings[0]?.message).toContain("list the environment's Swarm configs");
   });
 
   it("reads Swarm cluster ID and services directly through client methods", async () => {
@@ -337,5 +409,61 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
       bound(s, { swarmConfigs: [caddy] }),
     );
     expect(takenPlan.findings.map((finding) => finding.code)).toEqual(["swarm-config-taken"]);
+  });
+
+  it("plans only the app's own configs, each once, and applies a configs change only as planned", async () => {
+    const caddyfile = ":80 {\n  reverse_proxy app:3000\n}\n";
+    const sha256 = sha256Hex(caddyfile);
+    const caddy = { name: `opscrew-shop-caddyfile-${sha256.slice(0, 12)}`, sha256 };
+    const other = { name: `opscrew-blog-caddyfile-${sha256.slice(0, 12)}`, sha256 };
+    const w = swarmWorld();
+    const admin = w.client("admin");
+    const s = secrets();
+    const clock = fakeClock();
+    const facts = await inspectPortainer(admin, {
+      environmentId: 3,
+      names: opscrewStackNames("shop"),
+      allowSwarm: true,
+    });
+
+    // Another app's config, or one named twice, is not the app stack's to create.
+    expect(() => planStacks(facts, bound(s, { swarmConfigs: [other] }))).toThrow(
+      /swarmConfigs: each must be one of the app stack's configs/,
+    );
+    expect(() => planStacks(facts, bound(s, { swarmConfigs: [caddy, caddy] }))).toThrow(
+      /swarmConfigs: each must be one of the app stack's configs/,
+    );
+
+    // A plan made by hand, approved by its own hash, still creates nothing it should not.
+    const plan = planStacks(facts, bound(s, { swarmConfigs: [caddy] }));
+    const change = plan.changes.find((item) => item.id === "swarm-configs");
+    if (change === undefined) throw new Error("expected a swarm-configs change");
+    const only = (params: StackChange["params"], onSwarm = true): StackPlan => {
+      // It sends no values, so it is bound to none.
+      const { swarmId: _, valuesDigest: _digest, ...rest } = plan;
+      return {
+        ...rest,
+        ...(onSwarm ? { swarmId: SWARM_ID } : {}),
+        changes: [{ ...change, params: { ...change.params, ...params } }],
+      };
+    };
+    const before = w.fake.calls.length;
+    for (const tampered of [
+      only({ configs: [`${other.name}=${other.sha256}`] }),
+      only({ action: "remove" }),
+      only({}, false),
+    ]) {
+      await expect(
+        applyStackPlan(admin, tampered, {
+          approvedHash: stackPlanHash(tampered),
+          secrets: s,
+          valueKey: KEY,
+          swarmConfigs: { [caddy.name]: caddyfile, [other.name]: caddyfile },
+          wait: { now: clock.now, sleep: clock.sleep },
+        }),
+      ).rejects.toThrow(/does not list \(swarm-configs\)/);
+    }
+    expect(w.fake.calls.slice(before).filter((call) => call.method !== "GET")).toEqual([]);
+    expect(w.fake.state.swarmConfigs ?? []).toEqual([]);
   });
 });

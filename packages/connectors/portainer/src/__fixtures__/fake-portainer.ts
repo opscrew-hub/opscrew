@@ -31,7 +31,7 @@ export interface FakeEnvironment {
   swarmId?: string;
   /** Whether the Swarm endpoint is a manager node (default `true` when `swarm` is true). */
   swarmManager?: boolean;
-  /** The Swarm node Portainer reaches (`Swarm.NodeID`). */
+  /** The Swarm node Portainer reaches (`Swarm.NodeID`; `""` when Docker reports none). */
   swarmNodeId?: string;
   /** Total Swarm nodes (default 3 when `swarm` is true). */
   swarmNodes?: number;

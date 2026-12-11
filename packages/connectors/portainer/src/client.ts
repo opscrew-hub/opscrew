@@ -92,16 +92,13 @@ export interface DockerInfo {
   memoryBytes?: number;
 }
 
-/** A Docker Swarm service, reduced to its id, name, stack namespace, replicas, and published ports. */
+/** A Docker Swarm service, reduced to its id, name, stack namespace and published ports. */
 export interface SwarmServiceSummary {
   id: string;
   name: string;
   /** Value of the `com.docker.stack.namespace` label, when the service belongs to a stack. */
   stack?: string;
-  replicas?: number;
   publishedPorts: number[];
-  /** `UpdateStatus.State`, when a rolling update or rollback is recorded. */
-  updateState?: string;
 }
 
 /** A Docker Swarm config, reduced to its name and the SHA-256 (hex) of its data. */
@@ -633,21 +630,17 @@ export function portainerClient(
       );
       return list.map((svc) => {
         const stack = svc.Spec?.Labels?.["com.docker.stack.namespace"];
-        const replicas = svc.Spec?.Mode?.Replicated?.Replicas;
         const ports = new Set<number>();
         for (const port of svc.Endpoint?.Ports ?? []) {
           if (port.PublishedPort !== undefined && port.PublishedPort > 0) {
             ports.add(port.PublishedPort);
           }
         }
-        const updateState = svc.UpdateStatus?.State;
         return {
           id: svc.ID,
           name: svc.Spec?.Name ?? svc.ID,
           ...(stack !== undefined && stack !== "" && { stack }),
-          ...(replicas !== undefined && { replicas }),
           publishedPorts: [...ports].sort((a, b) => a - b),
-          ...(updateState !== undefined && updateState !== "" && { updateState }),
         };
       });
     },
@@ -1318,15 +1311,6 @@ const swarmServiceSchema = z.object({
     .object({
       Name: z.string().optional(),
       Labels: labelsSchema,
-      Mode: z
-        .object({
-          Replicated: z
-            .object({ Replicas: z.int().nonnegative().optional() })
-            .nullable()
-            .optional(),
-        })
-        .nullable()
-        .optional(),
     })
     .nullable()
     .optional(),
@@ -1339,7 +1323,6 @@ const swarmServiceSchema = z.object({
     })
     .nullable()
     .optional(),
-  UpdateStatus: z.object({ State: z.string().optional() }).nullable().optional(),
 });
 const containerSchema = z.object({
   Id: z.string().min(1),

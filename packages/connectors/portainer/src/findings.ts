@@ -47,6 +47,16 @@ export const findings = {
     message: `Environment "${name}" points to a Docker Swarm worker node, which cannot deploy Swarm stacks.`,
     hint: "Point Portainer at a Swarm manager node (or the Portainer agent running on a manager), then run the command again.",
   }),
+  swarmManagers: (name: string, managers: number): PortainerFinding => ({
+    code: "swarm-managers",
+    message: `The Docker Swarm of environment "${name}" has ${managers} managers; OpsCrew deploys only to a Swarm with one manager for now.`,
+    hint: "Demote the other managers to workers (docker node demote <node>; workers may stay), or pick a standalone Docker environment, then run the command again.",
+  }),
+  swarmNodeIdMissing: (name: string): PortainerFinding => ({
+    code: "swarm-node-id-missing",
+    message: `Docker did not report the Swarm node id of environment "${name}", so OpsCrew cannot keep the app's data on that node.`,
+    hint: "Check `docker info` on the Swarm manager the environment points to, then run the command again.",
+  }),
   environmentDown: (name: string): PortainerFinding => ({
     code: "environment-down",
     message: `Portainer reports environment "${name}" as down.`,

@@ -146,6 +146,11 @@ export async function inspectPortainer(
           ...(info.swarmNodes !== undefined && { nodes: info.swarmNodes }),
           ...(info.swarmManagers !== undefined && { managers: info.swarmManagers }),
         };
+        // One manager, so every plan reads the same node, which the stack keeps its data on.
+        if (info.swarmManagers !== undefined && info.swarmManagers > 1) {
+          found.push(finding.swarmManagers(env.name, info.swarmManagers));
+        }
+        if (info.swarmNodeId === undefined) found.push(finding.swarmNodeIdMissing(env.name));
       }
       const arch = dockerArchitecture(info.architecture);
       if (arch === undefined) {
@@ -172,7 +177,10 @@ export async function inspectPortainer(
     }
 
     if (out.environment.swarm !== undefined) {
-      const configs = await read(() => client.listSwarmConfigs(env.id));
+      const configs = await read(
+        () => client.listSwarmConfigs(env.id),
+        "list the environment's Swarm configs",
+      );
       if (configs !== undefined) out.swarmConfigs = configs;
     }
     const registries = await read(() => client.listEnvironmentRegistries(env.id));

@@ -390,10 +390,9 @@ function check(
     }
   }
   if (change.id === "swarm-configs") {
-    // Only the app stack's configs, created in a setup on a Swarm, with the planned content.
-    if (plan.purpose !== "setup" || plan.swarmId === undefined || action !== "create") {
-      throw notOurs();
-    }
+    // Only the app stack's configs, created on a Swarm (a teardown or a drill stops above), with
+    // the planned content.
+    if (plan.swarmId === undefined || action !== "create") throw notOurs();
     for (const entry of list(change.params, "configs")) {
       const [name = "", sha256] = entry.split("=");
       if (!name.startsWith(`${names.app}-`)) throw notOurs();

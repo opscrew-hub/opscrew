@@ -22,6 +22,8 @@ export type PortainerFindingCode =
   | "environment-missing"
   | "environment-type"
   | "swarm-worker-node"
+  | "swarm-managers"
+  | "swarm-node-id-missing"
   | "environment-down"
   | "architecture"
   | "stack-name-taken"
