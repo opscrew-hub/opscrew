@@ -373,6 +373,45 @@ to the research.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/plan-schema --filter=@opscrew/agents --filter=opscrew && pnpm --filter @opscrew/plan-schema exec vitest run && pnpm --filter @opscrew/agents exec vitest run src/provision/workflows-update.test.ts src/provision/render.test.ts && pnpm --filter opscrew exec vitest run src/commands/workflows.test.ts src/shared-prose.test.ts && pnpm lint`.
   - **Effort:** high.
 
+## Wave 3c: two rollback fixes found in #296's re-review (one pull request, before the gate)
+
+Both bugs predate 077 but sit in the paths wave 3 now runs a values-only rollout through, so they
+are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGENTS.md`).
+
+- [ ] T7717 A rollback leaves an inactive web copy stopped
+  - **Owns:** in `packages/iac-templates/src/workflow/switch.ts`, the copy rollback's switch-back;
+    its tests; `TEMPLATE_REVISIONS`, `revisions.txt` and the snapshots it changes.
+  - **Reads:** ADR 0042 (edge autoscaling); `switchCopyApp`; #296's L3 (inactive copies marked
+    switched).
+  - **Accept:**
+    - **the bug:** on a server with edge autoscaling, the rollback of an inactive copy
+      (`MODE=inactive`) runs `up -d`, so a copy created stopped (`up --no-start`) starts and
+      takes the memory the autoscaler expects to be free;
+    - **the fix:** the rollback of an inactive copy recreates it on the values it goes back to and
+      leaves it created and stopped (`up --no-start`); an active copy is rolled back as today;
+    - **tests:** an inactive copy after a full rollback and after a values-only rollback is
+      created and not started; an active one starts (the rendered script, one test each).
+  - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/workflow/switch.test.ts src/workflow/rollback.test.ts src/markers/revisions.test.ts`.
+  - **Effort:** high.
+
+- [ ] T7718 A step that fails before the start leaves the values as they were
+  - **Owns:** in `packages/iac-templates/src/workflow/index.ts`, the upload step; in `switch.ts`,
+    the copies' pre-pull and services steps (`appEnvWrite`); their tests; `TEMPLATE_REVISIONS`,
+    `revisions.txt` and the snapshots it changes.
+  - **Reads:** #296's `restore_values`; constitution IV; `SECURITY.md` (a private advisory
+    tracks it).
+  - **Accept:**
+    - **the bug:** these steps write the new `app.env` and `mask.re`; when the step then fails
+      before any start, no rollback runs, so the running containers keep the old values while
+      `mask.re` lists only the new ones, and the next upload saves the never-run values as
+      `app.env.previous`;
+    - **the fix:** a failure after the write and before the start puts `app.env` and `mask.re`
+      back as they were, the way `restore_values` does, on the app server and on each copy;
+    - **tests:** a failure injected after the write leaves both files byte-identical to before,
+      on the app server and on a copy; a step that succeeds writes them as today.
+  - **Verify:** as T7717.
+  - **Effort:** high.
+
 ## Wave 4: the gate and the live check
 
 - [ ] T7713 (lead) Review, `/simplify` and the gate
