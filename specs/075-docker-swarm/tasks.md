@@ -26,7 +26,7 @@
 
 - **Wave 1:** T7501, done.
 - **Wave 2:** T7502, T7503, T7504 and T7509, done in #257.
-- **Wave 3:** T7505 and T7510, after #257 merges.
+- **Wave 3:** T7505 and T7510, done in #297.
 - **Wave 4:**
   - T7506, after T7505;
   - T7511, beside T7506;
@@ -91,7 +91,7 @@
 
 ## Wave 3: the plan's field and the ADR (0.2.15)
 
-- [ ] T7505 [US4] `target.swarm` in the plan
+- [x] T7505 [US4] `target.swarm` in the plan
   - **Owns:** `packages/plan-schema/src/plan.ts`'s `PortainerTargetSchema`, its tests, and the
     regenerated `packages/plan-schema/schemas/plan.schema.json`.
   - **Reads:** plan.md, "The target field".
@@ -102,7 +102,7 @@
   - **Verify:** `pnpm --filter @opscrew/plan-schema gen:schemas && pnpm turbo run typecheck --filter=@opscrew/plan-schema && pnpm --filter @opscrew/plan-schema exec vitest run`.
   - **Effort:** medium.
 
-- [ ] T7510 ADR 0012 addendum: Swarm stack plans and their configs (lead)
+- [x] T7510 ADR 0012 addendum: Swarm stack plans and their configs (lead)
   - **Owns:** `docs/adr/0012-portainer-target.md`.
   - **Accept:** the addendum records:
     - the `swarm-configs` change and its hash binding;
