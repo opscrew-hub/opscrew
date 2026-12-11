@@ -100,6 +100,8 @@ with an ADR for its second host-plan type.
   plan lists the app's `opscrew-<app>-` configs outside the new stack's set, and apply removes them
   after the stack update; one Docker still reports in use is left for the next run and said so,
   never an error. A teardown plan removes all of them after the stack.
+  Configs are labelled `opscrew.app=<app>` at creation, and removal takes only configs with that
+  exact label and the app's prefix: a prefix alone matches another app (`shop` and `shop-api`).
 - **Swarm volumes are the app's own:** the connector recognises volumes labelled
   `com.docker.stack.namespace=<stack>` as the stack's, so destroy removes them like Compose ones.
 - **The Swarm stack serves `/.well-known/opscrew-version`** like the standalone stack (T7515), or
