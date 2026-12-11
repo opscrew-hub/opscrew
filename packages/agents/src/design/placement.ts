@@ -67,6 +67,14 @@ import {
   totalCost,
   totalLine,
 } from "./servers";
+import {
+  designedStorage,
+  provisionedStorage,
+  requireStorageKept,
+  STORAGE_SERVER_MIN_MB,
+  storageEdgeLimits,
+  storageServerLines,
+} from "./storage-server";
 import { designWording } from "./wording";
 
 /** Where a server is, for the delay estimate. */
@@ -230,7 +238,17 @@ export async function designPlacement(
   for (const edited of edits.servers) {
     // A standby is sized and checked as its primary is (057).
     const placed = [...on(edited.name), ...replicasOn({ services }, edited.name)];
-    const addons = [...copyServerLimits(base, edited.name), ...monitoringLimits(base, edited.name)];
+    const addons = [
+      ...copyServerLimits(base, edited.name),
+      ...monitoringLimits(base, edited.name),
+      ...storageEdgeLimits(edited.storage),
+    ];
+    // The storage server's hostname, refused first where the plan's DNS can't name it (076).
+    const storage =
+      edited.storage === undefined
+        ? undefined
+        : designedStorage(edited.name, edited.storage, base.dns);
+    let server: DesignedServer;
     if (edited.target?.provider === "own") {
       const own = await designOwnServer(
         deps,
@@ -238,11 +256,9 @@ export async function designPlacement(
         options,
       );
       facts[edited.name] = own.facts;
-      designed.push(own);
-      continue;
-    }
-    designed.push(
-      await designCloudServer({
+      server = own;
+    } else {
+      server = await designCloudServer({
         name: edited.name,
         target: edited.target,
         services: placed,
@@ -254,8 +270,20 @@ export async function designPlacement(
         catalogFor: input.catalogFor,
         // Only a server that exists keeps its disk.
         deployed: applied(input.previous) ? current.get(edited.name) : undefined,
-      }),
-    );
+        // A storage server: at least 2 GB, and its volume priced beside it.
+        ...(storage === undefined ? {} : { minMemoryMb: STORAGE_SERVER_MIN_MB }),
+        ...(storage?.volumeGb === undefined ? {} : { volumeGb: storage.volumeGb }),
+      });
+    }
+    if (storage !== undefined) {
+      const deployed = applied(input.previous)
+        ? { infraDir: base.infra.dir, location: current.get(edited.name)?.location }
+        : undefined;
+      const provisioned = await provisionedStorage(deps.paths, edited.name, deployed);
+      requireStorageKept(edited.name, provisioned, { storage, target: server.server.target });
+      server = { ...server, server: { ...server.server, storage } };
+    }
+    designed.push(server);
   }
   for (const server of designed) warnings.push(...server.warnings);
   const servers = designed.map((d) => d.server);
@@ -399,8 +427,10 @@ function serverLines(
         [
           ...copyServerLimits(plan, server.server.name),
           ...monitoringLimits(plan, server.server.name),
+          ...storageEdgeLimits(server.server.storage),
         ],
       ),
+      ...storageServerLines(plan, server),
     ]),
     totalLine(plan.cost, designed, app),
   ];
