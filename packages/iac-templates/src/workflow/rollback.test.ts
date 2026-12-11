@@ -1430,6 +1430,41 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(result.output).toBe("");
     });
 
+    it("puts app.env and mask.re back byte for byte when it fails after writing them, before any start (T7718)", () => {
+      const guarded = scripts(withMonitoring(withPlan(plan, { deploy: { snapshots: true } })));
+      expect(guarded.upload).toContain("snapshot.sh");
+      const values = "GREETING=hello-from-before\r\nLAST=no-newline-at-the-end";
+      const mask = "(hello-from-before)";
+      const now = "GREETING=hello-from-the-new-run";
+      const arrange = () => {
+        writeFileSync(appFile("app.env"), values);
+        writeFileSync(appFile("mask.re"), mask);
+      };
+      arrange();
+      const written = run(guarded.upload, { OPSCREW_APP_ENV: now });
+      expect(written.status, written.output).toBe(0);
+      expect(written.output).toBe("");
+      expect(read("app.env")).toBe(now);
+      expect(read("mask.re")).toBe("(hello-from-the-new-run)");
+      expect(existsSync(appFile(".values.before"))).toBe(false);
+      const calls = Number(file("ssh-count"));
+
+      // The last call but one, the snapshot script's upload, comes after both writes.
+      setUp();
+      arrange();
+      const failed = run(guarded.upload, {
+        OPSCREW_APP_ENV: now,
+        SSH_FAIL_AT: String(calls - 1),
+      });
+      expect(failed.status).not.toBe(0);
+      // app.env was written: the one it replaced is app.env.previous.
+      expect(readFileSync(appFile("app.env.previous"), "utf8")).toBe(values);
+      expect(readFileSync(appFile("app.env"), "utf8")).toBe(values);
+      expect(readFileSync(appFile("mask.re"), "utf8")).toBe(mask);
+      expect(existsSync(appFile(".values.before"))).toBe(false);
+      expect(failed.output).not.toContain("could not put back");
+    });
+
     it("removes an earlier app.env.previous when there is no app.env to keep", () => {
       writeFileSync(appFile("app.env.previous"), "LOG_LEVEL=stale\n");
       const result = run(rolling.upload, { OPSCREW_APP_ENV: "LOG_LEVEL=debug" });

@@ -332,11 +332,13 @@ describe.skipIf(!shWorks())(
       work = mkdtempSync(join(tmpdir(), "opscrew-copy-rollback-")).replaceAll("\\", "/");
       fakeBin(work, {
         // `ssh … deploy@host <command>` runs the command here, /srv mapped to $WORK/srv; `sh -s`
-        // reads its script on stdin, as over SSH.
+        // reads its script on stdin, as over SSH. A command holding SSH_FAIL_ON fails, as does a
+        // `compose pull` with PULL_FAIL.
         ssh: [
           "#!/usr/bin/env bash",
           'while [[ "$1" != deploy@* ]]; do shift; done',
           "shift",
+          'if [[ -n "${SSH_FAIL_ON:-}" && "$*" == *"$SSH_FAIL_ON"* ]]; then exit 255; fi',
           'if [[ "$1" == sh && "$2" == -s ]]; then shift 3; exec sh -s -- "$@"; fi',
           'cmd="$*"',
           'exec sh -c "${cmd//\\/srv\\//$WORK/srv/}"',
@@ -347,6 +349,7 @@ describe.skipIf(!shWorks())(
           "#!/bin/sh",
           'echo "docker $*" >> "$WORK/docker.log"',
           'if [ "$1" = login ]; then cat > /dev/null; fi',
+          'if [ "$2" = pull ] && [ -n "${PULL_FAIL:-}" ]; then exit 1; fi',
         ].join("\n"),
       });
       mkdirSync(join(work, "srv", "apps", "shop"), { recursive: true });
@@ -357,6 +360,82 @@ describe.skipIf(!shWorks())(
     const read = (name: string) =>
       existsSync(appFile(name)) ? readFileSync(appFile(name), "utf8").trim() : undefined;
     const env = () => ({ WORK: work, OPSCREW_APPS_DIR: `${work}/srv/apps` });
+
+    /** Runs the deploy step `name` of `plan` as GitHub Actions does, with `extra` in its env. */
+    const runStep = (
+      plan: ReturnType<typeof scaledPlan>,
+      name: string,
+      extra: Record<string, string>,
+    ) => {
+      const step = deploySteps(plan).find((s) => s.name === name);
+      expect(step?.run, name).toBeDefined();
+      const script = join(work, "step.sh");
+      writeFileSync(script, step?.run ?? "");
+      const res = spawnSync("bash", [script], {
+        env: {
+          ...process.env,
+          ...env(),
+          PATH: `${work}/bin:${process.env.PATH ?? ""}`,
+          HOST: "203.0.113.11",
+          IMAGE: RUNNING,
+          GITHUB_ACTOR: "octocat",
+          RUNNER_TEMP: `${work}/tmp`,
+          REGISTRY_TOKEN: "registry-token-placeholder",
+          ...extra,
+        },
+        encoding: "utf8",
+      });
+      return { status: res.status, output: `${res.stdout}${res.stderr}` };
+    };
+    const bytes = (name: string) =>
+      existsSync(appFile(name)) ? readFileSync(appFile(name), "utf8") : undefined;
+
+    it("a pre-pull that fails after writing the values puts app.env and mask.re back byte for byte (T7718)", () => {
+      const plan = monitoredScaledPlan({ withWorkerCopy: true });
+      const values = `${BEFORE}\r\nLAST=no-newline-at-the-end`;
+      const name = "Prepare and pre-pull on copy server worker-1";
+      const secret = copyServerEnvSecrets("worker-1").appEnv;
+      for (const first of [false, true]) {
+        rmSync(appFile("app.env"), { force: true });
+        rmSync(appFile("mask.re"), { force: true });
+        // A first deploy there has neither file yet.
+        if (!first) {
+          writeFileSync(appFile("app.env"), values);
+          writeFileSync(appFile("mask.re"), "(hello-from-before)");
+        }
+        const failed = runStep(plan, name, { [secret]: NOW, PULL_FAIL: "1" });
+        expect(failed.status).not.toBe(0);
+        expect(bytes("app.env")).toBe(first ? undefined : values);
+        expect(bytes("mask.re")).toBe(first ? undefined : "(hello-from-before)");
+        expect(existsSync(appFile(".values.before"))).toBe(false);
+        expect(failed.output).not.toContain("could not put back");
+      }
+
+      // The same step that succeeds writes them as before.
+      const written = runStep(plan, name, { [secret]: NOW });
+      expect(written.status, written.output).toBe(0);
+      expect(read("app.env")).toBe(NOW);
+      expect(read("mask.re")).toBe("(hello-from-the-new-run)");
+      expect(existsSync(appFile(".values.before"))).toBe(false);
+    });
+
+    it("a services step on a copy that fails after writing app.env puts it back (T7718)", () => {
+      const plan = monitoredScaledPlan({ withHybridCache: true });
+      const values = `${BEFORE}\r\nLAST=no-newline-at-the-end`;
+      writeFileSync(appFile("app.env"), values);
+      writeFileSync(appFile("mask.re"), "(hello-from-before)");
+      const failed = runStep(plan, "Update the services on the server web-2", {
+        [copyServerEnvSecrets("web-2").appEnv]: NOW,
+        RUNNING,
+        MODE: "deploy",
+        SSH_FAIL_ON: "cat > /srv/apps/shop/mask.re",
+      });
+      expect(failed.status).not.toBe(0);
+      expect(bytes("app.env.previous"), failed.output).toBe(values);
+      expect(bytes("app.env")).toBe(values);
+      expect(bytes("mask.re")).toBe("(hello-from-before)");
+      expect(existsSync(appFile(".values.before"))).toBe(false);
+    });
 
     it("puts the copy's values back and leaves it on the image it runs, after an earlier deploy finished there", () => {
       for (const monitored of [false, true]) {

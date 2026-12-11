@@ -145,6 +145,7 @@ import {
   heldProbe,
   heldSaid,
   KEPT_START_SCRIPT,
+  keepValues,
   MOVE_COPIED_NOTICE,
   MOVE_WAITING_NOTICE,
   OTHERS_HELD,
@@ -157,6 +158,8 @@ import {
   serverCommands,
   serverRollbackCommands,
   switchCommands,
+  VALUES_BEFORE,
+  valuesBack,
 } from "./switch";
 import { templateOf } from "./template";
 
@@ -724,6 +727,25 @@ function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): strin
   });
 }
 
+/**
+ * The lines around a step's writes of `app.env` and `mask.re` in the app's folder `dir` on the
+ * machine `on` reaches (`where`, for the message), before any start there. `keep` keeps both as
+ * they are ({@link keepValues}); from then on, a step that fails puts them back
+ * ({@link valuesBack}), so `app.env` holds the values the running containers have and `mask.re`
+ * masks them. `done`, once nothing before the start can fail, drops the kept copy and ends that.
+ */
+function valuesGuard(dir: string, on: On, where: string): { keep: string[]; done: string[] } {
+  const failed = `::error::This step stopped after it wrote the app's new values on ${where}, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again.`;
+  return {
+    keep: [
+      `    ${on(keepValues(dir))}`,
+      `    values_back() { ${on(valuesBack(dir))} || echo "${failed}"; }`,
+      "    trap '[[ $? == 0 ]] || values_back' EXIT",
+    ],
+    done: [`    ${on(`rm -rf ${dir}/${VALUES_BEFORE}`)}`, "    trap - EXIT"],
+  };
+}
+
 /** Valid GitHub Actions step `id` for the copy server `server`. */
 function copyStepId(server: string): string {
   return `copy_${server.replaceAll("-", "_")}`;
@@ -1227,6 +1249,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
   const dir = appDir(plan);
   const held = OVER_SSH(heldProbe(dir));
   const paused = OVER_SSH(pausedProbe(dir));
+  const values = valuesGuard(dir, OVER_SSH, "the app's server");
   const connect = [
     ...(tunnelHost === undefined ? [] : installCloudflaredStep(machine)),
     ...sshKeySetup(plan, machine),
@@ -1245,6 +1268,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
     `    scp -r "\${ssh_opts[@]}" ${upload.files.join(" ")} "deploy@\${HOST}:${dir}/"`,
+    ...values.keep,
     ...envFileWrites(upload.envFiles, dir, OVER_SSH),
     ...(upload.serverAgent === "on" ? agentUploadLines(dir, OVER_SSH) : []),
     ...gameAgentUploadLines(plan, dir, OVER_SSH),
@@ -1261,6 +1285,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
       ? basicAuthUpload(plan, `${EDGE_DIR}/tls/${plan.app.name}`, OVER_SSH)
       : []),
     ...snapshotUpload(plan, APP_SERVER, dir, OVER_SSH),
+    ...values.done,
   ];
   return {
     connect,
@@ -1680,6 +1705,9 @@ function extraServerSteps(
       // The mask also holds a moving service's old copy's values while it still runs there.
       const maskFiles = [...serviceEnvFiles(running(server.name)), ...copyEnv];
       const mask = maskFileWrite(plan, server.name, maskFiles, dir, OVER_SSH);
+      const values = isCopy
+        ? valuesGuard(dir, OVER_SSH, `the copy server ${server.name}`)
+        : { keep: [], done: [] };
       const folders = services
         .map((service) => `${runtimeDir(plan)}/services/${service.name}`)
         .filter((folder) => rendered.some((path) => path.startsWith(`${folder}/`)));
@@ -1723,9 +1751,12 @@ function extraServerSteps(
           : [
               `    scp -r "\${ssh_opts[@]}" ${folders.join(" ")} "deploy@\${HOST}:${dir}/services/"`,
             ]),
+        ...values.keep,
         ...envFileWrites(envFiles, dir, OVER_SSH),
         ...mask.map((line) => `    ${line}`),
         ...snapshotUpload(plan, server.name, dir, OVER_SSH),
+        // The server's script starts the services on their values, which mask.re now masks.
+        ...values.done,
         release
           ? // `$RUNNING` last: ssh drops it when it is empty (a first deploy).
             `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" "$RUNNING" <<'REMOTE'`
@@ -1774,6 +1805,7 @@ function copyPrepullSteps(
     const canary = canaryOnServer(plan);
     const envFiles = hasServices ? [] : copyServerEnvFiles(plan, name);
     const mask = hasServices ? [] : maskFileWrite(plan, name, envFiles, dir, OVER_SSH);
+    const values = valuesGuard(dir, OVER_SSH, `the copy server ${name}`);
     return [
       `- name: Prepare and pre-pull on copy server ${name}`,
       ...(canary && !isWebCopy ? [`  if: inputs.${CANARY_INPUTS.mode} != 'canary'`] : []),
@@ -1791,12 +1823,15 @@ function copyPrepullSteps(
         : [
             `    ${OVER_SSH(`mkdir -p ${dir}`)}`,
             `    scp "\${ssh_opts[@]}" ${serverComposePath(plan, name)} "deploy@\${HOST}:${dir}/compose.yaml"`,
+            ...values.keep,
             ...envFileWrites(envFiles, dir, OVER_SSH),
             ...mask.map((line) => `    ${line}`),
           ]),
       `    printf '%s\\n' "$REGISTRY_TOKEN" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" "DOCKER_CONFIG=${dockerConfig(plan)} docker login ghcr.io -u '\${GITHUB_ACTOR}' --password-stdin"`,
       `    ssh "\${ssh_opts[@]}" "deploy@\${HOST}" sh -s -- "$IMAGE" <<'REMOTE'`,
       ...remote(copyServerPrepullCommands(plan, name)),
+      // The pre-pull starts nothing: until it ends, a failure puts the values back.
+      ...(hasServices ? [] : values.done),
     ];
   });
 }
@@ -1925,6 +1960,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
   const tls = local ? `    tls="$OPSCREW_EDGE_DIR/tls/${app}"` : `    tls=${EDGE_DIR}/tls/${app}`;
   const held = heldProbe('"$dir"');
   const paused = pausedProbe('"$dir"');
+  const values = valuesGuard('"$dir"', HERE, local ? "this computer" : "the app's server");
   const setup = [
     "- name: Copy the runtime files and environment into the app's folder",
     "  env:",
@@ -1945,6 +1981,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...(upload.held ? [...heldCheck(plan, held), ...pauseCheck(plan, paused)] : []),
     '    mkdir -p "$dir"',
     `    cp -r ${upload.files.join(" ")} "$dir"/`,
+    ...values.keep,
     ...envFileWrites(upload.envFiles, '"$dir"', HERE),
     ...(upload.serverAgent === "on" ? agentUploadLines('"$dir"', HERE) : []),
     ...gameAgentUploadLines(plan, '"$dir"', HERE),
@@ -1960,6 +1997,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
     ...(upload.edgeFiles.originToken === true ? originTokenUpload(plan, '"$tls"', HERE) : []),
     ...(upload.edgeFiles.basicAuth === true ? basicAuthUpload(plan, '"$tls"', HERE) : []),
     ...snapshotUpload(plan, APP_SERVER, '"$dir"', HERE),
+    ...values.done,
   ];
   return {
     connect: [],
