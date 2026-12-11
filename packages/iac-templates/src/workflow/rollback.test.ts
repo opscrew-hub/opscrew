@@ -1029,6 +1029,20 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
     expect(dockerCalls()).toBe("");
   });
 
+  it("leaves a later deploy's version alone when an earlier run's rollback runs again", () => {
+    // A later deploy switched to OLD and left its marker; the rollback of NEW's run, run again,
+    // must never take that deploy back.
+    server({ ".env": OLD, ".env.previous": OLDER }, [OLD]);
+    writeFileSync(appFile(".start.switched"), "");
+
+    const rollback = run(rolling.rollback);
+    expect(rollback.status).toBe(1);
+    expect(rollback.output).toContain("still runs the version it had");
+    expect(read(".env")).toBe(`APP_IMAGE=${OLD}`);
+    expect(read(".env.previous")).toBe(`APP_IMAGE=${OLDER}`);
+    expect(dockerCalls()).toBe("");
+  });
+
   it("leaves the running version alone when the registry login fails", () => {
     server({ ".env": OLD, ".env.previous": OLDER }, [OLD]);
     expect(run(rolling.start, { DOCKER_LOGIN_FAIL: "1" }).status).not.toBe(0);
