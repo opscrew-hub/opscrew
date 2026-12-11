@@ -30,7 +30,7 @@
 - **Wave 4:**
   - T7506, after T7505; its provision and destroy config steps after T7514 and T7515;
   - T7511, beside T7506;
-  - T7514 and T7515, beside T7506;
+  - T7514 and T7515, beside T7506; T7516 after T7515;
   - T7508, after T7506 and T7511;
   - T7512, last.
 - **Next release:** T7513, then T7507.
@@ -180,6 +180,30 @@
     - both pass `docker stack config` in an `OPSCREW_DOCKER_TESTS=1` test.
   - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm src/portainer-target`.
   - **Effort:** high.
+
+- [ ] T7516 [US4] A failed Swarm rollout is never reported as deployed
+  - **Owns:** `packages/iac-templates/src/swarm/**`; the Swarm branch of
+    `packages/iac-templates/src/workflow/portainer.ts`'s wait; their tests and snapshots; the
+    template revisions it bumps.
+  - **Reads:** plan.md, "Wave 4 decisions"; `packages/iac-templates/src/addons/proxy.ts` (ADR 0036's
+    read-only proxy).
+  - **Accept:**
+    - the `swarm-status` service and `status` network as plan.md says, its Caddyfile a content-hashed
+      config; only it mounts `docker.sock`; `read_only`, `cap_drop: ALL`, no ports, pinned to the
+      data node and `node.role == manager`;
+    - its allow-list: GET/HEAD of `/services/<stack>_app` and of `/tasks` with exactly that
+      service's running-task filter; anything else 403;
+    - the stamp leaves `internal` for `status`, and its loop, run in a real shell against a stubbed
+      `curl`: updating, mixed images and a stale rollback write nothing; completed with every task
+      on the new image writes the version; `rollback_*` or `paused` after the new spec writes
+      `failed <state>`;
+    - the workflow's wait exits 1 at once on `failed …` with a plain message, and a standalone
+      stack's wait is unchanged (snapshots);
+    - `OPSCREW_DOCKER_TESTS=1`: `docker stack config` on every case, `caddy validate` on the
+      proxy's Caddyfile, and a request test against the proxy showing POST, other paths and an
+      unfiltered `/tasks` get 403.
+  - **Verify:** `pnpm --filter @opscrew/iac-templates exec vitest run src/swarm src/workflow src/portainer-target`.
+  - **Effort:** xhigh.
 
 - [ ] T7508 [US4] The guide
   - **Owns:** `docs/guide/portainer-target.md`'s Swarm section; a new `docs/guide/docker-swarm.md`.
