@@ -435,7 +435,7 @@ if [[ "\${MODE:-deploy}" != rollback ]]; then
 fi
 ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
 scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml opscrew/runtime/edge opscrew/proxy/additions.caddy "deploy@\${HOST}:/srv/apps/shop/"
-printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
 printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/db.env'
 case "\${OPSCREW_ORIGIN_TLS:-}" in
   *"-----BEGIN CERTIFICATE-----"*"PRIVATE KEY-----"*) ;;

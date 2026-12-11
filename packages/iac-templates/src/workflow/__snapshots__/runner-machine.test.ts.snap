@@ -207,7 +207,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop-staging'
           scp -r "\${ssh_opts[@]}" opscrew/environments/staging/runtime/compose.yaml opscrew/environments/staging/runtime/edge "deploy@\${HOST}:/srv/apps/shop-staging/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/shop-staging/app.env ]; then cp -p /srv/apps/shop-staging/app.env /srv/apps/shop-staging/app.env.previous; else rm -f /srv/apps/shop-staging/app.env.previous; fi; } && cat > /srv/apps/shop-staging/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop-staging/.start.switched && umask 077 && { if [ -f /srv/apps/shop-staging/app.env ]; then cp -p /srv/apps/shop-staging/app.env /srv/apps/shop-staging/app.env.previous; else rm -f /srv/apps/shop-staging/app.env.previous; fi; } && cat > /srv/apps/shop-staging/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/db.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/snapshot.sh.new && mv -f /srv/apps/shop-staging/snapshot.sh.new /srv/apps/shop-staging/snapshot.sh' <<'SNAPSHOT'
           # OpsCrew's snapshots of shop-staging's data on the app's server, generated from opscrew/environments/staging/plan.yaml; each deploy uploads it.
@@ -1442,7 +1442,11 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -1501,12 +1505,10 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             echo "$result"
             exit 0
           fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi

@@ -512,7 +512,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml opscrew/runtime/edge "deploy@\${HOST}:/srv/apps/shop/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/db.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_CACHE_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/cache.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'
@@ -1776,7 +1776,11 @@ jobs:
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -1835,12 +1839,10 @@ jobs:
             echo "$result"
             exit 0
           fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -2699,7 +2701,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml opscrew/runtime/edge "deploy@\${HOST}:/srv/apps/shop/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/db.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_CACHE_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/cache.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'
@@ -3973,7 +3975,11 @@ jobs:
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -4032,12 +4038,10 @@ jobs:
             echo "$result"
             exit 0
           fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi

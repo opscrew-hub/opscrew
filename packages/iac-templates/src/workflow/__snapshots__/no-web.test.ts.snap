@@ -3191,7 +3191,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
       - id: start
         name: Start the new version
         env:
@@ -3432,13 +3432,15 @@ jobs:
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -4266,7 +4268,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
       - id: start
         name: Start the new version
         env:
@@ -4484,13 +4486,15 @@ jobs:
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -5321,7 +5325,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
       - id: start
         name: Start the new version
         env:
@@ -5562,13 +5566,15 @@ jobs:
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -6420,7 +6426,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/bot'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml "deploy@\${HOST}:/srv/apps/bot/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/bot/.start.switched && umask 077 && { if [ -f /srv/apps/bot/app.env ]; then cp -p /srv/apps/bot/app.env /srv/apps/bot/app.env.previous; else rm -f /srv/apps/bot/app.env.previous; fi; } && cat > /srv/apps/bot/app.env'
       - id: start
         name: Start the new version
         env:
@@ -6638,13 +6644,15 @@ jobs:
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -8745,13 +8753,15 @@ keep_failed() {
 edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
 values=
 if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+restore_values() {
+  if [ -n "$values" ]; then
+    cp -p app.env.previous app.env
+  fi
+}
+if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
 if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
 if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-if cmp -s .env .env.previous; then
-  if [ -z "$values" ]; then echo no-previous; exit 0; fi
-  if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-fi
+if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
 outcome="$(cat .start.outcome 2> /dev/null || true)"
 if [ "$outcome" != kept ]; then
   why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -8998,13 +9008,15 @@ keep_failed() {
 edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
 values=
 if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+restore_values() {
+  if [ -n "$values" ]; then
+    cp -p app.env.previous app.env
+  fi
+}
+if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
 if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
 if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-if cmp -s .env .env.previous; then
-  if [ -z "$values" ]; then echo no-previous; exit 0; fi
-  if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-fi
+if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
 outcome="$(cat .start.outcome 2> /dev/null || true)"
 if [ "$outcome" != kept ]; then
   why=start; if [ "$outcome" = finished ]; then why=check; fi

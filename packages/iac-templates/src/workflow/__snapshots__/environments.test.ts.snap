@@ -511,7 +511,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop-staging'
           scp -r "\${ssh_opts[@]}" opscrew/environments/staging/runtime/compose.yaml opscrew/environments/staging/runtime/edge "deploy@\${HOST}:/srv/apps/shop-staging/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/shop-staging/app.env ]; then cp -p /srv/apps/shop-staging/app.env /srv/apps/shop-staging/app.env.previous; else rm -f /srv/apps/shop-staging/app.env.previous; fi; } && cat > /srv/apps/shop-staging/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop-staging/.start.switched && umask 077 && { if [ -f /srv/apps/shop-staging/app.env ]; then cp -p /srv/apps/shop-staging/app.env /srv/apps/shop-staging/app.env.previous; else rm -f /srv/apps/shop-staging/app.env.previous; fi; } && cat > /srv/apps/shop-staging/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/db.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/snapshot.sh.new && mv -f /srv/apps/shop-staging/snapshot.sh.new /srv/apps/shop-staging/snapshot.sh' <<'SNAPSHOT'
           # OpsCrew's snapshots of shop-staging's data on the app's server, generated from opscrew/environments/staging/plan.yaml; each deploy uploads it.
@@ -1746,7 +1746,11 @@ jobs:
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -1805,12 +1809,10 @@ jobs:
             echo "$result"
             exit 0
           fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -2421,7 +2423,7 @@ jobs:
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
           scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml opscrew/runtime/edge "deploy@\${HOST}:/srv/apps/shop/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/db.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/snapshot.sh.new && mv -f /srv/apps/shop/snapshot.sh.new /srv/apps/shop/snapshot.sh' <<'SNAPSHOT'
           # OpsCrew's snapshots of shop's data on the app's server, generated from opscrew/plan.yaml; each deploy uploads it.
@@ -3656,7 +3658,11 @@ jobs:
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -3715,12 +3721,10 @@ jobs:
             echo "$result"
             exit 0
           fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -3920,7 +3924,7 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop-eu-staging'
           scp -r "\${ssh_opts[@]}" opscrew/environments/eu-staging/runtime/compose.yaml opscrew/environments/eu-staging/runtime/edge "deploy@\${HOST}:/srv/apps/shop-eu-staging/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && { if [ -f /srv/apps/shop-eu-staging/app.env ]; then cp -p /srv/apps/shop-eu-staging/app.env /srv/apps/shop-eu-staging/app.env.previous; else rm -f /srv/apps/shop-eu-staging/app.env.previous; fi; } && cat > /srv/apps/shop-eu-staging/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop-eu-staging/.start.switched && umask 077 && { if [ -f /srv/apps/shop-eu-staging/app.env ]; then cp -p /srv/apps/shop-eu-staging/app.env /srv/apps/shop-eu-staging/app.env.previous; else rm -f /srv/apps/shop-eu-staging/app.env.previous; fi; } && cat > /srv/apps/shop-eu-staging/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-eu-staging/db.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-eu-staging/snapshot.sh.new && mv -f /srv/apps/shop-eu-staging/snapshot.sh.new /srv/apps/shop-eu-staging/snapshot.sh' <<'SNAPSHOT'
           # OpsCrew's snapshots of shop-eu-staging's data on the app's server, generated from opscrew/environments/eu-staging/plan.yaml; each deploy uploads it.
@@ -5155,7 +5159,11 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -5214,12 +5222,10 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
             echo "$result"
             exit 0
           fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -5379,7 +5385,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           fi
           mkdir -p "$dir"
           cp -r opscrew/environments/staging/runtime/compose.yaml opscrew/environments/staging/runtime/edge "$dir"/
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | (umask 077 && { if [ -f "$dir"/app.env ]; then cp -p "$dir"/app.env "$dir"/app.env.previous; else rm -f "$dir"/app.env.previous; fi; } && cat > "$dir"/app.env)
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | (rm -f "$dir"/.start.switched && umask 077 && { if [ -f "$dir"/app.env ]; then cp -p "$dir"/app.env "$dir"/app.env.previous; else rm -f "$dir"/app.env.previous; fi; } && cat > "$dir"/app.env)
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | (umask 077 && cat > "$dir"/db.env)
           (umask 077 && cat > "$dir"/snapshot.sh.new && mv -f "$dir"/snapshot.sh.new "$dir"/snapshot.sh) <<'SNAPSHOT'
           # OpsCrew's snapshots of shop-staging's data on the app's server, generated from opscrew/environments/staging/plan.yaml; each deploy uploads it.
@@ -6613,7 +6619,11 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -6672,12 +6682,10 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             echo "$result"
             exit 0
           fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -6852,7 +6860,7 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           fi
           mkdir -p "$dir"
           cp -r opscrew/environments/dev/runtime/compose.yaml opscrew/environments/dev/runtime/edge "$dir"/
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | (umask 077 && { if [ -f "$dir"/app.env ]; then cp -p "$dir"/app.env "$dir"/app.env.previous; else rm -f "$dir"/app.env.previous; fi; } && cat > "$dir"/app.env)
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | (rm -f "$dir"/.start.switched && umask 077 && { if [ -f "$dir"/app.env ]; then cp -p "$dir"/app.env "$dir"/app.env.previous; else rm -f "$dir"/app.env.previous; fi; } && cat > "$dir"/app.env)
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | (umask 077 && cat > "$dir"/db.env)
           (umask 077 && cat > "$dir"/snapshot.sh.new && mv -f "$dir"/snapshot.sh.new "$dir"/snapshot.sh) <<'SNAPSHOT'
           # OpsCrew's snapshots of shop-dev's data on the app's server, generated from opscrew/environments/dev/plan.yaml; each deploy uploads it.
@@ -8088,7 +8096,11 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
           values=
           if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
-          restore_values() { if [ -n "$values" ]; then cp -p app.env.previous app.env; fi; }
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -8147,12 +8159,10 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
             echo "$result"
             exit 0
           fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
           if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
           if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
-          if cmp -s .env .env.previous; then
-            if [ -z "$values" ]; then echo no-previous; exit 0; fi
-            if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
-          fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
