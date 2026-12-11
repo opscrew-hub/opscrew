@@ -7,9 +7,16 @@ import {
 } from "./affected";
 
 describe("AFFECTED_REVISIONS (FR-6106)", () => {
-  it("starts empty until an advisory is published", () => {
-    expect(AFFECTED_REVISIONS).toEqual([]);
-    expect(affectedAdvisories("gha-deploy", 1)).toEqual([]);
+  it("lists the deploy templates before the fix of a step that fails before the start (T7718)", () => {
+    const before = { "gha-deploy": 4, "deploy-steps": 4, "forgejo-gitea-deploy": 5 } as const;
+    for (const [template, last] of Object.entries(before)) {
+      for (let revision = 1; revision <= last; revision++) {
+        expect(affectedAdvisories(template, revision).map((a) => a.fixedIn)).toEqual(["0.2.15"]);
+      }
+      expect(affectedAdvisories(template, last + 1)).toEqual([]);
+    }
+    expect(AFFECTED_REVISIONS.map((a) => a.template).sort()).toEqual(Object.keys(before).sort());
+    expect(affectedAdvisories("gitlab-deploy", 1)).toEqual([]);
   });
 
   it("matches exact template and revision entries and formats the repair hint", () => {
