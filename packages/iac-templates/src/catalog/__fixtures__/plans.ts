@@ -154,3 +154,42 @@ export const GARAGE_STORAGE = {
     price: { monthly: 0, currency: "USD", source: "the server's own disk", checkedOn: "2026-10-19" },
   },
 } as const;
+
+/** The storage server's name and hostname in {@link garageStoragePlan}. */
+export const STORAGE_SERVER = "files";
+export const STORAGE_HOSTNAME = "storage.shop.example.com";
+
+/**
+ * The app `shop` at shop.example.com with its bucket ({@link GARAGE_STORAGE}) in Garage (`bucket`)
+ * on the storage server `files` (10.200.4.2) of kind `s3`: on the user's own server in `own.dir`
+ * (a mount point with `own.mount`), or without `own` on a Hetzner server with a 50 GB volume. No
+ * provider declares a volume yet (wave 5), so plan-schema refuses that one: it is the parsed plan
+ * with Garage on a plain Hetzner server, its `storage` put in afterwards.
+ */
+export function garageStoragePlan(own?: { dir: string; mount?: boolean }): DeployPlan {
+  const placed = withPlacement(
+    withServices(
+      [{ kind: "garage", name: "bucket" }],
+      { storage: GARAGE_STORAGE },
+      { domain: "shop.example.com" },
+    ),
+    {
+      servers: { [STORAGE_SERVER]: own === undefined ? "hetzner" : "own" },
+      placed: { bucket: STORAGE_SERVER },
+    },
+  );
+  const storage = { kind: "s3", hostname: STORAGE_HOSTNAME } as const;
+  if (own === undefined) {
+    return {
+      ...placed,
+      servers: placed.servers?.map((server) => ({
+        ...server,
+        storage: { ...storage, volumeGb: 50 },
+      })),
+    };
+  }
+  return DeployPlanSchema.parse({
+    ...placed,
+    servers: placed.servers?.map((server) => ({ ...server, storage: { ...storage, ...own } })),
+  });
+}

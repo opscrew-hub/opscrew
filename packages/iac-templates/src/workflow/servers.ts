@@ -9,9 +9,11 @@ import { serviceSpec } from "../catalog";
 import { POOLER_PORT } from "../catalog/pooler";
 import { APP_KAMAL_PROXY_SERVICE } from "../edge";
 import { publishedOnNetwork } from "../runtime";
+import { storageFolder } from "../runtime/components";
 import { standbysOn } from "../runtime/move";
 import { publishablePrivateAddress } from "../runtime/network";
 import { shellQuote } from "../runtime/services";
+import { opscrew } from "./shared";
 
 /**
  * The GitHub Actions secrets of the extra server `name` (`plan.servers[].name`), before
@@ -99,4 +101,25 @@ export function standbysPublished(
         : []),
     ];
   });
+}
+
+/**
+ * The check on the storage server `server` (076) before the deploy changes anything there, as
+ * POSIX sh run on that server: its storage folder ({@link storageFolder}) is a mount point where it
+ * must be one, and holds the marker the `data-volume` step wrote for this app and server
+ * (`.opscrew-volume`, `opscrew-volume 1 <app> <server>`). Otherwise it prints why and exits 1, so
+ * nothing lands on the root disk while the volume is missing. Nothing for any other server.
+ */
+export function storageVolumeCheck(plan: DeployPlan, server: string): string[] {
+  const storage = storageFolder(plan, server);
+  if (storage === undefined) return [];
+  const marker = `opscrew-volume 1 ${plan.app.name} ${server}`;
+  const read = `"$(head -c 256 ${storage.root}/.opscrew-volume 2> /dev/null | head -n 1)"`;
+  const stopped = `::error::The storage volume isn't mounted on ${server}; run \`npx ${opscrew(plan, "status")}\`. The deploy changed nothing on that server.`;
+  return [
+    `if ${storage.mount ? `! mountpoint -q ${storage.root} || ` : ""}[ ${read} != ${shellQuote(marker)} ]; then`,
+    `  echo ${shellQuote(stopped)}`,
+    "  exit 1",
+    "fi",
+  ];
 }

@@ -48,6 +48,7 @@ import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { imageEnvironment } from "../railpack-laravel";
 import { runtimeDir } from "../runtime-dir";
+import { STORAGE_EDGE_NETWORK } from "../storage/compose";
 import { CONNECTOR_MEMORY_MB, CONNECTOR_METRICS, tunnelMode } from "../tunnel";
 import type { RenderContext, RenderedFile } from "../types";
 import {
@@ -71,6 +72,7 @@ import {
   renderServices,
   SERVER_CRONTAB,
   STACK_CRONTAB,
+  storageFolder,
 } from "./components";
 import {
   checkGameServerAgent,
@@ -81,6 +83,7 @@ import {
   renderGameAgentFiles,
 } from "./game-agent";
 import { appHealthcheck } from "./healthcheck";
+import { servicesRunningOn } from "./move";
 import { publishablePrivateAddress } from "./network";
 
 export {
@@ -415,7 +418,8 @@ export function serverComposePath(plan: DeployPlan, name: string): string {
  * container when an engine there needs a host kernel setting on a server OpsCrew created. No edge,
  * app, workers or cron: they stay on the app's server. The deploy copies it to `/srv/apps/<app>`
  * on that server, beside its services' env files and settings files (`services/<service>/`, which
- * {@link renderRuntimeFiles} renders).
+ * {@link renderRuntimeFiles} renders). On the storage server (076), Garage's volume is bound to
+ * `<root>/<app>/garage` and Garage joins the storage edge's external network `opscrew-storage`.
  * @throws Error when the plan has no extra server `name`.
  * @throws OpsCrewError `INVALID_INPUT` for a service OpsCrew cannot run as planned.
  */
@@ -496,6 +500,25 @@ export function renderServerCompose(
     );
   }
   Object.assign(services, rendered.services);
+  // The storage server (076) runs Garage alone: it joins the storage edge's network, where Caddy
+  // reaches it, and its volume is bound to `<root>/<app>/garage`, which Docker never creates, so
+  // Garage can't start while the volume is missing.
+  const storage = storageFolder(plan, name);
+  for (const service of storage === undefined ? [] : servicesRunningOn(plan, name)) {
+    const garage = services[service.name] as { networks: string[] };
+    services[service.name] = { ...garage, networks: [...garage.networks, STORAGE_EDGE_NETWORK] };
+  }
+  const volume = () =>
+    storage === undefined
+      ? {}
+      : {
+          driver: "local",
+          driver_opts: {
+            type: "none",
+            o: "bind",
+            device: `${storage.root}/${plan.app.name}/garage`,
+          },
+        };
   const roleDesc =
     isWebCopy || hasWorkers
       ? "the app's copies and services placed there"
@@ -508,9 +531,12 @@ export function renderServerCompose(
   const document = {
     name: plan.app.name,
     services,
-    networks: { internal: {} },
+    networks: {
+      internal: {},
+      ...(storage === undefined ? {} : { [STORAGE_EDGE_NETWORK]: { external: true } }),
+    },
     ...(volumes.length > 0
-      ? { volumes: Object.fromEntries(volumes.map((volume) => [volume, {}])) }
+      ? { volumes: Object.fromEntries(volumes.map((key) => [key, volume()])) }
       : {}),
   };
   return {
