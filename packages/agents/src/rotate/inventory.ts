@@ -28,6 +28,7 @@ import { credentialVars, providerProfile, VPS_PROVIDERS } from "../providers";
 import { copyPath } from "../secrets/files";
 import { GeneratedValuesSchema, generatedValuesFile } from "../shared/app-secrets";
 import { readValidJson } from "../shared/files";
+import { linksServer } from "../storage-server/values";
 import { declared } from "../vpn/grants";
 import { SWITCH_SECONDS } from "./plan";
 import { readCredentialsRecord, type UserTokenName } from "./record";
@@ -337,6 +338,24 @@ export async function credentialInventory(
         changes:
           "The server proxy accepts both old and new origin tokens while the edge switches to the new token, then narrows to the new token only.",
       });
+    }
+    if (linksServer(plan) !== undefined && generated.storage !== undefined) {
+      made.push(
+        {
+          name: "storage-links",
+          kind: "add-on",
+          rotation: { mode: "seamless" },
+          changes:
+            "The link verifier accepts both the old and new signing keys while the app redeploys, then expires the old key 15 minutes after the new deploy is healthy.",
+        },
+        {
+          name: "storage-sftp",
+          kind: "add-on",
+          rotation: { mode: "seamless" },
+          changes:
+            "The storage server accepts both the old and new SFTP keys while the app redeploys, then removes the old key.",
+        },
+      );
     }
   }
 

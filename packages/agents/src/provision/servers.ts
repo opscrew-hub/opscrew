@@ -14,6 +14,7 @@ import { z } from "zod";
 import type { CheckKey } from "../check/key";
 import type { PhaseDeps } from "../context";
 import { designMove } from "../design/moves";
+import { removeStorageServerRecord } from "../design/storage-server";
 import { PROTECTED_PROVIDERS } from "../destroy/checks";
 import { deletionSession, LIFT_PROTECTION_TITLE, liftProtection } from "../destroy/deletion";
 import { providerProfile, VPS_PROVIDERS } from "../providers";
@@ -96,6 +97,12 @@ export async function recordExtraServers(
     };
     return Object.keys(servers).length > 0 ? { ...rest, servers } : rest;
   });
+  const kept = new Set((plan.servers ?? []).map((s) => s.name));
+  for (const name of Object.keys(record.servers ?? {})) {
+    if (!kept.has(name) && !(name in created)) {
+      await removeStorageServerRecord(deps.paths, name);
+    }
+  }
 }
 
 /**
@@ -158,62 +165,120 @@ export function extraServerOf(address: string): string | undefined {
   return /^module\.server_([a-z][a-z0-9-]*)\./.exec(address)?.[1];
 }
 
+/** The storage server whose volume module holds `address`: `module.volume_<name>.…`. */
+export function storageVolumeOf(address: string): string | undefined {
+  return /^module\.volume_([a-z][a-z0-9-]*)\./.exec(address)?.[1];
+}
+
+/** True when `change` is a volume attachment resource rather than the volume itself. */
+function isVolumeAttachment(change: { address: string; type?: string }): boolean {
+  const type = change.type ?? "";
+  return type.includes("attachment") || /\.[^.]*attachment\b/i.test(change.address);
+}
+
+/**
+ * Storage servers whose volume resource (`module.volume_<server>.*`, excluding attachment-only
+ * changes) is deleted or replaced by `changes`, in order, deduplicated.
+ */
+export function deletedStorageVolumes(
+  changes: readonly { address: string; action: string; type?: string }[],
+): string[] {
+  const seen = new Set<string>();
+  const volumes: string[] = [];
+  for (const change of changes) {
+    if (change.action !== "delete" && change.action !== "replace") continue;
+    const server = storageVolumeOf(change.address);
+    if (server === undefined || isVolumeAttachment(change) || seen.has(server)) continue;
+    seen.add(server);
+    volumes.push(server);
+  }
+  return volumes;
+}
+
+/** Typed confirmation name for a storage server's volume: `<app>-<server>-volume`. */
+export function storageVolumeName(plan: Pick<DeployPlan, "app">, server: string): string {
+  return `${plan.app.name}-${server}-volume`;
+}
+
 /**
  * What the deletions of an infrastructure plan remove: the extra servers the plan no longer lists
- * (their modules, and the deploy key and tag an extra server at another provider shares, which go
- * with its last server), and whether anything else is deleted or replaced.
+ * (their modules, their volume modules, and the deploy key and tag an extra server at another
+ * provider shares, which go with its last server), any deleted/replaced storage volumes, and
+ * whether anything else is deleted or replaced.
  */
 function deletions(
   plan: Pick<DeployPlan, "servers">,
   saved: Pick<SavedPlan, "changes">,
-): { removed: string[]; others: boolean } {
+): { removed: string[]; volumes: string[]; others: boolean } {
   const kept = new Set((plan.servers ?? []).map((server) => server.name));
   const removed = new Set<string>();
+  const volumes = deletedStorageVolumes(saved.changes);
   let shared = false;
   let others = false;
   for (const change of saved.changes) {
     if (change.action !== "delete" && change.action !== "replace") continue;
     const server = extraServerOf(change.address);
+    const volServer = storageVolumeOf(change.address);
     if (server !== undefined && !kept.has(server) && change.action === "delete") {
       removed.add(server);
+    } else if (volServer !== undefined) {
+      if (isVolumeAttachment(change) && kept.has(volServer)) others = true;
     } else if (SHARED_EXTRA.has(change.address) && change.action === "delete") {
       shared = true;
     } else {
       others = true;
     }
   }
-  return { removed: [...removed], others: others || (shared && removed.size === 0) };
+  return {
+    removed: [...removed],
+    volumes,
+    others: others || (shared && removed.size === 0 && volumes.length === 0),
+  };
 }
 
 /**
  * The name typed to approve an infrastructure plan that deletes: with extra servers the plan no
- * longer lists, their names at the provider (`<app>-<name>`), as `destroy` asks for a server's, and
- * the app's name too when the plan also deletes or replaces anything else; otherwise the app's
- * name.
+ * longer lists, their names at the provider (`<app>-<name>`), as `destroy` asks for a server's;
+ * with any deleted or replaced storage volume (`module.volume_<server>`), `<app>-<server>-volume`
+ * beside it (never for an attachment-only change); and the app's name too when the plan also
+ * deletes or replaces anything else; otherwise the app's name.
  */
 export function removalConfirmPhrase(plan: DeployPlan, saved: Pick<SavedPlan, "changes">): string {
-  const { removed, others } = deletions(plan, saved);
-  if (removed.length === 0) return plan.app.name;
-  return [...(others ? [plan.app.name] : []), ...removed.map((s) => cloudServerName(plan, s))].join(
-    " ",
-  );
+  const { removed, volumes, others } = deletions(plan, saved);
+  if (removed.length === 0 && volumes.length === 0) return plan.app.name;
+  return [
+    ...(others ? [plan.app.name] : []),
+    ...removed.map((s) => cloudServerName(plan, s)),
+    ...volumes.map((s) => storageVolumeName(plan, s)),
+  ].join(" ");
 }
 
 /**
- * The approval's notes for an infrastructure plan that deletes extra servers the plan dropped; one
- * whose provider cancels it at the end of its term (`cancelled`, by name) is cancelled instead, as
- * the plan's cancel notes say.
+ * The approval's notes for an infrastructure plan that deletes extra servers or storage volumes:
+ * any deleted/replaced volume is listed FIRST with its size and newest off-site copy date (or
+ * "no off-site copy"), followed by each removed server.
  */
 export function removalNotes(
   plan: DeployPlan,
-  saved: Pick<SavedPlan, "changes">,
+  saved: Pick<SavedPlan, "changes" | "planJson">,
   cancelled: readonly string[] = [],
+  options: { offsiteCopyDates?: Readonly<Record<string, string | undefined>> } = {},
 ): string[] {
-  return deletions(plan, saved).removed.map((server) =>
+  const { removed, volumes } = deletions(plan, saved);
+  const volumeLines = volumes.map((server) => {
+    const plannedSize = plan.servers?.find((s) => s.name === server)?.storage?.volumeGb;
+    const sizeText = plannedSize !== undefined ? `${plannedSize} GB` : "unknown size";
+    const copyDate = options.offsiteCopyDates?.[server];
+    const copyText =
+      copyDate !== undefined ? `newest off-site copy: ${copyDate}` : "no off-site copy";
+    return `Storage volume ${storageVolumeName(plan, server)} (${sizeText}, ${copyText}): this plan deletes or replaces the volume and all files on it.`;
+  });
+  const serverLines = removed.map((server) =>
     cancelled.includes(server)
       ? `Server ${server} is no longer in servers in opscrew/plan.yaml, so this plan cancels it (${cloudServerName(plan, server)}).`
       : `Server ${server} is no longer in servers in opscrew/plan.yaml, so this plan deletes it (${cloudServerName(plan, server)}) with everything on it.`,
   );
+  return [...volumeLines, ...serverLines];
 }
 
 /**
@@ -314,7 +379,9 @@ export async function liftRemovedProtection(
     vars: Object.fromEntries(protectedServers.map((s) => [`${s}_delete_protection`, "false"])),
     names,
     serverInState: true,
-    within: protectedServers.map((server) => `module.server_${server}.` as const),
+    within: protectedServers.flatMap(
+      (server) => [`module.server_${server}.`, `module.volume_${server}.`] as const,
+    ),
     mismatchHint: `Run \`${input.command}\` again once the infrastructure matches its files, or put the server back in servers.`,
   });
   return approval;

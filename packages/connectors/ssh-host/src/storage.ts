@@ -174,6 +174,8 @@ export const StorageInputSchema = z.discriminatedUnion("kind", [
     ...InputBase,
     networkRange: NetworkRangeSchema,
     publicKey: SftpPublicKeySchema,
+    /** Optional second key accepted alongside `publicKey` during `storage-sftp` key rotation. */
+    previousPublicKey: SftpPublicKeySchema.optional(),
   }),
   z.strictObject({ kind: z.literal("s3"), ...InputBase }),
 ]);
@@ -198,6 +200,7 @@ export const StorageParamsSchema = z.discriminatedUnion("kind", [
       ...ParamsBase,
       dropIn: z.string(),
       keyLine: StorageKeyLineSchema,
+      previousKeyLine: StorageKeyLineSchema.optional(),
     })
     .refine((p) => p.dropIn === storageSftpDropIn(p.root, p.app), {
       message: "must be the SFTP drop-in for the storage folder and app",

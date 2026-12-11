@@ -3922,6 +3922,9 @@ export function planStorage(facts: StorageFacts, input: StorageInput): HostPlan 
       ? {
           dropIn: storageSftpDropIn(i.root, i.app),
           keyLine: storageKeyLine(i.networkRange, i.publicKey),
+          ...(i.previousPublicKey !== undefined
+            ? { previousKeyLine: storageKeyLine(i.networkRange, i.previousPublicKey) }
+            : {}),
         }
       : {}),
     ...Object.fromEntries(i.files.map((file) => [`${ADDON_FILE_PARAM}${file.path}`, file.content])),

@@ -124,6 +124,18 @@ export {
   type ServicesRotation,
 } from "./rotate/server";
 export {
+  dropExpiredLinkKeys,
+  nextStorageLinksFile,
+  nextStorageSftpFile,
+  type RotateStorageLinksOptions,
+  type RotateStorageLinksResult,
+  type RotateStorageSftpOptions,
+  type RotateStorageSftpResult,
+  rotateStorageLinks,
+  rotateStorageSftp,
+  STORAGE_LINKS_GRACE_SECONDS,
+} from "./rotate/storage";
+export {
   type ReplacedToken,
   type ReplaceTokenOptions,
   replaceToken,

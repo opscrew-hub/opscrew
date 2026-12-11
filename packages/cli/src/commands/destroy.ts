@@ -282,8 +282,13 @@ export async function runDestroyCommand(
     const confirms = (flags.confirm ?? []).map((value) => value.trim());
     const scripted = confirms.length > 0;
     const again = `opscrew destroy${flag}`;
-    // Each extra server OpsCrew created is deleted only with its own name at its provider.
-    const extras = extraCloudServers(plan).map((server) => server.resource);
+    // Each extra server OpsCrew created is deleted only with its own name at its provider, and
+    // any storage server's volume with `<app>-<server>-volume` beside it.
+    const extraCloud = extraCloudServers(plan).map((server) => server.resource);
+    const extraVolumes = (plan.servers ?? [])
+      .filter((server) => server.storage !== undefined)
+      .map((server) => `${plan.app.name}-${server.name}-volume`);
+    const extras = [...extraCloud, ...extraVolumes];
     const confirmFlags = [name, ...extras].map((value) => ` --confirm ${value}`).join("");
     const howTo = `To ${own ? "remove the app from your server" : portainer ? "remove the app from your Portainer" : local ? "remove the app from this computer" : site ? "remove the site" : hosting ? "remove the app from your hosting account" : "delete the deployment"}, run \`${again}${confirmFlags}\`.`;
     // A value that names no server stops; so does a script without the deployment's own name.

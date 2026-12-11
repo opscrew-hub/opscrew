@@ -39,6 +39,8 @@ import {
   rotateSiteAppSecrets,
   rotateSshKey,
   rotateStatePassphrase,
+  rotateStorageLinks,
+  rotateStorageSftp,
   rotateTunnelToken,
   type SshKeyName,
   setupGitHub,
@@ -103,6 +105,8 @@ const SINGLES = [
   "monitoring",
   "beszel",
   "controller-token",
+  "storage-links",
+  "storage-sftp",
 ] as const;
 type Single = (typeof SINGLES)[number];
 
@@ -750,6 +754,41 @@ async function rotate(
       break;
     case "beszel":
       copy = (await rotateBeszel(deps, plan, { services: provision })).copy;
+      break;
+    case "storage-links":
+      copy = (
+        await rotateStorageLinks(deps, plan, {
+          ...(provision.remote === undefined ? {} : { remote: provision.remote }),
+          ...(flags.planOnly === true ? { planOnly: true } : {}),
+          command: `opscrew rotate storage-links${givenFlags(flags)}`,
+          deploy: async () => {
+            await rotateServicesOf(ctx, deps, plan, ["app"], {
+              undo: false,
+              github,
+              provision,
+              servers: { ...remote, ...waits },
+            });
+            return deps.clock.now();
+          },
+        })
+      ).copy;
+      break;
+    case "storage-sftp":
+      copy = (
+        await rotateStorageSftp(deps, plan, {
+          services: provision,
+          ...(flags.planOnly === true ? { planOnly: true } : {}),
+          command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
+          deploy: async () => {
+            await rotateServicesOf(ctx, deps, plan, ["app"], {
+              undo: false,
+              github,
+              provision,
+              servers: { ...remote, ...waits },
+            });
+          },
+        })
+      ).copy;
       break;
     case "token":
       await replaceToken(deps, plan, request.name, {

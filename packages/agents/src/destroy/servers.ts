@@ -12,9 +12,12 @@ import {
   otherActiveApps,
   planTeardown,
   planUndo,
+  STORAGE_EDGE_DIR,
+  STORAGE_SFTP_USER,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
+import type { ApprovalRecord, RemoteExec, ResourceChange } from "@opscrew/contracts";
 import { listText, plural, readTextIfExists } from "@opscrew/core";
+import { STORAGE_EDGE_NETWORK, STORAGE_EDGE_PROJECT, shellQuote } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -26,8 +29,10 @@ import {
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
+import { removeStorageServerRecord } from "../design/storage-server";
 import { publicSshHostPlan } from "../network";
 import { providerProfile } from "../providers";
+import { deletedStorageVolumes, storageVolumeName } from "../provision/servers";
 import { repositoryUrl } from "../runners";
 import { gitClient, type HostAdapterApi, withApprovals, writePlan } from "../shared";
 import {
@@ -450,13 +455,50 @@ export async function snapshotServers(
 }
 
 /**
- * The confirmation's line for each server of an app with extra servers, by name (none without):
- * what happens to it, and for a server OpsCrew created what is deleted with it and whether it gets
- * a snapshot first (`snapshots`).
+ * Summary lines for any storage volumes deleted by the teardown (listed FIRST, with size and
+ * newest off-site copy date or "no off-site copy", plan design 15).
  */
-export function serverLines(plan: DeployPlan, snapshots: readonly ServerSnapshot[] = []): string[] {
+export function storageVolumeLines(
+  plan: DeployPlan,
+  options: {
+    changes?: readonly ResourceChange[];
+    offsiteCopyDates?: Readonly<Record<string, string | undefined>>;
+  } = {},
+): string[] {
+  const fromChanges =
+    options.changes !== undefined ? deletedStorageVolumes(options.changes) : undefined;
+  const servers =
+    fromChanges !== undefined
+      ? fromChanges
+      : (plan.servers ?? [])
+          .filter((s) => s.target.provider !== "own" && s.storage !== undefined)
+          .map((s) => s.name);
+  return servers.map((server) => {
+    const plannedSize = plan.servers?.find((s) => s.name === server)?.storage?.volumeGb;
+    const sizeText = plannedSize !== undefined ? `${plannedSize} GB` : "unknown size";
+    const copyDate = options.offsiteCopyDates?.[server];
+    const copyText =
+      copyDate !== undefined ? `newest off-site copy: ${copyDate}` : "no off-site copy";
+    return `Storage volume ${storageVolumeName(plan, server)} (${sizeText}, ${copyText}): deleted with all files on it.`;
+  });
+}
+
+/**
+ * The confirmation's line for each server of an app with extra servers, by name (none without):
+ * any deleted storage volume is listed FIRST with its size and newest off-site copy date (or
+ * "no off-site copy"), then what happens to each server.
+ */
+export function serverLines(
+  plan: DeployPlan,
+  snapshots: readonly ServerSnapshot[] = [],
+  options: {
+    changes?: readonly ResourceChange[];
+    offsiteCopyDates?: Readonly<Record<string, string | undefined>>;
+  } = {},
+): string[] {
   const dropped = droppedSnapshots(plan, snapshots);
   if (!hasExtraServers(plan) && dropped.length === 0) return [];
+  const volumeLines = storageVolumeLines(plan, options);
   const snapshot = (server: string) =>
     snapshots.some((s) => s.server === server && s.wanted)
       ? "a snapshot of it is taken first"
@@ -469,6 +511,7 @@ export function serverLines(plan: DeployPlan, snapshots: readonly ServerSnapshot
       : `Server ${APP_SERVER}: the ${appTexts.displayName} ${appTexts.noun} ${plan.app.name} ${goes(app)}${dataOn(plan, APP_SERVER)}; ${snapshot(APP_SERVER)}.`;
   const cloud = new Map(extraCloudServers(plan).map((server) => [server.name, server]));
   return [
+    ...volumeLines,
     appLine,
     ...(plan.servers ?? []).map(({ name }) => {
       const server = cloud.get(name);
@@ -524,6 +567,21 @@ export async function confirmExtraServers(
           cancelTerm(server.provider) === undefined
             ? `Type ${server.resource} to delete server ${server.name} (the ${texts.displayName} ${texts.noun} ${server.resource}) and everything on it (anything else cancels)`
             : `Type ${server.resource} to cancel server ${server.name} (the ${texts.displayName} ${texts.noun} ${server.resource}, billed until the end of its term) and everything on it; ${goneAtTermEnd(server.provider)} (anything else stops with nothing changed)`,
+      },
+      confirm,
+    );
+  }
+  for (const volumeServer of deletedStorageVolumes(preview.resources)) {
+    const volName = storageVolumeName(plan, volumeServer);
+    const plannedSize = plan.servers?.find((s) => s.name === volumeServer)?.storage?.volumeGb;
+    const sizeNote = plannedSize !== undefined ? ` (${plannedSize} GB)` : "";
+    await confirmDeletion(
+      scope,
+      {
+        ...preview,
+        name: volName,
+        server: `${volumeServer}-volume`,
+        confirmPrompt: `Type ${volName} to delete storage volume ${volName}${sizeNote} and ALL files on it (anything else cancels)`,
       },
       confirm,
     );
@@ -620,6 +678,65 @@ export async function project(deps: PhaseDeps): Promise<{ repositoryUrl?: string
   return remote === undefined ? {} : { repositoryUrl: repositoryUrl(remote) };
 }
 
+const STORAGE_DROP_IN = "/etc/ssh/sshd_config.d/20-opscrew-storage.conf";
+const STORAGE_KEYS_FILE = "/etc/ssh/opscrew-storage/authorized_keys";
+const STORAGE_GROUP = "opscrew-storage";
+const STORAGE_OWNER_FILE = "/etc/opscrew/storage.owner";
+const DATA_VOLUME_MARKER_FILE = ".opscrew-volume";
+
+/**
+ * Shell script that undoes the storage step on an own storage server (T7614, plan design 15):
+ * removes the storage edge (including `keys/links.keys`), the SFTP user and group, the sshd
+ * drop-in, `authorized_keys`, the storage crontab line, and the owner record. Keeps `<dir>`
+ * unless `deleteData` is true.
+ */
+export function ownStorageUndoScript(input: {
+  app: string;
+  dir: string;
+  deleteData: boolean;
+}): string {
+  const keysDir = STORAGE_KEYS_FILE.slice(0, STORAGE_KEYS_FILE.lastIndexOf("/"));
+  return [
+    "set -eu",
+    `if [ -f ${shellQuote(`${STORAGE_EDGE_DIR}/compose.yaml`)} ]; then`,
+    `  docker compose -p ${shellQuote(STORAGE_EDGE_PROJECT)} -f ${shellQuote(`${STORAGE_EDGE_DIR}/compose.yaml`)} down -v >/dev/null 2>&1 || true`,
+    "fi",
+    `rm -rf ${shellQuote(STORAGE_EDGE_DIR)}`,
+    `docker network rm ${shellQuote(STORAGE_EDGE_NETWORK)} >/dev/null 2>&1 || true`,
+    `rm -f ${shellQuote(STORAGE_DROP_IN)} ${shellQuote(STORAGE_KEYS_FILE)}`,
+    `rmdir ${shellQuote(keysDir)} >/dev/null 2>&1 || true`,
+    "if command -v sshd >/dev/null 2>&1 && sshd -t >/dev/null 2>&1; then",
+    "  systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1 || true",
+    "fi",
+    `if getent passwd ${shellQuote(STORAGE_SFTP_USER)} >/dev/null 2>&1; then userdel ${shellQuote(STORAGE_SFTP_USER)} >/dev/null 2>&1 || true; fi`,
+    `if getent group ${shellQuote(STORAGE_GROUP)} >/dev/null 2>&1; then groupdel ${shellQuote(STORAGE_GROUP)} >/dev/null 2>&1 || true; fi`,
+    "if command -v crontab >/dev/null 2>&1; then",
+    "  (crontab -l 2>/dev/null | grep -v 'opscrew-storage' || true) | crontab - 2>/dev/null || true",
+    "fi",
+    "rm -f /etc/cron.d/opscrew-storage*",
+    `rm -f ${shellQuote(STORAGE_OWNER_FILE)}`,
+    ...(input.deleteData
+      ? [
+          `rm -rf ${shellQuote(`${input.dir}/${input.app}`)}`,
+          `rm -f ${shellQuote(`${input.dir}/${DATA_VOLUME_MARKER_FILE}`)}`,
+        ]
+      : []),
+  ].join("\n");
+}
+
+/** Runs {@link ownStorageUndoScript} on an own storage server and cleans up `.opscrew/storage-servers.json`. */
+export async function undoOwnStorageServer(
+  deps: Pick<PhaseDeps, "paths">,
+  remote: RemoteExec,
+  input: { app: string; server: string; dir: string; deleteData: boolean },
+): Promise<void> {
+  await remote.run(
+    ownStorageUndoScript({ app: input.app, dir: input.dir, deleteData: input.deleteData }),
+    { timeoutMs: 120_000 },
+  );
+  await removeStorageServerRecord(deps.paths, input.server);
+}
+
 /**
  * On each extra server the user owns, OpsCrew's part goes and what was there before stays (FR-1812):
  * the teardown host plan (the app's services and their files, the private network's interface and
@@ -707,6 +824,15 @@ export async function removeExtraOwnServers(
       auditAs: "host undo",
     });
     if (undone.approval !== undefined) approvals.push(undone.approval);
+    const planServer = plan.servers?.find((s) => s.name === name);
+    if (planServer?.storage !== undefined) {
+      await undoOwnStorageServer(deps, shell.remote, {
+        app,
+        server: name,
+        dir: planServer.storage.dir ?? "/srv/storage",
+        deleteData: options.deleteData,
+      });
+    }
     deps.reporter.success(`Removed what OpsCrew installed on server ${name}; the server stays.`);
   }
   return approvals;
@@ -741,4 +867,7 @@ export async function forgetExtraCloudServers(
     );
     return Object.keys(kept).length === 0 ? rest : { ...rest, servers: kept };
   });
+  for (const name of names) {
+    await removeStorageServerRecord(deps.paths, name);
+  }
 }

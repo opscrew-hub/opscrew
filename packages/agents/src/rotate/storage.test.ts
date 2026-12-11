@@ -1,0 +1,289 @@
+import { readFile } from "node:fs/promises";
+import type { HostPlan, StorageFacts } from "@opscrew/connector-ssh-host";
+import type { RemoteExec } from "@opscrew/contracts";
+import { describe, expect, it } from "vitest";
+import type { ExtraOwnServerRun } from "../provision/own";
+import { updateServerAddresses } from "../shared";
+import { generatedValuesFile } from "../shared/app-secrets";
+import { FILES_HOST, FILES_KNOWN_HOSTS, linksPlan } from "../storage-server/__fixtures__/plans";
+import { ensureStorageValues } from "../storage-server/values";
+import { createTestPhaseDeps } from "../testing/deps";
+import {
+  dropExpiredLinkKeys,
+  nextStorageLinksFile,
+  rotateStorageLinks,
+  rotateStorageSftp,
+  STORAGE_LINKS_GRACE_SECONDS,
+} from "./storage";
+
+function deterministicRandom(seedByte: number): (size: number) => Buffer {
+  return (size) => Buffer.alloc(size, seedByte);
+}
+
+function fakeRemote(
+  writes: { command: string; input?: string }[],
+  failOnWriteNumber?: number,
+): RemoteExec {
+  let count = 0;
+  return {
+    host: FILES_HOST,
+    run: async (command, options) => {
+      count += 1;
+      writes.push({ command, ...(options?.input !== undefined ? { input: options.input } : {}) });
+      if (failOnWriteNumber !== undefined && count === failOnWriteNumber) {
+        return { exitCode: 1, stdout: "", stderr: "injected remote failure", timedOut: false };
+      }
+      return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+    },
+  };
+}
+
+function storageFacts(): StorageFacts {
+  return {
+    owner: "shop",
+    user: true,
+    edge: true,
+    group: { gid: 987, exists: true },
+    deploy: { uid: 1001, gid: 1001 },
+    allowUsers: [],
+    allowGroups: [],
+  };
+}
+
+function fakeOwnRun(remote: RemoteExec, appliedPlans: HostPlan[]): ExtraOwnServerRun {
+  return {
+    name: "files",
+    session: {
+      remote,
+      connection: {
+        host: FILES_HOST,
+        port: 22,
+        user: "root",
+        agent: false,
+        hostKey: FILES_KNOWN_HOSTS,
+      },
+    } as unknown as ExtraOwnServerRun["session"],
+    facts: {} as ExtraOwnServerRun["facts"],
+    host: {
+      inspect: async () => ({ listeners: [], apps: [], sshd: { ports: [22] } }) as never,
+      apply: async (_r, hostPlan) => {
+        appliedPlans.push(hostPlan);
+        return { applied: hostPlan.steps.map((s) => s.id), skipped: [] };
+      },
+    },
+    verifyLogin: async () => true,
+  };
+}
+
+describe("rotateStorageLinks (T7613)", () => {
+  it("stages next key, writes <new>/<old>, redeploys, writes <new>/<old> <until> (health + 930s), drops expired lines, and leaks zero secrets", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = linksPlan();
+    await updateServerAddresses(deps.paths, (r) => ({
+      ...r,
+      servers: { files: { ipv4: FILES_HOST } },
+      ownServers: {
+        files: {
+          host: FILES_HOST,
+          port: 22,
+          user: "deploy",
+          agent: true,
+        },
+      },
+    }));
+    const initial = await ensureStorageValues(deps, deterministicRandom(0x11));
+
+    const reports: string[] = [];
+    deps.reporter.info = (msg) => reports.push(msg);
+    deps.reporter.success = (msg) => reports.push(msg);
+    deps.reporter.warn = (msg) => reports.push(msg);
+
+    const healthDate = new Date("2026-12-11T12:00:00.000Z");
+    const healthSeconds = Math.floor(healthDate.getTime() / 1000);
+    const writes: { command: string; input?: string }[] = [];
+    const deployed: { keyId: string; secret: string }[] = [];
+
+    const result = await rotateStorageLinks(deps, plan, {
+      remote: () => fakeRemote(writes),
+      clock: { now: () => healthDate },
+      randomBytes: deterministicRandom(0x22),
+      existingLines: [
+        { id: "k0", secret: "0".repeat(64), until: healthSeconds - 10 },
+        { id: "k9", secret: "9".repeat(64), until: healthSeconds + 500 },
+      ],
+      deploy: async (next) => {
+        deployed.push(next);
+        return healthDate;
+      },
+    });
+
+    const expectedSecret = Buffer.alloc(32, 0x22).toString("hex");
+    expect(result.rotated).toBe(true);
+    expect(result.keyId).toBe("k2");
+    expect(result.previousKeyId).toBe("k1");
+    expect(result.until).toBe(healthSeconds + STORAGE_LINKS_GRACE_SECONDS);
+    expect(STORAGE_LINKS_GRACE_SECONDS).toBe(930);
+
+    // 2 writes to links.keys: first <new>, <old> (plus non-expired k9, dropping expired k0);
+    // second <new>, <old> <until> (plus non-expired k9).
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.input).toBe(
+      `k2 ${expectedSecret}\nk1 ${initial.secret}\nk9 ${"9".repeat(64)} ${healthSeconds + 500}\n`,
+    );
+    expect(writes[1]?.input).toBe(
+      `k2 ${expectedSecret}\nk1 ${initial.secret} ${healthSeconds + 930}\nk9 ${"9".repeat(64)} ${healthSeconds + 500}\n`,
+    );
+    expect(deployed).toEqual([{ keyId: "k2", secret: expectedSecret }]);
+
+    // Generated values persisted with k2.
+    const saved = JSON.parse(await readFile(generatedValuesFile(deps), "utf8")) as {
+      storage: { key: number; secret: string };
+    };
+    expect(saved.storage.key).toBe(2);
+    expect(saved.storage.secret).toBe(expectedSecret);
+
+    // Secrets never appear in reporter output, audit log, or remote command text.
+    const auditText = JSON.stringify(deps.audit.entries);
+    const allText = [...reports, auditText, ...writes.map((w) => w.command), result.planHash].join(
+      "\n",
+    );
+    expect(allText).not.toContain(initial.secret);
+    expect(allText).not.toContain(expectedSecret);
+  });
+
+  it("resumes from each step after a stop and computes the exact same plan hash", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = linksPlan();
+    await updateServerAddresses(deps.paths, (r) => ({
+      ...r,
+      servers: { files: { ipv4: FILES_HOST } },
+      ownServers: {
+        files: {
+          host: FILES_HOST,
+          port: 22,
+          user: "deploy",
+          agent: true,
+        },
+      },
+    }));
+    await ensureStorageValues(deps, deterministicRandom(0x11));
+
+    const clock = { now: () => new Date("2026-12-11T15:00:00.000Z") };
+
+    // 1. Plan-only stages the next key and computes hash H.
+    const planned = await rotateStorageLinks(deps, plan, {
+      planOnly: true,
+      clock,
+      randomBytes: deterministicRandom(0x33),
+      deploy: async () => clock.now(),
+    });
+    expect(planned.rotated).toBe(false);
+    expect(await readFile(nextStorageLinksFile(deps), "utf8")).toContain('"step":"staged"');
+
+    // 2. Stop during deploy (after dual-write succeeds).
+    const writes1: { command: string; input?: string }[] = [];
+    await expect(
+      rotateStorageLinks(deps, plan, {
+        remote: () => fakeRemote(writes1),
+        clock,
+        randomBytes: deterministicRandom(0x44), // ignored because staged file exists
+        deploy: async () => {
+          throw new Error("deploy stopped");
+        },
+      }),
+    ).rejects.toThrow("deploy stopped");
+    expect(writes1).toHaveLength(1);
+    expect(await readFile(nextStorageLinksFile(deps), "utf8")).toContain('"step":"dual-written"');
+
+    // 3. Resume: skips dual-write, runs deploy, stops on grace-write.
+    const writes2: { command: string; input?: string }[] = [];
+    let deployRuns = 0;
+    await expect(
+      rotateStorageLinks(deps, plan, {
+        remote: () => fakeRemote(writes2, 1),
+        clock,
+        deploy: async () => {
+          deployRuns += 1;
+          return clock.now();
+        },
+      }),
+    ).rejects.toThrow();
+    expect(deployRuns).toBe(1);
+    expect(writes2).toHaveLength(1);
+    expect(await readFile(nextStorageLinksFile(deps), "utf8")).toContain('"step":"deployed"');
+
+    // 4. Final resume: skips dual-write AND deploy, writes grace line with the same planHash.
+    const writes3: { command: string; input?: string }[] = [];
+    const resumed = await rotateStorageLinks(deps, plan, {
+      remote: () => fakeRemote(writes3),
+      clock,
+      deploy: async () => {
+        deployRuns += 1;
+        return clock.now();
+      },
+    });
+    expect(resumed.rotated).toBe(true);
+    expect(resumed.planHash).toBe(planned.planHash);
+    expect(deployRuns).toBe(1); // deploy was NOT re-run
+    expect(writes3).toHaveLength(1);
+  });
+
+  it("dropExpiredLinkKeys drops expired lines and keeps active/unbounded lines", () => {
+    const kept = dropExpiredLinkKeys(
+      [
+        { id: "k3", secret: "3".repeat(64) },
+        { id: "k2", secret: "2".repeat(64), until: 1001 },
+        { id: "k1", secret: "1".repeat(64), until: 1000 },
+        { id: "k0", secret: "0".repeat(64), until: 900 },
+      ],
+      1000,
+    );
+    expect(kept.map((l) => l.id)).toEqual(["k3", "k2"]);
+  });
+});
+
+describe("rotateStorageSftp (T7613)", () => {
+  it("applies storage host plan with both keys, redeploys app with new private key, then narrows to new key only without leaking private keys", async () => {
+    const deps = await createTestPhaseDeps();
+    const plan = linksPlan();
+    const initial = await ensureStorageValues(deps, deterministicRandom(0x11));
+
+    const appliedPlans: HostPlan[] = [];
+    const remote = fakeRemote([]);
+    const ownRun = fakeOwnRun(remote, appliedPlans);
+    const deployedKeys: string[] = [];
+
+    const result = await rotateStorageSftp(deps, plan, {
+      services: { remote: () => remote },
+      extraOwn: [ownRun],
+      randomBytes: deterministicRandom(0x55),
+      inspectStorageServer: async () => storageFacts(),
+      deploy: async ({ sftpPrivateKey }) => {
+        deployedKeys.push(sftpPrivateKey);
+      },
+    });
+
+    expect(result.rotated).toBe(true);
+    expect(appliedPlans).toHaveLength(2);
+    // Plan 1: both keys (new keyLine + previousKeyLine).
+    expect(appliedPlans[0]?.steps[0]?.params.keyLine).toBeTruthy();
+    expect(appliedPlans[0]?.steps[0]?.params.previousKeyLine).toContain(
+      initial.sftpPublicKey.split(" ").slice(0, 2).join(" "),
+    );
+    // Plan 2: new key only (no previousKeyLine).
+    expect(appliedPlans[1]?.steps[0]?.params.keyLine).toBe(
+      appliedPlans[0]?.steps[0]?.params.keyLine,
+    );
+    expect(appliedPlans[1]?.steps[0]?.params.previousKeyLine).toBeUndefined();
+
+    expect(deployedKeys).toHaveLength(1);
+    expect(deployedKeys[0]).toContain("BEGIN OPENSSH PRIVATE KEY");
+    expect(deployedKeys[0]).not.toBe(initial.sftpPrivateKey);
+
+    // Private keys never appear in audit log or host plans.
+    const auditText = JSON.stringify(deps.audit.entries);
+    const serialized = `${auditText}\n${JSON.stringify(appliedPlans)}`;
+    expect(serialized).not.toContain(initial.sftpPrivateKey);
+    expect(serialized).not.toContain(deployedKeys[0] ?? "");
+  });
+});

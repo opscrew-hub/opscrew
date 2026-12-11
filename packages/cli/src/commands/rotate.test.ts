@@ -753,6 +753,17 @@ describe("opscrew rotate", () => {
         expect(prompts.calls[0]?.message).toContain("Where should OpsCrew write your new age key");
         expect(`${asked.output}${asked.errors}`).not.toContain(await identityIn(keyOut));
       });
+
+      it("accepts storage-links and storage-sftp as credential names (T7613)", async () => {
+        const p = await setup();
+        const sops = new FakeSops();
+        for (const name of ["storage-links", "storage-sftp"]) {
+          const { ctx } = context(p, sops);
+          expect(await run(ctx, "rotate", name)).toBe(2);
+          expect(ctx.errors).toContain("no storage server of kind sftp-links");
+          expect(ctx.errors).not.toContain("is not a name `opscrew rotate` takes");
+        }
+      });
     },
   );
 });

@@ -11,6 +11,13 @@ import {
   otherActiveApps,
 } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
+
+export {
+  type StorageDriftItem,
+  storageHostDrift,
+  storageVolumeDrift,
+} from "../storage-server/status";
+
 import { errorText, isUserFacingError, sha256Hex } from "@opscrew/core";
 import {
   copyServerEnvSecrets,

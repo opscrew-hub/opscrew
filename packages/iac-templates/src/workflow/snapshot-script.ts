@@ -31,6 +31,7 @@ import {
   scheduleHours,
   snapshotFunctions,
   snapshotParts,
+  storageSnapshotsDir,
 } from "./snapshots";
 import {
   appFolder,
@@ -147,6 +148,9 @@ function offsiteFunctions(plan: DeployPlan, server: string): string[] {
   const copy = snapshotOffsiteOf(plan);
   if (copy === undefined) return [];
   const folder = appFolder(plan);
+  const dir = storageSnapshotsDir(plan, server);
+  const mountDir = dir.startsWith("/") ? dir : `${folder}/${dir}`;
+  const offsiteLog = `${dir}/offsite.log`;
   const where = serverWords(server);
   // An extra server's architecture, as `targetArch` reads the app's: an own server's, else amd64.
   const extra = server === APP_SERVER ? undefined : extraServer(plan, server).target;
@@ -197,24 +201,24 @@ function offsiteFunctions(plan: DeployPlan, server: string): string[] {
     `    ${said(`The snapshot %s is not complete on ${where}, so it was not copied off the server.`)} "$1" >&2`,
     "    return 1",
     "  fi",
-    `  _offsite_files="$(grep -o '"file":"[^"]*"' ${SNAPSHOTS_DIR}/"$1"/about.json | cut -d '"' -f 4 || :)"`,
+    `  _offsite_files="$(grep -o '"file":"[^"]*"' ${dir}/"$1"/about.json | cut -d '"' -f 4 || :)"`,
     '  if [ -z "$_offsite_files" ]; then',
     `    ${said(`The snapshot %s holds no copy of any service on ${where}, so there is nothing to copy off the server.`)} "$1" >&2`,
     "    return 0",
     "  fi",
-    `  (umask 077 && mkdir -p ${AGE_DIR} && : > ${OFFSITE_LOG}) || return 1`,
-    `  rm -f ${SNAPSHOTS_DIR}/"$1"/offsite.done`,
+    `  (umask 077 && mkdir -p ${AGE_DIR} && : > ${offsiteLog}) || return 1`,
+    `  rm -f ${dir}/"$1"/offsite.done`,
     "  _offsite_rc=0",
-    `  docker run --rm --env-file ${OFFSITE_ENV_FILE} ${environment.join(" ")} --user "$(id -u):$(id -g)" -v ${folder}/${SNAPSHOTS_DIR}/"$1":/snapshot:ro -v ${folder}/${AGE_DIR}:/tools --entrypoint sh ${IMAGES.rclone.ref} -c ${shellQuote(upload)} sh ${to} $_offsite_files < /dev/null >> ${OFFSITE_LOG} 2>&1 || _offsite_rc=$?`,
+    `  docker run --rm --env-file ${OFFSITE_ENV_FILE} ${environment.join(" ")} --user "$(id -u):$(id -g)" -v ${mountDir}/"$1":/snapshot:ro -v ${folder}/${AGE_DIR}:/tools --entrypoint sh ${IMAGES.rclone.ref} -c ${shellQuote(upload)} sh ${to} $_offsite_files < /dev/null >> ${offsiteLog} 2>&1 || _offsite_rc=$?`,
     '  if [ "$_offsite_rc" -ne 0 ]; then',
-    `    _offsite_error="$(grep -E ${shellQuote(OFFSITE_ERROR_LINES)} ${OFFSITE_LOG} | tail -n 1 | cut -c 1-500 || :)"`,
+    `    _offsite_error="$(grep -E ${shellQuote(OFFSITE_ERROR_LINES)} ${offsiteLog} | tail -n 1 | cut -c 1-500 || :)"`,
     '    if [ -n "$_offsite_error" ]; then _offsite_error="; its last error: $_offsite_error"; else _offsite_error="."; fi',
     "  fi",
     '  if [ "$_offsite_rc" -ne 0 ] && [ "$_offsite_rc" -ne 4 ]; then',
     `    ${said(`Copying the snapshot %s off the server failed, so the ${store} has no complete copy of it yet; the snapshot itself stays on ${where}, and the next snapshot tries again. ${log}`)} "$1" ${folder} "$_offsite_error" >&2`,
     "    return 1",
     "  fi",
-    `  (umask 077 && : > ${SNAPSHOTS_DIR}/"$1"/offsite.done) || return 1`,
+    `  (umask 077 && : > ${dir}/"$1"/offsite.done) || return 1`,
     ...(days === undefined
       ? []
       : [
@@ -225,12 +229,12 @@ function offsiteFunctions(plan: DeployPlan, server: string): string[] {
     "}",
     "snapshot_offsite_pending() {",
     `  _pending_since=$(( $(date +%s) - ${copy.days * 86_400} ))`,
-    `  for _pending in ${SNAPSHOTS_DIR}/*/about.json; do`,
+    `  for _pending in ${dir}/*/about.json; do`,
     '    _pending_dir="${_pending%/about.json}"',
     '    case "$_pending_dir" in *.partial | *.taking) continue ;; esac',
     '    if [ -e "$_pending_dir"/offsite.done ] || [ ! -f "$_pending_dir"/taken ]; then continue; fi',
     `    if grep -qF '"kind":"release"' "$_pending" || ! grep -qF '"file":' "$_pending"; then continue; fi`,
-    `    echo "$(cat "$_pending_dir"/taken) \${_pending_dir#${SNAPSHOTS_DIR}/}"`,
+    `    echo "$(cat "$_pending_dir"/taken) \${_pending_dir#${dir}/}"`,
     "  done | sort -r | while read -r _pending_taken _pending_id; do",
     '    if [ "$(date -u -d "$_pending_taken" +%s)" -ge "$_pending_since" ]; then',
     '      snapshot_offsite "$_pending_id" || break',
@@ -249,20 +253,20 @@ function stopOnly(plan: DeployPlan, server: string, names: readonly string[]): s
 }
 
 /** The lines that keep the newest `keep` release snapshots (named by their image digest). */
-function pruneReleases(keep: number): string[] {
+function pruneReleases(keep: number, dir: string = SNAPSHOTS_DIR): string[] {
   return [
-    `  for _each in ${SNAPSHOTS_DIR}/*/taken; do`,
+    `  for _each in ${dir}/*/taken; do`,
     '    _folder="${_each%/taken}"',
-    `    case "\${_folder#${SNAPSHOTS_DIR}/}" in *[!0-9a-f]*) continue ;; esac`,
+    `    case "\${_folder#${dir}/}" in *[!0-9a-f]*) continue ;; esac`,
     '    if [ -f "$_each" ]; then echo "$(cat "$_each") $_folder"; fi',
     `  done | sort -r | sed '1,${keep}d' | while read -r _ _folder; do rm -rf "$_folder"; done`,
   ];
 }
 
 /** The lines that keep the newest `keep` scheduled snapshots (named by their time). */
-function pruneScheduled(keep: number): string[] {
+function pruneScheduled(keep: number, dir: string = SNAPSHOTS_DIR): string[] {
   return [
-    `  for _each in ${SNAPSHOTS_DIR}/*/about.json; do`,
+    `  for _each in ${dir}/*/about.json; do`,
     `    if grep -qF '"kind":"scheduled"' "$_each" 2> /dev/null; then echo "\${_each%/about.json}"; fi`,
     `  done | sort -r | sed '1,${keep}d' | while read -r _folder; do rm -rf "$_folder"; done`,
   ];
@@ -286,6 +290,8 @@ function pruneScheduled(keep: number): string[] {
  */
 function takeCommand(plan: DeployPlan, server: string): string[] {
   const folder = appFolder(plan);
+  const dir = storageSnapshotsDir(plan, server);
+  const scheduledLog = `${dir}/scheduled.log`;
   const schedule = snapshotScheduleOf(plan);
   const file = planFilePath(plan);
   return [
@@ -340,13 +346,13 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
           `      if [ $(( _hour % ${scheduleHours(schedule.every)} )) -ne 0 ]; then return 0; fi`,
           '      _id="${_id:-$(date -u -d "@$(( _hour * 3600 ))" +%Y%m%dT%H%M%SZ)}"',
           // A deploy held the lock past the slot's tick, or the slot ran already.
-          `      if [ -e ${SNAPSHOTS_DIR}/"$_id" ]; then return 0; fi`,
-          `      (umask 077 && mkdir -p ${SNAPSHOTS_DIR} && : > ${SCHEDULED_LOG})`,
-          `      exec >> ${SCHEDULED_LOG} 2>&1`,
+          `      if [ -e ${dir}/"$_id" ]; then return 0; fi`,
+          `      (umask 077 && mkdir -p ${dir} && : > ${scheduledLog})`,
+          `      exec >> ${scheduledLog} 2>&1`,
           `      if snapshot_rotation_held ${shellQuote("Warning: OpsCrew skipped this scheduled snapshot: ")}; then return 0; fi ;;`,
         ]),
     "    *)",
-    `      if [ -n "$_id" ] && [ -e ${SNAPSHOTS_DIR}/"$_id" ]; then`,
+    `      if [ -n "$_id" ] && [ -e ${dir}/"$_id" ]; then`,
     `        ${said(`There is already a snapshot %s on ${serverWords(server)}.`)} "$_id" >&2`,
     "        return 1",
     "      fi",
@@ -374,13 +380,13 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
     "  fi",
     '  case "$_kind" in',
     "    release)",
-    ...pruneReleases(keepSnapshotsOf(plan)).map((line) => `    ${line}`),
+    ...pruneReleases(keepSnapshotsOf(plan), dir).map((line) => `    ${line}`),
     "      ;;",
     ...(schedule === undefined
       ? []
       : [
           "    scheduled)",
-          ...pruneScheduled(schedule.keep).map((line) => `    ${line}`),
+          ...pruneScheduled(schedule.keep, dir).map((line) => `    ${line}`),
           "      ;;",
         ]),
     "  esac",
@@ -405,6 +411,7 @@ function takeCommand(plan: DeployPlan, server: string): string[] {
  */
 function restoreCommand(plan: DeployPlan, server: string): string[] {
   const folder = appFolder(plan);
+  const dir = storageSnapshotsDir(plan, server);
   const app = server === APP_SERVER;
   const file = RESTORE_APPROVAL_FILE;
   const start = app ? [`    if [ -z "$_held" ]; then ${startApp(plan)}; fi`] : [];
@@ -446,7 +453,7 @@ function restoreCommand(plan: DeployPlan, server: string): string[] {
     "  fi",
     '  if [ -z "$_only" ]; then',
     '    _parts="$(snapshot_parts "$_id")"',
-    `  elif [ -f ${SNAPSHOTS_DIR}/"$_id"/"$(part_file "$_only")" ]; then`,
+    `  elif [ -f ${dir}/"$_id"/"$(part_file "$_only")" ]; then`,
     '    _parts="$_only"',
     "  else",
     `    ${said("The snapshot %s holds no copy of %s, so nothing was changed.")} "$_id" "$_only" >&2`,
@@ -559,6 +566,7 @@ function holdCommands(plan: DeployPlan): string[] {
  */
 export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): string[] {
   const folder = appFolder(plan);
+  const dir = storageSnapshotsDir(plan, server);
   const functions = snapshotFunctions(plan, server, folder);
   const app = server === APP_SERVER;
   if (functions.length === 0) return app ? holdScript(plan) : [];
@@ -598,7 +606,7 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
     // A snapshot by hand never replaces another of the same second, such as the one it restores.
     "snapshot_new_id() {",
     '  _new="$(date -u +%Y%m%dT%H%M%SZ)"',
-    `  while [ -e ${SNAPSHOTS_DIR}/"$_new" ]; do sleep 1; _new="$(date -u +%Y%m%dT%H%M%SZ)"; done`,
+    `  while [ -e ${dir}/"$_new" ]; do sleep 1; _new="$(date -u +%Y%m%dT%H%M%SZ)"; done`,
     '  echo "$_new"',
     "}",
     ...rotationHeldFunction(plan),
@@ -611,7 +619,7 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
     'if [ "${OPSCREW_SNAPSHOT_FUNCTIONS:-}" = 1 ]; then return 0; fi',
     'case "${1:-}" in',
     "  list)",
-    `    for _each in ${SNAPSHOTS_DIR}/*/about.json; do`,
+    `    for _each in ${dir}/*/about.json; do`,
     // A snapshot being taken has no place in the list.
     '      case "$_each" in *.partial/* | *.taking/*) continue ;; esac',
     '      if [ -f "$_each" ]; then cat "$_each"; fi',
@@ -648,11 +656,11 @@ export function snapshotScript(plan: DeployPlan, server: string = APP_SERVER): s
     "      delete)",
     '        [ "$#" -eq 1 ] || { snapshot_usage; exit 1; }',
     '        snapshot_id "$1"',
-    `        if [ ! -d ${SNAPSHOTS_DIR}/"$1" ]; then`,
+    `        if [ ! -d ${dir}/"$1" ]; then`,
     `          printf ${printfFormat(`There is no snapshot %s on ${where}.`)} "$1" >&2`,
     "          exit 1",
     "        fi",
-    `        rm -rf ${SNAPSHOTS_DIR}/"$1" ;;`,
+    `        rm -rf ${dir}/"$1" ;;`,
     "    esac ;;",
     "  *)",
     "    snapshot_usage",

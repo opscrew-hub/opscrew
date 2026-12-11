@@ -7,7 +7,19 @@ import {
   type HostAdapterApi,
   type HostPlanOutcome,
 } from "../shared/host-plan";
+import { storageCheckPaths } from "../storage-server/status";
 import type { CheckKey } from "./key";
+
+/**
+ * The filesystem paths the scheduled check's disk alert covers on `serverName`: `/` plus the
+ * storage folder's mount/root path on a storage server (T7615).
+ */
+export function serverDiskCheckPaths(
+  plan: Pick<DeployPlan, "servers">,
+  serverName: string,
+): string[] {
+  return ["/", ...storageCheckPaths(plan, serverName)];
+}
 
 /**
  * True when the deploy user's authorized_keys on a server OpsCrew created already holds `key` as

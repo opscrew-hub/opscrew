@@ -2501,7 +2501,8 @@ user_ok() {
 }
 keys_ok() {
   dir_as "$KEYS_DIR" root:root:755 && [ -f "$KEYS_FILE" ] && [ ! -L "$KEYS_FILE" ] || return 1
-  [ "$(stat -c '%U:%G:%a' "$KEYS_FILE" 2>/dev/null)" = root:root:644 ] && [ "$(cat "$KEYS_FILE")" = "$KEY_LINE" ]
+  _want=$(if [ -n "$PREVIOUS_KEY_LINE" ]; then printf '%s\\n%s' "$KEY_LINE" "$PREVIOUS_KEY_LINE"; else printf '%s' "$KEY_LINE"; fi)
+  [ "$(stat -c '%U:%G:%a' "$KEYS_FILE" 2>/dev/null)" = root:root:644 ] && [ "$(cat "$KEYS_FILE")" = "$_want" ]
 }
 dropin_ok() { [ -f "$DROPIN" ] && [ "$(sum_of "$DROPIN")" = "$DROPIN_SHA256" ]; }
 # sshd gives the SFTP user the drop-in's chroot, command and key file: no file read before it and
@@ -2647,6 +2648,7 @@ ${edgeOk('docker network inspect "$NETWORK" >/dev/null 2>&1')}`,
     KEYS_DIR: STORAGE_KEYS_FILE.slice(0, STORAGE_KEYS_FILE.lastIndexOf("/")),
     KEYS_FILE: STORAGE_KEYS_FILE,
     KEY_LINE: p.keyLine,
+    PREVIOUS_KEY_LINE: p.previousKeyLine ?? "",
     DROPIN: STORAGE_DROP_IN,
     DROPIN_B64: base64(dropIn),
     DROPIN_SHA256: sha256Hex(dropIn),
@@ -2677,7 +2679,7 @@ make_dir "$APP_DIR" root:root 0755
 make_dir "$APP_DIR/files" "$USER_NAME:$GROUP" 0750
 # Outside the chroot, and readable by the user: sshd opens it as the user.
 make_dir "$KEYS_DIR" root:root 0755
-printf '%s\\n' "$KEY_LINE" | write_file "$KEYS_FILE" 0644`,
+if [ -n "$PREVIOUS_KEY_LINE" ]; then printf '%s\\n%s\\n' "$KEY_LINE" "$PREVIOUS_KEY_LINE"; else printf '%s\\n' "$KEY_LINE"; fi | write_file "$KEYS_FILE" 0644`,
     ),
     apply: `install -d -m 0755 /etc/ssh/sshd_config.d
 printf '%s' "$DROPIN_B64" | base64 -d | write_file "$DROPIN" 0644
