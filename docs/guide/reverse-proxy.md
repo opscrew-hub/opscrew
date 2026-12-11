@@ -42,12 +42,12 @@ while the new proxy gets its certificates). Switching several apps at once is no
 
 ## Caddy's memory
 
-Caddy gets 64 MB of memory by default, with no swap beyond it. It needs more with more traffic and more open connections. When it runs out, the system stops it, and every site on the server goes down until it restarts. To give it more, set `target.caddyMemoryMb` in `opscrew/plan.yaml`, then run `npx opscrew provision`; the next deploy puts it live:
+Caddy gets 128 MB of memory by default, with no swap beyond it. It needs more with more traffic and more open connections. When it runs out, the system stops it, and every site on the server goes down until it restarts. Five busy apps on one server used about 55 MB, so 128 MB leaves room for a typical server. Raise it when Caddy uses more than about three quarters of its limit at busy times (`docker stats opscrew-edge-caddy-1` on the server shows both), or when it was stopped for lack of memory (`docker inspect -f '{{.State.OOMKilled}}' opscrew-edge-caddy-1` says `true`). To give it more, set `target.caddyMemoryMb` in `opscrew/plan.yaml`, then run `npx opscrew provision`; the next deploy puts it live:
 
 ```yaml
 target:
   provider: hetzner
-  caddyMemoryMb: 128 # whole MB, from 64 to 4096; 64 when absent
+  caddyMemoryMb: 256 # whole MB, from 64 to 4096; 128 when absent
 ```
 
 - **Several apps on one server** share its Caddy, which gets the largest value among them. Setting it in one app's plan is enough: while another OpsCrew app has a site on the server, a deploy of an app with a smaller value, or none, keeps the server's larger one, and says so. The apps' deploys never switch it back and forth.

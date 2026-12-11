@@ -109,7 +109,7 @@ export function appDir(plan: DeployPlan): string {
  * A deploy replaces the server's edge only with a larger one, or with the other proxy. Change it
  * with every change of the edge's Compose file; a test fails until it is changed.
  */
-export const EDGE_VERSION = 2026121001;
+export const EDGE_VERSION = 2026121101;
 
 /** The key of {@link EDGE_VERSION} in the edge's Compose file (a Compose extension field). */
 export const EDGE_VERSION_KEY = "x-opscrew-edge-version";
@@ -241,7 +241,7 @@ export function otherProxies(proxy: EdgeProxy): EdgeProxy[] {
 }
 
 /** The memory limits of the edge's containers, in MB: Caddy's when the plan sets none. */
-export const CADDY_MEMORY_MB = 64;
+export const CADDY_MEMORY_MB = 128;
 export const KAMAL_PROXY_MEMORY_MB = 32;
 const NGINX_MEMORY_MB = 64;
 /** OpenLiteSpeed idles at 11 MB and buffers up to 60 MB of request bodies in memory (`inMemBufSize`). */
@@ -594,7 +594,7 @@ function header(plan: DeployPlan): string {
     `# ${EDGE_PROXY_KEY} differs (the switch, while the server holds one OpsCrew app).`,
     ...(proxy === "caddy"
       ? [
-          "# Caddy's memory limit is the app's target.caddyMemoryMb (64 MB unless set); while other",
+          "# Caddy's memory limit is the app's target.caddyMemoryMb (128 MB unless set); while other",
           "# OpsCrew apps have sites here, a deploy keeps the server's limit when it is larger.",
         ]
       : []),

@@ -801,7 +801,7 @@ export function renderPortainerStack(plan: DeployPlan, ctx: RuntimeContext): Ren
       `${VERSION_VOLUME}:${CADDY_VERSION_DIR}:ro`,
     ],
     depends_on: ["app"],
-    // As the server edge's Caddy (FR-1325, SC-1304): `target.caddyMemoryMb`, else 64 MB.
+    // As the server edge's Caddy (FR-1325, SC-1304): `target.caddyMemoryMb`, else 128 MB.
     ...memoryLimit(caddyMemoryMb(plan)),
     ...hardened({ internal: true }),
   };

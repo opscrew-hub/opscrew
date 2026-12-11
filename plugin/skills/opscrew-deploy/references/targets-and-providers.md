@@ -127,7 +127,7 @@ before they go live and refuses unsafe ones. For an app leaving Vercel, design w
 ones it left out: pass that list on. A Portainer stack and previews always use Caddy, and a
 Portainer stack does not use additions yet.
 
-Caddy gets 64 MB of memory unless `target.caddyMemoryMb` in `opscrew/plan.yaml` sets more (a whole number of MB from 64 to 4096; refused with nginx and OpenLiteSpeed). Suggest more for a busy server or one with many apps: when Caddy runs out, every site on the server goes down at once. The apps on one server share its Caddy, which keeps the largest value among them; a deploy of an app with a smaller value never lowers it while other apps are there.
+Caddy gets 128 MB of memory unless `target.caddyMemoryMb` in `opscrew/plan.yaml` sets another value (a whole number of MB from 64 to 4096; refused with nginx and OpenLiteSpeed). Suggest more for a busy server or one with many apps: when Caddy runs out, every site on the server goes down at once. The apps on one server share its Caddy, which keeps the largest value among them; a deploy of an app with a smaller value never lowers it while other apps are there.
 
 Before the user picks OpenLiteSpeed, say what differs: a hostname the server doesn't serve gets a
 403 page instead of a closed connection; a deploy, a rollback or a certificate renewal ends

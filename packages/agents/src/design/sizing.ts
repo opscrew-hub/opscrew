@@ -333,7 +333,7 @@ export function ownServerFreeDiskGb(sizing: Pick<Sizing, "services">): number {
  * `edgeMemoryMb`) and the system's reserve (384 MB) (FR-1325), and at least the smallest
  * server of each service; with Dragonfly, at least 2 vCPUs. With the self-hosted `monitoring` on,
  * the limits count its containers on the app's server: Alloy, and the stack with `--on app`. The
- * edge counts Caddy at `caddyMb` (the plan's `target.caddyMemoryMb`; 64 MB when absent).
+ * edge counts Caddy at `caddyMb` (the plan's `target.caddyMemoryMb`; 128 MB when absent).
  */
 export function sizeFor(
   facts: ProjectFacts,

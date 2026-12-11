@@ -643,7 +643,7 @@ describe("the components in a stack", () => {
       "snapshot-mysql": ["512m", "512m"],
       snapshot: ["16m", "16m"],
       // As the server edge's Caddy and connector (SC-1304).
-      caddy: ["64m", "64m"],
+      caddy: ["128m", "128m"],
       // It only writes the version.
       stamp: ["16m", "16m"],
       cloudflared: ["32m", "32m"],

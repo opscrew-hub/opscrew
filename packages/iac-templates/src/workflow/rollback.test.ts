@@ -1501,7 +1501,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         expect(start.status, start.output).toBe(0);
         expect(serverEdge()).toBe(raised);
         expect(start.output).toContain(
-          "Caddy keeps this server's memory limit of 256 MB, which is larger than this app's 64 MB (target.caddyMemoryMb): the OpsCrew apps on the server share it.",
+          "Caddy keeps this server's memory limit of 256 MB, which is larger than this app's 128 MB (target.caddyMemoryMb): the OpsCrew apps on the server share it.",
         );
         expect(start.output).not.toContain("now has this app's settings");
         // The app's own upload stays as it came, and the resolved copy goes.
@@ -1543,7 +1543,7 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
         const start = run(rolling.start);
         expect(start.status, start.output).toBe(0);
         expect(serverEdge()).toBe(renderEdgeCompose(plan).content);
-        expect(serverCaddy()).toEqual(["64m", "64m"]);
+        expect(serverCaddy()).toEqual(["128m", "128m"]);
         expect(start.output).not.toContain("Caddy keeps");
       });
     });

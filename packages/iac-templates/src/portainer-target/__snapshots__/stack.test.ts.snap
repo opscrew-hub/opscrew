@@ -101,8 +101,8 @@ services:
       - version:/srv/opscrew-version:ro
     depends_on:
       - app
-    mem_limit: 64m
-    memswap_limit: 64m
+    mem_limit: 128m
+    memswap_limit: 128m
     security_opt:
       - no-new-privileges:true
     logging:
@@ -235,8 +235,8 @@ services:
       - version:/srv/opscrew-version:ro
     depends_on:
       - app
-    mem_limit: 64m
-    memswap_limit: 64m
+    mem_limit: 128m
+    memswap_limit: 128m
     security_opt:
       - no-new-privileges:true
     logging:
@@ -648,8 +648,8 @@ services:
       - version:/srv/opscrew-version:ro
     depends_on:
       - app
-    mem_limit: 64m
-    memswap_limit: 64m
+    mem_limit: 128m
+    memswap_limit: 128m
     security_opt:
       - no-new-privileges:true
     logging:
@@ -1337,8 +1337,8 @@ services:
       - version:/srv/opscrew-version:ro
     depends_on:
       - app
-    mem_limit: 64m
-    memswap_limit: 64m
+    mem_limit: 128m
+    memswap_limit: 128m
     security_opt:
       - no-new-privileges:true
     logging:
@@ -1907,8 +1907,8 @@ services:
       - version:/srv/opscrew-version:ro
     depends_on:
       - app
-    mem_limit: 64m
-    memswap_limit: 64m
+    mem_limit: 128m
+    memswap_limit: 128m
     security_opt:
       - no-new-privileges:true
     logging:

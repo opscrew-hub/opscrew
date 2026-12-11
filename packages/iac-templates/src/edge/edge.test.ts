@@ -87,8 +87,8 @@ describe("the edge's Compose project", () => {
     expect(doc.networks).toEqual({ "opscrew-edge": { external: true } });
   });
 
-  it("limits the memory of Caddy (64 MB) and kamal-proxy (32 MB), without swap", () => {
-    expect(doc.services.caddy).toMatchObject({ mem_limit: "64m", memswap_limit: "64m" });
+  it("limits the memory of Caddy (128 MB) and kamal-proxy (32 MB), without swap", () => {
+    expect(doc.services.caddy).toMatchObject({ mem_limit: "128m", memswap_limit: "128m" });
     expect(doc.services["kamal-proxy"]).toMatchObject({ mem_limit: "32m", memswap_limit: "32m" });
   });
 
@@ -168,10 +168,10 @@ describe("the edge's Compose project", () => {
       return [caddy?.mem_limit, caddy?.memswap_limit];
     };
 
-    it("is 64 MB, swap included, when the plan sets none", () => {
-      expect(CADDY_MEMORY_MB).toBe(64);
-      expect(caddyMemoryMb(shop)).toBe(64);
-      expect(limits(shop)).toEqual(["64m", "64m"]);
+    it("is 128 MB, swap included, when the plan sets none", () => {
+      expect(CADDY_MEMORY_MB).toBe(128);
+      expect(caddyMemoryMb(shop)).toBe(128);
+      expect(limits(shop)).toEqual(["128m", "128m"]);
     });
 
     it("is the plan's target.caddyMemoryMb, swap included, on every access mode", () => {
@@ -190,8 +190,8 @@ describe("the edge's Compose project", () => {
         .filter(([line, other]) => line !== other);
       expect(after).toHaveLength(before.length);
       expect(changed).toEqual([
-        ["    mem_limit: 64m", "    mem_limit: 256m"],
-        ["    memswap_limit: 64m", "    memswap_limit: 256m"],
+        ["    mem_limit: 128m", "    mem_limit: 256m"],
+        ["    memswap_limit: 128m", "    memswap_limit: 256m"],
       ]);
       // In Caddy's service, after kamal-proxy's (whose limit stays 32 MB).
       const caddy = after.indexOf("  caddy:");
@@ -245,8 +245,8 @@ describe("the edge's Compose project", () => {
       sha256: hash([...modes, ...modes.map(on("nginx"))]),
       openlitespeed: hash(modes.map(on("openlitespeed"))),
     }).toEqual({
-      version: 2026121001,
-      sha256: "846c3a408552e30e233a309d21004e7441d908ba3f3604b0c62e8d9c65a91adf",
+      version: 2026121101,
+      sha256: "7c4cc3d8e25b33291c68cc966d69b4f8d0919691d4f1210d4c3ca19dd2a132d5",
       openlitespeed: "1cb6c4103660b634d9562d6458c69d38ec30654dc84a63c72c862edecf1f5933",
     });
   });

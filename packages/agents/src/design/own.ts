@@ -292,7 +292,7 @@ export interface OwnServerOptionInput {
   components?: Components;
   /** The server's proxy (`target.edge`), whose memory the sizing counts; Caddy by default. */
   edge?: EdgeProxy;
-  /** Caddy's memory limit (`target.caddyMemoryMb`), which the sizing counts; 64 MB by default. */
+  /** Caddy's memory limit (`target.caddyMemoryMb`), which the sizing counts; 128 MB by default. */
   caddyMb?: number;
   /** A preview server's cap: its memory line counts that many previews. */
   previewCap?: number;
