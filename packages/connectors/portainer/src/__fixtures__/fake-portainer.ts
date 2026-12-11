@@ -144,6 +144,8 @@ export interface FakeSwarmConfig {
   EndpointId: number;
   name: string;
   content: string;
+  /** A service still uses it: Docker refuses to remove it (400, "… is in use …"). */
+  inUse?: true;
 }
 
 /** How a command run in a container ended. */
@@ -181,6 +183,8 @@ export interface FakeVolume {
   EndpointId: number;
   Name: string;
   project?: string;
+  /** A Swarm stack's volume: `project` is its `com.docker.stack.namespace` label, not Compose's. */
+  swarm?: true;
   /**
    * No container mounts it, even while its project's stack has containers (a scheduled drill's
    * scratch volume once its loop is gone). By default every container of the stack uses it.
@@ -657,6 +661,24 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     state.swarmConfigs.push({ EndpointId: env.Id, name, content });
     return reply(201, { ID: `cfg-${state.swarmConfigs.length}` });
   });
+  route("DELETE", /^\/api\/endpoints\/(\d+)\/docker\/configs\/([^/]+)$/, ({ match, user }) => {
+    const env = envFor(user, match[1]);
+    if (isReply(env)) return env;
+    if (!env.swarm || env.swarmManager === false) {
+      return reply(503, { message: "This node is not a swarm manager" });
+    }
+    const name = decodeURIComponent(match[2] ?? "");
+    const config = (state.swarmConfigs ?? []).find(
+      (item) => item.EndpointId === env.Id && item.name === name,
+    );
+    if (config === undefined) return reply(404, { message: `config ${name} not found` });
+    // Swarmkit refuses with InvalidArgument, which Docker answers as 400.
+    if (config.inUse) {
+      return reply(400, { message: `config '${name}' is in use by the following service: svc` });
+    }
+    state.swarmConfigs = (state.swarmConfigs ?? []).filter((item) => item !== config);
+    return reply(204);
+  });
   route("GET", /^\/api\/endpoints\/(\d+)\/docker\/containers\/json$/, ({ match, user }) => {
     const env = envFor(user, match[1]);
     if (isReply(env)) return env;
@@ -772,7 +794,12 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
           Name: volume.Name,
           Driver: "local",
           Labels:
-            volume.project === undefined ? null : { "com.docker.compose.project": volume.project },
+            volume.project === undefined
+              ? null
+              : {
+                  [volume.swarm ? "com.docker.stack.namespace" : "com.docker.compose.project"]:
+                    volume.project,
+                },
         })),
       Warnings: null,
     });

@@ -12,6 +12,8 @@ import {
   COMPOSE_ONEOFF_LABEL,
   COMPOSE_PROJECT_LABEL,
   COMPOSE_SERVICE_LABEL,
+  SWARM_STACK_LABEL,
+  SwarmConfigNameSchema,
   VolumeNameSchema,
 } from "./names";
 import {
@@ -143,9 +145,10 @@ export interface NetworkInspection {
   internal: boolean;
 }
 
-/** A Docker volume, reduced to its name and Compose project. */
+/** A Docker volume, reduced to its name and its Compose project or Swarm stack. */
 export interface VolumeSummary {
   name: string;
+  /** Its Compose project, or its Swarm stack (`com.docker.stack.namespace`). */
   project?: string;
 }
 
@@ -251,6 +254,11 @@ export interface PortainerClient {
   listSwarmConfigs(environmentId: number): Promise<SwarmConfigSummary[]>;
   /** `POST /api/endpoints/{id}/docker/configs/create` (Swarm manager only). */
   createSwarmConfig(environmentId: number, input: { name: string; content: string }): Promise<void>;
+  /**
+   * `DELETE /api/endpoints/{id}/docker/configs/{name}` (Swarm manager only): `in-use` when Docker
+   * refuses because a service still uses it (left for a later run), `absent` when it is gone.
+   */
+  removeSwarmConfig(environmentId: number, name: string): Promise<"removed" | "absent" | "in-use">;
   /** `GET /api/endpoints/{id}/docker/containers/json?all=1` (an administrator sees all). */
   listContainers(environmentId: number): Promise<ContainerSummary[]>;
   /**
@@ -283,7 +291,10 @@ export interface PortainerClient {
     containerId: string,
     input: { command: readonly string[]; env: Readonly<Record<string, string>> },
   ): Promise<number>;
-  /** `GET /api/endpoints/{id}/docker/volumes` (Compose volumes only). */
+  /**
+   * `GET /api/endpoints/{id}/docker/volumes`: every volume, with its Compose project or Swarm stack
+   * (`com.docker.stack.namespace`) as `project`.
+   */
   listVolumes(environmentId: number): Promise<VolumeSummary[]>;
   /** `DELETE /api/endpoints/{id}/docker/volumes/{name}`. */
   removeVolume(environmentId: number, name: string): Promise<"removed" | "absent">;
@@ -629,7 +640,7 @@ export function portainerClient(
         "list the environment's containers",
       );
       return list.map((svc) => {
-        const stack = svc.Spec?.Labels?.["com.docker.stack.namespace"];
+        const stack = svc.Spec?.Labels?.[SWARM_STACK_LABEL];
         const ports = new Set<number>();
         for (const port of svc.Endpoint?.Ports ?? []) {
           if (port.PublishedPort !== undefined && port.PublishedPort > 0) {
@@ -666,6 +677,32 @@ export function portainerClient(
         action: `create the Swarm config ${input.name}`,
         access: "create Swarm configs on the environment",
       });
+    },
+    async removeSwarmConfig(environmentId, name) {
+      const valid = SwarmConfigNameSchema.safeParse(name);
+      if (!valid.success) {
+        throw new OpsCrewError("INVALID_INPUT", "That is not a Swarm config name.");
+      }
+      try {
+        const result = await call({
+          method: "DELETE",
+          path: `/api/endpoints/${id(environmentId)}/docker/configs/${encodeURIComponent(valid.data)}`,
+          action: `remove the Swarm config ${valid.data}`,
+          access: "remove Swarm configs on the environment",
+          notFound: "absent",
+        });
+        return result === "absent" ? "absent" : "removed";
+      } catch (error) {
+        // Docker answers 400 (swarmkit's InvalidArgument) for a config a service uses; 409 too.
+        if (
+          error instanceof PortainerApiError &&
+          (error.status === 400 || error.status === 409) &&
+          /\bin use\b/i.test(error.message)
+        ) {
+          return "in-use";
+        }
+        throw error;
+      }
     },
     async listContainers(environmentId) {
       const list = await get(
@@ -827,7 +864,9 @@ export function portainerClient(
         "list the environment's volumes",
       );
       return (body.Volumes ?? []).map((volume) => {
-        const project = volume.Labels?.[COMPOSE_PROJECT_LABEL];
+        // A Swarm stack's volume carries its stack's name instead of a Compose project.
+        const project =
+          volume.Labels?.[COMPOSE_PROJECT_LABEL] ?? volume.Labels?.[SWARM_STACK_LABEL];
         return { name: volume.Name, ...(project !== undefined && { project }) };
       });
     },
