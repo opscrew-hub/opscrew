@@ -1,7 +1,6 @@
 import { sha256Hex } from "@opscrew/core";
 import { VERIFIER_KEYS_DIR, VERIFIER_SCRIPT } from "@opscrew/server-agent";
 import { composeFile } from "../addons/compose";
-import { CADDY_MEMORY_MB } from "../edge";
 import { IMAGES } from "../pins";
 import { memoryLimit } from "../runtime/components";
 import { hardened } from "../runtime/services";
@@ -45,6 +44,9 @@ export const STORAGE_EDGE_NETWORK = "opscrew-storage";
  */
 export const VERIFIER_MEMORY_MB = 64;
 
+/** The storage edge's Caddy memory limit, in MB: it serves one app's files or Garage alone. */
+export const STORAGE_CADDY_MEMORY_MB = 64;
+
 /** The verifier's internal network: no route out, and only Caddy beside it. */
 const VERIFY = "verify";
 
@@ -61,8 +63,8 @@ const VERIFIER_HEALTHCHECK = {
 /**
  * The storage edge's `compose.yaml` (project {@link STORAGE_EDGE_PROJECT}), with `caddyfile`, the
  * Caddyfile beside it.
- * - Caddy: the pinned image with Caddy's default limit ({@link CADDY_MEMORY_MB}), ports 80, 443
- *   and 443/udp, no capability but binding, its data in named volumes. For `sftp-links` it is in the `opscrew-storage` group and reads the
+ * - Caddy: the pinned image with 64 MB, ports 80, 443 and 443/udp, no capability but binding, its
+ *   data in named volumes. For `sftp-links` it is in the `opscrew-storage` group and reads the
  *   files folder through a read-only bind that Docker must not create, so it can't start while the
  *   volume is missing (FR-7613); for `s3` it joins {@link STORAGE_EDGE_NETWORK}.
  * - The verifier (`sftp-links`): the pinned Node image running `verifier.mjs` as the deploy user,
@@ -77,7 +79,7 @@ export function renderStorageCompose(input: StorageEdgeInput, caddyfile: string)
   const caddy = {
     image: IMAGES.caddy.ref,
     restart: "unless-stopped",
-    ...memoryLimit(CADDY_MEMORY_MB),
+    ...memoryLimit(STORAGE_CADDY_MEMORY_MB),
     ports: ["80:80", "443:443", "443:443/udp"],
     ...(links ? { group_add: [String(input.gid)] } : {}),
     volumes: [
