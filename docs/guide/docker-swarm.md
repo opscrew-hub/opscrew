@@ -62,8 +62,8 @@ that names every feature it can't carry and what to change. For each one:
 
 | Your plan uses | What to do instead |
 |---|---|
-| A release command (`app.releaseCommand`), which a Swarm stack can't run before the new version starts | Run it yourself before each deploy, and remove `app.releaseCommand` from `opscrew/plan.yaml`. |
-| A service's one-time setup, which a Swarm stack can't run once the service is healthy: PostgreSQL with extensions, separate logins or a replica, or a MongoDB replica set | Turn that service off in the plan (`services` → the service → `enabled: false`) and run it yourself, or use a hosted one. |
+| A release command (`app.releaseCommand`), which a Swarm stack can't run before the new version starts | Run the migrations in the app's start command, or yourself before each deploy, and remove `app.releaseCommand` from `opscrew/plan.yaml`. `npx opscrew design` stops here before it writes the plan. |
+| A service's one-time setup, which a Swarm stack can't run once the service is healthy: PostgreSQL with extensions or a replica, or a MongoDB replica set | Turn that service off in the plan (`services` → the service → `enabled: false`) and run it yourself, or use a hosted one. |
 | A service that needs a kernel setting on the host (OpenSearch and Elasticsearch need `vm.max_map_count = 262144`), which OpsCrew never sets on a Swarm's nodes | Use a hosted one, or turn the service off in the plan and run it yourself. |
 | HTTP Basic Auth (`security.basicAuth`) | Protect the app another way, then remove `security.basicAuth` from the plan. |
 | Cloudflare origin TLS between Cloudflare and the stack's Caddy | Serve the app through the Cloudflare Tunnel instead (`npx opscrew interview`). |
@@ -73,6 +73,17 @@ that names every feature it can't carry and what to change. For each one:
 
 Then run the command again. If the app needs one of these as it is, deploy it to a server or a
 Docker host without Swarm.
+
+PostgreSQL's separate logins need a one-time setup too, so on a Swarm `npx opscrew design` plans
+PostgreSQL with one login, which the app and its migrations share, and no connection pooler, and
+says so. Each refusal above comes before anything changes: `npx opscrew design` checks the plan
+before it writes it, and `npx opscrew provision` before its first call to Cloudflare or Portainer.
+
+## Moves
+
+OpsCrew doesn't move an app to or from a Swarm yet. [Moving to another provider](retarget.md) and
+[moving the Cloudflare setup to another account](cloudflare-move.md) stop before they change
+anything when either side runs on a Swarm.
 
 ## The single manager
 
