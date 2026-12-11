@@ -241,7 +241,9 @@ describe("requireNoSmallerDisk", () => {
   });
 
   it("refuses a created own server's smaller disk, lets a larger size through, and warns of a custom one", async () => {
-    const creator = CLOUD_PROVIDERS.find(({ id }) => setsUpByHostPlan(id));
+    const creator = CLOUD_PROVIDERS.find(
+      ({ id, terraform }) => setsUpByHostPlan(id) && !terraform.connectorServerAdoption,
+    );
     if (creator === undefined) throw new Error("no provider sets its servers up by host plans");
     const ladder = creator.connector({ env: {} }).catalog();
     const [small, medium] = (await ladder.listOffers()).sort((a, b) => a.diskGb - b.diskGb);

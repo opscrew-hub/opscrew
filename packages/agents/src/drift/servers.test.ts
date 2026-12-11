@@ -7,6 +7,7 @@ import {
 import type { RemoteExec } from "@opscrew/contracts";
 import { OpsCrewError, sha256Hex } from "@opscrew/core";
 import { renderServerCompose } from "@opscrew/iac-templates";
+import { DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { networkSteps, serverNetworkInputs, wireGuardPresharedKey } from "../network";
 import { recordGeneratedEntries } from "../shared/app-secrets";
@@ -127,6 +128,44 @@ describe("serversDrift: every server of a split app (US2 #4)", () => {
           : serverFacts({ network: null }),
     });
     expect(differences).toEqual([]);
+  });
+
+  it("checks a copy's app.env.previous, the values a rollback puts back, as it checks app.env; none is no difference", async () => {
+    const world = await splitWorld();
+    // Server data runs a copy of the app beside the database.
+    const plan = DeployPlanSchema.parse({
+      ...world.plan,
+      app: { ...world.plan.app, servers: ["data"] },
+    });
+    const previous = (file: HostFacts["runtimeFiles"][number] | undefined) =>
+      serversDrift(world.deps, plan, [], {
+        services: { remote: world.remote },
+        inspect: async (remote) =>
+          serverFacts({
+            network: null,
+            runtimeFiles: remote.host === DATA_HOST && file !== undefined ? [file] : [],
+          }),
+      }).then((found) =>
+        found.map((d) => `${d.title}: ${d.detail}`).filter((l) => l.includes("app.env.previous")),
+      );
+
+    expect(
+      await previous({ app: "shop", name: "app.env.previous", kind: "absent", sha256: null }),
+    ).toEqual([]);
+    expect(
+      await previous({
+        app: "shop",
+        name: "app.env.previous",
+        kind: "file",
+        owner: "root",
+        group: "root",
+        mode: "644",
+        sha256: null,
+      }),
+    ).toEqual([
+      "Server data: OpsCrew's runtime files of the app: /srv/apps/shop/app.env.previous is owned by root:root, so the deploy workflow (which logs in as deploy) may not be able to replace it. Run `chown deploy:deploy /srv/apps/shop/app.env.previous` as root on the server.",
+      "Server data: OpsCrew's runtime files of the app: /srv/apps/shop/app.env.previous holds secrets but other users on the server can read it (mode 644). Run `chmod 600 /srv/apps/shop/app.env.previous` on the server.",
+    ]);
   });
 
   it("says when a server's network state could not be read, and when a server is unreachable", async () => {

@@ -30,18 +30,22 @@ import {
 import { ShellHarness } from "./__fixtures__/shell-harness";
 import { BESZEL_TOKEN_PLACEHOLDER, checkKeyLine, sshdDropIn } from "./constants";
 import {
+  dataVolumeInspectScript,
   inspectHost,
   inspectRunners,
   inspectRunnersScript,
   inspectScript,
   privilegeProbeScript,
+  storageServerInspectScript,
 } from "./inspect";
 import {
   planAddon,
+  planDataVolume,
   planHost,
   planPortainer,
   planRunner,
   planRunnerHost,
+  planStorage,
   planTeardown,
   planUndo,
 } from "./plan";
@@ -316,6 +320,47 @@ async function everyPlan(): Promise<HostPlan[]> {
       disable: {},
     }),
   );
+  // A storage server (feature 076): its volume or the user's folder, then SFTP and the edge.
+  const noVolume = {
+    mounted: false,
+    marker: null,
+    sizeBytes: null,
+    usedBytes: null,
+    diskBytes: null,
+    filesystemBytes: null,
+  };
+  const storage = { app: "shop", server: "files", hostname: "files.example.com" };
+  const storageFacts = {
+    owner: null,
+    user: false,
+    edge: false,
+    group: { gid: 999, exists: false },
+    deploy: { uid: 1000, gid: 1000 },
+    allowUsers: [],
+    allowGroups: [],
+  };
+  const edgeFiles = [
+    { path: "compose.yaml", content: "name: opscrew-storage\n" },
+    { path: "Caddyfile", content: "files.example.com {\n}\n" },
+  ];
+  plans.push(
+    planDataVolume(noVolume, {
+      app: "shop",
+      server: "files",
+      devicePath: "/dev/disk/by-id/scsi-0HC_Volume_1001",
+      sizeGb: 20,
+    }),
+    planDataVolume(noVolume, { app: "shop", server: "files", dir: "/srv/files", mount: true }),
+    planStorage(storageFacts, {
+      ...storage,
+      kind: "sftp-links",
+      root: "/srv/storage",
+      networkRange: "10.200.4.0/24",
+      publicKey: ed25519PublicKey(),
+      files: [...edgeFiles, { path: "verifier.mjs", content: "console.log('verifier');\n" }],
+    }),
+    planStorage(storageFacts, { ...storage, kind: "s3", root: "/srv/files", files: edgeFiles }),
+  );
   return plans;
 }
 
@@ -348,6 +393,8 @@ describe("generated scripts", () => {
         "setup/previews",
         "setup/beszel",
         "setup/alloy",
+        "setup/data-volume",
+        "setup/storage",
         "teardown/check-key",
         "teardown/beszel",
         "teardown/alloy",
@@ -380,6 +427,8 @@ describe("generated scripts", () => {
       const scripts = new Map<string, string>([
         ["inspect", inspectScript()],
         ["runners.inspect", inspectRunnersScript()],
+        ["data-volume.inspect", dataVolumeInspectScript("/srv/storage")],
+        ["storage.inspect", storageServerInspectScript()],
         ["privilege", privilegeProbeScript()],
         ["record.read", readRecordScript()],
         ["record.write", writeRecordScript(JSON.stringify({ app: "shop", note: "it's quoted" }))],
@@ -715,8 +764,9 @@ esac`;
       const up = calls.indexOf(`${edge} up -d kamal-proxy`);
       expect(up).toBeGreaterThan(-1);
       expect(calls.indexOf(`${edge} exec -T kamal-proxy kamal-proxy remove shop`)).toBe(up + 1);
+      // Through Caddy's admin API: a `caddy reload` would start a second Caddy in its container.
       expect(calls).toContain(
-        `${edge} exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`,
+        `${edge} exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load`,
       );
       expect(h.exists("/srv/edge/sites/shop.caddy")).toBe(false);
       // An app that was never deployed has no route: that is fine.
@@ -770,7 +820,7 @@ esac`;
       expect(h.exists("/srv/edge/sites/blog.conf")).toBe(true);
       const edge = `docker compose -p opscrew-edge -f ${h.posix("/srv/edge/compose.yaml")}`;
       expect(h.calls()).toContain(`${edge} exec -T nginx sh -c nginx -t && nginx -s reload`);
-      expect(h.calls().some((call) => call.includes("caddy reload"))).toBe(false);
+      expect(h.calls().some((call) => call.includes(" exec -T caddy "))).toBe(false);
       expect(h.run(verify).status).toBe(0);
     } finally {
       h.dispose();
@@ -822,7 +872,7 @@ esac`;
       // The script in the edge's container (the harness moves every /etc/opscrew path it sees).
       const reload = h.posix("/etc/opscrew/reload.sh");
       expect(h.calls()).toContain(`${edge} exec -T openlitespeed sh ${reload}`);
-      expect(h.calls().some((call) => call.includes("caddy reload"))).toBe(false);
+      expect(h.calls().some((call) => call.includes(" exec -T caddy "))).toBe(false);
       expect(h.run(verify).status).toBe(0);
     } finally {
       h.dispose();

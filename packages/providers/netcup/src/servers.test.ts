@@ -309,3 +309,80 @@ describe("netcup server adoption, approved serverId authority (FR-6308), and sna
     ).rejects.toThrow(/claimed concurrently by another app \(other-app\)/i);
   });
 });
+
+describe("netcup servers by OpsCrew's names", () => {
+  /** SCP with `servers` listed, each call heard in `calls`; every change succeeds. */
+  function scp(servers: NetcupServer[], calls: string[] = []) {
+    const fetch: FetchLike = async (url, init) => {
+      const method = init?.method ?? "GET";
+      const path = String(url).replace(NETCUP_API_URL, "");
+      if (String(url) === NETCUP_TOKEN_URL) {
+        return jsonResponse({ access_token: "access-tok", expires_in: 300 });
+      }
+      calls.push(`${method} ${path}`);
+      if (method === "GET" && path === "/api/v1/servers") {
+        return jsonResponse(
+          servers.map(({ id, name, nickname, disabled }) => ({ id, name, nickname, disabled })),
+        );
+      }
+      const one = /^\/api\/v1\/servers\/(\d+)\?loadServerLiveInfo=true$/.exec(path);
+      if (method === "GET" && one) {
+        return jsonResponse(servers.find((server) => server.id === Number(one[1])));
+      }
+      if (method === "PATCH") return jsonResponse({ uuid: "task", state: "PENDING" }, 202);
+      if (method === "GET" && path.startsWith("/api/v1/tasks/")) {
+        return jsonResponse({ uuid: "task", state: "FINISHED" });
+      }
+      return jsonResponse({ message: `unexpected ${method} ${path}` }, 404);
+    };
+    return new NetcupClient({
+      credentials: { refreshToken: "tok-names", userId: 5 },
+      fetch,
+      sleep: async () => {},
+    });
+  }
+  const server = (id: number, nickname: string | null): NetcupServer => ({
+    id,
+    name: `v${id}`,
+    nickname,
+    disabled: false,
+    serverLiveInfo: { state: "RUNNING" },
+  });
+
+  it("names a tagged server by its label after the app's tag, else by the app", async () => {
+    const api = netcupServerApi(
+      scp([
+        server(300, "opscrew-app:shop"),
+        server(301, "opscrew-app:shop db"),
+        server(302, "opscrew-app:blog"),
+        server(303, null),
+        // A note in brackets after the tag is not a label: the server keeps the app's name.
+        server(304, "opscrew-app:shop (ordered in the portal)"),
+      ]),
+    );
+    expect(await api.findAppServers("shop", ["shop", "v303"])).toEqual([
+      { id: "300", name: "shop", status: "running" },
+      { id: "301", name: "db", status: "running" },
+      { id: "303", name: "v303", status: "running", nameOnly: true },
+      { id: "304", name: "shop", status: "running" },
+    ]);
+  });
+
+  it("refuses to release a server tagged for another app, changing nothing", async () => {
+    const calls: string[] = [];
+    const client = scp([server(400, "opscrew-app:blog")], calls);
+    await expect(releaseServer(client, "400", { app: "shop" })).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("tagged for another OpsCrew app (blog)"),
+    });
+    expect(calls.filter((call) => !call.startsWith("GET "))).toEqual([]);
+
+    // Its own app's server is released: the tag cleared, then shut down.
+    const own = scp([server(401, "opscrew-app:shop")], calls);
+    await releaseServer(own, "401", { app: "shop" });
+    expect(calls.filter((call) => call.startsWith("PATCH "))).toEqual([
+      "PATCH /api/v1/servers/401",
+      "PATCH /api/v1/servers/401",
+    ]);
+  });
+});

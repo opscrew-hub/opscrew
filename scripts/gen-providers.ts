@@ -202,6 +202,19 @@ const DeclarationSchema = z.strictObject({
       envVar: z.string().regex(PREFIX, "must be an upper-case environment variable name"),
     })
     .optional(),
+  volume: z
+    .strictObject({
+      minGb: z.number().int("must be a whole number of GB").positive("must be at least 1 GB"),
+      maxGb: z.number().int("must be a whole number of GB").positive("must be at least 1 GB"),
+      resize: z.enum(["online", "stopped", "unknown"], {
+        error: 'must be "online", "stopped" or "unknown"',
+      }),
+    })
+    .refine((volume) => volume.maxGb >= volume.minGb, {
+      path: ["maxGb"],
+      message: "must be at least minGb",
+    })
+    .optional(),
 });
 
 /** A path in the declaration as problems name it, for example `credentials.redaction[0]`. */

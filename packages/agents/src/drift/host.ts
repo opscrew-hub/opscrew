@@ -18,6 +18,7 @@ import {
   planHost,
   type RuntimeFileName,
   runtimeFilePath,
+  SECRET_RUNTIME_FILES,
   SHARED_DIRS,
   TAILSCALE_INTERFACE,
   tunnelDir,
@@ -137,6 +138,8 @@ export const AREA_TITLES: Readonly<Record<HostStepId, string>> = {
   "app-record": "The app's record (in /etc/opscrew/apps)",
   "dns-updater": "The address updater (keeps the app's DNS records at this server's address)",
   drills: "Scheduled restore drills (their recipe, values and cron line)",
+  "data-volume": "The storage volume or folder",
+  storage: "The storage server's SFTP login and storage edge",
   "github-runner": "The GitHub Actions runner",
   edge: "The shared edge (/srv/edge)",
   "tunnel-connector": "Cloudflare Tunnel connector",
@@ -684,8 +687,9 @@ export function runtimeFileDetails(
   for (const file of [...files, ...unreported]) {
     const path = file.name === "site" ? expected.sitePath : runtimeFilePath(app, file.name);
     const wanted = (expected.rendered as Record<string, string | undefined>)[file.name];
-    // The env files, each service's `<service>.env` included.
-    const secret = file.name.endsWith(".env");
+    // The files with secrets, each service's `<service>.env` included.
+    const secret =
+      (SECRET_RUNTIME_FILES as readonly string[]).includes(file.name) || file.name.endsWith(".env");
     if (file.kind === "absent") {
       const role = runtimeFileRole(file.name, expected);
       if (deployed && role !== "") out.push(`${path} (${role}) is missing. ${REDEPLOY}`);
@@ -898,7 +902,9 @@ function stepDetails(facts: HostFacts, step: HostStep, app: string, applied?: Ho
       return tunnelDetails(facts, step, app);
     case "portainer":
       return portainerDetails(facts, step);
-    // Planned by planNetwork, planPublicSsh, planServerFirewall and planGrant, never in the setup plan drift compares with.
+    // Planned by planNetwork, planPublicSsh, planServerFirewall, planGrant, planDataVolume and planStorage, never in the setup plan drift compares with.
+    case "data-volume":
+    case "storage":
     case "network":
     case "network-filter":
     case "public-ssh":

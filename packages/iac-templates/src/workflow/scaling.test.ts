@@ -2,13 +2,16 @@
 // Feature 033 (T3307 & T3308): serial 1-by-1 rolling deploy, rollback, and secret rotation across
 // web and worker copy servers, keeping single-copy workflows unchanged.
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { APP_SERVER, DeployPlanSchema } from "@opscrew/plan-schema";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { testContext, testPlan } from "../__fixtures__/plans";
 import { workflowWithScripts } from "./__fixtures__/deploy-scripts";
 import { withMonitoring } from "./__fixtures__/plans";
-import { shWorks } from "./__fixtures__/sh";
+import { fakeBin, runSh, shWorks } from "./__fixtures__/sh";
 import {
   copyServerEnvSecrets,
   copyServerPrepullCommands,
@@ -343,3 +346,104 @@ describe("033 secret rotation across copy servers (T3308)", () => {
     },
   );
 });
+
+describe.skipIf(!shWorks())(
+  "a copy server's rollback when the app server's start failed (077)",
+  () => {
+    const RUNNING = `ghcr.io/acme/shop@sha256:${"b".repeat(64)}`;
+    const OLDER = `ghcr.io/acme/shop@sha256:${"9".repeat(64)}`;
+    const BEFORE = "GREETING=hello-from-before";
+    const NOW = "GREETING=hello-from-the-new-run";
+    let work = "";
+    beforeEach(() => {
+      work = mkdtempSync(join(tmpdir(), "opscrew-copy-rollback-")).replaceAll("\\", "/");
+      fakeBin(work, {
+        // `ssh … deploy@host <command>` runs the command here, /srv mapped to $WORK/srv; `sh -s`
+        // reads its script on stdin, as over SSH.
+        ssh: [
+          "#!/usr/bin/env bash",
+          'while [[ "$1" != deploy@* ]]; do shift; done',
+          "shift",
+          'if [[ "$1" == sh && "$2" == -s ]]; then shift 3; exec sh -s -- "$@"; fi',
+          'cmd="$*"',
+          'exec sh -c "${cmd//\\/srv\\//$WORK/srv/}"',
+        ].join("\n"),
+        scp: "#!/bin/sh\nexit 0",
+        flock: "#!/bin/sh\nexit 0",
+        docker: [
+          "#!/bin/sh",
+          'echo "docker $*" >> "$WORK/docker.log"',
+          'if [ "$1" = login ]; then cat > /dev/null; fi',
+        ].join("\n"),
+      });
+      mkdirSync(join(work, "srv", "apps", "shop"), { recursive: true });
+    });
+    afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+    const appFile = (name: string) => join(work, "srv", "apps", "shop", name);
+    const read = (name: string) =>
+      existsSync(appFile(name)) ? readFileSync(appFile(name), "utf8").trim() : undefined;
+    const env = () => ({ WORK: work, OPSCREW_APPS_DIR: `${work}/srv/apps` });
+
+    it("puts the copy's values back and leaves it on the image it runs, after an earlier deploy finished there", () => {
+      for (const monitored of [false, true]) {
+        const plan = monitored
+          ? monitoredScaledPlan({ withWorkerCopy: true })
+          : scaledPlan({ withWorkerCopy: true });
+        // What the last deploy, which finished, left on worker-1.
+        rmSync(join(work, "docker.log"), { force: true });
+        writeFileSync(appFile(".env"), `APP_IMAGE=${RUNNING}\n`);
+        writeFileSync(appFile(".env.previous"), `APP_IMAGE=${OLDER}\n`);
+        writeFileSync(appFile("app.env"), `${BEFORE}\n`);
+        writeFileSync(appFile(".start.switched"), "");
+        // This run's step on worker-1 before the app's start: the new values of a rollout of them.
+        const step = deploySteps(plan).find(
+          (s) => s.name === "Prepare and pre-pull on copy server worker-1",
+        );
+        const script = join(work, "prepull.sh");
+        writeFileSync(script, step?.run ?? "");
+        const prepull = spawnSync("bash", [script], {
+          env: {
+            ...process.env,
+            ...env(),
+            PATH: `${work}/bin:${process.env.PATH ?? ""}`,
+            HOST: "203.0.113.11",
+            IMAGE: RUNNING,
+            GITHUB_ACTOR: "octocat",
+            RUNNER_TEMP: `${work}/tmp`,
+            REGISTRY_TOKEN: "registry-token-placeholder",
+            [copyServerEnvSecrets("worker-1").appEnv]: NOW,
+          },
+          encoding: "utf8",
+        });
+        expect(prepull.status, `${prepull.stdout}${prepull.stderr}`).toBe(0);
+        expect(read("app.env")).toBe(NOW);
+        if (monitored) expect(read("mask.re")).toBe("(hello-from-the-new-run)");
+
+        // The app server's start failed, so the copy's deploy step never ran.
+        const rollback = runSh(copyServerRollbackCommands(plan, "worker-1"), [RUNNING], env());
+        expect(rollback.stdout, rollback.output).toBe("unchanged");
+        expect(read(".env")).toBe(`APP_IMAGE=${RUNNING}`);
+        expect(read(".env.previous")).toBe(`APP_IMAGE=${OLDER}`);
+        expect(read("app.env")).toBe(BEFORE);
+        if (monitored) expect(read("mask.re")).toBe("(hello-from-before)");
+        expect(readFileSync(join(work, "docker.log"), "utf8")).not.toContain("compose up");
+      }
+    });
+
+    it("with monitoring, a copy that runs a service masks that service's values again beside the app's", () => {
+      const plan = monitoredScaledPlan({ withHybridCache: true });
+      // What this run's step on web-2 left before the app's start failed: the new values beside
+      // the ones before them, and the cache's settings, which web-2 runs.
+      writeFileSync(appFile(".env"), `APP_IMAGE=${RUNNING}\n`);
+      writeFileSync(appFile("app.env.previous"), `${BEFORE}\n`);
+      writeFileSync(appFile("app.env"), `${NOW}\n`);
+      writeFileSync(appFile("cache.env"), "CACHE_SETTING=kept-by-the-cache-env\n");
+
+      const rollback = runSh(copyServerRollbackCommands(plan, "web-2"), [RUNNING], env());
+      expect(rollback.stdout, rollback.output).toBe("unchanged");
+      expect(read("app.env")).toBe(BEFORE);
+      expect(read("mask.re")).toBe("(kept-by-the-cache-env|hello-from-before)");
+    });
+  },
+);

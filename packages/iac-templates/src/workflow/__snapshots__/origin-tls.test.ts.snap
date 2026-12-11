@@ -76,6 +76,7 @@ if [ "\${2:-deploy}" != rollback ] && [ -f .controllers/paused ]; then
   printf '::error::Deploys of shop are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env prod --resume\` to resume deploys.\\n' "$_pause_detail"
   exit 1
 fi
+rm -f .start.switched
 echo started > .start.outcome
 export APP_IMAGE="$1"
 RUN_IMAGE="$1"
@@ -178,7 +179,7 @@ mkdir -p "$EDGE_DIR"/sites "$EDGE_DIR"/tls
   if [ -f "$EDGE_DIR"/sites/shop.additions ]; then cp "$EDGE_DIR"/sites/shop.additions .additions.previous; fi
   cp edge/sites/shop.caddy "$EDGE_DIR"/sites/shop.caddy
   cp additions.caddy "$EDGE_DIR"/sites/shop.additions
-  if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
+  if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
     if [ "\${_switch_mode:-}" = rolling ]; then
       if [ -n "\${old:-}" ]; then
         _old_first="$(printf '%s' "$old" | awk '{print $1}')"
@@ -309,7 +310,7 @@ if [ "$database" = keep ]; then
   _switch_mode=rolling
   install_edge
   _switch_mode=""
-  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
   for id in $old; do
     docker stop "$id" > /dev/null
     docker rm "$id" > /dev/null
@@ -325,7 +326,7 @@ else
   fi
   trap 'docker compose exec -T app-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
   docker compose exec -T app-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+  printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
   docker compose up -d --no-deps --remove-orphans app
   new="$(docker compose ps -aq app)"
   name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -447,7 +448,7 @@ if [[ "\${MODE:-deploy}" != rollback ]]; then
 fi
 ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop'
 scp -r "\${ssh_opts[@]}" opscrew/runtime/compose.yaml opscrew/runtime/edge opscrew/proxy/additions.caddy "deploy@\${HOST}:/srv/apps/shop/"
-printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/app.env'
+printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop/.start.switched && umask 077 && { if [ -f /srv/apps/shop/app.env ]; then cp -p /srv/apps/shop/app.env /srv/apps/shop/app.env.previous; else rm -f /srv/apps/shop/app.env.previous; fi; } && cat > /srv/apps/shop/app.env'
 printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop/db.env'
 case "\${OPSCREW_ORIGIN_TLS:-}" in
   *"-----BEGIN CERTIFICATE-----"*"PRIVATE KEY-----"*) ;;

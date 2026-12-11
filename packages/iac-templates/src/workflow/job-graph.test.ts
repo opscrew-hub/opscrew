@@ -193,6 +193,8 @@ interface Run {
   fail?: readonly string[];
   /** The branch the run is on (`github.ref`, default `refs/heads/main`, also the default branch). */
   ref?: string;
+  /** The outputs of the jobs that give them here, in place of `<job>'s <output>`. */
+  outputs?: Record<string, Record<string, Value>>;
 }
 
 type Result = "success" | "failure" | "skipped";
@@ -232,6 +234,8 @@ function simulate(content: string, run: Run) {
     github: {
       run_attempt: run.attempt ?? "1",
       ref: run.ref ?? "refs/heads/main",
+      // A push has inputs {} (S3); a dispatch has its inputs.
+      event_name: Object.keys(run.inputs ?? {}).length === 0 ? "push" : "workflow_dispatch",
       event: { repository: { default_branch: "main" } },
     },
   };
@@ -256,9 +260,11 @@ function simulate(content: string, run: Run) {
     const runs = truthy(evaluate(status ? condition : `success() && (${condition})`, scopeOf(id)));
     results[id] = !runs ? "skipped" : run.fail?.includes(id) ? "failure" : "success";
     if (results[id] === "success") {
-      outputs[id] = Object.fromEntries(
-        Object.keys(jobs[id]?.outputs ?? {}).map((name) => [name, `${id}'s ${name}`]),
-      );
+      outputs[id] =
+        run.outputs?.[id] ??
+        Object.fromEntries(
+          Object.keys(jobs[id]?.outputs ?? {}).map((name) => [name, `${id}'s ${name}`]),
+        );
     }
   }
   return { results, value: (id: string, text: string) => evaluate(inner(text), scopeOf(id)) };
@@ -300,6 +306,23 @@ const MOVE_PAUSED: Run = {
 };
 const PROMOTION_PAUSED: Run = { ...PROMOTION, paused: pausedFor("shop/prod") };
 
+/**
+ * `opscrew values set --redeploy`'s dispatch (FR-7713), and the changes job's outputs when the
+ * image reads nothing changed since the running commit: the running image's digest.
+ */
+const VALUES_ONLY: Run = {
+  inputs: { digest: "", tag: "", rollback: false, values_only: true },
+  outputs: { changes: { image: "same", digest: DIGEST } },
+};
+/** The same dispatch when the image reads a changed file: no digest, so it builds. */
+const VALUES_CHANGED: Run = {
+  ...VALUES_ONLY,
+  outputs: { changes: { image: "changed", decision: "deploy" } },
+};
+/** The dispatches that give verify a digest, a values-only rollout's included (an expression). */
+const GIVES_DIGEST =
+  "inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)";
+
 const PAUSED = `contains(vars.OPSCREW_DEPLOY_PAUSED, '"shop/prod"')`;
 /** The deploy jobs' guard: the environment's branch, or a promoted one's default branch. */
 const ON_MAIN = "github.ref == 'refs/heads/main'";
@@ -314,7 +337,7 @@ describe("a server environment that follows its branch (S3)", () => {
   const flow = content(plan);
   const jobs = jobsOf(flow);
 
-  it("takes digest, tag and rollback by hand, optional, besides its pushes", () => {
+  it("takes digest, tag, rollback and values_only by hand, optional, besides its pushes", () => {
     const on = (parse(flow) as { on: Record<string, unknown> }).on;
     expect(Object.keys(on)).toEqual(["push", "workflow_dispatch"]);
     expect(on.workflow_dispatch).toEqual({
@@ -339,6 +362,12 @@ describe("a server environment that follows its branch (S3)", () => {
           type: "boolean",
           default: false,
         },
+        values_only: {
+          description: expect.stringContaining("`opscrew values set --redeploy` sets it"),
+          required: false,
+          type: "boolean",
+          default: false,
+        },
       },
     });
     expect(templates.ROLLBACK_INPUTS).toEqual({
@@ -351,6 +380,7 @@ describe("a server environment that follows its branch (S3)", () => {
   it("has the needs and the conditions S3 ran", () => {
     expect(Object.keys(jobs)).toEqual([
       "branch",
+      "changes",
       "paused",
       "build",
       "verify",
@@ -367,14 +397,29 @@ describe("a server environment that follows its branch (S3)", () => {
       "${{ !cancelled() && needs.build.result == 'success' && needs.deploy.result == 'success' }}";
     expect(shape).toEqual({
       branch: { if: `\${{ !(${ON_MAIN}) }}` },
-      paused: { if: `\${{ !(inputs.rollback || inputs.digest) && ${PAUSED} }}` },
-      build: { if: `\${{ ${ON_MAIN} && (!(inputs.rollback || inputs.digest)) }}` },
-      verify: { if: `\${{ ${ON_MAIN} && (inputs.rollback || inputs.digest) }}` },
+      changes: {
+        if: "${{ github.event_name == 'push' || (inputs.values_only && !inputs.digest) }}",
+      },
+      // After changes, as it says nothing on a skip: a skipped or failed changes job still says why.
+      paused: {
+        needs: "changes",
+        if: `\${{ !cancelled() && needs.changes.outputs.decision != 'skip' && (!(inputs.rollback || inputs.digest) && ${PAUSED}) }}`,
+      },
+      // Its own status check: a skipped (a dispatch) or failed changes job still builds.
+      build: {
+        needs: "changes",
+        if: `\${{ ${ON_MAIN} && (!cancelled() && !(${GIVES_DIGEST}) && needs.changes.outputs.decision != 'skip') }}`,
+      },
+      // Its own status check too: changes is skipped in a rollback and a move.
+      verify: {
+        needs: "changes",
+        if: `\${{ ${ON_MAIN} && (!cancelled() && (${GIVES_DIGEST})) }}`,
+      },
       deploy: {
         needs: ["build", "verify"],
         if: `\${{ ${ON_MAIN} && (!cancelled() && (needs.build.result == 'success' || needs.verify.result == 'success') && (inputs.rollback || inputs.digest || !${PAUSED})) }}`,
       },
-      sign: { needs: "build" },
+      sign: { needs: "build", if: "${{ !cancelled() && needs.build.result == 'success' }}" },
       tag: { needs: ["build", "deploy"], if: afterBuild },
       prune: { needs: ["build", "deploy"], if: afterBuild },
       label: {
@@ -389,10 +434,49 @@ describe("a server environment that follows its branch (S3)", () => {
 
   it("builds and deploys on a push, and by hand without inputs", () => {
     const all = ["build", "deploy", "label", "prune", "sign", "tag"];
-    expect(ran(flow, PUSH)).toEqual(all);
+    // A push first compares itself with the running version; a run by hand doesn't.
+    expect(ran(flow, PUSH)).toEqual([...all, "changes"].sort());
     expect(ran(flow, BY_HAND)).toEqual(all);
     // Another environment's pause is not this one's.
-    expect(ran(flow, { inputs: {}, paused: pausedFor("shop/staging") })).toEqual(all);
+    expect(ran(flow, { inputs: {}, paused: pausedFor("shop/staging") })).toEqual(
+      [...all, "changes"].sort(),
+    );
+  });
+
+  it("SC-7704: runs no build, image check, deploy or job after them when nothing the app uses changed", () => {
+    const skip: Run = { ...PUSH, outputs: { changes: { decision: "skip", image: "same" } } };
+    expect(ran(flow, skip)).toEqual(["changes"]);
+    expect(simulate(flow, skip).results).toMatchObject({
+      build: "skipped",
+      verify: "skipped",
+      deploy: "skipped",
+      sign: "skipped",
+      tag: "skipped",
+      prune: "skipped",
+      label: "skipped",
+    });
+  });
+
+  it("SC-7704: deploys as today after deploy, and after a failed changes job", () => {
+    const all = ["build", "changes", "deploy", "label", "prune", "sign", "tag"];
+    const deploy: Run = { ...PUSH, outputs: { changes: { decision: "deploy", image: "changed" } } };
+    expect(ran(flow, deploy)).toEqual(all);
+    const failed = simulate(flow, { ...PUSH, fail: ["changes"] });
+    expect(failed.results).toMatchObject({
+      changes: "failure",
+      build: "success",
+      deploy: "success",
+    });
+    expect(ran(flow, { ...PUSH, fail: ["changes"] })).toEqual(all);
+    // The deploy takes the build's image, as it does today.
+    const env = jobs.deploy?.steps.find((s) => s.id === "start")?.env ?? {};
+    expect(failed.value("deploy", env.IMAGE ?? "")).toBe("build's image");
+  });
+
+  it("compares only a push: a run by hand, a rollback and a move have no changes job running", () => {
+    for (const run of [BY_HAND, ROLLBACK, MOVE]) {
+      expect(simulate(flow, run).results.changes).toBe("skipped");
+    }
   });
 
   it("would skip prune on every push without its condition, as S3 found on GitHub", () => {
@@ -404,9 +488,26 @@ describe("a server environment that follows its branch (S3)", () => {
   });
 
   it("builds and signs a push while paused, and only says why it does not deploy", () => {
-    expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "paused", "sign"]);
+    expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "changes", "paused", "sign"]);
     const move = JSON.stringify({ "shop/prod": { reason: "move", since: SINCE } });
-    expect(ran(flow, { inputs: {}, paused: move })).toEqual(["build", "paused", "sign"]);
+    expect(ran(flow, { inputs: {}, paused: move })).toEqual(["build", "changes", "paused", "sign"]);
+    // A failed changes job still builds, and a run by hand has none: both still say why.
+    expect(ran(flow, { ...PUSH_PAUSED, fail: ["changes"] })).toEqual([
+      "build",
+      "changes",
+      "paused",
+      "sign",
+    ]);
+    expect(ran(flow, { ...BY_HAND, paused: pausedFor("shop/prod") })).toEqual([
+      "build",
+      "paused",
+      "sign",
+    ]);
+  });
+
+  it("says nothing of the pause on a push that changed nothing the app uses: it built nothing", () => {
+    const skip: Run = { ...PUSH_PAUSED, outputs: { changes: { decision: "skip", image: "same" } } };
+    expect(ran(flow, skip)).toEqual(["changes"]);
   });
 
   it("only fails a run started by hand, a rollback or a move on another branch", () => {
@@ -419,6 +520,62 @@ describe("a server environment that follows its branch (S3)", () => {
   it("deploys a rollback's image after verify, paused or not, and labels it", () => {
     expect(ran(flow, ROLLBACK)).toEqual(["deploy", "label", "verify"]);
     expect(ran(flow, ROLLBACK_PAUSED)).toEqual(["deploy", "label", "verify"]);
+  });
+
+  it("SC-7706: deploys the running digest in a values-only rollout, checked as a rollback's, with no build", () => {
+    expect(ran(flow, VALUES_ONLY)).toEqual(["changes", "deploy", "label", "verify"]);
+    const { value } = simulate(flow, VALUES_ONLY);
+    // The digest's provenance check, its commit tag its build's (a rollback's own without a tag).
+    const provenance = jobs.verify?.steps.find((s) => s.id === "provenance")?.env ?? {};
+    expect(value("verify", provenance.DIGEST ?? "")).toBe(DIGEST);
+    expect(value("verify", provenance.TAG ?? "")).toBe("");
+    expect(value("verify", provenance.DIGEST ?? "")).toBe(
+      simulate(flow, MOVE).value("verify", provenance.DIGEST ?? ""),
+    );
+    // A deploy, not a rollback: the start script runs the release command.
+    const start = jobs.deploy?.steps.find((s) => s.id === "start")?.env ?? {};
+    expect(value("deploy", start.IMAGE ?? "")).toBe("verify's image");
+    expect(value("deploy", start.MODE ?? "")).toBe("deploy");
+    expect(value("label", jobs.label?.steps[1]?.env?.IMAGE ?? "")).toBe("verify's image");
+  });
+
+  it("SC-7706: runs the deploy's steps in a values-only rollout as in a full deploy, health check and rollback included", () => {
+    const steps = jobs.deploy?.steps ?? [];
+    const pushed = simulate(flow, BY_HAND).value;
+    const rolled = simulate(flow, VALUES_ONLY).value;
+    const expressions = steps.flatMap((s) => [
+      ...(s.if === undefined ? [] : [s.if]),
+      ...Object.entries(s.env ?? {})
+        // Only the image and its tag come from another job: verify's, not build's.
+        .filter(([name, text]) => name !== "IMAGE" && name !== "TAG" && /^\$\{\{.*\}\}$/.test(text))
+        .map(([, text]) => text),
+    ]);
+    expect(steps.some((s) => s.id === "health")).toBe(true);
+    expect(steps.some((s) => s.name?.startsWith("Roll back"))).toBe(true);
+    for (const text of expressions)
+      expect(rolled("deploy", text), text).toEqual(pushed("deploy", text));
+  });
+
+  it("builds in a values-only rollout when the image changed or the changes job failed, and without values_only", () => {
+    const all = ["build", "deploy", "label", "prune", "sign", "tag"];
+    expect(ran(flow, VALUES_CHANGED)).toEqual([...all, "changes"].sort());
+    const failed: Run = { inputs: VALUES_ONLY.inputs, fail: ["changes"] };
+    expect(ran(flow, failed)).toEqual([...all, "changes"].sort());
+    expect(
+      simulate(flow, failed).value(
+        "deploy",
+        "${{ needs.build.outputs.image || needs.verify.outputs.image }}",
+      ),
+    ).toBe("build's image");
+    // values_only false: a run by hand, as today, with no comparison.
+    expect(ran(flow, { inputs: { ...VALUES_ONLY.inputs, values_only: false } })).toEqual(all);
+  });
+
+  it("does not roll out values while the environment's deploys are paused", () => {
+    const paused = { ...VALUES_ONLY, paused: pausedFor("shop/prod") };
+    expect(ran(flow, paused)).toEqual(["changes", "paused", "verify"]);
+    const move = JSON.stringify({ "shop/prod": { reason: "move", since: SINCE } });
+    expect(simulate(flow, { ...VALUES_ONLY, paused: move }).results.deploy).toBe("skipped");
   });
 
   it("FR-3027: skips the check from outside after a deploy a move's marker held or that started the app on its copied data", () => {
@@ -593,11 +750,15 @@ describe("Portainer and the local runner, as a server", () => {
 
   it("have a server's job graph and inputs", () => {
     const on = (flow: string) => (parse(flow) as { on: Record<string, unknown> }).on;
-    const server = on(content(serverPlan())).workflow_dispatch;
+    const server = on(content(serverPlan())).workflow_dispatch as { inputs: object };
+    const { values_only: _valuesOnly, ...inputs } = server.inputs as Record<string, unknown>;
+    // The local runner's server rolls out values only; Portainer has no values-only rollout.
+    expect(on(local).workflow_dispatch).toEqual(server);
+    expect(on(portainer).workflow_dispatch).toEqual({ inputs });
     for (const flow of [portainer, local]) {
-      expect(on(flow).workflow_dispatch).toEqual(server);
       expect(Object.keys(jobsOf(flow))).toEqual([
         "branch",
+        "changes",
         "paused",
         "build",
         "verify",
@@ -605,9 +766,12 @@ describe("Portainer and the local runner, as a server", () => {
         "prune",
         "label",
       ]);
-      expect(ran(flow, PUSH)).toEqual(["build", "deploy", "label", "prune"]);
+      expect(ran(flow, PUSH)).toEqual(["build", "changes", "deploy", "label", "prune"]);
       expect(ran(flow, BY_HAND)).toEqual(["build", "deploy", "label", "prune"]);
-      expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "paused"]);
+      expect(ran(flow, PUSH_PAUSED)).toEqual(["build", "changes", "paused"]);
+      const skip: Run = { ...PUSH, outputs: { changes: { decision: "skip", image: "same" } } };
+      expect(ran(flow, skip)).toEqual(["changes"]);
+      expect(ran(flow, { ...skip, paused: PUSH_PAUSED.paused })).toEqual(["changes"]);
       expect(ran(flow, ROLLBACK_PAUSED)).toEqual(["deploy", "label", "verify"]);
     }
     const promoted = content(
@@ -677,13 +841,17 @@ describe("the paused job", { timeout: 180_000 }, () => {
   const job = (text: string) => jobsOf(text).paused as JobDoc;
 
   it("holds no permission and no secret, and reads the variable through its environment", () => {
+    // Only a server's workflow that takes values_only says what a values-only rollout skipped.
+    const valuesOnly = {
+      VALUES_ONLY: "${{ inputs.values_only && needs.changes.outputs.digest || '' }}",
+    };
     const flows = [
-      [prod, "shop/prod"],
-      [content(portainerTestPlan()), "shop/prod"],
-      [renderWorkflow(cloudflarePlan(), ctx).content, "example-app/prod"],
-      [renderWorkflow(pagesPlan(), ctx).content, "example-app/prod"],
+      [prod, "shop/prod", valuesOnly],
+      [content(portainerTestPlan()), "shop/prod", {}],
+      [renderWorkflow(cloudflarePlan(), ctx).content, "example-app/prod", {}],
+      [renderWorkflow(pagesPlan(), ctx).content, "example-app/prod", {}],
     ] as const;
-    for (const [flow, key] of flows) {
+    for (const [flow, key, extra] of flows) {
       const paused = job(flow);
       expect(paused.permissions).toEqual({});
       expect(paused["runs-on"]).toBe("ubuntu-latest");
@@ -691,6 +859,7 @@ describe("the paused job", { timeout: 180_000 }, () => {
       expect(paused.steps[0]?.env).toEqual({
         KEY: key,
         PAUSED: "${{ vars.OPSCREW_DEPLOY_PAUSED }}",
+        ...extra,
       });
       expect(paused.steps[0]?.run).not.toContain("${{");
       expect(JSON.stringify(paused)).not.toContain("secrets.");
@@ -717,7 +886,8 @@ describe("the paused job", { timeout: 180_000 }, () => {
     "}",
   ].join("\n");
 
-  function say(flow: string, paused: string, fakes: string) {
+  /** The paused job's step run by bash; `VALUES_ONLY` is empty unless `env` sets it. */
+  function say(flow: string, paused: string, fakes: string, env: Record<string, string> = {}) {
     const step = job(flow).steps[0];
     writeFileSync(join(work, "summary"), "");
     const result = spawnSync("bash", ["-c", `${fakes}\n${step?.run ?? ""}`], {
@@ -727,6 +897,8 @@ describe("the paused job", { timeout: 180_000 }, () => {
         PAUSED: paused,
         GITHUB_SHA: "f".repeat(40),
         GITHUB_STEP_SUMMARY: `${work}/summary`,
+        VALUES_ONLY: "",
+        ...env,
       },
       encoding: "utf8",
     });
@@ -764,6 +936,15 @@ describe("the paused job", { timeout: 180_000 }, () => {
     expect(result.summary).toBe(text);
     // Only the short commit and digest: never the commit rolled back from.
     expect(result.out).not.toContain(FROM.slice(0, 7));
+  });
+
+  it.skipIf(!bash)("says a values-only rollout neither built nor rolled out its values", () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const result = say(prod, pausedFor("shop/prod"), jqFake, { VALUES_ONLY: digest });
+    expect(result.status, result.out).toBe(0);
+    const text = `${ROLLED_BACK} This run would have rolled out new values for fffffff but didn't deploy them. \`opscrew rollback --resume --deploy\` deploys the branch's latest commit.`;
+    expect(result.out.trim()).toBe(`::notice::${text}`);
+    expect(result.summary).toBe(text);
   });
 
   it.skipIf(!bash)("names a further app's flags, and promotion for a promoted environment", () => {

@@ -3,7 +3,8 @@
 exports[`the build job on the environment's runner (build: runner) > runs on the environment's label with the steps GitHub's machines run 1`] = `
 "  build:
     name: Build the image
-    if: \${{ github.ref == 'refs/heads/main' && (!(inputs.rollback || inputs.digest)) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}
     runs-on: [self-hosted, opscrew-shop-staging]
     defaults:
       run:
@@ -206,7 +207,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           fi
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'mkdir -p /srv/apps/shop-staging'
           scp -r "\${ssh_opts[@]}" opscrew/environments/staging/runtime/compose.yaml opscrew/environments/staging/runtime/edge "deploy@\${HOST}:/srv/apps/shop-staging/"
-          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/app.env'
+          printf '%s\\n' "\${OPSCREW_APP_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'rm -f /srv/apps/shop-staging/.start.switched && umask 077 && { if [ -f /srv/apps/shop-staging/app.env ]; then cp -p /srv/apps/shop-staging/app.env /srv/apps/shop-staging/app.env.previous; else rm -f /srv/apps/shop-staging/app.env.previous; fi; } && cat > /srv/apps/shop-staging/app.env'
           printf '%s\\n' "\${OPSCREW_SERVICE_DB_ENV:-}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/db.env'
           ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'umask 077 && cat > /srv/apps/shop-staging/snapshot.sh.new && mv -f /srv/apps/shop-staging/snapshot.sh.new /srv/apps/shop-staging/snapshot.sh' <<'SNAPSHOT'
           # OpsCrew's snapshots of shop-staging's data on the app's server, generated from opscrew/environments/staging/plan.yaml; each deploy uploads it.
@@ -1095,6 +1096,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             printf '::error::Deploys of shop-staging are paused after an automatic rollback%s, so OpsCrew refused this deploy and changed nothing. Inspect the crashing release, then run \`npx opscrew rollback --env staging --resume\` to resume deploys.\\n' "$_pause_detail"
             exit 1
           fi
+          rm -f .start.switched
           echo started > .start.outcome
           export APP_IMAGE="$1"
           RUN_IMAGE="$1"
@@ -1189,7 +1191,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             if [ -f "$EDGE_DIR"/sites/shop-staging.additions ]; then cp "$EDGE_DIR"/sites/shop-staging.additions .additions.previous; fi
             cp edge/sites/shop-staging.caddy "$EDGE_DIR"/sites/shop-staging.caddy
             rm -f "$EDGE_DIR"/sites/shop-staging.additions
-            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile < /dev/null; then
+            if ! edge up -d --wait --remove-orphans || ! edge exec -T caddy curl -sS --fail-with-body -H Content-Type:text/caddyfile --data-binary @/etc/caddy/Caddyfile http://127.0.0.1:2019/load < /dev/null; then
               if [ "\${_switch_mode:-}" = rolling ]; then
                 if [ -n "\${old:-}" ]; then
                   _old_first="$(printf '%s' "$old" | awk '{print $1}')"
@@ -1320,7 +1322,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             _switch_mode=rolling
             install_edge
             _switch_mode=""
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
             for id in $old; do
               docker stop "$id" > /dev/null
               docker rm "$id" > /dev/null
@@ -1336,7 +1338,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             fi
             trap 'docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; docker logout ghcr.io > /dev/null 2>&1' EXIT
             docker compose exec -T app-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy pause shop-staging --drain-timeout 30s --max-pause 90s < /dev/null > /dev/null 2>&1 || true
-            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env
+            printf 'APP_IMAGE=%s\\n' "$APP_IMAGE" > .env && : > .start.switched
             docker compose up -d --no-deps --remove-orphans app
             new="$(docker compose ps -aq app)"
             name="$(docker inspect --format '{{.Name}}' "$new")"
@@ -1451,6 +1453,13 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             ) || true
           }
           edge() { docker compose -p opscrew-edge -f "$EDGE_DIR"/compose.yaml "$@"; }
+          values=
+          if [ -f app.env.previous ] && ! cmp -s app.env app.env.previous; then values=1; fi
+          restore_values() {
+            if [ -n "$values" ]; then
+              cp -p app.env.previous app.env
+            fi
+          }
           if [ -f .database.changed ]; then
             marked="$(sed -n 's/^target=//p' .database.changed)"
             before="$(sed -n 's/^APP_IMAGE=//p' .database.changed)"
@@ -1488,6 +1497,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
                 fi
               fi
               rm -f .database.changed
+              restore_values
               docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
               docker compose up -d --no-deps app-proxy
               trap 'docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true; edge exec -T kamal-proxy kamal-proxy resume shop-staging < /dev/null > /dev/null 2>&1 || true' EXIT
@@ -1504,12 +1514,14 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
               docker compose exec -T app-proxy kamal-proxy resume shop-staging < /dev/null
             } >&2
             if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-            rm -f .env.previous .processes.previous
+            rm -f .env.previous .processes.previous .start.switched
             echo "$result"
             exit 0
           fi
-          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then echo unchanged; exit 0; fi
-          if [ ! -f .env.previous ] || cmp -s .env .env.previous; then echo no-previous; exit 0; fi
+          if [ ! -f .start.switched ]; then restore_values; echo unchanged; exit 0; fi
+          if ! grep -qxF "APP_IMAGE=$1" .env 2> /dev/null; then restore_values; echo unchanged; exit 0; fi
+          if [ ! -f .env.previous ]; then echo no-previous; exit 0; fi
+          if cmp -s .env .env.previous && [ -z "$values" ]; then echo no-previous; exit 0; fi
           outcome="$(cat .start.outcome 2> /dev/null || true)"
           if [ "$outcome" != kept ]; then
             why=start; if [ "$outcome" = finished ]; then why=check; fi
@@ -1517,6 +1529,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
           fi
           APP_IMAGE="$(sed -n 's/^APP_IMAGE=//p' .env.previous)"
           export APP_IMAGE
+          restore_values
           {
             docker network inspect opscrew-edge > /dev/null 2>&1 || docker network create opscrew-edge > /dev/null
             docker compose up -d --no-deps app-proxy
@@ -1539,7 +1552,7 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
             done
           } >&2
           if [ -f .release.previous ] && grep -qF "\\"digest\\":\\"$1\\"" .release 2> /dev/null; then mv -f .release.previous .release; fi
-          rm -f .env.previous .processes.previous
+          rm -f .env.previous .processes.previous .start.switched
           echo restored
           REMOTE
           outcome=unchanged

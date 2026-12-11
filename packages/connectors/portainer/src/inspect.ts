@@ -17,6 +17,7 @@ import { OpsCrewNameSchema, withNextStackNames } from "./names";
 const OptionsSchema = z.strictObject({
   environmentId: z.int().positive().optional(),
   names: z.array(OpsCrewNameSchema).max(16),
+  allowSwarm: z.boolean().optional(),
 });
 
 /** Stops inspecting after a rejected token: every further call would be refused too. */
@@ -34,7 +35,7 @@ class TokenRejected extends Error {}
  */
 export async function inspectPortainer(
   client: PortainerClient,
-  opts: { environmentId?: number; names: readonly string[] },
+  opts: { environmentId?: number; names: readonly string[]; allowSwarm?: boolean },
 ): Promise<PortainerFacts> {
   const parsed = OptionsSchema.safeParse({ ...opts, names: [...opts.names] });
   if (!parsed.success) {
@@ -43,7 +44,7 @@ export async function inspectPortainer(
       `inspectPortainer needs a positive environment id and OpsCrew's stack names (opscrew-<app>…): ${zodIssues(parsed.error, Number.POSITIVE_INFINITY)}`,
     );
   }
-  const { environmentId } = parsed.data;
+  const { environmentId, allowSwarm = false } = parsed.data;
   // An app's beside stacks (while it moves to another Cloudflare account) are read by name too.
   const names = withNextStackNames(new Set(parsed.data.names.map((name) => name.toLowerCase())));
   const found: PortainerFinding[] = [];
@@ -112,7 +113,7 @@ export async function inspectPortainer(
       return;
     }
     out.environment = { id: env.id, name: env.name };
-    const kind = unsupportedKind(env);
+    const kind = unsupportedKind(env, allowSwarm);
     if (kind !== undefined) {
       found.push(finding.environmentType(env.name, kind));
       return;
@@ -124,8 +125,32 @@ export async function inspectPortainer(
     const info = await read(() => client.dockerInfo(env.id), "use the environment");
     if (info !== undefined) {
       if (info.swarmActive) {
-        found.push(finding.environmentType(env.name, "a Docker Swarm"));
-        return;
+        if (!allowSwarm) {
+          found.push(finding.environmentType(env.name, "a Docker Swarm"));
+          return;
+        }
+        if (info.swarmControlAvailable === false) {
+          found.push(finding.swarmWorkerNode(env.name));
+          return;
+        }
+        const swarmId =
+          info.swarmId ??
+          (await read(() => client.swarmInfo(env.id), "inspect the Docker Swarm"))?.id;
+        if (swarmId === undefined) {
+          found.push(finding.swarmWorkerNode(env.name));
+          return;
+        }
+        out.environment.swarm = {
+          id: swarmId,
+          ...(info.swarmNodeId !== undefined && { nodeId: info.swarmNodeId }),
+          ...(info.swarmNodes !== undefined && { nodes: info.swarmNodes }),
+          ...(info.swarmManagers !== undefined && { managers: info.swarmManagers }),
+        };
+        // One manager, so every plan reads the same node, which the stack keeps its data on.
+        if (info.swarmManagers !== undefined && info.swarmManagers > 1) {
+          found.push(finding.swarmManagers(env.name, info.swarmManagers));
+        }
+        if (info.swarmNodeId === undefined) found.push(finding.swarmNodeIdMissing(env.name));
       }
       const arch = dockerArchitecture(info.architecture);
       if (arch === undefined) {
@@ -151,6 +176,13 @@ export async function inspectPortainer(
       out.stacks.push(item);
     }
 
+    if (out.environment.swarm !== undefined) {
+      const configs = await read(
+        () => client.listSwarmConfigs(env.id),
+        "list the environment's Swarm configs",
+      );
+      if (configs !== undefined) out.swarmConfigs = configs;
+    }
     const registries = await read(() => client.listEnvironmentRegistries(env.id));
     if (registries !== undefined) out.registries = registries;
     const volumes = await read(() => client.listVolumes(env.id));
@@ -171,14 +203,22 @@ export async function inspectPortainer(
       "list the registries (administrators only)",
     );
     if (entries !== undefined) out.registryEntries = entries;
+    const swarmServices =
+      out.environment.swarm !== undefined
+        ? await read(
+            () => client.listSwarmServices(env.id),
+            "list the environment's Swarm services",
+          )
+        : undefined;
+    if (swarmServices !== undefined) out.swarmServices = swarmServices;
     const containers = await read(
       () => client.listContainers(env.id),
       "list the environment's containers",
     );
-    if (containers !== undefined) {
+    if (containers !== undefined || swarmServices !== undefined) {
       const projects = new Map<string, number>();
       const ports = new Map<string, { port: number; project?: string }>();
-      for (const container of containers) {
+      for (const container of containers ?? []) {
         const project = container.project?.toLowerCase();
         if (project !== undefined && names.has(project)) {
           projects.set(project, (projects.get(project) ?? 0) + 1);
@@ -188,6 +228,14 @@ export async function inspectPortainer(
           ports.set(`${port}/${container.project ?? ""}`, {
             port,
             ...(container.project !== undefined && { project: container.project }),
+          });
+        }
+      }
+      for (const svc of swarmServices ?? []) {
+        for (const port of svc.publishedPorts) {
+          ports.set(`${port}/${svc.stack ?? svc.name}`, {
+            port,
+            project: svc.stack ?? svc.name,
           });
         }
       }
@@ -236,12 +284,12 @@ export function environmentKind(type: number): EnvironmentKind {
   }
 }
 
-/** Plain-English kind of an environment OpsCrew refuses, or `undefined` for a Docker host. */
-function unsupportedKind(env: PortainerEnvironmentFacts): string | undefined {
+/** Plain-English kind of an environment OpsCrew refuses, or `undefined` for a supported Docker host/Swarm. */
+function unsupportedKind(env: PortainerEnvironmentFacts, allowSwarm: boolean): string | undefined {
   switch (env.kind) {
     case "docker":
     case "docker-agent":
-      return env.swarm === true ? "a Docker Swarm" : undefined;
+      return env.swarm === true && !allowSwarm ? "a Docker Swarm" : undefined;
     case "edge":
       return "an Edge agent environment";
     case "kubernetes":

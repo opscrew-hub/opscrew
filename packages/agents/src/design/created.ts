@@ -1,8 +1,10 @@
 import type { ComputeCatalog, ComputeOffer } from "@opscrew/contracts";
-import { lowerFirst, OpsCrewError, toPosixRelative } from "@opscrew/core";
+import { formatMoney, lowerFirst, OpsCrewError, taxLabel, toPosixRelative } from "@opscrew/core";
 import { caddyMemoryMb, type EdgeProxy } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
+  type CostEstimate,
+  CostEstimateSchema,
   type DeployPlan,
   DeployPlanSchema,
   likelyCloudflareZone,
@@ -17,11 +19,13 @@ import { DNS_ELSEWHERE, ISP_TERMS, LARGE_MEDIA, updaterTokenReach } from "../hom
 import { UPDATER_TOKEN_VAR, updaterTokenRecipe } from "../home/token";
 import { requireNoSharedPreviews } from "../previews/host";
 import { vpsConnector } from "../providers";
-import { readCreatedServer } from "../shared/server-record";
+import { adoptsServers, readCreatedServer } from "../shared/server-record";
 import type { Components, DesignedComponents } from "./components";
+import { setupFeeTerm } from "./cost";
 import type { HomeDesign } from "./home";
 import {
   CREATED_SERVER_PRICE_NOTE,
+  noServerCost,
   OWN_SERVER_BACKUPS_NOTE,
   type OwnServerDesign,
   type OwnServerOptionInput,
@@ -49,6 +53,8 @@ export interface CreatedServerOptionInput
 export interface CreatedServerDesign extends OwnServerDesign {
   /** The plan's `target.created`. */
   created: CreatedTarget;
+  /** What design says of its price. */
+  priceNote: string;
 }
 
 function meets(offer: ComputeOffer, sizing: Sizing): boolean {
@@ -103,21 +109,91 @@ function shrinkingDisk(
 }
 
 /**
+ * The provider's location for the requirements' region (its first there), where the user orders a
+ * server OpsCrew adopts (ADR 0029, D14).
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the requirements record no region the provider has
+ * a location for.
+ */
+function orderedLocation(
+  definition: ReturnType<typeof cloudProvider>,
+  requirements: Requirements,
+): string {
+  const { region } = requirements;
+  const location = region === undefined ? undefined : definition.regions.locations[region]?.[0];
+  if (location !== undefined) return location;
+  throw new OpsCrewError(
+    "PHASE_PRECONDITION",
+    `opscrew/requirements.yaml doesn't say where most of the app's users are, so OpsCrew can't tell where to order the ${definition.serverNoun} at ${definition.displayName}.`,
+    {
+      hint: "Run `opscrew interview` again: it asks where most of your users are. Then run `opscrew design` again.",
+    },
+  );
+}
+
+/**
+ * What a server the user orders at `definition` costs there (`server` at `location`, its monthly
+ * price billed by the provider), and how design says so, with its one-time setup fee beside the
+ * monthly price. A custom size the catalogue doesn't list has no price OpsCrew knows.
+ */
+function orderedPrice(
+  definition: ReturnType<typeof cloudProvider>,
+  server: ComputeOffer,
+  custom: boolean,
+  location: string,
+): { cost: CostEstimate; priceNote: string } {
+  const { displayName, serverNoun, regions } = definition;
+  const where = regions.locationNames?.[location] ?? location;
+  if (custom) {
+    return {
+      cost: noServerCost(
+        `The ${serverNoun} you order at ${displayName} (no price: a size OpsCrew has no price for)`,
+        server.monthly.currency,
+        server.asOf,
+      ),
+      priceNote: `No price: OpsCrew has no price for this size; ${displayName} bills the ${serverNoun} you order there.`,
+    };
+  }
+  const price = `${formatMoney(server.monthly)} a month, ${taxLabel(server.monthly.currency, server.pricesIncludeVat)}`;
+  const fee = setupFeeTerm(server);
+  return {
+    cost: CostEstimateSchema.parse({
+      monthly: server.monthly,
+      breakdown: [
+        {
+          item: `The ${serverNoun} ${server.id} you order at ${displayName} in ${where}`,
+          provider: definition.id,
+          monthly: server.monthly,
+          billing: "monthly",
+        },
+      ],
+      pricesIncludeVat: server.pricesIncludeVat,
+      source: server.source,
+      asOf: server.asOf,
+    }),
+    priceNote: `You order the ${serverNoun} in ${displayName}'s portal, in ${where}, and ${displayName} bills it: ${price}.${fee === undefined ? "" : ` ${fee}`}`,
+  };
+}
+
+/**
  * The single design option on a server OpsCrew creates at a provider whose servers are set up as
  * servers the user owns (ADR 0029, D15): the smallest size in its catalogue that fits the app's
  * sizing (`sizeFor`), unpriced ("no price: uses your own hardware"), served as `access` and
- * `serving` say. The previous plan's `target.created` size is kept until a newer interview, also a
+ * `serving` say. At a provider whose servers the user orders in its portal and OpsCrew adopts
+ * (D14), the sizes at its location for the requirements' region, priced as it bills them, and that
+ * location recorded. The previous plan's `target.created` size is kept until a newer interview, also a
  * custom one the catalogue doesn't list, and after it, once the plan was applied, whenever the new
  * size's disk would be smaller (or may be, for a custom size), with a warning saying so. When no
  * size fits, the largest, with a warning naming it and the provider's pattern for a custom size.
- * @throws Error when the catalogue lists no size.
+ * @throws Error when the catalogue lists no size; OpsCrewError `PHASE_PRECONDITION` from
+ * {@link orderedLocation}.
  */
 export async function buildCreatedServerOption(
   input: CreatedServerOptionInput,
 ): Promise<CreatedServerDesign> {
   const { provider, facts, requirements } = input;
   const definition = cloudProvider(provider);
-  const offers = (await input.catalog.listOffers()).filter(usableOffer).sort(smallestFirst);
+  const location = adoptsServers(provider) ? orderedLocation(definition, requirements) : undefined;
+  const offers = (await input.catalog.listOffers(location)).filter(usableOffer).sort(smallestFirst);
   const largest = offers.at(-1);
   if (largest === undefined) throw new Error(`${definition.displayName} lists no server sizes.`);
   const caddyMb = input.previous === undefined ? undefined : caddyMemoryMb(input.previous);
@@ -163,18 +239,27 @@ export async function buildCreatedServerOption(
     );
   }
   const serverType = server.id;
+  const custom = !offers.some((offer) => offer.id === serverType);
+  const { serverNoun, texts } = definition;
+  const ordered =
+    location === undefined ? undefined : orderedPrice(definition, server, custom, location);
   const own = ownServerOption(input, server, {
-    title: `A new ${definition.serverNoun}${definition.texts.design.titleSuffix}`,
-    noun: definition.texts.design.summaryNoun,
+    title:
+      ordered === undefined
+        ? `A new ${serverNoun}${texts.design.titleSuffix}`
+        : `A ${serverNoun} you order${texts.design.titleSuffix}`,
+    noun: texts.design.summaryNoun,
     serverType,
-    custom: !offers.some((offer) => offer.id === serverType),
+    custom,
+    ...(ordered === undefined ? {} : { ordered }),
   });
   const option = { ...own.option, tradeoffs: [...warnings, ...own.option.tradeoffs] };
   const image = kept.image === undefined ? {} : { image: kept.image };
   return {
     option,
     warnings: [...warnings, ...own.warnings],
-    created: { provider, serverType, ...image },
+    created: { provider, serverType, ...image, ...(location === undefined ? {} : { location }) },
+    priceNote: ordered?.priceNote ?? CREATED_SERVER_PRICE_NOTE,
   };
 }
 
@@ -236,14 +321,14 @@ export async function priceCreated(deps: PhaseDeps, input: CreatedPricing): Prom
   const { option } = design;
   deps.reporter.info(
     deps.redactor.redact(
-      `${option.title} (${option.id}): ${lowerFirst(CREATED_SERVER_PRICE_NOTE)} — recommended`,
+      `${option.title} (${option.id}): ${lowerFirst(design.priceNote)} — recommended`,
     ),
   );
   deps.reporter.info(OWN_SERVER_BACKUPS_NOTE);
   input.appWarnings();
   return {
     options: [option],
-    priceSource: "live",
+    priceSource: option.cost.source,
     warnings: input.warnings,
     facts,
     requirements,
@@ -260,6 +345,15 @@ export async function priceCreated(deps: PhaseDeps, input: CreatedPricing): Prom
  */
 export function createdServerUnknown(provider: CloudProvider): OpsCrewError {
   const { displayName, serverNoun } = cloudProvider(provider);
+  if (adoptsServers(provider)) {
+    return new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `opscrew/requirements.yaml says OpsCrew adopts the ${serverNoun} you ordered at ${displayName}, but this computer has no answers about it yet.`,
+      {
+        hint: `Run \`opscrew interview\` and give the ${serverNoun}'s id and the SSH key of its root login. Then run \`opscrew design\` again.`,
+      },
+    );
+  }
   return new OpsCrewError(
     "PHASE_PRECONDITION",
     `opscrew/requirements.yaml says OpsCrew creates a new ${serverNoun} for the app on ${displayName}, but this computer has no answers about it yet.`,

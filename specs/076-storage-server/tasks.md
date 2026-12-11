@@ -63,7 +63,7 @@ names the spec's user story it serves.
     stable path, confirmed live where undocumented), and the volume as its own module so a server
     replacement moves only the attachment (plan, "Data model"; constitution VI).
 
-- [ ] T7602 [P] (shared: contracts, generators, registry) The `volume` capability
+- [x] T7602 [P] (shared: contracts, generators, registry) The `volume` capability
   - **Owns:**
     - in `packages/contracts/src/provider.ts`: `ProviderVolumeDeclaration`, `ProviderVolumePricing`,
       `ProviderVolumeModuleSpec`, `ProviderVolumeCall`, `ModuleCall.volumeIds`,
@@ -98,7 +98,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm gen:providers && pnpm turbo run typecheck --filter=@opscrew/contracts --filter=@opscrew/providers && pnpm --filter @opscrew/providers exec vitest run src/validate.test.ts src/generate.test.ts src/index.test.ts && pnpm --filter @opscrew/contracts exec vitest run && node scripts/provider-fixture-smoke.mjs`.
   - **Effort:** high.
 
-- [ ] T7603 (shared: plan-schema) [US1] [US2] [US6] `servers[].storage`
+- [x] T7603 (shared: plan-schema) [US1] [US2] [US6] `servers[].storage`
   - **Owns:** a new `packages/plan-schema/src/storage-server.ts` and `storage-server.test.ts`; in
     `plan.ts`, only `ExtraServerSchema`'s `storage` field; in `placement.ts`, only a call to the new
     cross-field check from `checkPlacement`; the exports in `index.ts`;
@@ -132,7 +132,7 @@ names the spec's user story it serves.
 
 ## Wave 2: on the storage server
 
-- [ ] T7604 [US1] The verifier
+- [x] T7604 [US1] The verifier
   - **Owns:** a new `packages/server-agent/src/verifier/` (`main.ts`, `verify.ts`, `keys.ts`,
     `sign.ts` and their tests); in `packages/server-agent/scripts/gen-bundle.ts`, a second entry
     writing `src/generated/verifier.ts` (`VERIFIER_SCRIPT`); a new
@@ -171,7 +171,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm --filter @opscrew/server-agent gen:bundle && pnpm turbo run typecheck --filter=@opscrew/server-agent && pnpm --filter @opscrew/server-agent exec vitest run src/verifier src/verifier-bundle.test.ts src/bundle.test.ts`.
   - **Effort:** high.
 
-- [ ] T7605 [US1] [US3] The storage edge's files
+- [x] T7605 [US1] [US3] The storage edge's files
   - **Owns:** a new `packages/iac-templates/src/storage/` (`index.ts`, `compose.ts`, `caddyfile.ts`,
     `storage.test.ts`, `storage.docker.test.ts`, `__snapshots__/`); its export in
     `packages/iac-templates/src/index.ts`.
@@ -213,7 +213,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/storage src/pins.test.ts && OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/storage/storage.docker.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T7606 [P] [US2] [US6] The `data-volume` host step
+- [x] T7606 [P] [US2] [US6] The `data-volume` host step
   - **Owns:** a new `packages/connectors/ssh-host/src/data-volume.ts` and `data-volume.test.ts`;
     `data-volume` in `HOST_STEP_IDS` (`types.ts`); its step in `plan.ts` and `steps.ts`; its section in
     `inspect.ts` and `parse.ts` (read-only facts: the mount, the marker, size and use).
@@ -242,11 +242,11 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/data-volume.test.ts src/plan.test.ts src/scripts.test.ts src/setup-steps.test.ts`.
   - **Effort:** high.
 
-- [ ] T7607 [US1] [US3] The `storage` host step (SFTP and the storage edge)
+- [x] T7607 [US1] [US3] The `storage` host step (SFTP and the storage edge)
   - **Owns:** a new `packages/connectors/ssh-host/src/storage.ts`, `storage.test.ts` and
     `storage-sftp-docker.test.ts`; `storage` in `HOST_STEP_IDS`; its step in `plan.ts` and
-    `steps.ts`; its inspection section; in `network-filter.ts`, the SSH port admitted from the app's
-    servers to a storage server of kind `sftp-links`, and its test.
+    `steps.ts`; its inspection section. (No `network-filter.ts` change: the `network` step already
+    admits SSH from the private network; plan.md, T7607's decisions.)
   - **Reads:** design 5, 7; spec FR-7614, User Story 1 scenario 5; research R4;
     `sshd-docker.test.ts` and the `sshd` step; how the `monitoring` step installs a stack's files.
   - **Depends:** T7605, T7606 (the same ssh-host files).
@@ -259,7 +259,7 @@ names the spec's user story it serves.
       a free system gid inspection found), the user, the folders with owners and modes, the drop-in's
       text, the key line, and the storage edge's files from `renderStorageEdge`;
     - **the drop-in** `20-opscrew-storage.conf` as design 7, with `AuthorizedKeysFile
-      /etc/opscrew/storage/authorized_keys` (root:root 0644) and the key line
+      /etc/ssh/opscrew-storage/authorized_keys` (root:root 0644) and the key line
       `restrict,from="<the network's range>" <public key>`; applied with `sshd -t` and the dead-man
       switch, as the `sshd` step applies its drop-in;
     - **refusals:** an own server with `AllowUsers` or `AllowGroups` (the line to add named); an
@@ -272,8 +272,6 @@ names the spec's user story it serves.
       deploy user, before `docker compose up`; T7605's compose mounts that folder (`./keys`), and
       Docker would otherwise make it root-owned and the deploy couldn't write `links.keys` (T7605's
       report, fcbc5a61e). The verifier's memory limit is T7605's `VERIFIER_MEMORY_MB` (64);
-    - **the network filter** admits the SSH port from the app's servers to an `sftp-links` storage
-      server only (a test), and nothing else changes for other servers (snapshots unchanged);
     - **Docker test, research open point 6:**
       1. **`%u` in `AuthorizedKeysFile`:** whether sshd accepts it there, recorded in the report (the
          drop-in keeps the literal path either way);
@@ -359,6 +357,10 @@ names the spec's user story it serves.
   - **Reads:** design 8 ("Design adds it") and 14; spec FR-7605, FR-7606, FR-7608, FR-7637, FR-7633,
     SC-7609; how design sizes an extra server and keeps `servers` on later designs.
   - **Depends:** wave 1 merged.
+  - **Owns, extended (lead, 2026-12-11):** `packages/agents/src/design/{placement-edits,placement}.ts`, as
+    calls into `storage-server.ts`; and the `.opscrew/storage-servers.json` record's schema and
+    reader (`{ version: 1, servers: { [name]: { kind, provider } } }`; missing means none, damaged
+    stops design), which feeds the kind and provider refusals.
   - **Accept:**
     - **defaults:** the app's server's location; the smallest type with at least 2 GB that holds
       Caddy and the verifier (or Garage) and `SYSTEM_RESERVE_MB` (`shared/memory.ts`); a type the
@@ -426,7 +428,14 @@ names the spec's user story it serves.
       resource (a volume grown in the provider's console) is refused before the approval, with the
       volume's size and "raise `volumeGb` to at least <n>" (a test with a fake engine);
     - an own storage server: no infrastructure for it, `data-volume` checks `dir`;
-    - the keys file is written once the `storage` step applied, and again only when its lines change.
+    - the keys file is written once the `storage` step applied, and again only when its lines change;
+    - **the edge files match the plan** (#295's review): the edge is rendered with
+      `renderStorageEdge` from the same `inspectStorageServer` facts passed to `planStorage`, with a
+      test that the plan's group `gid` equals Compose's `group_add` and the verifier's `user` is the
+      deploy user's ids.
+    - **added by the lead (2026-12-11):** once it applies a storage server, provision writes its
+      kind and provider to `.opscrew/storage-servers.json` (T7610's schema), and a test shows a
+      later design refuses changing either;
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/storage-server src/provision/servers.test.ts src/provision/provision.test.ts src/provision/split.test.ts`.
   - **Effort:** xhigh.
 
@@ -583,7 +592,10 @@ fixture `packages/iac-templates/src/infra/__fixtures__/volume-state/<id>.json`, 
   declaration:** the task builds and tests the module, leaves `volume` out of `declaration.json`,
   and reports it for the lead;
 - the guide page's "Block storage" line: the size range, the price with its date, how a grow
-  behaves, and the token scope the volume needs.
+  behaves, and the token scope the volume needs;
+- **live confirm, every provider** (#295's review): the volume's size is in GiB (`lsblk` bytes equal
+  `size_gb` × 2^30). `data-volume` allows 1 GiB of difference, so a provider that sizes in decimal
+  GB fails closed from 15 GB on; such a provider needs its own tolerance.
 
 **Every provider task's Verify:** `pnpm gen:providers && pnpm turbo run typecheck --filter=@opscrew/provider-<id> --filter=@opscrew/providers && pnpm --filter @opscrew/provider-<id> exec vitest run && pnpm --filter @opscrew/providers exec vitest run src/index.test.ts src/validate.test.ts && OPSCREW_IT=1 PATH="$PWD/.tools/bin:$PATH" pnpm --filter @opscrew/iac-templates exec vitest run src/infra/infra.test.ts src/infra/storage-replace.test.ts -t <id>`, with `<id>` the provider's id.
 

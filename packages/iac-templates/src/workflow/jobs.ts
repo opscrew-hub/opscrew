@@ -3,6 +3,7 @@ import type { DeployPlan } from "@opscrew/plan-schema";
 import { ACTIONS, TOOLS } from "../pins";
 import type { RenderContext } from "../types";
 import { buildJob } from "./build";
+import { changesJob } from "./changes";
 import { pausedJob, unpaused } from "./pause";
 import { retentionScript } from "./retention";
 import {
@@ -13,10 +14,12 @@ import {
   canaryOnServer,
   DEPLOYS_DIGEST,
   DIGEST_REF_PATTERN,
+  DIGEST_TO_VERIFY,
   deployBranchIf,
   environmentName,
   environmentTag,
   GHCR_LOGIN,
+  GIVES_DIGEST,
   githubEnvironment,
   imageJobs,
   imageOutput,
@@ -60,13 +63,16 @@ const GITHUB_OIDC_ISSUER = "https://token.actions.githubusercontent.com";
 
 /**
  * `supplyChain.sign`: a keyless cosign signature of the image digest, from the only job that holds
- * `id-token: write` (with `packages: write` to push the signature next to the image).
+ * `id-token: write` (with `packages: write` to push the signature next to the image). After the
+ * build, which it checks itself: the build runs after `changes`, which a run started by hand skips
+ * and which may fail, and either would skip a job with the implicit `success()` (research R6, S3).
  */
 function signJob(): string[] {
   return job({
     id: "sign",
     name: "Sign the image",
     needs: "build",
+    if: "${{ !cancelled() && needs.build.result == 'success' }}",
     permissions: ["id-token: write", "packages: write"],
     steps: [
       ...INSTALL_COSIGN,
@@ -168,7 +174,8 @@ const provenanceCheck = (plan: DeployPlan) => [
 /**
  * The job that checks a digest input, on GitHub's machines with `actions: read` and
  * `packages: read` only: a promoted environment's first job, and in an environment that follows a
- * branch the job a dispatch with a digest ({@link DEPLOYS_DIGEST}) runs instead of the build. The
+ * branch the job a dispatch with a digest ({@link DEPLOYS_DIGEST}), or a values-only rollout that
+ * reuses the running image ({@link GIVES_DIGEST}), runs instead of the build. The
  * digest's provenance check ({@link provenanceCheck}) is against the branch that builds the
  * environment's images (its own `cicd.branch`, or a promoted one's {@link builderBranchOf}) and,
  * with `supplyChain.sign`, its cosign signature by the build run's workflow. Its outputs `image`
@@ -176,10 +183,13 @@ const provenanceCheck = (plan: DeployPlan) => [
  */
 function verifyJob(plan: DeployPlan, ctx: Pick<RenderContext, "builderBranch">): string[] {
   const branch = promoted(plan) ? builderBranchOf(plan, ctx) : plan.cicd.branch;
+  // A values-only rollout's digest comes from `changes`, which every other dispatch skips: hence
+  // its own status check.
   return job({
     id: "verify",
     name: "Check where the image was built",
-    if: deployBranchIf(plan, promoted(plan) ? undefined : DEPLOYS_DIGEST),
+    needs: promoted(plan) ? undefined : "changes",
+    if: deployBranchIf(plan, promoted(plan) ? undefined : `!cancelled() && (${GIVES_DIGEST})`),
     permissions: ["actions: read", "packages: read"],
     outputs: [
       "image: ${{ steps.provenance.outputs.image }}",
@@ -190,7 +200,7 @@ function verifyJob(plan: DeployPlan, ctx: Pick<RenderContext, "builderBranch">):
       "- id: provenance",
       "  name: Check the image's provenance",
       "  env:",
-      `    DIGEST: \${{ inputs.${ROLLBACK_INPUTS.digest} }}`,
+      `    DIGEST: ${promoted(plan) ? `\${{ inputs.${ROLLBACK_INPUTS.digest} }}` : DIGEST_TO_VERIFY}`,
       `    TAG: \${{ inputs.${ROLLBACK_INPUTS.tag} }}`,
       `    BUILD_BRANCH: ${JSON.stringify(branch)}`,
       "    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
@@ -226,23 +236,31 @@ function givesImage(plan: DeployPlan): string {
 }
 
 /**
- * The jobs before a server's or Portainer's deploy ({@link deployJob}): `paused`
- * ({@link pausedJob}), which says why a run doesn't deploy while the environment is paused (a
- * dispatch with an image deploys: {@link givesImage}), then the jobs that give the deploy its image
- * ({@link imageJobs}): for an environment that follows a branch, the build, which a dispatch with a
- * digest skips, and the check of the digest it gives ({@link verifyJob}); for a promoted
- * environment, only that check.
+ * The jobs before a server's or Portainer's deploy ({@link deployJob}): for an environment that
+ * follows a branch, `changes` ({@link changesJob}), which on a push compares it with the running
+ * version over the image's and the deploy's `reads`; `paused` ({@link pausedJob}), which says why a
+ * run doesn't deploy while the environment is paused (a dispatch with an image deploys:
+ * {@link givesImage}; a `skip` built nothing to deploy), then the jobs that give the deploy its image ({@link imageJobs}): for an
+ * environment that follows a branch, the build, which a dispatch with a digest, a values-only
+ * rollout given the running digest and a `skip` from `changes` skip (a failed or skipped `changes`
+ * builds), and the check of the digest it gives
+ * ({@link verifyJob}); for a promoted environment, only that check. Every job after the build and
+ * the deploy needs one of them to succeed, so a `skip` skips them all.
  */
 export function jobsBeforeDeploy(
   plan: DeployPlan,
-  ctx: Pick<RenderContext, "builderBranch">,
+  ctx: Pick<RenderContext, "builderBranch" | "buildIgnore" | "railpackConfig">,
+  reads: readonly string[],
 ): string[] {
+  if (promoted(plan)) return [...pausedJob(plan, givesImage(plan)), "", ...verifyJob(plan, ctx)];
+  const built = `!cancelled() && !(${GIVES_DIGEST}) && needs.changes.outputs.decision != 'skip'`;
   return [
-    ...pausedJob(plan, givesImage(plan)),
+    ...changesJob(plan, ctx, reads),
     "",
-    ...(promoted(plan)
-      ? []
-      : [...buildJob(plan, deployBranchIf(plan, `!(${DEPLOYS_DIGEST})`)), ""]),
+    ...pausedJob(plan, givesImage(plan), true),
+    "",
+    ...buildJob(plan, deployBranchIf(plan, built), "changes"),
+    "",
     ...verifyJob(plan, ctx),
   ];
 }

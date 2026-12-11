@@ -11,7 +11,7 @@ import {
 } from "@opscrew/plan-schema";
 import { setsUpByHostPlan } from "@opscrew/providers";
 import { hostedKinds } from "../design/components";
-import { deepDomainProblem } from "../shared";
+import { adoptsServers, deepDomainProblem } from "../shared";
 import { isBlank } from "./follow-ups";
 import {
   defaultProvider,
@@ -183,7 +183,8 @@ function keepAnswers(
  * `appCandidates` is given, must be one of them; without an answer it comes from facts that
  * describe a chosen app folder, then from the previous requirements. For a server the user already
  * has (`provider: own`), a new one OpsCrew creates on the user's own hardware (a provider whose
- * servers are set up by host plans) or an existing Portainer (`provider: portainer`) no region is
+ * servers are set up by host plans, but not one whose servers are ordered in its portal and
+ * adopted, which the region places) or an existing Portainer (`provider: portainer`) no region is
  * needed and none is recorded; their follow-up answers (`server.*`, `portainer.*`) are not requirements (see
  * `splitFollowUps`). Cloudflare's hosting, GitHub Pages and a hosting account record no region
  * either, and a hosting account's follow-ups (`hosting.*`) are no requirements. Throws
@@ -228,9 +229,13 @@ export function answersToRequirements(
   // Nor does a hosting account, which stays where it is, or a new server OpsCrew creates on the
   // user's own hardware (ADR 0029, D15).
   const createdServer = chosenProvider !== undefined && setsUpByHostPlan(chosenProvider);
+  // One the user orders in its provider's portal is placed by the region, as a cloud server is
+  // (ADR 0029, D14).
+  const ownHardware =
+    createdServer && chosenProvider !== undefined && !adoptsServers(chosenProvider);
   const ownServer =
     chosenProvider === "own" ||
-    createdServer ||
+    ownHardware ||
     chosenProvider === "portainer" ||
     chosenProvider === "hosting" ||
     localhost ||

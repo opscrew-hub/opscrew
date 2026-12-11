@@ -201,6 +201,12 @@ function nonLiveRates(
   return out;
 }
 
+/** `offer`'s one-time setup fee as a sentence, never part of the monthly price; none without one. */
+export function setupFeeTerm(offer: ComputeOffer): string | undefined {
+  if (offer.setupFee === undefined) return undefined;
+  return `Plus a one-time setup fee of ${formatMoney(offer.setupFee)} (${taxLabel(offer.setupFee.currency, offer.pricesIncludeVat)}) when the server is created, not part of the monthly price.`;
+}
+
 /**
  * What running `offer` means besides its monthly price, as sentences: its one-time setup fee
  * (never part of the monthly price), the minimum term of a provider whose removal ends the contract
@@ -209,11 +215,8 @@ function nonLiveRates(
  */
 export function offerTerms(offer: ComputeOffer, extras: ProviderExtras): string[] {
   const terms: string[] = [];
-  if (offer.setupFee !== undefined) {
-    terms.push(
-      `Plus a one-time setup fee of ${formatMoney(offer.setupFee)} (${taxLabel(offer.setupFee.currency, offer.pricesIncludeVat)}) when the server is created, not part of the monthly price.`,
-    );
-  }
+  const fee = setupFeeTerm(offer);
+  if (fee !== undefined) terms.push(fee);
   const removal = isCloudProvider(offer.provider)
     ? cloudProvider(offer.provider).offering.removal
     : undefined;

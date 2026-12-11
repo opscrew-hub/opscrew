@@ -208,6 +208,7 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     id: "netcup",
     order: 110,
     defaultImage: "Ubuntu 24.04",
+    serverSetup: "host-plan",
     credentials: {
       envPrefixes: ["NETCUP"],
       redaction: [],

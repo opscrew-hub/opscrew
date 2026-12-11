@@ -356,9 +356,10 @@ printf '%s\\n' "$@" > "${dockerArgsLog.replace(/\\/g, "/")}"
         expect(statSync(keyPath).mode & 0o777).toBe(0o600);
       }
 
-      const dockerArgs = readFileSync(dockerArgsLog, "utf8");
-      expect(dockerArgs).toContain("caddy");
-      expect(dockerArgs).toContain("reload");
+      // Caddy loads the configuration through its admin API, with no second Caddy in its container.
+      const dockerArgs = readFileSync(dockerArgsLog, "utf8").trim().split("\n");
+      expect(dockerArgs.slice(0, 3)).toEqual(["exec", "caddy-container-123", "curl"]);
+      expect(dockerArgs).toContain("http://127.0.0.1:2019/load");
 
       // Negative: invalid app name is refused before calling certbot.
       const badApp = spawnSync("sh", [toSh(scriptPath)], {
