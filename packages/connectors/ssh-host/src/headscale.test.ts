@@ -176,15 +176,18 @@ describe("planHeadscale and headscaleStepScripts", () => {
         disable: { proxy: "caddy", keepData: true },
       });
       const keepScripts = headscaleStepScripts(keepPlan.steps[0] as HostStep);
+      const loginHsDir = path.join(root, "login-headscale");
       const rewritePaths = (s: string) =>
         s
           .replaceAll(headscaleHostDir("root"), posix(hsDir))
+          .replaceAll(headscaleHostDir("login"), posix(loginHsDir))
           .replaceAll("/srv/edge", posix(edgeDir));
 
       const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
       execFileSync("sh", ["-c", rewritePaths(keepScripts.apply)], { env, encoding: "utf8" });
 
-      // Preserved: backups/, config/policy.hujson, .version
+      // Preserved: backups/, config/policy.hujson, .owner (L4), and .version
+      expect(readFileSync(path.join(hsDir, ".owner"), "utf8").trim()).toBe("my-app");
       expect(readFileSync(path.join(hsDir, ".version"), "utf8").trim()).toBe("0.29.8");
       expect(readFileSync(path.join(hsDir, "config", "policy.hujson"), "utf8")).toBe(
         '{"custom":true}\n',
@@ -192,6 +195,38 @@ describe("planHeadscale and headscaleStepScripts", () => {
       expect(readFileSync(path.join(hsDir, "backups", "db-old.sqlite"), "utf8")).toBe(
         "sqlite-bytes",
       );
+
+      // Another app cannot take over the kept data after a keep-data disable (L4).
+      const foreignEnable = headscaleStepScripts(
+        planHeadscale({
+          app: "other-app",
+          runAs: "root",
+          enable: {
+            composeYaml: SAMPLE_COMPOSE,
+            configYaml: SAMPLE_CONFIG,
+            initialPolicyJson: SAMPLE_POLICY,
+            proxy: "caddy",
+            proxyFiles: SAMPLE_PROXY,
+            hostname: "hs2.example.com",
+            version: "0.29.8",
+          },
+        }).steps[0] as HostStep,
+      );
+      let foreignFailed = false;
+      let foreignStderr = "";
+      try {
+        execFileSync("sh", ["-c", rewritePaths(foreignEnable.apply)], {
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        foreignFailed = true;
+        foreignStderr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(foreignFailed).toBe(true);
+      expect(foreignStderr).toContain("my-app");
+      expect(foreignStderr).toContain("opscrew addon disable headscale");
 
       // Re-enabling with a downgrade (0.28.9) must be refused by the preserved .version marker.
       const downgradePlan = planHeadscale({
@@ -260,8 +295,10 @@ describe("planHeadscale and headscaleStepScripts", () => {
         },
       });
       const scripts = headscaleStepScripts(upgradePlan.steps[0] as HostStep);
+      const loginHsDir = path.join(root, "login-headscale");
       const script = scripts.apply
         .replaceAll(headscaleHostDir("root"), posix(hsDir))
+        .replaceAll(headscaleHostDir("login"), posix(loginHsDir))
         .replaceAll("/srv/edge", posix(edgeDir));
       const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
       let failed = false;
@@ -332,8 +369,10 @@ esac
         },
       });
       const scripts = headscaleStepScripts(upgradePlan.steps[0] as HostStep);
+      const loginHsDir = path.join(root, "login-headscale");
       const script = scripts.apply
         .replaceAll(headscaleHostDir("root"), posix(hsDir))
+        .replaceAll(headscaleHostDir("login"), posix(loginHsDir))
         .replaceAll("/srv/edge", posix(edgeDir));
       const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
 
@@ -648,6 +687,124 @@ esac
       execFileSync("sh", ["-c", rewrite(ownerEnable.apply)], { env, encoding: "utf8" });
       expect(readFileSync(path.join(rootHsDir, ".owner"), "utf8").trim()).toBe("app-one");
       expect(readFileSync(path.join(rootHsDir, "compose.yaml"), "utf8")).toBe(SAMPLE_COMPOSE);
+
+      // Owner's own disable apply also passes (L3).
+      writeFileSync(path.join(binDir, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const ownerDisable = headscaleStepScripts(
+        planHeadscale({
+          app: "app-one",
+          runAs: "root",
+          disable: { proxy: "caddy", keepData: false },
+        }).steps[0] as HostStep,
+      );
+      execFileSync("sh", ["-c", rewrite(ownerDisable.apply)], { env, encoding: "utf8" });
+      expect(existsSync(rootHsDir)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("real POSIX sh: failed container stop on disable keeps .owner and lets the owner retry (B1), and docker errors fail closed (L2)", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "opscrew-hs-b1-"));
+    try {
+      const rootHsDir = path.join(root, "root-headscale");
+      const loginHsDir = path.join(root, "login-headscale");
+      const edgeDir = path.join(root, "edge");
+      const binDir = path.join(root, "bin");
+      mkdirSync(path.join(rootHsDir, "config"), { recursive: true });
+      mkdirSync(path.join(edgeDir, "sites"), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+
+      const posix = (p: string) => p.replaceAll("\\", "/");
+      writeFileSync(path.join(rootHsDir, ".owner"), "app-one\n");
+      writeFileSync(path.join(rootHsDir, ".version"), "0.29.8\n");
+      writeFileSync(path.join(rootHsDir, "compose.yaml"), SAMPLE_COMPOSE);
+      writeFileSync(path.join(rootHsDir, "config", "config.yaml"), SAMPLE_CONFIG);
+      writeFileSync(path.join(edgeDir, "sites", "opscrew-headscale.caddy"), "site\n");
+
+      // Stub docker whose `down` fails and container stays present.
+      writeFileSync(
+        path.join(binDir, "docker"),
+        `#!/bin/sh
+case "$*" in
+  *down*) exit 1 ;;
+  *"ps -aq"*) echo "cid-still-running"; exit 0 ;;
+  *) exit 0 ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+
+      const rewrite = (s: string) =>
+        s
+          .replaceAll(headscaleHostDir("root"), posix(rootHsDir))
+          .replaceAll(headscaleHostDir("login"), posix(loginHsDir))
+          .replaceAll("/srv/edge", posix(edgeDir));
+      const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
+
+      const disableScripts = headscaleStepScripts(
+        planHeadscale({
+          app: "app-one",
+          runAs: "root",
+          disable: { proxy: "caddy", keepData: false },
+        }).steps[0] as HostStep,
+      );
+
+      let failed = false;
+      let stderr = "";
+      try {
+        execFileSync("sh", ["-c", rewrite(disableScripts.apply)], {
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        failed = true;
+        stderr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(failed).toBe(true);
+      expect(stderr).toContain("Could not stop Headscale's container, so nothing was removed");
+      // .owner, compose.yaml, and edge site survive untouched so the owner is never locked out.
+      expect(readFileSync(path.join(rootHsDir, ".owner"), "utf8").trim()).toBe("app-one");
+      expect(existsSync(path.join(rootHsDir, "compose.yaml"))).toBe(true);
+      expect(existsSync(path.join(edgeDir, "sites", "opscrew-headscale.caddy"))).toBe(true);
+
+      // Once Docker recovers, the owner's retry passes the guard and completes cleanly.
+      writeFileSync(path.join(binDir, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      execFileSync("sh", ["-c", rewrite(disableScripts.apply)], { env, encoding: "utf8" });
+      expect(existsSync(rootHsDir)).toBe(false);
+
+      // L2: when docker compose ps fails while .owner is absent, the guard fails closed.
+      writeFileSync(path.join(binDir, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const freshEnable = headscaleStepScripts(
+        planHeadscale({
+          app: "app-two",
+          runAs: "login",
+          enable: {
+            composeYaml: SAMPLE_COMPOSE,
+            configYaml: SAMPLE_CONFIG,
+            initialPolicyJson: SAMPLE_POLICY,
+            proxy: "caddy",
+            proxyFiles: SAMPLE_PROXY,
+            hostname: "hs2.example.com",
+            version: "0.29.8",
+          },
+        }).steps[0] as HostStep,
+      );
+      let dockerErrFailed = false;
+      let dockerErrStderr = "";
+      try {
+        execFileSync("sh", ["-c", rewrite(freshEnable.apply)], {
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        dockerErrFailed = true;
+        dockerErrStderr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(dockerErrFailed).toBe(true);
+      expect(dockerErrStderr).toContain("Could not check running containers");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
