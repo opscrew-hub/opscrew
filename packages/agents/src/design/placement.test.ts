@@ -174,7 +174,7 @@ describe("design with a service on a server of its own", () => {
     expect(result.lines).toEqual(
       expect.arrayContaining([
         "Server app: Hetzner cx13 in Falkenstein (fsn1), 2 vCPU and 4 GB memory, €4.69/month (estimate as of 2026-09-01).",
-        "Memory limits on server app: the app 512 MB (€0.59/month); OpsCrew's edge and the system 576 MB; 2.9 GB of 4.0 GB free.",
+        "Memory limits on server app: the app 512 MB (€0.59/month); OpsCrew's edge and the system 512 MB; 3.0 GB of 4.0 GB free.",
         "Server db: Hetzner cx13 in Falkenstein (fsn1), 2 vCPU and 4 GB memory, €4.69/month (estimate as of 2026-09-01).",
         "Memory limits on server db: db 512 MB (€0.59/month); the system 384 MB; 3.1 GB of 4.0 GB free.",
         "Monthly total for the app's 2 servers: €9.38 (estimate as of 2026-09-01).",

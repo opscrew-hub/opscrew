@@ -5,6 +5,7 @@ import { exists, OpsCrewError } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
 import {
   type Architecture,
+  type OwnDeployTarget,
   type ProjectFacts,
   type Requirements,
   readArtifact,
@@ -342,7 +343,11 @@ describe("addEnvironment", () => {
     // The same server, reached and pinned as for prod; the record has nothing of prod's own.
     expect(await readOwnServer(staging.paths)).toEqual(await readOwnServer(prod.paths));
     const { plan } = result.design;
-    expect(plan.target).toEqual(prodPlan.target);
+    // Prod alone on the server gave Caddy 64 MB; beside prod, staging leaves Caddy its default,
+    // which its deploy then gives the shared edge.
+    expect(prodPlan.target).toMatchObject({ caddyMemoryMb: 64 });
+    const { caddyMemoryMb: _prodCaddy, ...prodTarget } = prodPlan.target as OwnDeployTarget;
+    expect(plan.target).toEqual(prodTarget);
     expect(plan.app.name).toBe(`${prodPlan.app.name}-staging`);
     // DNS only, the name gets a certificate of its own: the plain one, said to be listed.
     expect(plan.dns).toMatchObject({ domain: "staging-shop.example.com", proxied: false });

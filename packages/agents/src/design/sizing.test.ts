@@ -5,6 +5,7 @@ import { makeFacts, makeRequirements, nextPostgresFacts, staticSpaFacts } from "
 import { designComponents } from "./components";
 import {
   containersText,
+  designedCaddyMemoryMb,
   ownServerMemory,
   regionLocations,
   sizeFor,
@@ -138,6 +139,29 @@ describe("regionLocations", () => {
   });
 });
 
+describe("designedCaddyMemoryMb", () => {
+  it("gives a lone small site's Caddy 64 MB", () => {
+    expect(designedCaddyMemoryMb("<1k", undefined, true)).toBe(64);
+    // Design's own 64 MB from an earlier plan stays while the site is still alone and small.
+    expect(designedCaddyMemoryMb("<1k", 64, true)).toBe(64);
+  });
+
+  it("leaves Caddy its 128 MB default for a bigger site or a shared edge", () => {
+    expect(designedCaddyMemoryMb("1k-10k", undefined, true)).toBeUndefined();
+    expect(designedCaddyMemoryMb(">100k", undefined, true)).toBeUndefined();
+    expect(designedCaddyMemoryMb("<1k", undefined, false)).toBeUndefined();
+    // Design's 64 MB goes once the site grows or shares its server.
+    expect(designedCaddyMemoryMb("1k-10k", 64, true)).toBeUndefined();
+    expect(designedCaddyMemoryMb("<1k", 64, false)).toBeUndefined();
+  });
+
+  it("keeps a value the user set", () => {
+    expect(designedCaddyMemoryMb("<1k", 128, true)).toBe(128);
+    expect(designedCaddyMemoryMb("<1k", 96, true)).toBe(96);
+    expect(designedCaddyMemoryMb("10k-100k", 256, false)).toBe(256);
+  });
+});
+
 describe("sizeFor", () => {
   it.each([
     ["<1k", 1, 2],
@@ -151,14 +175,15 @@ describe("sizeFor", () => {
   });
 
   it("halves memory for static sites with a 1 GB minimum", () => {
-    // Caddy at its smallest 64 MB, so the limits (512 MB), the edge (128 MB) and the system fit 1 GB.
+    // A lone small site's Caddy gets 64 MB, so the limits (512 MB), the edge (128 MB) and the
+    // system (384 MB) fit 1 GB.
+    const requirements = makeRequirements({ expectedMonthlyUsers: "<1k" });
+    const caddyMb = designedCaddyMemoryMb(requirements.expectedMonthlyUsers, undefined, true);
     expect(
-      sizeFor(staticSpaFacts(), makeRequirements(), undefined, "caddy", undefined, undefined, 64),
+      sizeFor(staticSpaFacts(), requirements, undefined, "caddy", undefined, undefined, caddyMb),
     ).toMatchObject({ vcpus: 1, memoryGb: 1, diskGb: 40 });
     // Caddy's default edge (192 MB) takes the site just over 1 GB: 512 + 192 + 384 = 1088 MB.
-    expect(sizeFor(staticSpaFacts(), makeRequirements()).memoryGb).toBe(
-      (512 + CADDY_EDGE + 384) / 1024,
-    );
+    expect(sizeFor(staticSpaFacts(), requirements).memoryGb).toBe((512 + CADDY_EDGE + 384) / 1024);
     expect(
       sizeFor(staticSpaFacts(), makeRequirements({ expectedMonthlyUsers: "10k-100k" })),
     ).toMatchObject({ vcpus: 4, memoryGb: 4 });

@@ -235,7 +235,13 @@ import {
   serverlessDeployLine,
   serverlessSecretWarnings,
 } from "./serverless";
-import { ownServerMemory, regionLocations, type ServerApp, sizeFor } from "./sizing";
+import {
+  designedCaddyMemoryMb,
+  ownServerMemory,
+  regionLocations,
+  type ServerApp,
+  sizeFor,
+} from "./sizing";
 import { noProviderBackupsText, snapshotDesignLines, withDesignedSnapshots } from "./snapshots";
 import { checkKeptFolder, checkSqliteFolder, volumeOwnerWarning } from "./storage";
 import { keptDeploy, snapshotSettings } from "./strategy";
@@ -1043,6 +1049,32 @@ async function priceHosting(
   };
 }
 
+/**
+ * The memory limit design plans for the edge's Caddy ({@link designedCaddyMemoryMb}): the user's
+ * value in the previous plan, else 64 MB for a small site alone on its server's edge. It is alone
+ * when it has a web process, shares no server another app was created for, runs no previews on
+ * its server and has none of another environment there, and the server's records name no other
+ * OpsCrew app.
+ */
+function plannedCaddyMb(
+  requirements: Requirements,
+  basis: PlanBasis,
+  ownServer: OwnServerDesignInput | undefined,
+): number | undefined {
+  const { previous } = basis;
+  const alone =
+    basis.noWeb === undefined &&
+    basis.previews === undefined &&
+    basis.sharedPreviews === undefined &&
+    ownServer?.shares === undefined &&
+    (ownServer?.apps ?? []).every((app) => app.name === previous?.app.name);
+  const set =
+    previous !== undefined && "caddyMemoryMb" in previous.target
+      ? previous.target.caddyMemoryMb
+      : undefined;
+  return designedCaddyMemoryMb(requirements.expectedMonthlyUsers, set, alone);
+}
+
 async function priceOptions(
   deps: PhaseDeps,
   inputs: DesignInputs,
@@ -1102,8 +1134,8 @@ async function priceOptions(
         ? "caddy"
         : edgeProxy(ownServer.shares.first)
       : edgeProxy(previous);
-  // Caddy's memory limit carries over from the earlier plan too (`keptTarget`).
-  const caddyMb = previous === undefined ? undefined : caddyMemoryMb(previous);
+  // Caddy's memory limit: the user's, else 64 MB for a lone small site.
+  const caddyMb = plannedCaddyMb(requirements, basis, ownServer);
   // The app's server holds what plan.yaml does not place on another server.
   const components = {
     ...designed.components,
@@ -1119,6 +1151,7 @@ async function priceOptions(
       designed,
       components,
       edge,
+      ...(caddyMb === undefined ? {} : { caddyMb }),
       previous,
       warn: warner(deps, warnings),
       warnings,
@@ -1432,7 +1465,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
           ),
         };
   const sharedPreviews = previews === undefined ? await sharedPreviewsLimit(paths) : undefined;
-  const preview = await priceOptions(deps, inputs, options.catalog, warnings, ownServer, {
+  const planBasis: PlanBasis = {
     previous,
     shared: basis?.plan,
     ...(noWeb === undefined ? {} : { noWeb }),
@@ -1453,7 +1486,9 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
             ...(previewHost === undefined ? {} : { host: previewHost }),
           },
         }),
-  });
+  };
+  const preview = await priceOptions(deps, inputs, options.catalog, warnings, ownServer, planBasis);
+  const caddyMb = plannedCaddyMb(inputs.requirements, planBasis, ownServer);
   const { facts, requirements, priceSource, components } = preview;
   // A new preview environment on a chosen server type takes the cap that type holds.
   const named =
@@ -1646,13 +1681,18 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const added = fromSource?.added ?? ownAdded;
   // The scheduled check: on for prod and off elsewhere, unless the plan already says; the
   // snapshots: the previous plan's, else proposed on an own server or Portainer (FR-2410).
-  const kept = withDesignedSnapshots(
-    withDesignedCheck(
-      name === "prod" && source === undefined ? own : environmentPlan(shared, source, keep, paths),
-      name,
+  const kept = withCaddyMemory(
+    withDesignedSnapshots(
+      withDesignedCheck(
+        name === "prod" && source === undefined
+          ? own
+          : environmentPlan(shared, source, keep, paths),
+        name,
+      ),
+      previous,
+      requirements,
     ),
-    previous,
-    requirements,
+    caddyMb,
   );
   // The services placed on other servers, those servers, the private network and a move (018).
   // Neither a server-less site nor a hosting account has a server: no proxy of OpsCrew's runs.
@@ -2735,6 +2775,18 @@ function keptObservability(fresh: DeployPlan, kept: Observability): Observabilit
   if (fresh.target.provider !== "localhost" || kept.check === undefined) return kept;
   const { check: _check, ...rest } = kept;
   return rest;
+}
+
+/**
+ * `plan` with Caddy's memory limit design planned (`caddyMb`, {@link plannedCaddyMb}) on a server
+ * whose edge runs Caddy; none leaves Caddy its default. Other targets keep theirs
+ * ({@link keptTarget}).
+ */
+function withCaddyMemory(plan: DeployPlan, caddyMb: number | undefined): DeployPlan {
+  const { target } = plan;
+  if (!(isCloudServer(target) || target.provider === "own") || target.edge !== "caddy") return plan;
+  const { caddyMemoryMb: _kept, ...rest } = target;
+  return { ...plan, target: caddyMb === undefined ? rest : { ...rest, caddyMemoryMb: caddyMb } };
 }
 
 /**

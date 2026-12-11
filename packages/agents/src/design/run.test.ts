@@ -64,6 +64,12 @@ async function setup(
   return deps;
 }
 
+/** A server target without Caddy's memory limit, as the user leaves it when they switch to nginx. */
+function withoutCaddyMemory(target: DeployPlan["target"]) {
+  const { caddyMemoryMb: _caddy, ...rest } = cloudTarget(target);
+  return rest;
+}
+
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -730,17 +736,14 @@ describe("runDesign", () => {
     );
     const caddy = await readFile(join(deps.paths.root, "opscrew/proxy/additions.caddy"), "utf8");
     expect(caddy).toContain("handle @rewrite0 {");
-    expect(first.lines.join("\n")).toContain("OpsCrew's edge and the system 576 MB");
-    // Caddy at its smallest 64 MB, so its edge differs from nginx's 192 MB.
-    const small = {
-      ...first.plan,
-      target: { ...first.plan.target, caddyMemoryMb: 64 },
-    } as DeployPlan;
-    await writeArtifact("plan", deps.paths.files.plan, small);
-    const smaller = await runDesign(deps, { catalog: euCatalog() });
-    expect(smaller.lines.join("\n")).toContain("OpsCrew's edge and the system 512 MB");
+    // A lone small site's Caddy at 64 MB, so its edge differs from nginx's 192 MB.
+    expect(first.plan.target).toMatchObject({ edge: "caddy", caddyMemoryMb: 64 });
+    expect(first.lines.join("\n")).toContain("OpsCrew's edge and the system 512 MB");
     // The user moves the server to nginx: design writes nginx's additions and counts its 192 MB.
-    const nginx = { ...first.plan, target: { ...first.plan.target, edge: "nginx" } } as DeployPlan;
+    const nginx = {
+      ...first.plan,
+      target: { ...withoutCaddyMemory(first.plan.target), edge: "nginx" },
+    } as DeployPlan;
     await writeArtifact("plan", deps.paths.files.plan, nginx);
     const second = await runDesign(deps, { catalog: euCatalog() });
     expect(second.plan.target).toMatchObject({ edge: "nginx" });
@@ -1220,6 +1223,7 @@ describe("runDesign", () => {
         image: "ubuntu-24-04-x64",
         backups: false,
         edge: "caddy",
+        caddyMemoryMb: 64,
       });
       expect(plan.cost.monthly).toEqual({ amount: 12, currency: "USD" });
       const text = deps.reporter.text();
@@ -1620,7 +1624,7 @@ describe("runDesign: the image builder and the deploy strategy", () => {
         maxBodyMb: 512,
         capAdd: ["CHOWN", "SETUID"],
       },
-      target: { ...cloudTarget(first.plan.target), edge: "nginx" },
+      target: { ...withoutCaddyMemory(first.plan.target), edge: "nginx" },
       deploy: { strategy: "recreate", drainSeconds: 60 },
       supplyChain: { sign: true },
       cicd: {
@@ -1644,17 +1648,77 @@ describe("runDesign: the image builder and the deploy strategy", () => {
     expect(plan.cicd.imageRetention).toEqual({ enabled: false, keep: 10 });
   });
 
-  it("keeps target.caddyMemoryMb on later designs", async () => {
-    const deps = await setup();
-    const first = await runDesign(deps, { catalog: euCatalog() });
-    expect(first.plan.target).not.toHaveProperty("caddyMemoryMb");
-    await writeArtifact("plan", deps.paths.files.plan, {
-      ...first.plan,
-      target: { ...cloudTarget(first.plan.target), caddyMemoryMb: 192 },
+  describe("Caddy's memory limit (target.caddyMemoryMb)", () => {
+    /** A provider that sells a 1 GB server type, beside a 4 GB one. */
+    const smallCatalog = () =>
+      new MemoryCatalog(
+        ["nbg1", "fsn1"].flatMap((location) => [
+          offer({ id: "cx12", vcpus: 1, memoryGb: 1, diskGb: 40, price: 3.29, location }),
+          offer({ id: "cx23", vcpus: 2, memoryGb: 4, diskGb: 40, price: 5.49, location }),
+        ]),
+      );
+
+    it("gives a lone small static site 64 MB, so it fits a 1 GB server type", async () => {
+      const deps = await setup(staticSpaFacts(), makeRequirements({ expectedMonthlyUsers: "<1k" }));
+      const { plan, lines } = await runDesign(deps, { catalog: smallCatalog() });
+      expect(plan.target).toMatchObject({ edge: "caddy", caddyMemoryMb: 64, serverType: "cx12" });
+      expect(lines.join("\n")).toContain("OpsCrew's edge and the system 512 MB");
     });
-    const again = await later(deps);
-    const { plan } = await runDesign(again, { catalog: euCatalog() });
-    expect(plan.target).toMatchObject({ edge: "caddy", caddyMemoryMb: 192 });
+
+    it("leaves a site for more users Caddy's 128 MB default", async () => {
+      const deps = await setup(
+        staticSpaFacts(),
+        makeRequirements({ expectedMonthlyUsers: "1k-10k" }),
+      );
+      const { plan, lines } = await runDesign(deps, { catalog: smallCatalog() });
+      expect(plan.target).not.toHaveProperty("caddyMemoryMb");
+      expect(lines.join("\n")).toContain("OpsCrew's edge and the system 576 MB");
+    });
+
+    it("takes design's 64 MB away once the site is sized for more users", async () => {
+      const deps = await setup();
+      const first = await runDesign(deps, { catalog: smallCatalog() });
+      expect(first.plan.target).toMatchObject({ caddyMemoryMb: 64 });
+      await writeArtifact(
+        "requirements",
+        deps.paths.files.requirements,
+        makeRequirements({
+          answeredAt: "2026-10-12T07:00:00.000Z",
+          expectedMonthlyUsers: "1k-10k",
+        }),
+      );
+      const { plan } = await runDesign(await later(deps), { catalog: smallCatalog() });
+      expect(plan.target).not.toHaveProperty("caddyMemoryMb");
+    });
+
+    it("keeps a value the user set, on a small site and a bigger one", async () => {
+      const deps = await setup();
+      const first = await runDesign(deps, { catalog: euCatalog() });
+      // The user keeps Caddy's default on a small site.
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        target: { ...cloudTarget(first.plan.target), caddyMemoryMb: 128 },
+      });
+      const again = await later(deps);
+      expect((await runDesign(again, { catalog: euCatalog() })).plan.target).toMatchObject({
+        edge: "caddy",
+        caddyMemoryMb: 128,
+      });
+      await writeArtifact("plan", deps.paths.files.plan, {
+        ...first.plan,
+        target: { ...cloudTarget(first.plan.target), caddyMemoryMb: 192 },
+      });
+      await writeArtifact(
+        "requirements",
+        deps.paths.files.requirements,
+        makeRequirements({
+          answeredAt: "2026-10-12T07:00:00.000Z",
+          expectedMonthlyUsers: "1k-10k",
+        }),
+      );
+      const { plan } = await runDesign(await later(deps), { catalog: euCatalog() });
+      expect(plan.target).toMatchObject({ edge: "caddy", caddyMemoryMb: 192 });
+    });
   });
 
   it("keeps cicd.skipPaths in order on later designs, and adds none to a plan without it", async () => {
@@ -2468,14 +2532,12 @@ describe("runDesign: components", () => {
     const deps = await setup(
       makeFacts({ services: [{ kind: "kafka", evidence: ["dependency:kafkajs"] }] }),
     );
-    // Kafka (1024 MB), the app (512 MB) and the edge (192 MB) leave 192 MB of the 1920 MB the system
-    // (384 MB) leaves of its 2304 MB: 10%.
     const catalog = new MemoryCatalog([
-      offer({ id: "cx22", vcpus: 2, memoryGb: 2.25, diskGb: 40, price: 4 }),
+      offer({ id: "cx22", vcpus: 2, memoryGb: 2, diskGb: 40, price: 4 }),
     ]);
     const result = await runDesign(deps, { catalog });
     expect(result.warnings).toContain(
-      "The cx22 server keeps only 10% of its memory free after the containers' memory limits, OpsCrew's edge and the system, so a container that grows can make the server run out of memory. Choose a bigger option, or lower a memory limit in opscrew/plan.yaml.",
+      "The cx22 server keeps only 0% of its memory free after the containers' memory limits, OpsCrew's edge and the system, so a container that grows can make the server run out of memory. Choose a bigger option, or lower a memory limit in opscrew/plan.yaml.",
     );
   });
 });

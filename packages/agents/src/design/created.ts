@@ -1,6 +1,6 @@
 import type { ComputeCatalog, ComputeOffer } from "@opscrew/contracts";
 import { formatMoney, lowerFirst, OpsCrewError, taxLabel, toPosixRelative } from "@opscrew/core";
-import { caddyMemoryMb, type EdgeProxy } from "@opscrew/iac-templates";
+import type { EdgeProxy } from "@opscrew/iac-templates";
 import {
   type CloudProvider,
   type CostEstimate,
@@ -196,7 +196,6 @@ export async function buildCreatedServerOption(
   const offers = (await input.catalog.listOffers(location)).filter(usableOffer).sort(smallestFirst);
   const largest = offers.at(-1);
   if (largest === undefined) throw new Error(`${definition.displayName} lists no server sizes.`);
-  const caddyMb = input.previous === undefined ? undefined : caddyMemoryMb(input.previous);
   const sizing = sizeFor(
     facts,
     requirements,
@@ -204,7 +203,7 @@ export async function buildCreatedServerOption(
     input.edge,
     undefined,
     undefined,
-    caddyMb,
+    input.caddyMb,
   );
   const kept = keptCreated(input.previous, provider, requirements);
 
@@ -287,6 +286,8 @@ export interface CreatedPricing {
   /** What runs on the app's server. */
   components: Components;
   edge: EdgeProxy;
+  /** Caddy's memory limit (`target.caddyMemoryMb`), which the sizing counts; 128 MB by default. */
+  caddyMb?: number;
   previous: DeployPlan | undefined;
   /** Says a warning (redacted) and keeps it. */
   warn: (text: string) => void;
@@ -315,6 +316,7 @@ export async function priceCreated(deps: PhaseDeps, input: CreatedPricing): Prom
     serving,
     components: input.components,
     edge: input.edge,
+    ...(input.caddyMb === undefined ? {} : { caddyMb: input.caddyMb }),
     ...(input.previous === undefined ? {} : { previous: input.previous }),
   });
   for (const warning of design.warnings) warn(warning);
