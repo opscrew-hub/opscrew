@@ -179,10 +179,10 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
     };
 
     // Another manager could answer the next plan and move the data to its empty volume.
-    const managers = await findings({ swarmManagers: 3 });
+    const managers = await findings({ swarmManagers: 2 });
     expect(managers.map((item) => item.code)).toEqual(["swarm-managers"]);
     expect(managers[0]?.message).toBe(
-      'The Docker Swarm of environment "swarm-prod" has 3 managers; OpsCrew deploys only to a Swarm with one manager for now.',
+      'The Docker Swarm of environment "swarm-prod" has 2 managers; OpsCrew deploys only to a Swarm with one manager for now.',
     );
     expect(managers[0]?.hint).toContain("docker node demote");
     expect(managers[0]?.hint).toContain("standalone Docker environment");
@@ -452,6 +452,9 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
       only({ configs: [`${other.name}=${other.sha256}`] }),
       only({ action: "remove" }),
       only({}, false),
+      // Only a setup plan creates configs: a teardown or a drill plan never does.
+      { ...only({}), purpose: "teardown" as const },
+      { ...only({}), purpose: "drill" as const },
     ]) {
       await expect(
         applyStackPlan(admin, tampered, {
