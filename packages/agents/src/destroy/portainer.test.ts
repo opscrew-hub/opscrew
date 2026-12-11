@@ -19,6 +19,7 @@ import {
   provisionPortainerProject,
   writeBranch,
 } from "../drift/__fixtures__/portainer-project";
+import { swarmPlan } from "../portainer/__fixtures__/swarm";
 import { STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
 import { readPortainerConnection } from "../shared";
 import {
@@ -236,6 +237,18 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
     expect(result.remaining.join("\n")).toContain("OpsCrew does not change the host");
     const text = await everythingShown(s);
     for (const secret of forbiddenIn(s)) expect(text).not.toContain(secret);
+  });
+
+  it("on a Docker Swarm, inspects it and removes the app's Swarm stacks, keeping the data", async () => {
+    const s = await deployed({ plan: swarmPlan(), swarm: true });
+    const idOf = (name: string) => s.fake.stacks.find((stack) => stack.Name === name)?.Id;
+    const updaterId = idOf("opscrew-shop-updater");
+    const appId = idOf("opscrew-shop");
+    await destroy(s, { confirm: async () => true });
+    expect(s.events).toContain(`portainer:DELETE /api/stacks/${updaterId}`);
+    expect(s.events).toContain(`portainer:DELETE /api/stacks/${appId}`);
+    expect(s.fake.stacks.map((stack) => stack.Name)).toEqual(["media"]);
+    expect(s.fake.volumes.map((volume) => volume.Name)).toContain("opscrew-shop_db_data");
   });
 
   it("two tunnels (Cloudflare redeploys and the app's tunnel): the connector stack goes first, both close, then the plan", async () => {

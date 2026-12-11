@@ -233,8 +233,8 @@ export function portainerClientFor(
 
 /**
  * Reads the user's Portainer read-only for the app's stacks through `client` (`step` is what the
- * reporter says meanwhile) and audits the reading without Portainer's address (`detail` says for
- * what; `phase` when the command has one).
+ * reporter says meanwhile), a Docker Swarm only for a plan on one (`target.swarm`), and audits the
+ * reading without Portainer's address (`detail` says for what; `phase` when the command has one).
  */
 export async function inspectAudited(
   deps: Pick<PhaseDeps, "audit" | "reporter">,
@@ -252,6 +252,8 @@ export async function inspectAudited(
   const facts = await inspectPortainer(client, {
     environmentId: target.environmentId,
     names: opscrewStackNames(input.plan.app.name),
+    // A Swarm is read only for a plan on one; otherwise it stays a finding that stops.
+    allowSwarm: target.swarm === true,
   });
   await deps.audit.append({
     kind: "provider-call",
