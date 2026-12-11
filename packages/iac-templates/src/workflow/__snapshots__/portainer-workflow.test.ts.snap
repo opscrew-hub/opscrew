@@ -69,7 +69,6 @@ jobs:
     outputs:
       decision: \${{ steps.check.outputs.decision }}
       image: \${{ steps.check.outputs.image }}
-      digest: \${{ steps.running.outputs.digest }}
     steps:
       - uses: <pin:ACTIONS.checkout>
         with:
@@ -217,7 +216,7 @@ jobs:
   build:
     name: Build the image
     needs: changes
-    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -292,7 +291,8 @@ jobs:
 
   verify:
     name: Check where the image was built
-    if: \${{ github.ref == 'refs/heads/main' && (inputs.rollback || inputs.digest) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && (inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest))) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -310,7 +310,7 @@ jobs:
       - id: provenance
         name: Check the image's provenance
         env:
-          DIGEST: \${{ inputs.digest }}
+          DIGEST: \${{ inputs.digest || needs.changes.outputs.digest }}
           TAG: \${{ inputs.tag }}
           BUILD_BRANCH: "main"
           GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
@@ -916,7 +916,6 @@ jobs:
     outputs:
       decision: \${{ steps.check.outputs.decision }}
       image: \${{ steps.check.outputs.image }}
-      digest: \${{ steps.running.outputs.digest }}
     steps:
       - uses: <pin:ACTIONS.checkout>
         with:
@@ -1064,7 +1063,7 @@ jobs:
   build:
     name: Build the image
     needs: changes
-    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest) && needs.changes.outputs.decision != 'skip') }}
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && !(inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest)) && needs.changes.outputs.decision != 'skip') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1139,7 +1138,8 @@ jobs:
 
   verify:
     name: Check where the image was built
-    if: \${{ github.ref == 'refs/heads/main' && (inputs.rollback || inputs.digest) }}
+    needs: changes
+    if: \${{ github.ref == 'refs/heads/main' && (!cancelled() && (inputs.rollback || inputs.digest || (inputs.values_only && needs.changes.outputs.digest))) }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -1157,7 +1157,7 @@ jobs:
       - id: provenance
         name: Check the image's provenance
         env:
-          DIGEST: \${{ inputs.digest }}
+          DIGEST: \${{ inputs.digest || needs.changes.outputs.digest }}
           TAG: \${{ inputs.tag }}
           BUILD_BRANCH: "main"
           GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}

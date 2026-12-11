@@ -748,6 +748,33 @@ describe.skipIf(!findExecutable("git"))("runDrift on a server the user owns", ()
       ]);
     });
 
+    it("checks app.env.previous, the values a rollback puts back, as it checks app.env; none is no difference", async () => {
+      const s = await ownProject();
+      await provisionOwn(s);
+      await deployed(s);
+      edit(s, (f) => {
+        f.runtimeFiles.push({
+          app: "shop",
+          name: "app.env.previous",
+          kind: "absent",
+          sha256: null,
+        });
+      });
+      expect(details(await runDrift(s.deps, { services: s.services }))).toEqual([]);
+      edit(s, (f) => {
+        Object.assign(f.runtimeFiles.find((file) => file.name === "app.env.previous") ?? {}, {
+          kind: "file",
+          owner: "root",
+          group: "root",
+          mode: "644",
+        });
+      });
+      expect(details(await runDrift(s.deps, { services: s.services }))).toEqual([
+        "app: /srv/apps/shop/app.env.previous is owned by root:root, so the deploy workflow (which logs in as deploy) may not be able to replace it. Run `chown deploy:deploy /srv/apps/shop/app.env.previous` as root on the server.",
+        "app: /srv/apps/shop/app.env.previous holds secrets but other users on the server can read it (mode 644). Run `chmod 600 /srv/apps/shop/app.env.previous` on the server.",
+      ]);
+    });
+
     it("a missing file counts only after the first deploy; db.env only with PostgreSQL", async () => {
       const s = await ownProject();
       await provisionOwn(s);

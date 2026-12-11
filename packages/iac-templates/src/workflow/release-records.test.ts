@@ -355,8 +355,10 @@ describe.skipIf(!shWorks())(
         JSON.parse(read(appPath(MIGRATION_PLAN, PREVIOUS_RELEASE_RECORD)) ?? "{}").digest,
       ).toBe(IMAGE_B);
 
-      // Workflow rollback after outside health check restores .release.previous back to .release.
+      // Workflow rollback after outside health check restores .release.previous back to .release:
+      // the third run's start left the version before it and the marker of its switch.
       write(appPath(MIGRATION_PLAN, ".env.previous"), `APP_IMAGE=${IMAGE_B}\n`);
+      write(appPath(MIGRATION_PLAN, ".start.switched"), "");
       const back = runSh(rollbackCommands(MIGRATION_PLAN), [IMAGE_C], {
         WORK: work,
         OPSCREW_APPS_DIR: appsDir(),
