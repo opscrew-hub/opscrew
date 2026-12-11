@@ -1,0 +1,147 @@
+import {
+  inspectPortainer,
+  opscrewStackNames,
+  type PortainerFacts,
+  portainerClient,
+} from "@opscrew/connector-portainer";
+import { fakeSecret } from "@opscrew/core/testing";
+import { portainerSecretVariables } from "@opscrew/iac-templates";
+import type { DeployPlan } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { NODE_ID, SWARM_ID, swarmPlan, swarmPortainer } from "../portainer/__fixtures__/swarm";
+import { portainerSwarmStack, readSwarmDataNode, swarmEnvKeys } from "../portainer/swarm";
+import { readPortainerConnection, recordPortainerConnection } from "../shared";
+import {
+  createTestPhaseDeps,
+  fakeCertificate,
+  PORTAINER_URL,
+  portainerPlan,
+  ScriptedApprovalHandler,
+} from "../testing";
+import { preparePortainerStacks } from "./portainer-flow";
+
+const TOKEN = fakeSecret("generic-password", "portainer-token");
+const STRIPE = fakeSecret("stripe-live-key");
+const TUNNEL_TOKEN = fakeSecret("generic-password", "app tunnel token");
+const CERT = fakeCertificate();
+
+/** The app's stacks prepared for `plan` in a Swarm (or standalone) Portainer, auto-approved. */
+async function prepared(plan: DeployPlan, swarm?: { dataNodeId: string }) {
+  const deps = await createTestPhaseDeps({
+    env: { PORTAINER_API_KEY: TOKEN },
+    approvalHandler: new ScriptedApprovalHandler(() => true),
+  });
+  const fake = swarmPortainer({ token: TOKEN });
+  const valueKey = new Uint8Array(32).fill(7);
+  const client = portainerClient({ url: PORTAINER_URL, certFingerprint: CERT.fingerprint }, TOKEN, {
+    redactor: deps.redactor,
+    valueKey,
+    request: fake.request,
+  });
+  const inspect = (): Promise<PortainerFacts> =>
+    inspectPortainer(client, {
+      environmentId: 3,
+      names: opscrewStackNames(plan.app.name),
+      allowSwarm: true,
+    });
+  await recordPortainerConnection(deps.paths, {
+    url: PORTAINER_URL,
+    certFingerprint: CERT.fingerprint,
+    environmentId: 3,
+    environmentName: "local",
+    arch: "amd64",
+    redeploy: "updater",
+    web: { mode: "tunnel" },
+  });
+  const connection = await readPortainerConnection(deps.paths);
+  if (connection === undefined) throw new Error("no connection recorded");
+  const secrets = Object.fromEntries(
+    portainerSecretVariables(plan).map(({ service, secret }) => [
+      service,
+      { [secret]: fakeSecret("generic-password", `${service} ${secret}`) },
+    ]),
+  );
+  const stacks = preparePortainerStacks(deps, {
+    plan,
+    phase: "provision",
+    command: "opscrew provision",
+    client,
+    connection,
+    valueKey,
+    facts: await inspect(),
+    inspect,
+    github: { owner: "acme", repo: "shop" },
+    repositoryPrivate: false,
+    publicImage: true,
+    committed: "",
+    services: {
+      inspectCertificate: async () => CERT,
+      randomUUID: () => "6f1c2d3e-4a5b-4c6d-8e7f-901a2b3c4d5e",
+      wait: { now: () => 0, sleep: async () => undefined },
+    },
+    appEnvironment: async () => ({
+      appEnv: "",
+      buildEnv: "",
+      buildSecrets: "",
+      names: ["STRIPE_SECRET_KEY"],
+      defaulted: [],
+      unresolved: [],
+      generated: {},
+      values: {
+        app: { STRIPE_SECRET_KEY: STRIPE },
+        build: {},
+        db: { user: "shop", name: "shop", password: secrets.db?.password ?? "" },
+        services: secrets,
+      },
+    }),
+    origin: () => ({}),
+    ...(swarm === undefined ? {} : { swarm }),
+  });
+  return { deps, fake, stacks };
+}
+
+describe("the app's stacks in a Swarm Portainer (FR-7513, FR-7514)", () => {
+  it("creates the stack's configs first, sends exactly its variables, and records the data node", async () => {
+    const plan = swarmPlan();
+    const { deps, fake, stacks } = await prepared(plan, { dataNodeId: NODE_ID });
+    const rendered = portainerSwarmStack(plan, {}, NODE_ID);
+    const result = await stacks.step({ tunnel_token: TUNNEL_TOKEN }, { planOnly: false });
+
+    const ids = result.plan.changes.map((change) => change.id);
+    expect(ids.indexOf("swarm-configs")).toBeLessThan(ids.indexOf("app-stack"));
+    const configs = result.plan.changes.find((change) => change.id === "swarm-configs");
+    expect(configs?.params.configs).toEqual(
+      rendered.configs.map(({ name, sha256 }) => `${name}=${sha256}`).sort(),
+    );
+    const app = result.plan.changes.find((change) => change.id === "app-stack");
+    expect(app?.params.envKeys).toEqual(swarmEnvKeys(rendered));
+    expect(app?.params.volumes).toEqual(["opscrew-shop_db_data"]);
+    expect(result.plan.swarmId).toBe(SWARM_ID);
+
+    // The configs as rendered, then the app's Swarm stack with exactly its variables.
+    expect(Object.fromEntries(fake.configs)).toEqual(
+      Object.fromEntries(rendered.configs.map(({ name, content }) => [name, content])),
+    );
+    expect(fake.swarmIds.get("opscrew-shop")).toBe(SWARM_ID);
+    const stack = fake.stacks.find((item) => item.Name === "opscrew-shop");
+    expect(stack?.Env.map((entry) => entry.name).sort()).toEqual(swarmEnvKeys(rendered));
+    expect(stack?.Env.find((entry) => entry.name === "STRIPE_SECRET_KEY")?.value).toBe(STRIPE);
+
+    // The first deploy pins the app's data to the node.
+    expect(await readSwarmDataNode(deps.paths)).toBe(NODE_ID);
+    // No value in the plan, the output or the audit.
+    const published = [
+      JSON.stringify(result.plan),
+      deps.reporter.text(),
+      JSON.stringify(deps.audit.entries),
+    ].join("\n");
+    for (const value of [STRIPE, TUNNEL_TOKEN, TOKEN]) expect(published).not.toContain(value);
+  });
+
+  it("fails closed when the plan's Swarm and the stacks' input disagree", async () => {
+    await expect(prepared(swarmPlan())).rejects.toMatchObject({ code: "INTERNAL" });
+    await expect(prepared(portainerPlan(), { dataNodeId: NODE_ID })).rejects.toMatchObject({
+      code: "INTERNAL",
+    });
+  });
+});

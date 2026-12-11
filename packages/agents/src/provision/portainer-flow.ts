@@ -49,6 +49,16 @@ import type { PhaseDeps } from "../context";
 import { portainerNotes } from "../design/portainer";
 import { requirePostgisArch } from "../design/postgres-extensions";
 import { builderBranch } from "../environments/branches";
+import {
+  type PortainerSwarm,
+  portainerSwarmStack,
+  recordSwarmDataNode,
+  swarmConfigContents,
+  swarmDataNode,
+  swarmStackEnv,
+  withSwarmStack,
+  withSwarmTemplate,
+} from "../portainer/swarm";
 import { planFile } from "../runners/words";
 import { knownRecipients } from "../secrets/store";
 import {
@@ -112,7 +122,7 @@ import {
   stackPlanFile,
 } from "./portainer";
 import { portainerDnsRecordNote, type RecoveryCopy } from "./publish";
-import { deploymentFiles, deploymentRenderContext, recordedEdge } from "./render";
+import { deploymentFiles, deploymentRenderContext, readRequirements, recordedEdge } from "./render";
 import {
   buildAppEnvironment,
   checkSecretsPlacement,
@@ -189,6 +199,8 @@ interface StackValues {
   tunnelToken?: string;
   repositoryToken?: string;
   registryToken?: string;
+  /** On a Swarm: the contents of the stack's configs by name, which the plan creates. */
+  swarmConfigs?: Record<string, string>;
 }
 
 /** What is done when the deploy secrets cannot be stored: the stacks are already set up. */
@@ -286,6 +298,12 @@ export interface PortainerStacksInput {
    * uses; without it, none.
    */
   docker?: () => Pick<DockerClient, "listContainers">;
+  /**
+   * On a Docker Swarm (`target.swarm`, required there): the node the app's data stays on
+   * (`swarmDataNode`), recorded once the app stack exists. The app stack is then the Swarm stack,
+   * its settings files `external` configs the plan creates first.
+   */
+  swarm?: PortainerSwarm;
 }
 
 /** A scheduled dump drill's service in a stack file, and its period in seconds. */
@@ -393,13 +411,32 @@ export function preparePortainerStacks(
   const updater = target.redeploy === "updater";
   const imagePrivate = !input.publicImage;
   let { connection, facts } = input;
+  const { swarm } = input;
+  if ((target.swarm === true) !== (swarm !== undefined)) {
+    throw new OpsCrewError(
+      "INTERNAL",
+      "OpsCrew deploys a Swarm stack only for a plan on a Docker Swarm, and with the node that keeps the app's data. Nothing in Portainer was changed.",
+    );
+  }
+  /** The Swarm stack as this plan renders it, with the stack Caddy's origin TLS as known now. */
+  const swarmStack = (dataNode: PortainerSwarm) => {
+    const tls = input.origin().tls;
+    return portainerSwarmStack(
+      plan,
+      {
+        ...(dataNode.acmeEmail === undefined ? {} : { acmeEmail: dataNode.acmeEmail }),
+        ...(tls === undefined ? {} : { originTls: tls }),
+      },
+      dataNode.dataNodeId,
+    );
+  };
   const desired = (
     fingerprints?: DesiredValueFingerprints,
     env?: StackValues["env"],
     scratch: readonly string[] = [],
   ): DesiredStacks => {
     const tls = input.origin().tls;
-    return {
+    const stacks: DesiredStacks = {
       ...desiredStacks(plan, {
         ...(env === undefined ? {} : { previousValues: heldPreviousValues(plan, env) }),
         connection,
@@ -413,6 +450,9 @@ export function preparePortainerStacks(
       }),
       ...(scratch.length > 0 ? { scratchVolumes: [...scratch] } : {}),
     };
+    return swarm === undefined
+      ? stacks
+      : withSwarmStack(stacks, swarmStack(swarm), heldPreviousValues(plan, env));
   };
   const preliminary = planStacks(facts, desired());
   requireNoStackBlockers(preliminary);
@@ -453,8 +493,6 @@ export function preparePortainerStacks(
       ...(origin.tls !== undefined ? { originTls: origin.tls } : {}),
       previousValues: heldPreviousValues(plan, env.values.app),
     });
-    const out: Record<string, string> = {};
-    for (const key of stackKeys.app) out[key] = env.values.app[key] ?? "";
     const basicAuthEntry = await requireBasicAuthSecret(deps, plan);
     const opscrew: Record<string, string | undefined> = {
       [PORTAINER_STACK_VARIABLES.dbUser]: env.values.db?.user,
@@ -470,12 +508,33 @@ export function preparePortainerStacks(
     }
     // The off-server copy's bucket, key and age recipient, which its `offsite` service reads.
     Object.assign(opscrew, await input.offsite?.());
-    for (const key of stackKeys.opscrew) out[key] = opscrew[key] ?? "";
+    const out: Record<string, string> = {};
+    let swarmConfigs: Record<string, string> | undefined;
+    if (swarm === undefined) {
+      for (const key of stackKeys.app) out[key] = env.values.app[key] ?? "";
+      for (const key of stackKeys.opscrew) out[key] = opscrew[key] ?? "";
+    } else {
+      // Exactly the Swarm stack's variables, none of OpsCrew's empty.
+      const rendered = swarmStack(swarm);
+      Object.assign(
+        out,
+        swarmStackEnv(
+          rendered,
+          { app: env.values.app, appNames: stackKeys.app, opscrew },
+          heldPreviousValues(plan, env.values.app),
+        ),
+      );
+      swarmConfigs = swarmConfigContents(rendered);
+    }
     const webhookId = (await portainerWebhookId(deps, {
       create: true,
       ...(services.randomUUID !== undefined ? { randomUUID: services.randomUUID } : {}),
     })) as string;
-    const result: StackValues = { env: out, webhookId };
+    const result: StackValues = {
+      env: out,
+      webhookId,
+      ...(swarmConfigs === undefined ? {} : { swarmConfigs }),
+    };
     if (updater) {
       result.updaterEnv = {
         PORTAINER_WEBHOOK_URL: `${portainerContainerUrl(connection.url)}/api/stacks/webhooks/${webhookId}`,
@@ -589,6 +648,9 @@ export function preparePortainerStacks(
         ...(created !== undefined ? { created } : {}),
         ...(hasAppStack(recorded) ? { appliedWeb: target.web } : {}),
       });
+      if (swarm !== undefined && hasAppStack(recorded)) {
+        await recordSwarmDataNode(deps.paths, swarm.dataNodeId);
+      }
       return { plan: stackPlan, hash, applied: false };
     }
     if (approval?.approved !== true) {
@@ -622,6 +684,7 @@ export function preparePortainerStacks(
         secrets,
         valueKey,
         ...(services.wait !== undefined ? { wait: services.wait } : {}),
+        ...(stack.swarmConfigs !== undefined ? { swarmConfigs: stack.swarmConfigs } : {}),
       },
       phase: input.phase,
       // What OpsCrew created is recorded (with the route of an app stack it holds), also after
@@ -632,6 +695,10 @@ export function preparePortainerStacks(
           ...(finished ? { publicImage: input.publicImage } : {}),
           ...(hasAppStack(created) ? { appliedWeb: target.web } : {}),
         });
+        // Once the app stack exists, its data is on the node: the pin never moves (L1).
+        if (swarm !== undefined && hasAppStack(created)) {
+          await recordSwarmDataNode(deps.paths, swarm.dataNodeId);
+        }
       },
     });
     deps.reporter.success(
@@ -774,6 +841,28 @@ export async function connectPortainer(
   return { connection, valueKey, client, inspect, facts: await inspect() };
 }
 
+/**
+ * On a Docker Swarm (`target.swarm`): the node the app's data stays on (`swarmDataNode`, which
+ * refuses a node other than the recorded one before anything changes) and the stack Caddy's ACME
+ * email, as the deployment's render takes it. `undefined` on a standalone environment.
+ */
+async function portainerSwarm(
+  deps: PhaseDeps,
+  input: {
+    plan: DeployPlan;
+    facts: PortainerFacts;
+    requirements: Requirements | undefined;
+    command: string;
+  },
+): Promise<PortainerSwarm | undefined> {
+  const { plan, requirements } = input;
+  if (portainerTarget(plan.target).swarm !== true) return undefined;
+  return {
+    dataNodeId: await swarmDataNode(deps.paths, plan, input.facts, input.command),
+    ...(requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {}),
+  };
+}
+
 /** What {@link recordedPortainerStacks} sets the app's stacks up from. */
 export interface RecordedStacksInput {
   plan: DeployPlan;
@@ -851,11 +940,18 @@ export async function recordedPortainerStacks(
   const bundle = tls === undefined ? undefined : portainerOriginTls(input.site.values);
   if (bundle !== undefined) deps.redactor.addLiteral(bundle, "origin-tls");
   const repository = await github.api.getRepo(github.owner, github.repo);
+  const swarm = await portainerSwarm(deps, {
+    plan,
+    facts: connected.facts,
+    requirements: await readRequirements(deps),
+    command,
+  });
   return preparePortainerStacks(deps, {
     plan,
     phase: input.phase,
     command,
     ...connected,
+    ...(swarm === undefined ? {} : { swarm }),
     github,
     repositoryPrivate: repository.private,
     publicImage: input.publicImage,
@@ -1051,6 +1147,13 @@ export async function provisionPortainer(
     services: portainerServices,
     phase,
   });
+  // On a Swarm, the node the app's data stays on, before anything changes.
+  const swarm = await portainerSwarm(deps, {
+    plan,
+    facts,
+    requirements: input.requirements,
+    command,
+  });
   // The app's own additions: a Portainer stack has none yet (said when there is a file).
   await portainerAdditionsNote(deps);
   // The stack Caddy's origin TLS, planned against what the stack serves now (its file and the
@@ -1215,6 +1318,7 @@ export async function provisionPortainer(
       ...(originBundle !== undefined ? { bundle: originBundle } : {}),
     }),
     docker: hostDocker,
+    ...(swarm === undefined ? {} : { swarm }),
   });
   const createsAppStack = stacks.preliminary.changes.some(
     (change) =>
@@ -1278,8 +1382,12 @@ export async function provisionPortainer(
   if (originBundle !== undefined) deps.redactor.addLiteral(originBundle, "origin-tls");
   // The scheduled check's files, rendered from every app's and environment's plan.
   const check = await deploySetupCheck(deps, plan, github);
+  // On a Swarm, the stack template is the Swarm stack the stack plan binds.
+  const deployment = deploymentFiles(plan, ctx);
   const files = [
-    ...deploymentFiles(plan, ctx),
+    ...(swarm === undefined
+      ? deployment
+      : withSwarmTemplate(deployment, portainerSwarmStack(plan, ctx, swarm.dataNodeId))),
     ...(dependabot?.action === "write" ? [dependabot.file] : []),
     ...check.files,
   ];
