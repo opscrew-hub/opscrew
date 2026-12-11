@@ -99,7 +99,7 @@
     - `swarm: z.literal(true).optional()` on the Portainer target, with a doc comment;
     - the JSON schema regenerated;
     - a plan without it parses as before, and `swarm: false` is refused (absent means standalone).
-  - **Verify:** `pnpm gen:schemas && pnpm turbo run typecheck --filter=@opscrew/plan-schema && pnpm --filter @opscrew/plan-schema exec vitest run`.
+  - **Verify:** `pnpm --filter @opscrew/plan-schema gen:schemas && pnpm turbo run typecheck --filter=@opscrew/plan-schema && pnpm --filter @opscrew/plan-schema exec vitest run`.
   - **Effort:** medium.
 
 - [ ] T7510 ADR 0012 addendum: Swarm stack plans and their configs (lead)
