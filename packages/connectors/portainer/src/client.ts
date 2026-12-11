@@ -95,13 +95,18 @@ export interface DockerInfo {
   memoryBytes?: number;
 }
 
-/** A Docker Swarm service, reduced to its id, name, stack namespace and published ports. */
+/**
+ * A Docker Swarm service, reduced to its id, name, stack namespace, published ports and the configs
+ * its spec uses.
+ */
 export interface SwarmServiceSummary {
   id: string;
   name: string;
   /** Value of the `com.docker.stack.namespace` label, when the service belongs to a stack. */
   stack?: string;
   publishedPorts: number[];
+  /** The names of the Swarm configs its current spec uses (a failed update rolls back to them). */
+  configs: string[];
 }
 
 /** A Docker Swarm config, reduced to its name, the SHA-256 (hex) of its data and its app. */
@@ -656,11 +661,15 @@ export function portainerClient(
             ports.add(port.PublishedPort);
           }
         }
+        const configs = (svc.Spec?.TaskTemplate?.ContainerSpec?.Configs ?? []).flatMap((config) =>
+          config.ConfigName === undefined ? [] : [config.ConfigName],
+        );
         return {
           id: svc.ID,
           name: svc.Spec?.Name ?? svc.ID,
           ...(stack !== undefined && stack !== "" && { stack }),
           publishedPorts: [...ports].sort((a, b) => a - b),
+          configs: [...new Set(configs)].sort(),
         };
       });
     },
@@ -1367,6 +1376,20 @@ const swarmServiceSchema = z.object({
     .object({
       Name: z.string().optional(),
       Labels: labelsSchema,
+      TaskTemplate: z
+        .object({
+          ContainerSpec: z
+            .object({
+              Configs: z
+                .array(z.object({ ConfigName: z.string().optional() }))
+                .nullable()
+                .optional(),
+            })
+            .nullable()
+            .optional(),
+        })
+        .nullable()
+        .optional(),
     })
     .nullable()
     .optional(),

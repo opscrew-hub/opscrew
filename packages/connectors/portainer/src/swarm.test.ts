@@ -616,7 +616,7 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
     ]);
     const removal = plan.changes[3];
     expect(removal?.params.names).toEqual([cron.name, v1.name].sort());
-    expect(removal?.title).toContain("no longer");
+    expect(removal?.title).toContain("of releases before the running one");
 
     const from = w.fake.calls.length;
     const applied = await applyStackPlan(admin, plan, {
@@ -640,11 +640,63 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
     expect(removed).toBeGreaterThan(calls.findIndex((call) => call.includes("/git/redeploy")));
   });
 
-  it("plans no removal without the new stack's configs", async () => {
+  it("keeps the configs the running release's services use, so an update that rolls back finds them", async () => {
+    const caddyV0 = "localhost:80 {\n  respond 0\n}\n";
+    const v0 = config("caddyfile", caddyV0);
+    const { w, admin, s, wait, inspect, record } = await deployed();
+    // A release before the running one: no service uses it any more.
+    w.fake.state.swarmConfigs?.push({
+      EndpointId: 3,
+      name: v0.name,
+      content: caddyV0,
+      labels: SHOP,
+    });
+    const app = w.fake.state.stacks.find((stack) => stack.Name === "opscrew-shop");
+    if (app === undefined) throw new Error("no app stack");
+    // The running release's services use its Caddyfile, and a limited token sees them too.
+    app.swarmConfigs = [v1.name];
+    const limited = await inspectPortainer(w.client("limited"), {
+      environmentId: 3,
+      names: opscrewStackNames("shop"),
+      allowSwarm: true,
+    });
+    expect(limited.swarmServices?.find((svc) => svc.stack === "opscrew-shop")?.configs).toEqual([
+      v1.name,
+    ]);
+
+    const update = async (to: typeof v1, content: string) => {
+      const plan = planStacks(await inspect(), bound(s, { swarmConfigs: [to], record }));
+      await applyStackPlan(admin, plan, {
+        approvedHash: stackPlanHash(plan),
+        secrets: s,
+        valueKey: KEY,
+        swarmConfigs: { [to.name]: content },
+        stackFile: STACK_FILE,
+        wait,
+      });
+      return plan.changes.find((change) => change.params.action === "remove")?.params.names;
+    };
+    // Only the release before the running one goes; the running one's stays for a rollback.
+    expect(await update(v2, caddyV2)).toEqual([v0.name]);
+    const names = () => w.fake.state.swarmConfigs?.map((item) => item.name).sort();
+    expect(names()).toEqual([v1.name, v2.name].sort());
+    // Once the services run the new release, the next update removes the one before it.
+    app.swarmConfigs = [v2.name];
+    const caddyV3 = "localhost:80 {\n  respond 3\n}\n";
+    const v3 = config("caddyfile", caddyV3);
+    expect(await update(v3, caddyV3)).toEqual([v1.name]);
+    expect(names()).toEqual([v2.name, v3.name].sort());
+  });
+
+  it("plans no removal without the new stack's configs, or without the services", async () => {
     const { s, inspect, record } = await deployed();
     const { swarmConfigs: _, ...rest } = bound(s, { record });
     const plan = planStacks(await inspect(), rest);
     expect(plan.changes.filter((change) => change.id === "swarm-configs")).toEqual([]);
+    // A config one of them uses could be removed: none is when the services are unknown.
+    const { swarmServices: _services, ...unread } = await inspect();
+    const blind = planStacks(unread, bound(s, { swarmConfigs: [v2], record }));
+    expect(blind.changes.filter((change) => change.params.action === "remove")).toEqual([]);
   });
 
   it("removes only the app's configs, and only on a Swarm, whatever the plan says", async () => {

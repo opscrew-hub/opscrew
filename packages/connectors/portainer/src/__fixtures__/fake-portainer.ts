@@ -81,6 +81,8 @@ export interface FakeStack {
   deploys: number;
   /** Swarm ID the stack was created with (`Type: 1` only). */
   swarmId?: string;
+  /** Swarm stacks: the configs its services' current spec uses (Docker refuses to remove them). */
+  swarmConfigs?: string[];
   /** Last `Prune` value sent to update/redeploy (for Swarm prune assertions). */
   lastPrune?: boolean;
   pending?: {
@@ -610,6 +612,11 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
           Name: `${stack.Name}_app`,
           Labels: { "com.docker.stack.namespace": stack.Name },
           Mode: { Replicated: { Replicas: 1 } },
+          TaskTemplate: {
+            ContainerSpec: {
+              Configs: (stack.swarmConfigs ?? []).map((name) => ({ ConfigName: name })),
+            },
+          },
         },
         Endpoint: {
           Ports: stack.ports.map((port) => ({ PublishedPort: port, TargetPort: port })),
@@ -685,7 +692,10 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
     );
     if (config === undefined) return reply(404, { message: `config ${name} not found` });
     // Swarmkit refuses with InvalidArgument, which Docker answers as 400.
-    if (config.inUse) {
+    const used = state.stacks.some(
+      (stack) => stack.EndpointId === env.Id && stack.swarmConfigs?.includes(name),
+    );
+    if (config.inUse || used) {
       return reply(400, { message: `config '${name}' is in use by the following service: svc` });
     }
     state.swarmConfigs = (state.swarmConfigs ?? []).filter((item) => item !== config);

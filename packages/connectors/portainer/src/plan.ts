@@ -28,8 +28,8 @@ export const STACK_PLAN_SCHEMA_VERSION = 1;
 
 /**
  * Stack plan changes, in the order a setup applies them (teardown: updater, connector, volumes,
- * app, Swarm configs, registry); a Swarm setup removes the app's configs its stack no longer names
- * (`swarm-configs`, action `remove`) right after the app stack. `tunnel-next-stack` and
+ * app, Swarm configs, registry); a Swarm setup removes the app's configs that neither its stack
+ * nor its services name (`swarm-configs`, action `remove`) right after the app stack. `tunnel-next-stack` and
  * `tunnel-connector-next-stack` only in the beside stacks' plan ({@link planNextStacks}),
  * `drill-stack` only in a restore drill's (`planDrillStack`).
  */
@@ -638,15 +638,20 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
   const fingerprints = d.valueFingerprints;
   const app = appChange(facts, d, names, record, found, notes);
   changes.push(app);
-  // Only once the new stack's configs are known: the others of the app's are left over.
-  if (d.swarmConfigs !== undefined) {
-    const wanted = new Set(d.swarmConfigs.map((config) => config.name));
-    const stale = appConfigs(facts, d.app, names).filter((name) => !wanted.has(name));
+  // Only once the new stack's configs and the services are known: the configs the services use
+  // now are the running release's, which a failed update rolls back to, so only those of the
+  // releases before it are left over.
+  if (d.swarmConfigs !== undefined && facts.swarmServices !== undefined) {
+    const kept = new Set([
+      ...d.swarmConfigs.map((config) => config.name),
+      ...facts.swarmServices.flatMap((service) => service.configs),
+    ]);
+    const stale = appConfigs(facts, d.app, names).filter((name) => !kept.has(name));
     if (stale.length > 0) {
       changes.push(
         removeConfigsChange(
           stale,
-          "the app stack no longer names; one a service still uses is left for the next run",
+          "of releases before the running one; one a service still uses is left for the next run",
         ),
       );
     }
