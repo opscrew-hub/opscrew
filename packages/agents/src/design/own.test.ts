@@ -110,7 +110,7 @@ describe("buildOwnServerOption", () => {
     });
     if (option === undefined) throw new Error("no option");
     expect(option.summary).toBe(
-      "Your own server (4 vCPU, 8 GB memory, 120 GB free disk, arm64, Ubuntu 24.04) running the app and Postgres with Docker Compose behind Caddy. Memory limits: the app 512 MB, db 512 MB; OpsCrew's edge and the system 512 MB; 6.5 GB of 8.0 GB free. No server price: you already pay for this server. OpsCrew snapshots the app's data on your server with `opscrew snapshot`; `opscrew snapshot schedule on` takes them on a schedule and `opscrew snapshot offsite on` keeps an encrypted copy off the server. OpsCrew cannot back up the server itself: those backups are your responsibility.",
+      "Your own server (4 vCPU, 8 GB memory, 120 GB free disk, arm64, Ubuntu 24.04) running the app and Postgres with Docker Compose behind Caddy. Memory limits: the app 512 MB, db 512 MB; OpsCrew's edge and the system 576 MB; 6.4 GB of 8.0 GB free. No server price: you already pay for this server. OpsCrew snapshots the app's data on your server with `opscrew snapshot`; `opscrew snapshot schedule on` takes them on a schedule and `opscrew snapshot offsite on` keeps an encrypted copy off the server. OpsCrew cannot back up the server itself: those backups are your responsibility.",
     );
     expect(option.target).toMatchObject({
       serverType: OWN_SERVER_TYPE,
@@ -153,12 +153,14 @@ describe("buildOwnServerOption", () => {
     const warningsFor = async (
       facts: Parameters<typeof nextPostgresFacts>[0] | "static",
       server: Partial<OwnServerFacts>,
+      caddyMb?: number,
     ) => {
       const { warnings } = await buildOwnServerOption({
         facts: facts === "static" ? staticSpaFacts() : nextPostgresFacts(facts),
         requirements: ownRequirements(),
         catalog: catalogOf({ arch: "amd64", vcpus: 1, memoryGb: 8, diskFreeGb: 100, ...server }),
         access: "public",
+        caddyMb,
       });
       return warnings.join("\n");
     };
@@ -166,15 +168,16 @@ describe("buildOwnServerOption", () => {
     it("does not warn about a server that is big enough once the OS is installed", async () => {
       // A 40 GB server with 36 GB free and a static app: the OS is not part of the app's need.
       expect(await warningsFor("static", { diskFreeGb: 36 })).toBe("");
-      // A "1 GB" server reports about 0.95 GB; a static SPA needs 1 GB.
-      expect(await warningsFor("static", { memoryGb: 0.95 })).toBe("");
+      // A "1 GB" server reports about 0.95 GB; a static SPA needs 1 GB with Caddy at 64 MB (its
+      // limits 512 MB, the edge 128 MB and the system 384 MB).
+      expect(await warningsFor("static", { memoryGb: 0.95 }, 64)).toBe("");
       // Exactly the need is fine too.
       expect(await warningsFor({}, { memoryGb: 4, diskFreeGb: 30 })).toBe("");
       expect(await warningsFor({}, { memoryGb: 3.6, diskFreeGb: 30 })).toBe("");
     });
 
     it("warns about real shortfalls, with numbers that never read the same", async () => {
-      expect(await warningsFor("static", { memoryGb: 0.89 })).toMatch(
+      expect(await warningsFor("static", { memoryGb: 0.89 }, 64)).toMatch(
         /Your server has 0\.9 GB of memory, but OpsCrew plans at least 1 GB/,
       );
       expect(await warningsFor({}, { memoryGb: 3.5 })).toMatch(
@@ -561,7 +564,7 @@ describe("runDesign for a server the user owns", () => {
       expect(error).toBeInstanceOf(OpsCrewError);
       expect((error as OpsCrewError).code).toBe("PHASE_PRECONDITION");
       expect((error as OpsCrewError).message).toBe(
-        "Your server has 2048 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, the other OpsCrew app on it takes 1312 MB of memory limits (\"blog\" 1280 MB and 32 MB for its proxy), which leaves 224 MB, and this app's containers have 512 MB of memory limits. Nothing was written.",
+        "Your server has 2048 MB of memory. After 384 MB for the system and 192 MB for OpsCrew's edge, the other OpsCrew app on it takes 1312 MB of memory limits (\"blog\" 1280 MB and 32 MB for its proxy), which leaves 160 MB, and this app's containers have 512 MB of memory limits. Nothing was written.",
       );
       await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
     });
@@ -575,7 +578,7 @@ describe("runDesign for a server the user owns", () => {
       });
       expect(result.plan.app.name).toBe("landing");
       expect(result.warnings.join("\n")).toContain(
-        'Your server keeps only 9% of its memory free after the memory limits of this app (512 MB) and of the other OpsCrew app on it (1056 MB: "blog" 1024 MB and 32 MB for its proxy)',
+        'Your server keeps only 6% of its memory free after the memory limits of this app (512 MB) and of the other OpsCrew app on it (1056 MB: "blog" 1024 MB and 32 MB for its proxy)',
       );
     });
   });

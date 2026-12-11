@@ -730,7 +730,15 @@ describe("runDesign", () => {
     );
     const caddy = await readFile(join(deps.paths.root, "opscrew/proxy/additions.caddy"), "utf8");
     expect(caddy).toContain("handle @rewrite0 {");
-    expect(first.lines.join("\n")).toContain("OpsCrew's edge and the system 512 MB");
+    expect(first.lines.join("\n")).toContain("OpsCrew's edge and the system 576 MB");
+    // Caddy at its smallest 64 MB, so its edge differs from nginx's 192 MB.
+    const small = {
+      ...first.plan,
+      target: { ...first.plan.target, caddyMemoryMb: 64 },
+    } as DeployPlan;
+    await writeArtifact("plan", deps.paths.files.plan, small);
+    const smaller = await runDesign(deps, { catalog: euCatalog() });
+    expect(smaller.lines.join("\n")).toContain("OpsCrew's edge and the system 512 MB");
     // The user moves the server to nginx: design writes nginx's additions and counts its 192 MB.
     const nginx = { ...first.plan, target: { ...first.plan.target, edge: "nginx" } } as DeployPlan;
     await writeArtifact("plan", deps.paths.files.plan, nginx);
@@ -2460,12 +2468,14 @@ describe("runDesign: components", () => {
     const deps = await setup(
       makeFacts({ services: [{ kind: "kafka", evidence: ["dependency:kafkajs"] }] }),
     );
+    // Kafka (1024 MB), the app (512 MB) and the edge (192 MB) leave 192 MB of the 1920 MB the system
+    // (384 MB) leaves of its 2304 MB: 10%.
     const catalog = new MemoryCatalog([
-      offer({ id: "cx22", vcpus: 2, memoryGb: 2, diskGb: 40, price: 4 }),
+      offer({ id: "cx22", vcpus: 2, memoryGb: 2.25, diskGb: 40, price: 4 }),
     ]);
     const result = await runDesign(deps, { catalog });
     expect(result.warnings).toContain(
-      "The cx22 server keeps only 0% of its memory free after the containers' memory limits, OpsCrew's edge and the system, so a container that grows can make the server run out of memory. Choose a bigger option, or lower a memory limit in opscrew/plan.yaml.",
+      "The cx22 server keeps only 10% of its memory free after the containers' memory limits, OpsCrew's edge and the system, so a container that grows can make the server run out of memory. Choose a bigger option, or lower a memory limit in opscrew/plan.yaml.",
     );
   });
 });

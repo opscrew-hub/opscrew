@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exists, OpsCrewError } from "@opscrew/core";
 import { materializeFixture } from "@opscrew/core/testing";
+import { EDGE_MEMORY_MB } from "@opscrew/iac-templates";
 import {
   type DeclaredApp,
   type DeployPlan,
@@ -202,7 +203,7 @@ describe("feature 068 T6806: design without a web process", () => {
 
     it("sizes without the edge and kamal-proxy when noWeb is set or facts say worker", () => {
       const webSizing = sizeFor(makeFacts(), makeRequirements());
-      expect(webSizing.edgeMb).toBe(128);
+      expect(webSizing.edgeMb).toBe(EDGE_MEMORY_MB);
 
       const noWebSizing = sizeFor(
         makeFacts(),
