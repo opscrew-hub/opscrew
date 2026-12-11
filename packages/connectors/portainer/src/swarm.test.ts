@@ -374,9 +374,11 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
       "app-stack",
       "updater-stack",
     ]);
+    // Each config is labelled with the app, and the label is in the plan's hash.
     expect(plan.changes[1]?.params).toEqual({
       action: "create",
       configs: [`${caddy.name}=${caddy.sha256}`],
+      label: "opscrew.app=shop",
     });
     const hash = stackPlanHash(plan);
     const apply = (swarmConfigs: Record<string, string>) =>
@@ -408,6 +410,7 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
       EndpointId: 3,
       name: caddy.name,
       content: caddyfile,
+      labels: { "opscrew.app": "shop" },
     });
 
     // A config with one of the app's names and other content blocks the plan.
@@ -460,6 +463,8 @@ describe("Portainer Docker Swarm support (feature 075)", () => {
     const before = w.fake.calls.length;
     for (const tampered of [
       only({ configs: [`${other.name}=${other.sha256}`] }),
+      // Labelled with another app, a later removal would take it for that app's.
+      only({ label: "opscrew.app=blog" }),
       only({ action: "update" }),
       only({}, false),
       // Only a setup plan creates configs: a teardown or a drill plan never does.
@@ -495,6 +500,16 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
   // Not the app's: another app's (whose name only starts like it), and one OpsCrew did not name.
   const blog = `opscrew-blog-caddyfile-${sha256Hex(caddyV1).slice(0, 12)}`;
   const shopping = `opscrew-shopping-caddyfile-${sha256Hex(caddyV1).slice(0, 12)}`;
+  /** The label OpsCrew sets on each config it creates for the app `shop`. */
+  const SHOP = { "opscrew.app": "shop" };
+  // An app whose configs' names start like shop's: `opscrew-shop-api-…` (its stack stopped, so
+  // none is in use), and a config named like shop's that OpsCrew did not create (no label).
+  const shopApi = `opscrew-shop-api-caddyfile-${sha256Hex(caddyV1).slice(0, 12)}`;
+  const handMade = `opscrew-shop-caddyfile-${sha256Hex(crontab).slice(0, 12)}`;
+  const neighbours = () => [
+    { EndpointId: 3, name: shopApi, content: caddyV1, labels: { "opscrew.app": "shop-api" } },
+    { EndpointId: 3, name: handMade, content: crontab },
+  ];
 
   async function deployed(options: FakePortainerOptions = {}) {
     const w = swarmWorld(options);
@@ -583,9 +598,9 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
     const { w, admin, s, wait, inspect, record } = await deployed({
       swarmConfigs: [
         // Still used by a service: Docker refuses its removal.
-        { EndpointId: 3, name: cron.name, content: crontab, inUse: true },
-        { EndpointId: 3, name: blog, content: caddyV1 },
-        { EndpointId: 3, name: shopping, content: caddyV1 },
+        { EndpointId: 3, name: cron.name, content: crontab, labels: SHOP, inUse: true },
+        { EndpointId: 3, name: blog, content: caddyV1, labels: { "opscrew.app": "blog" } },
+        { EndpointId: 3, name: shopping, content: caddyV1, labels: { "opscrew.app": "shopping" } },
       ],
     });
     // The new stack names the new Caddyfile only; a rotated value updates the stack.
@@ -635,8 +650,8 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
   it("removes only the app's configs, and only on a Swarm, whatever the plan says", async () => {
     const { w, admin, s, wait, inspect, record } = await deployed({
       swarmConfigs: [
-        { EndpointId: 3, name: blog, content: caddyV1 },
-        { EndpointId: 3, name: shopping, content: caddyV1 },
+        { EndpointId: 3, name: blog, content: caddyV1, labels: { "opscrew.app": "blog" } },
+        { EndpointId: 3, name: shopping, content: caddyV1, labels: { "opscrew.app": "shopping" } },
       ],
     });
     const plan = planStacks(await inspect(), bound(s, { swarmConfigs: [v1], record }));
@@ -692,7 +707,9 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
 
   it("tears down the app's configs after the stack, and its Swarm volumes with its data", async () => {
     const { w, admin, wait, inspect, record } = await deployed({
-      swarmConfigs: [{ EndpointId: 3, name: blog, content: caddyV1 }],
+      swarmConfigs: [
+        { EndpointId: 3, name: blog, content: caddyV1, labels: { "opscrew.app": "blog" } },
+      ],
       // `docker stack deploy` labels a stack's volumes with its namespace, not a Compose project.
       volumes: [
         { EndpointId: 3, Name: "opscrew-shop_db-data", project: "opscrew-shop", swarm: true },
@@ -732,6 +749,88 @@ describe("Portainer Swarm cleanup and stack binding (T7514)", () => {
     const configGone = calls.findIndex((call) => call.includes("/docker/configs/"));
     expect(stackGone).toBeGreaterThanOrEqual(0);
     expect(configGone).toBeGreaterThan(stackGone);
+  });
+
+  it("never plans or removes another app's configs whose names start like the app's, nor unlabelled ones", async () => {
+    // An update.
+    const updated = await deployed({ swarmConfigs: neighbours() });
+    const facts = await updated.inspect();
+    expect(facts.swarmConfigs?.find((item) => item.name === v1.name)?.app).toBe("shop");
+    expect(facts.swarmConfigs?.find((item) => item.name === shopApi)?.app).toBe("shop-api");
+    expect(facts.swarmConfigs?.find((item) => item.name === handMade)?.app).toBeUndefined();
+    const plan = planStacks(
+      facts,
+      bound(updated.s, { swarmConfigs: [v2], record: updated.record }),
+    );
+    const removal = plan.changes.find((change) => change.params.action === "remove");
+    expect(removal?.params.names).toEqual([v1.name]);
+    await applyStackPlan(updated.admin, plan, {
+      approvedHash: stackPlanHash(plan),
+      secrets: updated.s,
+      valueKey: KEY,
+      swarmConfigs: { [v2.name]: caddyV2 },
+      stackFile: STACK_FILE,
+      wait: updated.wait,
+    });
+    expect(updated.w.fake.state.swarmConfigs?.map((item) => item.name).sort()).toEqual(
+      [shopApi, handMade, v2.name].sort(),
+    );
+
+    // A teardown.
+    const torn = await deployed({ swarmConfigs: neighbours() });
+    const teardown = planStackTeardown(await torn.inspect(), torn.record, {
+      app: "shop",
+      deleteData: false,
+    });
+    expect(teardown.changes.find((change) => change.id === "swarm-configs")?.params).toEqual({
+      action: "remove",
+      names: [v1.name],
+    });
+    await applyStackPlan(torn.admin, teardown, {
+      approvedHash: stackPlanHash(teardown),
+      secrets: { env: {} },
+      valueKey: KEY,
+      wait: torn.wait,
+    });
+    expect(torn.w.fake.state.swarmConfigs?.map((item) => item.name).sort()).toEqual(
+      [shopApi, handMade].sort(),
+    );
+  });
+
+  it("refuses at apply a planned config whose live label is not the app's, before any removal", async () => {
+    const { w, admin, s, wait, inspect, record } = await deployed({ swarmConfigs: neighbours() });
+    const plan = planStacks(await inspect(), bound(s, { swarmConfigs: [v1], record }));
+    const { swarmId: _, valuesDigest: _digest, ...rest } = plan;
+    // A plan made by hand, approved by its own hash: the names pass the prefix check.
+    const removing = (names: string[]): StackPlan => ({
+      ...rest,
+      swarmId: SWARM_ID,
+      changes: [
+        {
+          id: "swarm-configs",
+          title: "Remove the Swarm configs",
+          state: "change",
+          params: { action: "remove", names },
+        },
+      ],
+    });
+    const from = w.fake.calls.length;
+    for (const other of [shopApi, handMade]) {
+      // The app's own config first: it is not removed either.
+      const tampered = removing([v1.name, other]);
+      await expect(
+        applyStackPlan(admin, tampered, {
+          approvedHash: stackPlanHash(tampered),
+          secrets: s,
+          valueKey: KEY,
+          wait,
+        }),
+      ).rejects.toThrow(new RegExp(`${other} is not labelled as the app shop's`));
+    }
+    expect(changesSince(w, from)).toEqual([]);
+    expect(w.fake.state.swarmConfigs?.map((item) => item.name).sort()).toEqual(
+      [v1.name, shopApi, handMade].sort(),
+    );
   });
 
   it("reads a config Docker still reports in use as left, not as an error", async () => {

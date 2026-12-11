@@ -12,6 +12,7 @@ import {
   isDeployReference,
   isDrillScratchVolume,
   nextStackName,
+  OPSCREW_APP_LABEL,
   opscrewNames,
   ROLE_NAMES,
   ROLES,
@@ -415,8 +416,9 @@ function check(
     }
   } else if (change.id === "swarm-configs") {
     // Only the app stack's configs, created on a Swarm (a teardown or a drill stops above), with
-    // the planned content.
+    // the planned content, labelled with the app (removal goes by the label).
     if (plan.swarmId === undefined || action !== "create") throw notOurs();
+    if (str(change.params, "label") !== `${OPSCREW_APP_LABEL}=${plan.app}`) throw notOurs();
     for (const entry of list(change.params, "configs")) {
       const [name = "", sha256] = entry.split("=");
       if (!name.startsWith(`${names.app}-`)) throw notOurs();
@@ -705,9 +707,23 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
   }
 
   if (change.id === "swarm-configs" && action === "remove") {
+    // Read again: a name that starts like the app's may be another app's (`shop-api`'s) or not
+    // OpsCrew's at all; every planned one still there must carry the app's label.
+    const live = new Map(
+      (await client.listSwarmConfigs(envId)).map((config) => [config.name, config.app]),
+    );
+    const names = list(params, "names");
+    for (const name of names) {
+      if (live.has(name) && live.get(name) !== ctx.plan.app) {
+        throw invalid(
+          `The Swarm config ${name} is not labelled as the app ${ctx.plan.app}'s (${OPSCREW_APP_LABEL}), so OpsCrew removes no config.`,
+          "Make a fresh stack plan with opscrew provision and approve it.",
+        );
+      }
+    }
     let removed = false;
-    for (const name of list(params, "names")) {
-      const result = await client.removeSwarmConfig(envId, name);
+    for (const name of names) {
+      const result = live.has(name) ? await client.removeSwarmConfig(envId, name) : "absent";
       if (result === "in-use") ctx.inUse.push(name);
       removed ||= result === "removed";
       ctx.done(
@@ -724,7 +740,11 @@ async function run(ctx: Context, change: StackChange): Promise<boolean> {
   if (change.id === "swarm-configs") {
     for (const entry of list(params, "configs")) {
       const name = entry.slice(0, entry.indexOf("="));
-      await client.createSwarmConfig(envId, { name, content: ctx.configs[name] as string });
+      await client.createSwarmConfig(envId, {
+        name,
+        content: ctx.configs[name] as string,
+        app: ctx.plan.app,
+      });
       ctx.done(`Created the Swarm config ${name}`);
     }
     return true;

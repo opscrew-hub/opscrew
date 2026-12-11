@@ -63,6 +63,12 @@ export const SwarmConfigNameSchema = z
     message: "must be a Swarm config name",
   });
 
+/**
+ * The label OpsCrew sets on each Swarm config it creates, its value the app's name: removal takes
+ * only configs labelled with the app, since `opscrew-shop-` also starts `shop-api`'s config names.
+ */
+export const OPSCREW_APP_LABEL = "opscrew.app";
+
 /** The label that names a Swarm stack's services, networks and volumes (`docker stack deploy`). */
 export const SWARM_STACK_LABEL = "com.docker.stack.namespace";
 

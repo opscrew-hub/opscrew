@@ -11,6 +11,7 @@ import {
   NEXT_STACKS,
   type NextStackChangeId,
   nextStackName,
+  OPSCREW_APP_LABEL,
   OpsCrewNameSchema,
   type OpsCrewNames,
   opscrewNames,
@@ -640,7 +641,7 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
   // Only once the new stack's configs are known: the others of the app's are left over.
   if (d.swarmConfigs !== undefined) {
     const wanted = new Set(d.swarmConfigs.map((config) => config.name));
-    const stale = appConfigs(facts, names).filter((name) => !wanted.has(name));
+    const stale = appConfigs(facts, d.app, names).filter((name) => !wanted.has(name));
     if (stale.length > 0) {
       changes.push(
         removeConfigsChange(
@@ -719,7 +720,7 @@ export function planStacks(facts: PortainerFacts, desired: DesiredStacks): Stack
 
 /**
  * The Swarm configs the app stack names that the Swarm does not have yet, created before the
- * stack and bound to their SHA-256 (`<name>=<sha256>`). One that exists with other content blocks:
+ * stack, bound to their SHA-256 (`<name>=<sha256>`) and labelled with the app (`label`). One that exists with other content blocks:
  * OpsCrew never changes a config it did not create, and Swarm never changes a config's data.
  */
 function swarmConfigsChange(
@@ -750,15 +751,19 @@ function swarmConfigsChange(
     params: {
       action: "create",
       configs: sorted.map((config) => `${config.name}=${config.sha256}`),
+      label: `${OPSCREW_APP_LABEL}=${d.app}`,
     },
   };
 }
 
-/** The app's Swarm configs (`opscrew-<app>-…`) Portainer shows, sorted. */
-function appConfigs(facts: PortainerFacts, names: OpsCrewNames): string[] {
+/**
+ * The app's Swarm configs Portainer shows, sorted: labelled `opscrew.app=<app>` and named
+ * `opscrew-<app>-…`. The label tells `shop`'s configs from `shop-api`'s, whose names start alike.
+ */
+function appConfigs(facts: PortainerFacts, app: string, names: OpsCrewNames): string[] {
   return (facts.swarmConfigs ?? [])
+    .filter((config) => config.app === app && config.name.startsWith(`${names.app}-`))
     .map((config) => config.name)
-    .filter((name) => name.startsWith(`${names.app}-`))
     .sort();
 }
 
@@ -1350,7 +1355,7 @@ const TEARDOWN_BLOCKERS = new Set(["token-rejected", "access-denied", "environme
  * The plan that removes exactly what `record` lists for `opts.app`, in order: the updater and
  * connector stacks, (with `deleteData`) the recorded volumes after stopping the app stack, or
  * (without it) only the drills' scratch volumes, the app stack, on a Swarm the app's configs
- * (`opscrew-<app>-…`), then the registry entry. Stacks,
+ * (labelled `opscrew.app=<app>`, named `opscrew-<app>-…`), then the registry entry. Stacks,
  * volumes and entries OpsCrew did not create are never part of it, nor is Portainer itself.
  */
 export function planStackTeardown(
@@ -1499,7 +1504,7 @@ export function planStackTeardown(
     changes.push(change);
   }
   // After the app stack, whose services used them.
-  const configs = appConfigs(facts, names);
+  const configs = appConfigs(facts, app, names);
   if (configs.length > 0) {
     changes.push(removeConfigsChange(configs, "the app stack's settings files"));
   }

@@ -144,6 +144,8 @@ export interface FakeSwarmConfig {
   EndpointId: number;
   name: string;
   content: string;
+  /** Its labels, as created (OpsCrew's carry `opscrew.app`). */
+  labels?: Record<string, string>;
   /** A service still uses it: Docker refuses to remove it (400, "… is in use …"). */
   inUse?: true;
 }
@@ -642,7 +644,11 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
         .filter((config) => config.EndpointId === env.Id)
         .map((config, i) => ({
           ID: `cfg-${i}`,
-          Spec: { Name: config.name, Data: Buffer.from(config.content).toString("base64") },
+          Spec: {
+            Name: config.name,
+            Data: Buffer.from(config.content).toString("base64"),
+            ...(config.labels !== undefined && { Labels: config.labels }),
+          },
         })),
     );
   });
@@ -658,7 +664,13 @@ export function fakePortainer(options: FakePortainerOptions = {}) {
       return reply(409, { message: `config ${name} already exists` });
     }
     const content = Buffer.from(String(body.Data ?? ""), "base64").toString("utf8");
-    state.swarmConfigs.push({ EndpointId: env.Id, name, content });
+    const labels = body.Labels as Record<string, string> | undefined;
+    state.swarmConfigs.push({
+      EndpointId: env.Id,
+      name,
+      content,
+      ...(labels !== undefined && { labels }),
+    });
     return reply(201, { ID: `cfg-${state.swarmConfigs.length}` });
   });
   route("DELETE", /^\/api\/endpoints\/(\d+)\/docker\/configs\/([^/]+)$/, ({ match, user }) => {
