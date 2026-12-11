@@ -74,6 +74,7 @@ import {
 import type { PhaseDeps } from "../context";
 import {
   applyDeclared,
+  declaredFile,
   declaredForTarget,
   readDeclared,
   withDeclaredComponents,
@@ -2545,6 +2546,58 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
   );
 }
 
+type GameAgent = NonNullable<NonNullable<DeployPlan["gameServer"]>["agent"]>;
+
+/** `agent` with the declared app's `game`: its console, and its `rcon` (none without one). */
+function withDeclaredGame(agent: GameAgent, game: NonNullable<DeclaredApp["game"]>): GameAgent {
+  const { rcon: _rcon, ...rest } = agent;
+  return {
+    ...rest,
+    console: game.console,
+    ...(game.rcon === undefined ? {} : { rcon: game.rcon }),
+  };
+}
+
+/**
+ * The name of RCON's password variable with `console: rcon` (ADR 0043, 2026-12-11 amendment),
+ * else undefined. The password is OpsCrew's, so a declared app that names the variable itself is
+ * refused.
+ * @throws OpsCrewError `INVALID_INPUT` when `declared`'s `app.env` names the variable.
+ */
+function rconPasswordVariable(
+  gameServer: DeployPlan["gameServer"],
+  declared: DeclaredApp | undefined,
+  plan: DeployPlan,
+): string | undefined {
+  const agent = gameServer?.agent;
+  if (agent?.console !== "rcon" || agent.rcon === undefined) return undefined;
+  const name = agent.rcon.passwordVar;
+  if (declared?.app?.env?.some((variable) => variable.name === name)) {
+    const file = declaredFile(plan.app.key);
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      `${file} declares ${name} in app.env, but OpsCrew generates RCON's password in it (gameServer.agent.rcon.passwordVar, with console: rcon). plan.yaml was not changed.`,
+      { hint: `Remove ${name} from app.env in ${file}, then run \`opscrew design\` again.` },
+    );
+  }
+  return name;
+}
+
+/**
+ * `env` with the variable `name` as a generated secret, in place of any of that name: OpsCrew
+ * generates its value once at provision and keeps it from then on. `env` as it is without `name`.
+ */
+function withRconPassword(
+  env: DeployPlan["app"]["env"],
+  name: string | undefined,
+): DeployPlan["app"]["env"] {
+  if (name === undefined) return env;
+  const generated = { name, secret: true, source: "generated" as const };
+  return env.some((variable) => variable.name === name)
+    ? env.map((variable) => (variable.name === name ? generated : variable))
+    : [...env, generated];
+}
+
 /**
  * Carries what the user and later phases put into the previous plan over to the new one, every
  * field design does not derive from the requirements or the facts: `deployment`, `approvals`,
@@ -2574,7 +2627,8 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
  * written, and missing stays missing (prod's list never comes in). The components (workers, cron, services,
  * storage, the web process's memory) are already the user's: `fresh` was made from
  * `designComponents` with this previous plan. `gameServer` is kept too (not on a server-less
- * target), its agent taking `declared`'s `game.console` when it is set.
+ * target), its agent taking `declared`'s `game` when it is set ({@link withDeclaredGame}); with
+ * `console: rcon`, RCON's password variable is a generated secret ({@link rconPasswordVariable}).
  */
 function keepPlanSettings(
   fresh: DeployPlan,
@@ -2623,13 +2677,14 @@ function keepPlanSettings(
   const proxied = userProxy ? previous.dns.proxied : fresh.dns.proxied;
   const keptSecurity = previous.dns.proxied === proxied ? previous.security : security;
   const { registration } = previous.dns;
-  // The game image's console the app declares (the dashboard's catalog sets it) wins, like every
-  // declared field; without one, plan.yaml's own stays.
+  // The game image's console and RCON the app declares (the dashboard's catalog sets them) win,
+  // like every declared field; without them, plan.yaml's own stay.
   const gameAgent = previous.gameServer?.agent;
   const gameServer =
     gameAgent === undefined || declared?.game === undefined
       ? previous.gameServer
-      : { ...previous.gameServer, agent: { ...gameAgent, console: declared.game.console } };
+      : { ...previous.gameServer, agent: withDeclaredGame(gameAgent, declared.game) };
+  const rconPassword = serverless ? undefined : rconPasswordVariable(gameServer, declared, fresh);
   requireMovingZoneKept(fresh, previous);
   const kept = DeployPlanSchema.safeParse({
     ...fresh,
@@ -2646,21 +2701,26 @@ function keepPlanSettings(
         : { capAdd: previous.app.capAdd }),
       ...(userDockerfile ? { dockerfile: previous.app.dockerfile } : {}),
       ...(sharedPaths.length > 0 ? { sharedPaths } : {}),
-      env: [
-        ...fresh.app.env.map((variable) => {
-          const before = variables.get(variable.name);
-          if (before === undefined) return variable;
-          // A service turned on or off decides the variables OpsCrew fills from it.
-          // What runs decides the variables it fills, and one it filled that nothing fills now (a
-          // service turned off) is the user's again.
-          const filled = filledBefore.has(variable.name) || filledNow.has(variable.name);
-          const unfilled = before.source === "derived" && variable.source !== "derived";
-          if (filled || unfilled) return { ...variable, secret: before.secret || variable.secret };
-          // Fail closed: a name now detected as secret stays secret, never a build argument.
-          return { ...before, secret: before.secret || variable.secret };
-        }),
-        ...added,
-      ],
+      env: withRconPassword(
+        [
+          ...fresh.app.env.map((variable) => {
+            const before = variables.get(variable.name);
+            if (before === undefined) return variable;
+            // A service turned on or off decides the variables OpsCrew fills from it.
+            // What runs decides the variables it fills, and one it filled that nothing fills now (a
+            // service turned off) is the user's again.
+            const filled = filledBefore.has(variable.name) || filledNow.has(variable.name);
+            const unfilled = before.source === "derived" && variable.source !== "derived";
+            if (filled || unfilled) {
+              return { ...variable, secret: before.secret || variable.secret };
+            }
+            // Fail closed: a name now detected as secret stays secret, never a build argument.
+            return { ...before, secret: before.secret || variable.secret };
+          }),
+          ...added,
+        ],
+        rconPassword,
+      ),
     },
     // `www` is the user's for the same domain; the zone, with a registration `opscrew domain buy`
     // recorded, stays while the domain is inside it.
@@ -2710,7 +2770,11 @@ function keepPlanSettings(
     },
     supplyChain: answeredLater || serverless ? fresh.supplyChain : previous.supplyChain,
   });
-  if (kept.success) return { plan: kept.data, added: added.map((variable) => variable.name) };
+  if (kept.success) {
+    // RCON's password is OpsCrew's now, never one the user added by hand.
+    const names = added.map((variable) => variable.name).filter((name) => name !== rconPassword);
+    return { plan: kept.data, added: names };
+  }
   const portainer = previous.portainer;
   const issue = kept.error.issues[0];
   const field = issue?.path.join(".") || "plan";
