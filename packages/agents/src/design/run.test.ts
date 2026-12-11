@@ -10,6 +10,7 @@ import {
   type Architecture,
   type DeployPlan,
   DeployPlanSchema,
+  GAME_RCON_PASSWORD_MIN_LENGTH,
   type Requirements,
   readArtifact,
   serviceOf,
@@ -1254,6 +1255,21 @@ describe("runDesign", () => {
         expect(rconVariables(second.plan)).toEqual([GENERATED]);
         expect(second.plan.app.env).toEqual(first.plan.app.env);
         expect(second.plan.gameServer?.agent).toMatchObject({ console: "rcon", rcon: RCON });
+        // The summary says what the private network and the game's inspect reach.
+        expect(deps.reporter.text()).toContain(
+          "a tampered agent can reach any port of the game's container on it",
+        );
+
+        // Provision generates it once, long enough, and keeps it at the next run.
+        const values = await assembleAppEnv({ plan: second.plan, dotenvText: "" });
+        const password = values.values.app.RCON_PASSWORD ?? "";
+        expect(password.length).toBeGreaterThanOrEqual(GAME_RCON_PASSWORD_MIN_LENGTH);
+        const again = await assembleAppEnv({
+          plan: second.plan,
+          dotenvText: "",
+          previous: values.generated,
+        });
+        expect(again.values.app.RCON_PASSWORD).toBe(password);
       });
 
       it("takes the declared game.rcon into gameServer.agent, and drops it with another declared console", async () => {
