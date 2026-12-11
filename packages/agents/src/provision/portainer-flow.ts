@@ -851,12 +851,14 @@ async function portainerSwarm(
   input: {
     plan: DeployPlan;
     facts: PortainerFacts;
-    requirements: Requirements | undefined;
+    /** Read only on a Swarm. */
+    requirements: () => Promise<Requirements | undefined>;
     command: string;
   },
 ): Promise<PortainerSwarm | undefined> {
-  const { plan, requirements } = input;
+  const { plan } = input;
   if (portainerTarget(plan.target).swarm !== true) return undefined;
+  const requirements = await input.requirements();
   return {
     dataNodeId: await swarmDataNode(deps.paths, plan, input.facts, input.command),
     ...(requirements?.contactEmail ? { acmeEmail: requirements.contactEmail } : {}),
@@ -943,7 +945,7 @@ export async function recordedPortainerStacks(
   const swarm = await portainerSwarm(deps, {
     plan,
     facts: connected.facts,
-    requirements: await readRequirements(deps),
+    requirements: () => readRequirements(deps),
     command,
   });
   return preparePortainerStacks(deps, {
@@ -1151,7 +1153,7 @@ export async function provisionPortainer(
   const swarm = await portainerSwarm(deps, {
     plan,
     facts,
-    requirements: input.requirements,
+    requirements: async () => input.requirements,
     command,
   });
   // The app's own additions: a Portainer stack has none yet (said when there is a file).
