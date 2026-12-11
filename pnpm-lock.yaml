@@ -8,7 +8,7 @@ overrides:
   '@hono/node-server': ^2.1.6
   body-parser: ^2.4.0
   cross-spawn: ^7.1.1
-  esbuild: ^0.28.1
+  esbuild: ^0.28.2
   fast-uri: ^3.1.9
   fast-xml-parser: ^5.12.1
   hono: ^4.13.16
@@ -459,7 +459,7 @@ importers:
         version: 4.6.7
     devDependencies:
       esbuild:
-        specifier: ^0.28.1
+        specifier: ^0.28.2
         version: 0.28.2
 
   packages/core:
@@ -1092,7 +1092,7 @@ importers:
         version: 4.6.7
     devDependencies:
       esbuild:
-        specifier: ^0.28.1
+        specifier: ^0.28.2
         version: 0.28.2
 
 packages:
@@ -1992,7 +1992,7 @@ packages:
     resolution: {integrity: sha512-3WrrOuZiyaaZPWiEt4G3+IffISVC9HYlWueJEBWED4ZH4aIAC2PnkdnuRrR94M+w6yGWn4AglWtJtBI8YqvgoA==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
     peerDependencies:
-      esbuild: ^0.28.1
+      esbuild: ^0.28.2
 
   bytes@3.1.2:
     resolution: {integrity: sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg==}
@@ -2804,7 +2804,7 @@ packages:
     peerDependencies:
       '@types/node': ^20.19.0 || >=22.12.0
       '@vitejs/devtools': ^0.7.1
-      esbuild: ^0.28.1
+      esbuild: ^0.28.2
       jiti: '>=1.21.0'
       less: ^4.0.0
       sass: ^1.70.0

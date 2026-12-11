@@ -33,7 +33,7 @@
       "@hono/node-server": "^2.1.6",
       "body-parser": "^2.4.0",
       "cross-spawn": "^7.1.1",
-      "esbuild": "^0.28.1",
+      "esbuild": "^0.28.2",
       "fast-uri": "^3.1.9",
       "fast-xml-parser": "^5.12.1",
       "hono": "^4.13.16",
