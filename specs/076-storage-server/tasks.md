@@ -357,7 +357,7 @@ names the spec's user story it serves.
   - **Reads:** design 8 ("Design adds it") and 14; spec FR-7605, FR-7606, FR-7608, FR-7637, FR-7633,
     SC-7609; how design sizes an extra server and keeps `servers` on later designs.
   - **Depends:** wave 1 merged.
-    Extended (lead, 2026-12-11): `packages/agents/src/design/{placement-edits,placement}.ts`, as
+  - **Owns, extended (lead, 2026-12-11):** `packages/agents/src/design/{placement-edits,placement}.ts`, as
     calls into `storage-server.ts`; and the `.opscrew/storage-servers.json` record's schema and
     reader (`{ version: 1, servers: { [name]: { kind, provider } } }`; missing means none, damaged
     stops design), which feeds the kind and provider refusals.
