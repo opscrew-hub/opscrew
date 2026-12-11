@@ -1,0 +1,100 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: Compose interpolation in expected contents, not JavaScript templates.
+import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { portainerTestPlan } from "./__fixtures__/plans";
+import { renderPortainerConnectorStack, renderUpdaterStack } from "./index";
+
+/** The plan on a Portainer Swarm environment (`target.swarm`). */
+function onSwarm(plan: DeployPlan): DeployPlan {
+  return DeployPlanSchema.parse({ ...plan, target: { ...plan.target, swarm: true } });
+}
+
+type SwarmDocument = {
+  version?: string;
+  name?: string;
+  services: Record<string, Record<string, unknown>>;
+  networks?: Record<string, Record<string, unknown>>;
+};
+
+const STANDALONE_ONLY = [
+  "restart",
+  "mem_limit",
+  "memswap_limit",
+  "container_name",
+  "depends_on",
+  "security_opt",
+] as const;
+
+const plan = portainerTestPlan({ redeploy: "cloudflare" });
+const swarm = onSwarm(plan);
+
+describe.each([
+  ["updater", "updater", "16M", () => renderUpdaterStack(swarm), () => renderUpdaterStack(plan)],
+  [
+    "webhook connector",
+    "cloudflared",
+    "32M",
+    () => renderPortainerConnectorStack(swarm),
+    () => renderPortainerConnectorStack(plan),
+  ],
+  [
+    "next webhook connector",
+    "cloudflared",
+    "32M",
+    () => renderPortainerConnectorStack(swarm, { next: true }),
+    () => renderPortainerConnectorStack(plan, { next: true }),
+  ],
+] as const)(
+  "the %s stack on a Swarm (FR-7513)",
+  (_label, serviceName, memory, swarmStack, standaloneStack) => {
+    const rendered = swarmStack();
+    const doc = parse(rendered.content) as SwarmDocument;
+    const service = doc.services[serviceName] ?? {};
+    const standalone = parse(standaloneStack().content) as SwarmDocument;
+
+    it("is a Compose 3.8 file with the standalone stack's name and service", () => {
+      expect(rendered.name).toBe(standaloneStack().name);
+      expect(doc.version).toBe("3.8");
+      expect(doc).not.toHaveProperty("name");
+      expect(Object.keys(doc.services)).toEqual([serviceName]);
+    });
+
+    it("limits memory and restarts under deploy (FR-7503)", () => {
+      expect(service.deploy).toEqual({
+        mode: "replicated",
+        replicas: 1,
+        restart_policy: { condition: "any", delay: "5s" },
+        resources: { limits: { memory } },
+      });
+    });
+
+    it("has none of the keys Swarm ignores (FR-7503, FR-7504)", () => {
+      for (const key of STANDALONE_ONLY) expect(service, key).not.toHaveProperty(key);
+    });
+
+    it("runs on its stack's own overlay network, which is not attachable (FR-7505)", () => {
+      expect(service.networks).toEqual(["edge"]);
+      expect(doc.networks).toEqual({ edge: { driver: "overlay" } });
+    });
+
+    it("keeps everything else of the standalone service", () => {
+      const kept = { ...standalone.services[serviceName] };
+      for (const key of STANDALONE_ONLY) delete kept[key];
+      const { deploy: _deploy, networks: _networks, ...rest } = service;
+      expect(rest).toEqual(kept);
+    });
+
+    it("matches its snapshot", () => {
+      expect(rendered.content).toMatchSnapshot();
+    });
+  },
+);
+
+describe("the stacks without target.swarm", () => {
+  it("are the standalone stacks, unchanged", () => {
+    expect(renderUpdaterStack(plan).content).toMatchSnapshot();
+    expect(renderPortainerConnectorStack(plan).content).toMatchSnapshot();
+    expect(renderPortainerConnectorStack(plan, { next: true }).content).toMatchSnapshot();
+  });
+});
