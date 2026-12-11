@@ -4647,7 +4647,23 @@
             },
             "console": {
               "type": "string",
-              "enum": ["attach", "linuxgsm"]
+              "enum": ["attach", "linuxgsm", "rcon"]
+            },
+            "rcon": {
+              "type": "object",
+              "properties": {
+                "port": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                },
+                "passwordVar": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+                }
+              },
+              "required": ["port", "passwordVar"],
+              "additionalProperties": false
             },
             "worldDir": {
               "type": "string",
