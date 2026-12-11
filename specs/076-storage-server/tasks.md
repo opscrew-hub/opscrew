@@ -132,7 +132,7 @@ names the spec's user story it serves.
 
 ## Wave 2: on the storage server
 
-- [ ] T7604 [US1] The verifier
+- [x] T7604 [US1] The verifier
   - **Owns:** a new `packages/server-agent/src/verifier/` (`main.ts`, `verify.ts`, `keys.ts`,
     `sign.ts` and their tests); in `packages/server-agent/scripts/gen-bundle.ts`, a second entry
     writing `src/generated/verifier.ts` (`VERIFIER_SCRIPT`); a new
@@ -171,7 +171,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm --filter @opscrew/server-agent gen:bundle && pnpm turbo run typecheck --filter=@opscrew/server-agent && pnpm --filter @opscrew/server-agent exec vitest run src/verifier src/verifier-bundle.test.ts src/bundle.test.ts`.
   - **Effort:** high.
 
-- [ ] T7605 [US1] [US3] The storage edge's files
+- [x] T7605 [US1] [US3] The storage edge's files
   - **Owns:** a new `packages/iac-templates/src/storage/` (`index.ts`, `compose.ts`, `caddyfile.ts`,
     `storage.test.ts`, `storage.docker.test.ts`, `__snapshots__/`); its export in
     `packages/iac-templates/src/index.ts`.
@@ -213,7 +213,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/iac-templates && pnpm --filter @opscrew/iac-templates exec vitest run src/storage src/pins.test.ts && OPSCREW_DOCKER_TESTS=1 pnpm --filter @opscrew/iac-templates exec vitest run src/storage/storage.docker.test.ts`.
   - **Effort:** xhigh.
 
-- [ ] T7606 [P] [US2] [US6] The `data-volume` host step
+- [x] T7606 [P] [US2] [US6] The `data-volume` host step
   - **Owns:** a new `packages/connectors/ssh-host/src/data-volume.ts` and `data-volume.test.ts`;
     `data-volume` in `HOST_STEP_IDS` (`types.ts`); its step in `plan.ts` and `steps.ts`; its section in
     `inspect.ts` and `parse.ts` (read-only facts: the mount, the marker, size and use).
@@ -242,7 +242,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/connector-ssh-host && pnpm --filter @opscrew/connector-ssh-host exec vitest run src/data-volume.test.ts src/plan.test.ts src/scripts.test.ts src/setup-steps.test.ts`.
   - **Effort:** high.
 
-- [ ] T7607 [US1] [US3] The `storage` host step (SFTP and the storage edge)
+- [x] T7607 [US1] [US3] The `storage` host step (SFTP and the storage edge)
   - **Owns:** a new `packages/connectors/ssh-host/src/storage.ts`, `storage.test.ts` and
     `storage-sftp-docker.test.ts`; `storage` in `HOST_STEP_IDS`; its step in `plan.ts` and
     `steps.ts`; its inspection section. (No `network-filter.ts` change: the `network` step already
