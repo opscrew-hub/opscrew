@@ -2,7 +2,6 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   COMPANION_CAP_ALLOWLIST,
-  DECLARED_BY_DESIGN,
   DeclaredAppSchema,
   DeployPlanSchema,
   readArtifact,
@@ -146,11 +145,14 @@ describe("app.capAdd: Linux capabilities added back to the app's container", () 
   });
 });
 
-describe("app.capAdd in opscrew/app.yaml", () => {
-  it("is refused there, as gameServer is: it belongs to the plan", () => {
+describe("app.capAdd in opscrew/declared.yaml", () => {
+  it("is accepted there from the same allowlist (#301)", () => {
     const parsed = DeclaredAppSchema.safeParse({ schemaVersion: 1, app: { capAdd: ["CHOWN"] } });
-    expect(parsed.error?.issues.map((issue) => [issue.path.join("."), issue.message])).toEqual([
-      ["app.capAdd", DECLARED_BY_DESIGN],
-    ]);
+    expect(parsed.data?.app?.capAdd).toEqual(["CHOWN"]);
+    const refused = DeclaredAppSchema.safeParse({
+      schemaVersion: 1,
+      app: { capAdd: ["SYS_ADMIN"] },
+    });
+    expect(refused.error?.issues.map((issue) => issue.path.join("."))).toEqual(["app.capAdd.0"]);
   });
 });

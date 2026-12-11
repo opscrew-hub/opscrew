@@ -238,6 +238,14 @@ reviews and merges every pull request; nothing reaches `main` any other way.
   - **After a merge:** rebase your next branch onto `main`.
 - **Report honestly:** never mark something done that you didn't verify. Say plainly in the pull
   request what failed or was skipped.
+- **A bug you find outside your task** (Mihailo, 2026-12-11): report it, don't fix it in your
+  pull request and don't drop it.
+  - **Where:** in your feature, a comment on the feature's issue. Anywhere else, a new
+    `[core] …` issue labelled `bug` (and `security` when it is one), after searching the open
+    issues for it.
+  - **What:** the file and line, the steps or input that show it, what happens and what should
+    happen, and how sure you are. Sign it.
+  - **Then:** go on with your task. The lead triages it and says who fixes it and when.
 - **Keep moving:** always pick up the next unblocked task from the active feature's `tasks.md`, an
   open issue, or the approved roadmap queue, until you reach a milestone or run out of unblocked
   work (pause only when everything left is blocked on a review, a live test, or a founder

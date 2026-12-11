@@ -457,6 +457,7 @@ export function applyDeclared(
           dockerfile: own.dockerfile,
           releaseCommand: own.releaseCommand,
           maxBodyMb: own.maxBodyMb,
+          capAdd: own.capAdd,
         }),
         ...(nextMigrations === undefined ? {} : { migrations: nextMigrations }),
         env,
