@@ -6,7 +6,8 @@
  *   Swarm services (`docker service ls`), without ever running `docker swarm init`.
  * - Hash-bound plans (`planSwarmDeploy`, `planSwarmRemove`, `swarmPlanHash`) bind the cluster ID,
  *   the node the stack keeps its data on, stack name, the SHA-256 of the stack YAML and of each
- *   settings file beside it, and the env key names the stack interpolates (never secret values).
+ *   settings file beside it, and the env key names the stack interpolates or names bare (never
+ *   secret values).
  * - `applySwarmPlan` enforces the SHA-256 `approvedHash`, verifies the files' digests and exact
  *   `env` keys, and stops before any change unless the server is still a manager of the plan's
  *   Swarm. It streams secrets solely over stdin (base64-encoded per line, exported in memory —
@@ -94,6 +95,7 @@ export const SwarmFindingCodeSchema = z.enum([
   "swarm-inactive",
   "swarm-worker-node",
   "swarm-cluster-id-missing",
+  "swarm-node-id-missing",
   "stack-name-taken",
   "ports-taken",
   "stack-not-found",
@@ -258,6 +260,13 @@ export function parseSwarmInspectOutput(stdout: string): SwarmHostFacts {
       message: "Docker did not report a Swarm cluster ID on this manager node.",
       hint: "Check `docker info` on the manager node and ensure Swarm is healthy.",
     });
+  } else if (nodeId === undefined) {
+    findings.push({
+      code: "swarm-node-id-missing",
+      message:
+        "Docker did not report this manager's Swarm node id, so OpsCrew cannot keep the app's data on this node.",
+      hint: "Check `docker info` on the manager node and ensure Swarm is healthy.",
+    });
   }
 
   const stacks: SwarmStackEntry[] =
@@ -341,8 +350,11 @@ export const SwarmHostPlanSchema = z.strictObject({
   app: SwarmAppNameSchema,
   stackName: z.string().regex(SWARM_STACK_NAME_RE),
   clusterId: z.string().min(1).max(128),
-  /** The node the stack pins the services that keep data to (`node.id == <nodeId>`). */
-  nodeId: z.string().min(1).max(128),
+  /**
+   * The node the stack pins the services that keep data to (`node.id == <nodeId>`); absent only
+   * when Docker did not report it, and then the plan has a finding and the stack no pin.
+   */
+  nodeId: z.string().min(1).max(128).optional(),
   stackFilePath: z.string().min(1).max(256),
   /** SHA-256 hex digest of the rendered Swarm YAML (`deploy` only). */
   stackFileSha256: z
@@ -360,6 +372,11 @@ export const SwarmHostPlanSchema = z.strictObject({
     .max(32),
   /** Sorted names of every variable the stack interpolates (never values). */
   envKeys: z.array(z.string().regex(ENV_KEY_RE)).max(256),
+  /**
+   * Sorted names the stack gives bare (`KEY: null`), which take their value from the deploy's
+   * environment when it has one: a rotation's previous values (`APP_PREVIOUS_KEYS`).
+   */
+  optionalEnvKeys: z.array(z.string().regex(ENV_KEY_RE)).max(16),
   /** Whether the stack already existed on the Swarm at plan time. */
   replacingExisting: z.boolean(),
   findings: z.array(SwarmFindingSchema),
@@ -405,6 +422,20 @@ function stackVariables(stack: string): string[] {
 }
 
 /**
+ * The names `stack` gives bare (`KEY: null`, as OpsCrew renders a rotation's previous values) and
+ * does not interpolate, sorted: `docker stack deploy` takes their values from its environment when
+ * it has them, and leaves them unset otherwise.
+ */
+function bareVariables(stack: string, interpolated: readonly string[]): string[] {
+  const found = new Set<string>();
+  for (const match of stack.matchAll(/^\s+([A-Za-z_][A-Za-z0-9_]*): null$/gm)) {
+    const name = match[1];
+    if (name !== undefined && !interpolated.includes(name)) found.add(name);
+  }
+  return [...found].sort();
+}
+
+/**
  * Refuses variable names that would change how the deploy runs rather than what the stack gets
  * ({@link HIJACKING_NAMES}, `DOCKER_*`, `LD_*`).
  */
@@ -436,30 +467,33 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
     throw new OpsCrewError(
       "INVALID_INPUT",
       "Swarm stack content must be non-empty UTF-8 text of at most 64 KiB without NUL bytes.",
+      { hint: "Render the stack again with OpsCrew, then plan again." },
     );
   }
   const envKeys = stackVariables(input.stackContent);
-  checkEnvNames(envKeys);
+  const optionalEnvKeys = bareVariables(input.stackContent, envKeys);
+  checkEnvNames([...envKeys, ...optionalEnvKeys]);
   const configFiles = (input.configFiles ?? []).map((file) => {
     if (!CONFIG_PATH_RE.test(file.path)) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `Invalid Swarm settings file path "${file.path}": use configs/<name>.`,
-      );
+      throw new OpsCrewError("INVALID_INPUT", `Invalid Swarm settings file path "${file.path}".`, {
+        hint: "Name each settings file configs/<name>, as OpsCrew renders the stack, then plan again.",
+      });
     }
     return { path: file.path, sha256: sha256Hex(file.content) };
   });
-  if (facts.nodeId !== undefined) {
-    const elsewhere = [...input.stackContent.matchAll(/node\.id\s*==\s*([A-Za-z0-9]+)/g)]
-      .map((match) => match[1])
-      .filter((id) => id !== facts.nodeId);
-    if (elsewhere.length > 0) {
-      throw new OpsCrewError(
-        "INVALID_INPUT",
-        `The Swarm stack keeps data on the node ${[...new Set(elsewhere)].join(", ")}, not on the manager OpsCrew inspected (${facts.nodeId}).`,
-        { hint: "Render the stack with the inspected manager's node id, then plan again." },
-      );
-    }
+  // Every pin must be the inspected node's id; without one, no pin is.
+  const elsewhere = [...input.stackContent.matchAll(/node\.id\s*==\s*([A-Za-z0-9]+)/g)]
+    .map((match) => match[1])
+    .filter((id) => id !== facts.nodeId);
+  if (elsewhere.length > 0) {
+    const nodes = [...new Set(elsewhere)].join(", ");
+    throw new OpsCrewError(
+      "INVALID_INPUT",
+      facts.nodeId === undefined
+        ? `The Swarm stack keeps data on the node ${nodes}, and Docker did not report the node id of the manager OpsCrew inspected, so OpsCrew cannot check that it is this one.`
+        : `The Swarm stack keeps data on the node ${nodes}, not on the manager OpsCrew inspected (${facts.nodeId}).`,
+      { hint: "Render the stack with the inspected manager's node id, then plan again." },
+    );
   }
 
   const findings: SwarmFinding[] = [...facts.findings];
@@ -501,11 +535,12 @@ export function planSwarmDeploy(facts: SwarmHostFacts, input: PlanSwarmDeployInp
     app: input.app,
     stackName,
     clusterId: facts.clusterId ?? "unavailable",
-    nodeId: facts.nodeId ?? "unavailable",
+    ...(facts.nodeId !== undefined && { nodeId: facts.nodeId }),
     stackFilePath,
     stackFileSha256: sha256Hex(input.stackContent),
     configFiles: configFiles.sort((a, b) => a.path.localeCompare(b.path)),
     envKeys,
+    optionalEnvKeys,
     replacingExisting: existing !== undefined,
     findings,
   });
@@ -540,10 +575,10 @@ export function planSwarmRemove(
     app: input.app,
     stackName,
     clusterId: facts.clusterId ?? "unavailable",
-    nodeId: facts.nodeId ?? "unavailable",
     stackFilePath,
     configFiles: [],
     envKeys: [],
+    optionalEnvKeys: [],
     replacingExisting: existing !== undefined,
     findings,
   });
@@ -555,7 +590,10 @@ export interface ApplySwarmDeployOptions {
   stackContent: string;
   /** Exactly the files of `plan.configFiles`, each with its SHA-256. */
   configFiles?: readonly SwarmConfigFile[];
-  /** Exact values for `plan.envKeys` (streamed over stdin only, never written to disk or argv). */
+  /**
+   * A value for each of `plan.envKeys`, and for those of `plan.optionalEnvKeys` that have one
+   * (streamed over stdin only, never written to disk or argv); no other.
+   */
   env: Readonly<Record<string, string>>;
 }
 
@@ -572,29 +610,35 @@ export interface ApplySwarmRemoveOptions {
  */
 function encodeEnvStdin(
   env: Readonly<Record<string, string>>,
-  expectedKeys: readonly string[],
+  plan: Pick<SwarmHostPlan, "envKeys" | "optionalEnvKeys">,
 ): string {
-  const missing = expectedKeys.filter((k) => typeof env[k] !== "string");
+  const missing = plan.envKeys.filter((k) => typeof env[k] !== "string");
   if (missing.length > 0) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `Missing environment values required by the approved Swarm plan: ${missing.join(", ")}.`,
+      { hint: "Give every variable the plan names a value, then apply it again." },
     );
   }
-  const extra = Object.keys(env).filter((k) => !expectedKeys.includes(k));
+  const named = [...plan.envKeys, ...plan.optionalEnvKeys];
+  const extra = Object.keys(env).filter((k) => !named.includes(k));
   if (extra.length > 0) {
     throw new OpsCrewError(
       "INVALID_INPUT",
       `Environment keys not in the approved Swarm plan: ${extra.join(", ")}.`,
+      {
+        hint: "Leave out the variables the plan does not name, or make and approve a fresh plan for a stack that uses them.",
+      },
     );
   }
   const lines: string[] = [];
-  for (const key of expectedKeys) {
+  for (const key of named.filter((k) => typeof env[k] === "string").sort()) {
     const value = env[key] as string;
     if (value.includes("\0") || Buffer.byteLength(value, "utf8") > MAX_ENV_VALUE_BYTES) {
       throw new OpsCrewError(
         "INVALID_INPUT",
         `Value of ${key} must be at most 64 KiB without NUL bytes.`,
+        { hint: `Shorten the value of ${key} or remove its NUL bytes, then apply the plan again.` },
       );
     }
     lines.push(`${key}\t${Buffer.from(value, "utf8").toString("base64")}`);
@@ -719,8 +763,8 @@ rm -rf "$CONFIGS_DIR"
       { hint: "Create and approve a fresh Swarm plan for the updated stack file." },
     );
   }
-  checkEnvNames(valid.envKeys);
-  const envStdin = encodeEnvStdin(deployOpts.env, valid.envKeys);
+  checkEnvNames([...valid.envKeys, ...valid.optionalEnvKeys]);
+  const envStdin = encodeEnvStdin(deployOpts.env, valid);
 
   // 1. Write the non-secret stack YAML and its settings files atomically (mode 0640).
   const appDir = `${APPS_DIR}/${valid.app}`;

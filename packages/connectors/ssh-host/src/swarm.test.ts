@@ -27,6 +27,7 @@ const SAMPLE_YAML = [
   `    image: ghcr.io/acme/shop@sha256:${"a".repeat(64)}`,
   "    environment:",
   "      DATABASE_URL: ${DATABASE_URL}",
+  "      APP_PREVIOUS_KEYS: null",
   "  db:",
   "    image: postgres:17",
   "    environment:",
@@ -178,6 +179,13 @@ describe("inspectSwarmHost", () => {
     expect(facts.controlAvailable).toBe(false);
     expect(facts.findings.map((f) => f.code)).toEqual(["swarm-worker-node"]);
   });
+
+  it("reports swarm-node-id-missing when an active manager reports no node id", () => {
+    const { NodeID: _id, ...nodeless } = MANAGER;
+    const facts = parseSwarmInspectOutput(inspectOutput({ swarm: nodeless }));
+    expect(facts.nodeId).toBeUndefined();
+    expect(facts.findings.map((f) => f.code)).toEqual(["swarm-node-id-missing"]);
+  });
 });
 
 describe("planSwarmDeploy", () => {
@@ -206,8 +214,25 @@ describe("planSwarmDeploy", () => {
     expect(plan.configFiles).toEqual([
       { path: "configs/caddyfile", sha256: sha256Hex(CADDYFILE.content) },
     ]);
-    // `$${POSTGRES_USER}` is the container shell's, not the deploy's.
+    // `${POSTGRES_USER}` is the container shell's, not the deploy's.
     expect(plan.envKeys).toEqual(["DATABASE_URL", "OPSCREW_DB_PASSWORD"]);
+    // A rotation's previous value, named bare: given only once a rotation keeps one.
+    expect(plan.optionalEnvKeys).toEqual(["APP_PREVIOUS_KEYS"]);
+  });
+
+  it("never plans a node it could not read, and still checks where the stack keeps its data", () => {
+    const { NodeID: _id, ...nodeless } = MANAGER;
+    const facts = parseSwarmInspectOutput(inspectOutput({ swarm: nodeless }));
+    expect(() =>
+      planSwarmDeploy(facts, { app: "shop", stackContent: SAMPLE_YAML, configFiles: [CADDYFILE] }),
+    ).toThrow(/keeps data on the node x7g2m9k4p1q8r5t3v6w0y2z4a, and Docker did not report/);
+
+    const stateless = SAMPLE_YAML.replace(/ {4}deploy:\n(.*\n){2}.*\n/, "");
+    expect(stateless).not.toContain("node.id");
+    const plan = planSwarmDeploy(facts, { app: "shop", stackContent: stateless });
+    expect(plan).not.toHaveProperty("nodeId");
+    expect(JSON.stringify(plan)).not.toContain("unavailable");
+    expect(plan.findings.map((f) => f.code)).toEqual(["swarm-node-id-missing"]);
   });
 
   it("refuses a stack that keeps data on another node than the inspected manager", () => {
@@ -232,6 +257,21 @@ describe("planSwarmDeploy", () => {
         configFiles: [{ path: "../../etc/cron.d/x", content: "x" }],
       }),
     ).toThrow(/Invalid Swarm settings file path/);
+  });
+
+  it("says what to do about stack content it cannot take", () => {
+    for (const stackContent of ["  ", "a\0b", "x".repeat(64 * 1024 + 1)]) {
+      expect(() => planSwarmDeploy(managerFacts(), { app: "shop", stackContent })).toThrow(
+        expect.objectContaining({ hint: expect.stringContaining("Render the stack again") }),
+      );
+    }
+    expect(() =>
+      planSwarmDeploy(managerFacts(), {
+        app: "shop",
+        stackContent: SAMPLE_YAML,
+        configFiles: [{ path: "x", content: "x" }],
+      }),
+    ).toThrow(expect.objectContaining({ hint: expect.stringContaining("configs/<name>") }));
   });
 });
 
@@ -260,6 +300,10 @@ describe("applySwarmPlan", () => {
       deploy({ files: [{ ...CADDYFILE, content: `${CADDYFILE.content}# tampered\n` }] }),
     ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
     await expect(deploy({ files: [] })).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
+    // A settings file the plan does not name is not written either.
+    await expect(
+      deploy({ files: [CADDYFILE, { path: "configs/extra", content: "x" }] }),
+    ).rejects.toMatchObject({ code: "PLAN_HASH_MISMATCH" });
     expect(calls).toEqual([]);
 
     // Approved apply writes the YAML and its settings file, then streams base64 secrets over stdin.
@@ -322,30 +366,65 @@ describe("applySwarmPlan", () => {
       });
     const { OPSCREW_DB_PASSWORD: _missing, ...withoutPassword } = values();
     // A missing `${OPSCREW_DB_PASSWORD}` would make Postgres's password an empty string.
-    await expect(deploy(withoutPassword)).rejects.toThrow(
-      /Missing environment values required by the approved Swarm plan: OPSCREW_DB_PASSWORD/,
-    );
-    await expect(deploy({ ...values(), EXTRA: "x" })).rejects.toThrow(
-      /Environment keys not in the approved Swarm plan: EXTRA/,
-    );
+    await expect(deploy(withoutPassword)).rejects.toMatchObject({
+      message: expect.stringMatching(
+        /Missing environment values required by the approved Swarm plan: OPSCREW_DB_PASSWORD/,
+      ),
+      hint: expect.stringContaining("Give every variable the plan names"),
+    });
+    await expect(deploy({ ...values(), EXTRA: "x" })).rejects.toMatchObject({
+      message: expect.stringMatching(/Environment keys not in the approved Swarm plan: EXTRA/),
+      hint: expect.stringContaining("Leave out"),
+    });
     expect(calls).toEqual([]);
   });
 
+  it("gives a rotation's previous value only when there is one", async () => {
+    const plan = deployPlan();
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    const previous = sha256Hex("old-key");
+    await applySwarmPlan(remote, plan, {
+      approvedHash: swarmPlanHash(plan),
+      stackContent: SAMPLE_YAML,
+      configFiles: [CADDYFILE],
+      env: { ...values(), APP_PREVIOUS_KEYS: previous },
+    });
+    expect(calls.at(-1)?.input).toContain(
+      `APP_PREVIOUS_KEYS\t${Buffer.from(previous).toString("base64")}\n`,
+    );
+    for (const call of calls) expect(call.command).not.toContain(previous);
+  });
+
   it("refuses a hand-made plan whose variables would change how the deploy runs", async () => {
-    const { plan, hash } = handMade({
+    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
+    const required = handMade({
       ...deployPlan(),
       envKeys: ["DATABASE_URL", "DOCKER_HOST", "OPSCREW_DB_PASSWORD"],
     });
-    const { remote, calls } = fakeRemote(() => ({ exitCode: 0, stdout: "" }));
-    await expect(
-      applySwarmPlan(remote, plan, {
-        approvedHash: hash,
-        stackContent: SAMPLE_YAML,
-        configFiles: [CADDYFILE],
-        env: { ...values(), DOCKER_HOST: "tcp://198.51.100.7:2375" },
-      }),
-    ).rejects.toThrow(/uses the variable DOCKER_HOST/);
+    // A name the stack gives bare is set in the deploy's shell all the same.
+    const bare = handMade({
+      ...deployPlan(),
+      optionalEnvKeys: ["APP_PREVIOUS_KEYS", "LD_PRELOAD"],
+    });
+    for (const [{ plan, hash }, name, value] of [
+      [required, "DOCKER_HOST", "tcp://198.51.100.7:2375"],
+      [bare, "LD_PRELOAD", "/tmp/x.so"],
+    ] as const) {
+      await expect(
+        applySwarmPlan(remote, plan, {
+          approvedHash: hash,
+          stackContent: SAMPLE_YAML,
+          configFiles: [CADDYFILE],
+          env: { ...values(), [name]: value },
+        }),
+      ).rejects.toThrow(new RegExp(`uses the variable ${name}`));
+    }
     expect(calls).toEqual([]);
+
+    // And a stack that names one bare is refused when it is planned.
+    expect(() =>
+      deployPlan(SAMPLE_YAML.replace("APP_PREVIOUS_KEYS: null", "DOCKER_HOST: null")),
+    ).toThrow(/uses the variable DOCKER_HOST/);
   });
 
   it("stops with a plain refusal when the server is no longer a manager of the plan's Swarm", async () => {
@@ -442,7 +521,7 @@ esac`,
   it("on the plan's Swarm writes the stack and its settings file and gives docker the values", async () => {
     const h = harness(`active true ${CLUSTER_ID}`);
     try {
-      const env = values();
+      const env = { ...values(), APP_PREVIOUS_KEYS: sha256Hex("old-key") };
       await expect(deploy(h, deployPlan(), env)).resolves.toEqual({
         action: "deploy",
         stackName: "opscrew-shop",
@@ -452,6 +531,8 @@ esac`,
       const deployed = h.read("/state/deploy-env") ?? "";
       expect(deployed).toContain(`DATABASE_URL=${env.DATABASE_URL}\n`);
       expect(deployed).toContain(`OPSCREW_DB_PASSWORD=${env.OPSCREW_DB_PASSWORD}\n`);
+      // `APP_PREVIOUS_KEYS: null` takes its value from the deploy's environment.
+      expect(deployed).toContain(`APP_PREVIOUS_KEYS=${env.APP_PREVIOUS_KEYS}\n`);
       expect(h.calls()).toContainEqual(
         `docker stack deploy -c ${h.root}/srv/apps/shop/swarm-stack.yaml --with-registry-auth --prune --resolve-image always opscrew-shop`,
       );
