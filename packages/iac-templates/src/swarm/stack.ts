@@ -17,6 +17,8 @@
  *   in Portainer
  * - Every service that keeps data on its node pinned to one node by its id (`node.id == <id>`),
  *   with `replicas: 1` and `order: stop-first`, so it never starts on another node's empty volume
+ * - A web app's image version served at `/.well-known/opscrew-version`, as in the standalone
+ *   Portainer stack, which the deploy workflow waits for
  */
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
@@ -42,6 +44,8 @@ import { IMAGES } from "../pins";
 import {
   PORTAINER_IMAGE_PLACEHOLDER,
   PORTAINER_STACK_VARIABLES,
+  PORTAINER_VERSION_PLACEHOLDER,
+  portainerImageVersion,
   portainerServiceVariable,
 } from "../portainer-target/stack";
 import { previousValueVariables } from "../previous-values";
@@ -56,7 +60,13 @@ import {
   renderServices,
   STACK_CRONTAB,
 } from "../runtime/components";
-import { caddyfile, cloudflaredService, serviceLogging, shellQuote } from "../runtime/services";
+import {
+  caddyfile,
+  cloudflaredService,
+  composeLiteral,
+  serviceLogging,
+  shellQuote,
+} from "../runtime/services";
 import { runtimeDir } from "../runtime-dir";
 import { CONNECTOR_MEMORY_MB } from "../tunnel";
 import type { RenderedFile } from "../types";
@@ -135,6 +145,16 @@ const NODE_ID = /^[a-z0-9]{25}$/;
 
 /** Docker's longest config name. */
 const CONFIG_NAME_MAX = 64;
+
+/**
+ * The stamp's volume, which Caddy reads: `<stack>_version`, as the standalone stack's, which
+ * destroy knows holds no data.
+ */
+const VERSION_VOLUME = "version";
+const CADDY_VERSION_DIR = "/srv/opscrew-version";
+
+/** The stamp's memory limit: one `printf`, then `sleep`. */
+const STAMP_MEMORY_MB = 16;
 
 const DB_ENV = [
   ["POSTGRES_USER", PORTAINER_STACK_VARIABLES.dbUser],
@@ -360,6 +380,27 @@ function swarmCaddyPorts(web: PortainerWeb): string[] | undefined {
   return ["80:80", "443:443", "443:443/udp"];
 }
 
+/**
+ * The service `stamp`: the pinned curl image, with the image's `version` in its own environment,
+ * writes it to {@link VERSION_VOLUME}, where Caddy serves it at `/.well-known/opscrew-version`,
+ * then sleeps. Swarm has no one-off service a stack waits for, so it keeps running, and a restart
+ * writes the version again. Only the stamp and the app's containers change from one image to the
+ * next, so Caddy keeps running. It runs as root, which owns the new volume, with no capabilities.
+ */
+function stampService(version: string): Record<string, unknown> {
+  const write = `printf '%s\\n' "$OPSCREW_APP_VERSION" > /version/version`;
+  return {
+    image: IMAGES.curl.ref,
+    user: "0:0",
+    environment: { OPSCREW_APP_VERSION: version },
+    entrypoint: ["/bin/sh", "-c", composeLiteral(`${write} && while true; do sleep 3600; done`)],
+    init: true,
+    volumes: [`${VERSION_VOLUME}:/version`],
+    read_only: true,
+    cap_drop: ["ALL"],
+  };
+}
+
 /** The settings file `key` of `plan`'s stack as a Swarm config named after its content. */
 function swarmConfig(plan: DeployPlan, key: string, content: string): SwarmConfig {
   const sha256 = sha256Hex(content);
@@ -537,6 +578,7 @@ export function renderSwarmStack(
         hosts: siteHosts(plan),
         upstream: `app:${appWeb.port}`,
         ...(ctx.acmeEmail === undefined ? {} : { acmeEmail: ctx.acmeEmail }),
+        versionDir: CADDY_VERSION_DIR,
       }).join("\n"),
     );
 
@@ -545,21 +587,35 @@ export function renderSwarmStack(
       image: IMAGES.caddy.ref,
       ...(ports === undefined ? {} : { ports }),
       configs: [{ source: "caddyfile", target: "/etc/caddy/Caddyfile" }],
-      ...(web.mode === "caddy"
-        ? { volumes: ["caddy_data:/data", "caddy_config:/config"] }
-        : { read_only: true, tmpfs: ["/data", "/config"] }),
+      volumes: [
+        ...(web.mode === "caddy" ? ["caddy_data:/data", "caddy_config:/config"] : []),
+        `${VERSION_VOLUME}:${CADDY_VERSION_DIR}:ro`,
+      ],
+      ...(web.mode === "caddy" ? {} : { read_only: true, tmpfs: ["/data", "/config"] }),
       cap_drop: ["ALL"],
       ...(web.mode === "caddy" ? { cap_add: ["NET_BIND_SERVICE"] } : {}),
       logging: serviceLogging(),
     };
     if (web.mode === "caddy") extraVolumes.push("caddy_data", "caddy_config");
+    extraVolumes.push(VERSION_VOLUME);
 
-    const keepsCertificates = web.mode === "caddy";
+    // On the data node in every mode, where the stamp's volume is; only certificates of its own
+    // make it stop its old task first.
     services.caddy = toSwarmService(caddyRaw, {
       fallbackMemoryMb: CADDY_MEMORY_MB,
-      placement: { replicas: 1, stopFirst: keepsCertificates, pinned: keepsCertificates },
+      placement: { replicas: 1, stopFirst: web.mode === "caddy", pinned: true },
       dataNodeId,
       networks: ["edge"],
+    });
+    const version =
+      options.image === undefined
+        ? PORTAINER_VERSION_PLACEHOLDER
+        : portainerImageVersion(options.image);
+    services.stamp = toSwarmService(stampService(version), {
+      fallbackMemoryMb: STAMP_MEMORY_MB,
+      placement: { replicas: 1, stopFirst: true, pinned: true },
+      dataNodeId,
+      networks: ["internal"],
     });
 
     if (web.mode === "tunnel") {

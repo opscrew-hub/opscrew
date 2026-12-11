@@ -8,13 +8,15 @@ import { swarmStackEnvKeys } from "../swarm";
 import { portainerTestPlan } from "./__fixtures__/plans";
 import {
   type PortainerStackFile,
+  renderPlaceholderStack,
   renderPortainerConnectorStack,
   renderUpdaterStack,
 } from "./index";
 
 /*
- * Checks the Swarm forms of the updater and webhook connector stacks with `docker stack config`,
- * which parses, validates and interpolates a stack as `docker stack deploy` does (no Swarm needed).
+ * Checks the Swarm forms of the updater, webhook connector and placeholder stacks with
+ * `docker stack config`, which parses, validates and interpolates a stack as `docker stack deploy`
+ * does (no Swarm needed).
  * Runs only with OPSCREW_DOCKER_TESTS=1; it writes only to its own temporary folder, which it
  * removes.
  */
@@ -57,6 +59,7 @@ describe.skipIf(reason !== undefined)("docker stack config (OPSCREW_DOCKER_TESTS
     ["the updater", renderUpdaterStack(plan)],
     ["the webhook connector", renderPortainerConnectorStack(plan)],
     ["the next webhook connector", renderPortainerConnectorStack(plan, { next: true })],
+    ["the deploy branch's placeholder", { name: "opscrew-shop", ...renderPlaceholderStack(plan) }],
   ];
 
   for (const [name, stack] of cases) {
