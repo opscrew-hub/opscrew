@@ -39,7 +39,6 @@ import {
 } from "@opscrew/plan-schema";
 import { cloudProvider } from "@opscrew/providers";
 import { z } from "zod";
-import { readValidJson } from "../shared/files";
 import type { MemoryLimit } from "../shared/memory";
 import { priceLabel, roundCents } from "./cost";
 import type { PlacementEdits } from "./placement-edits";
@@ -209,30 +208,18 @@ export async function readStorageServers(
   );
 }
 
-const TfvarsSchema = z.record(z.string(), z.unknown());
-
 /**
  * What is recorded of the provisioned storage server `name`: its kind and provider from
  * {@link readStorageServers}, and with `deployed` (an applied deployment) its location and its
- * volume's size as provision last rendered them (`<name>_volume_gb` in the root's
- * `terraform.tfvars.json`, plan design 2).
+ * volume's size as `deployedExtraServers` read them from provision's last render.
  */
 export async function provisionedStorage(
   paths: Pick<ProjectPaths, "root" | "stateDir">,
   name: string,
-  deployed:
-    | { infraDir?: string; location: string | undefined; volumeGb?: number | undefined }
-    | undefined,
+  deployed: { location: string | undefined; volumeGb: number | undefined } | undefined,
 ): Promise<ProvisionedStorage> {
   const recorded = (await readStorageServers(paths))?.servers[name];
-  const tfvars =
-    deployed === undefined || deployed.volumeGb !== undefined || deployed.infraDir === undefined
-      ? undefined
-      : await readValidJson(
-          join(paths.root, deployed.infraDir, "terraform.tfvars.json"),
-          TfvarsSchema,
-        );
-  const size = deployed?.volumeGb ?? tfvars?.[`${name}_volume_gb`];
+  const size = deployed?.volumeGb;
   return {
     ...(recorded === undefined ? {} : recorded),
     ...(deployed?.location === undefined ? {} : { location: deployed.location }),

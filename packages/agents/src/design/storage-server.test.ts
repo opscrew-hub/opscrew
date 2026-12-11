@@ -1,5 +1,4 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { CLOUD_PROVIDER_DECLARATIONS, type ProviderExtras } from "@opscrew/contracts";
 import { formatMoney } from "@opscrew/core";
 import { CADDY_MEMORY_MB, STORAGE_NAMES, VERIFIER_MEMORY_MB } from "@opscrew/iac-templates";
@@ -328,21 +327,15 @@ describe("what a provisioned storage server can't do", () => {
       storageServersFile(deps.paths),
       JSON.stringify({ version: 1, servers: { files: { kind: "s3", provider: "hetzner" } } }),
     );
-    const infra = join(deps.paths.root, "infra");
-    await mkdir(infra, { recursive: true });
-    await writeFile(
-      join(infra, "terraform.tfvars.json"),
-      JSON.stringify({ files_location: "fsn1", files_volume_gb: 50 }),
-    );
     expect(await provisionedStorage(deps.paths, "files", undefined)).toEqual({
       kind: "s3",
       provider: "hetzner",
     });
     expect(
-      await provisionedStorage(deps.paths, "files", { infraDir: "infra", location: "fsn1" }),
+      await provisionedStorage(deps.paths, "files", { location: "fsn1", volumeGb: 50 }),
     ).toEqual({ kind: "s3", provider: "hetzner", location: "fsn1", volumeGb: 50 });
     expect(
-      await provisionedStorage(deps.paths, "other", { infraDir: "infra", location: undefined }),
+      await provisionedStorage(deps.paths, "other", { location: undefined, volumeGb: undefined }),
     ).toEqual({});
   });
 
