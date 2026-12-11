@@ -122,6 +122,25 @@
           "minimum": 1,
           "maximum": 2048
         },
+        "capAdd": {
+          "description": "Allowlisted Linux capabilities added back to the app's container after cap_drop: [ALL] (never SYS_ADMIN, NET_ADMIN, or ALL).",
+          "minItems": 1,
+          "maxItems": 8,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "CHOWN",
+              "SETUID",
+              "SETGID",
+              "DAC_OVERRIDE",
+              "NET_BIND_SERVICE",
+              "FOWNER",
+              "FSETID",
+              "KILL"
+            ]
+          }
+        },
         "env": {
           "description": "The app's variables, merged by name with the ones detection finds.",
           "type": "array",
@@ -232,10 +251,6 @@
           "not": {}
         },
         "servers": {
-          "description": "Set by design, not declared.",
-          "not": {}
-        },
-        "capAdd": {
           "description": "Set by design, not declared.",
           "not": {}
         }
@@ -1567,6 +1582,19 @@
         "required": ["name", "image", "memoryMb"],
         "additionalProperties": false
       }
+    },
+    "game": {
+      "description": "The game image's settings: game.console replaces gameServer.agent.console in opscrew/plan.yaml when it has gameServer.agent.",
+      "type": "object",
+      "properties": {
+        "console": {
+          "type": "string",
+          "enum": ["attach", "linuxgsm"],
+          "description": "How console-command reaches the game: attach (the container's stdin) or linuxgsm (a LinuxGSM image's tmux session, through OpsCrew's console relay)."
+        }
+      },
+      "required": ["console"],
+      "additionalProperties": false
     },
     "createdAt": {
       "description": "Set by design, not declared.",

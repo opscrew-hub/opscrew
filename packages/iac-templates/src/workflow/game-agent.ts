@@ -9,6 +9,8 @@ import {
   GAME_AGENT_ENV_FILE,
   GAME_AGENT_PROXY_SERVICE,
   GAME_AGENT_SERVICE,
+  GAME_CONSOLE_RELAY_SERVICE,
+  gameConsoleOf,
 } from "../runtime/game-agent";
 import { printfFormat, secret } from "./shared";
 
@@ -72,26 +74,29 @@ export function gameAgentUploadLines(
   ];
 }
 
-const GAME_AGENT_RECREATE = `docker compose up -d --no-deps --force-recreate ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE}`;
-
-/** Recreates the game-server action agent and its scoped proxy after a deploy switch. */
-export function gameAgentRestart(folder: string): string[] {
+/**
+ * Recreates the game-server action agent and its scoped proxy after a deploy switch, and the
+ * console relay with `console: linuxgsm`.
+ */
+export function gameAgentRestart(plan: DeployPlan, folder: string): string[] {
+  const relay = gameConsoleOf(plan) === "linuxgsm" ? [GAME_CONSOLE_RELAY_SERVICE] : [];
+  const services = [GAME_AGENT_PROXY_SERVICE, GAME_AGENT_SERVICE, ...relay].join(" ");
   return [
-    `if ! ${GAME_AGENT_RECREATE}; then`,
+    `if ! docker compose up -d --no-deps --force-recreate ${services}; then`,
     `  printf ${printfFormat(`::warning::The new version serves, but the game-server action agent did not start again (the reason is above). Check docker compose logs ${GAME_AGENT_SERVICE} in %s on the server.`)} ${folder}`,
     "fi",
   ];
 }
 
 /**
- * Cleanly stops and removes the game-server action agent, its scoped proxy, `game-agent.env`,
- * any legacy `game-agent.bounds.json`, and `game-agent/` when `gameServer.agent` is disabled or
- * removed (ADR 0043 D1). Keeps `game-agent.audit.jsonl`, `game-data/`, and `game-backups/`
- * intact; safe no-op when absent.
+ * Cleanly stops and removes the game-server action agent, its scoped proxy, its console relay,
+ * `game-agent.env`, any legacy `game-agent.bounds.json`, and `game-agent/` when `gameServer.agent`
+ * is disabled or removed (ADR 0043 D1). Keeps `game-agent.audit.jsonl`, `game-data/`, and
+ * `game-backups/` intact; safe no-op when absent.
  */
 export function gameAgentRemoval(project: string): string[] {
   return [
-    `for service in ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE}; do`,
+    `for service in ${GAME_AGENT_PROXY_SERVICE} ${GAME_AGENT_SERVICE} ${GAME_CONSOLE_RELAY_SERVICE}; do`,
     `  ids="$(docker ps -aq --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=$service)"`,
     '  if [ -n "$ids" ]; then docker rm -f $ids > /dev/null; fi',
     "done",

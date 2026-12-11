@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { withServices } from "../catalog/__fixtures__/plans";
 import { withBuild, withSqlite } from "../workflow/__fixtures__/plans";
-import type { DrillOptions } from "./index";
+import { type DrillOptions, renderDrill } from "./index";
 import {
   DRILL_RECIPE_DIGEST,
   DRILL_RECIPE_DIR,
@@ -147,5 +147,35 @@ describe("a game server's drill copy (#259)", () => {
     const plain = drillCommand(BASE).join("\n");
     expect(plain).not.toContain("game-data");
     expect(plain).not.toContain('"$PWD"/.drill:/d');
+  });
+
+  it("exports every deploy user id the copy's Compose file names before Compose reads it (console: linuxgsm)", () => {
+    const linuxgsm = DeployPlanSchema.parse({
+      ...game,
+      gameServer: {
+        agent: {
+          enabled: true,
+          dataDir: "mc-data",
+          appDataPath: "/data",
+          console: "linuxgsm",
+          allowedActions: ["status", "console-command"],
+        },
+      },
+    });
+    const files = renderDrill(
+      linuxgsm,
+      { id: "20261118T120000Z", parts: ["db"] },
+      { image: `${REPOSITORY}@sha256:${"a".repeat(64)}`, env: ENV },
+    );
+    const compose = files.find((file) => file.path.endsWith("/compose.yaml"))?.content ?? "";
+    const named = new Set([...compose.matchAll(/\$\{(OPSCREW_DEPLOY_\w+?)[:}]/g)].map((m) => m[1]));
+    expect([...named].sort()).toEqual(["OPSCREW_DEPLOY_GID", "OPSCREW_DEPLOY_UID"]);
+    const lines = drillCommand(linuxgsm);
+    const exported = lines.findIndex((line) =>
+      line.includes('export OPSCREW_DEPLOY_UID="$(id -u)" OPSCREW_DEPLOY_GID="$(id -g)"'),
+    );
+    const create = lines.findIndex((line) => line.includes(" create >> "));
+    expect(exported).toBeGreaterThan(-1);
+    expect(create).toBeGreaterThan(exported);
   });
 });

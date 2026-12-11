@@ -2651,7 +2651,7 @@ export function switchCommands(
     // deploy leaves the previous web app serving).
     ...(hasWeb ? [] : edgeCommands(plan, edgeFiles)),
     ...(agent ? agentRestart(appFolder(plan)) : []),
-    ...(gameAgent ? gameAgentRestart(appFolder(plan)) : []),
+    ...(gameAgent ? gameAgentRestart(plan, appFolder(plan)) : []),
     ...startProcesses(processServices(plan), [
       `printf ${shellMessage(processFailed(plan))} "$service" "$service"`,
       'keep_failed "$service" "$id" "process $service"',

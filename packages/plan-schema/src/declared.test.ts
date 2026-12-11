@@ -30,6 +30,7 @@ app:
   releaseCommand: npm run migrate
   memoryMb: 768
   maxBodyMb: 250
+  capAdd: [CHOWN, SETUID]
   env:
     - name: DATABASE_URL
       secret: true
@@ -80,6 +81,8 @@ storage:
     dir: data
   files:
     dir: uploads
+game:
+  console: linuxgsm
 `;
 
 function issuesOf(text: string) {
@@ -112,6 +115,7 @@ describe("DeclaredAppSchema", () => {
         releaseCommand: "npm run migrate",
         memoryMb: 768,
         maxBodyMb: 250,
+        capAdd: ["CHOWN", "SETUID"],
         env: [
           { name: "DATABASE_URL", secret: true },
           { name: "LOG_LEVEL", optional: true },
@@ -154,7 +158,19 @@ describe("DeclaredAppSchema", () => {
         { kind: "meilisearch", enabled: false },
       ],
       storage: { sqlite: { dir: "data" }, files: { dir: "uploads" } },
+      game: { console: "linuxgsm" },
     });
+  });
+
+  it("takes the game's console delivery, attach or linuxgsm, and nothing else in game", () => {
+    expect(parseArtifact("declared", "schemaVersion: 1\ngame:\n  console: attach\n", FILE)).toEqual(
+      { schemaVersion: 1, game: { console: "attach" } },
+    );
+    expect(issuesOf("schemaVersion: 1\ngame:\n  console: linuxgsm\n  rcon: true\n")).toEqual([
+      { path: "game.rcon", message: "is not a known field (check the spelling or remove it)" },
+    ]);
+    expect(issuesOf("schemaVersion: 1\ngame:\n  console: rcon\n")[0]?.path).toBe("game.console");
+    expect(issuesOf("schemaVersion: 1\ngame: {}\n")[0]?.path).toBe("game.console");
   });
 
   it("needs only schemaVersion", () => {
@@ -186,6 +202,26 @@ describe("DeclaredAppSchema", () => {
         path: "app.env.0.name",
         message: "must be an environment variable name such as `DATABASE_URL` (never a value)",
       },
+    ]);
+  });
+
+  it("takes app.capAdd from the companions' allowlist, each once", () => {
+    const fragment = parseArtifact(
+      "declared",
+      "schemaVersion: 1\napp:\n  capAdd: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER]\n",
+      FILE,
+    );
+    expect(fragment.app?.capAdd).toEqual(["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"]);
+    for (const cap of ["SYS_ADMIN", "NET_ADMIN", "ALL"]) {
+      expect(issuesOf(`schemaVersion: 1\napp:\n  capAdd: [CHOWN, ${cap}]\n`)).toEqual([
+        { path: "app.capAdd.1", message: expect.stringContaining("Invalid option") },
+      ]);
+    }
+    expect(issuesOf("schemaVersion: 1\napp:\n  capAdd: [CHOWN, CHOWN]\n")).toEqual([
+      { path: "app.capAdd.1", message: 'duplicate capability "CHOWN"; list each capability once' },
+    ]);
+    expect(issuesOf("schemaVersion: 1\napp:\n  capAdd: []\n")).toEqual([
+      { path: "app.capAdd", message: "must list at least one capability, or omit capAdd" },
     ]);
   });
 
@@ -341,7 +377,8 @@ processes:
     const app = declared.app.unwrap().shape;
     const keys = (shape: object) => Object.keys(shape).sort();
     const plan = DeployPlanSchema.in.shape;
-    expect(keys(declared)).toEqual(keys(plan));
+    // `game` alone is the fragment's own: design copies it into gameServer.agent.console.
+    expect(keys(declared)).toEqual([...keys(plan), "game"].sort());
     expect(keys(app)).toEqual(keys(plan.app.shape));
     expect(keys(app.env.unwrap().element.shape)).toEqual(keys(AppVariableSchema.shape));
     expect(keys(app.build.unwrap().shape)).toEqual(keys(AppBuildSchema.shape));

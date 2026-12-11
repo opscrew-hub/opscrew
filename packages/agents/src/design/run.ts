@@ -1636,7 +1636,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
       edits,
     );
     const { plan, added } = previous
-      ? keepPlanSettings(edited.plan, previous, requirements)
+      ? keepPlanSettings(edited.plan, previous, requirements, inputs.declared)
       : { plan: edited.plan, added: [] };
     const applied = applyDeclared(shaped(plan), inputs.declared, inputs.rawFacts, edits?.app);
     return {
@@ -2600,12 +2600,14 @@ function requireMovingZoneKept(fresh: DeployPlan, previous: DeployPlan): void {
  * names, followed by any new ones detection found. `cicd.skipPaths` is the environment's own, kept as
  * written, and missing stays missing (prod's list never comes in). The components (workers, cron, services,
  * storage, the web process's memory) are already the user's: `fresh` was made from
- * `designComponents` with this previous plan.
+ * `designComponents` with this previous plan. `gameServer` is kept too (not on a server-less
+ * target), its agent taking `declared`'s `game.console` when it is set.
  */
 function keepPlanSettings(
   fresh: DeployPlan,
   previous: DeployPlan,
   requirements: Requirements,
+  declared: DeclaredApp | undefined,
 ): { plan: DeployPlan; added: string[] } {
   const key = (change: DeployPlan["codeChanges"][number]) =>
     `${change.id}\u0000${change.kind}\u0000${change.path}`;
@@ -2648,6 +2650,13 @@ function keepPlanSettings(
   const proxied = userProxy ? previous.dns.proxied : fresh.dns.proxied;
   const keptSecurity = previous.dns.proxied === proxied ? previous.security : security;
   const { registration } = previous.dns;
+  // The game image's console the app declares (the dashboard's catalog sets it) wins, like every
+  // declared field; without one, plan.yaml's own stays.
+  const gameAgent = previous.gameServer?.agent;
+  const gameServer =
+    gameAgent === undefined || declared?.game === undefined
+      ? previous.gameServer
+      : { ...previous.gameServer, agent: { ...gameAgent, console: declared.game.console } };
   requireMovingZoneKept(fresh, previous);
   const kept = DeployPlanSchema.safeParse({
     ...fresh,
@@ -2703,7 +2712,7 @@ function keepPlanSettings(
     // A move of the app's zone to another Cloudflare account goes on through a design.
     ...(previous.cloudflareMove === undefined ? {} : { cloudflareMove: previous.cloudflareMove }),
     ...(previous.portainer === undefined || serverless ? {} : { portainer: previous.portainer }),
-    ...(previous.gameServer === undefined || serverless ? {} : { gameServer: previous.gameServer }),
+    ...(gameServer === undefined || serverless ? {} : { gameServer }),
     // The scheduled check and the add-ons are the user's; localhost has no check.
     ...(previous.observability === undefined
       ? {}

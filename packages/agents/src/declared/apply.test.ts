@@ -169,6 +169,19 @@ describe("applyDeclared", () => {
     });
   });
 
+  describe("capabilities", () => {
+    it("uses the declared app.capAdd over plan.yaml's, and keeps plan.yaml's when none is declared", () => {
+      expect(apply({ app: { capAdd: ["CHOWN", "SETUID"] } }).plan.app.capAdd).toEqual([
+        "CHOWN",
+        "SETUID",
+      ]);
+      const base = designed();
+      const edited = DeployPlanSchema.parse({ ...base, app: { ...base.app, capAdd: ["KILL"] } });
+      expect(apply({ app: { port: 3000 } }, edited).plan.app.capAdd).toEqual(["KILL"]);
+      expect(apply({ app: { capAdd: ["FOWNER"] } }, edited).plan.app.capAdd).toEqual(["FOWNER"]);
+    });
+  });
+
   describe("variables", () => {
     const env = (declared: NonNullable<NonNullable<DeclaredApp["app"]>["env"]>) =>
       apply({ app: { env: declared } });

@@ -4665,6 +4665,10 @@
               "maxLength": 240,
               "pattern": "^\\/[A-Za-z0-9._/-]+$"
             },
+            "console": {
+              "type": "string",
+              "enum": ["attach", "linuxgsm"]
+            },
             "worldDir": {
               "type": "string",
               "minLength": 1
