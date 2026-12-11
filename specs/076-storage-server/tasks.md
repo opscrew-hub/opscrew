@@ -439,6 +439,18 @@ names the spec's user story it serves.
     - **added by the lead (2026-12-11):** once it applies a storage server, provision writes its
       kind and provider to `.opscrew/storage-servers.json` (T7610's schema), and a test shows a
       later design refuses changing either;
+    - **from wave 3's review (2026-12-11):**
+      - **an own storage server's address:** with Cloudflare DNS, the engine gets
+        `files_server_ipv4` and `files_server_ipv6` (the root declares them with no default) from
+        `.opscrew/server.json`'s `ownServers[name]` through `setAddressVariables(env, address,
+        "<name>_")`, with a test that a plan for an own storage server runs with `-input=false`;
+      - **`dns.provider: none`:** design and provision show the A and AAAA records to add for
+        `storage.<domain>` with the server's addresses (spec, `dns.provider: none`; design 2),
+        a test each;
+      - **the recorded size and location:** provision adds `location` and `volumeGb` to the
+        server's entry in `.opscrew/storage-servers.json` once the apply succeeds, and T7610's
+        check reads them from there instead of the rendered `terraform.tfvars.json` (a declined
+        or `--plan-only` run then can't let a shrink or a move through); a test of each;
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/storage-server src/provision/servers.test.ts src/provision/provision.test.ts src/provision/split.test.ts`.
   - **Effort:** xhigh.
 
