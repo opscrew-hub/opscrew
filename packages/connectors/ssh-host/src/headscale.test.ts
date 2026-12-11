@@ -431,4 +431,225 @@ esac
     expect(scripts.apply).toContain("exec -T headscale headscale policy check");
     expect(scripts.apply).toContain("kill -s HUP headscale");
   });
+
+  it("real POSIX sh: refuses a second app while another app owns addons/headscale (same runAs and cross-runAs)", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "opscrew-hs-owner-refuse-"));
+    try {
+      const rootHsDir = path.join(root, "root-headscale");
+      const loginHsDir = path.join(root, "login-headscale");
+      const edgeDir = path.join(root, "edge");
+      const binDir = path.join(root, "bin");
+      mkdirSync(path.join(rootHsDir, "config"), { recursive: true });
+      mkdirSync(path.join(edgeDir, "sites"), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+
+      const posix = (p: string) => p.replaceAll("\\", "/");
+      writeFileSync(path.join(rootHsDir, ".owner"), "app-one\n");
+      writeFileSync(path.join(rootHsDir, ".version"), "0.29.8\n");
+      writeFileSync(path.join(rootHsDir, "compose.yaml"), "app-one-compose\n");
+      writeFileSync(path.join(rootHsDir, "config", "config.yaml"), "app-one-config\n");
+      writeFileSync(path.join(rootHsDir, "config", "policy.hujson"), SAMPLE_POLICY);
+      writeFileSync(path.join(binDir, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+      const rewrite = (s: string) =>
+        s
+          .replaceAll(headscaleHostDir("root"), posix(rootHsDir))
+          .replaceAll(headscaleHostDir("login"), posix(loginHsDir))
+          .replaceAll("/srv/edge", posix(edgeDir));
+      const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
+
+      const run = (script: string): { ok: boolean; stderr: string } => {
+        try {
+          execFileSync("sh", ["-c", rewrite(script)], {
+            env,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          return { ok: true, stderr: "" };
+        } catch (err) {
+          return {
+            ok: false,
+            stderr: String((err as { stderr?: unknown }).stderr ?? ""),
+          };
+        }
+      };
+
+      // 1. Same runAs ("root"): second app is refused on enable check, enable apply, and disable apply.
+      const secondEnableRoot = headscaleStepScripts(
+        planHeadscale({
+          app: "app-two",
+          runAs: "root",
+          enable: {
+            composeYaml: SAMPLE_COMPOSE,
+            configYaml: SAMPLE_CONFIG,
+            initialPolicyJson: SAMPLE_POLICY,
+            proxy: "caddy",
+            proxyFiles: SAMPLE_PROXY,
+            hostname: "hs2.example.com",
+            version: "0.29.8",
+          },
+        }).steps[0] as HostStep,
+      );
+      const rCheckSame = run(secondEnableRoot.check);
+      expect(rCheckSame.ok).toBe(false);
+      expect(rCheckSame.stderr).toContain("app-one");
+      expect(rCheckSame.stderr).toContain("app-two");
+
+      const rApplySame = run(secondEnableRoot.apply);
+      expect(rApplySame.ok).toBe(false);
+      expect(rApplySame.stderr).toContain("app-one");
+
+      const secondDisableRoot = headscaleStepScripts(
+        planHeadscale({
+          app: "app-two",
+          runAs: "root",
+          disable: { proxy: "caddy", keepData: false },
+        }).steps[0] as HostStep,
+      );
+      const rDisableSame = run(secondDisableRoot.apply);
+      expect(rDisableSame.ok).toBe(false);
+      expect(rDisableSame.stderr).toContain("app-one");
+
+      // 2. Cross-runAs ("login" while "root" owns addons/headscale): second app is refused on check and apply.
+      const secondEnableLogin = headscaleStepScripts(
+        planHeadscale({
+          app: "app-two",
+          runAs: "login",
+          enable: {
+            composeYaml: SAMPLE_COMPOSE,
+            configYaml: SAMPLE_CONFIG,
+            initialPolicyJson: SAMPLE_POLICY,
+            proxy: "caddy",
+            proxyFiles: SAMPLE_PROXY,
+            hostname: "hs2.example.com",
+            version: "0.29.8",
+          },
+        }).steps[0] as HostStep,
+      );
+      const rCheckCross = run(secondEnableLogin.check);
+      expect(rCheckCross.ok).toBe(false);
+      expect(rCheckCross.stderr).toContain("app-one");
+
+      const rApplyCross = run(secondEnableLogin.apply);
+      expect(rApplyCross.ok).toBe(false);
+      expect(rApplyCross.stderr).toContain("app-one");
+      expect(existsSync(path.join(loginHsDir, ".owner"))).toBe(false);
+
+      // First app's files remain untouched.
+      expect(readFileSync(path.join(rootHsDir, ".owner"), "utf8").trim()).toBe("app-one");
+      expect(readFileSync(path.join(rootHsDir, "compose.yaml"), "utf8")).toBe("app-one-compose\n");
+      expect(readFileSync(path.join(rootHsDir, "config", "config.yaml"), "utf8")).toBe(
+        "app-one-config\n",
+      );
+
+      // 3. Unowned active installation (compose.yaml present without .owner) is also refused.
+      rmSync(path.join(rootHsDir, ".owner"));
+      const rUnowned = run(secondEnableLogin.apply);
+      expect(rUnowned.ok).toBe(false);
+      expect(rUnowned.stderr).toContain("without an owner marker");
+      expect(readFileSync(path.join(rootHsDir, "compose.yaml"), "utf8")).toBe("app-one-compose\n");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("real POSIX sh: refuses when opscrew-headscale container already exists without an owner marker, and allows the owner's own runs", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "opscrew-hs-owner-self-"));
+    try {
+      const rootHsDir = path.join(root, "root-headscale");
+      const loginHsDir = path.join(root, "login-headscale");
+      const edgeDir = path.join(root, "edge");
+      const binDir = path.join(root, "bin");
+      mkdirSync(path.join(rootHsDir, "config"), { recursive: true });
+      mkdirSync(path.join(edgeDir, "sites"), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+
+      const posix = (p: string) => p.replaceAll("\\", "/");
+      // Stub docker reports a running opscrew-headscale container (simulating an existing
+      // root-owned installation whose 0700 directory a login user cannot inspect).
+      writeFileSync(
+        path.join(binDir, "docker"),
+        `#!/bin/sh
+case "$*" in
+  *"ps -aq"*) echo "cid-existing-hs"; exit 0 ;;
+  *"ps --status running --services"*) echo "headscale"; exit 0 ;;
+  *) exit 0 ;;
+esac
+`,
+        { mode: 0o755 },
+      );
+
+      const rewrite = (s: string) =>
+        s
+          .replaceAll(headscaleHostDir("root"), posix(rootHsDir))
+          .replaceAll(headscaleHostDir("login"), posix(loginHsDir))
+          .replaceAll("/srv/edge", posix(edgeDir));
+      const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}` };
+
+      // Without .owner in loginHsDir, a running opscrew-headscale container causes refusal.
+      const loginEnable = headscaleStepScripts(
+        planHeadscale({
+          app: "app-two",
+          runAs: "login",
+          enable: {
+            composeYaml: SAMPLE_COMPOSE,
+            configYaml: SAMPLE_CONFIG,
+            initialPolicyJson: SAMPLE_POLICY,
+            proxy: "caddy",
+            proxyFiles: SAMPLE_PROXY,
+            hostname: "hs2.example.com",
+            version: "0.29.8",
+          },
+        }).steps[0] as HostStep,
+      );
+      let failed = false;
+      let stderr = "";
+      try {
+        execFileSync("sh", ["-c", rewrite(loginEnable.apply)], {
+          env,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        failed = true;
+        stderr = String((err as { stderr?: unknown }).stderr ?? "");
+      }
+      expect(failed).toBe(true);
+      expect(stderr).toContain(HEADSCALE_HOST_PROJECT);
+      expect(existsSync(path.join(loginHsDir, ".owner"))).toBe(false);
+
+      // Owner's own run (with matching .owner in rootHsDir) passes both check and apply.
+      writeFileSync(path.join(rootHsDir, ".owner"), "app-one\n");
+      writeFileSync(path.join(rootHsDir, ".version"), "0.29.8\n");
+      writeFileSync(path.join(rootHsDir, "compose.yaml"), SAMPLE_COMPOSE);
+      writeFileSync(path.join(rootHsDir, "config", "config.yaml"), SAMPLE_CONFIG);
+      writeFileSync(path.join(rootHsDir, "config", "policy.hujson"), SAMPLE_POLICY);
+
+      const ownerEnable = headscaleStepScripts(
+        planHeadscale({
+          app: "app-one",
+          runAs: "root",
+          enable: {
+            composeYaml: SAMPLE_COMPOSE,
+            configYaml: SAMPLE_CONFIG,
+            initialPolicyJson: SAMPLE_POLICY,
+            proxy: "caddy",
+            proxyFiles: SAMPLE_PROXY,
+            hostname: "hs.example.com",
+            version: "0.29.8",
+          },
+        }).steps[0] as HostStep,
+      );
+      const checkOut = execFileSync("sh", ["-c", rewrite(ownerEnable.check)], {
+        env,
+        encoding: "utf8",
+      });
+      expect(checkOut).toContain("state=");
+      execFileSync("sh", ["-c", rewrite(ownerEnable.apply)], { env, encoding: "utf8" });
+      expect(readFileSync(path.join(rootHsDir, ".owner"), "utf8").trim()).toBe("app-one");
+      expect(readFileSync(path.join(rootHsDir, "compose.yaml"), "utf8")).toBe(SAMPLE_COMPOSE);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

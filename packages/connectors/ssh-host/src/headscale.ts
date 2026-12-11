@@ -243,11 +243,15 @@ export function headscaleStepScripts(step: HostStep): {
   const runAs: "root" | "login" = step.params.runAs === "login" ? "login" : "root";
   const owner = AppNameSchema.parse(step.params.owner);
   const dir = headscaleHostDir(runAs);
+  const otherDir = headscaleHostDir(runAs === "root" ? "login" : "root");
   const proxy = HeadscaleEdgeProxySchema.parse(step.params.proxy ?? "caddy");
   const remove = step.params.remove === true;
   const ownerGuard = ownerGuardLines(dir, owner, {
     title: "Self-hosted Headscale",
     noun: "Headscale coordinator",
+    otherDirs: [otherDir],
+    activeFiles: ["compose.yaml", "config/config.yaml"],
+    project: HEADSCALE_HOST_PROJECT,
   });
 
   if (remove) {
