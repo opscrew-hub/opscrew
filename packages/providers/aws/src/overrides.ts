@@ -3,7 +3,12 @@
  * (Feature 034, US2, ADR 0040 D6). Re-validates guardrails, re-prices, and returns a plain-English
  * cost & field diff before apply.
  */
-import { type AwsTarget, AwsTargetSchema } from "@opscrew/plan-schema";
+import {
+  AWS_CLOUDFRONT_EDGE_SERVICE,
+  AWS_CLOUDFRONT_VALIDATED_NAMES,
+  type AwsTarget,
+  AwsTargetSchema,
+} from "@opscrew/plan-schema";
 import { awsComputeArchitecture, FIXED_ARCHITECTURE_COMPUTES } from "./architecture";
 import { AwsProviderError } from "./connector";
 import { awsEdgeDecision } from "./design";
@@ -239,8 +244,13 @@ export function applyAwsOverrides(
         monthlyGbOut: typeof monthlyGbOut === "number" ? monthlyGbOut : fallback.monthlyGbOut,
       },
     });
-    const { cloudFront: _dropped, ...kept } = edge.config;
-    draft.components.edge = { ...rebuilt, config: { ...kept, ...rebuilt.config } };
+    // Without CloudFront its validated names go too: turned on again, it starts over.
+    const { cloudFront: _dropped, [AWS_CLOUDFRONT_VALIDATED_NAMES]: names, ...kept } = edge.config;
+    const validated: Record<string, string | number | boolean> =
+      rebuilt.service === AWS_CLOUDFRONT_EDGE_SERVICE && names !== undefined
+        ? { [AWS_CLOUDFRONT_VALIDATED_NAMES]: names }
+        : {};
+    draft.components.edge = { ...rebuilt, config: { ...kept, ...validated, ...rebuilt.config } };
   }
 
   const parsed = AwsTargetSchema.safeParse(draft);

@@ -517,6 +517,17 @@ describe("034 ec2-compose SSH open only as the plan allows (#87)", () => {
 
 describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
   const LIST = "com.amazonaws.global.cloudfront.origin-facing";
+  /** The internet-facing load balancer's rules, as the state holds them before the switch. */
+  const INTERNET = [80, 443].map((port) => ({
+    from_port: port,
+    to_port: port,
+    protocol: "tcp",
+    cidr_blocks: ["0.0.0.0/0"],
+    ipv6_cidr_blocks: [],
+    prefix_list_ids: [],
+    security_groups: [],
+    self: false,
+  }));
 
   function cloudFrontPlan(): DeployPlan {
     const plan = awsPlan();
@@ -621,9 +632,16 @@ describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
           ]),
       ...(options.extra ?? []),
     ];
+    // The state before the switch: the load balancer's group still admits the internet. The HCL's
+    // `ingress = []` plans those rules away; without it they'd stay in the planned values too.
+    const prior = resources.map((resource) =>
+      resource.address === "aws_security_group.alb"
+        ? { ...resource, values: { ...resource.values, ingress: INTERNET } }
+        : resource,
+    );
     return {
       ...makePlanJson(resources),
-      ...(refreshed ? { prior_state: { values: { root_module: { resources } } } } : {}),
+      ...(refreshed ? { prior_state: { values: { root_module: { resources: prior } } } } : {}),
       configuration: {
         root_module: {
           resources: [
@@ -722,6 +740,15 @@ describe("CloudFront in front of an AWS app fails closed (T3413)", () => {
       expect(failed(json)).toEqual(["aws-cloudfront-origin-security-group"]);
       expect(results(json).find((r) => !r.passed)?.message).toContain("0.0.0.0/0 or ::/0");
     }
+  });
+
+  it("blocks the internet rules a refreshed state keeps when the plan doesn't remove them", () => {
+    // ingress = [] in the HCL: the planned group admits nothing, whatever the state held.
+    expect(failed(planJson({ refreshed: true }))).toEqual([]);
+    // Without it, the rules in the state stay in the planned values.
+    expect(failed(planJson({ refreshed: true, albIngress: INTERNET }))).toEqual([
+      "aws-cloudfront-origin-security-group",
+    ]);
   });
 
   it("blocks a load balancer that doesn't admit CloudFront's prefix list", () => {

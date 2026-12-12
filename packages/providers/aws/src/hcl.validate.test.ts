@@ -67,7 +67,11 @@ const VARIANTS: ReadonlyArray<{
   {
     name: "ecs-fargate behind CloudFront's VPC origin",
     preset: "balanced",
-    sets: ["pins.cloudFront=true", "edge.httpsListener=true"],
+    sets: [
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com",
+    ],
   },
   {
     name: "ecs-fargate behind CloudFront, Route 53, before its certificates",
@@ -81,12 +85,29 @@ const VARIANTS: ReadonlyArray<{
       "pins.existingVpcId=vpc-0123456789abcdef0",
       "pins.cloudFront=true",
       "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com",
     ],
   },
   {
     name: "ecs-fargate behind CloudFront with www, Route 53",
     preset: "balanced",
-    sets: ["pins.keepCloudflareDns=false", "pins.cloudFront=true", "edge.httpsListener=true"],
+    sets: [
+      "pins.keepCloudflareDns=false",
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com www.shop.example.com",
+    ],
+    www: true,
+  },
+  {
+    name: "ecs-fargate behind CloudFront, www turned on, Route 53",
+    preset: "balanced",
+    sets: [
+      "pins.keepCloudflareDns=false",
+      "pins.cloudFront=true",
+      "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com",
+    ],
     www: true,
   },
   {
@@ -97,6 +118,7 @@ const VARIANTS: ReadonlyArray<{
       "pins.keepCloudflareDns=false",
       "pins.cloudFront=true",
       "edge.httpsListener=true",
+      "edge.validatedNames=shop.example.com",
     ],
   },
   {

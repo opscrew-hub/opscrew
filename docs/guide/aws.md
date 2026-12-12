@@ -267,8 +267,8 @@ npx opscrew design --set pins.cloudFront=true
 Design refuses the pin on Lightsail Containers and Lambda Web Functions: the app could still be
 reached without CloudFront there. It refuses it on `ec2-compose` too for now; that comes in a later
 release. CloudFront needs the app's domain (`dns.domain`). With `dns.www: true` it serves
-`www.<domain>` too: both certificates name it, the distribution answers to it, and it gets its own
-record beside the domain's.
+`www.<domain>` too: CloudFront's certificate names it, the load balancer gets a certificate of its
+own for it, the distribution answers to it, and it gets its own record beside the domain's.
 
 **What OpsCrew sets up:**
 
@@ -290,38 +290,68 @@ record beside the domain's.
   your app sees every request with its `Host`, cookies and query string, and no visitor is ever
   served another visitor's page.
 - **Certificates.** CloudFront's certificate is in `us-east-1`, as CloudFront requires, beside the
-  load balancer's in your region. Both are free ACM certificates, validated by DNS. AWS gives both
-  the same validation record, so OpsCrew writes it once. If the two ever gave different values for
-  one name, provision stops and writes neither, since one name holds only one record.
+  load balancer's in your region. All are free ACM certificates, validated by DNS. AWS gives every
+  certificate of one name the same validation record, so OpsCrew writes it once. If two ever gave
+  different values for one name, provision stops and writes neither, since one name holds only one
+  record. The load balancer's own certificate never changes, so its HTTPS listener keeps serving
+  while CloudFront's are issued.
 - **Security checks.** SecOps blocks the plan once the distribution exists if the load balancer is
   internet-facing, if its security groups are open to `0.0.0.0/0` or `::/0`, or if they don't admit
   CloudFront's prefix list.
 
-**Turning it on takes two runs.** The first apply only adds CloudFront's certificate, and the app
-stays reachable at its load balancer as before. OpsCrew writes the certificates' validation record.
-Once ACM shows the certificates as issued, run:
+**No apply waits on a record nobody wrote.** ACM validates a certificate only once its record is
+in DNS, and OpsCrew writes the record after the apply that creates the certificate. So new names
+take two runs of `npx opscrew provision`:
+
+1. **The first run only creates the certificates.** That's when you turn CloudFront on, and when
+   you change `dns.www` while it's on. The app keeps running as before, on the certificates it has.
+   OpsCrew then writes their validation records and notes the names in `opscrew/plan.yaml`
+   (`edge.validatedNames`).
+2. **The next run switches.** Its apply waits until ACM issues the new certificates, then moves the
+   distribution to them (or creates it), and attaches `www.<domain>`'s certificate to the load
+   balancer.
+
+If an apply would still wait on a name whose record isn't written yet, provision stops before you
+approve it and says which names. The usual cause is HTTPS turned on before its certificate
+existed.
+
+On a new app, the load balancer serves HTTP until its certificate is issued. Once ACM shows the
+certificates as issued, turn on HTTPS:
 
 ```bash
 npx opscrew design --set edge.httpsListener=true
 ```
 
-If `edge.httpsListener` is already set (the load balancer's certificate is issued), the same
-validation record also validates CloudFront's, so a single apply does everything below.
-
-The next apply creates the VPC origin and the distribution, and **replaces the load balancer**: AWS
-can't turn an internet-facing load balancer into an internal one, so OpsCrew asks you to confirm
-that replacement before the apply. From that apply until the domain points at CloudFront, the app
-is unreachable at the load balancer's old address. Design and provision both say so. Then the
-domain points at the distribution (`app_endpoint` is the distribution's domain name):
+The distribution exists only once the load balancer serves HTTPS. The apply that creates it also
+creates the VPC origin and **replaces the load balancer**. AWS can't turn an internet-facing load
+balancer into an internal one, so OpsCrew asks you to confirm that replacement before the apply.
+From that apply until the domain points at CloudFront, the app is unreachable at the load
+balancer's old address. Design and provision both say so. Then the domain points at the
+distribution (`app_endpoint` is the distribution's domain name):
 
 - **DNS at Cloudflare:** right after the apply, a DNS-only `CNAME` to the distribution, which
-  Cloudflare flattens at the zone apex.
-- **DNS in Route 53** (`pins.keepCloudflareDns: false`): OpenTofu writes every record in the
-  domain's hosted zone: the certificates' validation record from the first apply, then alias `A`
-  and `AAAA` records in the apply that creates the distribution. Provision asks you to create none.
-  The zone is the domain itself unless you name it with `--set edge.route53Zone=example.com`. If you
-  created a `CNAME` at the domain by hand earlier, delete it first: an alias record can't sit beside
+  Cloudflare flattens at the zone apex. `www.<domain>` gets one too, once the distribution serves
   it.
+- **DNS in Route 53** (`pins.keepCloudflareDns: false`): OpenTofu writes every record in the
+  domain's hosted zone. It writes the certificates' validation records when it creates them, and
+  the alias `A` and `AAAA` records, over any alias already there, in the apply that creates the
+  distribution. Provision asks you to create none.
+  - **The zone:** the domain itself, unless you name another with
+    `--set edge.route53Zone=example.com`. If OpsCrew can't read that zone, provision stops and says
+    so.
+  - **The domain's DNS:** it must be in Route 53. If `dns.provider` is still `cloudflare` in
+    `opscrew/plan.yaml`, provision stops. Set it to `none` once the domain's DNS is in Route 53.
+  - **A `CNAME` you created by hand** at the domain: delete it first, since an alias record can't
+    sit beside it.
+
+**Turning CloudFront off** (`--set pins.cloudFront=false`) deletes the distribution and replaces the
+internal load balancer with an internet-facing one. Provision warns before you approve. From that
+apply until the domain points at the new load balancer, the app is unreachable:
+
+- **At Cloudflare,** OpsCrew rewrites the domain's record right after the apply. The
+  `www.<domain>` record it wrote for CloudFront stays, so delete it there.
+- **In Route 53,** the apply deletes the alias records. Point the domain at `app_endpoint`
+  yourself.
 
 **Price.** Pay as you go, for viewers in North America and Europe:
 

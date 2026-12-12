@@ -30,8 +30,26 @@ function design(
   }).target;
 }
 
-function render(sets: readonly string[], options: { www?: boolean } = {}) {
-  const target = applyAwsOverrides(design("ecs-fargate"), sets).target;
+function render(
+  sets: readonly string[],
+  options: { www?: boolean; validated?: readonly string[] } = {},
+) {
+  const overridden = applyAwsOverrides(design("ecs-fargate"), sets).target;
+  const edge = overridden.components.edge;
+  // As provision records them: the names whose certificate an earlier run created and validated.
+  const target =
+    options.validated === undefined || edge === undefined
+      ? overridden
+      : {
+          ...overridden,
+          components: {
+            ...overridden.components,
+            edge: {
+              ...edge,
+              config: { ...edge.config, validatedNames: options.validated.join(" ") },
+            },
+          },
+        };
   const files = renderAwsHcl({
     appName: "shop",
     environment: "prod",
@@ -149,33 +167,48 @@ describe("design offers CloudFront in front of an ECS app's load balancer (T3413
 
 describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413)", () => {
   const LIVE = ["pins.cloudFront=true", "edge.httpsListener=true"];
+  const DOMAIN = ["shop.example.com"];
+  const BOTH = ["shop.example.com", "www.shop.example.com"];
 
-  it("keeps the load balancer as it was until the certificates are issued, adding only CloudFront's", () => {
-    const before = render(["pins.cloudFront=true"]);
-    const cloudfront = before.file("cloudfront.tf");
-    expect(cloudfront).toContain(
-      'provider          = aws.us_east_1\n  domain_name       = "shop.example.com"',
-    );
-    expect(cloudfront).not.toContain("aws_cloudfront_distribution");
-    expect(cloudfront).not.toContain("aws_cloudfront_vpc_origin");
-    const compute = before.file("compute.tf");
-    expect(compute).toContain("internal                   = false");
-    expect(compute).toContain("HTTPS from the internet");
-    const outputs = before.file("outputs.tf");
-    expect(outputs).toContain("value       = aws_lb.app.dns_name");
-    expect(outputs).toContain(
-      "distinct(concat([\n    for dvo in aws_acm_certificate.app.domain_validation_options",
-    );
-    expect(outputs).toContain("aws_acm_certificate.cloudfront.domain_validation_options");
+  it("first only creates CloudFront's certificate, keeping the load balancer as it was", () => {
+    // Before any run validated CloudFront's names, even with HTTPS on (a live app turning it on).
+    for (const sets of [["pins.cloudFront=true"], LIVE]) {
+      const before = render(sets);
+      const cloudfront = before.file("cloudfront.tf");
+      expect(cloudfront).toContain(
+        'provider          = aws.us_east_1\n  domain_name       = "shop.example.com"',
+      );
+      expect(cloudfront).not.toContain("aws_acm_certificate_validation");
+      expect(cloudfront).not.toContain("aws_cloudfront_distribution");
+      expect(cloudfront).not.toContain("aws_cloudfront_vpc_origin");
+      expect(cloudfront).toContain('value       = ["shop.example.com"]');
+      const compute = before.file("compute.tf");
+      expect(compute).toContain("internal                   = false");
+      expect(compute).toContain("HTTPS from the internet");
+      const outputs = before.file("outputs.tf");
+      expect(outputs).toContain("value       = aws_lb.app.dns_name");
+      expect(outputs).toContain(
+        "distinct(concat([\n    for dvo in aws_acm_certificate.app.domain_validation_options : {\n      domain = dvo.domain_name",
+      );
+      expect(outputs).toContain("aws_acm_certificate.cloudfront.domain_validation_options");
+    }
+    // Validated names alone don't make the distribution: it waits for the load balancer's HTTPS.
+    expect(
+      render(["pins.cloudFront=true"], { validated: DOMAIN }).file("cloudfront.tf"),
+    ).not.toContain("aws_cloudfront_distribution");
   });
 
   it("then makes the load balancer internal, in private subnets, admitting only CloudFront", () => {
-    const { file } = render(LIVE);
+    const { file } = render(LIVE, { validated: DOMAIN });
     const compute = file("compute.tf");
     expect(compute).toContain("internal                   = true");
     expect(compute).toContain("subnets                    = local.private_subnet_ids");
     expect(compute).not.toContain("HTTP from the internet");
     expect(compute).not.toContain("HTTPS from the internet");
+    // Said outright, or the internet-facing rules already in the state would stay.
+    expect(compute).toMatch(
+      /resource "aws_security_group" "alb" \{[\s\S]*?\n {2}ingress = \[\]\n[\s\S]*?\n {2}egress \{/,
+    );
     expect(compute).toContain(
       "security_groups            = [aws_security_group.alb.id, aws_security_group.cloudfront_origin.id]",
     );
@@ -193,7 +226,7 @@ describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413
   });
 
   it("holds no shared secret: no custom header, listener rule or ignore_changes", () => {
-    const all = render(LIVE)
+    const all = render(LIVE, { validated: DOMAIN })
       .files.map((f) => f.content)
       .join("\n");
     expect(all).not.toContain("custom_header");
@@ -203,7 +236,7 @@ describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413
   });
 
   it("blocks the probe paths on viewer request and caches nothing by default", () => {
-    const { file } = render(LIVE);
+    const { file } = render(LIVE, { validated: DOMAIN });
     const cloudfront = file("cloudfront.tf");
     expect(cloudfront).toContain('runtime = "cloudfront-js-2.0"');
     expect(cloudfront).toContain('event_type   = "viewer-request"');
@@ -222,84 +255,132 @@ describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413
     );
   });
 
-  it("in Route 53 mode writes both certificates' validation record and the alias records itself", () => {
-    const before = render([
+  it("in Route 53 mode writes every certificate's validation record, by name, and the alias records", () => {
+    const sets = [
       "pins.keepCloudflareDns=false",
       "pins.cloudFront=true",
       "edge.route53Zone=example.com",
-    ]).file("cloudfront.tf");
+    ];
+    const before = render(sets, { www: true }).file("cloudfront.tf");
     expect(before).toContain('data "aws_route53_zone" "app" {\n  name = "example.com"');
     expect(before).toContain('resource "aws_route53_record" "acm_validation"');
-    expect(before).toContain("aws_acm_certificate.app.domain_validation_options");
-    expect(before).toContain("aws_acm_certificate.cloudfront.domain_validation_options");
+    // One map per certificate, keyed by the name it validates: the keys are known while planning.
+    for (const certificate of ["app", "www", "cloudfront_www"]) {
+      expect(before).toContain(
+        `{ for dvo in aws_acm_certificate.${certificate}.domain_validation_options : dvo.domain_name => dvo },`,
+      );
+    }
+    expect(before).toContain("for_each = merge(local.acm_validation_by_certificate...)");
+    expect(before).not.toContain("tolist(");
     expect(before).toContain(
-      "condition     = length(distinct([for dvo in each.value : dvo.resource_record_value])) == 1",
+      "records[each.key].resource_record_value == each.value.resource_record_value",
     );
     expect(before).not.toContain("app_a");
-    const live = render([
-      "pins.keepCloudflareDns=false",
-      ...LIVE,
-      "edge.route53Zone=example.com",
-    ]).file("cloudfront.tf");
-    expect(live).toContain('type    = "A"');
-    expect(live).toContain('type    = "AAAA"');
+    const live = render(["pins.keepCloudflareDns=false", ...LIVE, "edge.route53Zone=example.com"], {
+      validated: DOMAIN,
+    }).file("cloudfront.tf");
+    expect(live).toContain('type            = "A"');
+    expect(live).toContain('type            = "AAAA"');
+    // An alias record already at the name (an earlier one to the load balancer) is taken over.
+    expect(live.match(/allow_overwrite = true/g)).toHaveLength(3);
     expect(live).toContain(
       "zone_id                = aws_cloudfront_distribution.app.hosted_zone_id",
     );
-    expect(render(LIVE).file("cloudfront.tf")).not.toContain("aws_route53_record");
-  });
-
-  it("checks a pinned VPC for private subnets and an internet gateway", () => {
-    const { file } = render(["pins.existingVpcId=vpc-0123456789abcdef0", ...LIVE]);
-    expect(file("compute.tf")).toContain("private subnets (no 0.0.0.0/0 route");
-    expect(file("cloudfront.tf")).toContain(
-      "condition     = length(local.internet_route_table_ids) >= 1",
+    expect(render(LIVE, { validated: DOMAIN }).file("cloudfront.tf")).not.toContain(
+      "aws_route53_record",
     );
   });
 
-  it("covers www.<domain> with wwwAlias: a SAN on both certificates, an alias and its records", () => {
-    const sets = ["pins.keepCloudflareDns=false", ...LIVE];
-    const www = render(sets, { www: true });
-    const san = 'subject_alternative_names = ["www.shop.example.com"]';
-    expect(www.file("acm.tf")).toContain(san);
-    const cloudfront = www.file("cloudfront.tf");
-    expect(cloudfront.match(/subject_alternative_names/g)).toHaveLength(1);
-    expect(cloudfront).toContain(san);
-    expect(cloudfront).toContain('aliases         = ["shop.example.com", "www.shop.example.com"]');
-    expect(cloudfront).toContain('for_each = toset(["shop.example.com", "www.shop.example.com"])');
+  it("checks a pinned VPC for private subnets and an internet gateway from the first apply", () => {
+    const pinned = ["pins.existingVpcId=vpc-0123456789abcdef0"];
+    expect(render([...pinned, ...LIVE], { validated: DOMAIN }).file("compute.tf")).toContain(
+      "private subnets (no 0.0.0.0/0 route",
+    );
+    const first = render([...pinned, "pins.cloudFront=true"]).file("cloudfront.tf");
+    expect(first).toMatch(
+      /resource "aws_acm_certificate" "cloudfront" \{[\s\S]*?condition {5}= length\(local\.internet_route_table_ids\) >= 1/,
+    );
+  });
 
-    const plain = render(sets);
-    expect(plain.file("acm.tf")).not.toContain("subject_alternative_names");
-    expect(plain.file("cloudfront.tf")).not.toContain("subject_alternative_names");
-    expect(plain.file("cloudfront.tf")).toContain('aliases         = ["shop.example.com"]');
-    expect(plain.file("cloudfront.tf")).toContain('for_each = toset(["shop.example.com"])');
-    // Without CloudFront the load balancer's certificate stays as it was.
+  it("covers www.<domain>: its own load balancer certificate, attached once issued, and CloudFront's with both names", () => {
+    const sets = ["pins.keepCloudflareDns=false", ...LIVE];
+    // The load balancer's own certificate never changes, so a live listener keeps it.
+    expect(render(sets, { www: true }).file("acm.tf")).not.toContain("subject_alternative_names");
     expect(render([], { www: true }).file("acm.tf")).not.toContain("subject_alternative_names");
+
+    const first = render(sets, { www: true }).file("cloudfront.tf");
+    expect(first).toContain('resource "aws_acm_certificate" "cloudfront_www"');
+    expect(first).toContain('subject_alternative_names = ["www.shop.example.com"]');
+    expect(first).toContain(
+      'resource "aws_acm_certificate" "www" {\n  domain_name       = "www.shop.example.com"',
+    );
+    expect(first).not.toContain("aws_acm_certificate_validation");
+    expect(first).not.toContain("aws_lb_listener_certificate");
+
+    const live = render(sets, { www: true, validated: BOTH }).file("cloudfront.tf");
+    expect(live).toContain('aliases         = ["shop.example.com", "www.shop.example.com"]');
+    expect(live).toContain('for_each = toset(["shop.example.com", "www.shop.example.com"])');
+    expect(live).toContain(
+      "acm_certificate_arn      = aws_acm_certificate_validation.cloudfront_www.certificate_arn",
+    );
+    expect(live).toContain(
+      'resource "aws_lb_listener_certificate" "www" {\n  listener_arn    = aws_lb_listener.https.arn\n  certificate_arn = aws_acm_certificate_validation.www.certificate_arn',
+    );
+    expect(live).not.toContain('resource "aws_acm_certificate" "cloudfront" {');
+
+    const plain = render(sets, { validated: DOMAIN }).file("cloudfront.tf");
+    expect(plain).not.toContain("www.");
+    expect(plain).toContain('for_each = toset(["shop.example.com"])');
+  });
+
+  it("turning www on for a live distribution first only creates the new certificates", () => {
+    const sets = ["pins.keepCloudflareDns=false", ...LIVE];
+    const cloudfront = render(sets, { www: true, validated: DOMAIN }).file("cloudfront.tf");
+    // The distribution stays on the certificate it has, for the names it serves.
+    expect(cloudfront).toContain('aliases         = ["shop.example.com"]');
+    expect(cloudfront).toContain(
+      "acm_certificate_arn      = aws_acm_certificate_validation.cloudfront.certificate_arn",
+    );
+    expect(cloudfront).toContain('resource "aws_acm_certificate" "cloudfront_www"');
+    expect(cloudfront).toContain('resource "aws_acm_certificate" "www"');
+    expect(cloudfront).not.toContain('aws_acm_certificate_validation" "cloudfront_www"');
+    expect(cloudfront).not.toContain('aws_acm_certificate_validation" "www"');
+    expect(cloudfront).toContain(
+      'value       = ["shop.example.com www.shop.example.com", "shop.example.com"]',
+    );
+    // Turning it off again: the distribution keeps www until the domain's certificate is validated.
+    const off = render(sets, { validated: BOTH }).file("cloudfront.tf");
+    expect(off).toContain('aliases         = ["shop.example.com", "www.shop.example.com"]');
+    expect(off).toContain('resource "aws_lb_listener_certificate" "www"');
   });
 
   it("stops the plan when a private subnet of the load balancer is in a zone VPC origins don't support", () => {
-    const created = render(LIVE).file("cloudfront.tf");
+    // On the certificate the first apply creates, so the plan stops before any change.
+    const created = render(["pins.cloudFront=true"]).file("cloudfront.tf");
     expect(created).toContain(
       'vpc_origin_unsupported_zone_ids = ["use1-az3", "usw1-az2", "apne1-az3", "cac1-az3"]',
     );
     expect(created).toContain(
       "setintersection(slice(data.aws_availability_zones.available.zone_ids, 0, 2), local.vpc_origin_unsupported_zone_ids)",
     );
-    expect(created).toContain("condition     = length(local.vpc_origin_bad_zone_ids) == 0");
+    expect(created).toMatch(
+      /resource "aws_acm_certificate" "cloudfront" \{[\s\S]*?condition {5}= length\(local\.vpc_origin_bad_zone_ids\) == 0/,
+    );
     expect(created).toContain(
       `availability zone \${join(", ", local.vpc_origin_bad_zone_ids)}, where the load balancer has a private subnet`,
     );
     expect(created).toContain("Pin a VPC whose private subnets are in supported zones");
-    const pinned = render(["pins.existingVpcId=vpc-0123456789abcdef0", ...LIVE]).file(
-      "cloudfront.tf",
-    );
+    const pinned = render([
+      "pins.existingVpcId=vpc-0123456789abcdef0",
+      "pins.cloudFront=true",
+    ]).file("cloudfront.tf");
     expect(pinned).toContain(
       "[for id in local.private_subnet_ids : data.aws_subnet.vpc[id].availability_zone_id]",
     );
     expect(pinned).toContain("Move the VPC's private subnets out of that zone");
   });
 
-  it("refuses CloudFront without the app's domain", () => {
+  it("refuses CloudFront without the app's domain, or after the domain changed under it", () => {
     const target = applyAwsOverrides(design("ecs-fargate"), ["pins.cloudFront=true"]).target;
     expect(() =>
       renderAwsHcl({
@@ -310,6 +391,21 @@ describe("CloudFront's HCL: an internal load balancer behind a VPC origin (T3413
         github: { owner: "acme", repo: "shop", environmentName: "prod" },
       }),
     ).toThrow(/needs the app's domain/);
+    expect(() => render(LIVE, { validated: ["old.example.com"] })).toThrow(
+      /CloudFront serves old\.example\.com, but the app's domain is now shop\.example\.com/,
+    );
+  });
+
+  it("keeps the validated names across a --set while CloudFront stays, and drops them when it goes", () => {
+    const { target } = render(LIVE, { validated: DOMAIN });
+    expect(
+      applyAwsOverrides(target, ["pins.keepCloudflareDns=false"]).target.components.edge?.config
+        .validatedNames,
+    ).toBe("shop.example.com");
+    expect(
+      applyAwsOverrides(target, ["pins.cloudFront=false"]).target.components.edge?.config
+        .validatedNames,
+    ).toBeUndefined();
   });
 });
 

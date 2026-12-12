@@ -46,10 +46,9 @@ import {
   ecsWorkerTaskSettings,
 } from "../ecs-task";
 import {
-  awsCloudFrontInFront,
+  acmCertificateResources,
   CLOUDFRONT_ORIGIN_SECURITY_GROUP,
   cloudFrontLive,
-  cloudFrontWwwSans,
   renderCloudFrontTf,
 } from "./cloudfront";
 
@@ -974,9 +973,13 @@ const INTERNET_INGRESS = `
   }
 `;
 
-/** Behind CloudFront the load balancer's own group admits nothing (see cloudfront_origin). */
+/**
+ * Behind CloudFront the load balancer's own group admits nothing (see cloudfront_origin). Said
+ * outright: leaving the blocks out would keep the internet-facing rules already in the state.
+ */
 const CLOUDFRONT_NO_INGRESS = `
   # No ingress: CloudFront's VPC origin reaches it through the cloudfront_origin group.
+  ingress = []
 `;
 
 /**
@@ -1865,7 +1868,7 @@ function renderAcmTf(ctx: RenderAwsHclContext): string | undefined {
 resource "aws_acm_certificate" "app" {
   domain_name       = "${domain}"
   validation_method = "DNS"
-${cloudFrontWwwSans(ctx)}
+
   lifecycle {
     create_before_destroy = true
   }
@@ -1950,15 +1953,25 @@ function hostOf(urlExpr: string): string {
   return `trimsuffix(trimprefix(${urlExpr}, "https://"), "/")`;
 }
 
-/** One certificate's ACM validation records, as the `acm_validation_records` output lists them. */
+/**
+ * One certificate's ACM validation records, as the `acm_validation_records` output lists them,
+ * each with the name it validates (`domain`).
+ */
 function validationRecords(certificate: string): string {
   return `[
     for dvo in aws_acm_certificate.${certificate}.domain_validation_options : {
-      name  = dvo.resource_record_name
-      type  = dvo.resource_record_type
-      value = dvo.resource_record_value
+      domain = dvo.domain_name
+      name   = dvo.resource_record_name
+      type   = dvo.resource_record_type
+      value  = dvo.resource_record_value
     }
   ]`;
+}
+
+/** Every certificate's validation records, once each (certificates of one name share a record). */
+function validationRecordsOf(certificates: readonly string[]): string {
+  const records = certificates.map(validationRecords);
+  return records.length === 1 ? records.join("") : `distinct(concat(${records.join(", ")}))`;
 }
 
 function renderOutputsTf(ctx: RenderAwsHclContext): string {
@@ -1967,7 +1980,7 @@ function renderOutputsTf(ctx: RenderAwsHclContext): string {
     ? `
 output "acm_validation_records" {
   description = "DNS-01 validation CNAME records for ACM (must be proxied = false on Cloudflare)."
-  value = ${awsCloudFrontInFront(ctx.target) ? `distinct(concat(${validationRecords("app")}, ${validationRecords("cloudfront")}))` : validationRecords("app")}
+  value = ${validationRecordsOf(acmCertificateResources(ctx))}
 }
 `
     : "";

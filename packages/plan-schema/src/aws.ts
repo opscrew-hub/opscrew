@@ -151,6 +151,33 @@ export function awsCloudFrontOrigin(target: {
   return undefined;
 }
 
+/**
+ * The `components.edge` config key where provision records, space-separated, the names whose
+ * CloudFront certificate an earlier run created and whose validation records it wrote: only then
+ * may an apply wait on that certificate, so the distribution serves these names.
+ */
+export const AWS_CLOUDFRONT_VALIDATED_NAMES = "validatedNames";
+
+/** The names CloudFront serves for `domain`: the domain, and `www.<domain>` with `www`. */
+export function awsCloudFrontNames(domain: string, www: boolean): string[] {
+  return www ? [domain, `www.${domain}`] : [domain];
+}
+
+/**
+ * The names CloudFront's distribution serves on `target`: the recorded validated names once the
+ * load balancer serves HTTPS (`edge.httpsListener`), or `undefined` while there is no distribution.
+ */
+export function awsCloudFrontLiveNames(target: {
+  readonly components: Readonly<Record<string, Pick<AwsComponentDecision, "config">>>;
+}): string[] | undefined {
+  const config = target.components.edge?.config;
+  const names = config?.[AWS_CLOUDFRONT_VALIDATED_NAMES];
+  if (config?.httpsListener !== true || typeof names !== "string" || names.trim() === "") {
+    return undefined;
+  }
+  return names.trim().split(/\s+/);
+}
+
 /** AWS managed-services target (`plan.target` when `provider: "aws"`). */
 export const AwsTargetSchema = z
   .strictObject({

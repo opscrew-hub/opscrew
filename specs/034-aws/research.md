@@ -479,6 +479,18 @@ drops to CloudFront's rate for traffic served through it.
   over IPv6.
 - **No blocker found.** The fallback in `tasks.md` (a connector-owned ALB rule plus a
   KeyValueStore-fed Function) isn't needed.
+- **Staging certificate names (#330's re-review, B3; a design choice, no new AWS facts):** an
+  `aws_acm_certificate_validation` waits up to 75 minutes for a record, and OpsCrew writes records
+  at Cloudflare only after the apply that creates a certificate. So each set of names has its own
+  certificate resource:
+  - the load balancer's `app` (the domain, never changed) and `www` (`www.<domain>`, attached with
+    `aws_lb_listener_certificate`);
+  - CloudFront's `cloudfront` (the domain) or `cloudfront_www` (both names).
+
+  A run creates the certificates for new names and validates nothing. Provision reads the last
+  apply's `cloudfront_certificate_names` output; once the wanted names are there, it records them in
+  `edge.validatedNames`, and that run's apply validates them and moves the distribution. Drift
+  renders from the recorded names.
 
 ### Citations (R8)
 - CloudFront VPC origins (requirements, security group, sharing, Regions): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html (checked 2026-12-12)
