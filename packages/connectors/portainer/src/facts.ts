@@ -99,8 +99,9 @@ export interface PortainerFacts {
   /** Stacks with OpsCrew's names on the chosen environment. */
   stacks: PortainerStackFacts[];
   /**
-   * Administrators only: the Swarm services on the chosen Swarm environment, those of stacks
-   * deployed outside Portainer (`docker stack deploy`) included.
+   * The Swarm services on the chosen Swarm environment the token's user sees, with the configs
+   * each uses; an administrator sees every one, those of stacks deployed outside Portainer
+   * (`docker stack deploy`) included. Absent when unreadable.
    */
   swarmServices?: SwarmServiceSummary[];
   /** The Swarm configs named `opscrew-…` on the chosen Swarm environment, when readable. */

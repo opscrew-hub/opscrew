@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import type { OpsCrewError } from "@opscrew/core";
 import { portainerHostSettingProblem } from "@opscrew/iac-templates";
 import {
   type Architecture,
@@ -6,6 +7,7 @@ import {
   type Requirements,
   readArtifact,
   serviceOf,
+  snapshotsOn,
   writeArtifact,
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
@@ -15,6 +17,7 @@ import {
   recordServerAddress,
 } from "../shared";
 import {
+  autoBuild,
   createTestPhaseDeps,
   euCatalog,
   makeRequirements,
@@ -22,15 +25,18 @@ import {
   staticSpaFacts,
   type TestPhaseDeps,
 } from "../testing";
+import { optionToPlan } from "./plan";
 import {
   buildPortainerOption,
   componentsKeepData,
   PORTAINER_HOST_NOTE,
   PORTAINER_OPTION_ID,
+  PORTAINER_SWARM_NOTE,
   portainerBackupsNote,
   portainerDesignChoice,
 } from "./portainer";
 import { previewDesignOptions, runDesign } from "./run";
+import { SWARM_SNAPSHOTS_LINE } from "./snapshots";
 import { PORTAINER_RECREATE_NOTE } from "./strategy";
 
 const URL_ = "https://nas.home.example.com:9443";
@@ -107,6 +113,48 @@ describe("the design option in an existing Portainer", () => {
     expect(serviceOf(option, "postgres")).toBeDefined();
     // Never Portainer's address.
     expect(JSON.stringify(option)).not.toContain("nas.home");
+  });
+
+  it("on a Docker Swarm, is a Swarm stack whose data stays on one node, and the plan says so (FR-7513)", () => {
+    const facts = nextPostgresFacts();
+    const requirements = onCloudflare();
+    const choice = {
+      environmentId: 3,
+      arch: "amd64",
+      redeploy: "updater",
+      web: { mode: "tunnel" },
+    } as const;
+    const swarm = buildPortainerOption({
+      facts,
+      requirements,
+      choice: { ...choice, swarm: true },
+      now,
+    });
+    expect(swarm.summary).toContain("Docker Swarm stack in the environment you picked (amd64)");
+    expect(swarm.tradeoffs).toContain(PORTAINER_SWARM_NOTE);
+    expect(
+      optionToPlan(swarm, {
+        facts,
+        requirements,
+        now,
+        codeChanges: [],
+        portainer: { ...choice, swarm: true },
+        build: autoBuild(facts),
+      }).target,
+    ).toMatchObject({ provider: "portainer", swarm: true });
+    // A standalone environment's plan has no `swarm`, and its option no Swarm wording.
+    const standalone = buildPortainerOption({ facts, requirements, choice, now });
+    expect(standalone.summary).toContain("Docker Compose stack");
+    expect(standalone.tradeoffs).not.toContain(PORTAINER_SWARM_NOTE);
+    const plan = optionToPlan(standalone, {
+      facts,
+      requirements,
+      now,
+      codeChanges: [],
+      portainer: choice,
+      build: autoBuild(facts),
+    });
+    expect("swarm" in plan.target).toBe(false);
   });
 
   it("refuses plainly without the interview's answers or the environment's architecture", () => {
@@ -367,6 +415,72 @@ describe("runDesign for an existing Portainer", () => {
       ),
     });
     expect((await readArtifact("plan", deps.paths.files.plan)).target.provider).toBe("hetzner");
+  });
+});
+
+describe("runDesign on a Docker Swarm in Portainer (FR-7513)", () => {
+  it("plans target.swarm from the interview's record, with no snapshots, saying why", async () => {
+    const deps = await setup(
+      onCloudflare({ dataCriticality: "important" }),
+      CONNECTION,
+      nextPostgresFacts(),
+    );
+    // On a single Docker host first: snapshots proposed.
+    expect((await runDesign(deps)).plan.snapshots).toBeDefined();
+    await recordPortainerConnection(deps.paths, { ...CONNECTION, swarm: true });
+    deps.reporter.lines.length = 0;
+    const { plan } = await runDesign(deps);
+    expect(plan.target).toMatchObject({ provider: "portainer", swarm: true, arch: "arm64" });
+    expect(plan.snapshots).toBeUndefined();
+    expect(plan.deploy.snapshots).toBe(false);
+    const said = deps.reporter.text();
+    expect(said).toContain(SWARM_SNAPSHOTS_LINE);
+    expect(said).toContain(PORTAINER_SWARM_NOTE);
+    expect(said).not.toContain("opscrew snapshot");
+    // What the Swarm stack checks before it refuses snapshots.
+    expect(snapshotsOn(plan)).toBe(false);
+    // PostgreSQL has one login there: the stack runs no one-time setup (FR-7509).
+    expect(serviceOf(plan, "postgres")?.options).toEqual({});
+  });
+
+  it("stops at a release command, detected or the user's, saying the way through, and writes no plan (FR-7509)", async () => {
+    const migrating = nextPostgresFacts({
+      build: {
+        buildCommand: "npm run build",
+        startCommand: "npm start",
+        releaseCommand: "npm run migrate",
+      },
+    });
+    // On a single Docker host, deploys run it before each new version.
+    const single = await setup(onCloudflare(), CONNECTION, migrating);
+    expect((await runDesign(single)).plan.app.releaseCommand).toBe("npm run migrate");
+
+    const deps = await setup(onCloudflare(), { ...CONNECTION, swarm: true }, migrating);
+    const error = await runDesign(deps).catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining(
+        "cannot deploy acme-shop to a Docker Swarm yet: it uses a release command (app.releaseCommand)",
+      ),
+      hint: expect.stringContaining("run the migrations in the app's start command"),
+    });
+    expect((error as OpsCrewError).hint).toContain(
+      "or deploy it to a server or a Docker host without Swarm",
+    );
+    await expect(readFile(deps.paths.files.plan, "utf8")).rejects.toThrow();
+  });
+
+  it("plans the stack's Caddy DNS only, so no origin TLS the stack would refuse (FR-7509)", async () => {
+    const caddy = { ...CONNECTION, web: { mode: "caddy" } } as const;
+    const deps = await setup(onCloudflare(), { ...caddy, swarm: true }, nextPostgresFacts());
+    const { plan } = await runDesign(deps);
+    expect(plan.dns).toMatchObject({ provider: "cloudflare", proxied: false });
+    // Proxied by hand in plan.yaml, it is DNS only again after design (provision refuses it).
+    await writeArtifact("plan", deps.paths.files.plan, {
+      ...plan,
+      dns: { ...plan.dns, proxied: true },
+    });
+    expect((await runDesign(deps)).plan.dns.proxied).toBe(false);
   });
 });
 

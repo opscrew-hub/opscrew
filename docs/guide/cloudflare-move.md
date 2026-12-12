@@ -46,6 +46,8 @@ infrastructure state still names the old account's pieces, so the next provision
 - **For an app [at home](home-hosting.md),** an address updater token for the new account, for
   the finish (see [A server at home](#a-server-at-home)), and this computer on your home network
   for it.
+- **No Docker Swarm.** OpsCrew doesn't move an app that runs on a
+  [Docker Swarm](docker-swarm.md) in Portainer yet; the move stops before it changes anything.
 - **Up-to-date files.** An app set up by an earlier version of OpsCrew may have a deploy workflow,
   or a site's infrastructure files, that can't deploy to two accounts during a move. The move then
   stops before any change and says so: run `npx opscrew provision`, commit and push what it wrote,

@@ -19,6 +19,8 @@ import {
   provisionPortainerProject,
   writeBranch,
 } from "../drift/__fixtures__/portainer-project";
+import { NODE_ID, type SwarmPortainer, swarmPlan } from "../portainer/__fixtures__/swarm";
+import { readSwarmDataNode } from "../portainer/swarm";
 import { STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
 import { readPortainerConnection } from "../shared";
 import {
@@ -102,6 +104,28 @@ async function deployed(o: PortainerProjectOptions = {}) {
       answer = next;
     },
   });
+}
+
+/**
+ * {@link deployed} on a Docker Swarm: the app stack's volumes are labelled with its Swarm stack
+ * (Docker made them at the first deploy), beside the decoy's volume and a config of the user's.
+ */
+async function swarmDeployed() {
+  const s = await deployed({ plan: swarmPlan(), swarm: true });
+  const fake = s.fake as SwarmPortainer;
+  const names = ["media_data", "opscrew-shop_db_data", "opscrew-shop_version"];
+  s.fake.volumes.splice(
+    0,
+    s.fake.volumes.length,
+    ...names.map((Name) => ({
+      Name,
+      Labels: Name.startsWith("media")
+        ? { "com.docker.compose.project": "media" }
+        : ({ "com.docker.stack.namespace": "opscrew-shop" } as Record<string, string>),
+    })),
+  );
+  fake.configs.set("media-config", "the user's own");
+  return Object.assign(s, { fake });
 }
 
 function services(s: PortainerProject): DestroyServices {
@@ -236,6 +260,57 @@ describe.skipIf(!findExecutable("git"))("opscrew destroy for the user's Portaine
     expect(result.remaining.join("\n")).toContain("OpsCrew does not change the host");
     const text = await everythingShown(s);
     for (const secret of forbiddenIn(s)) expect(text).not.toContain(secret);
+  });
+
+  it("on a Docker Swarm, removes the app's Swarm stacks and all its configs, keeping the data", async () => {
+    const s = await swarmDeployed();
+    const idOf = (name: string) => s.fake.stacks.find((stack) => stack.Name === name)?.Id;
+    const updaterId = idOf("opscrew-shop-updater");
+    const appId = idOf("opscrew-shop");
+    const configs = [...s.fake.configApps.keys()];
+    expect(configs.length).toBeGreaterThan(0);
+    const result = await destroy(s, { confirm: async () => true });
+    expect(s.events).toContain(`portainer:DELETE /api/stacks/${updaterId}`);
+    expect(s.events).toContain(`portainer:DELETE /api/stacks/${appId}`);
+    // The configs go after the app stack whose services used them; one made elsewhere stays.
+    const appGone = s.events.indexOf(`portainer:DELETE /api/stacks/${appId}`);
+    for (const name of configs) {
+      const event = `portainer:DELETE /api/endpoints/3/docker/configs/${encodeURIComponent(name)}`;
+      expect(s.events.indexOf(event)).toBeGreaterThan(appGone);
+    }
+    expect([...s.fake.configs.keys()]).toEqual(["media-config"]);
+    expect(s.fake.stacks.map((stack) => stack.Name)).toEqual(["media"]);
+    expect(s.fake.volumes.map((volume) => volume.Name).sort()).toEqual([
+      "media_data",
+      "opscrew-shop_db_data",
+      "opscrew-shop_version",
+    ]);
+    expect(result.remaining.join("\n")).toContain("opscrew-shop_db_data");
+  });
+
+  it("on a Docker Swarm, --delete-data deletes the app's Swarm volumes, never another one", async () => {
+    const s = await swarmDeployed();
+    await destroy(s, { deleteData: true });
+    expect(s.events).toContain(
+      "portainer:DELETE /api/endpoints/3/docker/volumes/opscrew-shop_db_data",
+    );
+    expect(s.events).toContain(
+      "portainer:DELETE /api/endpoints/3/docker/volumes/opscrew-shop_version",
+    );
+    expect(s.fake.volumes.map((volume) => volume.Name)).toEqual(["media_data"]);
+    expect([...s.fake.configs.keys()]).toEqual(["media-config"]);
+  });
+
+  it("on a Docker Swarm, --delete-data also forgets the data's node; without it the record stays", async () => {
+    const kept = await swarmDeployed();
+    expect(await readSwarmDataNode(kept.deps.paths)).toBe(NODE_ID);
+    await destroy(kept, { confirm: async () => true });
+    expect(await readSwarmDataNode(kept.deps.paths)).toBe(NODE_ID);
+
+    const s = await swarmDeployed();
+    expect(await readSwarmDataNode(s.deps.paths)).toBe(NODE_ID);
+    await destroy(s, { deleteData: true });
+    expect(await readSwarmDataNode(s.deps.paths)).toBeUndefined();
   });
 
   it("two tunnels (Cloudflare redeploys and the app's tunnel): the connector stack goes first, both close, then the plan", async () => {

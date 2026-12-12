@@ -312,7 +312,8 @@ internet and serve the app directly (`server.serve: proxy` or `dns-only`). Porta
 side serves the app with the stack's Caddy and the updater (`portainer.web: caddy`,
 `portainer.redeploy: updater`), and runs the image the app runs now, so its environment needs the
 same processor architecture: move to a server of that architecture first, or run `design` and
-`provision` to build for it.
+`provision` to build for it. OpsCrew doesn't move an app to or from a [Docker Swarm](docker-swarm.md)
+yet: either side on a Swarm stops the move before it changes anything.
 
 ## Sites
 

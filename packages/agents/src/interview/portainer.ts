@@ -32,7 +32,8 @@ export type PortainerRedeploy = "updater" | "cloudflare";
 
 /**
  * An environment Portainer lists for the token, as the adapter reports it. Only a single Docker
- * host (`kind: "docker"`) that is up can run the app; `arch` comes from its Docker info.
+ * host (`kind: "docker"`) or a Docker Swarm (`kind: "swarm"`) that is up can run the app; `arch`
+ * comes from its Docker info (a Swarm's manager's).
  */
 export const PortainerEnvironmentSchema = z.strictObject({
   /** Portainer's id of the environment. */
@@ -131,6 +132,8 @@ export interface PortainerAnswers {
   environmentId: number;
   environmentName: string;
   arch: "amd64" | "arm64";
+  /** The environment is a Docker Swarm (design: `target.swarm`). */
+  swarm?: true;
   redeploy: PortainerRedeploy;
   web: PortainerWeb;
 }
@@ -218,6 +221,10 @@ const WEB_OPTIONS = {
   },
 } as const;
 
+/** Where OpsCrew deploys in Portainer, said with the environment question. */
+const ENVIRONMENT_HELP =
+  "OpsCrew deploys the app as stacks in one Docker environment: a single Docker host, or a Docker Swarm with one manager. Kubernetes and Edge agent environments are not supported yet.";
+
 const KIND_TEXT: Record<PortainerEnvironment["kind"], string> = {
   docker: "Docker",
   swarm: "Docker Swarm",
@@ -244,12 +251,12 @@ export function buildPortainerQuestions(context: PortainerContext = {}): Portain
       ? {
           id: "portainer.environment",
           prompt: "Which Portainer environment should run the app?",
-          help: "OpsCrew deploys the app as stacks in one Docker environment (a single Docker host). Swarm, Kubernetes and Edge agent environments are not supported yet.",
+          help: ENVIRONMENT_HELP,
           kind: "single-select",
           options: listed.map((env) => ({
             value: String(env.id),
             label: env.name,
-            hint: `Docker${env.arch === undefined || env.arch === "other" ? "" : `, ${env.arch}`}`,
+            hint: `${KIND_TEXT[env.kind]}${env.arch === undefined || env.arch === "other" ? "" : `, ${env.arch}`}`,
           })),
           ...withDefault(environmentDefault && String(environmentDefault.id)),
           required: true,
@@ -257,7 +264,7 @@ export function buildPortainerQuestions(context: PortainerContext = {}): Portain
       : {
           id: "portainer.environment",
           prompt: "Which Portainer environment should run the app?",
-          help: "Its name or id, as Portainer lists it under Environments. OpsCrew deploys the app as stacks in one Docker environment (a single Docker host). Swarm, Kubernetes and Edge agent environments are not supported yet.",
+          help: `Its name or id, as Portainer lists it under Environments. ${ENVIRONMENT_HELP}`,
           kind: "text",
           ...withDefault(earlier?.name),
           required: true,
@@ -509,8 +516,8 @@ function unusableReason(environment: PortainerEnvironment): string | undefined {
   if (environment.kind === "edge") {
     return `${name} is an Edge agent environment, which OpsCrew does not support yet; choose a Docker environment`;
   }
-  if (environment.kind !== "docker") {
-    return `${name} is a ${KIND_TEXT[environment.kind]} environment; OpsCrew deploys only to a single Docker host for now`;
+  if (environment.kind !== "docker" && environment.kind !== "swarm") {
+    return `${name} is a ${KIND_TEXT[environment.kind]} environment; OpsCrew deploys only to a single Docker host or a Docker Swarm for now`;
   }
   if (!environment.up) {
     return `Portainer reports ${name} as down; start it in Portainer and answer again`;
@@ -650,6 +657,7 @@ export function answersToPortainer(
     environmentId: environment.id,
     environmentName: environment.name.trim(),
     arch: environment.arch as "amd64" | "arm64",
+    ...(environment.kind === "swarm" ? { swarm: true as const } : {}),
     redeploy,
     web,
   };
@@ -699,6 +707,7 @@ export async function recordPortainerAnswers(
     environmentId: answers.environmentId,
     environmentName: answers.environmentName,
     arch: answers.arch,
+    ...(answers.swarm === true ? { swarm: true } : {}),
     redeploy: answers.redeploy,
     web: answers.web,
     ...(same && created !== undefined ? { created } : {}),

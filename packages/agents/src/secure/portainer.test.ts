@@ -4,6 +4,7 @@ import { serviceSpec } from "@opscrew/iac-templates";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
 import type { LocalDocker } from "@opscrew/secops";
 import { describe, expect, it } from "vitest";
+import { parse, stringify } from "yaml";
 import {
   deployImage,
   everythingShown,
@@ -13,14 +14,41 @@ import {
   portainerProject,
   provisionPortainerProject,
 } from "../drift/__fixtures__/portainer-project";
+import { swarmPlan } from "../portainer/__fixtures__/swarm";
 import { readPortainerConnection, recordPortainerConnection } from "../shared";
 import { runSecure } from "./run";
 
-async function deployed() {
-  const s = await portainerProject();
+/**
+ * A public resolver that finds every name at an example address, as web mode `caddy` checks
+ * before Caddy starts; anything else goes to `fetch`.
+ */
+function resolvingEverything(
+  fetch: PortainerProject["deps"]["fetch"],
+): PortainerProject["deps"]["fetch"] {
+  return async (url, init) => {
+    const parsed = new URL(String(url));
+    if (`${parsed.origin}${parsed.pathname}` !== "https://cloudflare-dns.com/dns-query") {
+      return fetch(url, init);
+    }
+    const name = parsed.searchParams.get("name") ?? "";
+    return new Response(
+      JSON.stringify({ Status: 0, Answer: [{ name, type: 1, TTL: 60, data: "203.0.113.40" }] }),
+    );
+  };
+}
+
+async function deployed(o: Parameters<typeof portainerProject>[0] = {}) {
+  const s = await portainerProject(o);
+  s.deps.fetch = resolvingEverything(s.deps.fetch);
   await provisionPortainerProject(s);
   await deployImage(s);
   return s;
+}
+
+/** The host checks of a `secure` run, by id. */
+async function checksOf(s: PortainerProject) {
+  const result = await secure(s);
+  return Object.fromEntries(result.hostChecks.map((check) => [check.id, check]));
 }
 
 const secure = (s: PortainerProject) =>
@@ -157,6 +185,70 @@ describe.skipIf(!findExecutable("git"))("opscrew secure for the user's Portainer
     expect(s.deps.reporter.text()).toContain("OpsCrew does not change the host");
     const text = `${await everythingShown(s)}\n${report}`;
     for (const secret of forbiddenIn(s)) expect(text).not.toContain(secret);
+  });
+
+  it("on a Docker Swarm, passes the stacks as rendered in every web mode: no no-new-privileges, swarm-status's socket proxy and Caddy's one capability", async () => {
+    for (const web of [
+      { mode: "tunnel" },
+      { mode: "caddy" },
+      { mode: "proxy", port: 8080 },
+    ] as const) {
+      const s = await deployed({ plan: swarmPlan({ web }), swarm: true });
+      const byId = await checksOf(s);
+      for (const id of ["stack-app-file", "stack-updater-file"]) {
+        expect(byId[id], `${web.mode}: ${id}`).toMatchObject({ status: "pass" });
+        expect(byId[id]?.message).toContain(
+          "A Docker Swarm service has no no-new-privileges setting, so OpsCrew does not check it there.",
+        );
+      }
+      expect(byId["stack-app-file"]?.message).toContain(
+        "none is privileged, none but swarm-status reaches the Docker socket",
+      );
+      expect(byId["stack-app-file"]?.message).toContain(
+        "swarm-status reads the app's service through a GET-only proxy of Docker's socket (ADR 0036's pattern).",
+      );
+    }
+  });
+
+  it("on a Docker Swarm, still fails a stack whose services differ from OpsCrew's", async () => {
+    const s = await deployed({ plan: swarmPlan(), swarm: true });
+    const appFile = async (change: (services: Record<string, Record<string, unknown>>) => void) => {
+      const app = s.fake.stacks.find((stack) => stack.Name === "opscrew-shop");
+      if (app === undefined) throw new Error("no app stack");
+      const original = app.file;
+      const doc = parse(original) as { services: Record<string, Record<string, unknown>> };
+      change(doc.services);
+      app.file = stringify(doc);
+      const check = (await checksOf(s))["stack-app-file"];
+      app.file = original;
+      return check;
+    };
+    type Spec = Record<string, unknown>;
+    // swarm-status with `more` of its spec changed.
+    const status = (more: (spec: Spec) => Spec) => (services: Record<string, Spec>) => {
+      const spec = services["swarm-status"] ?? {};
+      services["swarm-status"] = { ...spec, ...more(spec) };
+    };
+    const volume = await appFile(
+      status((spec) => ({ volumes: [...(spec.volumes as string[]), "/etc:/host-etc"] })),
+    );
+    expect(volume).toMatchObject({ status: "fail", severity: "critical" });
+    expect(volume?.message).toContain("swarm-status mounts the Docker socket");
+    const port = await appFile(status(() => ({ ports: ["8080:8080"] })));
+    expect(port).toMatchObject({ status: "fail", severity: "critical" });
+    expect(port?.message).toContain("swarm-status mounts the Docker socket");
+    expect(port?.message).toContain("swarm-status publishes host port 8080");
+    const capability = await appFile((services) => {
+      services.caddy = { ...services.caddy, cap_add: ["NET_BIND_SERVICE", "NET_ADMIN"] };
+    });
+    expect(capability).toMatchObject({ status: "fail", severity: "medium" });
+    expect(capability?.message).toContain("caddy adds capabilities (NET_BIND_SERVICE, NET_ADMIN)");
+    const privileged = await appFile((services) => {
+      services.extra = { image: "busybox", privileged: true };
+    });
+    expect(privileged).toMatchObject({ status: "fail", severity: "critical" });
+    expect(privileged?.message).toContain("extra runs privileged");
+    expect(privileged?.message).not.toContain("no-new-privileges");
   });
 
   it("checks each service's login through the app stack's variables, by name only", async () => {

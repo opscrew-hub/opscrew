@@ -104,6 +104,7 @@ import {
 import { githubRegistry, type LocalRegistry } from "../localhost/image";
 import type { LocalhostServices } from "../localhost/services";
 import type { NetworkHostFacts } from "../network";
+import { requireSwarmStack } from "../portainer/swarm";
 import { sharedPreviewsLimit } from "../previews/host";
 import {
   DEFAULT_CLOUD_PROVIDER,
@@ -206,6 +207,7 @@ import {
   componentsKeepData,
   PORTAINER_HOST_NOTE,
   PORTAINER_PRICE_NOTE,
+  PORTAINER_SWARM_NOTE,
   type PortainerDesignChoice,
   portainerBackupsNote,
   portainerChoiceProblem,
@@ -749,18 +751,17 @@ async function priceOwnServer(
 
 /**
  * The single option in the user's existing Portainer, from the interview's answers in
- * `.opscrew/server.json`: no price, the environment's architecture, and the notes that OpsCrew
- * does not change the host and on what OpsCrew backs up.
- * @throws OpsCrewError `PHASE_PRECONDITION` when the answers are missing or the requirements no
- * longer allow them.
+ * `.opscrew/server.json` (`choice`): no price, the environment's architecture, and the notes that
+ * OpsCrew does not change the host and on what OpsCrew backs up.
+ * @throws OpsCrewError `PHASE_PRECONDITION` when the requirements no longer allow the answers.
  */
 async function pricePortainer(
   deps: PhaseDeps,
   { facts, requirements }: DesignInputs,
   warnings: string[],
   designed: Designed,
+  choice: PortainerDesignChoice,
 ): Promise<DesignPreview> {
-  const choice = portainerDesignChoice(await readPortainerConnection(deps.paths));
   const problem = portainerChoiceProblem(requirements, choice);
   if (problem !== undefined) {
     throw new OpsCrewError("PHASE_PRECONDITION", problem.message, { hint: problem.hint });
@@ -778,7 +779,11 @@ async function pricePortainer(
     ),
   );
   deps.reporter.info(PORTAINER_HOST_NOTE);
-  deps.reporter.info(portainerBackupsNote(componentsKeepData(designed.components)));
+  deps.reporter.info(
+    choice.swarm === true
+      ? PORTAINER_SWARM_NOTE
+      : portainerBackupsNote(componentsKeepData(designed.components)),
+  );
   appWarnings(facts, designed.components, warner(deps, warnings));
   return {
     options: [option],
@@ -839,6 +844,7 @@ async function componentsFor(
   previous: DeployPlan | undefined,
   warn: (text: string) => void,
   vcpus: number | undefined,
+  swarm: boolean,
   storageServer: string | undefined,
 ): Promise<Designed> {
   const designed = designComponents({
@@ -846,6 +852,7 @@ async function componentsFor(
     requirements,
     previous,
     vcpus,
+    swarm,
     storageServer,
     ...(declared?.app?.build?.builder === undefined ? {} : { builder: declared.app.build.builder }),
     ...(declared === undefined
@@ -1087,17 +1094,23 @@ async function priceOptions(
         }).catalog())
       : undefined;
   const vcpus = (await ownCatalog?.listOffers())?.[0]?.vcpus;
+  // The interview's answers for the user's Portainer, and whether its environment is a Swarm.
+  const portainer =
+    requirements.provider === "portainer"
+      ? portainerDesignChoice(await readPortainerConnection(deps.paths))
+      : undefined;
   const designed = await componentsFor(
     deps,
     inputs,
     shared ?? previous,
     warner(deps, warnings),
     vcpus,
+    portainer?.swarm === true,
     basis.storageServer,
   );
   if (noWeb !== undefined) requireNoWebCron(designed.components.processes.cron);
-  if (requirements.provider === "portainer") {
-    return pricePortainer(deps, inputs, warnings, designed);
+  if (portainer !== undefined) {
+    return pricePortainer(deps, inputs, warnings, designed, portainer);
   }
   if (requirements.provider === "localhost") {
     return priceLocalhost(deps, inputs, warnings, designed, basis);
@@ -1801,6 +1814,8 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   if (plan.target.provider === "localhost" && preview.localhost !== undefined) {
     for (const warning of localhostImageWarnings(plan.target, preview.localhost)) warn(warning);
   }
+  // On a Docker Swarm, what its stack cannot carry stops here, not first in provision (FR-7509).
+  requireSwarmStack(plan);
   await requireOwnHostnames(paths, plan);
   requireCheckSettingsPlace(paths, plan);
   // The Cloudflare uptime Worker: not on a hosting account yet, and only with the webhook.

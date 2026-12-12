@@ -203,6 +203,22 @@ describe.skipIf(!findExecutable("git"))("prepareMove", () => {
     expect(w.requests).toEqual([]);
   });
 
+  it("refuses an app on a Docker Swarm in Portainer before anything changes", async () => {
+    const w = await prepareWorld("portainer");
+    const plan = await w.planNow();
+    const swarm = DeployPlanSchema.parse({ ...plan, target: { ...plan.target, swarm: true } });
+    await writeArtifact("plan", w.deps.paths.files.plan, swarm);
+    await expect(w.run()).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message:
+        "Moving an app on a Docker Swarm to another Cloudflare account isn't supported yet. Move it while the app runs on a standalone Docker environment, or move its DNS records by hand.",
+    });
+    expect(w.requests).toEqual([]);
+    expect(w.done()).toEqual([]);
+    expect(w.wroteToA()).toBe(false);
+    expect((await w.planNow()).cloudflareMove).toBeUndefined();
+  });
+
   it("fails a site's shadow apply that lost -var custom_domains=false, as OpenTofu does", async () => {
     const w = await prepareWorld("site");
     const apply = w.engine.apply.bind(w.engine);
