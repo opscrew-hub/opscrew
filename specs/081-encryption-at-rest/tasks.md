@@ -60,7 +60,7 @@ names the spec's user story it serves.
 
 ## Wave 1: the approval and the plan field (shared, its own pull request, merged first)
 
-- [ ] T8101 (lead) ADR 0044, the constitution and `AGENTS.md`
+- [x] T8101 (lead) ADR 0044, the constitution and `AGENTS.md`
   - **Accept:**
     - the founder confirms the wording in [constitution-amendment.md](constitution-amendment.md) on
       the `[081]` issue (`needs-founder` until then);

@@ -121,6 +121,11 @@ checkout.
   rollback per release. Use its limits when implementing either controller. For #162 (ADR 0043),
   Principle I also permits a bounded game-server action agent installed by a hash-approved plan
   with target-enforced bounds, redacted auditing, and a pre-update world backup.
+  For feature 081 (ADR 0044), Principle I also permits a scheduled unlock of an environment's
+  encrypted data after a restart: through a forced-command SSH key and a script a hash-approved host
+  plan installed, the scheduled check and the deploy may only open that app's own encrypted volume
+  with its key, sent on standard input, mount it, start that app, and record the attempt with no
+  key in it. The key never goes on the server's disk.
 - Secrets never go into prompts, logs, audit entries, reports, generated files or fixtures.
 - Mutations go through typed adapters or the IaC engine, never ad-hoc shell commands.
 
