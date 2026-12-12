@@ -18,7 +18,7 @@
  *   then a check that Caddy answers.
  */
 import { z } from "zod";
-import { OPSCREW_DIR } from "./constants";
+import { OPSCREW_DIR, StorageRootSchema } from "./constants";
 import { canonicalIpv4Cidr } from "./ip-parse";
 import {
   AddonFileNameSchema,
@@ -91,15 +91,7 @@ export function storageKeyLine(networkRange: string, publicKey: string): string 
   return `restrict,from="${networkRange}" ${publicKey}`;
 }
 
-/** The storage folder: absolute, not `/`, without a `.` or `..` segment. */
-export const StorageRootSchema = z
-  .string()
-  .regex(/^(\/[A-Za-z0-9._-]{1,255}){1,32}$/, {
-    message: "must be an absolute folder such as /srv/storage",
-  })
-  .refine((dir) => dir.split("/").every((part) => part !== "." && part !== ".."), {
-    message: "must not have a . or .. segment",
-  });
+export { StorageRootSchema };
 
 /** The private network's range in its canonical form, such as `10.200.4.0/24`. */
 const NetworkRangeSchema = z

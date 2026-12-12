@@ -944,7 +944,7 @@ describe("storage server destroy and removal (T7614)", () => {
   it("readStorageRemovalContext reads recordedSizes and newest off-site copy dates from <root>/.snapshots (F3)", async () => {
     const deps = await createTestPhaseDeps();
     const base = testPlan();
-    const plan: DeployPlan = {
+    const planWithoutOffsite: DeployPlan = {
       ...base,
       servers: [
         {
@@ -953,6 +953,10 @@ describe("storage server destroy and removal (T7614)", () => {
           storage: { kind: "sftp-links", hostname: "storage.shop.example.com", dir: "/mnt/files" },
         },
       ],
+    };
+    const plan: DeployPlan = {
+      ...planWithoutOffsite,
+      snapshots: { offsite: { provider: "r2", bucket: "shop-backups" } },
     };
     await recordStorageServer(deps.paths, "files", {
       kind: "sftp-links",
@@ -965,6 +969,20 @@ describe("storage server destroy and removal (T7614)", () => {
       servers: { files: { ipv4: "203.0.113.55" } },
       ownServers: { files: { host: "203.0.113.55", port: 22, user: "deploy", agent: true } },
     }));
+
+    // When snapshots.offsite is not configured, skip SSH and report "no off-site copy" (Low 4).
+    let sshCalls = 0;
+    const noOffsiteCtx = await readStorageRemovalContext(deps, planWithoutOffsite, {
+      remote: () => {
+        sshCalls += 1;
+        return {
+          host: "203.0.113.55",
+          run: async () => ({ exitCode: 1, stdout: "", stderr: "should not run", timedOut: false }),
+        };
+      },
+    });
+    expect(sshCalls).toBe(0);
+    expect(noOffsiteCtx.offsiteCopyDates).toEqual({});
 
     const remote: RemoteExec = {
       host: "203.0.113.55",

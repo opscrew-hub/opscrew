@@ -1,4 +1,5 @@
 import { sha256Hex } from "@opscrew/core";
+import { z } from "zod";
 
 /** The parent of each app's folder: its Compose project and env files (see {@link appDirs}). */
 export const APPS_DIR = "/srv/apps";
@@ -435,19 +436,29 @@ const CHECK_KEY_TAIL = [
   "done",
 ].join(" ");
 
-/** POSIX ERE / JS RegExp character class for a validated storage root path (no quotes or spaces). */
-const STORAGE_ROOT_ERE = "/[A-Za-z0-9._/-]+";
-const STORAGE_ROOT_VALID_RE = /^\/[A-Za-z0-9._/-]+$/;
+/** The storage folder: absolute, not `/`, without a `.` or `..` segment. */
+export const StorageRootSchema = z
+  .string()
+  .regex(/^(\/[A-Za-z0-9._-]{1,255}){1,32}$/, {
+    message: "must be an absolute folder such as /srv/storage",
+  })
+  .refine((dir) => dir.split("/").every((part) => part !== "." && part !== ".."), {
+    message: "must not have a . or .. segment",
+  });
+
+/**
+ * POSIX ERE / JS RegExp mirroring {@link StorageRootSchema}: 1 to 32 segments starting with
+ * `[A-Za-z0-9_-]` (so `.` and `..` segments and `//` are rejected, Low 2).
+ */
+const STORAGE_ROOT_ERE = "(/[A-Za-z0-9_-][A-Za-z0-9._-]{0,254}){1,32}";
 
 /**
  * Renders the forced check-key command for a server, measuring `/` and `storageRoot` when present
  * (defaults to `/srv/storage`; on an own storage server, its validated `storage.dir`, L1).
  */
 export function checkKeyCommand(storageRoot = "/srv/storage"): string {
-  if (!STORAGE_ROOT_VALID_RE.test(storageRoot) || storageRoot.split("/").includes("..")) {
-    throw new Error(`Invalid storage root for check key command: ${storageRoot}`);
-  }
-  return `export LC_ALL=C; df -P -B1 / && (test -d ${storageRoot} && df -P -B1 ${storageRoot} | tail -n 1 || true) && ${CHECK_KEY_TAIL}`;
+  const root = StorageRootSchema.parse(storageRoot);
+  return `export LC_ALL=C; df -P -B1 / && (test -d ${root} && df -P -B1 ${root} | tail -n 1 || true) && ${CHECK_KEY_TAIL}`;
 }
 
 export const CHECK_KEY_COMMAND = checkKeyCommand("/srv/storage");
@@ -502,8 +513,10 @@ function literalRe(text: string): string {
 
 /**
  * ERE (and JavaScript RegExp) for a check key line in OpsCrew's form, of any repository, with
- * {@link checkKeyCommand} for any valid storage root path (L1): the deploy-key step keeps it, and
- * inspection lists its repository. A line with an older OpsCrew's command
+ * {@link checkKeyCommand} for any valid storage root path (L1, Low 2): the deploy-key step keeps
+ * it, and inspection lists its repository. POSIX ERE (`grep -E`) does not support backreferences
+ * (`\1`), so the two storage-root positions are validated independently with
+ * {@link STORAGE_ROOT_ERE} rather than tied together. A line with an older OpsCrew's command
  * ({@link OLD_CHECK_KEY_LINE_RE}) is no check key, so the check-key step writes the line again.
  */
 export const CHECK_KEY_LINE_RE = `^restrict,command="${literalRe("export LC_ALL=C; df -P -B1 / && (test -d ")}${STORAGE_ROOT_ERE}${literalRe(" && df -P -B1 ")}${STORAGE_ROOT_ERE}${literalRe(" | tail -n 1 || true) && ")}${literalRe(CHECK_KEY_TAIL)}" [^ ]+ [^ ]+ ${CHECK_KEY_COMMENT}[^ ]+$`;

@@ -177,14 +177,18 @@ export async function pushStorageEnvAndRedeploy(
   const copySecrets: { name: string; text: string }[] = [];
   if (copies.length > 0) {
     const generated = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
-    const services: Record<string, Record<string, string>> = {};
-    for (const [svcName, svcValues] of Object.entries(generated?.services ?? {})) {
-      services[svcName] = { ...svcValues };
-    }
     const postgres = plan.services.find((s) => s.enabled && s.kind === "postgres");
-    if (postgres !== undefined && generated?.dbPassword !== undefined) {
-      services[postgres.name] = { ...services[postgres.name], password: generated.dbPassword };
-    }
+    const services: Record<string, Record<string, string>> = {
+      ...generated?.services,
+      ...(postgres !== undefined && generated?.dbPassword !== undefined
+        ? {
+            [postgres.name]: {
+              ...generated.services?.[postgres.name],
+              password: generated.dbPassword,
+            },
+          }
+        : {}),
+    };
     for (const copyServer of copies) {
       const copyText = copyServerAppEnv(
         plan,

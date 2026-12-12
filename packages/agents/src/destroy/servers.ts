@@ -16,7 +16,7 @@ import {
 } from "@opscrew/connector-ssh-host";
 import type { ApprovalRecord, RemoteExec, ResourceChange } from "@opscrew/contracts";
 import { listText, plural, readTextIfExists } from "@opscrew/core";
-import { STORAGE_MOUNT, storageFolder } from "@opscrew/iac-templates";
+import { STORAGE_MOUNT, shellQuote, storageFolder } from "@opscrew/iac-templates";
 import {
   APP_SERVER,
   type CloudProvider,
@@ -24,6 +24,7 @@ import {
   isCloudProvider,
   isCloudTarget,
   servicesOn,
+  snapshotOffsiteOf,
 } from "@opscrew/plan-schema";
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
@@ -474,6 +475,9 @@ export async function readStorageRemovalContext(
     Object.entries(recorded?.servers ?? {}).map(([k, v]) => [k, v.volumeGb]),
   );
   const offsiteCopyDates: Record<string, string | "unknown" | undefined> = {};
+  if (snapshotOffsiteOf(plan) === undefined) {
+    return { recordedSizes, offsiteCopyDates };
+  }
   const storageNames = new Set<string>([
     ...(plan.servers ?? []).filter((s) => s.storage !== undefined).map((s) => s.name),
     ...Object.keys(recorded?.servers ?? {}),
@@ -483,7 +487,7 @@ export async function readStorageRemovalContext(
       const folder = storageFolder(plan, name)?.root ?? STORAGE_MOUNT;
       const snapDir = `${folder}/.snapshots`;
       const shell = await serverShell(deps, plan, name, services);
-      const command = `cd '${appDirs(plan.app.name).app}' && ${scriptCommand(["list"])} && ${offsiteLines(snapDir)}`;
+      const command = `cd ${shellQuote(appDirs(plan.app.name).app)} && ${scriptCommand(["list"])} && ${offsiteLines(snapDir)}`;
       const result = await shell.remote.run(command, { timeoutMs: 15_000 });
       if (result.exitCode !== 0) {
         offsiteCopyDates[name] = "unknown";

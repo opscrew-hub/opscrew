@@ -163,6 +163,11 @@ describe("check-key", () => {
     );
     // Custom storage roots validated by StorageRootSchema are accepted by CHECK_KEY_LINE_RE (L1).
     expect(re.test(checkKeyLine(check, "acme/shop", "/mnt/files"))).toBe(true);
+    // Traversal, dot, and double-slash paths are rejected by CHECK_KEY_LINE_RE (Low 2).
+    for (const badRoot of ["/srv/../etc", "/srv/./files", "/srv//files"]) {
+      const badLine = checkKeyLine(check, "acme/shop").replaceAll("/srv/storage", badRoot);
+      expect(re.test(badLine)).toBe(false);
+    }
 
     // The older forms (024 snapshots-only, 029 snapshots+drills, and 058 controllers without
     // storage df) are accepted by OLD_CHECK_KEY_LINE_RE and rejected by CHECK_KEY_LINE_RE (R1).

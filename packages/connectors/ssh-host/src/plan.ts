@@ -5210,6 +5210,7 @@ function addonStep(
   enable: AddonSettings,
 ): HostStep {
   if ("publicKey" in enable) {
+    const storageRoot = enable.storageRoot ?? "/srv/storage";
     return step(
       "check-key",
       `Let the scheduled check of ${repository} read this server's disk usage and every app's scheduled snapshot results on it with its own key (${keyFingerprint(enable.publicKey)}), which can run only OpsCrew's fixed command`,
@@ -5220,7 +5221,7 @@ function addonStep(
         runAs,
         ...(enable.storageRoot === undefined ? {} : { storageRoot: enable.storageRoot }),
       },
-      `Its line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only OpsCrew's fixed command, which reads the disk usage (df -P -B1 /) and, for each app with a scheduled snapshot's log, when it was last written, its last snapshot id, how many lines follow it and whether a snapshot is being taken, never the log's text. A line with its comment (${checkKeyComment(repository)}) is replaced; the other keys stay.`,
+      `Its line in the deploy user's authorized_keys is restricted: no terminal and no forwarding, and whatever it asks, the server runs only OpsCrew's fixed command, which reads the disk usage (df -P -B1 / and, when present, ${storageRoot}) and, for each app with a scheduled snapshot's log, when it was last written, its last snapshot id, how many lines follow it and whether a snapshot is being taken, never the log's text. A line with its comment (${checkKeyComment(repository)}) is replaced; the other keys stay.`,
     );
   }
   const addon = kind as AddonKind;
