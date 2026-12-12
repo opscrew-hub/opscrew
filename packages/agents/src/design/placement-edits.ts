@@ -18,6 +18,7 @@ import {
 } from "@opscrew/plan-schema";
 import { parse } from "yaml";
 import { z } from "zod";
+import { EditedStorageServerSchema } from "./storage-server";
 
 /**
  * An extra server as the user wrote it in `opscrew/plan.yaml`. Design fills in what its target
@@ -43,6 +44,8 @@ const EditedServerSchema = z.strictObject({
       }),
     ])
     .optional(),
+  /** The app's storage server (feature 076): design fills its hostname. */
+  storage: EditedStorageServerSchema.optional(),
 });
 
 /** An extra server as the user wrote it ({@link EditedServerSchema}). */

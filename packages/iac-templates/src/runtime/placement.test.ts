@@ -3,7 +3,12 @@
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { GARAGE_STORAGE, withPlacement, withServices } from "../catalog/__fixtures__/plans";
+import {
+  GARAGE_STORAGE,
+  garageStoragePlan,
+  withPlacement,
+  withServices,
+} from "../catalog/__fixtures__/plans";
 import {
   hostSettingsServices,
   publishedOnNetwork,
@@ -14,7 +19,10 @@ import {
 
 type Compose = {
   name: string;
-  services: Record<string, Record<string, unknown> & { ports?: string[]; depends_on?: object }>;
+  services: Record<
+    string,
+    Record<string, unknown> & { ports?: string[]; depends_on?: object; volumes?: unknown[] }
+  >;
   networks: Record<string, unknown>;
   volumes?: Record<string, unknown>;
 };
@@ -230,6 +238,47 @@ describe("an extra server's Compose file", () => {
         hint: "Grant devices only one of them (opscrew vpn revoke <device> <service> for the other), or place one on another server (services[].server in opscrew/plan.yaml), then run the command again.",
       }),
     );
+  });
+});
+
+describe("the storage server's Compose file (076)", () => {
+  it.each([
+    ["on the volume of a server OpsCrew creates", garageStoragePlan(), "/srv/storage/shop/garage"],
+    [
+      "in the folder the user named on their own server",
+      garageStoragePlan({ dir: "/mnt/files" }),
+      "/mnt/files/shop/garage",
+    ],
+  ])("keeps Garage's data in a named volume bound to <root>/<app>/garage %s", (_, plan, device) => {
+    const doc = compose(renderServerCompose(plan, "files").content);
+    expect(Object.keys(doc.services)).toEqual(["bucket"]);
+    // The local driver's bind: Docker never creates the folder, so Garage can't start without it.
+    expect(doc.volumes).toEqual({
+      bucket_data: { driver: "local", driver_opts: { type: "none", o: "bind", device } },
+    });
+    expect(doc.services.bucket?.volumes).toEqual([
+      "bucket_data:/var/lib/garage",
+      "./services/bucket/garage.toml:/etc/garage.toml:ro",
+    ]);
+  });
+
+  it("joins Garage to the storage edge's external network opscrew-storage, with no admin port", () => {
+    const doc = compose(renderServerCompose(garageStoragePlan(), "files").content);
+    expect(doc.services.bucket?.networks).toEqual(["internal", "opscrew-storage"]);
+    expect(doc.networks).toEqual({ internal: {}, "opscrew-storage": { external: true } });
+    expect(doc.services.bucket?.ports).toEqual(["10.200.4.2:3900:3900"]);
+  });
+
+  it("keeps a Garage on another extra server in its folder, on the internal network only", () => {
+    const plan = withPlacement(
+      withServices([{ kind: "garage", name: "bucket" }], { storage: GARAGE_STORAGE }),
+      { servers: { data: "hetzner" }, placed: { bucket: "data" } },
+    );
+    const doc = compose(renderServerCompose(plan, "data").content);
+    expect(doc.services.bucket?.volumes?.[0]).toBe("/srv/data/shop/bucket:/var/lib/garage");
+    expect(doc.services.bucket?.networks).toEqual(["internal"]);
+    expect(doc.networks).toEqual({ internal: {} });
+    expect(doc.volumes).toBeUndefined();
   });
 });
 

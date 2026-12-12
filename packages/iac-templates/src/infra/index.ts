@@ -64,6 +64,7 @@ import {
   sharedMoves,
   wireguardArgument,
 } from "./servers";
+import { type StorageServerRoot, storageServerRoot } from "./storage-server";
 import { type TunnelPieces, tunnelPieces } from "./tunnel";
 
 export { type CloudInitInputs, renderCloudInit } from "./cloud-init";
@@ -430,6 +431,7 @@ function mainTf(
   checkKey: boolean,
   edgeRoots: readonly ThirdPartyEdgeEntry[],
   lbRoot: ManagedLoadBalancerRoot | undefined,
+  storage: StorageServerRoot | undefined,
 ): string {
   const lines = [rootHeader(plan), ""];
   if (shape.moving) lines.push(moveNote(shape.addresses.length > 0 ? "server" : "provider"), "");
@@ -508,6 +510,7 @@ function mainTf(
     );
     lines.push(...adoptingImports(shape, ctx));
   }
+  lines.push(...(storage?.main ?? []));
   for (const entry of edgeRoots) {
     lines.push(...entry.contribution.mainLines);
   }
@@ -526,6 +529,7 @@ function variables(
   checkKey: boolean,
   edgeRoots: readonly ThirdPartyEdgeEntry[],
   lbRoot: ManagedLoadBalancerRoot | undefined,
+  storage: StorageServerRoot | undefined,
 ): VariableSpec[] {
   const base: VariableSpec[] = [
     APP_NAME_VARIABLE,
@@ -536,6 +540,7 @@ function variables(
       return addressVariables(side.prefix, `${previous ? "the previous" : "your"} ${noun}`);
     }),
     ...shape.extras.flatMap((extra) => serverVariables(extra, extra.name)),
+    ...(storage?.variables ?? []),
     ...rootVariables([...shape.servers, ...shape.extras]),
     ...(hasModules(shape) ? keyVariables(checkKey) : []),
     ...(shape.servers.length > 0
@@ -656,6 +661,7 @@ function outputsTf(
   pieces: TunnelPieces | undefined,
   edgeRoots: readonly ThirdPartyEdgeEntry[],
   lbRoot: ManagedLoadBalancerRoot | undefined,
+  storage: StorageServerRoot | undefined,
 ): string {
   const { live } = shape;
   const { ipv4, ipv6 } = addressesOf(live);
@@ -682,6 +688,7 @@ function outputsTf(
     ...edgeRoots.flatMap((entry) => entry.contribution.outputLines),
     ...serversOutput(shape),
     ...extraServersOutput(shape.extras),
+    ...(storage?.outputs ?? []),
     ...wantedFirewallsOutput(shape),
     ...wantedBackupsOutput(shape),
     ...(lbRoot?.outputs ?? []),
@@ -698,10 +705,12 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
   const shape = rootShape(plan, ctx);
   const pieces = tunnelPieces(plan, ctx);
   const lbRoot = managedLoadBalancerRoot(plan, ctx);
+  const storage = storageServerRoot(plan, shape.extras);
   const values: Record<string, unknown> = { app_name: plan.app.name };
   for (const { prefix, target } of [...shape.servers, ...shape.extras]) {
     Object.assign(values, serverTfvars(prefix, target));
   }
+  Object.assign(values, storage?.tfvars);
   if (hasModules(shape)) Object.assign(values, keyTfvars(plan, ctx));
   const publicPorts = allPublicPortsOf(plan);
   if (shape.servers.length > 0) {
@@ -728,9 +737,12 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
       ...(zone !== undefined ? [CLOUDFLARE_PROVIDER] : []),
       ...edgeRoots.map((entry) => entry.def.terraform.provider),
     ]),
-    main: mainTf(plan, shape, ctx, pieces, checkKey, edgeRoots, lbRoot),
-    variables: variablesTf(plan, variables(plan, shape, pieces, checkKey, edgeRoots, lbRoot)),
-    outputs: outputsTf(plan, shape, pieces, edgeRoots, lbRoot),
+    main: mainTf(plan, shape, ctx, pieces, checkKey, edgeRoots, lbRoot, storage),
+    variables: variablesTf(
+      plan,
+      variables(plan, shape, pieces, checkKey, edgeRoots, lbRoot, storage),
+    ),
+    outputs: outputsTf(plan, shape, pieces, edgeRoots, lbRoot, storage),
     tfvars: {
       ...values,
       ...(zone !== undefined ? zoneTfvars(plan, ctx, zone) : {}),
@@ -743,6 +755,7 @@ function cloudRoot(plan: DeployPlan, ctx: RenderContext): RootFiles {
       ...(zone !== undefined ? ["cloudflare-dns"] : []),
       ...edgeModuleNames,
       ...(lbRoot !== undefined ? [lbRoot.moduleName] : []),
+      ...(storage?.modules ?? []),
       ...(pieces?.modules ?? []),
     ],
   };
@@ -791,7 +804,10 @@ export function tfvars(plan: DeployPlan, ctx: RenderContext): Record<string, unk
  * `<app>-<name>`, with no web ports and the private network's port. On the app server's provider
  * it gets `module "server"`'s deploy key (and DigitalOcean app tag); on another provider the root
  * creates them once for every extra server there. `extra_servers` maps each name to
- * `{ ipv4, ipv6, id, name }`.
+ * `{ ipv4, ipv6, id, name }`. The storage server (feature 076) serves the web instead, with its
+ * volume beside it (`module "volume_<name>"`, the `<name>_volume_gb` variable and the
+ * `storage_volume` output), and with DNS on Cloudflare `module "storage_dns"` points its hostname
+ * at it ({@link storageServerRoot}).
  * With `plan.network`, the app's server module gets the network's port too. An app on a server
  * the user owns gets the same extra server modules in its own root.
  *
