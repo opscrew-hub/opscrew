@@ -3,7 +3,13 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { credentialsRecordFile, portainerPasswordFile, refreshRecoveryCopy } from "@opscrew/agents";
+import {
+  allocateNetwork,
+  credentialsRecordFile,
+  portainerPasswordFile,
+  refreshRecoveryCopy,
+  updateServerAddresses,
+} from "@opscrew/agents";
 import {
   createTestPhaseDeps,
   FAKE_SOPS,
@@ -13,6 +19,7 @@ import {
   ownPlan,
   ScriptedRunner,
   sitePlan,
+  testKeyMaker,
   testPlan,
 } from "@opscrew/agents/testing";
 import type {
@@ -763,6 +770,145 @@ describe("opscrew rotate", () => {
           expect(ctx.errors).toContain("no storage server of kind sftp-links");
           expect(ctx.errors).not.toContain("is not a name `opscrew rotate` takes");
         }
+      });
+
+      async function setupStorageRotation() {
+        const base = testPlan({ deployed: true, domain: "example.com", userSecret: false });
+        const split = {
+          ...base,
+          servers: [
+            {
+              name: "files",
+              target: {
+                provider: "own" as const,
+                mode: "vps-compose" as const,
+                arch: "amd64" as const,
+              },
+              storage: {
+                kind: "sftp-links" as const,
+                hostname: "storage.example.com",
+                dir: "/mnt/files",
+              },
+            },
+          ],
+        };
+        const storagePlan = DeployPlanSchema.parse({
+          ...split,
+          network: allocateNetwork(
+            split,
+            { files: { udpPortsInUse: [], wireguardInterfaces: [] } },
+            testKeyMaker(),
+          ).network,
+        });
+        const p = await setup(storagePlan);
+        const sops = new FakeSops();
+        const paths = resolveProjectPaths(p.root, { env: p.env });
+        const initialSecret = "1".repeat(64);
+        const initialSftpPrivateKey = [
+          "-----BEGIN OPENSSH PRIVATE KEY-----",
+          "fake-cli-rotate-test-key",
+          "-----END OPENSSH PRIVATE KEY-----",
+          "",
+        ].join("\n");
+        const initialSftpPublicKey =
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldSftpKeyForCliRotateTest0000000000000000 opscrew-sftp@test";
+        await writeFile(
+          path.join(paths.projectHomeDir, "generated_values.json"),
+          `${JSON.stringify({
+            dbPassword: DB_PASSWORD,
+            env: { SESSION_SECRET },
+            storage: {
+              key: 1,
+              secret: initialSecret,
+              sftpPrivateKey: initialSftpPrivateKey,
+              sftpPublicKey: initialSftpPublicKey,
+            },
+          })}\n`,
+        );
+        await writeFile(
+          path.join(paths.projectHomeDir, "app_values.json"),
+          `${JSON.stringify({
+            app: {
+              SESSION_SECRET,
+              STORAGE_SIGNING_KEY_ID: "k1",
+              STORAGE_SIGNING_SECRET: initialSecret,
+              STORAGE_SFTP_PRIVATE_KEY: initialSftpPrivateKey,
+            },
+            build: {},
+          })}\n`,
+        );
+        await updateServerAddresses(paths, (current) => ({
+          ...current,
+          servers: { files: { ipv4: "203.0.113.50" } },
+          ownServers: {
+            files: { host: "203.0.113.50", port: 22, user: "deploy", agent: true },
+          },
+        }));
+
+        const remote: RemoteExec = {
+          host: "203.0.113.50",
+          run: async (command, options) => {
+            if (command.includes("echo sudo-password")) {
+              return { exitCode: 0, stdout: "root\n", stderr: "", timedOut: false };
+            }
+            if (`${command}\n${options?.input ?? ""}`.includes("storage.owner")) {
+              return {
+                exitCode: 0,
+                stdout: "owner=shop\nuser=true\nedge=true\ngroup=987 existing\ndeploy=1001:1001\n",
+                stderr: "",
+                timedOut: false,
+              };
+            }
+            return { exitCode: 0, stdout: "", stderr: "", timedOut: false };
+          },
+        };
+        const siteGitHub = new SiteGitHub();
+        const hostAdapter: NonNullable<NonNullable<CliServices["provision"]>["own"]>["host"] = {
+          inspect: async () =>
+            ({
+              listeners: [],
+              apps: [],
+              sshd: { ports: [22] },
+              privilege: "root",
+            }) as never,
+          apply: async (_r, hostPlan) => ({
+            applied: hostPlan.steps.map((s) => s.id),
+            skipped: [],
+          }),
+        };
+        const services: CliServices = {
+          rotate: { github: siteGitHub as unknown as RotateGitHub },
+          provision: {
+            github: siteGitHub,
+            remote: () => remote,
+            serverHost: hostAdapter,
+            own: {
+              remote: () => remote,
+              verifyLogin: async () => true,
+              host: hostAdapter,
+            },
+          },
+        };
+        return { p, sops, services, siteGitHub, initialSecret, initialSftpPrivateKey };
+      }
+
+      it("rotates storage-links through the CLI and pushes rotated STORAGE_SIGNING_* secrets to GitHub (F8)", async () => {
+        const { p, sops, services, siteGitHub, initialSecret } = await setupStorageRotation();
+        const linksRun = context(p, sops, { services });
+        expect(await run(linksRun.ctx, "rotate", "storage-links"), linksRun.ctx.errors).toBe(0);
+        const afterLinks = siteGitHub.secrets.get("OPSCREW_APP_ENV") ?? "";
+        expect(afterLinks).toContain("STORAGE_SIGNING_KEY_ID=k2");
+        expect(afterLinks).not.toContain(initialSecret);
+      });
+
+      it("rotates storage-sftp through the CLI and pushes rotated STORAGE_SFTP_PRIVATE_KEY to GitHub (F8)", async () => {
+        const { p, sops, services, siteGitHub, initialSftpPrivateKey } =
+          await setupStorageRotation();
+        const sftpRun = context(p, sops, { services });
+        expect(await run(sftpRun.ctx, "rotate", "storage-sftp"), sftpRun.ctx.errors).toBe(0);
+        const afterSftp = siteGitHub.secrets.get("OPSCREW_APP_ENV") ?? "";
+        expect(afterSftp).toContain("STORAGE_SFTP_PRIVATE_KEY=");
+        expect(afterSftp).not.toContain(initialSftpPrivateKey);
       });
     },
   );

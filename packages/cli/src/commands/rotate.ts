@@ -775,6 +775,7 @@ async function rotate(
               {
                 command: `opscrew rotate storage-links${givenFlags(flags)}`,
                 detail: `rotate storage-links (${next.keyId})`,
+                services: provision,
               },
             );
           },
@@ -797,6 +798,7 @@ async function rotate(
               {
                 command: `opscrew rotate storage-sftp${givenFlags(flags)}`,
                 detail: "rotate storage-sftp",
+                services: provision,
               },
             );
           },

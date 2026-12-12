@@ -214,6 +214,43 @@ describe("planStorage", () => {
     ).toThrow(/keys folder/);
     expect(() => planStorage({ ...FRESH, group: null }, LINKS)).toThrow(/no free system group id/);
   });
+
+  it("refuses storage removal with deleteData: true when plan.deleteData is not true, and rejects invalid app or dir (F7)", () => {
+    const basePlan: HostPlan = {
+      schemaVersion: 1,
+      purpose: "undo",
+      app: "shop",
+      steps: [
+        {
+          id: "storage",
+          title: "Remove storage",
+          scope: "app",
+          state: "change",
+          reason: "test",
+          params: { remove: true, app: "shop", dir: "/mnt/files", deleteData: true },
+        },
+      ],
+      findings: [],
+    };
+    expect(() => stepScripts(basePlan, basePlan.steps[0]!)).toThrow(/deleteData/);
+    expect(() => stepScripts({ ...basePlan, deleteData: true }, basePlan.steps[0]!)).not.toThrow();
+
+    const badApp: HostPlan = {
+      ...basePlan,
+      deleteData: true,
+      steps: [
+        { ...basePlan.steps[0]!, params: { remove: true, app: "../bad", dir: "/mnt/files" } },
+      ],
+    };
+    expect(() => stepScripts(badApp, badApp.steps[0]!)).toThrow(/storage/);
+
+    const badDir: HostPlan = {
+      ...basePlan,
+      deleteData: true,
+      steps: [{ ...basePlan.steps[0]!, params: { remove: true, app: "shop", dir: "/mnt/../etc" } }],
+    };
+    expect(() => stepScripts(badDir, badDir.steps[0]!)).toThrow(/storage/);
+  });
 });
 
 /**

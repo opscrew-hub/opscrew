@@ -23,18 +23,21 @@ import {
   sha256Hex,
   writeFileAtomic,
 } from "@opscrew/core";
-import type { DeployPlan } from "@opscrew/plan-schema";
+import { copyServerEnvSecrets } from "@opscrew/iac-templates";
+import { appCopyServers, type DeployPlan } from "@opscrew/plan-schema";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
 import type { ExtraOwnServerRun, OwnServerRun } from "../provision/own";
 import { deploySecretPlace, setSecretAt } from "../provision/secrets";
 import { serverForNetwork } from "../provision/servers";
+import { providerBucket, requireStorageKey } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
 import { type RefreshRecoveryResult, refreshRecoveryCopy } from "../secrets/copy";
 import { approveAndApplyHostPlan, type HostPlanOutcome, serverWords } from "../shared";
-import { appEnvText } from "../shared/app-env";
+import { appEnvText, copyServerAppEnv, storageLoginValue } from "../shared/app-env";
 import {
   changeGenerated,
+  GeneratedValuesSchema,
   generatedValuesFile,
   registerStorageValues,
   StorageValuesSchema,
@@ -46,7 +49,7 @@ import { generateEd25519KeyPair } from "../shared/ssh-keys";
 import { type LinkKey, writeLinkKeys } from "../storage-server/keys-file";
 import { buildStorageHostPlan } from "../storage-server/provision";
 import { linksServer, type StorageValues } from "../storage-server/values";
-import { readAppValues, recordAppEnvText } from "../values/record";
+import { bucketKeyVariable, readAppValues, recordAppEnvText } from "../values/record";
 import { recordRotation } from "./record";
 
 /** Grace window (15.5 minutes = 930 seconds) kept on the old signing key after deploy health. */
@@ -91,8 +94,22 @@ const StagedStorageLinksSchema = z.strictObject({
 });
 
 /**
- * Updates only the given `STORAGE_*` entries in `OPSCREW_APP_ENV`, stores the secret in GitHub,
- * updates the local app-values record, and dispatches the deploy workflow to health (B1, B2).
+ * Returns `"storage-links"` or `"storage-sftp"` when a staged storage-server rotation is in
+ * progress on this computer (`*.storage-links.next` or `*.storage-sftp.next`), else `undefined`
+ * (F6). Used by `opscrew provision` to refuse overwriting keys mid-rotation.
+ */
+export async function readPendingStorageRotation(
+  deps: Pick<PhaseDeps, "paths">,
+): Promise<"storage-links" | "storage-sftp" | undefined> {
+  if ((await readTextIfExists(nextStorageLinksFile(deps))) !== undefined) return "storage-links";
+  if ((await readTextIfExists(nextStorageSftpFile(deps))) !== undefined) return "storage-sftp";
+  return undefined;
+}
+
+/**
+ * Updates only the given `STORAGE_*` entries in `OPSCREW_APP_ENV` (and each app copy server's
+ * env secret, preserving any provider bucket key), stores the secrets in GitHub, updates the
+ * local app-values record, and dispatches the deploy workflow to health (B1, B2, F1, F2).
  * Never rotates unrelated app secrets.
  */
 export async function pushStorageEnvAndRedeploy(
@@ -103,7 +120,11 @@ export async function pushStorageEnvAndRedeploy(
     environment?: string;
   },
   updates: Readonly<Record<string, string>>,
-  options: { command: string; detail: string },
+  options: {
+    command: string;
+    detail: string;
+    services?: Pick<ProvisionServices, "askStorageKey" | "objectStorage">;
+  },
 ): Promise<Date> {
   const recorded = await readAppValues(deps);
   if (recorded === undefined) {
@@ -115,10 +136,45 @@ export async function pushStorageEnvAndRedeploy(
       },
     );
   }
-  const merged: Record<string, string> = { ...recorded.app, ...updates };
+  const nextRecordedApp: Record<string, string> = { ...recorded.app, ...updates };
+  const merged: Record<string, string> = { ...nextRecordedApp };
+  // Merge the provider bucket's key back into the pushed env without writing it to app_values (F1).
+  const bucket = providerBucket(plan);
+  if (bucket !== undefined) {
+    const login = await requireStorageKey(deps, plan, options.services ?? {}, {
+      command: options.command,
+      asks: false,
+    });
+    for (const { name } of plan.app.env) {
+      if (!bucketKeyVariable(plan, name)) continue;
+      const value = storageLoginValue(name, bucket, login);
+      if (value !== undefined) merged[name] = value;
+    }
+  }
   const text = appEnvText(merged);
   await setSecretAt(deps, github, deploySecretPlace(plan, "OPSCREW_APP_ENV"), text);
-  await recordAppEnvText(deps, plan, text);
+
+  // Update each app copy server's env secret as well so copies use the rotated storage credentials (F2).
+  const copies = appCopyServers(plan);
+  if (copies.length > 0) {
+    const generated = await readValidJson(generatedValuesFile(deps), GeneratedValuesSchema);
+    const services = generated?.services ?? {};
+    for (const copyServer of copies) {
+      const copyText = copyServerAppEnv(
+        plan,
+        { values: { app: merged, build: recorded.build, services } },
+        copyServer,
+      );
+      await setSecretAt(
+        deps,
+        github,
+        deploySecretPlace(plan, copyServerEnvSecrets(copyServer).appEnv),
+        copyText,
+      );
+    }
+  }
+
+  await recordAppEnvText(deps, plan, appEnvText(nextRecordedApp));
 
   const workflowFile = posix.basename(plan.cicd.workflowPath);
   const { branch } = plan.cicd;

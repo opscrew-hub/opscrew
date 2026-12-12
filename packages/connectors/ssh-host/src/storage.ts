@@ -92,7 +92,7 @@ export function storageKeyLine(networkRange: string, publicKey: string): string 
 }
 
 /** The storage folder: absolute, not `/`, without a `.` or `..` segment. */
-const StorageRootSchema = z
+export const StorageRootSchema = z
   .string()
   .regex(/^(\/[A-Za-z0-9._-]{1,255}){1,32}$/, {
     message: "must be an absolute folder such as /srv/storage",

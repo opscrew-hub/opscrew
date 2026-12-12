@@ -10,8 +10,17 @@ import {
   storageSftpDropIn,
 } from "@opscrew/connector-ssh-host";
 import type { CheckResult, RemoteExec } from "@opscrew/contracts";
-import { STORAGE_MOUNT, shellQuote, storageFolder } from "@opscrew/iac-templates";
-import type { DeployPlan, ExtraServer, StorageServer } from "@opscrew/plan-schema";
+import {
+  DRILLS_LOG,
+  drillRecord,
+  SCHEDULED_LOG,
+  STORAGE_MOUNT,
+  scheduledFailed,
+  scheduledLog,
+  shellQuote,
+  storageFolder,
+} from "@opscrew/iac-templates";
+import type { DeployPlan, StorageServer } from "@opscrew/plan-schema";
 import { z } from "zod";
 import { checkResult } from "../shared";
 import { storageServerOf } from "./provision";
@@ -23,11 +32,28 @@ function expectedVolumeMarker(app: string, server: string): string {
   return `opscrew-volume 1 ${app} ${server}`;
 }
 
-/** The storage root directory on a storage server (`/srv/storage` or own server `dir`). */
-export function storageRootDir(
-  server: Pick<ExtraServer, "target"> & { storage: StorageServer },
-): string {
-  return server.target.provider === "own" ? (server.storage.dir ?? STORAGE_MOUNT) : STORAGE_MOUNT;
+/** Parses `scheduled.log` with `scheduledLog`/`scheduledFailed` so failures never show as a bare word (F4). */
+function parseLastSnapshot(stdout: string): string | null {
+  const lines = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  if (lines.length === 0) return null;
+  const { id, after } = scheduledLog(lines);
+  const failed = scheduledFailed({ ...(id === undefined ? {} : { id }), after: after.length });
+  if (failed) return id !== undefined ? `${id} (off-site copy failed)` : "failed";
+  return id ?? null;
+}
+
+/** Parses `drills.log` with `drillRecord` so failed/not-restored drills are reported honestly (F4). */
+function parseLastDrill(stdout: string): string | null {
+  const records = stdout
+    .split(/\r?\n/)
+    .map((line) => drillRecord(line))
+    .filter((record) => record !== undefined);
+  const last = records.at(-1);
+  if (last === undefined) return null;
+  return last.result === "healthy" ? last.end : `${last.end} (${last.result})`;
 }
 
 /** Read-only status snapshot of a storage server (FR-7639). */
@@ -76,20 +102,18 @@ export async function readStorageServerStatus(
   let lastSnapshot = options.lastSnapshot ?? null;
   if (options.lastSnapshot === undefined) {
     const snap = await remote.run(
-      `tail -n 1 ${shellQuote(`${rootDir}/.snapshots/scheduled.log`)} 2>/dev/null || true`,
+      `tail -n 200 ${shellQuote(`${rootDir}/${SCHEDULED_LOG}`)} 2>/dev/null || true`,
       { timeoutMs: 10_000 },
     );
-    const line = snap.stdout.trim();
-    if (line !== "") lastSnapshot = line.split(/\s+/)[0] ?? line;
+    lastSnapshot = parseLastSnapshot(snap.stdout);
   }
   let lastDrill = options.lastDrill ?? null;
   if (options.lastDrill === undefined) {
     const drill = await remote.run(
-      `tail -n 1 ${shellQuote(`${rootDir}/.snapshots/drills.log`)} 2>/dev/null || true`,
+      `tail -n 50 ${shellQuote(`${rootDir}/${DRILLS_LOG}`)} 2>/dev/null || true`,
       { timeoutMs: 10_000 },
     );
-    const line = drill.stdout.trim();
-    if (line !== "") lastDrill = line.split(/\s+/)[0] ?? line;
+    lastDrill = parseLastDrill(drill.stdout);
   }
   return {
     server: server.name,
@@ -302,7 +326,7 @@ export async function storageServerSecurityChecks(
   const server = plan.servers?.find((s) => s.name === serverName && s.storage !== undefined);
   if (server?.storage === undefined) return [];
   const results: CheckResult[] = [];
-  const rootDir = storageRootDir({ target: server.target, storage: server.storage });
+  const rootDir = storageFolder(plan, serverName)?.root ?? STORAGE_MOUNT;
   const target = `server ${serverName}`;
 
   if (server.storage.kind === "sftp-links") {
@@ -377,7 +401,6 @@ export async function storageServerSecurityChecks(
  * (T7615): the storage folder's mount/root path on a storage server, none on other servers.
  */
 export function storageCheckPaths(plan: Pick<DeployPlan, "servers">, serverName: string): string[] {
-  const server = plan.servers?.find((s) => s.name === serverName && s.storage !== undefined);
-  if (server?.storage === undefined) return [];
-  return [storageRootDir({ target: server.target, storage: server.storage })];
+  const folder = storageFolder(plan, serverName);
+  return folder === undefined ? [] : [folder.root];
 }

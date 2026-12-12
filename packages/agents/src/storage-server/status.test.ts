@@ -3,7 +3,6 @@ import { STORAGE_DROP_IN, storageSftpDropIn } from "@opscrew/connector-ssh-host"
 import type { RemoteExec } from "@opscrew/contracts";
 import type { DeployPlan } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
-import { serverDiskCheckPaths } from "../check/host";
 import { linksPlan } from "./__fixtures__/plans";
 import {
   readStorageServerStatus,
@@ -84,6 +83,67 @@ describe("storage server status (T7615)", () => {
       "  Last snapshot: 2026-12-11T03:00:00Z",
       "  Last drill: 2026-12-10T04:00:00Z",
     ]);
+  });
+
+  it("reports failed scheduled snapshots and failed/not-restored drills honestly from remote logs (F4)", async () => {
+    const plan = linksPlan();
+    const okRemote = fakeRemote((cmd) => {
+      if (cmd.includes("curl")) return { exitCode: 0, stdout: "403" };
+      if (cmd.includes("scheduled.log")) {
+        return {
+          exitCode: 0,
+          stdout: "20261210T030000Z\n20261211T030000Z\n",
+        };
+      }
+      if (cmd.includes("drills.log")) {
+        return {
+          exitCode: 0,
+          stdout: "2026-12-10T04:00:00Z scheduled healthy parts=files:10:1\n",
+        };
+      }
+      return { exitCode: 0, stdout: "" };
+    });
+    const okStatus = await readStorageServerStatus(plan, okRemote, {
+      inspectVolume: async (): Promise<DataVolumeFacts> => ({
+        mounted: true,
+        marker: "opscrew-volume 1 shop files",
+        diskBytes: 50 * GIB,
+        filesystemBytes: 50 * GIB,
+        sizeBytes: 50 * GIB,
+        usedBytes: 10 * GIB,
+      }),
+    });
+    expect(okStatus?.lastSnapshot).toBe("20261211T030000Z");
+    expect(okStatus?.lastDrill).toBe("2026-12-10T04:00:00Z");
+
+    const failedRemote = fakeRemote((cmd) => {
+      if (cmd.includes("curl")) return { exitCode: 0, stdout: "403" };
+      if (cmd.includes("scheduled.log")) {
+        return {
+          exitCode: 0,
+          stdout: "20261211T030000Z\nrclone failed\n",
+        };
+      }
+      if (cmd.includes("drills.log")) {
+        return {
+          exitCode: 0,
+          stdout: "2026-12-11T04:00:00Z scheduled failed parts=files:10:1\n",
+        };
+      }
+      return { exitCode: 0, stdout: "" };
+    });
+    const failedStatus = await readStorageServerStatus(plan, failedRemote, {
+      inspectVolume: async (): Promise<DataVolumeFacts> => ({
+        mounted: true,
+        marker: "opscrew-volume 1 shop files",
+        diskBytes: 50 * GIB,
+        filesystemBytes: 50 * GIB,
+        sizeBytes: 50 * GIB,
+        usedBytes: 10 * GIB,
+      }),
+    });
+    expect(failedStatus?.lastSnapshot).toBe("20261211T030000Z (off-site copy failed)");
+    expect(failedStatus?.lastDrill).toBe("2026-12-11T04:00:00Z (failed)");
   });
 });
 
@@ -197,8 +257,7 @@ describe("storage server security checks (T7615)", () => {
 describe("scheduled check disk paths (T7615)", () => {
   it("covers the storage folder's file system on storage servers only", () => {
     expect(storageCheckPaths(linksPlan(), "files")).toEqual(["/mnt/files"]);
-    expect(serverDiskCheckPaths(linksPlan(), "files")).toEqual(["/", "/mnt/files"]);
-    expect(serverDiskCheckPaths(s3Plan(), "files")).toEqual(["/", "/srv/storage"]);
-    expect(serverDiskCheckPaths(s3Plan(), "app")).toEqual(["/"]);
+    expect(storageCheckPaths(s3Plan(), "files")).toEqual(["/srv/storage"]);
+    expect(storageCheckPaths(s3Plan(), "app")).toEqual([]);
   });
 });

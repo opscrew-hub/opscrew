@@ -206,6 +206,7 @@ import {
   STORAGE_SFTP_USER,
   type StorageParams,
   StorageParamsSchema,
+  StorageRootSchema,
 } from "./storage";
 import { tailscaleMeshStepScripts } from "./tailscale";
 import {
@@ -2590,16 +2591,12 @@ done`;
  * and compared by their SHA-256 (`MANIFEST`). The check is all of it, the edge's services running
  * and Caddy answering on port 80.
  */
-const StorageRemoveParamsSchema = z.strictObject({
-  remove: z.literal(true),
-  app: z.string(),
-  dir: z.string().min(1),
-  deleteData: z.boolean(),
-});
-
-function storageScripts(step: HostStep): StepScripts {
+function storageScripts(plan: HostPlan, step: HostStep): StepScripts {
   if (step.params.remove === true) {
     const r = params(step, StorageRemoveParamsSchema);
+    if (r.deleteData && plan.deleteData !== true) {
+      throw invalid(step, "deleteData");
+    }
     const keysDir = STORAGE_KEYS_FILE.slice(0, STORAGE_KEYS_FILE.lastIndexOf("/"));
     const script = [
       'if [ -f "$DIR/compose.yaml" ]; then',
@@ -2757,6 +2754,13 @@ ${SSHD_RELOAD}`,
     postApply: applyScript("storage.edge", { ...sftp, ...edgeParams }, helpers, storageEdge(true)),
   });
 }
+
+const StorageRemoveParamsSchema = z.strictObject({
+  remove: z.literal(true),
+  app: AppNameSchema,
+  dir: StorageRootSchema,
+  deleteData: z.boolean(),
+});
 
 // ---------------------------------------------------------------------------------------------
 // docker-daemon: OpsCrew's /etc/docker/daemon.json, only where there is none
@@ -5779,7 +5783,7 @@ export function stepScripts(plan: HostPlan, step: HostStep): StepScripts {
     case "data-volume":
       return dataVolumeScripts(step);
     case "storage":
-      return storageScripts(step);
+      return storageScripts(plan, step);
     case "github-runner":
       return runnerScripts(plan, step);
     case "edge":

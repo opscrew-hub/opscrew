@@ -69,7 +69,7 @@ import { setupFeeOf } from "../design/cost";
 import { resolveCatalog } from "../design/run";
 import { appServerChange } from "../design/server-changes";
 import { ownServerMemory } from "../design/sizing";
-import { readStorageServers } from "../design/storage-server";
+import { readStorageRemovalContext } from "../destroy/servers";
 import { createDnssrvClient } from "../dnssrv/client";
 import { dnssrvRecordsPlan, preflightDnssrv, syncDnssrvRecords } from "../dnssrv/records";
 import { builderBranch, workflowBranch } from "../environments/branches";
@@ -105,6 +105,7 @@ import {
 } from "../previews/setup";
 import { planProvider, providerProfile, vpsConnector } from "../providers";
 import { PROMOTE_COMMAND } from "../replica/commands";
+import { readPendingStorageRotation } from "../rotate/storage";
 import { readStrict } from "../rotate/values-pending";
 import {
   applyCloudRunner,
@@ -1633,10 +1634,7 @@ async function provisionFlow(
   let applied: Awaited<ReturnType<typeof planAndApply>>;
   let infraApprovalRecorded = false;
   try {
-    const recordedStorage = await readStorageServers(deps.paths).catch(() => undefined);
-    const recordedSizes = Object.fromEntries(
-      Object.entries(recordedStorage?.servers ?? {}).map(([k, v]) => [k, v.volumeGb]),
-    );
+    const storageRemoval = await readStorageRemovalContext(deps, plan, services);
     applied = await planAndApply(deps, {
       engine,
       dir,
@@ -1664,7 +1662,7 @@ async function provisionFlow(
             plan,
             saved,
             cancelledByPlan(plan, saved).map((s) => s.server),
-            { recordedSizes },
+            storageRemoval,
           ),
           ...cancelApprovalNotes(plan, saved),
           ...adoptionNotes(plan, saved, rerun),
@@ -3276,6 +3274,16 @@ export async function runProvision(
       "PostgreSQL maintenance requires a supported single-server plan.",
     );
   if (plan !== undefined) requireNoMoveInProgress(plan);
+  const pendingStorageRotation = await readPendingStorageRotation(deps);
+  if (pendingStorageRotation !== undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `A ${pendingStorageRotation} rotation is still in progress for ${deps.paths.environment}, so OpsCrew will not run provision until it finishes (provision would overwrite the staged keys).`,
+      {
+        hint: `Finish the rotation first with \`opscrew rotate ${pendingStorageRotation}\`, then run \`opscrew provision\` again.`,
+      },
+    );
+  }
   if (
     plan?.target.provider === "aws" ||
     plan?.target.provider === "azure" ||

@@ -36,7 +36,6 @@ import {
 import { cloudProvider } from "@opscrew/providers";
 import { planUptimeTeardown } from "../check/uptime";
 import type { PhaseDeps } from "../context";
-import { readStorageServers } from "../design/storage-server";
 import { providerProfile } from "../providers";
 import {
   checkProvider,
@@ -146,6 +145,7 @@ import {
   forgetExtraCloudServers,
   project,
   readEarlierSnapshots,
+  readStorageRemovalContext,
   removeExtraOwnServers,
   reopenPublicSsh,
   type ServerSnapshot,
@@ -1093,18 +1093,11 @@ export async function destroyOwnServer(
     if (bucket !== undefined) deps.reporter.warn(bucketDeletionWarning(bucket));
     else if (keptBucket !== undefined) deps.reporter.info(bucketStays(keptBucket));
     for (const note of checkPauseNote(plan, uptime)) deps.reporter.info(note);
-    const recordedStorage = await readStorageServers(deps.paths).catch(() => undefined);
-    const recordedSizes = Object.fromEntries(
-      Object.entries(recordedStorage?.servers ?? {}).map(([k, v]) => [k, v.volumeGb]),
+    const { recordedSizes, offsiteCopyDates } = await readStorageRemovalContext(
+      deps,
+      plan,
+      services,
     );
-    const offsiteCopyDates: Record<string, string | undefined> = {};
-    for (const [server, list] of Object.entries(earlier)) {
-      const newest = list
-        ?.filter((d) => d !== "")
-        .sort()
-        .at(-1);
-      if (newest !== undefined) offsiteCopyDates[server] = newest;
-    }
     const servers = serverLines(plan, snapshots, {
       changes: resources,
       offsiteCopyDates,

@@ -13,7 +13,7 @@ import {
   planTeardown,
   planUndo,
 } from "@opscrew/connector-ssh-host";
-import type { ApprovalRecord, ResourceChange } from "@opscrew/contracts";
+import type { ApprovalRecord, RemoteExec, ResourceChange } from "@opscrew/contracts";
 import { listText, plural, readTextIfExists } from "@opscrew/core";
 import { STORAGE_MOUNT, storageFolder } from "@opscrew/iac-templates";
 import {
@@ -27,7 +27,7 @@ import {
 import { CLOUD_PROVIDERS } from "@opscrew/providers";
 import { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { removeStorageServerRecord } from "../design/storage-server";
+import { readStorageServers, removeStorageServerRecord } from "../design/storage-server";
 import { publicSshHostPlan } from "../network";
 import { providerProfile } from "../providers";
 import { deletedStorageVolumes, storageVolumeName } from "../provision/servers";
@@ -47,6 +47,7 @@ import {
   hasExtraServers,
   loginShell,
 } from "../shared/servers";
+import { offsiteLines, readListing } from "../snapshot/store";
 import { serverShell } from "../status/servers";
 import { deletesServer, serverData, serverIdsInPlan } from "./checks";
 import { COMMAND, SHOWS_PLAN_AGAIN } from "./common";
@@ -450,6 +451,55 @@ export async function snapshotServers(
     );
   }
   return ids;
+}
+
+/**
+ * Reads the recorded volume sizes (from `.opscrew/storage-servers.json`) and newest off-site copy
+ * dates (from each storage server's own `<root>/.snapshots` listing, `offsite` set + `about.json`
+ * `taken` dates) for `serverLines` and `removalNotes` (B6, F3). Read-only and best-effort: an
+ * unreachable storage server leaves its off-site copy date unknown rather than blocking destroy or
+ * provision.
+ */
+export async function readStorageRemovalContext(
+  deps: PhaseDeps,
+  plan: DeployPlan,
+  services: { remote?: (host: string) => RemoteExec } = {},
+): Promise<{
+  recordedSizes: Record<string, number | undefined>;
+  offsiteCopyDates: Record<string, string | undefined>;
+}> {
+  const recorded = await readStorageServers(deps.paths).catch(() => undefined);
+  const recordedSizes: Record<string, number | undefined> = Object.fromEntries(
+    Object.entries(recorded?.servers ?? {}).map(([k, v]) => [k, v.volumeGb]),
+  );
+  const offsiteCopyDates: Record<string, string | undefined> = {};
+  const storageNames = new Set<string>([
+    ...(plan.servers ?? []).filter((s) => s.storage !== undefined).map((s) => s.name),
+    ...Object.keys(recorded?.servers ?? {}),
+  ]);
+  for (const name of storageNames) {
+    try {
+      const folder = storageFolder(plan, name)?.root ?? STORAGE_MOUNT;
+      const snapDir = `${folder}/.snapshots`;
+      const shell = await serverShell(deps, plan, name, services);
+      const result = await shell.remote.run(
+        `for f in ${snapDir}/*/about.json; do [ -f "$f" ] && cat "$f"; done; ${offsiteLines(snapDir)}`,
+        { timeoutMs: 15_000 },
+      );
+      if (result.exitCode !== 0) continue;
+      const listing = readListing(result.stdout);
+      const newest = listing.abouts
+        .filter((about) => listing.offsite.has(about.id))
+        .map((about) => about.taken)
+        .filter((taken) => taken !== "")
+        .sort()
+        .at(-1);
+      if (newest !== undefined) offsiteCopyDates[name] = newest;
+    } catch {
+      // Unreachable storage server: report "no off-site copy" rather than blocking teardown.
+    }
+  }
+  return { recordedSizes, offsiteCopyDates };
 }
 
 /**

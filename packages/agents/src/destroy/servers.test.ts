@@ -44,6 +44,7 @@ import { runDestroy } from "./run";
 import {
   confirmExtraServers,
   forgetExtraCloudServers,
+  readStorageRemovalContext,
   serverLines,
   serverSnapshots,
 } from "./servers";
@@ -938,5 +939,76 @@ describe("storage server destroy and removal (T7614)", () => {
     });
     expect(notes[0]).toContain("80 GB");
     expect(notes[0]).toContain("newest off-site copy: 2026-12-11T03:00:00Z");
+  });
+
+  it("readStorageRemovalContext reads recordedSizes and newest off-site copy dates from <root>/.snapshots (F3)", async () => {
+    const deps = await createTestPhaseDeps();
+    const base = testPlan();
+    const plan: DeployPlan = {
+      ...base,
+      servers: [
+        {
+          name: "files",
+          target: { provider: "own", mode: "vps-compose", arch: "amd64" },
+          storage: { kind: "sftp-links", hostname: "storage.shop.example.com", dir: "/mnt/files" },
+        },
+      ],
+    };
+    await recordStorageServer(deps.paths, "files", {
+      kind: "sftp-links",
+      provider: "own",
+      location: "own",
+      volumeGb: 80,
+    });
+    await updateServerAddresses(deps.paths, (current) => ({
+      ...current,
+      servers: { files: { ipv4: "203.0.113.55" } },
+      ownServers: { files: { host: "203.0.113.55", port: 22, user: "deploy", agent: true } },
+    }));
+
+    const remote: RemoteExec = {
+      host: "203.0.113.55",
+      run: async (command) => {
+        if (!command.includes("/mnt/files/.snapshots")) {
+          return { exitCode: 1, stdout: "", stderr: "unexpected path", timedOut: false };
+        }
+        return {
+          exitCode: 0,
+          stdout: [
+            JSON.stringify({
+              id: "20261210T030000Z",
+              kind: "scheduled",
+              taken: "2026-12-10T03:00:00Z",
+              version: "",
+              services: [],
+            }),
+            JSON.stringify({
+              id: "20261211T030000Z",
+              kind: "scheduled",
+              taken: "2026-12-11T03:00:00Z",
+              version: "",
+              services: [],
+            }),
+            JSON.stringify({
+              id: "20261212T030000Z",
+              kind: "manual",
+              taken: "2026-12-12T03:00:00Z",
+              version: "",
+              services: [],
+            }),
+            "offsite 20261210T030000Z",
+            "offsite 20261211T030000Z",
+            "",
+          ].join("\n"),
+          stderr: "",
+          timedOut: false,
+        };
+      },
+    };
+
+    const ctx = await readStorageRemovalContext(deps, plan, { remote: () => remote });
+    expect(ctx.recordedSizes).toEqual({ files: 80 });
+    // Ignores 2026-12-12 (not copied off-site) and picks the newest off-site copy (2026-12-11).
+    expect(ctx.offsiteCopyDates).toEqual({ files: "2026-12-11T03:00:00Z" });
   });
 });

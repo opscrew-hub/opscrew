@@ -102,7 +102,14 @@ export function buildStorageHostPlan(
   );
 
   let storageInput: StorageInput;
-  if (isLinks && options.publicKey !== undefined) {
+  if (isLinks) {
+    if (options.publicKey === undefined) {
+      throw new OpsCrewError(
+        "INVALID_INPUT",
+        `Cannot plan sftp-links storage server ${server.name} without an SFTP public key.`,
+        { hint: `Run \`${options.command}\` again; if this repeats, report it.` },
+      );
+    }
     const networkRange =
       plan.network?.range ?? (plan.network?.mesh !== undefined ? "100.64.0.0/10" : undefined);
     if (networkRange === undefined) {

@@ -9,6 +9,7 @@ import {
   runDestroy,
   savedHostPlanPurpose,
   savedLocalPlanPurpose,
+  storageVolumeName,
 } from "@opscrew/agents";
 import type { ApprovalDecision, ApprovalHandler, ApprovalRequest, Clock } from "@opscrew/contracts";
 import { approvalDecision, OpsCrewError, systemClock } from "@opscrew/core";
@@ -237,11 +238,6 @@ export function confirmMessage(preview: DestroyPreview): string {
 }
 
 /**
- * Runs `opscrew destroy` with `flags` (exported for tests, which pass a fake `destroy`): checks
- * the flags against the plan's target, has the name typed (or takes `--confirm`), builds the
- * typed-name approval handler and prints what was removed and the next steps.
- */
-/**
  * Extra `--confirm` volume names for cloud storage servers (`<app>-<server>-volume`).
  * Own storage servers have no cloud volume to delete, so they return no volume name.
  */
@@ -252,9 +248,14 @@ export function extraStorageVolumeConfirmNames(
     .filter((server) =>
       plan.servers?.some((s) => s.name === server.name && s.storage !== undefined),
     )
-    .map((server) => `${plan.app.name}-${server.name}-volume`);
+    .map((server) => storageVolumeName(plan, server.name));
 }
 
+/**
+ * Runs `opscrew destroy` with `flags` (exported for tests, which pass a fake `destroy`): checks
+ * the flags against the plan's target, has the name typed (or takes `--confirm`), builds the
+ * typed-name approval handler and prints what was removed and the next steps.
+ */
 export async function runDestroyCommand(
   ctx: CliContext,
   flags: DestroyFlags,

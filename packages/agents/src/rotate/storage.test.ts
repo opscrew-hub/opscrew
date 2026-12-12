@@ -1,18 +1,25 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { HostPlan, StorageFacts } from "@opscrew/connector-ssh-host";
 import type { RemoteExec } from "@opscrew/contracts";
+import { fakeSecret } from "@opscrew/core/testing";
+import { copyServerEnvSecrets } from "@opscrew/iac-templates";
 import { describe, expect, it } from "vitest";
 import type { ExtraOwnServerRun } from "../provision/own";
+import { runProvision } from "../provision/run";
 import { updateServerAddresses } from "../shared";
 import { generatedValuesFile } from "../shared/app-secrets";
 import { FILES_HOST, FILES_KNOWN_HOSTS, linksPlan } from "../storage-server/__fixtures__/plans";
 import { ensureStorageValues } from "../storage-server/values";
 import { createTestPhaseDeps } from "../testing/deps";
-import { writeAppValues } from "../values/record";
+import { withBucket } from "../testing/storage";
+import { readAppValues, writeAppValues } from "../values/record";
 import {
   dropExpiredLinkKeys,
   nextStorageLinksFile,
+  nextStorageSftpFile,
   pushStorageEnvAndRedeploy,
+  readPendingStorageRotation,
   rotateStorageLinks,
   rotateStorageSftp,
   STORAGE_LINKS_GRACE_SECONDS,
@@ -279,6 +286,11 @@ describe("rotateStorageLinks (T7613)", () => {
   it("pushStorageEnvAndRedeploy pushes only the rotated STORAGE_* keys to OPSCREW_APP_ENV without touching other secrets (B1, B2)", async () => {
     const deps = await createTestPhaseDeps();
     const plan = linksPlan();
+    await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
+    await writeFile(
+      generatedValuesFile(deps),
+      `${JSON.stringify({ services: { db: { password: fakeSecret("generic-password", "copy-db") } } })}\n`,
+    );
     await writeAppValues(deps, plan, {
       app: {
         SESSION_SECRET: "existing-session-secret",
@@ -348,6 +360,137 @@ describe("rotateStorageLinks (T7613)", () => {
     const pushedSftp = secrets.get("OPSCREW_APP_ENV") ?? "";
     expect(pushedSftp).toContain("SESSION_SECRET=existing-session-secret");
     expect(pushedSftp).toContain("STORAGE_SFTP_PRIVATE_KEY=new-sftp-key");
+  });
+
+  it("preserves provider bucket keys in OPSCREW_APP_ENV without saving them to app_values and updates app copy server env secrets (F1, F2)", async () => {
+    const bucketKey = {
+      accessKeyId: fakeSecret("aws-access-key-id", "r2-rotate"),
+      secretAccessKey: fakeSecret("generic-password", "r2-rotate"),
+    };
+    const deps = await createTestPhaseDeps({
+      env: {
+        ...process.env,
+        OPSCREW_STORAGE_ACCESS_KEY_ID: bucketKey.accessKeyId,
+        OPSCREW_STORAGE_SECRET_ACCESS_KEY: bucketKey.secretAccessKey,
+      },
+    });
+    const base = linksPlan();
+    const withR2 = withBucket(base, "r2");
+    const plan = {
+      ...withR2,
+      app: { ...withR2.app, servers: ["app", "app2"] },
+      servers: [
+        ...(withR2.servers ?? []),
+        {
+          name: "app2",
+          target: {
+            provider: "own" as const,
+            mode: "vps-compose" as const,
+            arch: "amd64" as const,
+          },
+        },
+      ],
+    };
+    await mkdir(dirname(generatedValuesFile(deps)), { recursive: true });
+    await writeFile(
+      generatedValuesFile(deps),
+      `${JSON.stringify({ services: { db: { password: fakeSecret("generic-password", "copy-db") } } })}\n`,
+    );
+    await writeAppValues(deps, plan, {
+      app: {
+        SESSION_SECRET: "existing-session-secret",
+        STORAGE_SIGNING_KEY_ID: "k1",
+        STORAGE_SIGNING_SECRET: "1".repeat(64),
+      },
+      build: {},
+    });
+
+    const secrets = new Map<string, string>();
+    const github = {
+      owner: "acme",
+      repo: "shop",
+      api: {
+        setActionsSecret: async (_o: string, _r: string, name: string, value: string) => {
+          secrets.set(name, value);
+        },
+        setEnvironmentSecret: async (
+          _o: string,
+          _r: string,
+          _e: string,
+          name: string,
+          value: string,
+        ) => {
+          secrets.set(name, value);
+        },
+        dispatchWorkflow: async () => ({
+          runId: 99,
+          url: "https://github.com/acme/shop/actions/runs/99",
+        }),
+        waitForWorkflowRun: async () => ({
+          runId: 99,
+          status: "completed",
+          conclusion: "success",
+          url: "https://github.com/acme/shop/actions/runs/99",
+          updatedAt: "2026-12-11T15:00:01.000Z",
+        }),
+      },
+    } as unknown as Parameters<typeof pushStorageEnvAndRedeploy>[2];
+
+    await pushStorageEnvAndRedeploy(
+      deps,
+      plan,
+      github,
+      { STORAGE_SIGNING_KEY_ID: "k2", STORAGE_SIGNING_SECRET: "2".repeat(64) },
+      {
+        command: "opscrew rotate storage-links",
+        detail: "rotate storage-links (k2)",
+        services: {
+          askStorageKey: async () => bucketKey,
+        },
+      },
+    );
+
+    const appEnv = secrets.get("OPSCREW_APP_ENV") ?? "";
+    expect(appEnv).toContain("STORAGE_SIGNING_KEY_ID=k2");
+    expect(appEnv).toContain(`AWS_ACCESS_KEY_ID=${bucketKey.accessKeyId}`);
+    expect(appEnv).toContain(`AWS_SECRET_ACCESS_KEY=${bucketKey.secretAccessKey}`);
+
+    // Bucket key must NOT be written into local app_values.json (F1).
+    const recorded = await readAppValues(deps);
+    expect(recorded?.app.AWS_ACCESS_KEY_ID).toBeUndefined();
+    expect(recorded?.app.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+    expect(recorded?.app.STORAGE_SIGNING_KEY_ID).toBe("k2");
+
+    // App copy server's env secret is updated alongside OPSCREW_APP_ENV (F2).
+    const copySecretName = copyServerEnvSecrets("app2").appEnv;
+    const copyEnv = secrets.get(copySecretName) ?? "";
+    expect(copyEnv).toContain("STORAGE_SIGNING_KEY_ID=k2");
+    expect(copyEnv).toContain(`STORAGE_SIGNING_SECRET=${"2".repeat(64)}`);
+    expect(copyEnv).toContain(`AWS_ACCESS_KEY_ID=${bucketKey.accessKeyId}`);
+  });
+
+  it("readPendingStorageRotation detects staged files and runProvision refuses mid-rotation (F6)", async () => {
+    const deps = await createTestPhaseDeps();
+    expect(await readPendingStorageRotation(deps)).toBeUndefined();
+
+    const linksFile = nextStorageLinksFile(deps);
+    await mkdir(dirname(linksFile), { recursive: true });
+    await writeFile(linksFile, '{"step":"staged"}\n', { mode: 0o600 });
+    expect(await readPendingStorageRotation(deps)).toBe("storage-links");
+    await expect(runProvision(deps)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("storage-links"),
+    });
+
+    const deps2 = await createTestPhaseDeps();
+    const sftpFile = nextStorageSftpFile(deps2);
+    await mkdir(dirname(sftpFile), { recursive: true });
+    await writeFile(sftpFile, '{"step":"staged"}\n', { mode: 0o600 });
+    expect(await readPendingStorageRotation(deps2)).toBe("storage-sftp");
+    await expect(runProvision(deps2)).rejects.toMatchObject({
+      code: "PHASE_PRECONDITION",
+      message: expect.stringContaining("storage-sftp"),
+    });
   });
 });
 

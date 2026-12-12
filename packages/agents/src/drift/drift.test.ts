@@ -18,6 +18,7 @@ import { fakeSecret } from "@opscrew/core/testing";
 import { renderDeployment } from "@opscrew/iac-templates";
 import { type CloudProvider, DeployPlanSchema, writeArtifact } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
+import { allocateNetwork } from "../network";
 import { deploymentRenderContext } from "../provision/render";
 import { orderedStorageFile, STORAGE_KEY_VARS, storageStateFile } from "../provision/storage";
 import type { ProvisionServices } from "../provision/types";
@@ -38,6 +39,7 @@ import {
   projectRunner,
   ScriptedApprovalHandler,
   SERVER_IPV4,
+  testKeyMaker,
   testPlan,
 } from "../testing";
 import { CONTABO_S3_URL, FakeObjectStorage, RootEngine, withBucket } from "../testing/storage";
@@ -101,6 +103,8 @@ interface DriftScenario {
   pending?: ResourceChange[];
   /** Throw (after writing the plan file) from the refresh-only or the normal plan. */
   failOn?: "refresh" | "plan";
+  /** Optional plan JSON returned by the refresh-only plan. */
+  refreshPlanJson?: unknown;
   /**
    * What `providerSchemas` returns (default: the recorded excerpts); `fail` throws like a failed
    * command.
@@ -173,7 +177,7 @@ class DriftEngine implements IacEngine {
         replace: count("replace"),
       },
       hasDestroy: changes.some((c) => c.action === "delete" || c.action === "replace"),
-      planJson: {},
+      planJson: refreshOnly ? (this.scenario.refreshPlanJson ?? {}) : {},
       ...(drift.length > 0 ? { drift } : {}),
     };
   }
@@ -1416,5 +1420,61 @@ describe("renderDriftReport", () => {
     expect(poolDiff?.detail).toContain("teammate-ip");
     expect(poolDiff?.detail).toContain("opscrew rotate");
     expect(poolDiff?.detail).not.toContain(poolToken);
+  });
+
+  it("reports storage volume size drift from the refresh plan in runDrift (F10)", async () => {
+    const base = testPlan({ deployed: true, domain: "example.com" });
+    const split = {
+      ...base,
+      servers: [
+        {
+          name: "files",
+          target: {
+            provider: "own" as const,
+            mode: "vps-compose" as const,
+            arch: "amd64" as const,
+          },
+          storage: {
+            kind: "sftp-links" as const,
+            hostname: "storage.example.com",
+            dir: "/mnt/files",
+          },
+        },
+      ],
+    };
+    const plan = DeployPlanSchema.parse({
+      ...split,
+      network: allocateNetwork(
+        split,
+        { files: { udpPortsInUse: [], wireguardInterfaces: [] } },
+        testKeyMaker(),
+      ).network,
+    });
+    const env = await setup({
+      plan,
+      services: { cloudflare: fakeCloudflare() },
+      engine: new DriftEngine({
+        refreshPlanJson: {
+          resource_changes: [
+            {
+              address: "module.volume_files.hcloud_volume.this",
+              type: "hcloud_volume",
+              change: {
+                actions: ["update"],
+                before: { size_gb: 80, name: "example-app-files-volume" },
+                after: { size_gb: 50, name: "example-app-files-volume" },
+              },
+            },
+          ],
+        },
+      }),
+    });
+    const report = await runDrift(env.deps, { services: env.services });
+    expect(report.clean).toBe(false);
+    const volDiff = report.host?.differences.find((d) => d.area === "data-volume");
+    expect(volDiff).toBeDefined();
+    expect(volDiff?.title).toBe("Server files: Storage volume (volume-size)");
+    expect(volDiff?.detail).toContain("80 GB");
+    expect(volDiff?.detail).toContain("volumeGb");
   });
 });

@@ -225,7 +225,7 @@ describe("TEMPLATE_REVISIONS", () => {
       "azure-pipelines-deploy": 5,
       "bitbucket-deploy": 5,
       "deploy-steps": 7,
-      "check-script": 3,
+      "check-script": 4,
     });
   });
 });

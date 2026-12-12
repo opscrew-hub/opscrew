@@ -392,6 +392,18 @@ describe.skipIf(reason !== undefined)("the off-server copy on Docker", { timeout
       writeFileSync(nestedB, contentB);
       chmodSync(nestedA, 0o640);
       chmodSync(nestedB, 0o600);
+      // Set a distinct numeric owner on one file so the tar round-trip proves owner preservation
+      // on Linux filesystems (F11; ignored on NTFS bind mounts where uid/gid are fixed by mount).
+      docker([
+        "run",
+        "--rm",
+        "-v",
+        `${storageDir}:/data`,
+        IMAGES.busybox.ref,
+        "sh",
+        "-c",
+        "chown 1000:1000 '/data/nested/deep/two words.txt' || true",
+      ]);
       const beforeMeta = docker([
         "run",
         "--rm",

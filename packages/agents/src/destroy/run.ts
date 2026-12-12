@@ -14,7 +14,6 @@ import { runAwsDestroy } from "../aws";
 import { runAzureDestroy } from "../azure";
 import { planUptimeTeardown, type UptimeStep } from "../check/uptime";
 import type { PhaseDeps } from "../context";
-import { readStorageServers } from "../design/storage-server";
 import { runGcpDestroy } from "../gcp";
 import { destroyHosting } from "../hosting/destroy";
 import { destroyLocalhost } from "../localhost/destroy";
@@ -117,6 +116,7 @@ import {
   extraServersRemaining,
   forgetExtraCloudServers,
   readEarlierSnapshots,
+  readStorageRemovalContext,
   removeExtraOwnServers,
   reopenPublicSsh,
   type ServerSnapshot,
@@ -842,18 +842,7 @@ async function destroyDeployment(
   } else {
     deps.reporter.info("The infrastructure is already deleted; OpsCrew finishes the cleanup.");
   }
-  const recordedStorage = await readStorageServers(deps.paths).catch(() => undefined);
-  const recordedSizes = Object.fromEntries(
-    Object.entries(recordedStorage?.servers ?? {}).map(([k, v]) => [k, v.volumeGb]),
-  );
-  const offsiteCopyDates: Record<string, string | undefined> = {};
-  for (const [server, list] of Object.entries(earlier)) {
-    const newest = list
-      ?.filter((d) => d !== "")
-      .sort()
-      .at(-1);
-    if (newest !== undefined) offsiteCopyDates[server] = newest;
-  }
+  const { recordedSizes, offsiteCopyDates } = await readStorageRemovalContext(deps, plan, services);
   const servers = serverLines(plan, snapshots, {
     changes: preview.changes,
     offsiteCopyDates,

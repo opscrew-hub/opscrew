@@ -8,8 +8,9 @@ import {
 import { testKeyMaker, testPlan } from "@opscrew/agents/testing";
 import type { ApprovalDecision } from "@opscrew/contracts";
 import { OpsCrewError } from "@opscrew/core";
+import * as planSchema from "@opscrew/plan-schema";
 import { DeployPlanSchema } from "@opscrew/plan-schema";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { withServices } from "../deps";
 import { CliExit } from "../exit";
 import { writeProjectPlan } from "../ui/__fixtures__/deploy";
@@ -23,6 +24,7 @@ import { type DestroyFlags, extraStorageVolumeConfirmNames, runDestroyCommand } 
 
 let project: TempProject | undefined;
 afterEach(async () => {
+  vi.restoreAllMocks();
   await project?.cleanup();
   project = undefined;
 });
@@ -134,7 +136,15 @@ async function destroy(
   options: { typed?: string[]; deletesVolume?: boolean; own?: boolean } = {},
 ) {
   project = await tempProject();
-  await writeProjectPlan(project, storageSplitPlan(options.own === true));
+  const plan = storageSplitPlan(options.own === true);
+  if (options.own === true) {
+    await writeProjectPlan(project, plan);
+  } else {
+    // Write a valid plan file so project discovery succeeds, and stub readArtifact to return the
+    // cloud-volume plan shape until Wave 5 enables cloud volume declarations in plan-schema.
+    await writeProjectPlan(project, storageSplitPlan(true));
+    vi.spyOn(planSchema, "readArtifact").mockResolvedValue(plan as never);
+  }
   const prompts = new ScriptedPrompts(options.typed ?? []);
   const ctx = projectContext(project, { interactive: options.typed !== undefined });
   withServices(ctx, { prompts });
@@ -154,6 +164,19 @@ describe("opscrew destroy with a storage server volume (T7614)", () => {
   it("lists <app>-<server>-volume for cloud storage servers and none for own storage servers (L3)", () => {
     expect(extraStorageVolumeConfirmNames(storageSplitPlan(false))).toEqual(["shop-files-volume"]);
     expect(extraStorageVolumeConfirmNames(storageSplitPlan(true))).toEqual([]);
+  });
+
+  it("requires <app>-<server>-volume beside the app name with --confirm on a cloud storage server (F9)", async () => {
+    const missing = await destroy({ confirm: ["shop"] }, { own: false });
+    expect(missing.code).toBe(1);
+    expect(missing.ctx.errors).toContain("shop-files-volume");
+
+    const ok = await destroy({ confirm: ["shop", "shop-files-volume"] }, { own: false });
+    expect(ok.code, ok.ctx.errors).toBe(0);
+    expect(ok.teardown.confirmed).toEqual([
+      { name: "shop", answer: true },
+      { name: "shop-files-volume", answer: true },
+    ]);
   });
 
   it("asks for <app>-<server>-volume interactively beside the app name when a volume is deleted", async () => {
