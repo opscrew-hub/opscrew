@@ -15,6 +15,11 @@ describe("IONOS Cloud's declaration", () => {
       credentials: { envPrefixes: ["IONOS"], redaction: [] },
       // ionosctl keeps its config in $XDG_CONFIG_HOME/ionosctl (docs.ionos.com/cli-ionosctl).
       agentPolicy: { commands: ["ionosctl"], configDirs: ["ionosctl"] },
+      volume: {
+        minGb: 1,
+        maxGb: 4096,
+        resize: "unknown",
+      },
     });
   });
 
