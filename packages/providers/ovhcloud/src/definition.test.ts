@@ -811,8 +811,11 @@ describe.skipIf(!runIt)("OVHcloud's module validates (integration)", () => {
       300_000,
     );
   }
+});
 
+describe("OVHcloud volume module", () => {
   it("declares volume pricing, builds volume module arguments, and passes volume_ids to the server module", () => {
+    expect(definition.offering.volume?.perGbMonth).toBeGreaterThan(0);
     const vol = definition.terraform.volumeModule;
     expect(vol?.name).toBe("ovhcloud-volume");
     expect(

@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { linodeConnector } from "./connector";
+import { LINODE_CREDENTIALS, linodeConnector } from "./connector";
 
 describe("linodeConnector", () => {
+  it("requests linodes, firewall, images, volumes, and account scopes", () => {
+    expect(LINODE_CREDENTIALS.scopes).toEqual([
+      "linodes:read_write",
+      "firewall:read_write",
+      "images:read_write",
+      "volumes:read_write",
+      "account:read_only",
+    ]);
+  });
   it("reports missing LINODE_TOKEN cleanly while keeping static fallback available", async () => {
     const connector = linodeConnector({ env: {} });
     expect(connector.id).toBe("linode");

@@ -221,7 +221,7 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
     volume: {
       minGb: 1,
       maxGb: 4096,
-      resize: "unknown",
+      resize: "stopped",
     },
   },
   {

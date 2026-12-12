@@ -15,6 +15,7 @@ import {
   provisionedStorage,
   readStorageServers,
   requireStorageKept,
+  requireValidVolumeName,
   STORAGE_DNS_PROVIDERS,
   STORAGE_SERVER_MIN_MB,
   storageEdgeLimits,
@@ -239,6 +240,57 @@ describe("the storage server's hostname", () => {
       );
     }
   });
+
+  it("refuses a cloud volume name over 32 characters, not starting with a letter, or containing -- or __", () => {
+    const dns = { provider: "cloudflare", domain: "shop.example.com" } as const;
+    // 32 chars exact is allowed: "inventory-service" (17) + "-" + "storag" (6) + "-volume" (7) = 31; +1 = 32.
+    expect(() =>
+      designedStorage("storage", SFTP, dns, [], { app: "inventory-service", provider: "linode" }),
+    ).not.toThrow();
+    // 36 chars: "inventory-service-eu-storage-volume"
+    expect(() =>
+      designedStorage("storage", SFTP, dns, [], {
+        app: "inventory-service-eu",
+        provider: "linode",
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "INVALID_INPUT",
+        message: expect.stringMatching(
+          /Server storage.*inventory-service-eu-storage-volume.*35 characters.*at most 32/,
+        ),
+        hint: expect.stringContaining(
+          "Pick a shorter server name for storage in opscrew/plan.yaml",
+        ),
+      }),
+    );
+    // Starting with a digit
+    expect(() => requireValidVolumeName("1shop", "files")).toThrow(
+      expect.objectContaining({
+        code: "INVALID_INPUT",
+        message: expect.stringMatching(
+          /Server files.*"1shop-files-volume" must start with a letter/,
+        ),
+      }),
+    );
+    // Double hyphen or double underscore
+    expect(() => requireValidVolumeName("my--shop", "files")).toThrow(
+      expect.objectContaining({
+        code: "INVALID_INPUT",
+        message: expect.stringMatching(/cannot contain "--" or "__"/),
+      }),
+    );
+    expect(() => requireValidVolumeName("my__shop", "files")).toThrow(
+      expect.objectContaining({
+        code: "INVALID_INPUT",
+        message: expect.stringMatching(/cannot contain "--" or "__"/),
+      }),
+    );
+    // Own servers have no cloud volume, so they are exempt.
+    expect(() =>
+      designedStorage("storage", SFTP, dns, [], { app: "inventory-service-eu", provider: "own" }),
+    ).not.toThrow();
+  });
 });
 
 describe("what a provisioned storage server can't do", () => {
@@ -383,7 +435,7 @@ describe("the storage server's cost (SC-7609)", () => {
         provider: id,
         ...(volume.pricing.billing === "monthly" ? { billing: "monthly" } : {}),
       });
-      expect(total.asOf).toBe(volume.pricing.pricesAsOf);
+      expect(total.asOf).toBe([AS_OF, volume.pricing.pricesAsOf].sort()[0]);
     },
   );
 

@@ -81,10 +81,14 @@ export const STATIC_RATES: UpCloudRates = {
 };
 
 /**
- * Dated static published price for UpCloud MaxIOPS Block Storage (net EUR per GB-month, excl. VAT).
+ * Dated static published price for UpCloud MaxIOPS Block Storage (net EUR per GB for OpsCrew's
+ * 730-hour month, excl. VAT), converted from UpCloud's 30-day rate (€0.22/GB/30 days, billed
+ * hourly).
  *
- * Source: https://upcloud.com/pricing/ read 2026-12-12 (€0.22/GB/month, billed hourly).
+ * Source: https://upcloud.com/pricing/ read 2026-12-12.
  */
-export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.22;
+export const STATIC_VOLUME_PER_GB_MONTH_EUR = Number(
+  ((0.22 * HOURS_A_MONTH) / HOURS_PER_30_DAYS).toFixed(4),
+);
 export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
 export const STATIC_VOLUME_PRICING_SOURCE = "https://upcloud.com/pricing/";

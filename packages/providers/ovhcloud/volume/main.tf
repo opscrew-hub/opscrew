@@ -1,7 +1,8 @@
+# ovh_cloud_storage_block_volume has no labels/tags argument in ovh/ovh 2.25.0.
 resource "ovh_cloud_storage_block_volume" "main" {
   service_name = var.project_id
-  region_name  = var.location
+  region       = var.location
   name         = var.name
   size         = var.size_gb
-  type         = "high-speed"
+  volume_type  = "HIGH_SPEED"
 }

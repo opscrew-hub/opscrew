@@ -1169,10 +1169,16 @@ describe("IONOS Cloud definition leaks", () => {
     });
     expect(written).not.toContain(TOKEN);
   });
+});
 
-  it("declares volume pricing and builds volume module arguments", () => {
+describe("IONOS volume module", () => {
+  it("declares Essential volume pricing, sets licence_type = OTHER, and builds volume module arguments", () => {
+    expect(definition.offering.volume?.perGbMonth).toBeCloseTo(0.0406, 4);
+    expect(definition.offering.volume?.billing).toBe("hourly");
     const vol = definition.terraform.volumeModule;
     expect(vol?.name).toBe("ionos-volume");
+    expect(vol?.files["main.tf"]).toContain('disk_type     = "ESSENTIAL"');
+    expect(vol?.files["main.tf"]).toContain('licence_type  = "OTHER"');
     expect(
       vol?.arguments({
         prefix: "files_",

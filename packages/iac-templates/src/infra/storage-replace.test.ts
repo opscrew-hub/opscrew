@@ -127,6 +127,7 @@ describe("a storage server's replacement keeps its volume", () => {
           expect(init.exitCode, init.stdout + init.stderr).toBe(0);
           const server = serverResourceAddress(plan, STORAGE_SERVER) ?? "";
           const placeholderFor = (variable: string): string => {
+            // scaleway-sdk-go validates key and UUID syntax during provider configure even with -refresh=false.
             if (variable === "SCW_ACCESS_KEY") return `SCW${"X".repeat(17)}`;
             if (variable === "SCW_SECRET_KEY" || variable === "SCW_DEFAULT_PROJECT_ID") {
               return "00000000-0000-0000-0000-000000000001";
