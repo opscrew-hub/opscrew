@@ -265,6 +265,10 @@ Anything not stated on those pages is marked **unverified**.
 
 ### R8.1 Keeping the origin reachable only from CloudFront
 
+> **Superseded by R8.8 (#330's review, 2026-12-12).** A refresh reads the header's value back from
+> the distribution and the ALB rule into state and every later plan, whatever `ignore_changes`
+> says, so the secret header below can't be kept out of state. T3413 uses a VPC origin instead.
+
 Two layers, matching the ALB guide's own recommendation:
 
 1. **Network layer: the AWS-managed prefix list.** CloudFront publishes
@@ -420,7 +424,62 @@ drops to CloudFront's rate for traffic served through it.
 `components.edge` (`cloudfront-acm`, `pins.cloudFront`), not as an edge-provider package; see
 `tasks.md` wave 5.
 
+### R8.8 The VPC origin: an internal ALB only CloudFront reaches (lead decision, #330's review)
+
+**Checked:** 2026-12-12, official AWS pages (citations below).
+
+- **What it is:** CloudFront reaches "Application Load Balancers (ALBs), Network Load Balancers
+  (NLBs), and EC2 instances in private subnets" over "a private, secure connection", through "a
+  service-managed elastic network interface (ENI) that CloudFront creates after you define your VPC
+  origin resource". The origin is then not on the internet at all, so no shared secret is needed.
+- **Requirements:**
+  - **Internet gateway:** "You need to add an internet gateway to the VPC that has your VPC origin
+    resources ... The internet gateway is not used for routing traffic to origins inside the
+    subnet." OpsCrew's VPC has one; a pinned VPC gets a plan-time check (a route to one).
+  - **Private subnet** "with at least one available IPv4 address" for CloudFront's ENI. OpsCrew's
+    VPC always has two private subnets (`private_a`, `private_b`); a pinned VPC needs private
+    subnets in two zones, as the ALB does anyway.
+  - **The origin must be "fully deployed and in Active status"** before the VPC origin can use it;
+    the VPC origin takes "up to 15 minutes" to deploy (the provider's default timeouts are 15m).
+  - **Security group:** the origin needs one, admitting CloudFront by either "the CloudFront managed
+    prefix list" ("For an IPv4 VPC origin, use only `com.amazonaws.global.cloudfront.origin-facing`")
+    or CloudFront's service-managed group `CloudFront-VPCOrigins-Service-SG`, which exists only after
+    the VPC origin is created ("further restrictive as it restricts the traffic only to your
+    CloudFront distributions"). OpsCrew uses the IPv4 prefix list: it can be set before the VPC
+    origin exists (one apply), and the internal ALB has no route from the internet anyway. The list
+    keeps its weight of 55 (R8.1), so it gets its own security group.
+  - **Not supported:** gRPC, Lambda@Edge origin triggers; inbound NACL rules aren't evaluated.
+- **Who can use it:** the VPC origin is the account's own resource; "CloudFront supports sharing VPC
+  origins across AWS accounts" only by sharing it explicitly (console or AWS RAM). OpsCrew shares
+  nothing, so only the account's own distributions reach the ALB.
+- **Regions:** VPC origins are supported in a listed set of commercial Regions, which includes all
+  five OpsCrew offers (`us-east-1`, `us-west-2`, `eu-central-1`, `eu-north-1`, `ap-southeast-1`).
+  Some zones are excepted, among them `us-east-1`'s `use1-az3`. **Unverified:** what happens when
+  one of the ALB's two subnets is in an excepted zone (OpsCrew's VPC takes the Region's first two
+  zone names, which map to account-specific zone ids). To confirm in the live test.
+- **Cost:** no charge of its own on the pricing page; origin fetches from AWS origins are free,
+  "including origins in private subnets through VPC origins".
+- **Terraform/OpenTofu:** `aws_cloudfront_vpc_origin` with one `vpc_origin_endpoint_config` block:
+  `name`, `arn` (the ALB's), `http_port`, `https_port`, `origin_protocol_policy`, and
+  `origin_ssl_protocols { items, quantity }`; it exports `id`, `arn` and `etag`; create, update and
+  delete time out after 15 minutes by default. The distribution's `origin` names it in a
+  `vpc_origin_config { vpc_origin_id }` block, with the ALB's DNS name as `domain_name`.
+- **Switching an existing app:** an ALB's `Scheme` (`internet-facing | internal`) "Update requires:
+  Replacement" (CloudFormation's reference for `AWS::ElasticLoadBalancingV2::LoadBalancer`), and
+  "The DNS name of an internal load balancer is publicly resolvable to the private IP addresses of
+  the nodes". So turning CloudFront on replaces the ALB, and the app is unreachable at the old ALB
+  address until the domain points at CloudFront. OpsCrew keeps the ALB internet-facing until the
+  apply that creates the distribution (once the certificates are issued), so that window is one
+  apply plus DNS propagation. Internal ALBs use IPv4 ("Internal load balancers must use `ipv4`"),
+  so the VPC origin is IPv4 and only the IPv4 prefix list is needed; viewers still reach CloudFront
+  over IPv6.
+- **No blocker found.** The fallback in `tasks.md` (a connector-owned ALB rule plus a
+  KeyValueStore-fed Function) isn't needed.
+
 ### Citations (R8)
+- CloudFront VPC origins (requirements, security group, sharing, Regions): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html (checked 2026-12-12)
+- `aws_cloudfront_vpc_origin` (arguments, timeouts): https://github.com/hashicorp/terraform-provider-aws/blob/main/website/docs/r/cloudfront_vpc_origin.html.markdown (checked 2026-12-12)
+- ALB `Scheme` and `IpAddressType` (replacement on update; internal is IPv4): https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-elasticloadbalancingv2-loadbalancer.html (checked 2026-12-12)
 - CloudFront managed prefix list: https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/LocationsOfEdgeServers.html (checked 2026-12-12)
 - Managed prefix list weights (CloudFront 55): https://docs.aws.amazon.com/vpc/latest/userguide/working-with-aws-managed-prefix-lists.html (checked 2026-12-12)
 - Restricting an ALB origin to CloudFront (custom header, listener rule, HTTPS, rotation, prefix list): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/restrict-access-to-load-balancer.html (checked 2026-12-12)
