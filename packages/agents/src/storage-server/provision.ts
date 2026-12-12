@@ -83,7 +83,7 @@ export async function setOwnStorageServerAddress(
       "PHASE_PRECONDITION",
       `Server ${server.name}'s public IPv4 address is not recorded yet, so OpsCrew can't render its Cloudflare DNS records. Nothing was changed.`,
       {
-        hint: `Record server ${server.name}'s IPv4 address (for example by running \`opscrew provision\` with its IPv4 host or updating .opscrew/server.json), then run \`opscrew provision\` again.`,
+        hint: `Remove \`ownServers.${server.name}\` from .opscrew/server.json, run \`opscrew design\` again and give the server's IPv4 address as its host, then run \`opscrew provision\`.`,
       },
     );
   }

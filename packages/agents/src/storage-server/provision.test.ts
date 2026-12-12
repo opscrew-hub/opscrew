@@ -233,9 +233,10 @@ describe("storage-server provision helpers (T7612)", () => {
         files: { host: "files.internal.example", port: 22, user: "deploy", agent: true },
       },
     }));
-    await expect(setOwnStorageServerAddress(deps.paths, plan, {})).rejects.toThrow(
-      /Server files's public IPv4 address is not recorded yet/,
-    );
+    await expect(setOwnStorageServerAddress(deps.paths, plan, {})).rejects.toMatchObject({
+      message: expect.stringMatching(/Server files's public IPv4 address is not recorded yet/),
+      hint: "Remove `ownServers.files` from .opscrew/server.json, run `opscrew design` again and give the server's IPv4 address as its host, then run `opscrew provision`.",
+    });
 
     await updateServerAddresses(deps.paths, (r) => ({
       ...r,
