@@ -110,6 +110,7 @@ interface FixtureRunOptions {
   imagePresent?: boolean;
   lockHeld?: boolean;
   canaryRunning?: boolean;
+  stopped?: boolean;
   tamperRecipe?: boolean;
   tamperBundle?: boolean;
   startExitCode?: number;
@@ -176,6 +177,14 @@ async function runCrashLoopFixture(opts: FixtureRunOptions = {}) {
       migrationRecord: MIG_A,
     };
     writeFileSync(join(appDir, ".release.previous"), `${JSON.stringify(prev)}\n`, "utf8");
+  }
+
+  if (opts.stopped) {
+    writeFileSync(
+      join(appDir, ".stopped"),
+      JSON.stringify({ stoppedAt: "2026-12-11T10:00:00Z", runId: "1-1" }),
+      "utf8",
+    );
   }
 
   if (opts.envPrevious !== null) {
@@ -724,6 +733,14 @@ describe.runIf(SH_AVAILABLE)(
       expect(canary.dockerCalls.filter((c) => c.startsWith("run "))).toEqual([]);
       expect(canary.startCalls).toEqual([]);
       expect(canary.actions).toEqual([]);
+
+      const stopped = await runCrashLoopFixture({ stopped: true, restartCount: 5 });
+      expect(stopped.status).toBe(0);
+      expect(stopped.dockerCalls).toEqual([]);
+      expect(stopped.startCalls).toEqual([]);
+      expect(stopped.actions).toEqual([]);
+      expect(stopped.paused).toBeUndefined();
+      expect(stopped.state).toBeUndefined();
     });
 
     it("ignores restarts from stopped containers belonging to an older release image", async () => {
