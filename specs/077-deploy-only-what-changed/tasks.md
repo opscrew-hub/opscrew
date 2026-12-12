@@ -423,7 +423,9 @@ are 077's to fix (moved here from #298 and #299 under the found-bug rule in `AGE
     - **`AFFECTED_REVISIONS`** lists the templates before this fix (`gha-deploy` ≤ 6,
       `deploy-steps` ≤ 7, `forgejo-gitea-deploy` ≤ 8), for the advisory the release publishes.
       076 wave 3 and #283 took the revisions in between, and the wave's own fix rounds used some
-      that never shipped, so the fix ships at 7, 8 and 9.
+      that never shipped, so the fix ships at 7, 8 and 9. The advisory's `id` in `affected.ts` is a
+      placeholder (`opscrew-077-values-before-start`); the lead replaces it with the private
+      advisory's GHSA id before the 0.2.15 release (#331's review, N2).
   - **Verify:** as T7717.
   - **Effort:** high.
 

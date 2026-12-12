@@ -23,7 +23,7 @@ import {
   writeFileAtomic,
 } from "@opscrew/core";
 import {
-  CADDY_MEMORY_MB,
+  STORAGE_CADDY_MEMORY_MB,
   STORAGE_NAMES,
   scheduleHours,
   VERIFIER_MEMORY_MB,
@@ -78,7 +78,7 @@ const GARAGE_SERVICE = "garage";
 export function storageEdgeLimits(storage: Pick<StorageServer, "kind"> | undefined): MemoryLimit[] {
   if (storage === undefined) return [];
   return [
-    { name: "the storage edge's Caddy", memoryMb: CADDY_MEMORY_MB },
+    { name: "the storage edge's Caddy", memoryMb: STORAGE_CADDY_MEMORY_MB },
     ...(storage.kind === "sftp-links"
       ? [{ name: "the link verifier", memoryMb: VERIFIER_MEMORY_MB }]
       : []),
