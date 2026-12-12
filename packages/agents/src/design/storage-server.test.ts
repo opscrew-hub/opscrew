@@ -322,7 +322,7 @@ describe("what a provisioned storage server can't do", () => {
   it("reads kind, provider, location and volumeGb from the record rather than terraform.tfvars.json", async () => {
     const deps = await createTestPhaseDeps();
     expect(await readStorageServers(deps.paths)).toBeUndefined();
-    expect(await provisionedStorage(deps.paths, "files", undefined)).toEqual({});
+    expect(await provisionedStorage(deps.paths, "files")).toEqual({});
     await mkdir(deps.paths.stateDir, { recursive: true });
     await writeFile(
       storageServersFile(deps.paths),
@@ -339,22 +339,13 @@ describe("what a provisioned storage server can't do", () => {
       join(infra, "terraform.tfvars.json"),
       JSON.stringify({ files_location: "nbg1", files_volume_gb: 20 }),
     );
-    expect(await provisionedStorage(deps.paths, "files", undefined)).toEqual({
+    expect(await provisionedStorage(deps.paths, "files")).toEqual({
       kind: "s3",
       provider: "hetzner",
       location: "fsn1",
       volumeGb: 50,
     });
-    expect(
-      await provisionedStorage(deps.paths, "files", {
-        infraDir: "infra",
-        location: "nbg1",
-        volumeGb: 20,
-      }),
-    ).toEqual({ kind: "s3", provider: "hetzner", location: "fsn1", volumeGb: 50 });
-    expect(
-      await provisionedStorage(deps.paths, "other", { infraDir: "infra", location: undefined }),
-    ).toEqual({});
+    expect(await provisionedStorage(deps.paths, "other")).toEqual({});
   });
 
   it("stops on a damaged record rather than guess", async () => {

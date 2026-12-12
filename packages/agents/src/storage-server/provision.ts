@@ -73,10 +73,20 @@ export async function setOwnStorageServerAddress(
 ): Promise<void> {
   const server = storageServerOf(plan);
   if (server === undefined || server.target.provider !== "own") return;
-  const address =
-    plan.dns.provider === "cloudflare"
-      ? await recordedServerAddress(paths, server.name)
-      : undefined;
+  if (plan.dns.provider !== "cloudflare") {
+    setAddressVariables(env, undefined, `${server.name}_`);
+    return;
+  }
+  const address = await recordedServerAddress(paths, server.name);
+  if (address === undefined) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `Server ${server.name}'s public IPv4 address is not recorded yet, so OpsCrew can't render its Cloudflare DNS records. Nothing was changed.`,
+      {
+        hint: `Record server ${server.name}'s IPv4 address (for example by running \`opscrew provision\` with its IPv4 host or updating .opscrew/server.json), then run \`opscrew provision\` again.`,
+      },
+    );
+  }
   setAddressVariables(env, address, `${server.name}_`);
 }
 
@@ -101,31 +111,27 @@ const VolumePlanJsonSchema = z.object({
  * Refuses, before the infrastructure approval, any plan whose JSON lowers `size_gb` on a
  * `module.volume_*` resource (for example a volume grown in the provider's console).
  */
-export function refuseVolumeShrink(
-  plan: Pick<DeployPlan, "servers">,
-  saved: Pick<SavedPlan, "planJson"> | undefined,
-): void {
+export function refuseVolumeShrink(saved: Pick<SavedPlan, "planJson"> | undefined): void {
   if (saved?.planJson === undefined) return;
   const parsed = VolumePlanJsonSchema.safeParse(saved.planJson);
-  if (!parsed.success) return;
+  if (!parsed.success) {
+    throw new OpsCrewError(
+      "INTERNAL",
+      "OpsCrew couldn't read the infrastructure plan's changes to check the storage volume's size. Nothing was changed. Run the command again; if it repeats, report it.",
+    );
+  }
   for (const rc of parsed.data.resource_changes ?? []) {
-    if (!rc.address.startsWith("module.volume_")) continue;
+    const match = /^module\.volume_([a-z][a-z0-9-]*)\./.exec(rc.address);
+    if (match?.[1] === undefined) continue;
     const actions = rc.change?.actions ?? [];
     if (!actions.includes("update") && !actions.includes("replace")) continue;
     const beforeSize = rc.change?.before?.size_gb;
     const afterSize = rc.change?.after?.size_gb;
     if (typeof beforeSize !== "number" || typeof afterSize !== "number") continue;
     if (afterSize < beforeSize) {
-      const serverName = /^module\.volume_([a-z][a-z0-9-]*)\./.exec(rc.address)?.[1];
-      const serverLabel = serverName !== undefined ? `server ${serverName}'s` : "the storage";
-      const storage = storageServerOf(plan);
-      const subject =
-        storage !== undefined && serverName === undefined
-          ? `server ${storage.name}'s`
-          : serverLabel;
       throw new OpsCrewError(
         "PHASE_PRECONDITION",
-        `This infrastructure plan would shrink ${subject} volume from ${beforeSize} GB to ${afterSize} GB (${rc.address}), and cloud providers only grow a volume. Nothing was changed.`,
+        `This infrastructure plan would shrink server ${match[1]}'s volume from ${beforeSize} GB to ${afterSize} GB (${rc.address}), and cloud providers only grow a volume. Nothing was changed.`,
         {
           hint: `Raise \`volumeGb\` to at least ${beforeSize} in opscrew/plan.yaml, then run \`opscrew design\` and \`opscrew provision\` again.`,
         },

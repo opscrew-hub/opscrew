@@ -238,19 +238,16 @@ export async function readStorageServers(
  * recorded there.
  */
 export async function provisionedStorage(
-  paths: Pick<ProjectPaths, "root" | "stateDir">,
+  paths: Pick<ProjectPaths, "stateDir">,
   name: string,
-  deployed:
-    | { infraDir?: string; location?: string | undefined; volumeGb?: number | undefined }
-    | undefined = undefined,
 ): Promise<ProvisionedStorage> {
   const recorded = (await readStorageServers(paths))?.servers[name];
-  const location = recorded?.location ?? deployed?.location;
-  const volumeGb = recorded?.volumeGb ?? deployed?.volumeGb;
+  if (recorded === undefined) return {};
   return {
-    ...(recorded === undefined ? {} : { kind: recorded.kind, provider: recorded.provider }),
-    ...(location === undefined ? {} : { location }),
-    ...(volumeGb === undefined ? {} : { volumeGb }),
+    kind: recorded.kind,
+    provider: recorded.provider,
+    ...(recorded.location === undefined ? {} : { location: recorded.location }),
+    ...(recorded.volumeGb === undefined ? {} : { volumeGb: recorded.volumeGb }),
   };
 }
 

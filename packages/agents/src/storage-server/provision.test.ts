@@ -14,6 +14,7 @@ import { createTestPhaseDeps } from "../testing/deps";
 import { FILES_KNOWN_HOSTS, linksPlan } from "./__fixtures__/plans";
 import { LINK_KEYS_FILE, linkKeysText } from "./keys-file";
 import {
+  recordAppliedStorageServer,
   refuseVolumeShrink,
   setOwnStorageServerAddress,
   storageServerHostPlans,
@@ -168,10 +169,9 @@ describe("storage-server provision helpers (T7612)", () => {
     ).toEqual({ volumeId: "vol-1", devicePath: "/dev/sdb", sizeGb: 50 });
   });
 
-  it("refuses an infrastructure plan that shrinks size_gb on any module.volume_* resource", () => {
-    const plan = storagePlan({ volumeGb: 50 });
+  it("refuses an infrastructure plan that shrinks size_gb on any module.volume_* resource and fails closed on unreadable planJson", () => {
     expect(() =>
-      refuseVolumeShrink(plan, {
+      refuseVolumeShrink({
         planJson: {
           resource_changes: [
             {
@@ -181,10 +181,10 @@ describe("storage-server provision helpers (T7612)", () => {
           ],
         },
       }),
-    ).toThrow(/shrink.*80 GB to 50 GB/i);
+    ).toThrow(/shrink server files's volume from 80 GB to 50 GB/i);
 
     try {
-      refuseVolumeShrink(plan, {
+      refuseVolumeShrink({
         planJson: {
           resource_changes: [
             {
@@ -198,9 +198,18 @@ describe("storage-server provision helpers (T7612)", () => {
       expect((err as { hint?: string }).hint).toMatch(/raise `volumeGb` to at least 80/i);
     }
 
+    // Fails closed when planJson cannot be parsed (L2).
+    expect(() =>
+      refuseVolumeShrink({
+        planJson: { resource_changes: "not-an-array" },
+      }),
+    ).toThrow(
+      /couldn't read the infrastructure plan's changes to check the storage volume's size/i,
+    );
+
     // Growing is allowed.
     expect(() =>
-      refuseVolumeShrink(plan, {
+      refuseVolumeShrink({
         planJson: {
           resource_changes: [
             {
@@ -213,9 +222,21 @@ describe("storage-server provision helpers (T7612)", () => {
     ).not.toThrow();
   });
 
-  it("passes an own storage server's recorded IPv4 and IPv6 to the engine for Cloudflare DNS", async () => {
+  it("passes an own storage server's recorded IPv4 and IPv6 to the engine for Cloudflare DNS, and refuses when only a hostname is recorded", async () => {
     const deps = await createTestPhaseDeps();
     const plan = storagePlan({ own: true, dnsProvider: "cloudflare" });
+
+    // Refuses before rendering when host is a DNS name rather than a recorded IPv4 (L3).
+    await updateServerAddresses(deps.paths, (r) => ({
+      ...r,
+      ownServers: {
+        files: { host: "files.internal.example", port: 22, user: "deploy", agent: true },
+      },
+    }));
+    await expect(setOwnStorageServerAddress(deps.paths, plan, {})).rejects.toThrow(
+      /Server files's public IPv4 address is not recorded yet/,
+    );
+
     await updateServerAddresses(deps.paths, (r) => ({
       ...r,
       servers: { files: { ipv4: "203.0.113.40", ipv6: "2001:db8::40" } },
@@ -224,6 +245,23 @@ describe("storage-server provision helpers (T7612)", () => {
     await setOwnStorageServerAddress(deps.paths, plan, env);
     expect(env.TF_VAR_files_server_ipv4).toBe("203.0.113.40");
     expect(env.TF_VAR_files_server_ipv6).toBe("2001:db8::40");
+  });
+
+  it("persists the grown volumeGb in .opscrew/storage-servers.json as soon as recordAppliedStorageServer runs, even if a later host plan fails", async () => {
+    const deps = await createTestPhaseDeps();
+    const initial = storagePlan({ volumeGb: 50 });
+    await recordAppliedStorageServer(deps, initial);
+    const grown = storagePlan({ volumeGb: 80 });
+    await recordAppliedStorageServer(deps, grown);
+    const afterGrow = await provisionedStorage(deps.paths, "files");
+    expect(afterGrow.volumeGb).toBe(80);
+    // Subsequent design check refuses shrinking back to 50 even if a later host plan failed.
+    const nextStorage = initial.servers?.[0]?.storage;
+    const nextTarget = initial.servers?.[0]?.target;
+    if (nextStorage === undefined || nextTarget === undefined) throw new Error("missing server");
+    expect(() =>
+      requireStorageKept("files", afterGrow, { storage: nextStorage, target: nextTarget }),
+    ).toThrow(/volume is 80 GB, and opscrew\/plan\.yaml makes it 50 GB/);
   });
 
   it("waits on --plan-only when the server or volume device path is not yet known", async () => {
@@ -339,7 +377,7 @@ describe("storage-server provision helpers (T7612)", () => {
     });
 
     // A later design refuses changing kind, provider, location, or shrinking volumeGb.
-    const prov = await provisionedStorage(deps.paths, "files", undefined);
+    const prov = await provisionedStorage(deps.paths, "files");
     expect(() =>
       requireStorageKept("files", prov, {
         storage: { kind: "s3", hostname: "storage.example.com", volumeGb: 50 },
