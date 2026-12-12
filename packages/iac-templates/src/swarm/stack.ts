@@ -23,6 +23,7 @@
  *   update or rolled it back (the stamp reads the service through `swarm-status`, a read-only proxy
  *   of the manager's Docker API that answers two reads about this app and nothing else)
  */
+import { isDeepStrictEqual } from "node:util";
 import { listText, OpsCrewError, sha256Hex } from "@opscrew/core";
 import {
   type DeployPlan,
@@ -174,6 +175,15 @@ const STATUS_PORT = 8080;
 
 /** The memory limit of `swarm-status`, as the add-ons' read-only Docker proxy's. */
 const STATUS_MEMORY_MB = 32;
+
+/**
+ * The service of the stack that reads the app's service for the stamp, through a proxy of Docker's
+ * socket that passes only those reads (ADR 0036's read-only Docker proxy).
+ */
+export const SWARM_STATUS_SERVICE = "swarm-status";
+
+/** The one capability Caddy's binary carries as a file capability: without it, it does not start. */
+const CADDY_CAPABILITIES = ["NET_BIND_SERVICE"];
 
 const DB_ENV = [
   ["POSTGRES_USER", PORTAINER_STACK_VARIABLES.dbUser],
@@ -436,6 +446,19 @@ function swarmCaddyPorts(web: PortainerWeb): string[] | undefined {
 }
 
 /**
+ * Whether `spec`, a service of a Swarm stack file as parsed, has the capabilities of the stack's
+ * Caddy as OpsCrew renders it: Caddy's pinned image with every capability dropped but the one its
+ * binary needs ({@link CADDY_CAPABILITIES}).
+ */
+export function hasSwarmCaddyCapabilities(spec: Record<string, unknown>): boolean {
+  return (
+    spec.image === IMAGES.caddy.ref &&
+    isDeepStrictEqual(spec.cap_drop, ["ALL"]) &&
+    isDeepStrictEqual(spec.cap_add, CADDY_CAPABILITIES)
+  );
+}
+
+/**
  * The two reads of Docker's API that `swarm-status` passes, about the app's service of the stack
  * `stack` (`<stack>_app`): the service, and its tasks Swarm keeps running, with exactly this query
  * string (the stamp sends it as it is here, and anything else gets 403).
@@ -499,13 +522,32 @@ function statusCaddyfile(stack: string): string {
 function statusService(): Record<string, unknown> {
   return {
     image: IMAGES.caddy.ref,
-    configs: [{ source: "swarm-status", target: "/etc/caddy/Caddyfile" }],
+    configs: [{ source: SWARM_STATUS_SERVICE, target: "/etc/caddy/Caddyfile" }],
     volumes: ["/var/run/docker.sock:/var/run/docker.sock"],
     read_only: true,
     tmpfs: ["/data", "/config"],
     cap_drop: ["ALL"],
-    cap_add: ["NET_BIND_SERVICE"],
+    cap_add: CADDY_CAPABILITIES,
   };
+}
+
+/**
+ * Whether `spec`, a service of a Swarm stack file as parsed, is {@link SWARM_STATUS_SERVICE} as
+ * OpsCrew renders it: Caddy's pinned image, Docker's socket as its only volume, its Caddyfile as its
+ * only config, a read-only root, every capability dropped but Caddy's one, no published port, only
+ * the `status` network, and not privileged.
+ */
+export function isSwarmStatusService(spec: Record<string, unknown>): boolean {
+  const rendered = statusService();
+  return (
+    hasSwarmCaddyCapabilities(spec) &&
+    isDeepStrictEqual(spec.volumes, rendered.volumes) &&
+    isDeepStrictEqual(spec.configs, rendered.configs) &&
+    spec.read_only === true &&
+    spec.ports === undefined &&
+    isDeepStrictEqual(spec.networks, [STATUS_NETWORK]) &&
+    spec.privileged !== true
+  );
 }
 
 /**
@@ -771,8 +813,7 @@ export function renderSwarmStack(
       ],
       ...(web.mode === "caddy" ? {} : { read_only: true, tmpfs: ["/data", "/config"] }),
       cap_drop: ["ALL"],
-      // Caddy's binary carries this file capability, so without it the binary does not start.
-      cap_add: ["NET_BIND_SERVICE"],
+      cap_add: CADDY_CAPABILITIES,
       logging: serviceLogging(),
     };
     if (web.mode === "caddy") extraVolumes.push("caddy_data", "caddy_config");
@@ -799,8 +840,8 @@ export function renderSwarmStack(
       dataNodeId,
       networks: [STATUS_NETWORK],
     });
-    files.set("swarm-status", statusCaddyfile(stack));
-    services["swarm-status"] = toSwarmService(statusService(), {
+    files.set(SWARM_STATUS_SERVICE, statusCaddyfile(stack));
+    services[SWARM_STATUS_SERVICE] = toSwarmService(statusService(), {
       fallbackMemoryMb: STATUS_MEMORY_MB,
       placement: { replicas: 1, stopFirst: true, pinned: true, manager: true },
       dataNodeId,

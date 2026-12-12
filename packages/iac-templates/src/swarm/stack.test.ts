@@ -16,8 +16,11 @@ import { portainerTestPlan, TEST_ENV } from "../portainer-target/__fixtures__/pl
 import type { RuntimeContext } from "../runtime";
 import { withBuild, withProcesses, withSqlite } from "../workflow/__fixtures__/plans";
 import {
+  hasSwarmCaddyCapabilities,
+  isSwarmStatusService,
   renderSwarmStack,
   requireSwarmStackSupport,
+  SWARM_STATUS_SERVICE,
   type SwarmStackOptions,
   swarmStackEnvKeys,
 } from "./index";
@@ -314,6 +317,48 @@ describe("renderSwarmStack", () => {
         name: `opscrew-shop-swarm-status-${config?.sha256.slice(0, 12)}`,
         file: "./configs/swarm-status",
       });
+    }
+  });
+
+  it("recognises swarm-status as rendered, and no service that differs from it", () => {
+    const { doc } = render(swarmPlan({ web: { mode: "tunnel" }, postgres: true }), {
+      image: IMAGE,
+    });
+    const status = doc.services[SWARM_STATUS_SERVICE] ?? {};
+    expect(isSwarmStatusService(status)).toBe(true);
+    for (const [change, spec] of [
+      ["another volume", { volumes: [...(status.volumes as string[]), "/etc:/host-etc"] }],
+      ["a port", { ports: ["8080:8080"] }],
+      ["another image", { image: "caddy:latest" }],
+      ["another config", { configs: [...(status.configs as unknown[]), { source: "caddyfile" }] }],
+      ["a writable root", { read_only: false }],
+      ["another capability", { cap_add: ["NET_BIND_SERVICE", "SYS_ADMIN"] }],
+      ["every capability kept", { cap_drop: [] }],
+      ["another network", { networks: ["status", "edge"] }],
+      ["privileged", { privileged: true }],
+    ] as const) {
+      expect(isSwarmStatusService({ ...status, ...spec }), change).toBe(false);
+    }
+    expect(isSwarmStatusService(doc.services.caddy ?? {})).toBe(false);
+  });
+
+  it("recognises the stack Caddy's one capability in every web mode, and no other", () => {
+    for (const web of [
+      { mode: "caddy" },
+      { mode: "tunnel" },
+      { mode: "proxy", port: 8080 },
+    ] as const) {
+      const caddy = render(swarmPlan({ web }), { image: IMAGE }).doc.services.caddy ?? {};
+      expect(hasSwarmCaddyCapabilities(caddy), web.mode).toBe(true);
+      for (const [change, spec] of [
+        ["another capability", { cap_add: ["NET_BIND_SERVICE", "NET_ADMIN"] }],
+        ["every capability kept", { cap_drop: [] }],
+        ["another image", { image: "caddy:latest" }],
+      ] as const) {
+        expect(hasSwarmCaddyCapabilities({ ...caddy, ...spec }), `${web.mode}: ${change}`).toBe(
+          false,
+        );
+      }
     }
   });
 

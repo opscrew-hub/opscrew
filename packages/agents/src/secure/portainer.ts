@@ -8,9 +8,12 @@ import type { CheckResult, Severity } from "@opscrew/contracts";
 import { exists, listText, toPosixRelative } from "@opscrew/core";
 import {
   hasLogin,
+  hasSwarmCaddyCapabilities,
+  isSwarmStatusService,
   portainerDeployBranch,
   portainerSecretVariables,
   portainerTarget,
+  SWARM_STATUS_SERVICE,
   serviceSpec,
 } from "@opscrew/iac-templates";
 import type { DeployPlan, PortainerDeployTarget } from "@opscrew/plan-schema";
@@ -149,13 +152,17 @@ function mountsDockerSocket(volumes: unknown): boolean {
 const SWARM_NO_NEW_PRIVILEGES =
   "A Docker Swarm service has no no-new-privileges setting, so OpsCrew does not check it there.";
 
+/** Said of a Swarm stack's hardening: why `swarm-status` may reach Docker's socket. */
+const SWARM_STATUS_SOCKET = `${SWARM_STATUS_SERVICE} reads the app's service through a GET-only proxy of Docker's socket (ADR 0036's pattern).`;
+
 /**
  * The hardening of a stack file, service by service: every service runs with
  * `no-new-privileges` (not on a Docker Swarm, `swarm`, whose services have no such setting), none
  * is privileged, shares the host's network, PID or IPC namespace, adds capabilities or mounts the
  * Docker socket, each rotates its logs, and the stack publishes only the host ports the plan's web
- * mode needs. `where` names the environment's ` --env <name>` and deploy branch for the
- * remediations.
+ * mode needs. On a Swarm, `caddy` may keep Caddy's one capability and `swarm-status` its socket
+ * proxy, each only as OpsCrew renders it (`hasSwarmCaddyCapabilities`, `isSwarmStatusService`).
+ * `where` names the environment's ` --env <name>` and deploy branch for the remediations.
  */
 function fileChecks(
   role: Role,
@@ -200,8 +207,15 @@ function fileChecks(
   }
   const problems: { severity: Severity; text: string }[] = [];
   const published: number[] = [];
+  let statusProxy = false;
   for (const [service, spec] of Object.entries(services).sort(([a], [b]) => a.localeCompare(b))) {
     if (typeof spec !== "object" || spec === null) continue;
+    const fields = spec as Record<string, unknown>;
+    const isStatus =
+      where.swarm && service === SWARM_STATUS_SERVICE && isSwarmStatusService(fields);
+    const caddyCapability =
+      isStatus || (where.swarm && service === "caddy" && hasSwarmCaddyCapabilities(fields));
+    if (isStatus) statusProxy = true;
     const options = Array.isArray(spec.security_opt) ? spec.security_opt.map(String) : [];
     if (!where.swarm && !options.some((option) => /^no-new-privileges(:true)?$/.test(option))) {
       problems.push({ severity: "medium", text: `${service} runs without no-new-privileges` });
@@ -217,13 +231,13 @@ function fileChecks(
         });
       }
     }
-    if (Array.isArray(spec.cap_add) && spec.cap_add.length > 0) {
+    if (Array.isArray(spec.cap_add) && spec.cap_add.length > 0 && !caddyCapability) {
       problems.push({
         severity: "medium",
         text: `${service} adds capabilities (${spec.cap_add.map(String).join(", ")})`,
       });
     }
-    if (mountsDockerSocket(spec.volumes)) {
+    if (mountsDockerSocket(spec.volumes) && !isStatus) {
       problems.push({ severity: "critical", text: `${service} mounts the Docker socket` });
     }
     if (spec.logging === undefined) {
@@ -255,7 +269,7 @@ function fileChecks(
         title,
         "medium",
         "pass",
-        `Every service runs with ${where.swarm ? "" : "no-new-privileges and "}rotated logs, none is privileged or reaches the Docker socket, and ${ports.length === 0 ? "the stack publishes no host port" : `the stack publishes only host port${ports.length === 1 ? "" : "s"} ${ports.join(", ")}`}.${where.swarm ? ` ${SWARM_NO_NEW_PRIVILEGES}` : ""}`,
+        `Every service runs with ${where.swarm ? "" : "no-new-privileges and "}rotated logs, ${statusProxy ? `none is privileged, none but ${SWARM_STATUS_SERVICE} reaches the Docker socket` : "none is privileged or reaches the Docker socket"}, and ${ports.length === 0 ? "the stack publishes no host port" : `the stack publishes only host port${ports.length === 1 ? "" : "s"} ${ports.join(", ")}`}.${statusProxy ? ` ${SWARM_STATUS_SOCKET}` : ""}${where.swarm ? ` ${SWARM_NO_NEW_PRIVILEGES}` : ""}`,
       ),
     ];
   }
