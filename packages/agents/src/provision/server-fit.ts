@@ -4,8 +4,8 @@ import { AGENT_SERVICE } from "@opscrew/iac-templates";
 import { APP_SERVER, type DeployPlan, isCloudTarget, replicasOn } from "@opscrew/plan-schema";
 import type { PhaseDeps } from "../context";
 import { onAppServer } from "../design/placement";
-import { staticCatalog } from "../design/run";
 import { ownServerMemory, type ServerApp } from "../design/sizing";
+import { providerProfile, vpsConnector } from "../providers";
 import { appMemoryMb, serverEdgeMemoryMb } from "../shared/memory";
 import { ownServerFacts } from "../shared/own-server";
 import { containerService } from "../status/components";
@@ -59,14 +59,27 @@ export function requireServerFit(
     })),
   ];
   if (others.length === 0 && !agent) return;
+  const serverMb = ownServerFacts(facts).memoryGb * 1024;
+  // Apps that share the server share its Caddy, which then has at least its default limit.
+  const edgeMb = serverEdgeMemoryMb(plan, others.length > 0);
   const memory = ownServerMemory(
-    ownServerFacts(facts).memoryGb * 1024,
+    serverMb,
     appServerMb(plan) + (agent ? AGENT_TOTAL_MEMORY_MB : 0),
     others,
-    // Apps that share the server share its Caddy, which then has at least its default limit.
-    serverEdgeMemoryMb(plan, others.length > 0),
+    edgeMb,
     undefined,
-    { again },
+    others.length > 0
+      ? { again }
+      : {
+          server: "Your server",
+          hint: loneServerHint(
+            serverMb,
+            appServerMb(plan),
+            edgeMb,
+            again,
+            "add memory to the server",
+          ),
+        },
   );
   if (memory?.refused !== undefined) {
     throw new OpsCrewError("PHASE_PRECONDITION", memory.refused.message, {
@@ -91,19 +104,23 @@ export async function requireCloudServerFit(
 ): Promise<void> {
   const { target } = plan;
   if (!isCloudTarget(target)) return;
-  const { catalog } = await staticCatalog(deps, target.provider, target.location);
+  // The provider's dated static list, as design reads it without a token: a type's memory is fixed.
+  const catalog = vpsConnector(target.provider, { ...deps, env: {} }).catalog();
   const offers = await catalog.listOffers(target.location);
   const memoryGb = offers.find((offer) => offer.id === target.serverType)?.memoryGb;
   if (memoryGb === undefined) return;
   const serverMb = Math.round(memoryGb * 1024);
   const appMb = appServerMb(plan);
   const edgeMb = serverEdgeMemoryMb(plan, false);
-  const agentTips = ownServerMemory(serverMb, appMb, [], edgeMb)?.refused === undefined;
   const memory = ownServerMemory(serverMb, appMb + AGENT_TOTAL_MEMORY_MB, [], edgeMb, undefined, {
-    server: target.serverType,
-    hint: agentTips
-      ? `OpsCrew's agent for the dashboard takes ${AGENT_TOTAL_MEMORY_MB} MB, which a first design doesn't count. Run \`opscrew design\` again, which counts it now that opscrew/plan.yaml exists, then run \`${again}\` again.`
-      : `Lower the memory limits in opscrew/plan.yaml (app.memoryMb, and those of the workers and services), or run \`opscrew design\` again for a server type with more memory, then run \`${again}\` again.`,
+    server: `The ${target.serverType} ${providerProfile(target.provider).serverNoun}`,
+    hint: loneServerHint(
+      serverMb,
+      appMb,
+      edgeMb,
+      again,
+      "set a server type with more memory in target.serverType",
+    ),
   });
   if (memory?.refused !== undefined) {
     throw new OpsCrewError("PHASE_PRECONDITION", memory.refused.message, {
@@ -111,6 +128,23 @@ export async function requireCloudServerFit(
     });
   }
   if (memory?.warning !== undefined) deps.reporter.warn(memory.warning);
+}
+
+/**
+ * The hint when a server holding this app alone, with OpsCrew's agent, has too little memory: when
+ * the app fits without the agent, a first design didn't count the agent's 96 MB and designing again
+ * does; else lower the limits or `bigger` (more memory for the server).
+ */
+function loneServerHint(
+  serverMb: number,
+  appMb: number,
+  edgeMb: number,
+  again: string,
+  bigger: string,
+): string {
+  return ownServerMemory(serverMb, appMb, [], edgeMb)?.refused === undefined
+    ? `OpsCrew's agent for the dashboard takes ${AGENT_TOTAL_MEMORY_MB} MB, which a first design doesn't count. Run \`opscrew design\` again, which counts it now that opscrew/plan.yaml exists, then run \`${again}\` again.`
+    : `Lower the memory limits in opscrew/plan.yaml (app.memoryMb, and those of the workers and services), or ${bigger}, then run \`opscrew design\` and \`${again}\` again.`;
 }
 
 /** The memory limits on the app's server: its containers and a PostgreSQL standby there (057). */

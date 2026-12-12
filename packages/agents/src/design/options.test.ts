@@ -570,7 +570,7 @@ describe("buildDesignOptions", () => {
     await expect(promise).rejects.toMatchObject({
       code: "INVALID_INPUT",
       message: expect.stringContaining(
-        "has the 1 vCPU, 2.1 GB memory and 20 GB disk this app needs (its containers' memory limits add up to 1536 MB, plus 576 MB for OpsCrew's edge and the system)",
+        "has the 1 vCPU, 2.1 GB memory and 30 GB disk this app needs (its containers' memory limits add up to 1536 MB, plus 576 MB for OpsCrew's edge and the system)",
       ),
       hint: expect.stringContaining("lower the memory limits in opscrew/plan.yaml"),
     });

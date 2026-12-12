@@ -43,7 +43,7 @@ import {
   secondAppProject,
 } from "./__fixtures__/second-app";
 import { runProvision } from "./run";
-import { requireServerFit } from "./server-fit";
+import { requireCloudServerFit, requireServerFit } from "./server-fit";
 import type { ProvisionServices } from "./types";
 
 /** The server's memory as inspection reports it: 3789 MB, as design rounds it. */
@@ -272,6 +272,34 @@ describe("provision's memory check on a server holding this app alone", () => {
     expect(() => check(true)).toThrow(
       "Your server has 1024 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, 512 MB are left, and this app's containers have 608 MB of memory limits. Nothing was changed.",
     );
+    // The hint names the agent, which a first design didn't count, not another app to remove.
+    const refusal = (() => {
+      try {
+        check(true);
+      } catch (error) {
+        return error as OpsCrewError;
+      }
+      throw new Error("the memory check let the plan through");
+    })();
+    expect(refusal.hint).toBe(
+      "OpsCrew's agent for the dashboard takes 96 MB, which a first design doesn't count. Run `opscrew design` again, which counts it now that opscrew/plan.yaml exists, then run `opscrew provision` again.",
+    );
+    // An app without a web process runs no edge (FR-6813): 512 + 96 + 384 MB fit 1024.
+    const { port: _port, healthPath: _healthPath, ...app } = plan.app;
+    const worker = DeployPlanSchema.parse({
+      ...plan,
+      app: { ...app, healthCheck: { kind: "process" } },
+      deploy: { ...plan.deploy, strategy: "recreate" },
+    });
+    expect(() =>
+      requireServerFit(
+        { reporter: new MemoryReporter() },
+        worker,
+        { facts, first: undefined },
+        "opscrew provision",
+        true,
+      ),
+    ).not.toThrow();
   });
 });
 
@@ -313,7 +341,17 @@ describe("provision's memory check on a cloud server OpsCrew creates (080)", () 
       sleep: async () => undefined,
       sharedCloudflare: fakeSharedCloudflare(new FakeZone()),
     };
-    return { deps, services, engine };
+    return { deps, services, engine, plan };
+  }
+
+  /** `plan` as an app without a web process (068): no port, no health route, a process check. */
+  function workerOnly(plan: DeployPlan): DeployPlan {
+    const { port: _port, healthPath: _healthPath, ...app } = plan.app;
+    return DeployPlanSchema.parse({
+      ...plan,
+      app: { ...app, healthCheck: { kind: "process" } },
+      deploy: { ...plan.deploy, strategy: "recreate" },
+    });
   }
 
   it("refuses a first-designed 1 GB server that OpsCrew's agent would overfill, before any plan, saying to design again", async () => {
@@ -326,7 +364,7 @@ describe("provision's memory check on a cloud server OpsCrew creates (080)", () 
     const refusal = error as OpsCrewError;
     expect(refusal.code).toBe("PHASE_PRECONDITION");
     expect(refusal.message).toBe(
-      "s-1vcpu-1gb has 1024 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, 512 MB are left, and this app's containers have 608 MB of memory limits. Nothing was changed.",
+      "The s-1vcpu-1gb Droplet has 1024 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, 512 MB are left, and this app's containers have 608 MB of memory limits. Nothing was changed.",
     );
     expect(refusal.hint).toBe(
       "OpsCrew's agent for the dashboard takes 96 MB, which a first design doesn't count. Run `opscrew design` again, which counts it now that opscrew/plan.yaml exists, then run `opscrew provision` again.",
@@ -340,6 +378,26 @@ describe("provision's memory check on a cloud server OpsCrew creates (080)", () 
     await runProvision(s.deps, { services: s.services, planOnly: true });
 
     expect(s.engine.calls).toContain("plan");
+  });
+
+  it("counts no edge for an app without a web process, so its 1 GB server fits with the agent (FR-6813)", async () => {
+    // 512 MB of limits, the agent's 96 MB and the system's 384 MB: 992 MB of 1024.
+    const s = await droplet(true);
+    await expect(
+      requireCloudServerFit(s.deps, workerOnly(s.plan), "opscrew provision"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("says to lower the limits or pick more memory when the app doesn't fit even without the agent", async () => {
+    const s = await droplet(true);
+    const big = DeployPlanSchema.parse({ ...s.plan, app: { ...s.plan.app, memoryMb: 640 } });
+    const error = await requireCloudServerFit(s.deps, big, "opscrew provision").catch(
+      (e: unknown) => e,
+    );
+
+    expect((error as OpsCrewError).hint).toBe(
+      "Lower the memory limits in opscrew/plan.yaml (app.memoryMb, and those of the workers and services), or set a server type with more memory in target.serverType, then run `opscrew design` and `opscrew provision` again.",
+    );
   });
 });
 

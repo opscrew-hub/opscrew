@@ -202,13 +202,20 @@ const REDIS_MEMORY_GB = 0.5;
 
 /**
  * The services whose data gets {@link DATA_DISK_GB}: the databases a snapshot dumps, ClickHouse and
- * Neo4j (which count as databases, ADR 0028) and Garage's object storage.
+ * Neo4j (which count as databases, ADR 0028), Garage's object storage, the search engines' indexes
+ * and the message brokers' logs.
  */
 const DATA_DISK_KINDS: readonly SelfHostedServiceKind[] = [
   ...DATABASE_KINDS,
   "clickhouse",
   "neo4j",
   "garage",
+  "opensearch",
+  "elasticsearch",
+  "meilisearch",
+  "typesense",
+  "kafka",
+  "redpanda",
 ];
 
 /**
