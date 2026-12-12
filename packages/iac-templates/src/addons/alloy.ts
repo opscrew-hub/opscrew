@@ -9,7 +9,13 @@ import {
   type PlanService,
   servicesOn,
 } from "@opscrew/plan-schema";
-import { appDir, CADDY_METRICS_PORT, EDGE_PROJECT, edgeProxy } from "../edge";
+import {
+  APP_KAMAL_PROXY_SERVICE,
+  appDir,
+  CADDY_METRICS_PORT,
+  EDGE_PROJECT,
+  edgeProxy,
+} from "../edge";
 import { MONITORING_PROJECT, MONITORING_PUSH_NETWORK } from "../monitoring";
 import { IMAGES } from "../pins";
 import { siteHosts } from "../runtime";
@@ -523,9 +529,16 @@ function appLogs(plan: DeployPlan, labels: string, { id }: AlloyPipelineTarget):
 }
 
 /**
- * The masking file under `root` (the server's `/`) and the masking stages: the known values, then
- * OpsCrew's token patterns (core's redactor masks registered values first too), then the
- * `sampling` stages, if any.
+ * The query of a kamal-proxy request line (RE2), in its capture group: up to the closing quote, or
+ * to the end of a line cut short. Its entrypoint masks it already; this also covers a proxy an
+ * older deploy started.
+ */
+const PROXY_QUERY_EXPRESSION = String.raw`"query":"((?:[^"\\]|\\.)+\\?)`;
+
+/**
+ * The masking file under `root` (the server's `/`) and the masking stages: the app's kamal-proxy's
+ * request queries, the known values, then OpsCrew's token patterns (core's redactor masks
+ * registered values first too), then the `sampling` stages, if any.
  */
 function masking(
   plan: DeployPlan,
@@ -549,7 +562,15 @@ function masking(
     "}",
     "",
     `loki.process ${str(id("mask"))} {`,
-    "  // The app's known values first, as the masking file lists them.",
+    "  // The query of each request line of the app's kamal-proxy, also in a line cut short.",
+    "  stage.match {",
+    `    selector = ${str(`{service=${str(APP_KAMAL_PROXY_SERVICE)}}`)}`,
+    "    stage.replace {",
+    `      expression = ${str(PROXY_QUERY_EXPRESSION)}`,
+    '      replace    = "<opscrew:query>"',
+    "    }",
+    "  }",
+    "  // The app's known values, as the masking file lists them.",
     "  stage.replace {",
     `    expression = convert.nonsensitive(local.file.${id("mask")}.content)`,
     '    replace    = "<opscrew:known-value>"',

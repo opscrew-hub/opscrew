@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { generateP256, selfSignedClientCertificate } from "@opscrew/core";
+import { fakeSecret } from "@opscrew/core/testing";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -95,7 +96,7 @@ describe.skipIf(reason !== undefined)("caddy validate (OPSCREW_DOCKER_TESTS=1)",
 
   /**
    * Runs Caddy with `files` and, from a curl container in its network namespace, `script` once
-   * Caddy answers the request `ready` (curl's arguments).
+   * Caddy answers the request `ready` (curl's arguments). Returns Caddy's logs too.
    */
   function probeCaddy(files: Record<string, string>, ready: string, script: string) {
     const setup = [
@@ -144,10 +145,12 @@ describe.skipIf(reason !== undefined)("caddy validate (OPSCREW_DOCKER_TESTS=1)",
         ],
         { encoding: "utf8", timeout: 240_000 },
       );
+      const logs = spawnSync("docker", ["logs", name], { encoding: "utf8" });
       return {
         status: probe.status,
         stdout: probe.stdout.replaceAll("\r", ""),
         stderr: probe.stderr,
+        logs: `${logs.stdout}${logs.stderr}`,
       };
     } finally {
       spawnSync("docker", ["rm", "-f", name], { encoding: "utf8" });
@@ -175,6 +178,25 @@ describe.skipIf(reason !== undefined)("caddy validate (OPSCREW_DOCKER_TESTS=1)",
     expect(response).toContain("\nx-content-type-options: nosniff\n");
     expect(response).toContain("\nreferrer-policy: strict-origin-when-cross-origin\n");
     expect(response).not.toMatch(/\nserver:/);
+  }, 300_000);
+
+  // The same site: a request's query must not reach Caddy's log when the upstream is down.
+  it("keeps a request's query out of its log while the app is down", () => {
+    const plan = named("shop", { provider: "own", access: "tunnel", domain: "shop.example.com" });
+    const token = fakeSecret("generic-password", "caddy-query");
+    const ask = '-H "Host: shop.example.com" http://127.0.0.1/';
+    const probe = probeCaddy(
+      {
+        "/etc/caddy/Caddyfile": mainCaddyfile(plan),
+        "/etc/caddy/sites/shop.caddy": renderCaddyfile(plan, ctx).content,
+      },
+      ask,
+      `curl -sS -o /dev/null -w '%{http_code}' -H "Host: shop.example.com" 'http://127.0.0.1/reset?token=${token}'`,
+    );
+    expect(probe.status, probe.stderr).toBe(0);
+    expect(probe.stdout).toBe("502");
+    expect(probe.logs).not.toBe("");
+    expect(probe.logs).not.toContain(token);
   }, 300_000);
 
   // Cloudflare forwards a visitor's plain HTTP to the origin's port 80 (found live: a 520).

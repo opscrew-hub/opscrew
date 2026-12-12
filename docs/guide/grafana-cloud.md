@@ -79,6 +79,9 @@ Within 5 minutes of turning it on, search the lines in your stack's Grafana unde
 
 Alloy masks every line on your server, before it is sent:
 
+- the query string of each request line of the app's kamal-proxy (shown as `<opscrew:query>`),
+  since a link's query can hold a one-time token. kamal-proxy's container already masks it before
+  Docker keeps the line; Alloy covers a proxy an older deploy started;
 - values shaped like known kinds of secret, with OpsCrew's own patterns (shown as
   `<opscrew:github-token>`, for example);
 - Grafana's secret filter, built on [Gitleaks](https://github.com/gitleaks/gitleaks)' rules (shown as `<secretfilter:aws-access-token>`, for

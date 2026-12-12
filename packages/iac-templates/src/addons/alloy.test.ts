@@ -9,7 +9,7 @@ import {
 } from "@opscrew/plan-schema";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { CADDY_METRICS_PORT } from "../edge";
+import { APP_KAMAL_PROXY_SERVICE, CADDY_METRICS_PORT } from "../edge";
 import { MONITORING_PUSH_NETWORK } from "../monitoring";
 import { IMAGES } from "../pins";
 import {
@@ -171,6 +171,26 @@ describe("Alloy with monitoring", () => {
       expect(block(text, 'loki.source.docker "app"')).toContain(
         "  forward_to = [loki.process.mask.receiver]",
       );
+    }
+  });
+
+  it("masks the app's kamal-proxy's queries first, on Grafana Cloud alone and with monitoring", () => {
+    const { plan, to } = bothPlan(POSTGRES_ON_DB1);
+    const alone = observabilityPlan({ grafanaCloud: GRAFANA_CLOUD });
+    for (const text of [
+      renderAlloyConfig(alone, "app", { grafanaCloud: grafanaOf(alone) }),
+      renderAlloyConfig(plan, "app", to),
+      renderAlloyConfig(plan, "app", { monitoring: STACK }),
+      renderAlloyConfig(plan, "db1", { monitoring: STACK }),
+    ]) {
+      const stages = block(text, 'loki.process "mask"').split("\n");
+      expect(stages.slice(1, 5)).toEqual([
+        "  // The query of each request line of the app's kamal-proxy, also in a line cut short.",
+        "  stage.match {",
+        `    selector = ${JSON.stringify(`{service=${JSON.stringify(APP_KAMAL_PROXY_SERVICE)}}`)}`,
+        "    stage.replace {",
+      ]);
+      expect(stages[6]).toBe('      replace    = "<opscrew:query>"');
     }
   });
 

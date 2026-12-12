@@ -167,12 +167,20 @@ exports[`snapshots > the nginx edge 1`] = `
 # in /srv/edge only when its x-opscrew-edge-version is larger than the server's, or when its
 # x-opscrew-edge-proxy differs (the switch, while the server holds one OpsCrew app).
 name: opscrew-edge
-x-opscrew-edge-version: 2026121101
+x-opscrew-edge-version: 2026121201
 x-opscrew-edge-proxy: nginx
 services:
   kamal-proxy:
     image: <pin:IMAGES.kamalProxy>
     restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |-
+        fifo=/tmp/opscrew-kamal-proxy.log
+        rm -f "$$fifo" && mkfifo -m 600 "$$fifo" || exit 1
+        LC_ALL=C stdbuf -oL sed -E 's/"query":"[^"].*$$/"query":"<opscrew:query>"}/' < "$$fifo" &
+        exec kamal-proxy run > "$$fifo"
     volumes:
       - kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy
     mem_limit: 32m
@@ -234,7 +242,7 @@ services:
       start_period: 30s
       start_interval: 1s
     labels:
-      dev.opscrew.nginx-conf-sha256: eaf4074db9ee26a473f1aa40e7581545320392afc2b0972d1a480945b959ed17
+      dev.opscrew.nginx-conf-sha256: 4ae6335db1b85675e3bccf88b8a85dd99e44a11ee3a85a3e9f9105f4be05718d
     depends_on:
       - kamal-proxy
     security_opt: *a1
@@ -284,7 +292,7 @@ configs:
       # OpsCrew's shared edge: each OpsCrew app on this server has its site in /srv/edge/sites/<app>.conf.
       worker_processes auto;
       pid /tmp/nginx.pid;
-      error_log stderr notice;
+      error_log stderr crit;
 
       events {
       	worker_connections 1024;
