@@ -588,7 +588,7 @@ jobs:
           if [[ "$STARTED" == skipped && "\${OTHERS:-skipped}" == skipped ]]; then
             back=ok
             put_back() { case "$1" in 0) ;; 3) echo "::warning::The values kept on $2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }
-            printf '%s\\n' "$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/shop/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/shop/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/shop/.values.before/$f ]; then cp -p /srv/apps/shop/.values.before/$f /srv/apps/shop/$f; else rm -f /srv/apps/shop/$f; fi; done && rm -rf /srv/apps/shop/.values.before; fi'; put_back $? "the app's server"
+            printf '%s\\n' "$GITHUB_RUN_ID.\${GITHUB_RUN_ATTEMPT:-1}" | ssh "\${ssh_opts[@]}" "deploy@\${HOST}" 'IFS= read -r run; if [ -d /srv/apps/shop/.values.before ]; then if [ -z "$run" ] || [ "$(cat /srv/apps/shop/.values.before/run 2> /dev/null)" != "$run" ]; then exit 3; fi; for f in app.env mask.re; do if [ -f /srv/apps/shop/.values.before/$f ]; then cp -p /srv/apps/shop/.values.before/$f /srv/apps/shop/$f; else rm -f /srv/apps/shop/$f; fi; done && rm -rf /srv/apps/shop/.values.before; fi'; put_back $? "the app's server"
             if [[ "$back" == ok ]]; then
               echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."
             else
