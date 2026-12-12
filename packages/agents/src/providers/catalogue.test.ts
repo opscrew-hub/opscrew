@@ -130,7 +130,8 @@ describe("the provider catalogue", () => {
     if (hetzner?.kind !== "cloud-server") throw new Error("no Hetzner entry");
     // Hetzner prices a type per location group: one size per price.
     expect(hetzner.sizes.filter((size) => size.id === "cpx02")).toEqual([
-      expect.objectContaining({ monthly: 5.99, locations: ["fsn1", "nbg1", "hel1"] }),
+      expect.objectContaining({ monthly: 5.99, locations: ["fsn1", "nbg1"] }),
+      expect.objectContaining({ monthly: 4.99, locations: ["hel1"] }),
       expect.objectContaining({ monthly: 7.49, locations: ["sin"] }),
     ]);
     // Never an ARM type: design picks x86 only.

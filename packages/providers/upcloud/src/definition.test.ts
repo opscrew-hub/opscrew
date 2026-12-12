@@ -473,7 +473,7 @@ describe("UpCloud's cloud provider definition", () => {
     expect(credentialsComment).toContain("UPCLOUD_TOKEN");
     expect(credentialsComment).toContain("network");
     expect(descriptions.backups).toContain("Simple Backup");
-    expect(descriptions.serverType).toContain("PREMIUM-2xCPU-4GB");
+    expect(descriptions.serverType).toContain("Starter or Premium");
     const versions = definition.terraform.module.files["versions.tf"] ?? "";
     expect(versions).toContain('source  = "UpCloudLtd/upcloud"');
     expect(versions).toContain('version = "~> 5.49"');
@@ -508,24 +508,39 @@ describe("UpCloud's cloud provider definition", () => {
     expect(serverBlock()).toContain("    ignore_changes = [user_data, login, template]\n");
   });
 
-  it("maps each plan to the MaxIOPS disk its price includes, equal to the offers", async () => {
-    const plans = [...mainTf().matchAll(/^ {4}"(PREMIUM-\d+xCPU-\d+GB)" += (\d+)$/gm)].map(
-      ([, id, disk]) => ({ id, diskGb: Number(disk) }),
-    );
-    expect(plans).toEqual(STATIC_PLANS.map(({ id, diskGb }) => ({ id, diskGb })));
+  it("maps each plan to the disk its price includes, Standard for Starter and MaxIOPS for Premium, equal to the offers", async () => {
+    const plans = [
+      ...mainTf().matchAll(
+        /^ {4}"((?:STARTER|PREMIUM)-\d+xCPU-\d+GB)" += \{ size = (\d+), tier = "(\w+)" \}$/gm,
+      ),
+    ].map(([, id, disk, tier]) => ({ id, diskGb: Number(disk), tier }));
+    expect(plans).toEqual(STATIC_PLANS.map(({ id, diskGb, tier }) => ({ id, diskGb, tier })));
+    expect(plans).toContainEqual({ id: "STARTER-2xCPU-2GB", diskGb: 30, tier: "standard" });
+    expect(plans).toContainEqual({ id: "PREMIUM-2xCPU-2GB", diskGb: 50, tier: "maxiops" });
     const offers = await definition.connector({ env: {}, fetch: offline }).catalog().listOffers();
     for (const offer of offers) {
-      expect(plans, offer.id).toContainEqual({ id: offer.id, diskGb: offer.diskGb });
+      expect(
+        plans.map(({ id, diskGb }) => ({ id, diskGb })),
+        offer.id,
+      ).toContainEqual({ id: offer.id, diskGb: offer.diskGb });
     }
     expect(block("  template {", serverBlock())).toBe(
       [
         "  template {",
         "    storage = local.images[var.image]",
-        "    size    = local.plans[var.server_type]",
-        '    tier    = "maxiops"',
+        "    size    = local.plans[var.server_type].size",
+        "    tier    = local.plans[var.server_type].tier",
         "  }",
       ].join("\n"),
     );
+  });
+
+  it("passes a Starter plan to the server unchanged, as a Premium one", () => {
+    expect(serverBlock()).toContain("  plan     = var.server_type\n");
+    expect(
+      definition.terraform.moduleArguments({ prefix: "" }).find(([key]) => key === "server_type"),
+    ).toEqual(["server_type", "var.server_type"]);
+    expect(definition.terraform.descriptions.serverType).toContain("STARTER-2xCPU-2GB");
   });
 
   it("maps the definition's image to UpCloud's Ubuntu 24.04 template", () => {
@@ -950,7 +965,7 @@ interface PlannedServer {
 
 /** The app's server, then one extra server per other plan, each in its own zone. */
 const SERVERS: PlannedServer[] = STATIC_PLANS.map((plan, index) => {
-  const zone = UPCLOUD_ZONES[index] as string;
+  const zone = UPCLOUD_ZONES[index % UPCLOUD_ZONES.length] as string;
   // Simple Backup on the app's server and every other extra one.
   const backups = index % 2 === 0;
   if (index === 0) return { module: "server", prefix: "", plan, zone, backups };
@@ -1082,7 +1097,7 @@ async function fakeUpcloud() {
           core_number: plan.vcpus,
           memory_amount: plan.memoryGb * 1024,
           storage_size: plan.diskGb,
-          storage_tier: "maxiops",
+          storage_tier: plan.tier,
           public_traffic_out: 0,
         })),
       },
@@ -1227,7 +1242,7 @@ describe.skipIf(!runIt)("UpCloud's module validates and plans (integration)", ()
                 {
                   storage: "Ubuntu Server 24.04 LTS (Noble Numbat)",
                   size: offer.diskGb,
-                  tier: "maxiops",
+                  tier: offer.tier,
                 },
               ],
               network_interface: [

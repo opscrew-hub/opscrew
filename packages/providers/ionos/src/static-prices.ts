@@ -5,7 +5,8 @@
  * Source: IONOS Cloud's EUR price list (IONOS CLOUD GmbH),
  * https://docs.ionos.com/cloud/support/general-information/price-list/ionos-cloud-eur-en, version
  * v2026-12-01, checked 2026-12-04 (its prices are those of v2026-10-29): euros, net of any tax. A vCPU server is priced by its parts,
- * each by the hour; block storage and snapshots are priced per 30 days (research R5 §3, §7).
+ * each by the hour; a Basic Cube by the hour, its disk included; block storage and snapshots are
+ * priced per 30 days (research R5 §3, §7).
  */
 export const STATIC_PRICES_AS_OF = "2026-12-01T00:00:00.000Z";
 
@@ -57,34 +58,64 @@ export const STATIC_RATES: IonosRates = {
 /** Outgoing traffic included each month, GB, per contract (not per server): 2 TB, at the list's 1 TB = 1024 GB. */
 export const TRAFFIC_INCLUDED_GB_A_MONTH = 2048;
 
-/** One size OpsCrew offers: a vCPU server with one Essential boot disk and its reserved IPv4. */
+/**
+ * One size OpsCrew offers, with its reserved IPv4: a vCPU server with one Essential boot disk, or a
+ * Basic Cube, whose NVMe disk is part of the Cube. A Cube can't be resized, and its disk can't be
+ * snapshotted (035 research §3, §5).
+ */
 export interface IonosSize {
-  /** OpsCrew's id, `vcpu-<vCPUs>-<GB of memory>`. */
+  /** OpsCrew's id: `vcpu-<vCPUs>-<GB of memory>` for a vCPU server, `cube-<size>` for a Cube. */
   id: string;
   vcpus: number;
   memoryGb: number;
-  /** The Essential boot disk. */
+  /** The Essential boot disk, or the Cube's own disk. */
   diskGb: number;
+  /** For a Basic Cube: the name the module reads its template by, and its price an hour, disk included. */
+  cube?: { template: string; hourly: number };
 }
 
-/** The sizes OpsCrew offers (decision 16), each with at least design's 40 GB of disk. */
+/**
+ * The sizes OpsCrew offers: the vCPU servers (decision 16), then IONOS's Basic Cubes XS, S and M
+ * (080 design 5), the list's cheapest servers.
+ */
 export const STATIC_SIZES: readonly IonosSize[] = [
   { id: "vcpu-1-2", vcpus: 1, memoryGb: 2, diskGb: 40 },
   { id: "vcpu-2-4", vcpus: 2, memoryGb: 4, diskGb: 80 },
   { id: "vcpu-4-8", vcpus: 4, memoryGb: 8, diskGb: 160 },
   { id: "vcpu-2-8", vcpus: 2, memoryGb: 8, diskGb: 80 },
   { id: "vcpu-4-16", vcpus: 4, memoryGb: 16, diskGb: 160 },
+  {
+    id: "cube-xs",
+    vcpus: 1,
+    memoryGb: 2,
+    diskGb: 60,
+    cube: { template: "Basic Cube XS", hourly: 0.007 },
+  },
+  {
+    id: "cube-s",
+    vcpus: 2,
+    memoryGb: 4,
+    diskGb: 120,
+    cube: { template: "Basic Cube S", hourly: 0.013 },
+  },
+  {
+    id: "cube-m",
+    vcpus: 4,
+    memoryGb: 8,
+    diskGb: 240,
+    cube: { template: "Basic Cube M", hourly: 0.024 },
+  },
 ];
 
 /**
- * A size's price for one hour, EUR: its vCPUs, its memory, and the 30-day prices of its disk and
- * its reserved IPv4 address over 720 hours.
+ * A size's price for one hour, EUR: a Cube's price, or a vCPU server's vCPUs, memory and the 30-day
+ * price of its disk over 720 hours; and the 30-day price of its reserved IPv4 address over 720 hours.
  */
 export function hourlyPrice(size: IonosSize): number {
-  return (
+  const server =
+    size.cube?.hourly ??
     size.vcpus * STATIC_RATES.vcpuHour +
-    size.memoryGb * STATIC_RATES.ramGbHour +
-    (size.diskGb * STATIC_RATES.essentialDiskGbPer30Days) / HOURS_PER_30_DAYS +
-    STATIC_RATES.reservedIpv4Per30Days / HOURS_PER_30_DAYS
-  );
+      size.memoryGb * STATIC_RATES.ramGbHour +
+      (size.diskGb * STATIC_RATES.essentialDiskGbPer30Days) / HOURS_PER_30_DAYS;
+  return server + STATIC_RATES.reservedIpv4Per30Days / HOURS_PER_30_DAYS;
 }

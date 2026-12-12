@@ -44,6 +44,8 @@ export interface ComputeOffer {
   /** Provider's type name, for example `cpx22`. */
   id: string;
   description?: string;
+  /** A sentence design shows under this size: what it can't do that other sizes can (an IONOS Cube). */
+  note?: string;
   vcpus: number;
   memoryGb: number;
   diskGb: number;

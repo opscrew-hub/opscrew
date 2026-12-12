@@ -19,7 +19,7 @@ export interface UpCloudCatalogOptions {
 }
 
 /**
- * UpCloud's catalogue: the Premium plans OpsCrew offers in every mapped zone, billed by the
+ * UpCloud's catalogue: the Starter and Premium plans OpsCrew offers in every mapped zone, billed by the
  * started hour up to their monthly price, from the dated table in `static-prices.ts`
  * (`source: "static"`). With a plan lister, read at most once per catalogue, an offer whose plan
  * UpCloud doesn't list is `available: false`, so a guessed plan name never reaches a plan; when

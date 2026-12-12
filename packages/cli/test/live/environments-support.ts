@@ -134,7 +134,10 @@ export async function destroyWithinBudget(
   afterwards: () => Promise<void>,
 ): Promise<void> {
   const deadline = Date.now() + options.budgetMs;
-  const timeLeft = () => deadline - Date.now();
+  // Once the budget's timer fired, the budget has ended, even when a timer firing a millisecond
+  // early leaves `Date.now()` just short of the deadline.
+  let ended = false;
+  const timeLeft = () => (ended ? 0 : Math.max(0, deadline - Date.now()));
   try {
     for (const environment of options.pending) {
       if (timeLeft() <= 0) {
@@ -143,10 +146,10 @@ export async function destroyWithinBudget(
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("it was still running when the cleanup's budget ended")),
-          timeLeft(),
-        );
+        timer = setTimeout(() => {
+          ended = true;
+          reject(new Error("it was still running when the cleanup's budget ended"));
+        }, timeLeft());
       });
       try {
         await Promise.race([options.destroy(environment, timeLeft), late]);

@@ -1,12 +1,17 @@
 locals {
-  # OpsCrew's sizes as IONOS's vCPU servers: IONOS sells cores, memory (MB) and a disk rather
-  # than named sizes, so the size's id stays OpsCrew's own. One Essential disk, the system's.
+  # OpsCrew's sizes. A vCPU server: IONOS sells cores, memory (MB) and a disk rather than named
+  # sizes, so the size's id stays OpsCrew's own; one Essential disk, the system's. A Basic Cube:
+  # its template, read by its name, cores, memory and disk (a name alone may match several), sets
+  # them, the disk being the NVMe that is part of the Cube.
   sizes = {
-    "vcpu-1-2"  = { cores = 1, ram_mb = 2048, disk_gb = 40 }
-    "vcpu-2-4"  = { cores = 2, ram_mb = 4096, disk_gb = 80 }
-    "vcpu-4-8"  = { cores = 4, ram_mb = 8192, disk_gb = 160 }
-    "vcpu-2-8"  = { cores = 2, ram_mb = 8192, disk_gb = 80 }
-    "vcpu-4-16" = { cores = 4, ram_mb = 16384, disk_gb = 160 }
+    "vcpu-1-2"  = { cores = 1, ram_mb = 2048, disk_gb = 40, cube = null }
+    "vcpu-2-4"  = { cores = 2, ram_mb = 4096, disk_gb = 80, cube = null }
+    "vcpu-4-8"  = { cores = 4, ram_mb = 8192, disk_gb = 160, cube = null }
+    "vcpu-2-8"  = { cores = 2, ram_mb = 8192, disk_gb = 80, cube = null }
+    "vcpu-4-16" = { cores = 4, ram_mb = 16384, disk_gb = 160, cube = null }
+    "cube-xs"   = { cores = 1, ram_mb = 2048, disk_gb = 60, cube = "Basic Cube XS" }
+    "cube-s"    = { cores = 2, ram_mb = 4096, disk_gb = 120, cube = "Basic Cube S" }
+    "cube-m"    = { cores = 4, ram_mb = 8192, disk_gb = 240, cube = "Basic Cube M" }
   }
   size = local.sizes[var.server_type]
 
@@ -75,6 +80,15 @@ data "ionoscloud_image" "this" {
   location    = var.location
 }
 
+# A Basic Cube's template, by its name, cores, memory and disk; none for a vCPU server.
+data "ionoscloud_template" "this" {
+  count        = local.size.cube == null ? 0 : 1
+  name         = local.size.cube
+  cores        = local.size.cores
+  ram          = local.size.ram_mb
+  storage_size = local.size.disk_gb
+}
+
 # The server's own data centre: it costs nothing by itself, and deleting it deletes the server,
 # its disk, its LAN and its firewall rules with it.
 resource "ionoscloud_datacenter" "this" {
@@ -101,18 +115,20 @@ resource "ionoscloud_ipblock" "this" {
 resource "ionoscloud_server" "this" {
   name          = var.name
   datacenter_id = ionoscloud_datacenter.this.id
-  type          = "VCPU"
-  cores         = local.size.cores
-  ram           = local.size.ram_mb
+  type          = local.size.cube == null ? "VCPU" : "CUBE"
+  cores         = local.size.cube == null ? local.size.cores : null
+  ram           = local.size.cube == null ? local.size.ram_mb : null
+  template_uuid = one(data.ionoscloud_template.this[*].id)
   image_name    = data.ionoscloud_image.this.id
 
   # The deploy key's text, which IONOS places on the disk when it creates it. No password is set.
   ssh_keys = [var.ssh_public_key]
 
+  # A vCPU server's Essential disk, or a Cube's own (DAS), whose size its template sets.
   volume {
     name      = var.name
-    size      = local.size.disk_gb
-    disk_type = "ESSENTIAL"
+    size      = local.size.cube == null ? local.size.disk_gb : null
+    disk_type = local.size.cube == null ? "ESSENTIAL" : "DAS"
     user_data = local.user_data
   }
 
