@@ -38,14 +38,16 @@ const datacenterSchema = z.looseObject({
 });
 
 /**
- * `Server` at depth 1: its `vmState` (`RUNNING`, `SHUTOFF`, …), absent while IONOS makes it, its
- * resource state in `metadata.state` (`AVAILABLE`, `BUSY`, …), and its boot volume's reference.
+ * `Server` at depth 1: its `vmState` (`RUNNING`, `SHUTOFF`, a Cube's `SUSPENDED`, …), absent while
+ * IONOS makes it, its resource state in `metadata.state` (`AVAILABLE`, `BUSY`, …), its `type`
+ * (`VCPU`, `CUBE`, …) and its boot volume's reference.
  */
 const serverSchema = z.looseObject({
   id: z.string(),
   metadata: z.looseObject({ state: z.string() }),
   properties: z.looseObject({
     vmState: z.string().nullish(),
+    type: z.string().nullish(),
     bootVolume: z.looseObject({ id: z.string() }).nullish(),
   }),
 });
@@ -113,7 +115,7 @@ export function ionosServerApi(
   /** Sends `action` for the server and awaits its request; IONOS answers it with no body. */
   const powerAction = (
     ref: ServerRef,
-    action: "start" | "stop" | "reboot",
+    action: "start" | "stop" | "suspend" | "resume" | "reboot",
     what: string,
     timeoutMs: number,
   ) => client.post(`${serverPath(ref)}/${action}`, z.unknown(), { what, timeoutMs });
@@ -250,22 +252,27 @@ export function ionosServerApi(
 
     /**
      * Stops the server with IONOS's stop, which frees its cores and memory (a shutdown from its
-     * own system frees nothing), and awaits the request, 5 minutes at most. IONOS's documentation
-     * doesn't say whether its stop shuts the system down gracefully, and says it returns a public
-     * IPv4 address that isn't reserved to IONOS's pool: a start gives the server a new one.
+     * own system frees nothing), and awaits the request, 5 minutes at most. A Cube, which IONOS
+     * can't stop, is suspended instead. IONOS's documentation doesn't say whether its stop shuts
+     * the system down gracefully, and says it returns a public IPv4 address that isn't reserved to
+     * IONOS's pool: a start gives the server a new one.
      */
     async powerOff(serverId: string): Promise<void> {
       const ref = serverRef(serverId);
+      const { properties } = await getServer(ref);
       // Already off (a destroy run again after a stop): nothing to send.
-      if ((await getServer(ref)).properties.vmState === "SHUTOFF") return;
-      await powerAction(ref, "stop", `stop the server ${serverId}`, SHUTDOWN_TIMEOUT_MS);
+      if (properties.vmState === "SHUTOFF" || properties.vmState === "SUSPENDED") return;
+      const action = properties.type === "CUBE" ? "suspend" : "stop";
+      await powerAction(ref, action, `${action} the server ${serverId}`, SHUTDOWN_TIMEOUT_MS);
     },
 
-    /** Starts the server and awaits the request. */
+    /** Starts the server, or resumes a Cube, and awaits the request. */
     async powerOn(serverId: string): Promise<void> {
       const ref = serverRef(serverId);
-      if ((await getServer(ref)).properties.vmState === "RUNNING") return;
-      await powerAction(ref, "start", `start the server ${serverId}`, ACTION_TIMEOUT_MS);
+      const { properties } = await getServer(ref);
+      if (properties.vmState === "RUNNING") return;
+      const action = properties.type === "CUBE" ? "resume" : "start";
+      await powerAction(ref, action, `${action} the server ${serverId}`, ACTION_TIMEOUT_MS);
     },
 
     /** Reboots the server through IONOS (a hard reboot) and awaits the request. */
