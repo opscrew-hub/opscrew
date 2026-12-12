@@ -28,6 +28,7 @@ import {
   type EdgeProxy,
   edgeProxy,
   KAMAL_PROXY_MEMORY_MB,
+  kamalProxyBase,
   type LocalhostSite,
   loadBalancerPolicy,
   originTokenContainerPath,
@@ -43,7 +44,6 @@ import {
   openlitespeedSite,
 } from "../edge/openlitespeed";
 import { loadBalancerPrivateBind, managedLoadBalancerActive } from "../load-balancer";
-import { IMAGES } from "../pins";
 import { trustsCompactEdgeRealIp, usesSharedOriginHeader } from "../predicates";
 import { notOnServer, wrongTarget } from "../providers";
 import { imageEnvironment } from "../railpack-laravel";
@@ -306,8 +306,7 @@ export function renderCompose(
   };
   const lbBind = loadBalancerPrivateBind(plan, APP_SERVER, o.loadBalancerStage);
   const kamalProxy: Record<string, unknown> = {
-    image: IMAGES.kamalProxy.ref,
-    restart: "unless-stopped",
+    ...kamalProxyBase(),
     ...(lbBind === undefined ? {} : { ports: [`${lbBind.bindAddress}:${lbBind.port}:80`] }),
     volumes: ["kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy"],
     ...memoryLimit(KAMAL_PROXY_MEMORY_MB),
@@ -477,8 +476,7 @@ export function renderServerCompose(
       ...(lbBind === undefined ? [] : [`${lbBind.bindAddress}:${lbBind.port}:80`]),
     ];
     services[APP_KAMAL_PROXY_SERVICE] = {
-      image: IMAGES.kamalProxy.ref,
-      restart: "unless-stopped",
+      ...kamalProxyBase(),
       ...(proxyPorts.length > 0 ? { ports: proxyPorts } : {}),
       volumes: ["kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy"],
       ...memoryLimit(KAMAL_PROXY_MEMORY_MB),

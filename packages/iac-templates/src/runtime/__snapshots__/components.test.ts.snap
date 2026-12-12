@@ -46,6 +46,14 @@ services:
   app-proxy:
     image: <pin:IMAGES.kamalProxy>
     restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |-
+        fifo=/tmp/opscrew-kamal-proxy.log
+        rm -f "$$fifo" && mkfifo -m 600 "$$fifo" || exit 1
+        LC_ALL=C stdbuf -oL sed -E 's/"query":"([^"\\\\]|\\\\.)+"/"query":"<opscrew:query>"/g' < "$$fifo" &
+        exec kamal-proxy run > "$$fifo"
     volumes:
       - kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy
     mem_limit: 32m
@@ -235,6 +243,14 @@ services:
   app-proxy:
     image: <pin:IMAGES.kamalProxy>
     restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |-
+        fifo=/tmp/opscrew-kamal-proxy.log
+        rm -f "$$fifo" && mkfifo -m 600 "$$fifo" || exit 1
+        LC_ALL=C stdbuf -oL sed -E 's/"query":"([^"\\\\]|\\\\.)+"/"query":"<opscrew:query>"/g' < "$$fifo" &
+        exec kamal-proxy run > "$$fifo"
     volumes:
       - kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy
     mem_limit: 32m
@@ -418,6 +434,14 @@ services:
   app-proxy:
     image: <pin:IMAGES.kamalProxy>
     restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |-
+        fifo=/tmp/opscrew-kamal-proxy.log
+        rm -f "$$fifo" && mkfifo -m 600 "$$fifo" || exit 1
+        LC_ALL=C stdbuf -oL sed -E 's/"query":"([^"\\\\]|\\\\.)+"/"query":"<opscrew:query>"/g' < "$$fifo" &
+        exec kamal-proxy run > "$$fifo"
     volumes:
       - kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy
     mem_limit: 32m
@@ -644,6 +668,14 @@ services:
   app-proxy:
     image: <pin:IMAGES.kamalProxy>
     restart: unless-stopped
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |-
+        fifo=/tmp/opscrew-kamal-proxy.log
+        rm -f "$$fifo" && mkfifo -m 600 "$$fifo" || exit 1
+        LC_ALL=C stdbuf -oL sed -E 's/"query":"([^"\\\\]|\\\\.)+"/"query":"<opscrew:query>"/g' < "$$fifo" &
+        exec kamal-proxy run > "$$fifo"
     volumes:
       - kamal-proxy-config:/home/kamal-proxy/.config/kamal-proxy
     mem_limit: 32m

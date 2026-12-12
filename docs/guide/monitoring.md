@@ -37,7 +37,8 @@ with the app's server and the monitoring server as its members.
 ### Secrets are masked before they leave each server
 
 Alloy masks every log line on the server it comes from, before it is sent, as it does for
-[Grafana Cloud](grafana-cloud.md#secrets-are-masked-before-they-leave-the-server): values shaped
+[Grafana Cloud](grafana-cloud.md#secrets-are-masked-before-they-leave-the-server): the query
+strings of kamal-proxy's request lines, values shaped
 like known kinds of secret, [Gitleaks](https://github.com/gitleaks/gitleaks)' rules, and your app's own secret values from a masking file the
 deploy writes on each server. The stack only ever stores the masked lines: a masked value shows as
 OpsCrew's marker, such as `<opscrew:known-value>`.

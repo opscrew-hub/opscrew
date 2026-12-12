@@ -83,6 +83,42 @@ describe("EnvRedaction", () => {
     expect(redaction.redact("starting in production")).toBe("starting in [REDACTED:RAILS_ENV]");
   });
 
+  it("masks the query of a kamal-proxy request line, also in a line cut short", async () => {
+    const { root, env } = await envDir();
+    await writeFile(join(env, "app.env"), "RAILS_ENV=production\n");
+    const redaction = new EnvRedaction(filesUnder(root), token);
+    await redaction.refresh();
+    const once = fakeSecret("generic-password", "one-time");
+    const request = (query: string) =>
+      JSON.stringify({ msg: "Request", path: "/", request_id: "a1", status: 200, query });
+
+    for (const query of [`token=${once}`, `a="${once}"\\x`, `a=1&t=${once}`]) {
+      expect(redaction.redact(request(query))).toBe(request("<opscrew:query>"));
+    }
+    const escaped = request(`a=1&t=${once}`).replaceAll("&", "\\u0026");
+    expect(redaction.redact(escaped)).toBe(request("<opscrew:query>"));
+    const cut = request(`t=${once}\\${once}`);
+    for (const end of [cut.indexOf(once) + 4, cut.indexOf("\\\\") + 1]) {
+      const masked = redaction.redact(cut.slice(0, end));
+      expect(masked).toBe(`${cut.slice(0, cut.indexOf('"query":"') + 9)}<opscrew:query>`);
+    }
+    expect(redaction.redact(request(""))).toBe(request(""));
+  });
+
+  it("leaves an app's own query field alone, such as GraphQL's", async () => {
+    const { root, env } = await envDir();
+    await writeFile(join(env, "app.env"), "RAILS_ENV=production\n");
+    const redaction = new EnvRedaction(filesUnder(root), token);
+    await redaction.refresh();
+    for (const line of [
+      JSON.stringify({ msg: "graphql", query: "{ orders { id } }" }),
+      JSON.stringify({ msg: "Request", query: "{ orders { id } }" }),
+      JSON.stringify({ request_id: "a1", query: "{ orders { id } }" }),
+    ]) {
+      expect(redaction.redact(line)).toBe(line);
+    }
+  });
+
   it("reads a file again when it changes, and keeps masking its old values", async () => {
     const { root, env } = await envDir();
     const file = join(env, "app.env");

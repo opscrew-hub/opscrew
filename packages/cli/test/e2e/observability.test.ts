@@ -59,7 +59,12 @@ import {
 } from "@opscrew/connector-ssh-host";
 import { findExecutable, NodeCommandRunner } from "@opscrew/core";
 import { fakeSecret } from "@opscrew/core/testing";
-import { BESZEL_TOKEN_PLACEHOLDER, IMAGES, renderAddon } from "@opscrew/iac-templates";
+import {
+  APP_KAMAL_PROXY_SERVICE,
+  BESZEL_TOKEN_PLACEHOLDER,
+  IMAGES,
+  renderAddon,
+} from "@opscrew/iac-templates";
 import { type DeployPlan, DeployPlanSchema } from "@opscrew/plan-schema";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
@@ -214,6 +219,8 @@ describe.skipIf(SKIP !== undefined)("Beszel and Grafana Alloy on Docker (017)", 
   const prometheus = `${run}-prometheus`;
   const knownValue = randomBytes(12).toString("hex");
   const githubToken = fakeSecret("github-token", run);
+  /** A request's one-time code in a URL, which no token pattern or known value covers. */
+  const queryCode = randomBytes(12).toString("hex");
   const beszel = {
     password: randomBytes(24).toString("base64url"),
     token: randomBytes(24).toString("hex"),
@@ -369,7 +376,9 @@ describe.skipIf(SKIP !== undefined)("Beszel and Grafana Alloy on Docker (017)", 
       TEN_MINUTES,
     );
 
-    // The app: one container that logs a fake token and a value of app.env every second.
+    // The app: one container that logs a fake token and a value of app.env every second, and its
+    // kamal-proxy's stand-in, which logs a request line with a one-time code in its query (as an
+    // older kamal-proxy without OpsCrew's log filter does).
     projects.app.file = path.join(work, "app-compose.yaml");
     await put(
       projects.app.file,
@@ -383,6 +392,14 @@ describe.skipIf(SKIP !== undefined)("Beszel and Grafana Alloy on Docker (017)", 
               'i=0; while true; do i=$$((i+1)); echo "request $$i token=$$GITHUB_TOKEN password=$$DB_PASSWORD"; sleep 1; done',
             ],
             environment: { GITHUB_TOKEN: githubToken, DB_PASSWORD: knownValue },
+          },
+          [APP_KAMAL_PROXY_SERVICE]: {
+            image: IMAGES.caddy.ref,
+            labels: [LABEL, RUN_LABEL],
+            entrypoint: ["sh", "-c"],
+            command: [
+              `i=0; while true; do i=$$((i+1)); echo '{"level":"INFO","msg":"Request","path":"/reset","request_id":"r'"$$i"'","status":200,"duration":1200,"query":"code=${queryCode}\\u0026next=%2F"}'; sleep 1; done`,
+            ],
           },
         },
       }),
@@ -677,13 +694,19 @@ describe.skipIf(SKIP !== undefined)("Beszel and Grafana Alloy on Docker (017)", 
         3_000,
       );
       for (const stream of lines) {
-        expect(stream.stream).toMatchObject({ app, env: environment, service: "web" });
+        expect(stream.stream).toMatchObject({ app, env: environment });
+        expect(["web", APP_KAMAL_PROXY_SERVICE]).toContain(stream.stream.service);
       }
       const texts = lines.flatMap((s) => s.values.map(([, line]) => line));
       for (const text of texts) {
         expect(text).not.toContain(githubToken);
         expect(text).not.toContain(knownValue);
+        expect(text).not.toContain(queryCode);
       }
+      // The proxy's request lines arrive with their query masked, and nothing else changed.
+      expect(texts).toContainEqual(
+        expect.stringMatching(/"status":200,"duration":1200,"query":"<opscrew:query>"\}$/),
+      );
       expect(texts).toContainEqual(
         expect.stringMatching(/token=<opscrew:github-token> password=<opscrew:known-value>$/),
       );

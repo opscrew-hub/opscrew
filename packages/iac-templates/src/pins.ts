@@ -63,7 +63,12 @@ export const IMAGES = {
   valkey: {
     ref: "valkey/valkey:8-alpine@sha256:081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
   },
-  /** The switch between app copies on a server (rolling deploys). */
+  /**
+   * The switch between app copies on a server (rolling deploys). The generated entrypoint
+   * (`kamalProxyBase`) runs `/bin/sh`, `mkfifo`, `stdbuf` and GNU sed from this image and relies
+   * on its JSON request log's `query` field: when the pin changes, rerun
+   * `edge/kamal-proxy-log.docker.test.ts` with `OPSCREW_DOCKER_TESTS=1`.
+   */
   kamalProxy: {
     ref: "basecamp/kamal-proxy:v0.10.2@sha256:a686220c2aa42c4f9bbcfe851b1d21b2cedee0b5c389890c29d205282379da7c",
   },
