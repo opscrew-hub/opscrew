@@ -1438,6 +1438,10 @@ jobs:
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077
@@ -3397,6 +3401,10 @@ jobs:
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077
@@ -4945,6 +4953,10 @@ exports[`the deploy job > reads OPSCREW_<ENV>_* repository secrets with prefixed
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077
@@ -6452,6 +6464,10 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               fi
               database="$choice"
             fi
+          fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -7964,6 +7980,10 @@ exports[`the deploy job on a self-hosted runner > deploys on the runner's own ma
               fi
               database="$choice"
             fi
+          fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
           fi
           keep_failed() {
             (

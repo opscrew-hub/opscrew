@@ -1036,6 +1036,10 @@ exports[`the deploy job per strategy > matches the snapshot for recreate 1`] = `
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077
@@ -2495,6 +2499,10 @@ exports[`the deploy job per strategy > matches the snapshot for rolling 1`] = `
               fi
               database="$choice"
             fi
+          fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
           fi
           keep_failed() {
             (
@@ -4027,6 +4035,10 @@ exports[`the deploy job per strategy > matches the snapshot with services, worke
               fi
               database="$choice"
             fi
+          fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
           fi
           keep_failed() {
             (

@@ -1134,6 +1134,10 @@ exports[`the deploy job on a runner machine > runs on the environment's label an
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077

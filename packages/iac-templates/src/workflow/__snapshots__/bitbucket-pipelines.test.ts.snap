@@ -273,6 +273,10 @@ pipelines:
                         database="$choice"
                       fi
                     fi
+                    if [ -f .stopped ]; then
+                      docker compose start --wait db
+                      rm -f .stopped
+                    fi
                     keep_failed() {
                       (
                         umask 077
@@ -716,6 +720,10 @@ pipelines:
                   fi
                   database="$choice"
                 fi
+              fi
+              if [ -f .stopped ]; then
+                docker compose start --wait db
+                rm -f .stopped
               fi
               keep_failed() {
                 (
@@ -1271,6 +1279,10 @@ pipelines:
                         database="$choice"
                       fi
                     fi
+                    if [ -f .stopped ]; then
+                      docker compose start --wait db
+                      rm -f .stopped
+                    fi
                     keep_failed() {
                       (
                         umask 077
@@ -1714,6 +1726,10 @@ pipelines:
                   fi
                   database="$choice"
                 fi
+              fi
+              if [ -f .stopped ]; then
+                docker compose start --wait db
+                rm -f .stopped
               fi
               keep_failed() {
                 (
@@ -2269,6 +2285,10 @@ pipelines:
                         database="$choice"
                       fi
                     fi
+                    if [ -f .stopped ]; then
+                      docker compose start --wait db
+                      rm -f .stopped
+                    fi
                     keep_failed() {
                       (
                         umask 077
@@ -2712,6 +2732,10 @@ pipelines:
                   fi
                   database="$choice"
                 fi
+              fi
+              if [ -f .stopped ]; then
+                docker compose start --wait db
+                rm -f .stopped
               fi
               keep_failed() {
                 (

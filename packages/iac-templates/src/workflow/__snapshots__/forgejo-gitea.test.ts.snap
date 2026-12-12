@@ -1412,6 +1412,10 @@ jobs:
               database="$choice"
             fi
           fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
+          fi
           keep_failed() {
             (
               umask 077
@@ -3586,6 +3590,10 @@ jobs:
               fi
               database="$choice"
             fi
+          fi
+          if [ -f .stopped ]; then
+            docker compose start --wait db
+            rm -f .stopped
           fi
           keep_failed() {
             (

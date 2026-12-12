@@ -27,7 +27,7 @@ import { fakeBin, runSh, shWorks, write } from "./__fixtures__/sh";
 import { DEPLOY_SECRETS, deploySecretNamesFor, serverDeploySecrets } from "./index";
 import { portRepair, standbysPublished } from "./servers";
 import { ROLLBACK_APPROVAL_FILE, RUNNING_FILE } from "./snapshots";
-import { runningCommands, serverRollbackCommands } from "./switch";
+import { runningCommands, STOPPED_MARKER, serverCommands, serverRollbackCommands } from "./switch";
 
 type Step = {
   id?: string;
@@ -875,6 +875,43 @@ describe("the storage volume's check before the rollback and the running record 
       const mounted = onServer(runningCommands(plan, "files"), [OTHER], true);
       expect(mounted.status, mounted.output).toBe(0);
       expect(readFileSync(record, "utf8")).toBe(`${OTHER}\n`);
+    });
+
+    it("wakes stopped data services on an extra server before snapshot and up, and removes .stopped (T7908)", () => {
+      const split = splitPlan();
+      const script = serverCommands(split, "data", []);
+      expect(script.join("\n")).toContain(`if [ -f ${STOPPED_MARKER} ]; then`);
+      expect(script.join("\n")).toContain("docker compose start --wait db docs");
+      expect(script.join("\n")).toContain(`rm -f ${STOPPED_MARKER}`);
+
+      fakeBin(work, {
+        docker: [
+          "#!/bin/sh",
+          'echo "docker $*" >> "$WORK/docker.log"',
+          'if [ "$1" = compose ] && [ "$2" = ps ]; then echo c1; fi',
+          'if [ "$1" = compose ] && [ "$2" = port ] && [ "$3" = db ]; then echo 10.200.4.2:5432; fi',
+          'if [ "$1" = compose ] && [ "$2" = port ] && [ "$3" = docs ]; then echo 10.200.4.2:27017; fi',
+        ].join("\n"),
+      });
+      const snapScript = `${work}/srv/apps/shop/snapshot.sh`;
+      write(snapScript, '#!/bin/sh\necho "snapshot $*" >> "$WORK/docker.log"\n');
+      chmodSync(snapScript, 0o755);
+      const marker = `${work}/srv/apps/shop/${STOPPED_MARKER}`;
+      write(marker, '{"version":1,"stoppedAt":"2026-12-12T10:00:00Z"}\n');
+      const res = runSh(script, [IMAGE, "deploy", OTHER], {
+        WORK: work,
+        OPSCREW_APPS_DIR: `${work}/srv/apps`,
+        OPSCREW_EDGE_DIR: `${work}/srv/edge`,
+      });
+      expect(res.status, res.output).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      const log = readFileSync(`${work}/docker.log`, "utf8").split("\n");
+      const startIdx = log.findIndex((l) => l === "docker compose start --wait db docs");
+      const snapIdx = log.findIndex((l) => l.startsWith("snapshot take release"));
+      const upIdx = log.findIndex((l) => l === "docker compose up -d --wait --remove-orphans");
+      expect(startIdx).toBeGreaterThanOrEqual(0);
+      expect(snapIdx).toBeGreaterThan(startIdx);
+      expect(upIdx).toBeGreaterThan(snapIdx);
     });
   });
 });

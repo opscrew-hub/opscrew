@@ -304,6 +304,7 @@ stages:
                         RUN_IMAGE="$1"
                         MODE="\${2:-deploy}"
                         _release_ran=false
+                        if [ -f .stopped ]; then rm -f .stopped; fi
                         keep_failed() {
                           (
                             umask 077
@@ -623,6 +624,7 @@ stages:
                         RUN_IMAGE="$1"
                         MODE="\${2:-deploy}"
                         _release_ran=false
+                        if [ -f .stopped ]; then rm -f .stopped; fi
                         keep_failed() {
                           (
                             umask 077
@@ -1092,6 +1094,7 @@ stages:
                         RUN_IMAGE="$1"
                         MODE="\${2:-deploy}"
                         _release_ran=false
+                        if [ -f .stopped ]; then rm -f .stopped; fi
                         keep_failed() {
                           (
                             umask 077
@@ -1388,6 +1391,7 @@ stages:
                         RUN_IMAGE="$1"
                         MODE="\${2:-deploy}"
                         _release_ran=false
+                        if [ -f .stopped ]; then rm -f .stopped; fi
                         keep_failed() {
                           (
                             umask 077
@@ -1760,6 +1764,7 @@ pipelines:
                     RUN_IMAGE="$1"
                     MODE="\${2:-deploy}"
                     _release_ran=false
+                    if [ -f .stopped ]; then rm -f .stopped; fi
                     keep_failed() {
                       (
                         umask 077
@@ -2016,6 +2021,7 @@ pipelines:
               RUN_IMAGE="$1"
               MODE="\${2:-deploy}"
               _release_ran=false
+              if [ -f .stopped ]; then rm -f .stopped; fi
               keep_failed() {
                 (
                   umask 077
@@ -2381,6 +2387,7 @@ pipelines:
                     RUN_IMAGE="$1"
                     MODE="\${2:-deploy}"
                     _release_ran=false
+                    if [ -f .stopped ]; then rm -f .stopped; fi
                     keep_failed() {
                       (
                         umask 077
@@ -2614,6 +2621,7 @@ pipelines:
               RUN_IMAGE="$1"
               MODE="\${2:-deploy}"
               _release_ran=false
+              if [ -f .stopped ]; then rm -f .stopped; fi
               keep_failed() {
                 (
                   umask 077
@@ -3283,6 +3291,7 @@ jobs:
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
           _release_ran=false
+          if [ -f .stopped ]; then rm -f .stopped; fi
           keep_failed() {
             (
               umask 077
@@ -4394,6 +4403,7 @@ jobs:
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
           _release_ran=false
+          if [ -f .stopped ]; then rm -f .stopped; fi
           keep_failed() {
             (
               umask 077
@@ -5485,6 +5495,7 @@ jobs:
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
           _release_ran=false
+          if [ -f .stopped ]; then rm -f .stopped; fi
           keep_failed() {
             (
               umask 077
@@ -6620,6 +6631,7 @@ jobs:
           RUN_IMAGE="$1"
           MODE="\${2:-deploy}"
           _release_ran=false
+          if [ -f .stopped ]; then rm -f .stopped; fi
           keep_failed() {
             (
               umask 077
@@ -7425,6 +7437,7 @@ deploy:
       RUN_IMAGE="$1"
       MODE="\${2:-deploy}"
       _release_ran=false
+      if [ -f .stopped ]; then rm -f .stopped; fi
       keep_failed() {
         (
           umask 077
@@ -7685,6 +7698,7 @@ rollback:
       RUN_IMAGE="$1"
       MODE="\${2:-deploy}"
       _release_ran=false
+      if [ -f .stopped ]; then rm -f .stopped; fi
       keep_failed() {
         (
           umask 077
@@ -8142,6 +8156,7 @@ deploy:
       RUN_IMAGE="$1"
       MODE="\${2:-deploy}"
       _release_ran=false
+      if [ -f .stopped ]; then rm -f .stopped; fi
       keep_failed() {
         (
           umask 077
@@ -8379,6 +8394,7 @@ rollback:
       RUN_IMAGE="$1"
       MODE="\${2:-deploy}"
       _release_ran=false
+      if [ -f .stopped ]; then rm -f .stopped; fi
       keep_failed() {
         (
           umask 077
@@ -9015,6 +9031,7 @@ export APP_IMAGE="$1"
 RUN_IMAGE="$1"
 MODE="\${2:-deploy}"
 _release_ran=false
+if [ -f .stopped ]; then rm -f .stopped; fi
 keep_failed() {
   (
     umask 077
@@ -9249,6 +9266,7 @@ export APP_IMAGE="$1"
 RUN_IMAGE="$1"
 MODE="\${2:-deploy}"
 _release_ran=false
+if [ -f .stopped ]; then rm -f .stopped; fi
 keep_failed() {
   (
     umask 077

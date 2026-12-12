@@ -162,6 +162,7 @@ import {
   switchCommands,
   VALUES_BEFORE,
   valuesBackCommands,
+  wakeStoppedLines,
 } from "./switch";
 import { templateOf } from "./template";
 
@@ -245,6 +246,7 @@ export {
   RELEASE_RECORD,
   rollbackCommands,
   START_SWITCHED,
+  STOPPED_MARKER,
   switchCommands,
 } from "./switch";
 
@@ -1865,6 +1867,7 @@ function extraServerSteps(
                 ...SCRIPT_ROOTS,
                 "set -eu",
                 `cd ${appFolder(plan)}`,
+                ...wakeStoppedLines(plan, server.name),
                 ...standbyStart(plan, server.name),
                 ...snapshotScheduleLines(plan, server.name),
               ]
