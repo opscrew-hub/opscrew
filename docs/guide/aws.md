@@ -299,20 +299,23 @@ own for it, the distribution answers to it, and it gets its own record beside th
   internet-facing, if its security groups are open to `0.0.0.0/0` or `::/0`, or if they don't admit
   CloudFront's prefix list.
 
-**No apply waits on a record nobody wrote.** ACM validates a certificate only once its record is
-in DNS, and OpsCrew writes the record after the apply that creates the certificate. So new names
-take two runs of `npx opscrew provision`:
+**No apply waits on a record that isn't in DNS.** ACM validates a certificate only once its
+record resolves in public DNS, and OpsCrew writes the record after the apply that creates the
+certificate. So new names take at least two runs of `npx opscrew provision`:
 
 1. **The first run only creates the certificates.** That's when you turn CloudFront on, and when
    you change `dns.www` while it's on. The app keeps running as before, on the certificates it has.
-   OpsCrew then writes their validation records and notes the names in `opscrew/plan.yaml`
-   (`edge.validatedNames`).
-2. **The next run switches.** Its apply waits until ACM issues the new certificates, then moves the
-   distribution to them (or creates it), and attaches `www.<domain>`'s certificate to the load
-   balancer.
+   After the apply, OpsCrew writes their validation records at Cloudflare (or lists them for you to
+   create at your DNS provider).
+2. **A later run switches.** It reads the new certificates' names from the last apply and looks up
+   their validation records in public DNS, as ACM does. Once every one resolves, it records the
+   names in `opscrew/plan.yaml` (`edge.validatedNames`). Its apply then waits until ACM issues the
+   certificates, moves the distribution to them (or creates it), and attaches `www.<domain>`'s
+   certificate to the load balancer. Until then, each run says which records it can't see yet and
+   where to write them, and changes nothing else about CloudFront.
 
-If an apply would still wait on a name whose record isn't written yet, provision stops before you
-approve it and says which names. The usual cause is HTTPS turned on before its certificate
+If an apply would still wait on a name whose record doesn't resolve, provision stops before you
+approve it and lists the records. The usual cause is HTTPS turned on before its certificate
 existed.
 
 On a new app, the load balancer serves HTTP until its certificate is issued. Once ACM shows the
@@ -352,6 +355,10 @@ apply until the domain points at the new load balancer, the app is unreachable:
   `www.<domain>` record it wrote for CloudFront stays, so delete it there.
 - **In Route 53,** the apply deletes the alias records. Point the domain at `app_endpoint`
   yourself.
+
+**Turning `dns.www` off** while CloudFront is on stops serving `www.<domain>` through it, and
+provision warns before you approve. Outside Route 53, the `www.<domain>` record stays: delete it at
+Cloudflare or your DNS provider, or its visitors get CloudFront's 403.
 
 **Price.** Pay as you go, for viewers in North America and Europe:
 

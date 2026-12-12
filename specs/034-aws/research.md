@@ -487,10 +487,11 @@ drops to CloudFront's rate for traffic served through it.
     `aws_lb_listener_certificate`);
   - CloudFront's `cloudfront` (the domain) or `cloudfront_www` (both names).
 
-  A run creates the certificates for new names and validates nothing. Provision reads the last
-  apply's `cloudfront_certificate_names` output; once the wanted names are there, it records them in
-  `edge.validatedNames`, and that run's apply validates them and moves the distribution. Drift
-  renders from the recorded names.
+  A run creates the certificates for new names and validates nothing. A later run reads the last
+  apply's `cloudfront_certificate_names` output. Once the wanted names are there and their
+  validation CNAMEs resolve to the expected values in public DNS (the check ACM makes; #330's
+  second re-review), it records them in `edge.validatedNames`, and that run's apply validates them
+  and moves the distribution. Drift renders from the recorded names.
 
 ### Citations (R8)
 - CloudFront VPC origins (requirements, security group, sharing, Regions): https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html (checked 2026-12-12)

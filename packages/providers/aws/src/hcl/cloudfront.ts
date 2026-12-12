@@ -4,11 +4,12 @@
  * is involved. ACM certificates in `us-east-1` for the viewers, a CloudFront Function that blocks
  * common probe paths, and no caching by default.
  *
- * No apply waits on a validation record nobody wrote. The apply that adds certificates for new
- * names only creates them; provision writes their records and records the names
- * (`edge.validatedNames`), and only a later apply validates them and moves the distribution to
- * them. The distribution exists once the load balancer serves HTTPS (`edge.httpsListener`), and
- * the load balancer turns internal in the same apply. The load balancer's own certificate never
+ * No apply waits on a validation record that isn't in public DNS. The apply that adds
+ * certificates for new names only creates them, and provision writes their records after it. A
+ * later run reads the names from that apply, records them (`edge.validatedNames`) once their
+ * records resolve, and only then does its apply validate them and move the distribution to them.
+ * The distribution exists once the load balancer serves HTTPS (`edge.httpsListener`), and the
+ * load balancer turns internal in the same apply. The load balancer's own certificate never
  * changes: `www.<domain>` gets a certificate of its own, attached once it is issued.
  */
 import {
@@ -427,7 +428,7 @@ locals {
 }
 ${certificateTf}${wwwTf}${route53 ? renderRoute53Validation(ctx, name) : ""}${liveTf}
 output "cloudfront_certificate_names" {
-  description = "The names of each CloudFront certificate: provision moves the distribution to them once their records are written."
+  description = "The names of each CloudFront certificate: provision moves the distribution to them once their validation records resolve."
   value       = [${certificates.map(({ names }) => `"${hclString(names.join(" "))}"`).join(", ")}]
 }
 `;

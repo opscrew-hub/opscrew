@@ -152,9 +152,9 @@ export function awsCloudFrontOrigin(target: {
 }
 
 /**
- * The `components.edge` config key where provision records, space-separated, the names whose
- * CloudFront certificate an earlier run created and whose validation records it wrote: only then
- * may an apply wait on that certificate, so the distribution serves these names.
+ * The `components.edge` config key where provision records, space-separated, the names CloudFront
+ * serves: the last apply created their certificate, and their validation records resolve in public
+ * DNS. Only then may an apply wait on that certificate and move the distribution to it.
  */
 export const AWS_CLOUDFRONT_VALIDATED_NAMES = "validatedNames";
 
