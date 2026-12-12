@@ -51,14 +51,21 @@ stays inside the AWS provider. The research is R8 in `research.md`.
     - `packages/plan-schema/src/aws.ts` and its test: one optional pin, `cloudFront: boolean`;
     - `packages/secops/src/policies/aws.ts` and its test;
     - `docs/guide/aws.md`: a CloudFront section;
-    - `specs/034-aws/research.md` (R8).
+    - `specs/034-aws/research.md` (R8);
+    - added by the lead (2026-12-12), so the header write runs:
+      - `packages/contracts/src/managed-provider.ts`: the optional `planOriginHeader` and
+        `applyOriginHeader` on `ManagedCloudConnector`;
+      - `packages/agents/src/aws/provision.ts` and its test: after apply, generate the value, keep
+        it in `generated_values.json` as Bunny.net's is, plan, approve by hash, apply;
+      - the generated `packages/plan-schema/schemas/plan.schema.json`.
   - **Reads:** R8, `packages/providers/aws/src/design.ts` (`components.edge`) and `src/hcl/`,
     Azure's Front Door handling in `packages/plan-schema/src/azure.ts`, and Bunny.net's probe
     paths in `packages/edge-providers/bunny/`.
   - **Accept:**
     - **Where it's offered:** design lists `cloudfront-acm` as an alternative under
       `components.edge`, with its price, for compute that has a security group (`ecs-*` behind the
-      ALB, and `ec2-compose`). It picks it when `pins.cloudFront` is true.
+      ALB). It picks it when `pins.cloudFront` is true. On `ec2-compose`, the pin is refused in
+      plain words until T3415.
     - **Where it's refused:** for `lightsail` and `lambda-web`, the pin is refused with a plain
       message: there is no security group to hold CloudFront's prefix list. Other providers never
       see the option.
@@ -75,7 +82,9 @@ stays inside the AWS provider. The research is R8 in `research.md`.
       - That step runs only under the approved plan's hash.
       - Terraform ignores those fields (`ignore_changes`).
     - **Certificates:** the viewer certificate is in `us-east-1` and the ALB's in its own region,
-      both validated by DNS. Every hostname is covered.
+      both validated by DNS. Every hostname is covered. When the two certificates give different
+      validation values at the same record name, provision stops with a plain message; it never
+      writes one over the other.
     - **DNS:** Route 53 alias A and AAAA records, or a DNS-only CNAME at Cloudflare (flattened at
       the apex).
     - **Rules:** a CloudFront Function on viewer request blocks Bunny.net's probe paths with a 403.
@@ -91,3 +100,12 @@ stays inside the AWS provider. The research is R8 in `research.md`.
     - The value never reaches logs or state.
   - **Owns:** `packages/providers/aws/src/**`, and the rotate inventory entry in
     `packages/agents/src/rotate/` (report the file first).
+- [ ] **T3415** CloudFront in front of an `ec2-compose` app (`Effort: high`, after T3413)
+  - **Accept:**
+    - Caddy on the instance answers 403 without the origin header.
+    - Caddy gets its certificate by DNS-01, because HTTP-01 and TLS-ALPN-01 would reach CloudFront
+      instead of the host (R8.2).
+    - SecOps' header check passes for it.
+    - Design offers `cloudfront-acm` on `ec2-compose`.
+  - **Owns:** the Caddyfile and runtime rendering in `packages/iac-templates/src/` that it needs,
+    and `packages/providers/aws/src/**` (report the files first).
