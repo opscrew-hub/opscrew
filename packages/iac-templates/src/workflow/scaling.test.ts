@@ -416,6 +416,8 @@ describe.skipIf(!shWorks())(
           GITHUB_ACTOR: "octocat",
           RUNNER_TEMP: `${work}/tmp`,
           REGISTRY_TOKEN: "registry-token-placeholder",
+          GITHUB_RUN_ID: "4242",
+          GITHUB_RUN_ATTEMPT: "1",
           ...extra,
         },
         encoding: "utf8",
@@ -451,8 +453,10 @@ describe.skipIf(!shWorks())(
       expect(written.status, written.output).toBe(0);
       expect(read("app.env")).toBe(NOW);
       expect(read("mask.re")).toBe("(hello-from-the-new-run)");
-      // The kept copy (empty: a first deploy there) stays for the rollback step until the start.
-      expect(readdirSync(appFile(".values.before"))).toEqual([]);
+      // The kept copy (no values: a first deploy there) stays for the rollback step until the
+      // start, with the run that kept it.
+      expect(readdirSync(appFile(".values.before"))).toEqual(["run"]);
+      expect(readFileSync(appFile(".values.before/run"), "utf8")).toBe("4242.1\n");
     });
 
     it("a services step on a copy that fails after writing app.env puts it back (T7718)", () => {
@@ -500,6 +504,8 @@ describe.skipIf(!shWorks())(
             GITHUB_ACTOR: "octocat",
             RUNNER_TEMP: `${work}/tmp`,
             REGISTRY_TOKEN: "registry-token-placeholder",
+            GITHUB_RUN_ID: "4242",
+            GITHUB_RUN_ATTEMPT: "1",
             [copyServerEnvSecrets("worker-1").appEnv]: NOW,
           },
           encoding: "utf8",
@@ -620,6 +626,8 @@ describe.skipIf(!shWorks())(
           GITHUB_ACTOR: "octocat",
           RUNNER_TEMP: `${work}/tmp`,
           REGISTRY_TOKEN: "registry-token-placeholder",
+          GITHUB_RUN_ID: "4242",
+          GITHUB_RUN_ATTEMPT: "1",
           ...extra,
         },
         encoding: "utf8",
@@ -658,6 +666,33 @@ describe.skipIf(!shWorks())(
         expect(bytes(server, "mask.re")).toBe(MASK[server]);
         expect(existsSync(onHost(server, ".values.before"))).toBe(false);
       }
+    });
+
+    it("a later run that fails before its start leaves the values an earlier run kept alone", () => {
+      const plan = twoCopies();
+      const steps = prepullBoth(plan);
+      const rollback = steps.find((s) => s.name === "Roll back to the previous version");
+      // Another run, and a retry of the same run, failed before their upload.
+      const later: Record<string, string>[] = [
+        { GITHUB_RUN_ID: "4243" },
+        { GITHUB_RUN_ATTEMPT: "2" },
+      ];
+      for (const other of later) {
+        const back = runStep(rollback, { STARTED: "skipped", ...other });
+        expect(back.status).toBe(1);
+        expect(back.output).toContain(
+          "::warning::The values kept on the copy server web-2 (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are.",
+        );
+        expect(back.output).toContain("the servers keep the version and the values they had");
+        expect(bytes("web-2", "app.env")).toBe(`${NOW}\n`);
+        expect(existsSync(onHost("web-2", ".values.before"))).toBe(true);
+      }
+      // The run that kept them puts them back.
+      const same = runStep(rollback, { STARTED: "skipped" });
+      expect(same.status).toBe(1);
+      expect(same.output).not.toContain("::warning::");
+      expect(bytes("web-2", "app.env")).toBe(BEFORE["web-2"]);
+      expect(existsSync(onHost("web-2", ".values.before"))).toBe(false);
     });
 
     it("once the start ran, the kept values go", () => {

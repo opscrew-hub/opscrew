@@ -374,6 +374,8 @@ function run(script: string, env: Record<string, string> = {}, app = "shop") {
       GITHUB_STEP_SUMMARY: `${work}/summary`,
       RUNNER_TEMP: `${work}/tmp`,
       REGISTRY_TOKEN: "registry-token-placeholder",
+      GITHUB_RUN_ID: "4242",
+      GITHUB_RUN_ATTEMPT: "1",
       PROCESSES: "worker beat cron",
       // A push's, which the workflow gives every start and rollback step.
       MODE: "deploy",
@@ -1467,6 +1469,33 @@ describe.skipIf(!hasBash)("deploy start and rollback scripts", { timeout: 300_00
       expect(readFileSync(appFile("mask.re"), "utf8")).toBe(mask);
       expect(existsSync(appFile(".values.before"))).toBe(false);
       expect(failed.output).not.toContain("could not put back");
+    });
+
+    it("puts back only the values its own run kept, when a step before the start failed (T7718)", () => {
+      const guarded = scripts(withMonitoring(plan));
+      const values = "GREETING=hello-from-before";
+      const now = "GREETING=hello-from-the-new-run";
+      writeFileSync(appFile("app.env"), values);
+      writeFileSync(appFile("mask.re"), "(hello-from-before)");
+      const written = run(guarded.upload, { OPSCREW_APP_ENV: now });
+      expect(written.status, written.output).toBe(0);
+      // A later run fails before its upload: the kept copy is the earlier run's, so it stays.
+      const later = run(guarded.rollback, { GITHUB_RUN_ID: "4243", STARTED: "skipped" });
+      expect(later.status).toBe(1);
+      expect(later.output).toContain(
+        "::warning::The values kept on the app's server (.values.before) are not this run's, so OpsCrew left app.env and mask.re there as they are.",
+      );
+      expect(later.output).toContain("the servers keep the version and the values they had");
+      expect(read("app.env")).toBe(now);
+      expect(read("mask.re")).toBe("(hello-from-the-new-run)");
+      expect(existsSync(appFile(".values.before"))).toBe(true);
+      // The run that kept it puts it back.
+      const same = run(guarded.rollback, { STARTED: "skipped" });
+      expect(same.status).toBe(1);
+      expect(same.output).not.toContain("::warning::");
+      expect(read("app.env")).toBe(values);
+      expect(read("mask.re")).toBe("(hello-from-before)");
+      expect(existsSync(appFile(".values.before"))).toBe(false);
     });
 
     it("removes an earlier app.env.previous when there is no app.env to keep", () => {

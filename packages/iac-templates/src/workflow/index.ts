@@ -149,6 +149,7 @@ import {
   keepValues,
   MOVE_COPIED_NOTICE,
   MOVE_WAITING_NOTICE,
+  OTHER_RUN_VALUES,
   OTHERS_HELD,
   pausedProbe,
   pausedRefusalLines,
@@ -728,10 +729,16 @@ function envFileWrites(envFiles: readonly EnvFile[], dir: string, on: On): strin
   });
 }
 
+/** This run's id and attempt, which {@link keepValues} records and {@link valuesBack} checks. */
+const THIS_RUN = '"$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"';
+
+/** `command` with {@link THIS_RUN} on its stdin. */
+const withThisRun = (command: string) => `printf '%s\\n' ${THIS_RUN} | ${command}`;
+
 /**
  * The lines around a step's writes of `app.env` and `mask.re` in the app's folder `dir` on the
  * machine `on` reaches (`where`, for the message), before any start there. `keep` keeps both as
- * they are ({@link keepValues}); from then on, a step that fails puts them back
+ * they are, for this run ({@link keepValues}); from then on, a step that fails puts them back
  * ({@link valuesBack}), so `app.env` holds the values the running containers have and `mask.re`
  * masks them. At the step's end, `end` leaves the kept copy for the rollback step, which puts the
  * values back when a later step fails before the start ({@link rollbackStep}), and
@@ -745,8 +752,8 @@ function valuesGuard(
   const failed = `::error::This step stopped after it wrote the app's new values on ${where}, and OpsCrew could not put back the ones the app runs with (app.env and mask.re). Run the deploy again.`;
   return {
     keep: [
-      `    ${on(keepValues(dir))}`,
-      `    values_back() { ${on(valuesBack(dir))} || echo "${failed}"; }`,
+      `    ${withThisRun(on(keepValues(dir)))}`,
+      `    values_back() { ${withThisRun(on(valuesBack(dir)))} || echo "${failed}"; }`,
       "    trap '[[ $? == 0 ]] || values_back' EXIT",
     ],
     end: ["    trap - EXIT"],
@@ -827,8 +834,13 @@ interface Reach {
   shWithRunId: string;
   /** What to do when the rollback failed. */
   stuck: string;
-  /** The command that puts back the values the upload kept there ({@link valuesBack}). */
+  /**
+   * The command that puts back the values this run's upload kept there ({@link valuesBack}), the
+   * run's id on its stdin.
+   */
   valuesBack: string;
+  /** How messages name the app's machine: the app's server, or this computer. */
+  machine: string;
   /** The command that removes the values the upload kept there ({@link dropValues}). */
   valuesDrop: string;
 }
@@ -1175,26 +1187,26 @@ function rollbackStep(
 /**
  * The rollback step's lines when the start step never ran (`STARTED`) and no change on the other
  * servers began (`OTHERS`): only the values go back, on the app's server and each copy server,
- * where a step before the start kept them ({@link valuesBack}; a server without a kept copy stays
- * as it is). The job stops there, failed.
+ * where a step of this run kept them before the start ({@link valuesBack}). A server without a kept
+ * copy stays as it is, and so does one whose copy another run kept ({@link OTHER_RUN_VALUES}), with
+ * a warning. The job stops there, failed.
  */
 function valuesBackBeforeStart(
   plan: DeployPlan,
   reach: Reach,
   copies: readonly string[],
 ): string[] {
-  const back = shellQuote(valuesBack(appDir(plan)));
+  // On a copy server the script comes on stdin, and the run's id as its argument.
+  const back = shellQuote(`printf '%s\\n' "$1" | (${valuesBack(appDir(plan))})`);
   return [
     '    if [[ "$STARTED" == skipped && "${OTHERS:-skipped}" == skipped ]]; then',
     "      back=ok",
-    `      ${reach.valuesBack} || back=failed`,
-    ...(copies.length === 0
-      ? []
-      : [
-          `      for server in ${copies.join(" ")}; do`,
-          `        copy_server_sh "$server" <<< ${back} || back=failed`,
-          "      done",
-        ]),
+    `      put_back() { case "$1" in 0) ;; ${OTHER_RUN_VALUES}) echo "::warning::The values kept on $2 (${VALUES_BEFORE}) are not this run's, so OpsCrew left app.env and mask.re there as they are." ;; *) back=failed ;; esac; }`,
+    `      ${withThisRun(reach.valuesBack)}; put_back $? "${reach.machine}"`,
+    ...copies.map(
+      (name) =>
+        `      copy_server_sh ${name} ${THIS_RUN} <<< ${back}; put_back $? "the copy server ${name}"`,
+    ),
     '      if [[ "$back" == ok ]]; then',
     '        echo "::error::The deploy stopped before the new version started; the servers keep the version and the values they had."',
     "      else",
@@ -1209,7 +1221,8 @@ function valuesBackBeforeStart(
  * The step that removes the values a step before the start kept ({@link valuesGuard}), on the
  * app's server and each copy server, once the start step ran: from then on the rollback scripts put
  * the values back from `app.env.previous` ({@link rollbackStep}). It runs after the rollback step
- * and never fails the job; a copy it could not remove goes with the next deploy's upload.
+ * and never fails the job. A copy it could not remove stays until the next deploy's upload replaces
+ * it; no other run's rollback puts it back ({@link valuesBack}).
  */
 function dropValuesStep(
   plan: DeployPlan,
@@ -1218,7 +1231,7 @@ function dropValuesStep(
   copies: readonly string[],
 ): string[] {
   const warn = (where: string) =>
-    `echo "::warning::OpsCrew could not remove the copy of the app's earlier values (${VALUES_BEFORE}) on ${where}; the next deploy replaces it."`;
+    `echo "::warning::OpsCrew could not remove the copy of the app's earlier values (${VALUES_BEFORE}) on ${where}. No other run puts it back, and the next deploy's upload replaces it."`;
   return [
     "- name: Remove the values kept before the start",
     "  if: always() && steps.start.outcome != 'skipped'",
@@ -1386,6 +1399,7 @@ function sshDeploy(plan: DeployPlan, ctx: RuntimeContext, upload: Upload): Deplo
       ),
       readRunning: OVER_SSH(readRunning(dir)),
       valuesBack: OVER_SSH(valuesBack(dir)),
+      machine: "the app's server",
       valuesDrop: OVER_SSH(dropValues(dir)),
       held,
       paused,
@@ -2130,6 +2144,7 @@ function localDeploy(plan: DeployPlan, upload: Upload): Deploy {
       ),
       readRunning: `(${readRunning('"$dir"')})`,
       valuesBack: HERE(valuesBack('"$dir"')),
+      machine: local ? "this computer" : "the app's server",
       valuesDrop: HERE(dropValues('"$dir"')),
       held,
       paused,

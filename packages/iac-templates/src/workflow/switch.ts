@@ -214,27 +214,39 @@ export function appEnvWrite(dir: string): string {
 
 /**
  * The folder in the app's folder where a step that writes `app.env` and `mask.re` before any start
- * keeps them as they were ({@link keepValues}), owner-only, until the step ends.
+ * keeps them as they were ({@link keepValues}), owner-only, until the start ran.
  */
 export const VALUES_BEFORE = ".values.before";
 
 /** The files {@link VALUES_BEFORE} keeps: the app's values and Grafana Alloy's masking file. */
 const KEPT_VALUES = "app.env mask.re";
 
-/** The command that keeps `app.env` and `mask.re` of the app's folder `dir` in {@link VALUES_BEFORE}. */
+/** The file in {@link VALUES_BEFORE} that names the run that kept it (`<run id>.<attempt>`). */
+const KEPT_RUN = "run";
+
+/** What {@link valuesBack} exits with when the kept copy is not the run's own: it changed nothing. */
+export const OTHER_RUN_VALUES = 3;
+
+/**
+ * The command that keeps `app.env` and `mask.re` of the app's folder `dir` in {@link VALUES_BEFORE},
+ * with the run's id read from stdin ({@link KEPT_RUN}), last; an earlier copy goes first.
+ */
 export function keepValues(dir: string): string {
   const kept = `${dir}/${VALUES_BEFORE}`;
-  return `rm -rf ${kept} && umask 077 && mkdir ${kept} && for f in ${KEPT_VALUES}; do if [ -f ${dir}/$f ]; then cp -p ${dir}/$f ${kept}/; fi; done`;
+  return `rm -rf ${kept} && umask 077 && mkdir ${kept} && for f in ${KEPT_VALUES}; do if [ -f ${dir}/$f ]; then cp -p ${dir}/$f ${kept}/; fi; done && cat > ${kept}/${KEPT_RUN}`;
 }
 
 /**
  * The command that puts `app.env` and `mask.re` of the app's folder `dir` back as {@link keepValues}
  * found them, byte for byte (one that wasn't there goes), each written in place (Alloy follows the
- * file), then removes the kept copy. Without a kept copy it changes nothing.
+ * file), then removes the kept copy. It reads the run's id from stdin and puts back only a copy that
+ * run kept: another run's (or a copy never finished) stays, and the command exits
+ * {@link OTHER_RUN_VALUES} without changing anything, so it must run in a shell of its own. Without
+ * a kept copy it changes nothing.
  */
 export function valuesBack(dir: string): string {
   const kept = `${dir}/${VALUES_BEFORE}`;
-  return `if [ -d ${kept} ]; then for f in ${KEPT_VALUES}; do if [ -f ${kept}/$f ]; then cp -p ${kept}/$f ${dir}/$f; else rm -f ${dir}/$f; fi; done && rm -rf ${kept}; fi`;
+  return `IFS= read -r run; if [ -d ${kept} ]; then if [ -z "$run" ] || [ "$(cat ${kept}/${KEPT_RUN} 2> /dev/null)" != "$run" ]; then exit ${OTHER_RUN_VALUES}; fi; for f in ${KEPT_VALUES}; do if [ -f ${kept}/$f ]; then cp -p ${kept}/$f ${dir}/$f; else rm -f ${dir}/$f; fi; done && rm -rf ${kept}; fi`;
 }
 
 /** The command that removes the kept copy of {@link keepValues} in the app's folder `dir`. */
