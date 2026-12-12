@@ -11,17 +11,26 @@ import {
   TRAFFIC_INCLUDED_GB_A_MONTH,
 } from "./static-prices";
 
-/** Design's smallest disk for a new cloud server (`MIN_DISK_GB` in agents' sizing). */
-const DESIGN_MIN_DISK_GB = 40;
-
-/** The sizes of plan 13., as `[id, vCPUs, GB of memory, GB of disk]`. */
+/**
+ * The sizes, as `[id, vCPUs, GB of memory, GB of disk]`: plan 13.'s vCPU servers, then the Basic
+ * Cubes (080 design 5), whose NVMe disk is part of the Cube.
+ */
 const SIZES: [string, number, number, number][] = [
   ["vcpu-1-2", 1, 2, 40],
   ["vcpu-2-4", 2, 4, 80],
   ["vcpu-4-8", 4, 8, 160],
   ["vcpu-2-8", 2, 8, 80],
   ["vcpu-4-16", 4, 16, 160],
+  ["cube-xs", 1, 2, 60],
+  ["cube-s", 2, 4, 120],
+  ["cube-m", 4, 8, 240],
 ];
+
+/** The vCPU servers' ids, priced from their parts. */
+const VCPU = new Set(["vcpu-1-2", "vcpu-2-4", "vcpu-4-8", "vcpu-2-8", "vcpu-4-16"]);
+
+/** Each Basic Cube's price an hour, EUR, disk included (list v2026-10-29, 035 research §7). */
+const CUBE_HOURLY: Record<string, number> = { "cube-xs": 0.007, "cube-s": 0.013, "cube-m": 0.024 };
 
 /**
  * The 730-hour figures, EUR, worked out by hand from the list v2026-10-29, with the server's
@@ -33,10 +42,13 @@ const MONTHLY: [string, number][] = [
   ["vcpu-4-8", 58.2783],
   ["vcpu-2-8", 37.5139],
   ["vcpu-4-16", 69.9583],
+  ["cube-xs", 10.1794],
+  ["cube-s", 14.5594],
+  ["cube-m", 22.5894],
 ];
 
 describe("IonosCatalog offers", () => {
-  it("offers the five sizes in every mapped location, billed by the hour from the dated list", async () => {
+  it("offers the vCPU servers and the Basic Cubes in every mapped location, billed by the hour from the dated list", async () => {
     const offers = await new IonosCatalog().listOffers();
 
     expect(offers).toHaveLength(SIZES.length * IONOS_LOCATIONS.length);
@@ -59,12 +71,12 @@ describe("IonosCatalog offers", () => {
       expect(offer.monthly.currency).toBe("EUR");
       expect(offer.hourly?.currency).toBe("EUR");
       expect(offer.setupFee).toBeUndefined();
-      expect(offer.diskGb).toBeGreaterThanOrEqual(DESIGN_MIN_DISK_GB);
     }
   });
 
   it("prices each size from its parts: vCPU, RAM, and the disk's and the reserved IPv4's 30-day prices over 720 hours", async () => {
-    const offers = await new IonosCatalog().listOffers();
+    const offers = (await new IonosCatalog().listOffers()).filter((o) => VCPU.has(o.id));
+    expect(offers).toHaveLength(VCPU.size * IONOS_LOCATIONS.length);
     for (const offer of offers) {
       const hourly =
         offer.vcpus * 0.012 + offer.memoryGb * 0.002 + (offer.diskGb * 0.04) / 720 + 5 / 720;
@@ -75,6 +87,39 @@ describe("IonosCatalog offers", () => {
     for (const [id, monthly] of MONTHLY) {
       expect(frankfurt.find((o) => o.id === id)?.monthly.amount).toBeCloseTo(monthly, 4);
     }
+  });
+
+  it("prices each Basic Cube at its hourly price, disk included, and the reserved IPv4's 30-day price over 720 hours", async () => {
+    const offers = (await new IonosCatalog().listOffers()).filter((o) => !VCPU.has(o.id));
+    expect(offers).toHaveLength(3 * IONOS_LOCATIONS.length);
+    for (const offer of offers) {
+      const hourly = (CUBE_HOURLY[offer.id] ?? Number.NaN) + 5 / 720;
+      expect(offer.hourly?.amount, offer.id).toBeCloseTo(hourly, 10);
+      expect(offer.monthly.amount, offer.id).toBeCloseTo(hourly * 730, 10);
+    }
+  });
+
+  it("makes cube-xs the cheapest size of at least 1 vCPU, 2 GB and 30 GB in every location", async () => {
+    const offers = await new IonosCatalog().listOffers();
+    for (const location of IONOS_LOCATIONS) {
+      const fits = offers
+        .filter((o) => o.location === location && o.vcpus >= 1 && o.memoryGb >= 2 && o.diskGb >= 30)
+        .sort((a, b) => a.monthly.amount - b.monthly.amount);
+      expect(fits[0]?.id, location).toBe("cube-xs");
+    }
+  });
+
+  it("names each Cube's template, and no vCPU server's", () => {
+    expect(STATIC_SIZES.map((s) => [s.id, s.cube?.template])).toEqual([
+      ["vcpu-1-2", undefined],
+      ["vcpu-2-4", undefined],
+      ["vcpu-4-8", undefined],
+      ["vcpu-2-8", undefined],
+      ["vcpu-4-16", undefined],
+      ["cube-xs", "Basic Cube XS"],
+      ["cube-s", "Basic Cube S"],
+      ["cube-m", "Basic Cube M"],
+    ]);
   });
 
   it("keeps the list's rates, its date and the month's hours", () => {

@@ -244,7 +244,7 @@ describe("IONOS Cloud's cloud provider definition", () => {
     expect(texts.interview.label).toBe("IONOS Cloud");
     // IONOS has no price API: no variable turns live prices on.
     expect(texts.design).toEqual({
-      summaryNoun: "IONOS Cloud vCPU server",
+      summaryNoun: "IONOS Cloud server",
       titleSuffix: " on IONOS Cloud",
     });
     expect(texts.init.fix).toContain("IONOS_TOKEN");
@@ -401,10 +401,10 @@ describe("IONOS Cloud's cloud provider definition", () => {
     );
   });
 
-  it("maps each size to its cores, memory and disk, equal to the offers", async () => {
-    const sizes = [
+  it("maps each vCPU size to its cores, memory and disk, and each Cube to its template, equal to the offers", async () => {
+    const vcpus = [
       ...mainTf().matchAll(
-        /^ {4}"(vcpu-\d+-\d+)" += \{ cores = (\d+), ram_mb = (\d+), disk_gb = (\d+) \}$/gm,
+        /^ {4}"(vcpu-\d+-\d+)" += \{ cores = (\d+), ram_mb = (\d+), disk_gb = (\d+), cube = null \}$/gm,
       ),
     ].map(([, id, cores, ram, disk]) => ({
       id,
@@ -412,7 +412,26 @@ describe("IONOS Cloud's cloud provider definition", () => {
       memoryGb: Number(ram) / 1024,
       diskGb: Number(disk),
     }));
-    expect(sizes).toEqual(STATIC_SIZES.map((size) => ({ ...size })));
+    expect(vcpus).toEqual(
+      STATIC_SIZES.filter((size) => size.cube === undefined).map((size) => ({ ...size })),
+    );
+    const cubes = [
+      ...mainTf().matchAll(
+        /^ {4}"(cube-\w+)" += \{ cores = null, ram_mb = null, disk_gb = null, cube = "([^"]+)" \}$/gm,
+      ),
+    ].map(([, id, template]) => ({ id, template }));
+    expect(cubes).toEqual(
+      STATIC_SIZES.flatMap(({ id, cube }) =>
+        cube === undefined ? [] : [{ id, template: cube.template }],
+      ),
+    );
+    expect(cubes.map(({ id }) => id)).toEqual(["cube-xs", "cube-s", "cube-m"]);
+    const sizes = STATIC_SIZES.map(({ id, vcpus, memoryGb, diskGb }) => ({
+      id,
+      vcpus,
+      memoryGb,
+      diskGb,
+    }));
     const offers = await definition.connector({ env: {}, fetch: offline }).catalog().listOffers();
     for (const offer of offers) {
       expect(sizes, offer.id).toContainEqual({
@@ -454,17 +473,43 @@ describe("IONOS Cloud's cloud provider definition", () => {
     expect(ipblock).toContain("  size     = 1\n");
   });
 
+  it("creates a Cube from its template read by name, on its own disk, and a vCPU server without one", () => {
+    expect(block('data "ionoscloud_template" "this" {')).toBe(
+      [
+        'data "ionoscloud_template" "this" {',
+        "  count = local.size.cube == null ? 0 : 1",
+        "  name  = local.size.cube",
+        "}",
+      ].join("\n"),
+    );
+    const server = block('resource "ionoscloud_server" "this" {');
+    for (const line of [
+      '  type          = local.size.cube == null ? "VCPU" : "CUBE"',
+      "  template_uuid = one(data.ionoscloud_template.this[*].id)",
+      '    disk_type = local.size.cube == null ? "ESSENTIAL" : "DAS"',
+    ]) {
+      expect(server, line).toContain(`${line}\n`);
+    }
+  });
+
+  it("says a Cube can't be resized and its disk can't be snapshotted, and refuses every size change", () => {
+    expect(definition.terraform.descriptions.serverType).toContain(
+      "a Basic Cube (such as cube-xs), which can't be resized and whose disk can't be snapshotted",
+    );
+    // A larger size for a deployed Cube takes the path of every IONOS size: a new server.
+    expect(definition.offering.resize).toBe(false);
+    expect(definition.texts.resizeOffline).toBeUndefined();
+  });
+
   it("creates a vCPU server on an Essential disk, from the shared cloud-init, labelled with the app", () => {
     const server = block('resource "ionoscloud_server" "this" {');
     for (const line of [
       "  name          = var.name",
       "  datacenter_id = ionoscloud_datacenter.this.id",
-      '  type          = "VCPU"',
       "  cores         = local.size.cores",
       "  ram           = local.size.ram_mb",
       "  image_name    = data.ionoscloud_image.this.id",
       "    size      = local.size.disk_gb",
-      '    disk_type = "ESSENTIAL"',
       "    user_data = local.user_data",
       '    key   = "managedby"',
       '    value = "opscrew"',
@@ -819,6 +864,11 @@ const SERVERS: PlannedServer[] = STATIC_SIZES.map((size, index) => {
   return { module: `server_${extra}`, prefix: `${extra}_`, extra, size, location };
 });
 
+/** The fake's id of a Basic Cube's template, by OpsCrew's size id (`cube-xs`). */
+function templateId(id: string): string {
+  return `7e3a0000-0000-4000-8000-${id.replace(/\W/g, "").padEnd(12, "0")}`;
+}
+
 /** The Ubuntu image ids of the fake, by location. */
 function imageId(location: string, version: string): string {
   return `1a9e0000-${version.replace(".", "")}-4000-8000-${location.replace(/\W/g, "").padEnd(12, "0")}`;
@@ -913,7 +963,8 @@ function rootValues(): Record<string, unknown> {
 
 /**
  * A local fake of IONOS's Cloud API: the public images of every location (Ubuntu 24.04 and 22.04
- * for cloud-init, and 24.04's ISO), 404 for anything else.
+ * for cloud-init, and 24.04's ISO), the Basic Cubes' templates and a Memory Cube's, 404 for
+ * anything else.
  */
 async function fakeIonos() {
   const requests: { method: string; url: string; authorization: unknown }[] = [];
@@ -936,6 +987,36 @@ async function fakeIonos() {
     image(location, "22.04", ["ubuntu:22.04"]),
     image(location, "24.04", ["ubuntu:latest_iso", "ubuntu:24.04_iso"], "CDROM"),
   ]);
+  const templates = [
+    ...STATIC_SIZES.flatMap(({ id, vcpus, memoryGb, diskGb, cube }) =>
+      cube === undefined
+        ? []
+        : [
+            {
+              id: templateId(id),
+              type: "template",
+              properties: {
+                name: cube.template,
+                cores: vcpus,
+                ram: memoryGb * 1024,
+                storageSize: diskGb,
+                category: "Basic",
+              },
+            },
+          ],
+    ),
+    {
+      id: templateId("memory-s"),
+      type: "template",
+      properties: {
+        name: "Memory Cube S",
+        cores: 2,
+        ram: 8192,
+        storageSize: 120,
+        category: "Memory",
+      },
+    },
+  ];
   const server = createServer((request, response) => {
     requests.push({
       method: request.method ?? "",
@@ -946,6 +1027,10 @@ async function fakeIonos() {
     response.setHeader("content-type", "application/json");
     if (request.method === "GET" && url.pathname === "/cloudapi/v6/images") {
       response.end(JSON.stringify({ id: "images", type: "collection", items: images }));
+      return;
+    }
+    if (request.method === "GET" && url.pathname === "/cloudapi/v6/templates") {
+      response.end(JSON.stringify({ id: "templates", type: "collection", items: templates }));
       return;
     }
     response.statusCode = 404;
@@ -1059,11 +1144,19 @@ describe.skipIf(!runIt)("IONOS Cloud's module validates and plans (integration)"
               module,
             ).toEqual([expect.objectContaining({ location, size: 1 })]);
             const server = servers.find((s) => s.address.startsWith(`module.${module}.`));
+            // A vCPU server gets its cores and memory; a Cube, its template, which sets them.
+            expect(server?.values, module).toMatchObject(
+              size.cube === undefined
+                ? {
+                    type: "VCPU",
+                    cores: size.vcpus,
+                    ram: size.memoryGb * 1024,
+                    template_uuid: null,
+                  }
+                : { type: "CUBE", template_uuid: templateId(size.id) },
+            );
             expect(server?.values, module).toMatchObject({
               name: named,
-              type: "VCPU",
-              cores: size.vcpus,
-              ram: size.memoryGb * 1024,
               image_name: imageId(location, "24.04"),
               ssh_keys: [DEPLOY_KEY],
               allow_replace: false,
@@ -1082,7 +1175,11 @@ describe.skipIf(!runIt)("IONOS Cloud's module validates and plans (integration)"
               ]),
             );
             const [volume] = (server?.values.volume ?? []) as Record<string, unknown>[];
-            expect(volume, module).toMatchObject({ size: size.diskGb, disk_type: "ESSENTIAL" });
+            expect(volume, module).toMatchObject(
+              size.cube === undefined
+                ? { size: size.diskGb, disk_type: "ESSENTIAL" }
+                : { disk_type: "DAS" },
+            );
             // The shared cloud-config, base64-encoded as IONOS takes it, with the key and, on a
             // server that serves no web, no web ports.
             const cloudConfig = Buffer.from(String(volume?.user_data), "base64").toString("utf8");
@@ -1110,6 +1207,14 @@ describe.skipIf(!runIt)("IONOS Cloud's module validates and plans (integration)"
               expect(rule.values.type).toBe("INGRESS");
             }
           }
+          // Each vCPU server's planned values, recorded from the module before Cubes were added:
+          // a vCPU size plans exactly as it did then.
+          expect(
+            servers
+              .filter((server) => server.values.type === "VCPU")
+              .map(({ address, values }) => ({ address, values }))
+              .sort((a, b) => a.address.localeCompare(b.address)),
+          ).toMatchSnapshot("vCPU servers");
           // SecOps reads the real plan as it reads the fixture: every server has its firewall, SSH
           // is open only to the allowed network, nothing else is open besides the web, ping and
           // WireGuard.
@@ -1119,8 +1224,9 @@ describe.skipIf(!runIt)("IONOS Cloud's module validates and plans (integration)"
             sshOpen: false,
             otherOpen: [],
           });
-          // The provider read the images with the token, and changed nothing.
+          // The provider read the images and the templates with the token, and changed nothing.
           expect(fake.requests.some((r) => r.url.startsWith("/cloudapi/v6/images"))).toBe(true);
+          expect(fake.requests.some((r) => r.url.startsWith("/cloudapi/v6/templates"))).toBe(true);
           for (const request of fake.requests) {
             expect(request).toMatchObject({ method: "GET", authorization: `Bearer ${TOKEN}` });
           }

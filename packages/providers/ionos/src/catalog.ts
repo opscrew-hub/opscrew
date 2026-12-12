@@ -11,7 +11,7 @@ import {
 } from "./static-prices";
 
 /**
- * IONOS Cloud's catalogue: the sizes OpsCrew offers in every mapped location, billed by the hour,
+ * IONOS Cloud's catalogue: the vCPU servers and Basic Cubes OpsCrew offers in every mapped location, billed by the hour,
  * from the dated table in `static-prices.ts` (`source: "static"`). IONOS has no price API and
  * publishes no availability per account, so every offer is `available`; an apply IONOS refuses
  * takes the generic unavailable-size path.
