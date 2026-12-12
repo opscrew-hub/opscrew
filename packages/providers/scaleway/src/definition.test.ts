@@ -59,4 +59,49 @@ describe("scaleway provider definition", () => {
     expect(definition.texts.secops.attached(server, [securityGroup], {})).toBe(true);
     expect(definition.texts.secops.sshKeyAttribute).toBe("cloud_init");
   });
+
+  it("declares volume pricing, builds volume module arguments, and passes volume_ids to the server module", () => {
+    expect(definition.offering.volume).toEqual({
+      perGbMonth: 0.0949,
+      pricesAsOf: "2026-12-12T00:00:00.000Z",
+      pricingSource: "https://www.scaleway.com/en/pricing/storage/",
+      billing: "hourly",
+    });
+    const vol = definition.terraform.volumeModule;
+    expect(vol?.name).toBe("scaleway-volume");
+    expect(
+      vol?.arguments({
+        prefix: "files_",
+        server: "files",
+        module: "volume_files",
+        serverModule: "server_files",
+      }),
+    ).toMatchInlineSnapshot(`
+      [
+        [
+          "name",
+          ""\${var.app_name}-files-volume"",
+        ],
+        [
+          "zone",
+          "var.files_location",
+        ],
+        [
+          "size_gb",
+          "var.files_volume_gb",
+        ],
+        [
+          "tags",
+          "["managed-by:opscrew", "opscrew-app:\${var.app_name}"]",
+        ],
+      ]
+    `);
+    expect(
+      definition.terraform.moduleArguments({
+        prefix: "files_",
+        extra: "files",
+        volumeIds: "[module.volume_files.volume_id]",
+      }),
+    ).toContainEqual(["volume_ids", "[module.volume_files.volume_id]"]);
+  });
 });

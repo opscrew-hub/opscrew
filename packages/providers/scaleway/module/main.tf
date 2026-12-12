@@ -140,8 +140,9 @@ resource "scaleway_instance_server" "this" {
   image             = var.image
   security_group_id = scaleway_instance_security_group.this.id
   ip_ids            = [scaleway_instance_ip.ipv4.id, scaleway_instance_ip.ipv6.id]
-  tags              = concat([var.app_tag], var.shared_tags)
-  cloud_init        = local.cloud_init
+  tags                  = concat([var.app_tag], var.shared_tags)
+  cloud_init            = local.cloud_init
+  additional_volume_ids = var.volume_ids
 
   root_volume {
     volume_type = "l_ssd"

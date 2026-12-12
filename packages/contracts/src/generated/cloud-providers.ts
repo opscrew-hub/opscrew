@@ -168,6 +168,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["scw"],
       configDirs: ["scw"],
     },
+    volume: {
+      minGb: 5,
+      maxGb: 15000,
+      resize: "unknown",
+    },
   },
   {
     contractVersion: 1,
