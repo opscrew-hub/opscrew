@@ -119,6 +119,7 @@ import {
   requestedRegion,
   vpsConnector,
 } from "../providers";
+import { type AgentGitHub, previewServerAgent } from "../provision/agent";
 import { moveInProgress, requireNoMoveInProgress } from "../provision/guard";
 import {
   adoptsServers,
@@ -141,6 +142,7 @@ import {
 } from "../shared";
 import { recordGeneratedEntries } from "../shared/app-secrets";
 import { reasonOf } from "../shared/errors";
+import { githubClientFromToken } from "../shared/github";
 import type { OwnServerSession } from "../shared/own-server";
 import { requireSecondAppFits } from "../shared/own-server-design";
 import { buildStatusLines, runPhase, supplyChainLines } from "../shared/phase-status";
@@ -303,6 +305,12 @@ export interface RunDesignOptions extends PlacementOptions {
    * included Actions minutes (default: a client with the user's token; `null`: none, all unknown).
    */
   github?: CheckRepositoryApi | null;
+  /**
+   * GitHub, for whether OpsCrew's agent runs on the app's server: its token's name and the
+   * dashboard's URL variable (default: a client with the user's token; `null`: none, and the
+   * committed files decide).
+   */
+  agentGitHub?: AgentGitHub["api"] | null;
 }
 
 /**
@@ -485,6 +493,28 @@ function warner(deps: PhaseDeps, warnings: string[]): (text: string) => void {
  * plan when another environment holds it, else `prod`'s plan when both deploy the same branch,
  * else this environment's own earlier plan.
  */
+/**
+ * Whether OpsCrew's agent runs on the app's server, as provision decides it
+ * (`previewServerAgent`), for the environment's plan; off for a first design, which has no plan
+ * yet. `api` is GitHub (default: a client with the user's token; `null`: none, and the committed
+ * files decide).
+ */
+async function designAgent(
+  deps: PhaseDeps,
+  previous: DeployPlan | undefined,
+  git: ProjectFacts["git"],
+  api?: AgentGitHub["api"] | null,
+): Promise<boolean> {
+  if (previous === undefined) return false;
+  const agent = await previewServerAgent(deps, previous, async () => {
+    const { owner, repo } = git;
+    if (owner === undefined || repo === undefined || api === null) return undefined;
+    const client = api ?? (await githubClientFromToken(deps));
+    return client === undefined ? undefined : { api: client, owner, repo };
+  });
+  return agent === "on";
+}
+
 function sharedPreviousForNoWeb(
   source: DeployPlan | undefined,
   previous: DeployPlan | undefined,
@@ -546,6 +576,7 @@ export async function previewDesignOptions(
   return priceOptions(deps, inputs, options.catalog, warnings, options.ownServer, {
     previous,
     shared: source?.plan,
+    agent: await designAgent(deps, previous, inputs.facts.git),
     ...(noWeb === undefined ? {} : { noWeb }),
     localhost: { services: options.localhost, environment: previous ?? {} },
     ...(previews !== undefined
@@ -708,6 +739,7 @@ async function priceOwnServer(
   caddyMb: number | undefined,
   previews: PlanBasis["previews"],
   noWeb: HealthCheck | undefined,
+  agent: boolean | undefined,
 ): Promise<DesignPreview> {
   const say = (text: string) => deps.redactor.redact(text);
   const warn = warner(deps, warnings);
@@ -728,6 +760,7 @@ async function priceOwnServer(
     components: onApp,
     edge,
     ...(caddyMb === undefined ? {} : { caddyMb }),
+    ...(agent === undefined ? {} : { agent }),
     ...(previews === undefined ? {} : { previewCap: previews.cap }),
     ...(previews?.host === undefined ? {} : { previewHost: previews.host }),
     ...(first === undefined ? {} : { shares: sharedServerOption(first, input?.apps ?? []) }),
@@ -920,6 +953,8 @@ interface PlanBasis {
   };
   /** The previews another environment runs on this one's server: it is sized for them too. */
   sharedPreviews?: MemoryLimit;
+  /** OpsCrew's agent runs on the app's server ({@link designAgent}): the sizing counts it. */
+  agent?: boolean;
 }
 
 /** A preview, with the catalogue a server OpsCrew creates was priced from. */
@@ -1114,7 +1149,7 @@ async function priceOptions(
   ownServer: OwnServerDesignInput | undefined,
   basis: PlanBasis,
 ): Promise<PricedPreview> {
-  const { previous, shared, placed = {}, monitoring, noWeb } = basis;
+  const { previous, shared, placed = {}, monitoring, noWeb, agent } = basis;
   const { facts, requirements } = inputs;
   if (noWeb !== undefined && !onOneServer(requirements.provider)) {
     const declaredPath =
@@ -1194,6 +1229,7 @@ async function priceOptions(
       components,
       edge,
       ...withCaddyMb,
+      ...(agent === undefined ? {} : { agent }),
       previous,
       warn: warner(deps, warnings),
       warnings,
@@ -1215,6 +1251,7 @@ async function priceOptions(
       caddyMb,
       basis.previews,
       noWeb,
+      agent,
     );
     return { ...own, ...withCaddyMb };
   }
@@ -1249,7 +1286,16 @@ async function priceOptions(
         : await previewCapacity(
             from,
             previews,
-            sizeFor(sizedFacts, requirements, components, edge, undefined, undefined, caddyMb),
+            sizeFor(
+              sizedFacts,
+              requirements,
+              components,
+              edge,
+              undefined,
+              undefined,
+              caddyMb,
+              agent,
+            ),
             regionLocations(region, provider),
           );
     const options = await buildDesignOptionSet({
@@ -1260,6 +1306,7 @@ async function priceOptions(
       components,
       edge,
       ...withCaddyMb,
+      ...(agent === undefined ? {} : { agent }),
       deployed,
       environment: deps.paths.environment,
       ...(planned === undefined ? {} : { backups: planned }),
@@ -1516,6 +1563,7 @@ async function design(deps: PhaseDeps, options: RunDesignOptions): Promise<Desig
   const planBasis: PlanBasis = {
     previous,
     shared: basis?.plan,
+    agent: await designAgent(deps, previous, inputs.facts.git, options.agentGitHub),
     ...(noWeb === undefined ? {} : { noWeb }),
     ...(sharedPreviews === undefined ? {} : { sharedPreviews }),
     localhost: {

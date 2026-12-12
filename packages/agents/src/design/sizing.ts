@@ -20,6 +20,7 @@ import type {
 } from "@opscrew/plan-schema";
 import { DATABASE_KINDS, serviceOf } from "@opscrew/plan-schema";
 import { DEFAULT_CLOUD_PROVIDER, providerProfile } from "../providers";
+import { AGENT_TOTAL_MEMORY_MB } from "../provision/agent";
 import { appMemoryMb, type MemoryLimit, memoryHeadroom, SYSTEM_RESERVE_MB } from "../shared/memory";
 import { type Components, designComponents } from "./components";
 
@@ -384,7 +385,9 @@ export function designedCaddyMemoryMb(
  * `edgeMemoryMb`) and the system's reserve (384 MB) (FR-1325), and at least the smallest
  * server of each service; with Dragonfly, at least 2 vCPUs. With the self-hosted `monitoring` on,
  * the limits count its containers on the app's server: Alloy, and the stack with `--on app`. The
- * edge counts Caddy at `caddyMb` (the plan's `target.caddyMemoryMb`; 128 MB when absent).
+ * edge counts Caddy at `caddyMb` (the plan's `target.caddyMemoryMb`; 128 MB when absent). With
+ * OpsCrew's agent (`agent`, where provision installs it: `serverAgentOf`), the floor counts its
+ * memory too.
  */
 export function sizeFor(
   facts: ProjectFacts,
@@ -394,6 +397,7 @@ export function sizeFor(
   monitoring?: MonitoringSettings,
   noWeb?: boolean,
   caddyMb?: number,
+  agent = false,
 ): Sizing {
   const { services } = components;
   const postgres = serviceOf(components, "postgres") !== undefined;
@@ -430,7 +434,7 @@ export function sizeFor(
   );
   memoryGb = Math.max(
     memoryGb,
-    (limitsMb + edgeMb + SYSTEM_RESERVE_MB) / 1024,
+    (limitsMb + edgeMb + SYSTEM_RESERVE_MB + (agent ? AGENT_TOTAL_MEMORY_MB : 0)) / 1024,
     smallestServerMb / 1024,
   );
 

@@ -299,6 +299,8 @@ export interface OwnServerOptionInput {
   edge?: EdgeProxy;
   /** Caddy's memory limit (`target.caddyMemoryMb`), which the sizing counts; 128 MB by default. */
   caddyMb?: number;
+  /** OpsCrew's agent runs on the server (`serverAgentOf`), so the sizing counts its memory. */
+  agent?: boolean;
   /** A preview server's cap: its memory line counts that many previews. */
   previewCap?: number;
   /** A preview server that is another environment's (`previews.server`): that environment. */
@@ -397,6 +399,7 @@ export function ownServerOption(
     undefined,
     undefined,
     input.caddyMb,
+    input.agent,
   );
   const containers = containersText(sizing);
   const arch = server.architecture === "arm" ? "arm64" : "amd64";

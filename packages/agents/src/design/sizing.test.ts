@@ -191,6 +191,16 @@ describe("sizeFor", () => {
     ).toMatchObject({ vcpus: 4, memoryGb: 4 });
   });
 
+  it("counts OpsCrew's agent in the floor when provision installs it", () => {
+    // A lone small static site: its limits (512 MB), Caddy at 64 MB (128 MB of edge) and the
+    // system (384 MB) fit 1 GB exactly; the agent's 96 MB take it over.
+    const requirements = makeRequirements({ expectedMonthlyUsers: "<1k" });
+    const sized = (agent: boolean) =>
+      sizeFor(staticSpaFacts(), requirements, undefined, "caddy", undefined, undefined, 64, agent);
+    expect(sized(false).memoryGb).toBe(1);
+    expect(sized(true).memoryGb).toBe((512 + 128 + 384 + 96) / 1024);
+  });
+
   it.each([
     // A small app with PostgreSQL: 1 vCPU, 2 GB and 30 GB (FR-8001).
     ["<1k", 1, 2, 30],

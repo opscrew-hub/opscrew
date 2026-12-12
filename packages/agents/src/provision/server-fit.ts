@@ -15,8 +15,9 @@ import type { OwnServerInspection } from "./own";
  * Design's memory check, run again by provision before it plans anything (FR-3024): on the app's
  * own server as `inspected` found it, the plan's limits on the app's server must fit beside the
  * other OpsCrew apps there (a second app's first app, from its plan, and the active records of
- * every other app, this app's own left out), the edge and the system's reserve. Only a server that
- * holds other apps is checked, so a limit raised by hand in opscrew/plan.yaml can't overcommit it.
+ * every other app, this app's own left out), the edge and the system's reserve. A server that holds
+ * other apps is checked, so a limit raised by hand in opscrew/plan.yaml can't overcommit it, and so
+ * is one that holds this app alone when the agent runs, whose 96 MB design may not have counted.
  * A PostgreSQL standby there (057) counts with its pooler's 32 MB, as its primary would.
  * Below 15% free it warns and goes on. With OpsCrew's agent (`agent`), this app's limits include its
  * 96 MB (FR-4020), and so do another app's where its containers there show its agent.
@@ -56,7 +57,7 @@ export function requireServerFit(
       tunnel: tunnelOf(facts, record.app).installed,
     })),
   ];
-  if (others.length === 0) return;
+  if (others.length === 0 && !agent) return;
   const here = onAppServer(plan);
   const standbys = replicasOn(plan, APP_SERVER);
   const memory = ownServerMemory(
@@ -64,8 +65,8 @@ export function requireServerFit(
     appMemoryMb({ ...here, services: [...here.services, ...standbys] }) +
       (agent ? AGENT_TOTAL_MEMORY_MB : 0),
     others,
-    // The apps share the server's Caddy, which has at least its default limit.
-    serverEdgeMemoryMb(plan, true),
+    // Apps that share the server share its Caddy, which then has at least its default limit.
+    serverEdgeMemoryMb(plan, others.length > 0),
     undefined,
     { again },
   );

@@ -229,6 +229,35 @@ describe("provision's memory check and PostgreSQL's pooler (050)", () => {
   });
 });
 
+describe("provision's memory check on a server holding this app alone", () => {
+  it("refuses a lone 1 GB server that OpsCrew's agent would overfill, and lets it through without the agent", () => {
+    // A small site: 512 MB of limits, Caddy at 64 MB (128 MB of edge) and the system's 384 MB.
+    const base = testPlan();
+    const plan = DeployPlanSchema.parse({
+      ...base,
+      app: { ...base.app, memoryMb: 512 },
+      services: [],
+      processes: { workers: [], cron: [] },
+      target: { ...base.target, caddyMemoryMb: 64 },
+    });
+    expect(appMemoryMb(onAppServer(plan))).toBe(512);
+    const facts = structuredClone(freshFacts());
+    facts.memoryBytes = 1024 ** 3;
+    const check = (agent: boolean) =>
+      requireServerFit(
+        { reporter: new MemoryReporter() },
+        plan,
+        { facts, first: undefined },
+        "opscrew provision",
+        agent,
+      );
+    expect(() => check(false)).not.toThrow();
+    expect(() => check(true)).toThrow(
+      "Your server has 1024 MB of memory. After 384 MB for the system and 128 MB for OpsCrew's edge, 512 MB are left, and this app's containers have 608 MB of memory limits. Nothing was changed.",
+    );
+  });
+});
+
 describe("provision's memory check and a PostgreSQL standby on the app's server (057)", () => {
   /** The refusal on a server too small for this app beside a first app, with `plan`. */
   function refusal(plan: DeployPlan): string {
