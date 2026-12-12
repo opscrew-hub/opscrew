@@ -110,10 +110,11 @@ resource "ionoscloud_server" "this" {
   ssh_keys = [var.ssh_public_key]
 
   volume {
-    name      = var.name
-    size      = local.size.disk_gb
-    disk_type = "ESSENTIAL"
-    user_data = local.user_data
+    name                 = var.name
+    size                 = local.size.disk_gb
+    disk_type            = "ESSENTIAL"
+    user_data            = local.user_data
+    disc_virtio_hot_plug = true
   }
 
   # The reserved address on the public LAN. The firewall is on from the start with no rule, which

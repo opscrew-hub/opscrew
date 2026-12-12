@@ -1,0 +1,265 @@
+{
+  "version": 4,
+  "terraform_version": "1.9.0",
+  "serial": 1,
+  "lineage": "00000000-0000-0000-0000-000000000082",
+  "outputs": {},
+  "resources": [
+    {
+      "module": "module.server",
+      "mode": "data",
+      "type": "ionoscloud_image",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "cloud_init": "V1",
+            "id": "00000000-0000-0000-0000-000000009001",
+            "image_alias": "ubuntu:24.04",
+            "location": "de/fra/1",
+            "type": "HDD"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "ionoscloud_datacenter",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "description": "OpsCrew's data centre of the server shop.",
+            "id": "00000000-0000-0000-0000-000000001001",
+            "location": "de/fra/1",
+            "name": "opscrew-shop"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "ionoscloud_lan",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "datacenter_id": "00000000-0000-0000-0000-000000001001",
+            "id": "1",
+            "name": "public",
+            "public": true
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "ionoscloud_ipblock",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "00000000-0000-0000-0000-000000002001",
+            "ips": ["203.0.113.10"],
+            "location": "de/fra/1",
+            "name": "opscrew-shop",
+            "size": 1
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server",
+      "mode": "managed",
+      "type": "ionoscloud_server",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "cores": 2,
+            "datacenter_id": "00000000-0000-0000-0000-000000001001",
+            "id": "00000000-0000-0000-0000-000000003001",
+            "image_name": "00000000-0000-0000-0000-000000009001",
+            "name": "shop",
+            "nic": [
+              {
+                "dhcp": true,
+                "firewall_active": true,
+                "firewall_type": "INGRESS",
+                "id": "00000000-0000-0000-0000-000000007001",
+                "ips": ["203.0.113.10"],
+                "lan": 1,
+                "name": "public"
+              }
+            ],
+            "primary_nic": "00000000-0000-0000-0000-000000007001",
+            "ram": 4096,
+            "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000006 opscrew@test"],
+            "type": "VCPU",
+            "volume": [
+              {
+                "disc_virtio_hot_plug": true,
+                "disk_type": "ESSENTIAL",
+                "name": "shop",
+                "size": 80,
+                "user_data": "cGxhY2Vob2xkZXI="
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "data",
+      "type": "ionoscloud_image",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "cloud_init": "V1",
+            "id": "00000000-0000-0000-0000-000000009001",
+            "image_alias": "ubuntu:24.04",
+            "location": "de/fra/1",
+            "type": "HDD"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "ionoscloud_datacenter",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "description": "OpsCrew's data centre of the server shop-files.",
+            "id": "00000000-0000-0000-0000-000000001002",
+            "location": "de/fra/1",
+            "name": "opscrew-shop-files"
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "ionoscloud_lan",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "datacenter_id": "00000000-0000-0000-0000-000000001002",
+            "id": "1",
+            "name": "public",
+            "public": true
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "ionoscloud_ipblock",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "00000000-0000-0000-0000-000000002002",
+            "ips": ["203.0.113.20"],
+            "location": "de/fra/1",
+            "name": "opscrew-shop-files",
+            "size": 1
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.server_files",
+      "mode": "managed",
+      "type": "ionoscloud_server",
+      "name": "this",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "cores": 2,
+            "datacenter_id": "00000000-0000-0000-0000-000000001002",
+            "id": "00000000-0000-0000-0000-000000003002",
+            "image_name": "00000000-0000-0000-0000-000000009001",
+            "name": "shop-files",
+            "nic": [
+              {
+                "dhcp": true,
+                "firewall_active": true,
+                "firewall_type": "INGRESS",
+                "id": "00000000-0000-0000-0000-000000007002",
+                "ips": ["203.0.113.20"],
+                "lan": 1,
+                "name": "public"
+              }
+            ],
+            "primary_nic": "00000000-0000-0000-0000-000000007002",
+            "ram": 4096,
+            "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPlaceholderDeployKeyForStateFixture000006 opscrew@test"],
+            "type": "VCPU",
+            "volume": [
+              {
+                "disc_virtio_hot_plug": true,
+                "disk_type": "ESSENTIAL",
+                "name": "shop-files",
+                "size": 80,
+                "user_data": "cGxhY2Vob2xkZXI="
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "module": "module.volume_files",
+      "mode": "managed",
+      "type": "ionoscloud_volume",
+      "name": "main",
+      "provider": "provider[\"registry.terraform.io/ionos-cloud/ionoscloud\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "bus": "VIRTIO",
+            "datacenter_id": "00000000-0000-0000-0000-000000001002",
+            "disk_type": "SSD Standard",
+            "expose_serial": true,
+            "id": "00000000-0000-0000-0000-000000004001",
+            "name": "shop-files-volume",
+            "server_id": "00000000-0000-0000-0000-000000003002",
+            "size": 50
+          }
+        }
+      ]
+    }
+  ]
+}

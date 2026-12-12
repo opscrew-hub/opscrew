@@ -174,6 +174,12 @@ describe("IONOS Cloud's cloud provider definition", () => {
       removal: { kind: "delete" },
       unavailable: expect.any(RegExp),
       serverLimit: expect.any(RegExp),
+      volume: {
+        perGbMonth: 0.08,
+        pricesAsOf: "2026-12-12T00:00:00.000Z",
+        pricingSource: "https://cloud.ionos.com/prices",
+        billing: "hourly",
+      },
     });
     expect(perGbHour).toBeCloseTo(0.04 / 720, 12);
   });
@@ -463,9 +469,10 @@ describe("IONOS Cloud's cloud provider definition", () => {
       "  cores         = local.size.cores",
       "  ram           = local.size.ram_mb",
       "  image_name    = data.ionoscloud_image.this.id",
-      "    size      = local.size.disk_gb",
-      '    disk_type = "ESSENTIAL"',
-      "    user_data = local.user_data",
+      "    size                 = local.size.disk_gb",
+      '    disk_type            = "ESSENTIAL"',
+      "    user_data            = local.user_data",
+      "    disc_virtio_hot_plug = true",
       '    key   = "managedby"',
       '    value = "opscrew"',
       '    key   = "app"',
@@ -1161,5 +1168,33 @@ describe("IONOS Cloud definition leaks", () => {
       connector: { configured: connector.configured, credentials: connector.credentials },
     });
     expect(written).not.toContain(TOKEN);
+  });
+
+  it("declares volume pricing and builds volume module arguments", () => {
+    const vol = definition.terraform.volumeModule;
+    expect(vol?.name).toBe("ionos-volume");
+    expect(
+      vol?.arguments({
+        prefix: "files_",
+        server: "files",
+        module: "volume_files",
+        serverModule: "server_files",
+      }),
+    ).toMatchInlineSnapshot(`
+      [
+        [
+          "name",
+          ""\${var.app_name}-files-volume"",
+        ],
+        [
+          "server_id",
+          "module.server_files.server_id",
+        ],
+        [
+          "size_gb",
+          "var.files_volume_gb",
+        ],
+      ]
+    `);
   });
 });

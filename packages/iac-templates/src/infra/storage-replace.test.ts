@@ -89,10 +89,11 @@ describe("a storage server's replacement keeps its volume", () => {
   }
 
   /**
-   * Providers whose Terraform provider calls the live API during provider configure even with
-   * `-refresh=false`; their server-replacement check moves to the live list (076 tasks.md Wave 5).
+   * Providers whose Terraform provider calls the live API during configure or plan even with
+   * `-refresh=false` (UpCloud `GET /1.3/account`, IONOS `data.ionoscloud_image`); their
+   * server-replacement check moves to the live list (076 tasks.md Wave 5).
    */
-  const NEEDS_LIVE_API_AT_PLAN = new Set<CloudProvider>(["upcloud"]);
+  const NEEDS_LIVE_API_AT_PLAN = new Set<CloudProvider>(["upcloud", "ionos"]);
 
   for (const name of ["tofu", "terraform"] as const) {
     const engine = detected.find((d) => d.name === name && d.supported);
