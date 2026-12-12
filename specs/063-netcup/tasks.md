@@ -65,7 +65,7 @@ The lead found on 2026-12-10 that nothing outside the netcup package calls the c
 provision` can't adopt the portal-ordered server the guide describes. T6304-T6311 built the parts;
 this task connects them.
 
-- [ ] **T6313** Adopt the portal-ordered server in the flow
+- [x] **T6313** Adopt the portal-ordered server in the flow
   - **Owns:**
     - the interview's question for the server's numeric id (netcup only);
     - where the plan records it (the lead approves a plan-schema field if one is needed: report
