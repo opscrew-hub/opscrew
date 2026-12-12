@@ -402,44 +402,42 @@ describe("IONOS Cloud's cloud provider definition", () => {
   });
 
   it("maps each vCPU size to its cores, memory and disk, and each Cube to its template, equal to the offers", async () => {
-    const vcpus = [
+    // Every size has its cores, memory and disk: a vCPU server's own, a Cube's to pin its template.
+    const sizes = [
       ...mainTf().matchAll(
-        /^ {4}"(vcpu-\d+-\d+)" += \{ cores = (\d+), ram_mb = (\d+), disk_gb = (\d+), cube = null \}$/gm,
+        /^ {4}"([\w-]+)" += \{ cores = (\d+), ram_mb = (\d+), disk_gb = (\d+), cube = (null|"[^"]+") \}$/gm,
       ),
-    ].map(([, id, cores, ram, disk]) => ({
+    ].map(([, id, cores, ram, disk, cube]) => ({
       id,
       vcpus: Number(cores),
       memoryGb: Number(ram) / 1024,
       diskGb: Number(disk),
+      template: cube === "null" ? undefined : JSON.parse(cube ?? ""),
     }));
-    expect(vcpus).toEqual(
-      STATIC_SIZES.filter((size) => size.cube === undefined).map((size) => ({ ...size })),
+    expect(sizes).toEqual(
+      STATIC_SIZES.map(({ id, vcpus, memoryGb, diskGb, cube }) => ({
+        id,
+        vcpus,
+        memoryGb,
+        diskGb,
+        template: cube?.template,
+      })),
     );
-    const cubes = [
-      ...mainTf().matchAll(
-        /^ {4}"(cube-\w+)" += \{ cores = null, ram_mb = null, disk_gb = null, cube = "([^"]+)" \}$/gm,
-      ),
-    ].map(([, id, template]) => ({ id, template }));
-    expect(cubes).toEqual(
-      STATIC_SIZES.flatMap(({ id, cube }) =>
-        cube === undefined ? [] : [{ id, template: cube.template }],
-      ),
-    );
-    expect(cubes.map(({ id }) => id)).toEqual(["cube-xs", "cube-s", "cube-m"]);
-    const sizes = STATIC_SIZES.map(({ id, vcpus, memoryGb, diskGb }) => ({
-      id,
-      vcpus,
-      memoryGb,
-      diskGb,
-    }));
+    expect(sizes.flatMap(({ id, template }) => (template === undefined ? [] : [id]))).toEqual([
+      "cube-xs",
+      "cube-s",
+      "cube-m",
+    ]);
     const offers = await definition.connector({ env: {}, fetch: offline }).catalog().listOffers();
     for (const offer of offers) {
-      expect(sizes, offer.id).toContainEqual({
-        id: offer.id,
-        vcpus: offer.vcpus,
-        memoryGb: offer.memoryGb,
-        diskGb: offer.diskGb,
-      });
+      expect(sizes, offer.id).toContainEqual(
+        expect.objectContaining({
+          id: offer.id,
+          vcpus: offer.vcpus,
+          memoryGb: offer.memoryGb,
+          diskGb: offer.diskGb,
+        }),
+      );
     }
     expect(mainTf()).toContain("  size = local.sizes[var.server_type]\n");
   });
@@ -477,15 +475,21 @@ describe("IONOS Cloud's cloud provider definition", () => {
     expect(block('data "ionoscloud_template" "this" {')).toBe(
       [
         'data "ionoscloud_template" "this" {',
-        "  count = local.size.cube == null ? 0 : 1",
-        "  name  = local.size.cube",
+        "  count        = local.size.cube == null ? 0 : 1",
+        "  name         = local.size.cube",
+        "  cores        = local.size.cores",
+        "  ram          = local.size.ram_mb",
+        "  storage_size = local.size.disk_gb",
         "}",
       ].join("\n"),
     );
     const server = block('resource "ionoscloud_server" "this" {');
     for (const line of [
       '  type          = local.size.cube == null ? "VCPU" : "CUBE"',
+      "  cores         = local.size.cube == null ? local.size.cores : null",
+      "  ram           = local.size.cube == null ? local.size.ram_mb : null",
       "  template_uuid = one(data.ionoscloud_template.this[*].id)",
+      "    size      = local.size.cube == null ? local.size.disk_gb : null",
       '    disk_type = local.size.cube == null ? "ESSENTIAL" : "DAS"',
     ]) {
       expect(server, line).toContain(`${line}\n`);
@@ -506,10 +510,7 @@ describe("IONOS Cloud's cloud provider definition", () => {
     for (const line of [
       "  name          = var.name",
       "  datacenter_id = ionoscloud_datacenter.this.id",
-      "  cores         = local.size.cores",
-      "  ram           = local.size.ram_mb",
       "  image_name    = data.ionoscloud_image.this.id",
-      "    size      = local.size.disk_gb",
       "    user_data = local.user_data",
       '    key   = "managedby"',
       '    value = "opscrew"',
@@ -1014,6 +1015,19 @@ async function fakeIonos() {
         ram: 8192,
         storageSize: 120,
         category: "Memory",
+      },
+    },
+    // A template whose name holds "Basic Cube S", which only the Cube's cores, memory and disk
+    // tell apart from the one OpsCrew prices.
+    {
+      id: templateId("basic-s-old"),
+      type: "template",
+      properties: {
+        name: "Basic Cube S (2023)",
+        cores: 2,
+        ram: 2048,
+        storageSize: 50,
+        category: "Basic",
       },
     },
   ];
