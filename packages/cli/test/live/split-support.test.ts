@@ -1,9 +1,7 @@
 /** Offline checks of the split placement live test's pure helpers (`split-support.ts`). No network. */
-import { projectIdFor } from "@opscrew/core";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
-  containerProjectId,
   devicePrivateKey,
   estimatedRoundTrip,
   firewallKeys,
@@ -102,11 +100,6 @@ describe("the split placement live test's helpers", () => {
     const conf = "[Interface]\nPrivateKey = abcDEF123+/=\nAddress = 10.200.7.100/32\n";
     expect(devicePrivateKey(conf)).toBe("abcDEF123+/=");
     expect(devicePrivateKey("[Interface]\n")).toBeUndefined();
-  });
-
-  it("uses the host project id for the device container (#274)", () => {
-    const id = projectIdFor("/work/repo");
-    expect(containerProjectId(id)).toBe(id);
   });
 
   it("measures the longest time the app did not answer", () => {

@@ -1564,4 +1564,43 @@ describe("each environment's copy follows its app's rule (078 FR-7811)", () => {
     expect(await refreshRecoveryCopy(pay, { app: { name: "pay" } })).toEqual({ changed: false });
     expect(sops.calls).toHaveLength(runs);
   });
+
+  it("carries home/project-id in the recovery copy while noLocalFiles and behind ignore it (#274 L5)", async () => {
+    const world = await recoveryWorld();
+    // Only project-id locally: treated as no local files yet (not behind, nothing to encrypt).
+    await writeLocal(world.deps, { "home/project-id": "shop-legacy123456\n" });
+    const emptyStatus = await recoveryStatus(world.deps);
+    expect(emptyStatus.noLocalFiles).toContain("opscrew secrets restore");
+    expect(emptyStatus.behind).toBe(false);
+    expect(
+      await refreshRecoveryCopy(world.deps, PLAN, { repositoryPrivate: async () => true }),
+    ).toEqual({ changed: false });
+
+    // Once real secrets exist, the recovery copy carries home/project-id too.
+    await writeLocal(world.deps, {
+      ...provisionedFiles(),
+      "home/project-id": "shop-legacy123456\n",
+    });
+    const saved = changed(
+      await refreshRecoveryCopy(world.deps, PLAN, {
+        repositoryPrivate: async () => true,
+        keyOut: async () => join(world.keys, "key.txt"),
+      }),
+    );
+    await writeRepositoryFiles(world.root, saved.repositoryFiles);
+
+    // Changing only project-id does not mark the copy as behind.
+    const upToDate = await recoveryStatus(world.deps);
+    expect(upToDate.behind).toBe(false);
+    expect(upToDate.noLocalFiles).toBeUndefined();
+
+    // Restoring onto a fresh computer restores home/project-id too.
+    const keyLines = (await readFile(join(world.keys, "key.txt"), "utf8")).split(/\r?\n/);
+    const identity = keyLines.find((line) => line.startsWith("AGE-SECRET-KEY-")) ?? "";
+    await rm(world.deps.paths.projectHomeDir, { recursive: true, force: true });
+    await restoreRecoveryCopy(world.deps, { identity });
+    expect(await readLocal(world.deps, ["home/project-id"])).toEqual({
+      "home/project-id": "shop-legacy123456\n",
+    });
+  });
 });

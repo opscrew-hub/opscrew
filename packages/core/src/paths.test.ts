@@ -1,12 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { renameSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  clearProjectHomeCache,
   ensureStateDir,
   exists,
+  FIRST_COMMIT_MARKER,
   legacyProjectIdFor,
   normaliseGitRemoteUrl,
   PROJECT_ID_MARKER,
@@ -25,6 +28,7 @@ const isWindows = process.platform === "win32";
 let tmp: string;
 
 beforeEach(async () => {
+  clearProjectHomeCache();
   tmp = await mkdtemp(path.join(tmpdir(), "opscrew-paths-"));
 });
 
@@ -744,6 +748,9 @@ describe("repository-keyed projectIdFor and home migration (#274)", () => {
     expect(projectIdFor(second)).toBe(idFirst);
 
     const home = path.join(tmp, "home");
+    prepareProjectHome(first, { env: {}, homedir: home });
+    prepareProjectHome(worktree, { env: {}, homedir: home });
+    prepareProjectHome(second, { env: {}, homedir: home });
     const p1 = resolveProjectPaths(first, { env: {}, homedir: home });
     const p2 = resolveProjectPaths(worktree, { env: {}, homedir: home });
     const p3 = resolveProjectPaths(second, { env: {}, homedir: home });
@@ -933,6 +940,171 @@ describe("repository-keyed projectIdFor and home migration (#274)", () => {
         code: "PHASE_PRECONDITION",
         message: expect.stringContaining("Nothing was moved"),
         hint: expect.stringContaining("Close any other OpsCrew commands"),
+      }),
+    );
+  });
+
+  it("caches prepared home so resolveProjectPaths reads git zero times (B2)", async () => {
+    const repo = path.join(tmp, "cached-app");
+    await mkdir(repo, { recursive: true });
+    const home = path.join(tmp, "home");
+    let gitReads = 0;
+    const prepared = prepareProjectHome(repo, {
+      env: {},
+      homedir: home,
+      readGitRepo: () => {
+        gitReads += 1;
+        return {
+          commonDir: path.join(repo, ".git"),
+          originUrl: "https://github.com/example/cached-app.git",
+          firstCommit: "a".repeat(40),
+          worktrees: [repo],
+        };
+      },
+    });
+    expect(gitReads).toBe(1);
+
+    const p1 = resolveProjectPaths(repo, { env: {}, homedir: home });
+    const p2 = resolveProjectPaths(repo, { env: {}, homedir: home, environment: "staging" });
+    expect(p1.projectHomeDir).toBe(path.join(home, ".opscrew", "projects", prepared.projectHomeId));
+    expect(p1.projectId).toBe(prepared.projectId);
+    expect(p2.projectHomeDir).toBe(
+      path.join(home, ".opscrew", "projects", prepared.projectHomeId, "environments", "staging"),
+    );
+    expect(gitReads).toBe(1);
+  });
+
+  it("writes the project-id marker before rename so a concurrent command sees the legacy id (L1)", async () => {
+    const repo = path.join(tmp, "concurrent-app");
+    await mkdir(repo, { recursive: true });
+    const home = path.join(tmp, "home");
+    const legacyId = legacyProjectIdFor(repo);
+    const legacyDir = path.join(home, ".opscrew", "projects", legacyId);
+    await mkdir(legacyDir, { recursive: true });
+    await writeFile(path.join(legacyDir, "deploy_key"), "k\n");
+
+    let concurrentSeen: string | undefined;
+    const prepared = prepareProjectHome(repo, {
+      env: {},
+      homedir: home,
+      readGitRepo: () => ({
+        commonDir: path.join(repo, ".git"),
+        originUrl: "https://github.com/example/concurrent-app.git",
+        firstCommit: "b".repeat(40),
+        worktrees: [repo],
+      }),
+      rename: (from, to) => {
+        renameSync(from, to);
+        // Simulate a concurrent process entering prepareProjectHome immediately after rename.
+        const second = prepareProjectHome(repo, {
+          env: {},
+          homedir: home,
+          readGitRepo: () => ({
+            commonDir: path.join(repo, ".git"),
+            originUrl: "https://github.com/example/concurrent-app.git",
+            firstCommit: "b".repeat(40),
+            worktrees: [repo],
+          }),
+        });
+        concurrentSeen = second.projectId;
+      },
+    });
+
+    expect(prepared.projectId).toBe(legacyId);
+    expect(concurrentSeen).toBe(legacyId);
+    const markerText = await readFile(
+      path.join(home, ".opscrew", "projects", prepared.projectHomeId, PROJECT_ID_MARKER),
+      "utf8",
+    );
+    expect(markerText.trim()).toBe(legacyId);
+  });
+
+  it("stops and names the earlier home when origin is renamed or removed via first-commit marker (L2)", async () => {
+    const repo = path.join(tmp, "renamed-origin");
+    await mkdir(repo, { recursive: true });
+    runGit(repo, ["init"], gitConfig);
+    runGit(repo, ["remote", "add", "origin", "https://github.com/org-a/shop.git"], gitConfig);
+    await writeFile(path.join(repo, "README.md"), "# shop\n");
+    runGit(repo, ["add", "README.md"], gitConfig);
+    runGit(repo, ["commit", "-m", "init"], gitConfig);
+
+    const home = path.join(tmp, "home");
+    const oldId = projectIdFor(repo);
+    const oldDir = path.join(home, ".opscrew", "projects", oldId);
+    await mkdir(oldDir, { recursive: true });
+    // First prepare records project-id and first-commit inside oldDir.
+    prepareProjectHome(repo, { env: {}, homedir: home });
+    expect(await exists(path.join(oldDir, FIRST_COMMIT_MARKER))).toBe(true);
+
+    // Now rename origin: targetDir is missing, so prepareProjectHome must stop and name oldDir.
+    runGit(repo, ["remote", "set-url", "origin", "https://github.com/org-b/shop.git"], gitConfig);
+    const newId = projectIdFor(repo);
+    const newDir = path.join(home, ".opscrew", "projects", newId);
+    expect(newId).not.toBe(oldId);
+
+    expect(() => prepareProjectHome(repo, { env: {}, homedir: home })).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(oldDir),
+        hint: expect.stringContaining(newDir),
+      }),
+    );
+    // Never moved automatically.
+    expect(await exists(oldDir)).toBe(true);
+    expect(await exists(newDir)).toBe(false);
+  });
+
+  it("stops and names an unmigrated <slug>-* home without a marker when a second clone runs first (L3)", async () => {
+    const repo = path.join(tmp, "second-clone");
+    await mkdir(repo, { recursive: true });
+    const home = path.join(tmp, "home");
+    const projectsDir = path.join(home, ".opscrew", "projects");
+    const firstCloneLegacy = path.join(projectsDir, "shop-1234567890ab");
+    await mkdir(firstCloneLegacy, { recursive: true });
+    await writeFile(path.join(firstCloneLegacy, "deploy_key"), "old-key\n");
+
+    expect(() =>
+      prepareProjectHome(repo, {
+        env: {},
+        homedir: home,
+        readGitRepo: () => ({
+          commonDir: path.join(repo, ".git"),
+          originUrl: "https://github.com/example/shop.git",
+          firstCommit: "c".repeat(40),
+          worktrees: [repo],
+        }),
+      }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "PHASE_PRECONDITION",
+        message: expect.stringContaining(firstCloneLegacy),
+      }),
+    );
+    expect(await exists(firstCloneLegacy)).toBe(true);
+  });
+
+  it("rejects a damaged project-id marker with ARTIFACT_INVALID naming the file (L4)", async () => {
+    const repo = path.join(tmp, "bad-marker");
+    await mkdir(repo, { recursive: true });
+    const home = path.join(tmp, "home");
+    const readRepo = () => ({
+      commonDir: path.join(repo, ".git"),
+      originUrl: "https://github.com/example/bad-marker.git",
+      worktrees: [repo],
+    });
+    const id = projectIdFor(repo, readRepo);
+    const targetDir = path.join(home, ".opscrew", "projects", id);
+    await mkdir(targetDir, { recursive: true });
+    const markerFile = path.join(targetDir, PROJECT_ID_MARKER);
+    await writeFile(markerFile, "../invalid id!\n");
+
+    expect(() =>
+      prepareProjectHome(repo, { env: {}, homedir: home, readGitRepo: readRepo }),
+    ).toThrow(
+      expect.objectContaining({
+        code: "ARTIFACT_INVALID",
+        message: expect.stringContaining(markerFile),
+        hint: expect.stringContaining("opscrew secrets restore"),
       }),
     );
   });

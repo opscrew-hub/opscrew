@@ -107,15 +107,6 @@ export function devicePrivateKey(conf: string): string | undefined {
 }
 
 /**
- * The CLI's project folder id for the repository in the device container: since project homes are
- * keyed by repository identity rather than checkout path (#274), the container uses the same
- * folder id as the host checkout (`hostProjectId`).
- */
-export function containerProjectId(hostProjectId: string): string {
-  return hostProjectId;
-}
-
-/**
  * The longest time the app did not answer in `samples` (in time order): from the first failed
  * sample of a run of failures to the next answer, or to the last sample while it still fails.
  */

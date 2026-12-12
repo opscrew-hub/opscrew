@@ -1,9 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir as osHomedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import { OpsCrewError } from "./errors";
 import { sha256Hex } from "./values";
 
@@ -218,8 +226,16 @@ export function resolveProjectPaths(
   }
   const absRoot = path.resolve(root);
   const homeDir = resolveOpsCrewHomeDir(options);
-  const projectHomeId = options.projectHomeId ?? options.projectId ?? projectIdFor(absRoot);
-  const projectId = options.projectId ?? projectHomeId;
+  const cached =
+    options.projectHomeId === undefined && options.projectId === undefined
+      ? preparedHomeCache.get(preparedCacheKey(homeDir, absRoot))
+      : undefined;
+  const projectHomeId =
+    options.projectHomeId ??
+    options.projectId ??
+    cached?.projectHomeId ??
+    cachedGitProjectId(absRoot);
+  const projectId = options.projectId ?? cached?.projectId ?? projectHomeId;
   const repoArtefactsDir = path.join(absRoot, "opscrew");
   const repoStateDir = path.join(absRoot, ".opscrew");
   const ofApp = (dir: string) => (app === undefined ? dir : path.join(dir, "apps", app));
@@ -311,6 +327,38 @@ function slug(name: string): string {
 /** Name of the marker file inside `<homeDir>/projects/<folderId>/` preserving the stable projectId. */
 export const PROJECT_ID_MARKER = "project-id";
 
+/** Name of the marker file inside `<homeDir>/projects/<folderId>/` recording the repository's first commit SHA. */
+export const FIRST_COMMIT_MARKER = "first-commit";
+
+/** Matches `ProjectIdSchema` in `@opscrew/connector-ssh-host` (`1-100` safe characters). */
+const PROJECT_ID_MARKER_SCHEMA = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
+const COMMIT_SHA_RE = /^[0-9a-f]{40,64}$/;
+
+/** Process-level cache populated by {@link prepareProjectHome} so {@link resolveProjectPaths} never spawns git. */
+const preparedHomeCache = new Map<string, PreparedProjectHome>();
+
+/** Process-level fallback cache of repo-keyed folder ids per `absRoot` (without `worktree list`). */
+const gitIdCache = new Map<string, string>();
+
+function preparedCacheKey(homeDir: string, absRoot: string): string {
+  return `${normaliseRoot(homeDir)}\0${normaliseRoot(absRoot)}`;
+}
+
+function cachedGitProjectId(absRoot: string): string {
+  const key = normaliseRoot(absRoot);
+  const existing = gitIdCache.get(key);
+  if (existing !== undefined) return existing;
+  const id = repoProjectIdFrom(absRoot, readGitRepo(absRoot, { includeWorktrees: false }));
+  gitIdCache.set(key, id);
+  return id;
+}
+
+/** Clears the process-level project-home caches (for tests). */
+export function clearProjectHomeCache(): void {
+  preparedHomeCache.clear();
+  gitIdCache.clear();
+}
+
 /** Git repository facts used to derive a repository-keyed project id and discover sibling worktrees. */
 export interface GitRepoInfo {
   /** Shared git directory (`git rev-parse --git-common-dir`), resolved to an absolute path. */
@@ -333,7 +381,10 @@ const GIT_READ_TIMEOUT_MS = 10_000;
  * spawn `git`, then reads `--git-common-dir`, `remote.origin.url`, `worktree list --porcelain`,
  * and `rev-list --max-parents=0 HEAD` via `execFileSync` (argv only, no shell, 10 s timeout).
  */
-export function readGitRepo(absRoot: string): GitRepoInfo | undefined {
+export function readGitRepo(
+  absRoot: string,
+  options: { includeWorktrees?: boolean } = {},
+): GitRepoInfo | undefined {
   if (!existsSync(path.join(absRoot, ".git"))) return undefined;
   const run = (args: string[]): string | undefined => {
     try {
@@ -357,16 +408,18 @@ export function readGitRepo(absRoot: string): GitRepoInfo | undefined {
   const firstCommit = rootOut
     ?.split(/\r?\n/)
     .map((line) => line.trim().toLowerCase())
-    .filter((line) => /^[0-9a-f]{40,64}$/.test(line))
+    .filter((line) => COMMIT_SHA_RE.test(line))
     .sort()[0];
 
-  const wtOut = run(["worktree", "list", "--porcelain"]);
   const worktrees: string[] = [];
-  if (wtOut !== undefined) {
-    for (const line of wtOut.split(/\r?\n/)) {
-      if (line.startsWith("worktree ")) {
-        const dir = line.slice("worktree ".length).trim();
-        if (dir !== "") worktrees.push(path.resolve(dir));
+  if (options.includeWorktrees === true) {
+    const wtOut = run(["worktree", "list", "--porcelain"]);
+    if (wtOut !== undefined) {
+      for (const line of wtOut.split(/\r?\n/)) {
+        if (line.startsWith("worktree ")) {
+          const dir = line.slice("worktree ".length).trim();
+          if (dir !== "") worktrees.push(path.resolve(dir));
+        }
       }
     }
   }
@@ -510,14 +563,32 @@ export interface PreparedProjectHome {
   projectId: string;
 }
 
-/** Reads `<dir>/project-id` if present and non-empty, else `undefined`. */
+/**
+ * Reads and validates `<dir>/project-id` if present, else `undefined`.
+ * Throws `ARTIFACT_INVALID` when the file exists but holds an invalid project id (L4).
+ */
 function readProjectIdMarker(dir: string): string | undefined {
+  const markerPath = path.join(dir, PROJECT_ID_MARKER);
+  let raw: string;
   try {
-    const value = readFileSync(path.join(dir, PROJECT_ID_MARKER), "utf8").trim();
-    return value === "" ? undefined : value;
-  } catch {
-    return undefined;
+    raw = readFileSync(markerPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
   }
+  const value = raw.trim();
+  const parsed = PROJECT_ID_MARKER_SCHEMA.safeParse(value);
+  if (!parsed.success) {
+    throw new OpsCrewError(
+      "ARTIFACT_INVALID",
+      `The project id file ${markerPath} is not valid (expected 1-100 letters, digits, ".", "_" or "-").`,
+      {
+        hint: `Restore ${markerPath} from your backup or recovery copy (\`opscrew secrets restore\`), or remove it if this is a brand-new project.`,
+        cause: parsed.error,
+      },
+    );
+  }
+  return parsed.data;
 }
 
 /** Writes `<dir>/project-id` once when missing. */
@@ -531,13 +602,83 @@ function writeProjectIdMarkerIfMissing(dir: string, id: string): void {
   }
 }
 
+/** Reads `<dir>/first-commit` if present and valid, else `undefined`. */
+function readFirstCommitMarker(dir: string): string | undefined {
+  try {
+    const value = readFileSync(path.join(dir, FIRST_COMMIT_MARKER), "utf8").trim().toLowerCase();
+    return COMMIT_SHA_RE.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Writes `<dir>/first-commit` once when missing. */
+function writeFirstCommitMarkerIfMissing(dir: string, firstCommit: string): void {
+  const marker = path.join(dir, FIRST_COMMIT_MARKER);
+  if (existsSync(marker)) return;
+  try {
+    writeFileSync(marker, `${firstCommit}\n`, { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}
+
 /**
- * Prepares the project home for `root` once at command entry (CLI / MCP server):
+ * Scans `projectsDir` for possible earlier homes when `targetDir` is missing (L2, L3):
+ * - homes whose `first-commit` marker matches `firstCommit` (e.g. after `origin` was renamed or removed);
+ * - homes sharing the same `<slug>-*` prefix without a `project-id` marker (possible legacy home of
+ *   another clone on this computer).
+ * Never migrates them automatically (a fork shares the first commit, and another clone's path is unknown).
+ */
+function findOrphanedHomes(
+  projectsDir: string,
+  targetId: string,
+  firstCommit: string | undefined,
+): { dir: string; reason: string }[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(projectsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name !== targetId)
+      .map((entry) => entry.name)
+      .sort();
+  } catch {
+    return [];
+  }
+  const slugPrefix = targetId.includes("-") ? targetId.slice(0, targetId.lastIndexOf("-") + 1) : "";
+  const matches: { dir: string; reason: string }[] = [];
+  for (const name of entries) {
+    const dir = path.join(projectsDir, name);
+    if (firstCommit !== undefined && readFirstCommitMarker(dir) === firstCommit) {
+      matches.push({ dir, reason: "same first commit" });
+      continue;
+    }
+    if (
+      slugPrefix !== "" &&
+      slugPrefix !== "repo-" &&
+      name.startsWith(slugPrefix) &&
+      !existsSync(path.join(dir, PROJECT_ID_MARKER))
+    ) {
+      matches.push({ dir, reason: "same project name without a project-id marker" });
+    }
+  }
+  return matches;
+}
+
+/**
+ * Prepares the project home for `root` once at command entry (CLI / MCP server) and caches the
+ * result for the process so {@link resolveProjectPaths} never spawns git:
  * - Computes the repository-keyed `projectHomeId` (`origin` URL → first commit → legacy path).
  * - Migrates a single existing legacy path-keyed home (or earlier no-remote `repo-<hash>` home
  *   once `origin` is added) to `<homeDir>/projects/<projectHomeId>` via one atomic rename,
- *   recording the migrated id in `<home>/project-id` so deployed server and localhost ownership
- *   records keep matching.
+ *   writing `<home>/project-id` into the source folder *before* the rename so concurrent commands
+ *   always observe the preserved id.
+ * - Records `<home>/first-commit` beside `<home>/project-id`. When the target home is missing,
+ *   stops and names any existing homes matching the same first commit (e.g. after renaming or
+ *   removing `origin`) or the same `<slug>-*` without a marker (possible earlier home of another
+ *   clone), never migrating them automatically.
+ * - Limit: when a second, separate clone of a pre-upgrade repository runs first, this checkout
+ *   cannot know the first clone's path; OpsCrew surfaces any unmigrated `<slug>-*` folder above
+ *   so the user can rename it to the repository home manually.
  * - Stops with `OpsCrewError("PHASE_PRECONDITION")` naming every folder and its checkout when two
  *   or more homes exist for the same repository, never merging silently.
  */
@@ -547,7 +688,7 @@ export function prepareProjectHome(
 ): PreparedProjectHome {
   const absRoot = path.resolve(root);
   const homeDir = resolveOpsCrewHomeDir(options);
-  const reader = options.readGitRepo ?? readGitRepo;
+  const reader = options.readGitRepo ?? ((r: string) => readGitRepo(r, { includeWorktrees: true }));
   const repo = reader(absRoot);
   const projectHomeId = repoProjectIdFrom(absRoot, repo);
 
@@ -612,7 +753,13 @@ export function prepareProjectHome(
 
       const source = existingLegacy[0];
       if (source !== undefined) {
+        // Write the marker into source.dir BEFORE the rename so it moves atomically with the
+        // folder and a concurrent command never races to stamp the new id (L1).
         const priorMarker = readProjectIdMarker(source.dir);
+        writeProjectIdMarkerIfMissing(source.dir, priorMarker ?? source.id);
+        if (repo.firstCommit !== undefined) {
+          writeFirstCommitMarkerIfMissing(source.dir, repo.firstCommit);
+        }
         const move = options.rename ?? renameSync;
         try {
           move(source.dir, targetDir);
@@ -629,20 +776,40 @@ export function prepareProjectHome(
             );
           }
         }
-        // Preserve the id already stored on servers/localhost (B1).
-        writeProjectIdMarkerIfMissing(targetDir, priorMarker ?? source.id);
+      }
+    } else if (!targetExists) {
+      // Target is missing and no automatic migration matched: check for orphaned homes with the
+      // same first commit (e.g. renamed/removed origin) or same slug without a marker (L2, L3).
+      const orphans = findOrphanedHomes(projectsDir, projectHomeId, repo.firstCommit);
+      if (orphans.length > 0) {
+        const listed = orphans.map((o) => `${o.dir} (${o.reason})`).join(", ");
+        const first = orphans[0]?.dir ?? "<existing-home>";
+        throw new OpsCrewError(
+          "PHASE_PRECONDITION",
+          `No project home exists at ${targetDir}, but this computer already has possible earlier project home(s): ${listed}. OpsCrew will not move them automatically (a fork shares the first commit, and another clone's path is not known from this checkout).`,
+          {
+            hint: `If one of those folders belongs to this repository (for example after changing the \`origin\` remote or switching clones), rename it to ${targetDir} (e.g. \`mv "${first}" "${targetDir}"\`), then run the command again. If this is a separate fork, move or rename the other folder or create an empty ${targetDir} first.`,
+          },
+        );
       }
     }
   }
 
+  let result: PreparedProjectHome = { projectHomeId, projectId: projectHomeId };
   if (existsSync(targetDir)) {
     const marker = readProjectIdMarker(targetDir);
-    if (marker !== undefined) {
-      return { projectHomeId, projectId: marker };
+    if (repo?.firstCommit !== undefined) {
+      writeFirstCommitMarkerIfMissing(targetDir, repo.firstCommit);
     }
-    writeProjectIdMarkerIfMissing(targetDir, projectHomeId);
+    if (marker !== undefined) {
+      result = { projectHomeId, projectId: marker };
+    } else {
+      writeProjectIdMarkerIfMissing(targetDir, projectHomeId);
+    }
   }
-  return { projectHomeId, projectId: projectHomeId };
+  preparedHomeCache.set(preparedCacheKey(homeDir, absRoot), result);
+  gitIdCache.set(normaliseRoot(absRoot), projectHomeId);
+  return result;
 }
 
 /**

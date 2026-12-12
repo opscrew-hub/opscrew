@@ -2,13 +2,15 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { HostFactsSchema, planTeardown } from "@opscrew/connector-ssh-host";
+import { HostFactsSchema, planHost, planTeardown } from "@opscrew/connector-ssh-host";
 import type { CommandResult } from "@opscrew/contracts";
 import { legacyProjectIdFor, PROJECT_ID_MARKER, projectIdFor, Redactor } from "@opscrew/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { appPaths } from "../apps/list";
 import { environmentPaths } from "../environments/paths";
 import { ownerFile, requireOwnLocalApp } from "../localhost/services";
+import { monitoringOwner } from "../network/owner";
+import { firstAppPaths } from "../shares/reference";
 import { MemoryReporter, ScriptedApprovalHandler, testPlan } from "../testing";
 import { freshFacts } from "../testing/own";
 import { buildPhaseDeps } from "./phase-deps";
@@ -164,5 +166,75 @@ describe("buildPhaseDeps project home migration and ownership preservation (#274
     );
     expect(mismatched.findings.find((f) => f.code === "app-name-taken")).toBeDefined();
     expect(mismatched.steps).toEqual([]);
+
+    // Server setup plan (provision lookup, N2) with a record naming legacyId matches this project
+    // (no app-name-taken finding), whereas repoId is rejected as another project's app.
+    const setupInput = {
+      app: appName,
+      projectId: deps.paths.projectId,
+      repositoryUrl: "https://github.com/example/shop.git",
+      access: "public" as const,
+      hostnames: ["shop.example.com"],
+      services: [],
+      memoryMb: 512,
+      admin: { user: "root", isRoot: true },
+      deploy: {
+        user: "deploy" as const,
+        publicKey: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForHostPlanTest00000000000000000001 opscrew-${appName}`,
+      },
+      sshPort: 22,
+      hostKeyType: "ssh-ed25519" as const,
+    };
+    const setupOk = planHost(facts, setupInput, "opscrew provision");
+    expect(setupOk.findings.find((f) => f.code === "app-name-taken")).toBeUndefined();
+    const setupWrong = planHost(facts, { ...setupInput, projectId: repoId }, "opscrew provision");
+    expect(setupWrong.findings.find((f) => f.code === "app-name-taken")).toBeDefined();
+  });
+
+  it("firstAppPaths migrates a pre-upgrade first-app home and monitoringOwner preserves marker projectId (#274 B1)", async () => {
+    const repoA = path.join(tmp, "first-app");
+    await mkdir(repoA, { recursive: true });
+    runGit(repoA, ["init"]);
+    runGit(repoA, ["remote", "add", "origin", "https://github.com/example/first-app.git"]);
+    await writeFile(path.join(repoA, "README.md"), "# first\n");
+    runGit(repoA, ["add", "README.md"]);
+    runGit(repoA, ["commit", "-m", "init"]);
+
+    const home = path.join(tmp, "opscrew-home");
+    const legacyA = legacyProjectIdFor(repoA);
+    const repoIdA = projectIdFor(repoA);
+    const legacyDirA = path.join(home, "projects", legacyA);
+    await mkdir(legacyDirA, { recursive: true });
+    await writeFile(path.join(legacyDirA, "deploy_key"), "first-app-key\n");
+    await writeFile(path.join(legacyDirA, "known_hosts"), "198.51.100.1 ssh-ed25519 AAAA\n");
+
+    // Second app calls firstAppPaths before any command has run in repoA after the upgrade.
+    const resolvedA = firstAppPaths({ homeDir: home }, { root: repoA, environment: "prod" });
+    expect(resolvedA.projectHomeDir).toBe(path.join(home, "projects", repoIdA));
+    expect(resolvedA.projectId).toBe(legacyA);
+    expect(await readFile(resolvedA.files.deployKey, "utf8")).toBe("first-app-key\n");
+    expect(await readFile(resolvedA.files.knownHosts, "utf8")).toBe(
+      "198.51.100.1 ssh-ed25519 AAAA\n",
+    );
+
+    // monitoringOwner forwards both the migrated folder id and the preserved marker projectId.
+    const owner = monitoringOwner(resolvedA, {
+      observability: {
+        monitoring: {
+          enabled: true,
+          where: {
+            kind: "shared",
+            owner: { plan: "opscrew/environments/staging/plan.yaml", server: "monitor" },
+          },
+          versions: { prometheus: "1", loki: "1", grafana: "1", alloy: "1" },
+          retention: { metricsDays: 14, logsDays: 14 },
+          memoryMb: { prometheus: 256, loki: 128, grafana: 128, alloy: 64 },
+        },
+      },
+    });
+    expect(owner?.paths.projectHomeDir).toBe(
+      path.join(home, "projects", repoIdA, "environments", "staging"),
+    );
+    expect(owner?.paths.projectId).toBe(legacyA);
   });
 });

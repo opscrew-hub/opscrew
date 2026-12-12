@@ -24,7 +24,7 @@ import { type DeployPlan, readArtifact } from "@opscrew/plan-schema";
 import { formatUtc } from "@opscrew/secops";
 import type { z } from "zod";
 import type { PhaseDeps } from "../context";
-import { COPY_PATH, copyPath, readLocalFiles } from "./files";
+import { COPY_PATH, copyPath, isMetadataCopyPath, readLocalFiles } from "./files";
 import {
   CopyMetadataSchema,
   checkedRecipients,
@@ -364,7 +364,7 @@ export async function refreshRecoveryCopy(
   const record = await readRecord(deps.paths);
   requireOwnCopy(deps.paths, repositoryCopy, record);
   const files = await readLocalFiles(deps.paths, deps.redactor);
-  if (Object.keys(files).length === 0) return { changed: false };
+  if (Object.keys(files).every(isMetadataCopyPath)) return { changed: false };
   const hashes = hashesOf(files);
   const inCheckout = await readCopyRule(deps.paths);
   // The repository's copy is up to date when it is in this checkout, holds these files and is
@@ -511,7 +511,7 @@ export async function rotateRecoveryKey(
   // It holds every app's rule: one that does not parse stops the rotation here.
   await readSopsConfig(deps.paths);
   const files = await readLocalFiles(deps.paths, deps.redactor);
-  if (Object.keys(files).length === 0) {
+  if (Object.keys(files).every(isMetadataCopyPath)) {
     throw new OpsCrewError(
       "PHASE_PRECONDITION",
       "OpsCrew keeps nothing for this app on this computer yet, so there is nothing to encrypt to a new key.",
@@ -646,8 +646,16 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const folder = await readFolder(deps.paths);
   const record = await readRecord(deps.paths);
   const files = await readLocalFiles(deps.paths, deps.redactor);
-  const noLocalFiles = Object.keys(files).length === 0;
-  const behind = !noLocalFiles && !sameHashes(hashesOf(files), record.hashes);
+  const withoutMeta = (record: Readonly<Record<string, string>>): Record<string, string> =>
+    Object.fromEntries(Object.entries(record).filter(([key]) => !isMetadataCopyPath(key)));
+  const contentFiles = withoutMeta(files);
+  const noLocalFiles = Object.keys(contentFiles).length === 0;
+  const behind =
+    !noLocalFiles &&
+    !sameHashes(
+      hashesOf(contentFiles),
+      record.hashes === undefined ? undefined : withoutMeta(record.hashes),
+    );
   const repositoryCopy = await readRepositoryCopy(deps.paths);
   let copy = repositoryCopy;
   if (copy === undefined && folder !== undefined) {
