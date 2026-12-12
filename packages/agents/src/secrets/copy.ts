@@ -613,6 +613,8 @@ export interface RecoveryStatus {
   warning?: string;
   /** A file on this computer changed since the repository's copy was made. */
   behind: boolean;
+  /** This computer has no local files for this environment yet (for example on a new computer). */
+  noLocalFiles?: true;
   /**
    * Why the copy is behind its app's rule, with the command that encrypts it again: it is sealed to
    * other keys than `opscrew/.sops.yaml` names (another environment's rotation, 078 FR-7811).
@@ -641,7 +643,8 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const folder = await readFolder(deps.paths);
   const record = await readRecord(deps.paths);
   const files = await readLocalFiles(deps.paths, deps.redactor);
-  const behind = Object.keys(files).length > 0 && !sameHashes(hashesOf(files), record.hashes);
+  const noLocalFiles = Object.keys(files).length === 0;
+  const behind = !noLocalFiles && !sameHashes(hashesOf(files), record.hashes);
   const repositoryCopy = await readRepositoryCopy(deps.paths);
   let copy = repositoryCopy;
   if (copy === undefined && folder !== undefined) {
@@ -650,6 +653,7 @@ export async function recoveryStatus(deps: PhaseDeps): Promise<RecoveryStatus> {
   const path = copyPath(deps.paths);
   const status = {
     behind,
+    ...(noLocalFiles ? { noLocalFiles: true as const } : {}),
     ...(folder !== undefined ? { folder } : {}),
     ...(path === COPY_PATH ? {} : { path }),
   };
@@ -715,9 +719,13 @@ export function recoveryStatusLines(copy: RecoveryStatus): string[] {
         ]
       : []),
     ...(copy.otherKeys !== undefined ? [`Behind: ${copy.otherKeys}`] : []),
-    ...(!copy.behind && copy.otherKeys === undefined
-      ? ["Up to date with the files on this computer."]
-      : []),
+    ...(copy.noLocalFiles
+      ? [
+          "This computer has no local record of this environment's files; run `opscrew secrets restore` to bring them here.",
+        ]
+      : !copy.behind && copy.otherKeys === undefined
+        ? ["Up to date with the files on this computer."]
+        : []),
     ...(copy.warning !== undefined ? [`Warning: ${copy.warning}`] : []),
     folder,
   ];

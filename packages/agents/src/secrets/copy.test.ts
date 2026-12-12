@@ -1228,6 +1228,22 @@ describe("recoveryStatus", () => {
     await writeArtifact("plan", deps.paths.files.plan, testPlan());
     expect(await recoveryStatus(deps)).toMatchObject({ exists: true, recipients: 2 });
   });
+
+  it("says when this computer has no local record instead of claiming up to date (#274)", async () => {
+    const { deps } = await withFirstCopy();
+    await rm(deps.paths.projectHomeDir, { recursive: true, force: true });
+    await rm(deps.paths.stateDir, { recursive: true, force: true });
+
+    const status = await recoveryStatus(deps);
+    expect(status.exists).toBe(true);
+    expect(status.behind).toBe(false);
+    expect(status.noLocalFiles).toBe(true);
+
+    const lines = recoveryStatusLines(status);
+    expect(lines).not.toContain("Up to date with the files on this computer.");
+    expect(lines.join("\n")).toContain("This computer has no local record");
+    expect(lines.join("\n")).toContain("opscrew secrets restore");
+  });
 });
 
 describe("the legacy warning and the copy's kind (078 FR-7808, FR-7809)", () => {

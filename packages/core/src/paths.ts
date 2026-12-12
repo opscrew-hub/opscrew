@@ -1,6 +1,9 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync } from "node:fs";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir as osHomedir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { OpsCrewError } from "./errors";
 import { sha256Hex } from "./values";
 
@@ -201,6 +204,7 @@ export function resolveProjectPaths(
   const absRoot = path.resolve(root);
   const homeDir = resolveOpsCrewHomeDir(options);
   const projectId = projectIdFor(absRoot);
+  migrateProjectHome(absRoot, homeDir, projectId);
   const repoArtefactsDir = path.join(absRoot, "opscrew");
   const repoStateDir = path.join(absRoot, ".opscrew");
   const ofApp = (dir: string) => (app === undefined ? dir : path.join(dir, "apps", app));
@@ -289,11 +293,257 @@ function slug(name: string): string {
   return value === "" ? "project" : value;
 }
 
-/** Stable project id: `<slug(basename)>-<first 12 hex of sha256(normalised absolute root)>`. */
-export function projectIdFor(root: string): string {
+/**
+ * Legacy path-keyed project id: `<slug(basename)>-<first 12 hex of sha256(normalised root)>`.
+ * Used for non-git directories (or repositories with neither an `origin` remote nor a commit) and
+ * when migrating an existing path-keyed project home to its repository-keyed id.
+ */
+export function legacyProjectIdFor(root: string): string {
   const normalised = normaliseRoot(path.resolve(root));
   const hash = sha256Hex(normalised).slice(0, 12);
   return `${slug(path.basename(normalised))}-${hash}`;
+}
+
+/**
+ * Resolves the shared git directory (`.git`, or the common git directory of a `git worktree`)
+ * of the checkout at `absRoot`, or `undefined` when `absRoot` is not a git repository root.
+ */
+function gitCommonDir(absRoot: string): string | undefined {
+  const dotGit = path.join(absRoot, ".git");
+  try {
+    const info = statSync(dotGit);
+    if (info.isDirectory()) return dotGit;
+    if (info.isFile()) {
+      const text = readFileSync(dotGit, "utf8");
+      const match = /^gitdir:\s*(.+)$/m.exec(text);
+      if (!match?.[1]) return undefined;
+      const gitDir = path.resolve(absRoot, match[1].trim());
+      const commonFile = path.join(gitDir, "commondir");
+      if (existsSync(commonFile)) {
+        const commonRel = readFileSync(commonFile, "utf8").trim();
+        if (commonRel !== "") return path.resolve(gitDir, commonRel);
+      }
+      return gitDir;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** Reads `[remote "origin"]` → `url` from `<commonDir>/config`, or `undefined` when absent. */
+function gitOriginUrl(commonDir: string): string | undefined {
+  let text: string;
+  try {
+    text = readFileSync(path.join(commonDir, "config"), "utf8");
+  } catch {
+    return undefined;
+  }
+  let inOrigin = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+    const section = /^\[(.+)\]$/.exec(line);
+    if (section?.[1]) {
+      inOrigin = /^remote\s+"origin"$/i.test(section[1].trim());
+      continue;
+    }
+    if (!inOrigin) continue;
+    const entry = /^url\s*=\s*(.+)$/i.exec(line);
+    if (entry?.[1]) {
+      const value = entry[1].trim().replace(/^"(.*)"$/, "$1");
+      if (value !== "") return value;
+    }
+  }
+  return undefined;
+}
+
+const DEFAULT_GIT_PORTS: Record<string, string> = {
+  "https:": "443",
+  "http:": "80",
+  "ssh:": "22",
+  "git:": "9418",
+};
+
+/**
+ * Normalises a git remote URL so HTTPS, SSH, SCP-like and local clones of one repository yield the
+ * same canonical key and repository name (never including embedded credentials).
+ */
+export function normaliseGitRemoteUrl(
+  raw: string,
+  baseDir?: string,
+): { key: string; name: string } {
+  const trimmed = raw.trim();
+  const stripRepoSuffix = (p: string) => p.replace(/\/+$/, "").replace(/\.git$/i, "");
+
+  if (/^file:\/\//i.test(trimmed)) {
+    let fsPath: string;
+    try {
+      fsPath = fileURLToPath(trimmed);
+    } catch {
+      fsPath = trimmed.replace(/^file:\/\//i, "");
+    }
+    const norm = normaliseRoot(path.resolve(fsPath)).replaceAll("\\", "/");
+    const key = stripRepoSuffix(norm);
+    return { key, name: path.posix.basename(key) };
+  }
+
+  if (/^(?:https?|ssh|git):\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      const port =
+        parsed.port !== "" && parsed.port !== DEFAULT_GIT_PORTS[parsed.protocol.toLowerCase()]
+          ? `:${parsed.port}`
+          : "";
+      const repoPath = stripRepoSuffix(parsed.pathname.replace(/^\/+/, "")).toLowerCase();
+      return {
+        key: `${host}${port}/${repoPath}`,
+        name: repoPath.split("/").at(-1) ?? "",
+      };
+    } catch {
+      // Fall through to raw normalisation.
+    }
+  }
+
+  // SCP-like SSH syntax: `[user@]host:path` (exclude Windows drive paths like `C:\...` or `C:/...`).
+  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9._-]+):(.+)$/.exec(trimmed);
+  if (scp?.[1] && scp[2] && !/^[A-Za-z]:[\\/]/.test(trimmed)) {
+    const host = scp[1].toLowerCase();
+    const repoPath = stripRepoSuffix(scp[2].replace(/^\/+/, "")).toLowerCase();
+    return {
+      key: `${host}/${repoPath}`,
+      name: repoPath.split("/").at(-1) ?? "",
+    };
+  }
+
+  // Local path remote (e.g. `git clone /path/to/origin.git`).
+  const resolved = baseDir === undefined ? path.resolve(trimmed) : path.resolve(baseDir, trimmed);
+  const norm = normaliseRoot(resolved).replaceAll("\\", "/");
+  const key = stripRepoSuffix(norm);
+  return { key, name: path.posix.basename(key) };
+}
+
+/** First (root) commit SHA of the git repository at `absRoot`, or `undefined` when unavailable. */
+function gitFirstCommit(absRoot: string): string | undefined {
+  try {
+    const out = execFileSync("git", ["-C", absRoot, "rev-list", "--max-parents=0", "HEAD"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const roots = out
+      .split(/\r?\n/)
+      .map((line) => line.trim().toLowerCase())
+      .filter((line) => /^[0-9a-f]{40,64}$/.test(line))
+      .sort();
+    return roots[0];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Known checkout roots of the git repository at `absRoot`: `absRoot` itself, the main worktree,
+ * and every linked `git worktree` recorded under `<commonDir>/worktrees`.
+ */
+function gitCheckoutRoots(absRoot: string, commonDir: string | undefined): string[] {
+  const roots = new Set<string>();
+  const add = (dir: string) => {
+    const resolved = path.resolve(dir);
+    roots.add(resolved);
+    try {
+      roots.add(realpathSync(resolved));
+    } catch {
+      // Directory may not exist yet.
+    }
+  };
+  add(absRoot);
+  if (commonDir === undefined) return [...roots];
+  if (path.basename(commonDir) === ".git") add(path.dirname(commonDir));
+  const worktreesDir = path.join(commonDir, "worktrees");
+  try {
+    for (const entry of readdirSync(worktreesDir)) {
+      const gitdirFile = path.join(worktreesDir, entry, "gitdir");
+      try {
+        const raw = readFileSync(gitdirFile, "utf8").trim();
+        if (raw !== "") {
+          const resolvedGitFile = path.resolve(worktreesDir, entry, raw);
+          add(path.dirname(resolvedGitFile));
+        }
+      } catch {
+        // Ignore stale worktree metadata.
+      }
+    }
+  } catch {
+    // No linked worktrees.
+  }
+  return [...roots];
+}
+
+/**
+ * Migrates an existing path-keyed project home under `<homeDir>/projects/` to the repository-keyed
+ * `projectId` on first use. When two or more homes exist for the same repository, stops and names
+ * them without merging.
+ */
+function migrateProjectHome(absRoot: string, homeDir: string, projectId: string): void {
+  const commonDir = gitCommonDir(absRoot);
+  if (commonDir === undefined) return;
+  const legacyIds = new Set<string>();
+  for (const checkout of gitCheckoutRoots(absRoot, commonDir)) {
+    const id = legacyProjectIdFor(checkout);
+    if (id !== projectId) legacyIds.add(id);
+  }
+  if (legacyIds.size === 0) return;
+
+  const projectsDir = path.join(homeDir, "projects");
+  const targetDir = path.join(projectsDir, projectId);
+  const targetExists = existsSync(targetDir);
+  const existingLegacy = [...legacyIds]
+    .map((id) => path.join(projectsDir, id))
+    .filter((dir) => existsSync(dir));
+
+  if (existingLegacy.length === 0) return;
+
+  const existing = [...(targetExists ? [targetDir] : []), ...existingLegacy];
+  if (existing.length > 1) {
+    throw new OpsCrewError(
+      "PHASE_PRECONDITION",
+      `This computer has ${existing.length} project records for this repository: ${existing.join(", ")}. OpsCrew will not merge them automatically.`,
+      {
+        hint: `Keep the folder with the current keys and secrets at ${targetDir}, move or remove the other folder(s) out of ${projectsDir}, then run the command again.`,
+      },
+    );
+  }
+
+  const source = existingLegacy[0];
+  if (source === undefined) return;
+  try {
+    renameSync(source, targetDir);
+  } catch (error) {
+    if (!existsSync(targetDir) || existsSync(source)) throw error;
+  }
+}
+
+/**
+ * Stable project id for `root`: derived from the repository's normalised `origin` remote URL, else
+ * its first commit (so worktrees and clones of one repository share one id), falling back to
+ * {@link legacyProjectIdFor} outside a git repository.
+ */
+export function projectIdFor(root: string): string {
+  const absRoot = path.resolve(root);
+  const commonDir = gitCommonDir(absRoot);
+  if (commonDir !== undefined) {
+    const origin = gitOriginUrl(commonDir);
+    if (origin !== undefined) {
+      const { key, name } = normaliseGitRemoteUrl(origin, path.dirname(commonDir));
+      return `${slug(name)}-${sha256Hex(`git-origin:${key}`).slice(0, 12)}`;
+    }
+    const firstCommit = gitFirstCommit(absRoot);
+    if (firstCommit !== undefined) {
+      return `repo-${sha256Hex(`git-root:${firstCommit}`).slice(0, 12)}`;
+    }
+  }
+  return legacyProjectIdFor(absRoot);
 }
 
 /** Creates `<root>/.opscrew/` and a `.gitignore` containing `*` inside it when missing. */
