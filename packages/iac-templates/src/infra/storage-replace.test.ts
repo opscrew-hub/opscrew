@@ -88,11 +88,17 @@ describe("a storage server's replacement keeps its volume", () => {
     });
   }
 
+  /**
+   * Providers whose Terraform provider calls the live API during provider configure even with
+   * `-refresh=false`; their server-replacement check moves to the live list (076 tasks.md Wave 5).
+   */
+  const NEEDS_LIVE_API_AT_PLAN = new Set<CloudProvider>(["upcloud"]);
+
   for (const name of ["tofu", "terraform"] as const) {
     const engine = detected.find((d) => d.name === name && d.supported);
     const bin = engine?.binary ?? name;
     for (const id of VOLUME_PROVIDERS) {
-      it.skipIf(!engine)(
+      it.skipIf(!engine || NEEDS_LIVE_API_AT_PLAN.has(id))(
         `${id}: plans the storage server's replacement offline with no delete or replace of its volume, with ${name}`,
         async (test) => {
           const state = await readFile(stateFile(id), "utf8");

@@ -225,6 +225,12 @@ describe("UpCloud's cloud provider definition", () => {
       removal: { kind: "delete" },
       unavailable: expect.any(RegExp),
       serverLimit: expect.any(RegExp),
+      volume: {
+        perGbMonth: 0.22,
+        pricesAsOf: "2026-12-12T00:00:00.000Z",
+        pricingSource: "https://upcloud.com/pricing/",
+        billing: "hourly",
+      },
     });
     expect(definition.offering.backupPercent).toBe(20);
   });
@@ -1443,4 +1449,49 @@ describe("the module's variables", () => {
     },
     120_000,
   );
+
+  it("declares volume pricing, builds volume module arguments, and passes volume_ids to the server module", () => {
+    expect(definition.offering.volume).toEqual({
+      perGbMonth: 0.22,
+      pricesAsOf: "2026-12-12T00:00:00.000Z",
+      pricingSource: "https://upcloud.com/pricing/",
+      billing: "hourly",
+    });
+    const vol = definition.terraform.volumeModule;
+    expect(vol?.name).toBe("upcloud-volume");
+    expect(
+      vol?.arguments({
+        prefix: "files_",
+        server: "files",
+        module: "volume_files",
+        serverModule: "server_files",
+      }),
+    ).toMatchInlineSnapshot(`
+      [
+        [
+          "title",
+          ""\${var.app_name}-files-volume"",
+        ],
+        [
+          "zone",
+          "var.files_location",
+        ],
+        [
+          "size_gb",
+          "var.files_volume_gb",
+        ],
+        [
+          "labels",
+          "{ "opscrew-app" = var.app_name }",
+        ],
+      ]
+    `);
+    expect(
+      definition.terraform.moduleArguments({
+        prefix: "files_",
+        extra: "files",
+        volumeIds: "[module.volume_files.volume_id]",
+      }),
+    ).toContainEqual(["volume_ids", "[module.volume_files.volume_id]"]);
+  });
 });

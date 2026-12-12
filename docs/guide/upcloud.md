@@ -16,6 +16,9 @@ backups and the plan list, with your token. UpCloud's Terraform provider reaches
   monthly price. No setup fee. When the credits run out, UpCloud disables your servers (see
   [Billing](#billing)).
 - **A stopped server still bills its plan:** only deleting it ends the cost.
+- **Block storage:** 1 to 4,096 GiB attached MaxIOPS volumes in 1 GiB steps for a storage server,
+  €0.22 per GB a month before VAT (as of 2026-12-12, billed hourly); grow behaviour unconfirmed
+  live (`resize: "unknown"`); uses the same `UPCLOUD_TOKEN` with no extra token change.
 - **No cloud firewall:** UpCloud's own firewall can't do what OpsCrew needs, so the server's own
   firewall protects it instead (see [The firewall](#the-firewall)).
 - **Not tested on a real UpCloud account yet.** OpsCrew's UpCloud support is tested against fakes
