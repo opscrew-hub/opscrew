@@ -89,6 +89,9 @@ after T8001. T8006 after T8002–T8005. T8007 last.
     - Destroy runs the termination and says the email must be confirmed. Status shows the VPS
       awaiting it. Tests use the fake client.
     - The approval stays bound to the plan's hash, as for every server.
+    - The Public Cloud flavour `d2-2` (1 vCPU, 2 GB, 25 GB) is added to `static-prices.ts`, with its
+      source and read date: its comment's reason for leaving it out (every app needs 40 GB or more)
+      stopped being true with T8001, and a plain small app (20 GB) fits it (#335's review, L3).
   - **Verify:** `pnpm turbo run typecheck test --filter=@opscrew/provider-ovhcloud --filter=@opscrew/contracts`,
     then `packages/agents` `src/destroy` and `src/status` one folder at a time, then
     `node scripts/provider-fixture-smoke.mjs`.
