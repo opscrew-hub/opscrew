@@ -17,6 +17,7 @@ import {
   jobYaml,
   localhostPlan,
   serverPlan,
+  splitPlan,
   withBuild,
   withPlan,
   withSqlite,
@@ -451,6 +452,8 @@ function runScript(script: string, fakes: string, env: Record<string, string>, c
       RUNNER_TEMP: work,
       GITHUB_OUTPUT: `${work}/output`,
       GITHUB_STEP_SUMMARY: `${work}/summary`,
+      GITHUB_RUN_ID: "4242",
+      GITHUB_RUN_ATTEMPT: "1",
       ...env,
     },
     encoding: "utf8",
@@ -904,6 +907,9 @@ describe("the deploy job on a self-hosted runner", { timeout: 180_000 }, () => {
     const body = run.slice(run.indexOf("<<'REMOTE'\n") + "<<'REMOTE'\n".length);
     return body.slice(0, body.lastIndexOf("REMOTE"));
   };
+  /** Every script a step pipes to `sh -s`, in order: the rollback step's put-back and rollback. */
+  const heredocs = (run: string) =>
+    [...run.matchAll(/<<'REMOTE'\n([\s\S]*?\n)REMOTE\n/g)].map((match) => match[1]);
   const UPLOAD = "Copy the runtime files and environment into the app's folder";
   const ROLLBACK = "Roll back to the previous version";
 
@@ -947,20 +953,55 @@ describe("the deploy job on a self-hosted runner", { timeout: 180_000 }, () => {
       `"deploy@\${HOST}" sh -s -- "$IMAGE" "$MODE" < "$RUNNER_TEMP/opscrew-start.sh"`,
     );
     expect(heredoc(runOf(server, "start"))).toBe(heredoc(runOf(github, "start")));
-    expect(heredoc(runOf(server, ROLLBACK))).toBe(heredoc(runOf(github, ROLLBACK)));
+    expect(heredocs(runOf(server, ROLLBACK))).toHaveLength(2);
+    expect(heredocs(runOf(server, ROLLBACK))).toEqual(heredocs(runOf(github, ROLLBACK)));
     expect(stepOf(deploy(server), ROLLBACK).env).toEqual({
       IMAGE: "${{ needs.build.outputs.image || needs.verify.outputs.image }}",
       MODE: "${{ inputs.rollback && 'rollback' || 'deploy' }}",
+      STARTED: "${{ steps.start.outcome }}",
+      UPLOAD: "${{ steps.upload.outcome }}",
     });
+    expect(runOf(server, ROLLBACK)).toContain(
+      'sh -s -- "$GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:-1}" < "$RUNNER_TEMP/opscrew-values-back.sh"',
+    );
     expect(runOf(server, ROLLBACK)).toContain(
       'outcome="$(sh -s -- "$IMAGE" < "$RUNNER_TEMP/rollback.sh")"',
     );
   });
 
+  it("renders no step with an empty env: on any runner or forge", () => {
+    const forgejo = (runner: "github" | "server") =>
+      DeployPlanSchema.parse({
+        ...inEnvironment(serverPlan(), { runner }),
+        cicd: {
+          ...prod.cicd,
+          provider: "forgejo-actions",
+          registry: "forgejo-registry",
+          workflowPath: undefined,
+        },
+      });
+    for (const plan of [
+      prod,
+      server,
+      local,
+      tunnel,
+      splitPlan(),
+      forgejo("github"),
+      forgejo("server"),
+    ]) {
+      for (const [id, job] of Object.entries(workflow(plan).jobs)) {
+        for (const step of job.steps) {
+          if (!("env" in step)) continue;
+          expect(Object.keys(step.env ?? {}), `${id}: ${step.name ?? step.id}`).not.toEqual([]);
+        }
+      }
+    }
+  });
+
   it("uses the server's folders on the server's runner, and the local runner's own", () => {
     expect(runOf(server, UPLOAD)).toContain("\ndir=/srv/apps/shop-staging\n");
-    // Only the snapshot, start and rollback scripts' roots name this computer's folders, as
-    // defaults that keep the server's: the server's runner does not set them.
+    // Only the snapshot, start, put-back and rollback scripts' roots name this computer's folders,
+    // as defaults that keep the server's: the server's runner does not set them.
     const roots = [
       'APPS_DIR="${OPSCREW_APPS_DIR:-/srv/apps}"',
       'EDGE_DIR="${OPSCREW_EDGE_DIR:-/srv/edge}"',
@@ -969,14 +1010,20 @@ describe("the deploy job on a self-hosted runner", { timeout: 180_000 }, () => {
       .split("\n")
       .filter((line) => /OPSCREW_(APPS|EDGE)_DIR/.test(line))
       .map((line) => line.trim());
-    expect(named).toEqual([...roots, ...roots, ...roots]);
+    expect(named).toEqual([...roots, ...roots, ...roots, ...roots]);
     // The local runner's scripts start with them (after #!/bin/sh on the kept start script), and
     // take its folders from its environment.
     const startLines = heredoc(runOf(local, "start")).split("\n");
     expect(startLines[0]?.trim()).toBe("#!/bin/sh");
     expect(startLines.slice(1, 3).map((line) => line.trim())).toEqual(roots);
-    const rollbackLines = heredoc(runOf(local, ROLLBACK)).split("\n");
-    expect(rollbackLines.slice(0, 2).map((line) => line.trim())).toEqual(roots);
+    for (const script of heredocs(runOf(local, ROLLBACK))) {
+      expect(
+        script
+          ?.split("\n")
+          .slice(0, 2)
+          .map((line) => line.trim()),
+      ).toEqual(roots);
+    }
     expect(runOf(local, UPLOAD)).toContain('\ndir="$OPSCREW_APPS_DIR/shop-dev"\n');
     expect(stepOf(deploy(local), "health").env?.URL).toBe("https://shop.localhost:8443/api/health");
     expect(stepOf(deploy(server), "health").env?.URL).toBe(
@@ -1108,6 +1155,8 @@ describe("the deploy job on a self-hosted runner", { timeout: 180_000 }, () => {
         REGISTRY_TOKEN: "registry-placeholder",
         GITHUB_ACTOR: "octocat",
         RUNNER_TEMP: `${work}/lock-temp`,
+        // The start step's outcome, which the workflow gives the rollback step.
+        STARTED: "failure",
       };
       mkdirSync(`${env.OPSCREW_APPS_DIR}/shop-dev`, { recursive: true });
       mkdirSync(env.RUNNER_TEMP, { recursive: true });
