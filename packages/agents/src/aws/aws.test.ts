@@ -3486,9 +3486,19 @@ describe("CloudFront in front of an AWS app: the domain's records and the switch
         dns: [validation],
         planJson: validates("cloudfront_www", [DOMAIN, `www.${DOMAIN}`]),
       });
-      await expect(result).rejects.toThrow(
+      const error = await result.then(
+        () => undefined,
+        (e: unknown) => e as OpsCrewError,
+      );
+      expect(error?.message).toMatch(
         /would wait for AWS Certificate Manager to validate www\.shop\.example\.com, but/,
       );
+      if (records.length > 1) {
+        // At Cloudflare the records are offered only after an apply, which this run never reaches.
+        expect(error?.hint).toContain("only after an apply, and this run stopped before one");
+        expect(error?.hint).toContain("--set edge.httpsListener=false");
+        expect(error?.hint).not.toContain("after this run's apply");
+      }
       expect(request.mock.calls.map(([r]) => r.kind)).not.toContain("iac-apply");
       expect(engine.apply).not.toHaveBeenCalled();
     }

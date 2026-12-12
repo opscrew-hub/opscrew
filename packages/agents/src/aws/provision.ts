@@ -1067,7 +1067,9 @@ export async function runAwsProvision(
       {
         hint:
           unwritten.records.length > 0
-            ? `${whereRecordsGo(plan, target)} If you turned on HTTPS before the certificate existed, turn it off (\`npx opscrew design --set edge.httpsListener=false\`) and run \`npx opscrew provision\` first.`
+            ? plan.dns.provider === "cloudflare"
+              ? "OpsCrew offers these records at Cloudflare only after an apply, and this run stopped before one. Undo the change that needs them (turn HTTPS off with `npx opscrew design --set edge.httpsListener=false`, or turn CloudFront off) and run `npx opscrew provision`, which offers them at Cloudflare again; approve them, then make the change again."
+              : `${whereRecordsGo(plan, target)} If you turned on HTTPS before the certificate existed, turn it off (\`npx opscrew design --set edge.httpsListener=false\`) and run \`npx opscrew provision\` first.`
             : "Turn HTTPS off (`npx opscrew design --set edge.httpsListener=false`) and run `npx opscrew provision`, which creates the certificate and writes its records; once ACM shows it issued, turn HTTPS on again.",
       },
     );
