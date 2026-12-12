@@ -10,11 +10,15 @@ import {
   STATIC_SIZES,
 } from "./static-prices";
 
+/** What a Basic Cube can't do, which design says under its size. */
+export const CUBE_NOTE =
+  "A Basic Cube can't be resized (a bigger size means a new server, with the data moved), and its disk can't be snapshotted: OpsCrew's own snapshots of the app's data and their off-site copies cover it.";
+
 /**
- * IONOS Cloud's catalogue: the sizes OpsCrew offers in every mapped location, billed by the hour,
- * from the dated table in `static-prices.ts` (`source: "static"`). IONOS has no price API and
- * publishes no availability per account, so every offer is `available`; an apply IONOS refuses
- * takes the generic unavailable-size path.
+ * IONOS Cloud's catalogue: the vCPU servers and Basic Cubes OpsCrew offers in every mapped
+ * location, billed by the hour, from the dated table in `static-prices.ts` (`source: "static"`).
+ * IONOS has no price API and publishes no availability per account, so every offer is
+ * `available`; an apply IONOS refuses takes the generic unavailable-size path.
  */
 export class IonosCatalog implements ComputeCatalog {
   readonly provider = "ionos" as const;
@@ -42,6 +46,7 @@ export class IonosCatalog implements ComputeCatalog {
           available: true,
           source: "static",
           asOf: STATIC_PRICES_AS_OF,
+          ...(size.cube === undefined ? {} : { note: CUBE_NOTE }),
         });
       }
     }

@@ -11,6 +11,7 @@ import {
   STATIC_SERVER_TYPES,
   STATIC_SNAPSHOT_PER_GB_HOUR_EUR,
   STATIC_SNAPSHOT_PER_GB_MONTH_EUR,
+  staticPrice,
 } from "./static-prices";
 
 export interface HetznerCatalogOptions {
@@ -113,9 +114,9 @@ function toCurrency(value: string): Currency {
 }
 
 /**
- * Offline catalogue over the dated table in `static-prices.ts` (`source: "static"`). Every offer is
- * marked available because availability is unknown offline; offers without a known price are
- * omitted.
+ * Offline catalogue over the dated table in `static-prices.ts` (`source: "static"`), with HEL1's
+ * own prices where they are lower. Every offer is marked available because availability is unknown
+ * offline; offers without a known price are omitted.
  */
 export class StaticHetznerCatalog implements ComputeCatalog {
   readonly provider = "hetzner" as const;
@@ -127,9 +128,9 @@ export class StaticHetznerCatalog implements ComputeCatalog {
     for (const loc of STATIC_LOCATIONS) {
       if (location !== undefined && loc.id !== location) continue;
       for (const type of STATIC_SERVER_TYPES) {
-        const price = type.prices[loc.group];
-        if (price === undefined) continue;
-        const [monthly, hourly] = price;
+        const found = staticPrice(type, loc);
+        if (found === undefined) continue;
+        const [monthly, hourly] = found.price;
         offers.push({
           provider: "hetzner",
           id: type.name,
@@ -146,7 +147,7 @@ export class StaticHetznerCatalog implements ComputeCatalog {
           deprecated: false,
           available: true,
           source: "static",
-          asOf: STATIC_PRICES_AS_OF,
+          asOf: found.asOf,
         });
       }
     }

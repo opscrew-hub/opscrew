@@ -428,6 +428,7 @@ function toOption(
   const summary = [
     `One ${offer.id} ${wording.summaryNoun} (${offer.vcpus} ${offer.cpuType} vCPU, ${offer.memoryGb} GB memory, ${offer.diskGb} GB disk) in ${place} (${offer.location}) running ${containersText(sizing)} with Docker Compose behind ${EDGE_PROXIES[sizing.edge].label}.`,
     `${price}.`,
+    ...(offer.note === undefined ? [] : [offer.note]),
     ...terms,
     isCloudProvider(provider) && !wording.profile.providerBackups
       ? noProviderBackupsText(provider)

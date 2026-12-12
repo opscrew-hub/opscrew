@@ -193,7 +193,7 @@ export const definition: CloudProviderDefinition = {
     deleteProtectionVariable: false,
     descriptions: {
       location: "UpCloud zone.",
-      serverType: "UpCloud Premium plan, such as PREMIUM-2xCPU-4GB.",
+      serverType: "UpCloud Starter or Premium plan, such as STARTER-2xCPU-2GB.",
       backups:
         "UpCloud's Simple Backup: a daily backup of the server's disk kept 7 days, 20% more than the plan's price (`opscrew design` shows it).",
     },

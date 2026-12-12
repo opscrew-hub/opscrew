@@ -14,7 +14,7 @@ variable "location" {
 }
 
 variable "server_type" {
-  description = "OpsCrew's size id for the vCPU server, for example vcpu-2-4: its vCPUs and GB of memory, mapped to its cores, memory and disk in main.tf."
+  description = "OpsCrew's size id: a vCPU server, for example vcpu-2-4 (its vCPUs and GB of memory, mapped to its cores, memory and disk in main.tf), or a Basic Cube, for example cube-xs (mapped to its template's name)."
   type        = string
 }
 
