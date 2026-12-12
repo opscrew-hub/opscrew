@@ -412,7 +412,7 @@ names the spec's user story it serves.
   - **Verify:** `pnpm turbo run typecheck --filter=@opscrew/agents && pnpm --filter @opscrew/agents exec vitest run src/storage-server`.
   - **Effort:** high.
 
-- [ ] T7612 [US1] [US2] [US3] [US6] Provision: the order, the host plans and the keys file
+- [x] T7612 [US1] [US2] [US3] [US6] Provision: the order, the host plans and the keys file
   - **Owns:** a new `packages/agents/src/storage-server/provision.ts` and `provision.test.ts`; the
     lines in `provision/run.ts` and `provision/servers.ts` that call it; the `data-volume` and
     `storage` host plans' inputs (device path from the `storage_volume` output, the network's range,
