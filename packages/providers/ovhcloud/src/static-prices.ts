@@ -52,3 +52,14 @@ export const STATIC_FLAVORS: readonly StaticFlavor[] = [
   { name: "b3-8", vcpus: 2, memoryGb: 8, diskGb: 50, cpuType: "dedicated", hourly: 0.0512 },
   { name: "b3-16", vcpus: 4, memoryGb: 16, diskGb: 100, cpuType: "dedicated", hourly: 0.1023 },
 ];
+
+/**
+ * Dated static published price for OVHcloud High Speed Block Storage (net EUR per GB-month, excl.
+ * VAT).
+ *
+ * Source: https://www.ovhcloud.com/en-ie/public-cloud/prices/ read 2026-12-12 (€0.000132/GB/hour
+ * × 730h ≈ €0.0964/GB/month, billed hourly).
+ */
+export const STATIC_VOLUME_PER_GB_MONTH_EUR = 0.0964;
+export const STATIC_VOLUME_PRICES_AS_OF = "2026-12-12T00:00:00.000Z";
+export const STATIC_VOLUME_PRICING_SOURCE = "https://www.ovhcloud.com/en-ie/public-cloud/prices/";

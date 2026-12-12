@@ -106,6 +106,11 @@ export const CLOUD_PROVIDER_DECLARATIONS: readonly (CloudProviderDeclaration<Reg
       commands: ["ovhcloud", "openstack"],
       configDirs: [],
     },
+    volume: {
+      minGb: 10,
+      maxGb: 12000,
+      resize: "unknown",
+    },
   },
   {
     contractVersion: 1,

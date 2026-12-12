@@ -80,3 +80,9 @@ variable "public_ports" {
     error_message = "Each entry in public_ports must have a whole-number port from 1 to 65535 and protocol \"tcp\" or \"udp\"."
   }
 }
+
+variable "volume_ids" {
+  description = "Additional OVHcloud block storage volume IDs attached to this instance."
+  type        = list(string)
+  default     = []
+}
